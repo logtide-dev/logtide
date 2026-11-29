@@ -89,6 +89,8 @@ export interface ExtensionApi {
   readonly queue: ExtensionQueue;
   readonly mail: ExtensionMail;
   readonly admin: ExtensionAdmin;
+  readonly users: ExtensionUsers;
+  readonly sessions: ExtensionSessions;
 }
 
 /** One admin action of an extension, recorded as core action `ext.admin_action`. */
@@ -183,6 +185,83 @@ export interface ExtensionOrgs {
   listOwnersAndAdmins(
     orgId: string
   ): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>;
+}
+
+/** A user account as extensions see it (no secrets, no hashes). */
+export interface ExtensionUser {
+  id: string;
+  email: string;
+  name: string;
+  disabled: boolean;
+  /** True when a local password is set. */
+  hasPassword: boolean;
+  emailVerified: boolean;
+  isInstanceAdmin: boolean;
+}
+
+/** Thrown by `users.create` when the email is already taken. */
+export class EmailExistsError extends Error {
+  constructor(message = '[Extensions] A user with this email already exists') {
+    super(message);
+    this.name = 'EmailExistsError';
+  }
+}
+
+/** Thrown when the operation is refused for this user (disabled, unknown, or an instance admin). */
+export class UserNotAllowedError extends Error {
+  constructor(message = '[Extensions] Operation not allowed for this user') {
+    super(message);
+    this.name = 'UserNotAllowedError';
+  }
+}
+
+/** User lookups and provisioning. Malformed ids and emails behave like missing ones. */
+export interface ExtensionUsers {
+  /** Case-insensitive, trimmed lookup. Unknown or malformed email: null. */
+  getByEmail(email: string): Promise<ExtensionUser | null>;
+  /**
+   * Users in the order of their first occurrence in `userIds`. Missing or
+   * malformed ids are skipped, duplicates collapsed. More than 500 distinct
+   * ids throws a RangeError.
+   */
+  getMany(userIds: string[]): Promise<ExtensionUser[]>;
+  /**
+   * Create a verified user without a password and without admin rights,
+   * whatever the signup setting says. Throws EmailExistsError when the email
+   * is taken, and a plain Error when the instance has no admin yet (it never
+   * creates or promotes the first admin).
+   */
+  create(input: { email: string; name: string }): Promise<ExtensionUser>;
+  /**
+   * Remove the local password. `cleared` is false when there was none.
+   * Instance admins are refused with UserNotAllowedError.
+   */
+  clearPassword(userId: string): Promise<{ cleared: boolean }>;
+}
+
+export interface ExtensionSession {
+  sessionId: string;
+  token: string;
+  expiresAt: Date;
+}
+
+/** Login sessions, the same ones the core issues on login. */
+export interface ExtensionSessions {
+  /**
+   * Open a session for a user (default 30 days, `ttlSeconds` 60 to 2592000,
+   * else RangeError). Updates `last_login` and writes an `auth.login_succeeded`
+   * audit row with `metadata.method = 'extension'`. A disabled or unknown user
+   * throws UserNotAllowedError. With `request`, ip and user agent are recorded.
+   */
+  create(
+    userId: string,
+    opts?: { ttlSeconds?: number },
+    request?: FastifyRequest
+  ): Promise<ExtensionSession>;
+  /** Close one session at once. Unknown or malformed id: `{ revoked: 0 }`. */
+  revoke(sessionId: string): Promise<{ revoked: number }>;
+  /** Close every session of a user. */
+  revokeAll(userId: string): Promise<{ revoked: number }>;
 }
 
 export interface LogtideExtension {

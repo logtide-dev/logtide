@@ -59,6 +59,8 @@ An extension must not import anything from the backend source tree (`packages/ba
 | `queue` | `{ registerJob, enqueue, schedule }` | Background jobs and crons |
 | `mail` | `{ send }` | Outbound mail |
 | `admin` | `{ audit }` | Audit log entries for instance admin actions |
+| `users` | `{ getByEmail, getMany, create, clearPassword }` | User lookups and provisioning |
+| `sessions` | `{ create, revoke, revokeAll }` | Login sessions |
 
 ### Prefixes at a glance
 
@@ -148,6 +150,32 @@ listOwnersAndAdmins(orgId: string): Promise<Array<{ userId: string; email: strin
 ```
 
 `getMany` returns the organizations in the order of their first occurrence in `orgIds`; unknown and malformed ids are skipped and duplicates collapsed. It accepts at most 500 distinct ids and throws a `RangeError` above that, so page larger lists.
+
+### `users`
+
+```ts
+getByEmail(email: string): Promise<ExtensionUser | null>
+getMany(userIds: string[]): Promise<ExtensionUser[]>
+create(input: { email: string; name: string }): Promise<ExtensionUser>
+clearPassword(userId: string): Promise<{ cleared: boolean }>
+// ExtensionUser: { id, email, name, disabled, hasPassword, emailVerified, isInstanceAdmin }
+```
+
+- `getByEmail` trims and lowercases the email; unknown or malformed emails give `null`. `getMany` follows the rules of `orgs.getMany` (first-occurrence order, skips missing or malformed ids, at most 500 distinct ids, else `RangeError`).
+- `create` makes a verified user with no password and no admin rights, whatever the signup setting says. It rejects with `EmailExistsError` when the email is taken, and with a plain `[Extensions]` error when the instance has no admin yet: it never creates or promotes the first admin.
+- `clearPassword` removes the local password. `cleared` is `false` when there was none. Instance admins are refused with `UserNotAllowedError` and keep their password.
+- `EmailExistsError` and `UserNotAllowedError` are exported from the extension types module.
+
+### `sessions`
+
+```ts
+create(userId: string, opts?: { ttlSeconds?: number }, request?: FastifyRequest): Promise<{ sessionId: string; token: string; expiresAt: Date }>
+revoke(sessionId: string): Promise<{ revoked: number }>
+revokeAll(userId: string): Promise<{ revoked: number }>
+```
+
+- `create` opens the same kind of session a login does (30 days by default). `ttlSeconds` must be an integer from 60 to 2592000, else `RangeError`. A disabled or unknown user rejects with `UserNotAllowedError` and no session is created. It updates `last_login` and writes an `auth.login_succeeded` audit row with `metadata.method = "extension"` and `metadata.extension = "<name>"`; pass `request` to record the IP address and user agent.
+- `revoke` closes one session at once and returns `{ revoked: 0 }` for an unknown or malformed id. `revokeAll` closes every session of a user.
 
 ### `queue`
 

@@ -79,7 +79,7 @@ export class AuthenticationService {
     );
 
     // Create session
-    const session = await this.createSession(user.id);
+    const session = await this.createSessionForUser(user.id);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
@@ -231,7 +231,7 @@ export class AuthenticationService {
     const { user, isNewUser } = await this.findOrCreateUser(provider, result);
 
     // Create session
-    const session = await this.createSession(user.id);
+    const session = await this.createSessionForUser(user.id);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
@@ -440,12 +440,12 @@ export class AuthenticationService {
   }
 
   /**
-   * Create a session for the user
+   * Create a session for the user (30 days unless ttlSeconds says otherwise).
+   * No eligibility checks: callers decide who may get a session.
    */
-  private async createSession(userId: string): Promise<SessionInfo> {
+  async createSessionForUser(userId: string, ttlSeconds: number = 2592000): Promise<SessionInfo> {
     const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30); // 30 days
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
 
     const session = await db
       .insertInto('sessions')

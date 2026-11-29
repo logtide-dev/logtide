@@ -27,6 +27,7 @@ import type {
   LogtideExtension,
 } from './types.js';
 import { MailNotConfiguredError } from './types.js';
+import { createExtensionUsers, createExtensionSessions } from './users.js';
 import { renderNoticeEmail } from '../lib/email/layout.js';
 
 /** Job names end up in queue ids `ext:<name>:<job>`, so no `:` and no `__`. */
@@ -145,6 +146,8 @@ const extensionOrgs: ExtensionOrgs = {
     return rows.map((r) => ({ userId: r.userId, email: r.email, role: r.role as 'owner' | 'admin' }));
   },
 };
+
+const extensionUsers = createExtensionUsers();
 
 const extensionMail: ExtensionMail = {
   async send(msg) {
@@ -266,6 +269,8 @@ function createExtensionApi(name: string, state: RuntimeState): ExtensionApi {
     queue,
     mail: extensionMail,
     admin: createExtensionAdmin(name),
+    users: extensionUsers,
+    sessions: createExtensionSessions(name),
   };
 }
 
