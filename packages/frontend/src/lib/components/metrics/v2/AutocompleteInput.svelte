@@ -26,6 +26,8 @@
     loading?: boolean;
     allowFree?: boolean;
     class?: string;
+    /** 'sm' (default, h-8) or 'md' (h-9, matches form inputs). */
+    size?: 'sm' | 'md';
     onOpen?: () => void;
     onCommit: (value: string) => void;
   }
@@ -38,6 +40,7 @@
     loading = false,
     allowFree = true,
     class: className = '',
+    size = 'sm',
     onOpen,
     onCommit,
   }: Props = $props();
@@ -105,7 +108,7 @@
     aria-autocomplete="list"
     autocomplete="off"
     {placeholder}
-    class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    class="flex {size === 'md' ? 'h-9 px-3' : 'h-8 px-2'} w-full rounded-md border border-input bg-background text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     value={open ? query : value}
     oninput={(e) => {
       query = e.currentTarget.value;

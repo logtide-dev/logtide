@@ -158,44 +158,45 @@
       {/if}
       {#each draft as v, i (i)}
         <div class="rounded-lg border p-3 space-y-3" data-testid="variable-row">
-          <div class="flex items-start gap-2">
-            <div class="grid flex-1 grid-cols-1 sm:grid-cols-2 gap-2">
-              <label class="space-y-1 text-xs text-muted-foreground">
-                Name
-                <Input
-                  aria-label="Variable name"
-                  value={v.name}
-                  oninput={(e) => patch(i, { name: (e.currentTarget as HTMLInputElement).value })}
-                />
-              </label>
-              <label class="space-y-1 text-xs text-muted-foreground">
-                Label
-                <Input
-                  aria-label="Variable label"
-                  value={v.label}
-                  placeholder={v.name}
-                  oninput={(e) => patch(i, { label: (e.currentTarget as HTMLInputElement).value })}
-                />
-              </label>
-            </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-medium">
+              {v.kind === 'project' ? 'Project variable' : 'Attribute variable'}
+              <span class="ml-1 font-mono text-xs text-muted-foreground">${v.name}</span>
+            </span>
             <Button
               variant="ghost"
               size="icon"
+              class="h-8 w-8 text-muted-foreground hover:text-destructive"
               aria-label="Remove variable {v.name}"
               onclick={() => remove(i)}
             >
               <Trash2 class="w-4 h-4" />
             </Button>
           </div>
-          {#if errors[i]}
-            <p class="text-xs text-destructive" role="alert">{errors[i]}</p>
-          {/if}
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-2">
             <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">Type</span>
+              <span class="block text-xs text-muted-foreground">Name</span>
+              <Input
+                class="h-9"
+                aria-label="Variable name"
+                value={v.name}
+                oninput={(e) => patch(i, { name: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="block text-xs text-muted-foreground">Label</span>
+              <Input
+                class="h-9"
+                aria-label="Variable label"
+                value={v.label}
+                placeholder={v.name}
+                oninput={(e) => patch(i, { label: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="block text-xs text-muted-foreground">Type</span>
               <SelectField
-                size="sm"
                 aria-label="Variable type"
                 value={v.kind === 'project' ? 'project' : 'attribute'}
                 options={KINDS}
@@ -204,61 +205,61 @@
             </div>
             {#if v.kind === 'project'}
               <div class="space-y-1">
-                <span class="text-xs text-muted-foreground">Default (optional)</span>
+                <span class="block text-xs text-muted-foreground">Default (optional)</span>
                 <SelectField
-                  size="sm"
                   aria-label="Variable default"
                   value={v.default ?? ''}
                   options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
                   onValueChange={(d) => patch(i, { default: d === '' ? null : d })}
                 />
               </div>
+            {:else}
+              <div class="space-y-1">
+                <span class="block text-xs text-muted-foreground">Attribute scope</span>
+                <SelectField
+                  aria-label="Attribute scope"
+                  value={v.attr.scope}
+                  options={SCOPES}
+                  onValueChange={(s) => patch(i, { attr: { ...v.attr, scope: s as MetricAttrScope } })}
+                />
+              </div>
+              <div class="space-y-1">
+                <span class="block text-xs text-muted-foreground">Attribute key</span>
+                <AutocompleteInput
+                  class="w-full"
+                  size="md"
+                  ariaLabel="Attribute key"
+                  placeholder="host.name"
+                  value={v.attr.key}
+                  options={(keyOptions[v.name + ':' + i] ?? []).map((k) => ({ value: k }))}
+                  onOpen={() => loadKeys(i)}
+                  onCommit={(k) => patch(i, { attr: { ...v.attr, key: k } })}
+                />
+              </div>
+              <div class="space-y-1">
+                <span class="block text-xs text-muted-foreground">Metric (optional)</span>
+                <Input
+                  class="h-9"
+                  aria-label="Variable metric"
+                  value={v.metricName ?? ''}
+                  placeholder="Every metric"
+                  oninput={(e) => patch(i, { metricName: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </div>
+              <div class="space-y-1 sm:col-span-2">
+                <span class="block text-xs text-muted-foreground">Default (optional)</span>
+                <Input
+                  class="h-9"
+                  aria-label="Variable default"
+                  value={v.default ?? ''}
+                  placeholder="All"
+                  oninput={(e) => patch(i, { default: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </div>
             {/if}
           </div>
-
-          {#if v.kind !== 'project'}
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">Attribute scope</span>
-              <SelectField
-                size="sm"
-                aria-label="Attribute scope"
-                value={v.attr.scope}
-                options={SCOPES}
-                onValueChange={(s) => patch(i, { attr: { ...v.attr, scope: s as MetricAttrScope } })}
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">Attribute key</span>
-              <AutocompleteInput
-                class="w-full"
-                ariaLabel="Attribute key"
-                placeholder="host.name"
-                value={v.attr.key}
-                options={(keyOptions[v.name + ':' + i] ?? []).map((k) => ({ value: k }))}
-                onOpen={() => loadKeys(i)}
-                onCommit={(k) => patch(i, { attr: { ...v.attr, key: k } })}
-              />
-            </div>
-            <label class="space-y-1 text-xs text-muted-foreground">
-              Metric (optional)
-              <Input
-                aria-label="Variable metric"
-                value={v.metricName ?? ''}
-                placeholder="Read values from every metric"
-                oninput={(e) => patch(i, { metricName: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-            <label class="space-y-1 text-xs text-muted-foreground">
-              Default (optional)
-              <Input
-                aria-label="Variable default"
-                value={v.default ?? ''}
-                placeholder="All"
-                oninput={(e) => patch(i, { default: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-          </div>
+          {#if errors[i]}
+            <p class="text-xs text-destructive" role="alert">{errors[i]}</p>
           {/if}
         </div>
       {/each}
