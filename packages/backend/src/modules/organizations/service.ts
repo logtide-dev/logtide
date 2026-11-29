@@ -616,22 +616,23 @@ export class OrganizationsService {
 
   /**
    * Write a role change and notify the member. No permission checks: callers
-   * (updateMemberRole, extensions) decide who may do this.
+   * (updateMemberRole, extensions) decide who may do this. With `guardOwner`
+   * the write is skipped when the member is an owner; returns whether a row changed.
    */
   async applyMemberRole(
     organizationId: string,
     memberId: string,
     targetUserId: string,
     newRole: OrgRole,
-    notify = true
-  ): Promise<void> {
-    await db
-      .updateTable('organization_members')
-      .set({ role: newRole })
-      .where('id', '=', memberId)
-      .execute();
+    notify = true,
+    guardOwner = false
+  ): Promise<boolean> {
+    let update = db.updateTable('organization_members').set({ role: newRole }).where('id', '=', memberId);
+    if (guardOwner) update = update.where('role', '!=', 'owner');
+    const res = await update.executeTakeFirst();
+    if (guardOwner && Number(res.numUpdatedRows) === 0) return false;
 
-    if (!notify) return;
+    if (!notify) return true;
     // Create notification for the affected user
     const org = await db
       .selectFrom('organizations')
@@ -648,6 +649,7 @@ export class OrganizationsService {
         organizationId,
       });
     }
+    return true;
   }
 
   /**
@@ -706,14 +708,22 @@ export class OrganizationsService {
 
   /**
    * Delete a membership row and notify the user. No permission checks: callers
-   * (removeMember, extensions) decide who may do this.
+   * (removeMember, extensions) decide who may do this. With `guardOwner` an
+   * owner row is never deleted; returns whether a row was deleted.
    */
-  async deleteMember(organizationId: string, memberId: string, targetUserId: string): Promise<void> {
-    await db
+  async deleteMember(
+    organizationId: string,
+    memberId: string,
+    targetUserId: string,
+    guardOwner = false
+  ): Promise<boolean> {
+    let del = db
       .deleteFrom('organization_members')
       .where('id', '=', memberId)
-      .where('organization_id', '=', organizationId)
-      .execute();
+      .where('organization_id', '=', organizationId);
+    if (guardOwner) del = del.where('role', '!=', 'owner');
+    const res = await del.executeTakeFirst();
+    if (guardOwner && Number(res.numDeletedRows) === 0) return false;
 
     // Notify the removed user
     const org = await db
@@ -731,6 +741,7 @@ export class OrganizationsService {
         organizationId,
       });
     }
+    return true;
   }
 
   /**

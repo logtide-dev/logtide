@@ -158,7 +158,7 @@ removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>
 
 - `addMember` never changes an existing membership: an existing member gives `{ added: false, role }` with the current role. It ignores the user's organization limit, which counts created orgs, not memberships. Unknown or malformed org or user throws; a role other than `admin` or `member` throws a `TypeError`.
 - `setMemberRole` and `removeMember` return `false` for a non-member (and `setMemberRole` for an unchanged role). The owner is never changed: both throw `OwnerProtectedError`, exported from the extension types module.
-- Changes are audited with the core actions (`user.invite_accepted` for an add, `user.role_changed`, `user.removed`) and a system actor labelled `ext:<name>`.
+- Changes are audited with the core actions (`user.added` for an add, `user.role_changed`, `user.removed`) and a system actor labelled `ext:<name>`.
 
 ### `users`
 

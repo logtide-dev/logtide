@@ -88,11 +88,12 @@ describe('api.orgs members and slug', () => {
       const org = await makeOrg('list');
       const admin = await makeUser('list-admin');
       const member = await makeUser('list-member');
-      await api.orgs.addMember(org.id, admin.id, 'admin');
+      // Member joins before the admin: order is by role, not by join time.
       await api.orgs.addMember(org.id, member.id, 'member');
+      await api.orgs.addMember(org.id, admin.id, 'admin');
       const list = await api.orgs.listMembers(org.id);
       expect(list).toHaveLength(3);
-      expect(list.map((m) => m.role).sort()).toEqual(['admin', 'member', 'owner']);
+      expect(list.map((m) => m.role)).toEqual(['owner', 'admin', 'member']);
       const m = list.find((x) => x.userId === member.id)!;
       expect(m).toEqual({ userId: member.id, email: member.email, name: 'Test User', role: 'member' });
     });
@@ -151,7 +152,7 @@ describe('api.orgs members and slug', () => {
       const org = await makeOrg('add-audit');
       const user = await makeUser('add-audit');
       await api.orgs.addMember(org.id, user.id, 'admin');
-      const rows = await auditFor(org.id, 'user.invite_accepted', user.id);
+      const rows = await auditFor(org.id, 'user.added', user.id);
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
         actor_type: 'system',
@@ -162,7 +163,7 @@ describe('api.orgs members and slug', () => {
 
       // A no-op add records nothing more.
       await api.orgs.addMember(org.id, user.id, 'admin');
-      expect(await auditFor(org.id, 'user.invite_accepted', user.id)).toHaveLength(1);
+      expect(await auditFor(org.id, 'user.added', user.id)).toHaveLength(1);
     });
   });
 
@@ -234,6 +235,12 @@ describe('api.orgs members and slug', () => {
       );
       await expect(api.orgs.removeMember(org.id, org.owner_id)).rejects.toBeInstanceOf(OwnerProtectedError);
       expect(await roleOf(org.id, org.owner_id)).toBe('owner');
+      const audit = await db
+        .selectFrom('audit_log')
+        .select('id')
+        .where('organization_id', '=', org.id)
+        .execute();
+      expect(audit).toHaveLength(0);
       expect(new OwnerProtectedError().name).toBe('OwnerProtectedError');
     });
   });

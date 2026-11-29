@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { db } from '../database/index.js';
 import { auditLogService } from '../modules/audit-log/service.js';
 import { OrganizationsService } from '../modules/organizations/service.js';
@@ -97,6 +98,9 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
         .innerJoin('users', 'users.id', 'organization_members.user_id')
         .select(['users.id as userId', 'users.email', 'users.name', 'organization_members.role'])
         .where('organization_members.organization_id', '=', orgId)
+        .orderBy(
+          sql`CASE organization_members.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END`
+        )
         .orderBy('organization_members.created_at')
         .orderBy('users.email')
         .execute();
@@ -123,7 +127,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
         return { added: false, role: current };
       }
       await auditLogService.record({
-        action: 'user.invite_accepted',
+        action: 'user.added',
         target: { type: 'organization_member', id: inserted.id },
         organizationId: orgId,
         actor,
@@ -145,7 +149,9 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
       if (member.role === 'owner') throw new OwnerProtectedError();
       if (member.role === role) return { changed: false };
 
-      await organizationsService.applyMemberRole(orgId, member.id, userId, role);
+      // The write itself refuses owner rows: a transfer between the read and now cannot slip through.
+      const done = await organizationsService.applyMemberRole(orgId, member.id, userId, role, true, true);
+      if (!done) throw new OwnerProtectedError();
       await auditLogService.record({
         action: 'user.role_changed',
         target: { type: 'organization_member', id: member.id },
@@ -167,7 +173,8 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
       if (!member) return { removed: false };
       if (member.role === 'owner') throw new OwnerProtectedError();
 
-      await organizationsService.deleteMember(orgId, member.id, userId);
+      const done = await organizationsService.deleteMember(orgId, member.id, userId, true);
+      if (!done) throw new OwnerProtectedError();
       await auditLogService.record({
         action: 'user.removed',
         target: { type: 'organization_member', id: member.id },
