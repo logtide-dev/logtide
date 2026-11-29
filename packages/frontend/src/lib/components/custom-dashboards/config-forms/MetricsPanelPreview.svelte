@@ -7,6 +7,8 @@
     config          the draft MetricsPanelConfig
     organizationId  organization of the dashboard
     variables       current variable values by name (null = All)
+    project         project chosen in the dashboard's project variable (null = none or All);
+                    a panel on every project reads it, as on the dashboard
     api             query client, defaults to metricsV2API (injectable for tests)
     debounceMs      wait after the last change before running, default 400
 -->
@@ -21,11 +23,16 @@
     config: MetricsPanelConfig;
     organizationId: string;
     variables?: Record<string, string | null>;
+    project?: string | null;
     api?: Pick<MetricsV2API, 'query'>;
     debounceMs?: number;
   }
 
-  let { config, organizationId, variables = {}, api = metricsV2API, debounceMs = 400 }: Props = $props();
+  let { config, organizationId, variables = {}, project = null, api = metricsV2API, debounceMs = 400 }: Props = $props();
+
+  const projectIds = $derived(
+    config.query.projectIds && config.query.projectIds.length > 0 ? config.query.projectIds : project ? [project] : null,
+  );
 
   let response = $state<MetricQueryResponse | null>(null);
   let loading = $state(false);
@@ -33,7 +40,7 @@
 
   // Only what changes the data reruns the query (title and display do not).
   const runKey = $derived(
-    JSON.stringify([organizationId, config.timeRange, { ...config.query, display: null }, variables]),
+    JSON.stringify([organizationId, config.timeRange, { ...config.query, display: null }, projectIds, variables]),
   );
   const hasMetric = $derived(config.query.queries.some((q) => q.metricName !== ''));
 
@@ -62,6 +69,7 @@
             .query(
               {
                 ...config.query,
+                projectIds,
                 queries: config.query.queries.filter((q) => q.metricName !== ''),
                 organizationId,
                 from: from.toISOString(),

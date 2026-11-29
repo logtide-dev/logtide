@@ -21,6 +21,11 @@
 
   const timeRangeOptions = TIME_RANGE_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
 
+  const chosenProject = $derived.by(() => {
+    const v = $dashboardVariables.find((x) => x.kind === 'project');
+    return v ? ($variableValuesMap[v.name] ?? null) : null;
+  });
+
   function setQuery(query: MetricExplorerQuery) {
     onChange({ ...config, query });
   }
@@ -28,7 +33,12 @@
 
 <div class="space-y-4">
   {#if $organizationStore.currentOrganization}
-    <MetricsPanelPreview {config} organizationId={$organizationStore.currentOrganization.id} variables={$variableValuesMap} />
+    <MetricsPanelPreview
+      {config}
+      organizationId={$organizationStore.currentOrganization.id}
+      variables={$variableValuesMap}
+      project={chosenProject}
+    />
   {/if}
 
   <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_12rem]">

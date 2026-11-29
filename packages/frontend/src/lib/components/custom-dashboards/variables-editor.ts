@@ -9,6 +9,10 @@ export function validateVariables(variables: DashboardVariable[]): Array<string 
       return 'Name must start with a lowercase letter and use only a-z, 0-9 and _ (max 32).';
     }
     if ((seen.get(v.name) ?? 0) > 1) return 'Name is already used by another variable.';
+    if (v.kind === 'project') {
+      const first = variables.findIndex((x) => x.kind === 'project');
+      return variables[first] === v ? null : 'A dashboard has only one project variable.';
+    }
     if (!v.attr.key.trim()) return 'Pick an attribute key.';
     return null;
   });

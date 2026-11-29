@@ -215,7 +215,7 @@
   }
 
   async function fetchValues(scope: MetricAttrScope, key: string) {
-    const vars = variables.map((v) => ({ value: `$${v.name}`, hint: 'variable' }));
+    const vars = variables.filter((v) => v.kind !== 'project').map((v) => ({ value: `$${v.name}`, hint: 'variable' }));
     valueOptions = vars;
     if (!key) return;
     valuesLoading = true;

@@ -1,6 +1,7 @@
 <!--
-  Edit the dashboard variables (edit mode): add, remove, rename, label,
-  attribute scope + key (with autocomplete), optional metric and default.
+  Edit the dashboard variables (edit mode): add, remove, rename, label, type
+  (attribute or project), attribute scope + key (with autocomplete), optional
+  metric and default.
   Saving hands the new list to onSave; the dashboard is saved with its panels.
 -->
 <script lang="ts">
@@ -18,6 +19,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import { validateVariables } from './variables-editor';
+  import { loadOrgProjects, type ProjectOption } from './org-projects';
 
   type LookupApi = Pick<MetricsV2API, 'getAttributes'>;
 
@@ -41,12 +43,38 @@
     api = metricsV2API,
   }: Props = $props();
 
+  let draft = $state<DashboardVariable[]>([]);
+
+  const KINDS = [
+    { value: 'attribute', label: 'Attribute values' },
+    { value: 'project', label: 'Project' },
+  ];
+
+  let projects = $state<ProjectOption[]>([]);
+  const hasProjectVariable = $derived(draft.some((v) => v.kind === 'project'));
+
+  $effect(() => {
+    if (!open || !hasProjectVariable || projects.length > 0) return;
+    loadOrgProjects(organizationId)
+      .then((list) => (projects = list))
+      .catch(() => (projects = []));
+  });
+
+  function setKind(index: number, kind: string) {
+    const v = draft[index];
+    if (!v) return;
+    const next: DashboardVariable =
+      kind === 'project'
+        ? { kind: 'project', name: v.name, label: v.label || 'Project', default: null }
+        : { name: v.name, label: v.label, attr: { scope: 'resource', key: '' }, metricName: null, default: null };
+    draft = draft.map((x, i) => (i === index ? next : x));
+  }
+
   const SCOPES = [
     { value: 'resource', label: 'Resource attribute' },
     { value: 'metric', label: 'Metric attribute' },
   ];
 
-  let draft = $state<DashboardVariable[]>([]);
   let keyOptions = $state<Record<string, string[]>>({});
 
   // Fresh copy each time the dialog opens, so Cancel discards edits.
@@ -75,13 +103,13 @@
     draft = draft.filter((_, i) => i !== index);
   }
 
-  function patch(index: number, change: Partial<DashboardVariable>) {
-    draft = draft.map((v, i) => (i === index ? { ...v, ...change } : v));
+  function patch(index: number, change: Record<string, unknown>) {
+    draft = draft.map((v, i) => (i === index ? ({ ...v, ...change } as DashboardVariable) : v));
   }
 
   async function loadKeys(index: number) {
     const v = draft[index];
-    if (!v) return;
+    if (!v || v.kind === 'project') return;
     try {
       const keys = await api.getAttributes({
         organizationId,
@@ -98,13 +126,17 @@
   function handleSave() {
     if (!canSave) return;
     onSave(
-      draft.map((v) => ({
-        name: v.name,
-        label: v.label.trim() || v.name,
-        attr: { scope: v.attr.scope, key: v.attr.key.trim() },
-        metricName: v.metricName && v.metricName.trim() ? v.metricName.trim() : null,
-        default: v.default && v.default.trim() ? v.default.trim() : null,
-      }))
+      draft.map((v): DashboardVariable =>
+        v.kind === 'project'
+          ? { kind: 'project', name: v.name, label: v.label.trim() || v.name, default: v.default || null }
+          : {
+              name: v.name,
+              label: v.label.trim() || v.name,
+              attr: { scope: v.attr.scope, key: v.attr.key.trim() },
+              metricName: v.metricName && v.metricName.trim() ? v.metricName.trim() : null,
+              default: v.default && v.default.trim() ? v.default.trim() : null,
+            }
+      )
     );
     onOpenChange(false);
   }
@@ -115,7 +147,8 @@
     <Dialog.Header>
       <Dialog.Title>Dashboard variables</Dialog.Title>
       <Dialog.Description>
-        Variables add selectors above the panels. Use them in a metrics panel filter as $name.
+        Variables add selectors above the panels. Use an attribute variable in a metrics panel filter as
+        $name. A project variable scopes every panel that reads all projects.
       </Dialog.Description>
     </Dialog.Header>
 
@@ -160,6 +193,32 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div class="space-y-1">
+              <span class="text-xs text-muted-foreground">Type</span>
+              <SelectField
+                size="sm"
+                aria-label="Variable type"
+                value={v.kind === 'project' ? 'project' : 'attribute'}
+                options={KINDS}
+                onValueChange={(k) => setKind(i, k)}
+              />
+            </div>
+            {#if v.kind === 'project'}
+              <div class="space-y-1">
+                <span class="text-xs text-muted-foreground">Default (optional)</span>
+                <SelectField
+                  size="sm"
+                  aria-label="Variable default"
+                  value={v.default ?? ''}
+                  options={[{ value: '', label: 'All projects' }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+                  onValueChange={(d) => patch(i, { default: d === '' ? null : d })}
+                />
+              </div>
+            {/if}
+          </div>
+
+          {#if v.kind !== 'project'}
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div class="space-y-1">
               <span class="text-xs text-muted-foreground">Attribute scope</span>
               <SelectField
                 size="sm"
@@ -200,6 +259,7 @@
               />
             </label>
           </div>
+          {/if}
         </div>
       {/each}
 

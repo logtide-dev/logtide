@@ -114,3 +114,37 @@ describe('DashboardVariablesBar', () => {
     expect(screen.getByRole('combobox', { name: 'Host' })).toHaveTextContent('gone-9');
   });
 });
+
+describe('DashboardVariablesBar project variable', () => {
+  const project: DashboardVariable = { kind: 'project', name: 'project', label: 'Project', default: null };
+  const P1 = '11111111-1111-4111-8111-111111111111';
+  const P2 = '22222222-2222-4222-8222-222222222222';
+
+  function setupProject(values: Record<string, string | null> = {}) {
+    const api = { getAttributeValues: vi.fn().mockResolvedValue(['web-1']) };
+    const loadProjects = vi.fn().mockResolvedValue([
+      { id: P1, name: 'payments-api' },
+      { id: P2, name: 'storefront' },
+    ]);
+    const onChange = vi.fn();
+    render(DashboardVariablesBar, { variables: [project, host], values, organizationId: 'org-1', onChange, api, loadProjects });
+    return { api, loadProjects, onChange };
+  }
+
+  it('lists the organization projects by name and emits the project id', async () => {
+    const { loadProjects, onChange } = setupProject();
+    await waitFor(() => expect(loadProjects).toHaveBeenCalledWith('org-1'));
+    await new Promise((r) => setTimeout(r, 0));
+    const trigger = screen.getByRole('combobox', { name: 'Project' });
+    expect(await openSelect(trigger)).toEqual(['All projects', 'payments-api', 'storefront']);
+    await chooseSelectOption(trigger, 'storefront');
+    expect(onChange).toHaveBeenCalledWith('project', P2);
+  });
+
+  it('looks the other variables up in the chosen project', async () => {
+    const { api } = setupProject({ project: P1 });
+    await waitFor(() => expect(api.getAttributeValues).toHaveBeenCalled());
+    expect(api.getAttributeValues).toHaveBeenCalledTimes(1);
+    expect(api.getAttributeValues.mock.calls[0][0]).toMatchObject({ key: 'host.name', projectIds: [P1] });
+  });
+});
