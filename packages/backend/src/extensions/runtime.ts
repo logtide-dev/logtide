@@ -1,7 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import path from 'path';
 import { config } from '../config/index.js';
-import { db } from '../database/index.js';
 import { hooks } from '../hooks/facade.js';
 import {
   getOrganizationEntitlements,
@@ -22,12 +21,12 @@ import type {
   ExtensionLogger,
   ExtensionMail,
   ExtensionQueue,
-  ExtensionOrgs,
   ExtensionProcess,
   LogtideExtension,
 } from './types.js';
 import { MailNotConfiguredError } from './types.js';
 import { createExtensionUsers, createExtensionSessions } from './users.js';
+import { createExtensionOrgs } from './members.js';
 import { renderNoticeEmail } from '../lib/email/layout.js';
 
 /** Job names end up in queue ids `ext:<name>:<job>`, so no `:` and no `__`. */
@@ -83,69 +82,6 @@ function createLogger(name: string): ExtensionLogger {
 function resolveAppUrl(): string | null {
   return config.FRONTEND_URL ? config.FRONTEND_URL.replace(/\/+$/, '') : null;
 }
-
-// Malformed ids are answered like missing ones (never a Postgres cast error).
-const ORGS_GET_MANY_MAX = 500;
-
-const extensionOrgs: ExtensionOrgs = {
-  async get(orgId) {
-    if (!UUID_RE.test(orgId)) return null;
-    const org = await db
-      .selectFrom('organizations')
-      .select(['id', 'name'])
-      .where('id', '=', orgId)
-      .executeTakeFirst();
-    return org ?? null;
-  },
-  async getMany(orgIds) {
-    const ids = [...new Set(orgIds)];
-    if (ids.length > ORGS_GET_MANY_MAX) {
-      throw new RangeError(`[Extensions] orgs.getMany accepts at most ${ORGS_GET_MANY_MAX} ids`);
-    }
-    const valid = ids.filter((id) => typeof id === 'string' && UUID_RE.test(id));
-    if (valid.length === 0) return [];
-    const rows = await db
-      .selectFrom('organizations')
-      .innerJoin('users', 'users.id', 'organizations.owner_id')
-      .select([
-        'organizations.id',
-        'organizations.name',
-        'organizations.slug',
-        'organizations.created_at',
-        'users.id as ownerId',
-        'users.email as ownerEmail',
-      ])
-      .where('organizations.id', 'in', valid)
-      .execute();
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    return valid.flatMap((id) => {
-      const r = byId.get(id);
-      if (!r) return [];
-      return [
-        {
-          id: r.id,
-          name: r.name,
-          slug: r.slug,
-          createdAt: new Date(r.created_at as unknown as string | Date),
-          owner: { userId: r.ownerId, email: r.ownerEmail },
-        },
-      ];
-    });
-  },
-  async listOwnersAndAdmins(orgId) {
-    if (!UUID_RE.test(orgId)) return [];
-    const rows = await db
-      .selectFrom('organization_members')
-      .innerJoin('users', 'users.id', 'organization_members.user_id')
-      .select(['users.id as userId', 'users.email', 'organization_members.role'])
-      .where('organization_members.organization_id', '=', orgId)
-      .where('organization_members.role', 'in', ['owner', 'admin'])
-      .orderBy('organization_members.role', 'desc')
-      .orderBy('users.email')
-      .execute();
-    return rows.map((r) => ({ userId: r.userId, email: r.email, role: r.role as 'owner' | 'admin' }));
-  },
-};
 
 const extensionUsers = createExtensionUsers();
 
@@ -265,7 +201,7 @@ function createExtensionApi(name: string, state: RuntimeState): ExtensionApi {
       get: (orgId) => retentionService.getOrganizationRetentionPolicy(orgId),
       set: (orgId, input) => retentionService.setOrganizationRetentionPolicy(orgId, input, actor),
     },
-    orgs: extensionOrgs,
+    orgs: createExtensionOrgs(name),
     queue,
     mail: extensionMail,
     admin: createExtensionAdmin(name),

@@ -55,7 +55,7 @@ An extension must not import anything from the backend source tree (`packages/ba
 | `migrate` | `migrate(dir: string): void` | Register a folder of `.sql` migrations |
 | `entitlements` | `{ get, set, reset }` | Organization entitlements |
 | `retention` | `{ get, set }` | Organization retention policy |
-| `orgs` | `{ get, listOwnersAndAdmins }` | Read-only organization lookups |
+| `orgs` | `{ get, getMany, listOwnersAndAdmins, getBySlug, listMembers, addMember, setMemberRole, removeMember }` | Organization lookups and membership |
 | `queue` | `{ registerJob, enqueue, schedule }` | Background jobs and crons |
 | `mail` | `{ send }` | Outbound mail |
 | `admin` | `{ audit }` | Audit log entries for instance admin actions |
@@ -138,7 +138,7 @@ set(orgId: string, input: { retentionDays?: number; auditRetentionDays?: number 
 
 ### `orgs`
 
-Read-only lookups. A malformed id behaves like a missing one.
+Organization lookups and membership. A malformed id behaves like a missing one.
 
 ```ts
 get(orgId: string): Promise<{ id: string; name: string } | null>
@@ -147,9 +147,18 @@ getMany(orgIds: string[]): Promise<Array<{
   owner: { userId: string; email: string };
 }>>
 listOwnersAndAdmins(orgId: string): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>
+getBySlug(slug: string): Promise<{ id: string; name: string; slug: string } | null>
+listMembers(orgId: string): Promise<Array<{ userId: string; email: string; name: string; role: OrgRole }>>
+addMember(orgId: string, userId: string, role: 'admin' | 'member'): Promise<{ added: boolean; role: OrgRole }>
+setMemberRole(orgId: string, userId: string, role: 'admin' | 'member'): Promise<{ changed: boolean }>
+removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>
 ```
 
 `getMany` returns the organizations in the order of their first occurrence in `orgIds`; unknown and malformed ids are skipped and duplicates collapsed. It accepts at most 500 distinct ids and throws a `RangeError` above that, so page larger lists.
+
+- `addMember` never changes an existing membership: an existing member gives `{ added: false, role }` with the current role. It ignores the user's organization limit, which counts created orgs, not memberships. Unknown or malformed org or user throws; a role other than `admin` or `member` throws a `TypeError`.
+- `setMemberRole` and `removeMember` return `false` for a non-member (and `setMemberRole` for an unchanged role). The owner is never changed: both throw `OwnerProtectedError`, exported from the extension types module.
+- Changes are audited with the core actions (`user.invite_accepted` for an add, `user.role_changed`, `user.removed`) and a system actor labelled `ext:<name>`.
 
 ### `users`
 

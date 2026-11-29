@@ -165,7 +165,18 @@ export interface ExtensionRetention {
   ): Promise<Record<string, unknown>>;
 }
 
-/** Read-only organization lookups. Malformed ids behave like missing ones. */
+/** Roles an extension may grant. The owner role is never assigned or changed by extensions. */
+export type ExtensionMemberRole = 'admin' | 'member';
+
+/** Thrown when an operation would change or remove the organization owner. */
+export class OwnerProtectedError extends Error {
+  constructor(message = '[Extensions] The organization owner cannot be changed or removed') {
+    super(message);
+    this.name = 'OwnerProtectedError';
+  }
+}
+
+/** Organization lookups and membership. Malformed ids behave like missing ones. */
 export interface ExtensionOrgSummary {
   id: string;
   name: string;
@@ -185,6 +196,34 @@ export interface ExtensionOrgs {
   listOwnersAndAdmins(
     orgId: string
   ): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>;
+  /** Exact slug match. Unknown slug: null. */
+  getBySlug(slug: string): Promise<{ id: string; name: string; slug: string } | null>;
+  /** Every member with email and name, owner first. Malformed id: []. */
+  listMembers(
+    orgId: string
+  ): Promise<Array<{ userId: string; email: string; name: string; role: OrgRole }>>;
+  /**
+   * Add a user to an org. Never changes an existing membership: an existing
+   * member gives `{ added: false, role: <current role> }`. Ignores the user's
+   * organization limit (it counts created orgs, not memberships). Unknown or
+   * malformed org or user throws; any role other than admin or member is a TypeError.
+   */
+  addMember(
+    orgId: string,
+    userId: string,
+    role: ExtensionMemberRole
+  ): Promise<{ added: boolean; role: OrgRole }>;
+  /**
+   * Change a member's role. Same role or non-member: `{ changed: false }`.
+   * The owner throws OwnerProtectedError.
+   */
+  setMemberRole(
+    orgId: string,
+    userId: string,
+    role: ExtensionMemberRole
+  ): Promise<{ changed: boolean }>;
+  /** Remove a member. Non-member: `{ removed: false }`. The owner throws OwnerProtectedError. */
+  removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>;
 }
 
 /** A user account as extensions see it (no secrets, no hashes). */

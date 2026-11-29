@@ -605,12 +605,33 @@ export class OrganizationsService {
       throw new Error('Admins can only manage member-level roles');
     }
 
+    await this.applyMemberRole(
+      organizationId,
+      memberId,
+      targetMember.user_id,
+      newRole,
+      targetMember.user_id !== userId
+    );
+  }
+
+  /**
+   * Write a role change and notify the member. No permission checks: callers
+   * (updateMemberRole, extensions) decide who may do this.
+   */
+  async applyMemberRole(
+    organizationId: string,
+    memberId: string,
+    targetUserId: string,
+    newRole: OrgRole,
+    notify = true
+  ): Promise<void> {
     await db
       .updateTable('organization_members')
       .set({ role: newRole })
       .where('id', '=', memberId)
       .execute();
 
+    if (!notify) return;
     // Create notification for the affected user
     const org = await db
       .selectFrom('organizations')
@@ -618,9 +639,9 @@ export class OrganizationsService {
       .where('id', '=', organizationId)
       .executeTakeFirst();
 
-    if (org && targetMember.user_id !== userId) {
+    if (org) {
       await notificationsService.createNotification({
-        userId: targetMember.user_id,
+        userId: targetUserId,
         type: 'system',
         title: `Role changed in ${org.name}`,
         message: `Your role has been changed to ${newRole}`,
@@ -680,6 +701,14 @@ export class OrganizationsService {
       throw new Error('Admins can only remove members');
     }
 
+    await this.deleteMember(organizationId, memberId, targetMember.user_id);
+  }
+
+  /**
+   * Delete a membership row and notify the user. No permission checks: callers
+   * (removeMember, extensions) decide who may do this.
+   */
+  async deleteMember(organizationId: string, memberId: string, targetUserId: string): Promise<void> {
     await db
       .deleteFrom('organization_members')
       .where('id', '=', memberId)
@@ -695,7 +724,7 @@ export class OrganizationsService {
 
     if (org) {
       await notificationsService.createNotification({
-        userId: targetMember.user_id,
+        userId: targetUserId,
         type: 'system',
         title: `Removed from ${org.name}`,
         message: `You have been removed from ${org.name}`,
