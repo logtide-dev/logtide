@@ -118,6 +118,16 @@ describe('api.users and api.sessions', () => {
       expect(row.password_hash).toBeNull();
     });
 
+    it('rejects an empty, blank or too long name with a plain [Extensions] error', async () => {
+      for (const name of ['', '   ', 'x'.repeat(256)]) {
+        const err = await api.users.create({ email: uniqueEmail('nm'), name }).catch((e) => e);
+        expect(err).toBeInstanceOf(Error);
+        expect(err.message).toMatch(/^\[Extensions\] users\.create\(\): name/);
+      }
+      const trimmed = await api.users.create({ email: uniqueEmail('nm2'), name: '  Ada  ' });
+      expect(trimmed.name).toBe('Ada');
+    });
+
     it('throws EmailExistsError on an existing email', async () => {
       const email = uniqueEmail('dup');
       await createTestUser({ email });
@@ -149,6 +159,11 @@ describe('api.users and api.sessions', () => {
     });
   });
 
+  async function sessionAudit(action: string, tag: string, where: 'userId' | 'sessionId') {
+    const rows = await db.selectFrom('audit_log').selectAll().where('action', '=', action).execute();
+    return rows.filter((r) => (r.metadata as Record<string, unknown> | null)?.[where] === tag);
+  }
+
   describe('users.clearPassword', () => {
     it('clears the password so local login answers 401', async () => {
       const u = await createTestUser({ email: uniqueEmail('clear'), password: 'password123' });
@@ -162,11 +177,17 @@ describe('api.users and api.sessions', () => {
       expect(await api.users.clearPassword(u.id)).toEqual({ cleared: true });
       expect((await login()).statusCode).toBe(401);
       expect((await api.users.getByEmail(u.email))?.hasPassword).toBe(false);
+      const audit = await sessionAudit('user.password_cleared', u.id, 'userId');
+      expect(audit).toHaveLength(1);
+      expect(audit[0].actor_type).toBe('system');
+      expect(audit[0].user_email).toBe('ext:fixture');
+      expect(audit[0].metadata).toMatchObject({ extension: 'fixture' });
     });
 
     it('returns cleared false when there is no password', async () => {
       const u = await createTestUser({ email: uniqueEmail('nopw'), password: null });
       expect(await api.users.clearPassword(u.id)).toEqual({ cleared: false });
+      expect(await sessionAudit('user.password_cleared', u.id, 'userId')).toHaveLength(0);
     });
 
     it('refuses instance admins and leaves the password intact', async () => {
@@ -232,10 +253,16 @@ describe('api.users and api.sessions', () => {
       expect((await me(s.token)).statusCode).toBe(200);
       expect(await api.sessions.revoke(s.sessionId)).toEqual({ revoked: 1 });
       expect((await me(s.token)).statusCode).toBe(401);
+      const audit = await sessionAudit('auth.session_revoked', s.sessionId, 'sessionId');
+      expect(audit).toHaveLength(1);
+      expect(audit[0].user_email).toBe('ext:fixture');
+      expect(audit[0].metadata).toMatchObject({ extension: 'fixture', revoked: 1 });
     });
 
     it('revoke answers 0 for unknown or malformed ids', async () => {
-      expect(await api.sessions.revoke(crypto.randomUUID())).toEqual({ revoked: 0 });
+      const unknown = crypto.randomUUID();
+      expect(await api.sessions.revoke(unknown)).toEqual({ revoked: 0 });
+      expect(await sessionAudit('auth.session_revoked', unknown, 'sessionId')).toHaveLength(0);
       expect(await api.sessions.revoke('nope')).toEqual({ revoked: 0 });
     });
 
@@ -250,6 +277,16 @@ describe('api.users and api.sessions', () => {
       expect((await me(s1.token)).statusCode).toBe(401);
       expect((await me(s2.token)).statusCode).toBe(401);
       expect((await me(o.token)).statusCode).toBe(200);
+      const audit = await sessionAudit('auth.session_revoked', u.id, 'userId');
+      expect(audit).toHaveLength(1);
+      expect(audit[0].user_email).toBe('ext:fixture');
+      expect(audit[0].metadata).toMatchObject({ extension: 'fixture', revoked: 2 });
+    });
+
+    it('revokeAll with nothing to revoke writes no audit row', async () => {
+      const u = await createTestUser({ email: uniqueEmail('all0') });
+      expect(await api.sessions.revokeAll(u.id)).toEqual({ revoked: 0 });
+      expect(await sessionAudit('auth.session_revoked', u.id, 'userId')).toHaveLength(0);
     });
   });
 });

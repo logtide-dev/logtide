@@ -39,6 +39,7 @@ export const AUDIT_ACTIONS = {
   'user.invite_revoked': 'user_management',
   'user.invite_resent': 'user_management',
   'user.added': 'user_management',
+  'user.password_cleared': 'user_management',
   'user.removed': 'user_management',
   'user.role_changed': 'user_management',
   'user.organization_limits_changed': 'user_management',

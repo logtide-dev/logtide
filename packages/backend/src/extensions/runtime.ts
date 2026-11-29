@@ -84,8 +84,6 @@ function resolveAppUrl(): string | null {
   return config.FRONTEND_URL ? config.FRONTEND_URL.replace(/\/+$/, '') : null;
 }
 
-const extensionUsers = createExtensionUsers();
-
 const extensionMail: ExtensionMail = {
   async send(msg) {
     const mailer = getMailer();
@@ -206,7 +204,7 @@ function createExtensionApi(name: string, state: RuntimeState): ExtensionApi {
     queue,
     mail: extensionMail,
     admin: createExtensionAdmin(name),
-    users: extensionUsers,
+    users: createExtensionUsers(name),
     sessions: createExtensionSessions(name),
   };
 }

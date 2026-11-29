@@ -45,7 +45,11 @@ function toExtensionUser(r: UserRow): ExtensionUser {
   };
 }
 
-export function createExtensionUsers(): ExtensionUsers {
+const NAME_MAX = 255;
+
+export function createExtensionUsers(name: string): ExtensionUsers {
+  const actor = { type: 'system' as const, id: null, label: `ext:${name}` };
+
   return {
     async getByEmail(email) {
       if (typeof email !== 'string') return null;
@@ -84,6 +88,12 @@ export function createExtensionUsers(): ExtensionUsers {
       if (!EMAIL_RE.test(email)) {
         throw new Error('[Extensions] users.create(): invalid email');
       }
+      const userName = typeof input.name === 'string' ? input.name.trim() : '';
+      if (userName.length === 0 || userName.length > NAME_MAX) {
+        throw new Error(
+          `[Extensions] users.create(): name must be 1 to ${NAME_MAX} characters after trimming`
+        );
+      }
       try {
         const row = await db.transaction().execute(async (trx) => {
           // Core registration promotes the first user to admin when there is
@@ -100,7 +110,7 @@ export function createExtensionUsers(): ExtensionUsers {
           // email_verified_at defaults to NOW(), password_hash stays NULL.
           return trx
             .insertInto('users')
-            .values({ email, name: input.name, password_hash: null, is_admin: false })
+            .values({ email, name: userName, password_hash: null, is_admin: false })
             .returning(USER_COLUMNS)
             .executeTakeFirstOrThrow();
         });
@@ -131,12 +141,23 @@ export function createExtensionUsers(): ExtensionUsers {
         .where('is_admin', '=', false)
         .where('password_hash', 'is not', null)
         .executeTakeFirst();
-      return { cleared: Number(res.numUpdatedRows) > 0 };
+      const cleared = Number(res.numUpdatedRows) > 0;
+      if (cleared) {
+        await auditLogService.record({
+          action: 'user.password_cleared',
+          organizationId: null,
+          actor,
+          metadata: { extension: name, userId },
+        });
+      }
+      return { cleared };
     },
   };
 }
 
 export function createExtensionSessions(name: string): ExtensionSessions {
+  const actor = { type: 'system' as const, id: null, label: `ext:${name}` };
+
   return {
     async create(userId, opts, request) {
       const ttlSeconds = opts?.ttlSeconds ?? TTL_MAX_SECONDS;
@@ -182,12 +203,29 @@ export function createExtensionSessions(name: string): ExtensionSessions {
       // Row first, then the cache entry (same order as usersService.revokeAllSessions).
       const rows = await db.deleteFrom('sessions').where('id', '=', sessionId).returning('token').execute();
       for (const r of rows) await CacheManager.invalidateSession(r.token);
+      if (rows.length > 0) {
+        await auditLogService.record({
+          action: 'auth.session_revoked',
+          organizationId: null,
+          actor,
+          metadata: { extension: name, scope: 'session', sessionId, revoked: rows.length },
+        });
+      }
       return { revoked: rows.length };
     },
 
     async revokeAll(userId) {
       if (typeof userId !== 'string' || !UUID_RE.test(userId)) return { revoked: 0 };
-      return { revoked: await usersService.revokeAllSessions(userId) };
+      const revoked = await usersService.revokeAllSessions(userId);
+      if (revoked > 0) {
+        await auditLogService.record({
+          action: 'auth.session_revoked',
+          organizationId: null,
+          actor,
+          metadata: { extension: name, scope: 'user', userId, revoked },
+        });
+      }
+      return { revoked };
     },
   };
 }

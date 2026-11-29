@@ -22,7 +22,7 @@ This page is for operators who run LogTide on behalf of other people (a managed 
 | `LOGTIDE_TERMS_VERSION` | unset | Current terms version; changing it asks every user to accept again |
 | `RESERVED_ORGANIZATION_SLUGS` | unset | Comma separated slugs organizations may not use |
 
-An empty string is treated the same as unset for all of them. The bundled `docker/docker-compose*.yml` files pass all eleven through to both the `backend` and the `worker` containers (as empty strings when unset), so setting them in your `.env` is enough.
+An empty string is treated the same as unset for all of them. The bundled `docker/docker-compose*.yml` files pass all thirteen through to both the `backend` and the `worker` containers (as empty strings when unset), so setting them in your `.env` is enough.
 
 ### CAPABILITY_DEFAULTS_JSON
 
