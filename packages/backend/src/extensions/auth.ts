@@ -3,6 +3,7 @@ import type { OrgRole } from '@logtide/shared';
 import { authenticate } from '../modules/auth/middleware.js';
 import { OrganizationsService } from '../modules/organizations/service.js';
 import { db } from '../database/index.js';
+import { registerLoginGuard } from './login-guard.js';
 import type { ExtensionAuth } from './types.js';
 
 declare module 'fastify' {
@@ -60,10 +61,19 @@ const instanceAdminCheck: preHandlerHookHandler = async (request, reply) => {
   request.extAdmin = { userId: request.user.id, email: row.email };
 };
 
-export const extensionAuth: ExtensionAuth = {
-  requireSession,
-  requireInstanceAdmin: [requireSession, instanceAdminCheck],
-  requireOrgRole(roles) {
-    return [requireSession, orgRoleCheck([...roles])];
-  },
-};
+/** Per extension, so onLogin knows its name and the register() window. */
+export function createExtensionAuth(name: string, state: { readonly registering: boolean }): ExtensionAuth {
+  return {
+    requireSession,
+    requireInstanceAdmin: [requireSession, instanceAdminCheck],
+    requireOrgRole(roles) {
+      return [requireSession, orgRoleCheck([...roles])];
+    },
+    onLogin(guard) {
+      if (!state.registering) {
+        throw new Error('[Extensions] auth.onLogin() must be called inside register()');
+      }
+      registerLoginGuard(name, guard);
+    },
+  };
+}

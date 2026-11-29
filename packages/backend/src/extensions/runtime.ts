@@ -11,7 +11,8 @@ import { getMailer } from '../lib/mailer.js';
 import { createQueue } from '../queue/connection.js';
 import { retentionService } from '../modules/retention/service.js';
 import { auditLogService } from '../modules/audit-log/service.js';
-import { extensionAuth, UUID_RE } from './auth.js';
+import { createExtensionAuth, UUID_RE } from './auth.js';
+import { resetLoginGuards } from './login-guard.js';
 import { runExtensionMigrations } from './migrate.js';
 import type {
   ExtensionAdmin,
@@ -172,7 +173,7 @@ function createExtensionApi(name: string, state: RuntimeState): ExtensionApi {
     logger: createLogger(name),
     hooks,
     appUrl: resolveAppUrl(),
-    auth: extensionAuth,
+    auth: createExtensionAuth(name, state),
     routes(plugin) {
       assertRegistering('routes');
       state.routes.push({ name, plugin });
@@ -218,6 +219,8 @@ export async function initExtensions(
   mods: LogtideExtension[],
   proc: ExtensionProcess
 ): Promise<ExtensionRuntime> {
+  // Guards live in module state: start clean so only these extensions count.
+  resetLoginGuards();
   const state: RuntimeState = {
     routes: [],
     publicConfigFns: new Map(),

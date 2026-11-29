@@ -88,6 +88,7 @@ interface ExtensionAuth {
   requireSession: preHandlerHookHandler;
   requireOrgRole(roles: OrgRole[]): preHandlerHookHandler[];
   requireInstanceAdmin: preHandlerHookHandler[];
+  onLogin(guard: LoginGuard): void;
 }
 ```
 
@@ -95,6 +96,8 @@ interface ExtensionAuth {
 - `requireOrgRole(roles)`: use as `preHandler`. Authenticates the session, then checks membership on the `:orgId` route parameter. A malformed UUID or a user who is not a member answers `404 { "error": "not_found" }`; a member whose role is not in `roles` answers `403 { "error": "forbidden" }`. On success `request.extOrg` is `{ id, role }`.
 
 - `requireInstanceAdmin`: use as `preHandler` on routes for instance administrators (the users who see the admin section of the app). Authenticates the session, then reads `users.is_admin` and `users.disabled` on every request, so an administrator who loses the flag or is disabled is refused on their next request. `401` without a valid session, `403 { "error": "forbidden" }` for anyone else. On success `request.extAdmin` is `{ userId, email }`.
+
+- `onLogin(guard)`: register a login guard, inside `register()` only and at most once per extension (otherwise it throws with an `[Extensions]` prefix). `guard({ email, flow })` receives the email trimmed and lowercased and a `flow` of `'login' | 'register' | 'password_reset' | 'provider'`, and returns (or resolves to) `{ allow: true }` or `{ allow: false, redirectUrl? }`. It is consulted on `POST /auth/login` before the password check, on `POST /auth/register` before the account is created, on password reset requests (a denied email gets the usual `202` and no email) and confirmations (the token is not consumed), and on instance LDAP and OIDC sign-ins before any user is created or linked. A denial answers `401 { "error": "Sign in with single sign-on to continue", "code": "sso_required", "redirectUrl"? }` and creates no session; the OIDC callback redirects to `redirectUrl` instead. A denied `POST /auth/login` writes an `auth.login_failed` audit row with `metadata.reason = "sso_required"`. Guards of several extensions run in registration order and the first denial wins. A guard that throws, returns anything else or does not answer within 3000 ms counts as `{ allow: true }` and is logged with an `[ext:<name>]` prefix. A `redirectUrl` that is not an absolute `http:` or `https:` URL is dropped.
 
 `OrgRole` is `'owner' | 'admin' | 'member'`.
 

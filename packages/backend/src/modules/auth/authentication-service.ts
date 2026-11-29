@@ -25,6 +25,7 @@ import {
   type AuthenticationResult,
   type UserIdentity,
 } from './providers/index.js';
+import { assertLoginAllowed } from '../../extensions/login-guard.js';
 
 const OIDC_STATE_TTL = 300; // 5 minutes
 
@@ -70,6 +71,12 @@ export class AuthenticationService {
         result.error || 'Authentication failed',
         result.errorCode ?? AuthErrorCode.PROVIDER_ERROR
       );
+    }
+
+    // Extension login guards. The local flows (/login, /register) ask them in
+    // the route, before the password check.
+    if (provider.config.type !== 'local') {
+      await this.assertProviderLoginAllowed(result);
     }
 
     // Find or create user
@@ -227,6 +234,9 @@ export class AuthenticationService {
       );
     }
 
+    // Extension login guards, before any user is created, linked or signed in.
+    await this.assertProviderLoginAllowed(result);
+
     // Find or create user
     const { user, isNewUser } = await this.findOrCreateUser(provider, result);
 
@@ -237,6 +247,17 @@ export class AuthenticationService {
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
 
     return { user, session, isNewUser };
+  }
+
+  /**
+   * Ask the extension login guards about the email the provider asserted.
+   * A result with no email string never gets a session (findOrCreateUser
+   * dereferences it first), so the guards are skipped and the existing error
+   * stays as it was.
+   */
+  private async assertProviderLoginAllowed(result: AuthenticationResult): Promise<void> {
+    if (typeof result.email !== 'string') return;
+    await assertLoginAllowed(result.email, 'provider');
   }
 
   /**

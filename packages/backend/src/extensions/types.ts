@@ -37,7 +37,30 @@ export interface ExtensionAuth {
    * 403 `{ error: 'forbidden' }`. On success sets `request.extAdmin`.
    */
   readonly requireInstanceAdmin: preHandlerHookHandler[];
+  /**
+   * Register a guard consulted before every login, registration, password
+   * reset and instance provider sign-in. Inside register() only, at most once
+   * per extension. See `LoginGuard`.
+   */
+  onLogin(guard: LoginGuard): void;
 }
+
+/** Flow a login guard is consulted for. */
+export type LoginFlow = 'login' | 'register' | 'password_reset' | 'provider';
+
+/** Answer of a login guard. `redirectUrl` must be an absolute http(s) URL, else it is dropped. */
+export type LoginGuardResult = { allow: true } | { allow: false; redirectUrl?: string };
+
+/**
+ * Decides whether an email may sign in through a core flow. `email` is trimmed
+ * and lowercased. Guards run in registration order and the first denial wins.
+ * A guard that throws, returns anything else than a LoginGuardResult or does
+ * not answer within 3000 ms counts as `{ allow: true }` (logged).
+ */
+export type LoginGuard = (input: {
+  email: string;
+  flow: LoginFlow;
+}) => LoginGuardResult | Promise<LoginGuardResult>;
 
 /** Queue job registered by an extension (populated by the worker runtime). */
 export interface ExtensionJob {
