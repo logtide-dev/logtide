@@ -1,3 +1,5 @@
+import { config } from '../config/index.js';
+
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set<string>([
   'api',
   'admin',
@@ -27,4 +29,22 @@ export function validateSlug(slug: string): string | null {
     return 'Slug must be lowercase letters, numbers, and hyphens';
   }
   return null;
+}
+
+/**
+ * True when an organization may not use this slug: either a built-in reserved
+ * slug or one listed in the comma separated RESERVED_ORGANIZATION_SLUGS config.
+ */
+export function isReservedOrganizationSlug(
+  slug: string,
+  extra: string | undefined = config.RESERVED_ORGANIZATION_SLUGS,
+): boolean {
+  const normalized = slug.trim().toLowerCase();
+  if (!normalized) return false;
+  if (RESERVED_SLUGS.has(normalized)) return true;
+  if (!extra) return false;
+  return extra
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .some((entry) => entry !== '' && entry === normalized);
 }

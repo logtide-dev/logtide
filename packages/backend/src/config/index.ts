@@ -173,6 +173,9 @@ const configSchema = z.object({
 
   // Hosting seam: retention new organizations start with, in days (1-365). Unset or
   // empty = the column default (90). Any other value = boot failure.
+  // Comma separated slugs that organizations may not use
+  RESERVED_ORGANIZATION_SLUGS: z.string().optional(),
+
   DEFAULT_ORG_RETENTION_DAYS: z.preprocess(
     (v) => (v === '' ? undefined : v),
     z.coerce
