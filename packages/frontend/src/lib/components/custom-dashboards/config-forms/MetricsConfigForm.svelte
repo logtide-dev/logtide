@@ -8,7 +8,8 @@
   import MetricQueryBuilder from '$lib/components/metrics/v2/MetricQueryBuilder.svelte';
   import { organizationStore } from '$lib/stores/organization';
   import ProjectMultiSelect from '../pickers/ProjectMultiSelect.svelte';
-  import { dashboardVariables } from '$lib/stores/custom-dashboards';
+  import { dashboardVariables, variableValuesMap } from '$lib/stores/custom-dashboards';
+  import MetricsPanelPreview from './MetricsPanelPreview.svelte';
   import { TIME_RANGE_OPTIONS } from '../time-range-options';
 
   interface Props {
@@ -26,6 +27,11 @@
 </script>
 
 <div class="space-y-4">
+  {#if $organizationStore.currentOrganization}
+    <MetricsPanelPreview {config} organizationId={$organizationStore.currentOrganization.id} variables={$variableValuesMap} />
+  {/if}
+
+  <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_12rem]">
   <div class="space-y-1.5">
     <Label for="mp-title">Title</Label>
     <Input
@@ -53,6 +59,7 @@
       options={timeRangeOptions}
       onValueChange={(v) => onChange({ ...config, timeRange: v as PanelTimeRange })}
     />
+  </div>
   </div>
 
   {#if $organizationStore.currentOrganization}

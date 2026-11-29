@@ -36,7 +36,8 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={(o) => onOpenChange(o)}>
-  <Dialog.Content class="max-w-lg">
+  <!-- The metrics panel shows a live preview next to a full query builder: it needs the width. -->
+  <Dialog.Content class={panel?.config.type === 'metrics' ? 'max-w-5xl' : 'max-w-lg'}>
     <Dialog.Header>
       <Dialog.Title>Configure panel</Dialog.Title>
       <Dialog.Description>
@@ -46,7 +47,7 @@
     {#if FormComponent && draft}
       <!-- Config forms vary a lot in length (log_table is the tallest), so the
            form scrolls and Save/Cancel stay pinned. -->
-      <div data-dialog-scroll-body class="py-2 max-h-[60vh] overflow-y-auto pr-1">
+      <div data-dialog-scroll-body class="py-2 {panel?.config.type === 'metrics' ? 'max-h-[75vh]' : 'max-h-[60vh]'} overflow-y-auto pr-1">
         <FormComponent
           config={draft as any}
           onChange={(updated: PanelConfig) => {
