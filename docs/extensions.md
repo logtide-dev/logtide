@@ -97,7 +97,15 @@ interface ExtensionAuth {
 
 - `requireInstanceAdmin`: use as `preHandler` on routes for instance administrators (the users who see the admin section of the app). Authenticates the session, then reads `users.is_admin` and `users.disabled` on every request, so an administrator who loses the flag or is disabled is refused on their next request. `401` without a valid session, `403 { "error": "forbidden" }` for anyone else. On success `request.extAdmin` is `{ userId, email }`.
 
-- `onLogin(guard)`: register a login guard, inside `register()` only and at most once per extension (otherwise it throws with an `[Extensions]` prefix). `guard({ email, flow })` receives the email trimmed and lowercased and a `flow` of `'login' | 'register' | 'password_reset' | 'provider'`, and returns (or resolves to) `{ allow: true }` or `{ allow: false, redirectUrl? }`. It is consulted on `POST /auth/login` before the password check, on `POST /auth/register` before the account is created, on password reset requests (a denied email gets the usual `202` and no email) and confirmations (the token is not consumed), and on instance LDAP and OIDC sign-ins before any user is created or linked. A denial answers `401 { "error": "Sign in with single sign-on to continue", "code": "sso_required", "redirectUrl"? }` and creates no session; the OIDC callback redirects to `redirectUrl` instead. A denied `POST /auth/login` writes an `auth.login_failed` audit row with `metadata.reason = "sso_required"`. Guards of several extensions run in registration order and the first denial wins. A guard that throws, returns anything else or does not answer within 3000 ms counts as `{ allow: true }` and is logged with an `[ext:<name>]` prefix. A `redirectUrl` that is not an absolute `http:` or `https:` URL is dropped.
+- `onLogin(guard)`: register a login guard, inside `register()` only and at most once per extension (otherwise it throws with an `[Extensions]` prefix). The guard receives `{ email, flow }` and returns (or resolves to) `{ allow: true }` or `{ allow: false, redirectUrl? }`. The `email` is trimmed and lowercased. `flow` says which core flow asked:
+  - `'login'`: `POST /auth/login` and the instance LDAP login, checked before the password is verified.
+  - `'register'`: `POST /auth/register`, checked before the account is created.
+  - `'password_reset'`: reset requests (a denied email gets the usual `202` and no email) and reset confirmations (the token is not consumed).
+  - `'provider'`: instance OIDC and other provider sign-ins, checked before any user is created or linked. Both the email the provider asserts and the email of an already linked account are checked.
+
+  A denial answers `401 { "error": "Sign in with single sign-on to continue", "code": "sso_required", "redirectUrl"? }` and creates no session; the OIDC callback redirects to `redirectUrl` instead. A denied `POST /auth/login` writes an `auth.login_failed` audit row with `metadata.reason = "sso_required"`. Guards run in registration order and the first denial wins. A guard that throws, returns anything else, or does not answer within 3000 ms counts as `{ allow: true }` and is logged with an `[ext:<name>]` prefix. Several guards that hang add up, 3 seconds each. A `redirectUrl` that is not an absolute `http:` or `https:` URL is dropped.
+
+  The guard runs before the password check, so its answer is observable by anyone who knows an email address. Decide on policy (for example the email domain) and do not reveal whether an account exists.
 
 `OrgRole` is `'owner' | 'admin' | 'member'`.
 
@@ -157,13 +165,17 @@ setMemberRole(orgId: string, userId: string, role: 'admin' | 'member'): Promise<
 removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>
 ```
 
-`getMany` returns the organizations in the order of their first occurrence in `orgIds`; unknown and malformed ids are skipped and duplicates collapsed. It accepts at most 500 distinct ids and throws a `RangeError` above that, so page larger lists.
+- `getBySlug` matches the slug exactly and gives `null` for an unknown one. `listMembers` returns every member with email and name, owner first, and `[]` for a malformed id.
+- `getMany` returns the organizations in the order of their first occurrence in `orgIds`; unknown and malformed ids are skipped and duplicates collapsed. It accepts at most 500 distinct ids and throws a `RangeError` above that, so page larger lists.
 
 - `addMember` never changes an existing membership: an existing member gives `{ added: false, role }` with the current role. It ignores the user's organization limit, which counts created orgs, not memberships. Unknown or malformed org or user throws; a role other than `admin` or `member` throws a `TypeError`.
-- `setMemberRole` and `removeMember` return `false` for a non-member (and `setMemberRole` for an unchanged role). The owner is never changed: both throw `OwnerProtectedError`, exported from the extension types module.
-- Changes are audited with the core actions (`user.added` for an add, `user.role_changed`, `user.removed`) and a system actor labelled `ext:<name>`.
+- `setMemberRole` returns `{ changed: false }` for a non-member or an unchanged role, and `removeMember` returns `{ removed: false }` for a non-member. For the owner both throw `OwnerProtectedError`, exported from the extension types module.
+- Member writes are audited with the core actions `user.added`, `user.role_changed` and `user.removed`, recorded with a system actor labelled `ext:<name>`.
+- Owners can never be added, changed or removed by an extension.
 
 ### `users`
+
+These primitives (`auth.onLogin`, `users`, `sessions` and the member writes of `orgs`) give an extension full control of access: it can create accounts, open and close sessions, remove passwords, change who belongs to an organization and veto sign-ins. Extensions are trusted operator code that runs inside the backend process. Only install extensions you would give that control to.
 
 ```ts
 getByEmail(email: string): Promise<ExtensionUser | null>
@@ -174,7 +186,7 @@ clearPassword(userId: string): Promise<{ cleared: boolean }>
 ```
 
 - `getByEmail` trims and lowercases the email; unknown or malformed emails give `null`. `getMany` follows the rules of `orgs.getMany` (first-occurrence order, skips missing or malformed ids, at most 500 distinct ids, else `RangeError`).
-- `create` makes a verified user with no password and no admin rights, whatever the signup setting says. It rejects with `EmailExistsError` when the email is taken, and with a plain `[Extensions]` error when the instance has no admin yet: it never creates or promotes the first admin.
+- `create` makes a verified user with no password and no admin rights, whatever the signup setting says. It rejects with `EmailExistsError` when the email is taken, with a plain `[Extensions]` error when the email is malformed, and with a plain `[Extensions]` error when the instance has no admin yet: it never creates or promotes the first admin.
 - `clearPassword` removes the local password. `cleared` is `false` when there was none. Instance admins are refused with `UserNotAllowedError` and keep their password.
 - `EmailExistsError` and `UserNotAllowedError` are exported from the extension types module.
 
@@ -244,6 +256,8 @@ interface FrontendExtension {
   adminNav?: ExtensionAdminItem[];
   /** Sections on the instance admin organization page. */
   adminOrgPanels?: ExtensionAdminOrgPanel[];
+  /** Login page hook: where to send a typed email instead of the password form. */
+  loginDiscovery?: (email: string) => Promise<{ redirectUrl: string } | null>;
 }
 
 interface ExtensionSettingsItem extends SettingsNavItem {
@@ -271,7 +285,7 @@ interface ExtensionAdminOrgPanel {
 }
 ```
 
-Only extensions whose `isEnabled(cfg)` returns true contribute. Their `settingsNav` items appear in the settings navigation and the command palette. The first active extension that defines `upgradeTarget` decides where the Usage page upgrade buttons point. Their `adminNav` items appear in the instance admin navigation (the `Cloud` group is created only when an item lands in it) and in the command palette for instance administrators only; an item whose `href` is outside `/dashboard/admin/ext/<name>` is ignored with a console warning, and so is an item whose `href` was already used (the first one wins). Organization panels with an `id` already used by the same extension are ignored the same way. When no registered extension has `adminNav` or `adminOrgPanels`, the admin screens do not request the auth config at all. Their `adminOrgPanels` are rendered on the instance admin organization page, before the danger zone, each with the organization id as `orgId`; a panel that throws shows an error line in its own section and leaves the rest of the page working. Admin pages are SvelteKit routes under `src/routes/dashboard/admin/ext/<name>/`, so they inherit the admin layout and its guard: nothing renders for users who are not instance administrators. Their backend routes should use `api.auth.requireInstanceAdmin`. Pages themselves are ordinary SvelteKit routes added by the same overlay. A typical `isEnabled` reads the extension's `publicConfig` values:
+Only extensions whose `isEnabled(cfg)` returns true contribute. Their `settingsNav` items appear in the settings navigation and the command palette. The first active extension that defines `upgradeTarget` decides where the Usage page upgrade buttons point. Their `adminNav` items appear in the instance admin navigation (the `Cloud` group is created only when an item lands in it) and in the command palette for instance administrators only; an item whose `href` is outside `/dashboard/admin/ext/<name>` is ignored with a console warning, and so is an item whose `href` was already used (the first one wins). Organization panels with an `id` already used by the same extension are ignored the same way. When no registered extension has `adminNav` or `adminOrgPanels`, the admin screens do not request the auth config at all. Their `adminOrgPanels` are rendered on the instance admin organization page, before the danger zone, each with the organization id as `orgId`; a panel that throws shows an error line in its own section and leaves the rest of the page working. Admin pages are SvelteKit routes under `src/routes/dashboard/admin/ext/<name>/`, so they inherit the admin layout and its guard: nothing renders for users who are not instance administrators. Their backend routes should use `api.auth.requireInstanceAdmin`. Pages themselves are ordinary SvelteKit routes added by the same overlay. `loginDiscovery(email)` makes the login page two steps: the user types an email first, and the page calls `loginDiscovery` of the active extensions in order. The first answer with a `redirectUrl` sends the browser there; `null` shows the password form (and the LDAP form as before). A rejection, no answer within 4 seconds, or a `redirectUrl` that is not an absolute `http:` or `https:` URL (checked with `safeExternalUrl`) counts as no answer. The LDAP form follows the backend: a `sso_required` denial with a `redirectUrl` sends the browser there. Without an extension that provides `loginDiscovery` the login page is unchanged. A typical `isEnabled` reads the extension's `publicConfig` values:
 
 ```ts
 isEnabled: (cfg) => cfg.extensions?.example?.enabled === true

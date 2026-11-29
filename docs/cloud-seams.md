@@ -20,6 +20,7 @@ This page is for operators who run LogTide on behalf of other people (a managed 
 | `LOGTIDE_TERMS_URL` | unset | Terms of Service page users must accept |
 | `LOGTIDE_PRIVACY_URL` | unset | Privacy Policy page users must accept |
 | `LOGTIDE_TERMS_VERSION` | unset | Current terms version; changing it asks every user to accept again |
+| `RESERVED_ORGANIZATION_SLUGS` | unset | Comma separated slugs organizations may not use |
 
 An empty string is treated the same as unset for all of them. The bundled `docker/docker-compose*.yml` files pass all eleven through to both the `backend` and the `worker` containers (as empty strings when unset), so setting them in your `.env` is enough.
 
@@ -116,6 +117,10 @@ Positive integer; unset = unlimited; anything else aborts startup. It counts org
 ### MAX_ORGANIZATION_CREATIONS_PER_USER_PER_MONTH
 
 Positive integer; unset = unlimited; anything else aborts startup. Monthly quotas are per organization and `MAX_ORGANIZATIONS_PER_USER` only counts organizations the user owns right now, so without this cap a user at the limit could delete an organization (a hard delete) and create a fresh one with zero month-to-date usage, resetting the free quota as often as they like. This cap counts creations instead of ownership: every `POST /api/v1/organizations` appends a row to `organization_creation_log` (always, even when the variable is unset, so turning the cap on later already has history), and the row survives the organization being deleted. When the number of rows for the user since the start of the current UTC calendar month (the same boundary the monthly quotas use) reaches the limit, the endpoint answers `403 { "error": "organization_creation_limit_reached", "message": ... }`. `MAX_ORGANIZATIONS_PER_USER` is checked first. The count and the insert run under a per-user lock, so parallel requests cannot overshoot either cap. There is no backfill: only creations made after migration 060 count.
+
+### RESERVED_ORGANIZATION_SLUGS
+
+Comma separated list of slugs that organizations may not use, for example names an operator routes elsewhere. Matching ignores case and surrounding spaces. It adds to the built-in reserved slugs. A generated slug that collides with the list gets a numeric suffix, as for a slug already taken, and renaming an organization to a listed slug fails validation with `"<slug>" is a reserved slug`. Existing organizations keep their slug.
 
 ### Per-user organization limits
 
