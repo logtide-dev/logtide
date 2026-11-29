@@ -17,6 +17,7 @@
   import Footer from '$lib/components/Footer.svelte';
   import ProviderSelector from '$lib/components/auth/ProviderSelector.svelte';
   import LdapLoginForm from '$lib/components/auth/LdapLoginForm.svelte';
+  import { extensionLoginDiscovery, safeExternalUrl } from '$lib/extensions/registry';
   import { logoPath } from '$lib/utils/theme';
   import { isSafeInternalPath, safeRedirect } from '$lib/utils/redirect';
 
@@ -52,6 +53,12 @@
   let passwordResetEnabled = $state(false);
   let hasExternalProvider = $state(false);
 
+  // Two step login, only when an extension handles discovery. Without one the
+  // form shows email and password together, as always.
+  let discover = $state<((email: string) => Promise<{ redirectUrl: string } | null>) | null>(null);
+  let showPassword = $state(true);
+  let ssoUrl = $state<string | null>(null);
+
   // Check auth mode on mount - redirect if auth-free mode
   onMount(async () => {
     // Already signed in (e.g. the website's "Sign in" link): go to the app
@@ -69,6 +76,8 @@
         return;
       }
       passwordResetEnabled = config.passwordResetEnabled === true;
+      discover = extensionLoginDiscovery(config);
+      showPassword = discover === null;
     } catch (e) {
       console.error('Failed to get auth config:', e);
     }
@@ -89,18 +98,22 @@
     unsubAuthStore();
   });
 
-  function validateForm(): boolean {
+  function validateEmail(): boolean {
     emailError = '';
-    passwordError = '';
-    let isValid = true;
-
     if (!email) {
       emailError = 'Email is required';
-      isValid = false;
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      emailError = 'Please enter a valid email';
-      isValid = false;
+      return false;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      emailError = 'Please enter a valid email';
+      return false;
+    }
+    return true;
+  }
+
+  function validateForm(): boolean {
+    passwordError = '';
+    let isValid = validateEmail();
 
     if (!password) {
       passwordError = 'Password is required';
@@ -110,7 +123,52 @@
     return isValid;
   }
 
+  async function handleContinue() {
+    if (!discover) return;
+    if (!validateEmail()) {
+      error = 'Please fix the errors below';
+      return;
+    }
+
+    loading = true;
+    error = '';
+    try {
+      const result = await discover(email);
+      const url = result ? safeExternalUrl(result.redirectUrl) : null;
+      if (url) {
+        ssoUrl = url;
+      } else {
+        showPassword = true;
+      }
+    } catch {
+      showPassword = true;
+    } finally {
+      loading = false;
+    }
+  }
+
+  function handleUseDifferentEmail() {
+    showPassword = false;
+    ssoUrl = null;
+    password = '';
+    passwordError = '';
+    error = '';
+  }
+
+  function handleShowPassword() {
+    ssoUrl = null;
+    showPassword = true;
+  }
+
+  function handleSsoContinue() {
+    if (ssoUrl) window.location.assign(ssoUrl);
+  }
+
   async function handleLocalSubmit() {
+    if (!showPassword) {
+      await handleContinue();
+      return;
+    }
     if (!validateForm()) {
       error = 'Please fix the errors below';
       return;
@@ -126,6 +184,10 @@
       const errorMsg = e instanceof Error ? e.message : 'Login failed';
       error = errorMsg;
       toastStore.error(errorMsg);
+      if ((e as { code?: string } | null)?.code === 'sso_required') {
+        const url = safeExternalUrl((e as { redirectUrl?: unknown }).redirectUrl);
+        if (url) ssoUrl = url;
+      }
     } finally {
       loading = false;
     }
@@ -252,14 +314,26 @@
                   placeholder="you@example.com"
                   bind:value={email}
                   disabled={loading}
+                  readonly={discover !== null && (showPassword || ssoUrl !== null)}
                   required
                   class={emailError ? 'border-destructive' : ''}
                 />
                 {#if emailError}
                   <p class="text-sm text-destructive">{emailError}</p>
                 {/if}
+                {#if discover !== null && (showPassword || ssoUrl !== null)}
+                  <button type="button" class="text-sm text-primary-text hover:underline" onclick={handleUseDifferentEmail}>Use a different email</button>
+                {/if}
               </div>
 
+              {#if ssoUrl}
+                <Button type="button" class="w-full" onclick={handleSsoContinue}>Continue with single sign-on</Button>
+                {#if !showPassword}
+                  <button type="button" class="block w-full text-center text-sm text-primary-text hover:underline" onclick={handleShowPassword}>Sign in with a password instead</button>
+                {/if}
+              {/if}
+
+              {#if showPassword}
               <div class="space-y-2">
                 <div class="flex items-center justify-between">
                   <Label for="password">Password</Label>
@@ -289,6 +363,16 @@
                   {hasExternalProvider ? 'Sign in with email' : 'Sign in'}
                 {/if}
               </Button>
+              {:else if !ssoUrl}
+              <Button type="submit" class="w-full gap-2" disabled={loading}>
+                {#if loading}
+                  <Spinner size="sm" />
+                  Checking...
+                {:else}
+                  Continue
+                {/if}
+              </Button>
+              {/if}
             </div>
           </form>
           {/if}
