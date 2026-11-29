@@ -98,10 +98,10 @@ interface ExtensionAuth {
 - `requireInstanceAdmin`: use as `preHandler` on routes for instance administrators (the users who see the admin section of the app). Authenticates the session, then reads `users.is_admin` and `users.disabled` on every request, so an administrator who loses the flag or is disabled is refused on their next request. `401` without a valid session, `403 { "error": "forbidden" }` for anyone else. On success `request.extAdmin` is `{ userId, email }`.
 
 - `onLogin(guard)`: register a login guard, inside `register()` only and at most once per extension (otherwise it throws with an `[Extensions]` prefix). The guard receives `{ email, flow }` and returns (or resolves to) `{ allow: true }` or `{ allow: false, redirectUrl? }`. The `email` is trimmed and lowercased. `flow` says which core flow asked:
-  - `'login'`: `POST /auth/login` and the instance LDAP login, checked before the password is verified.
+  - `'login'`: `POST /auth/login` only, checked before the password is verified.
   - `'register'`: `POST /auth/register`, checked before the account is created.
   - `'password_reset'`: reset requests (a denied email gets the usual `202` and no email) and reset confirmations (the token is not consumed).
-  - `'provider'`: instance OIDC and other provider sign-ins, checked before any user is created or linked. Both the email the provider asserts and the email of an already linked account are checked.
+  - `'provider'`: instance OIDC and LDAP sign-ins. It runs after the provider has authenticated the user and before any user is created or linked. Both the email the provider asserts and the email of an already linked account are checked.
 
   A denial answers `401 { "error": "Sign in with single sign-on to continue", "code": "sso_required", "redirectUrl"? }` and creates no session; the OIDC callback redirects to `redirectUrl` instead. A denied `POST /auth/login` writes an `auth.login_failed` audit row with `metadata.reason = "sso_required"`. Guards run in registration order and the first denial wins. A guard that throws, returns anything else, or does not answer within 3000 ms counts as `{ allow: true }` and is logged with an `[ext:<name>]` prefix. Several guards that hang add up, 3 seconds each. A `redirectUrl` that is not an absolute `http:` or `https:` URL is dropped.
 
