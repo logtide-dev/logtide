@@ -3,7 +3,7 @@ import { notificationsService } from '../notifications/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { config } from '../../config/index.js';
 import { withLimitLock } from '../../capabilities/limit-lock.js';
-import { validateSlug, isReservedOrganizationSlug } from '../../utils/slug.js';
+import { validateSlug, isConfiguredReservedSlug } from '../../utils/slug.js';
 import { CacheManager } from '../../utils/cache.js';
 import { capabilities } from '../../capabilities/facade.js';
 import { startOfUtcMonth } from '../../capabilities/month.js';
@@ -62,7 +62,7 @@ export class OrganizationsService {
         .where('slug', '=', slug)
         .executeTakeFirst();
 
-      if (!existing && !isReservedOrganizationSlug(slug)) {
+      if (!existing && !isConfiguredReservedSlug(slug)) {
         return slug;
       }
 
@@ -335,7 +335,7 @@ export class OrganizationsService {
           throw new Error(validationError);
         }
         // An organization that already holds a reserved slug may keep it
-        if (input.slug !== org.slug && isReservedOrganizationSlug(input.slug)) {
+        if (input.slug !== org.slug && isConfiguredReservedSlug(input.slug)) {
           throw new Error(`"${input.slug}" is a reserved slug`);
         }
         const conflict = await trx
@@ -360,7 +360,7 @@ export class OrganizationsService {
             .where('slug', '=', slug)
             .where('id', '!=', organizationId)
             .executeTakeFirst();
-          const reserved = slug !== org.slug && isReservedOrganizationSlug(slug);
+          const reserved = slug !== org.slug && isConfiguredReservedSlug(slug);
           if (!existing && !reserved) break;
           slug = `${baseSlug}-${counter++}`;
         }

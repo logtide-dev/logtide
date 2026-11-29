@@ -25,6 +25,20 @@ describe('RESERVED_ORGANIZATION_SLUGS', () => {
     expect(renamed.slug).toBe('www');
   });
 
+  it('built-in slugs are not suffixed when unset', async () => {
+    const user = await createTestUser();
+    const org = await service.createOrganization({ userId: user.id, name: 'Admin' });
+    expect(org.slug).toBe('admin');
+  });
+
+  it('a name-only rename to a reserved name gets a suffixed slug', async () => {
+    cfg.RESERVED_ORGANIZATION_SLUGS = 'support,www';
+    const user = await createTestUser();
+    const org = await service.createOrganization({ userId: user.id, name: 'Plain Org' });
+    const renamed = await service.updateOrganization(org.id, user.id, { name: 'Support' });
+    expect(renamed.slug).toBe('support-1');
+  });
+
   it('creation skips a reserved slug like a taken one', async () => {
     cfg.RESERVED_ORGANIZATION_SLUGS = 'support,www';
     const user = await createTestUser();

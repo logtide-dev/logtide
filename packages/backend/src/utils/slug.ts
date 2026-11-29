@@ -31,9 +31,22 @@ export function validateSlug(slug: string): string | null {
   return null;
 }
 
+/** True when the slug is listed in the comma separated RESERVED_ORGANIZATION_SLUGS config. */
+export function isConfiguredReservedSlug(
+  slug: string,
+  extra: string | undefined = config.RESERVED_ORGANIZATION_SLUGS,
+): boolean {
+  const normalized = slug.trim().toLowerCase();
+  if (!normalized || !extra) return false;
+  return extra
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .some((entry) => entry !== '' && entry === normalized);
+}
+
 /**
  * True when an organization may not use this slug: either a built-in reserved
- * slug or one listed in the comma separated RESERVED_ORGANIZATION_SLUGS config.
+ * slug or one listed in the RESERVED_ORGANIZATION_SLUGS config.
  */
 export function isReservedOrganizationSlug(
   slug: string,
@@ -41,10 +54,5 @@ export function isReservedOrganizationSlug(
 ): boolean {
   const normalized = slug.trim().toLowerCase();
   if (!normalized) return false;
-  if (RESERVED_SLUGS.has(normalized)) return true;
-  if (!extra) return false;
-  return extra
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .some((entry) => entry !== '' && entry === normalized);
+  return RESERVED_SLUGS.has(normalized) || isConfiguredReservedSlug(normalized, extra);
 }
