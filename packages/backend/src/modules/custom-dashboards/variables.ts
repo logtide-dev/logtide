@@ -13,8 +13,9 @@ import { isVariableRef } from '../metrics/query/variables.js';
 
 export { METRIC_ATTR_KEY_RE, metricAttrRefSchema, isVariableRef };
 
-export const dashboardVariableSchema = z
+const attributeVariableSchema = z
   .object({
+    kind: z.literal('attribute').optional(),
     name: z.string().regex(DASHBOARD_VARIABLE_NAME_RE),
     label: z.string().min(1).max(60),
     attr: metricAttrRefSchema,
@@ -27,10 +28,24 @@ export const dashboardVariableSchema = z
     path: ['metricName'],
   });
 
+const projectVariableSchema = z
+  .object({
+    kind: z.literal('project'),
+    name: z.string().regex(DASHBOARD_VARIABLE_NAME_RE),
+    label: z.string().min(1).max(60),
+    default: z.string().uuid().nullable(),
+  })
+  .strict();
+
+export const dashboardVariableSchema = z.union([projectVariableSchema, attributeVariableSchema]);
+
 export const dashboardVariablesSchema = z
   .array(dashboardVariableSchema)
   .max(DASHBOARD_MAX_VARIABLES)
   .superRefine((vars, ctx) => {
+    if (vars.filter((v) => v.kind === 'project').length > 1) {
+      ctx.addIssue({ code: 'custom', message: 'A dashboard has at most one project variable', path: [] });
+    }
     const seen = new Set<string>();
     vars.forEach((v, i) => {
       if (seen.has(v.name)) {
@@ -82,4 +97,34 @@ export function assertPanelVariableRefs(
     }
   });
   if (issues.length > 0) throw new z.ZodError(issues);
+}
+
+const PROJECT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The project chosen in the dashboard's project variable, or null (no such
+ * variable, All, or not a project id). The panel fetchers still check that it
+ * belongs to the organization.
+ */
+export function selectedProject(
+  variables: DashboardVariable[],
+  values: Record<string, string | null>,
+): string | null {
+  const v = variables.find((x) => x.kind === 'project');
+  const value = v ? values[v.name] : null;
+  return value && PROJECT_ID_RE.test(value) ? value : null;
+}
+
+/** A panel that reads every project reads the chosen one; panels set to fixed projects keep them. */
+export function applyProjectVariable(config: PanelInstance['config'], projectId: string | null): PanelInstance['config'] {
+  if (!projectId) return config;
+  if (config.type === 'metrics') {
+    const ids = config.query.projectIds;
+    if (ids && ids.length > 0) return config;
+    return { ...config, query: { ...config.query, projectIds: [projectId] } };
+  }
+  if ('projectId' in config && (config as { projectId: string | null }).projectId == null) {
+    return { ...config, projectId } as PanelInstance['config'];
+  }
+  return config;
 }

@@ -4,7 +4,7 @@ import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { customDashboardsService } from './service.js';
 import { panelInstanceSchema } from './panel-registry.js';
-import { dashboardVariablesSchema } from './variables.js';
+import { applyProjectVariable, dashboardVariablesSchema, selectedProject } from './variables.js';
 import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js';
 import { PANEL_TIME_RANGES } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
@@ -580,12 +580,14 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
       }
 
       const ctx = { organizationId: body.organizationId, userId: request.user.id, variables };
+      const project = selectedProject(dashboard.variables, variables);
       const settled = await Promise.allSettled(
         panelsToFetch.map((panel) =>
           fetchPanelData(
-            body.timeRange
-              ? applyTimeRangeOverride(panel.config, body.timeRange)
-              : panel.config,
+            applyProjectVariable(
+              body.timeRange ? applyTimeRangeOverride(panel.config, body.timeRange) : panel.config,
+              project,
+            ),
             ctx
           ).then((data) => ({
             id: panel.id,

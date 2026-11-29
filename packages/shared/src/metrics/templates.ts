@@ -7,7 +7,7 @@
 // "Customize" saves the same panels as a real dashboard whose variable
 // defaults to that source. Edit here and both follow.
 
-import type { DashboardVariable, PanelConfig, PanelTimeRange } from '../types/dashboard.js';
+import type { DashboardAttributeVariable, PanelConfig, PanelTimeRange } from '../types/dashboard.js';
 import type { MetricAttrFilter, MetricExplorerQuery, MetricQuerySpec } from './query.js';
 import type { MetricSourceKind } from './sources.js';
 
@@ -35,7 +35,7 @@ export interface SourceTemplate {
   kind: MetricSourceKind;
   /** Dashboard name for "Customize": "{name}" is replaced by the source name. */
   dashboardName: string;
-  variable: Omit<DashboardVariable, 'default'>;
+  variable: Omit<DashboardAttributeVariable, 'default'>;
   sections: SourceTemplateSection[];
 }
 

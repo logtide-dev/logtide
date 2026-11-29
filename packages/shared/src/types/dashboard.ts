@@ -372,7 +372,9 @@ export interface PanelInstance {
  * Metrics panel filters whose value is "$<name>" take the selected value;
  * with nothing selected (All) those filters are dropped.
  */
-export interface DashboardVariable {
+/** A selector over the values of a metric attribute (host.name, service.name...), used as "$name" in filters. */
+export interface DashboardAttributeVariable {
+  kind?: 'attribute';
   /** /^[a-z][a-z0-9_]{0,31}$/, unique in the dashboard. */
   name: string;
   label: string;
@@ -382,6 +384,25 @@ export interface DashboardVariable {
   metricName?: string | null;
   /** Initial selection; null = All. */
   default: string | null;
+}
+
+/**
+ * A project selector: every panel that reads all projects (a metrics panel
+ * with no project list, any other panel with no project) reads the chosen one
+ * instead. Panels set to fixed projects keep them. At most one per dashboard.
+ */
+export interface DashboardProjectVariable {
+  kind: 'project';
+  name: string;
+  label: string;
+  /** Initial project id; null = All. */
+  default: string | null;
+}
+
+export type DashboardVariable = DashboardAttributeVariable | DashboardProjectVariable;
+
+export function isProjectVariable(v: DashboardVariable): v is DashboardProjectVariable {
+  return v.kind === 'project';
 }
 
 export const DASHBOARD_VARIABLE_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;

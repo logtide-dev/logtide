@@ -11,7 +11,7 @@ import { customDashboardsRoutes } from '../../../modules/custom-dashboards/route
 import { customDashboardsService } from '../../../modules/custom-dashboards/service.js';
 import { fetchMetricsPanelData } from '../../../modules/metrics/query/panel.js';
 import { listDashboardTemplates, buildTemplateYaml } from '../../../modules/custom-dashboards/templates.js';
-import { createTestContext, createTestSession } from '../../helpers/index.js';
+import { createTestContext, createTestProject, createTestSession } from '../../helpers/index.js';
 
 vi.mock('../../../modules/metrics/query/panel.js', () => ({ fetchMetricsPanelData: vi.fn() }));
 
@@ -376,5 +376,72 @@ describe('templates', () => {
       expect(d.schemaVersion).toBe(2);
       expect(d.variables).toEqual([]);
     }
+  });
+});
+
+describe('project variable', () => {
+  const projectVar = { kind: 'project', name: 'project', label: 'Project', default: null };
+
+  it('saves a project variable and refuses a second one', async () => {
+    const ok = await req('POST', '', { organizationId: ctx.organization.id, name: 'Proj', variables: [projectVar, hostVar] });
+    expect(ok.statusCode).toBe(201);
+    expect(JSON.parse(ok.payload).dashboard.variables[0]).toEqual(projectVar);
+
+    const two = await req('POST', '', {
+      organizationId: ctx.organization.id,
+      name: 'Proj2',
+      variables: [projectVar, { ...projectVar, name: 'project2' }],
+    });
+    expect(two.statusCode).toBe(400);
+    const bad = await req('POST', '', {
+      organizationId: ctx.organization.id,
+      name: 'Proj3',
+      variables: [{ ...projectVar, default: 'not-a-uuid' }],
+    });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('scopes the panels on every project to the chosen one, fixed panels keep theirs', async () => {
+    const spy = vi.spyOn(reservoir, 'getSpanTimeseries').mockResolvedValue([]);
+    const other = await createTestContext();
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id, name: 'second' });
+    const d = await customDashboardsService.create(
+      {
+        organizationId: ctx.organization.id,
+        name: 'Scoped',
+        panels: [
+          metricsPanel('all', 'x'),
+          metricsPanel('fixed', 'x', [second.id]),
+          tracePanel('t1', null),
+        ] as never,
+        variables: [projectVar as never],
+      },
+      ctx.user.id
+    );
+    const res = await req('POST', `/${d.id}/panels/data`, {
+      organizationId: ctx.organization.id,
+      variables: { project: ctx.project.id },
+    });
+    expect(res.statusCode).toBe(200);
+    const byTitle = vi.mocked(fetchMetricsPanelData).mock.calls.map((c) => c[0].query.projectIds);
+    expect(byTitle).toEqual(expect.arrayContaining([[ctx.project.id], [second.id]]));
+    expect(spy.mock.calls[0][0].projectIds).toEqual([ctx.project.id]);
+
+    // All: panels read every project again
+    vi.mocked(fetchMetricsPanelData).mockClear();
+    await req('POST', `/${d.id}/panels/data`, { organizationId: ctx.organization.id, variables: { project: null } });
+    expect(vi.mocked(fetchMetricsPanelData).mock.calls.map((c) => c[0].query.projectIds)).toEqual(
+      expect.arrayContaining([null, [second.id]])
+    );
+
+    // another org's project is refused per panel
+    const foreign = await req('POST', `/${d.id}/panels/data`, {
+      organizationId: ctx.organization.id,
+      variables: { project: other.project.id },
+    });
+    const panels = JSON.parse(foreign.payload).panels;
+    expect(panels.all.error).toMatch(/does not belong/);
+    expect(panels.t1.error).toMatch(/does not belong/);
+    spy.mockRestore();
   });
 });
