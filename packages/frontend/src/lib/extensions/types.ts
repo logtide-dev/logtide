@@ -22,6 +22,12 @@ export interface FrontendExtension {
   adminNav?: ExtensionAdminItem[];
   /** Sections added to the instance admin organization page. */
   adminOrgPanels?: ExtensionAdminOrgPanel[];
+  /**
+   * Login page hook: given the typed email, return where to send the user
+   * instead of the password form, or null to keep the normal login.
+   * The url must be absolute http(s); anything else is ignored.
+   */
+  loginDiscovery?: (email: string) => Promise<{ redirectUrl: string } | null>;
 }
 
 /** Admin navigation groups; 'Cloud' holds extension pages by default. */

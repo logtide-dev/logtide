@@ -143,3 +143,67 @@ export function adminOrgPanels(
 export function hasAdminContributions(list: FrontendExtension[] = extensions): boolean {
   return list.some((ext) => (ext.adminNav?.length ?? 0) > 0 || (ext.adminOrgPanels?.length ?? 0) > 0);
 }
+
+const LOGIN_DISCOVERY_TIMEOUT_MS = 4000;
+
+/** The url itself when it is an absolute http(s) URL, otherwise null. */
+export function safeExternalUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || url === '') return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function discoverWithTimeout(
+  ext: FrontendExtension,
+  email: string
+): Promise<{ redirectUrl: string } | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const call = Promise.resolve().then(() => ext.loginDiscovery!(email));
+  // A rejection after the timeout won, or after an earlier settle, must not go unhandled.
+  call.catch(() => {});
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), LOGIN_DISCOVERY_TIMEOUT_MS);
+  });
+  try {
+    const res = await Promise.race([call, timeout]);
+    if (res === 'timeout') {
+      console.warn(`[extensions] ${ext.name}: login discovery timed out`);
+      return null;
+    }
+    if (!res) return null;
+    const redirectUrl = safeExternalUrl(res.redirectUrl);
+    if (!redirectUrl) {
+      console.warn(`[extensions] ${ext.name}: login discovery ignored, invalid redirect url`);
+      return null;
+    }
+    return { redirectUrl };
+  } catch (err) {
+    console.warn(`[extensions] ${ext.name}: login discovery failed`, err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Login discovery of the active extensions, or null when none provides it.
+ * The first valid answer wins; failures, timeouts and invalid urls count as no answer.
+ */
+export function extensionLoginDiscovery(
+  cfg: AuthConfig | null,
+  list: FrontendExtension[] = extensions
+): ((email: string) => Promise<{ redirectUrl: string } | null>) | null {
+  const providers = activeExtensions(cfg, list).filter((ext) => typeof ext.loginDiscovery === 'function');
+  if (providers.length === 0) return null;
+  return async (email: string) => {
+    for (const ext of providers) {
+      const res = await discoverWithTimeout(ext, email);
+      if (res) return res;
+    }
+    return null;
+  };
+}

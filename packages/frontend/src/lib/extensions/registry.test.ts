@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import Box from '@lucide/svelte/icons/box';
 import type { AuthConfig } from '$lib/api/auth';
 import { visibleSettingsGroups, visibleSettingsItems } from '$lib/components/settings/settings-nav';
@@ -9,7 +9,9 @@ import {
   adminOrgPanels,
   adminPaletteItems,
   extensionUpgradeTarget,
+  extensionLoginDiscovery,
   hasAdminContributions,
+  safeExternalUrl,
   type AdminNavGroup,
 } from './registry';
 import { extensions } from './index';
@@ -234,5 +236,87 @@ describe('admin slots', () => {
     expect(hasAdminContributions([fx])).toBe(false);
     expect(hasAdminContributions([fxAdmin])).toBe(true);
     expect(hasAdminContributions([{ name: 'p', isEnabled: () => true, adminOrgPanels: [{ id: 'x', label: 'X', component: PanelStub }] }])).toBe(true);
+  });
+});
+
+describe('login discovery slot', () => {
+  const mk = (
+    name: string,
+    fn?: (email: string) => Promise<{ redirectUrl: string } | null>,
+    enabled = true
+  ): FrontendExtension => ({
+    name,
+    isEnabled: () => enabled,
+    ...(fn ? { loginDiscovery: fn } : {}),
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('safeExternalUrl accepts only absolute http(s) urls', () => {
+    expect(safeExternalUrl('https://a.example/x?y=1')).toBe('https://a.example/x?y=1');
+    expect(safeExternalUrl('http://localhost:8080/x')).toBe('http://localhost:8080/x');
+    for (const bad of ['javascript:alert(1)', '/relative', '', undefined, null, 5, 'ftp://a.example']) {
+      expect(safeExternalUrl(bad)).toBeNull();
+    }
+  });
+
+  it('returns null without a providing active extension', () => {
+    expect(extensionLoginDiscovery(base, [])).toBeNull();
+    expect(extensionLoginDiscovery(base, [mk('a')])).toBeNull();
+    expect(extensionLoginDiscovery(null, [mk('a', async () => null)])).toBeNull();
+    expect(extensionLoginDiscovery(base, [mk('a', async () => null, false)])).toBeNull();
+  });
+
+  it('passes through a valid answer', async () => {
+    const fn = vi.fn(async () => ({ redirectUrl: 'https://idp.example/go' }));
+    const d = extensionLoginDiscovery(base, [mk('a', fn)])!;
+    expect(await d('u@x.io')).toEqual({ redirectUrl: 'https://idp.example/go' });
+    expect(fn).toHaveBeenCalledWith('u@x.io');
+  });
+
+  it('treats invalid urls as null', async () => {
+    for (const bad of ['javascript:alert(1)', '/relative', '', undefined]) {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const d = extensionLoginDiscovery(base, [
+        mk('a', async () => ({ redirectUrl: bad as unknown as string })),
+      ])!;
+      expect(await d('u@x.io')).toBeNull();
+    }
+  });
+
+  it('falls through a throwing extension to the next one', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const d = extensionLoginDiscovery(base, [
+      mk('a', async () => {
+        throw new Error('boom');
+      }),
+      mk('b', async () => ({ redirectUrl: 'https://b.example/' })),
+    ])!;
+    expect(await d('u@x.io')).toEqual({ redirectUrl: 'https://b.example/' });
+  });
+
+  it('gives up on a hanging extension after 4000 ms and leaves no timer', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const d = extensionLoginDiscovery(base, [mk('a', () => new Promise(() => {}))])!;
+    const p = d('u@x.io');
+    await vi.advanceTimersByTimeAsync(3999);
+    let done = false;
+    p.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears the timer after a fast answer', async () => {
+    vi.useFakeTimers();
+    const d = extensionLoginDiscovery(base, [mk('a', async () => null)])!;
+    await d('u@x.io');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
