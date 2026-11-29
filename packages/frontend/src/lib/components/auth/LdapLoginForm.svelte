@@ -11,9 +11,11 @@
     provider: AuthProvider;
     onSuccess: (response: AuthResponse & { isNewUser: boolean }) => void;
     onBack: () => void;
+    /** Called with the denial's redirect URL (or null) when the server asks for single sign-on; null again on each new attempt. */
+    onSsoRequired?: (redirectUrl: string | null) => void;
   }
 
-  let { provider, onSuccess, onBack }: Props = $props();
+  let { provider, onSuccess, onBack, onSsoRequired }: Props = $props();
 
   let username = $state('');
   let password = $state('');
@@ -48,12 +50,17 @@
 
     loading = true;
     error = '';
+    onSsoRequired?.(null);
 
     try {
       const response = await authAPI.loginWithLdap(provider.slug, username.trim(), password);
       onSuccess(response);
     } catch (e) {
       error = e instanceof Error ? e.message : 'Login failed';
+      const denial = e as { code?: string; redirectUrl?: unknown } | null;
+      if (denial?.code === 'sso_required') {
+        onSsoRequired?.(typeof denial.redirectUrl === 'string' ? denial.redirectUrl : null);
+      }
     } finally {
       loading = false;
     }

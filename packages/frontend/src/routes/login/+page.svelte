@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { get } from 'svelte/store';
@@ -58,6 +58,14 @@
   let discover = $state<((email: string) => Promise<{ redirectUrl: string } | null>) | null>(null);
   let showPassword = $state(true);
   let ssoUrl = $state<string | null>(null);
+
+  // A single sign-on prompt belongs to the email it was computed for.
+  $effect(() => {
+    void email;
+    untrack(() => {
+      ssoUrl = null;
+    });
+  });
 
   // Check auth mode on mount - redirect if auth-free mode
   onMount(async () => {
@@ -169,6 +177,7 @@
       await handleContinue();
       return;
     }
+    ssoUrl = null;
     if (!validateForm()) {
       error = 'Please fix the errors below';
       return;
@@ -252,7 +261,12 @@
     handleLoginSuccess(response);
   }
 
+  function handleLdapSsoRequired(url: string | null) {
+    ssoUrl = safeExternalUrl(url);
+  }
+
   function handleBack() {
+    ssoUrl = null;
     mode = 'select';
     selectedLdapProvider = null;
     error = '';
@@ -383,7 +397,11 @@
             provider={selectedLdapProvider}
             onSuccess={handleLdapSuccess}
             onBack={handleBack}
+            onSsoRequired={handleLdapSsoRequired}
           />
+          {#if ssoUrl}
+            <Button type="button" class="w-full" onclick={handleSsoContinue}>Continue with single sign-on</Button>
+          {/if}
         {/if}
       </CardContent>
 
