@@ -12,7 +12,9 @@ export const LOGIN_DENIED_MESSAGE = 'Sign in with single sign-on to continue';
  * existing SSO_REQUIRED answer (user without password) stays unchanged.
  */
 export class LoginDeniedError extends AuthError {
-  readonly deniedByLoginGuard = true as const;
+  // Type-only narrowing (no runtime field): keeps LoginDeniedError and
+  // AuthError structurally distinct so `isLoginDenied` narrows correctly.
+  declare readonly code: AuthErrorCode.SSO_REQUIRED;
 
   constructor(redirectUrl?: string) {
     super(LOGIN_DENIED_MESSAGE, AuthErrorCode.SSO_REQUIRED, redirectUrl);
@@ -51,6 +53,11 @@ export function registerLoginGuard(extension: string, guard: LoginGuard): void {
     throw new Error(`[Extensions] Extension '${extension}' called auth.onLogin() more than once`);
   }
   guards.push({ extension, guard });
+}
+
+/** True when at least one extension registered a guard. */
+export function hasLoginGuards(): boolean {
+  return guards.length > 0;
 }
 
 /** Tests only (and initExtensions, which starts from a clean registry). */

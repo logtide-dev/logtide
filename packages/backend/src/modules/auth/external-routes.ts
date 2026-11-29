@@ -160,10 +160,11 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       return reply.redirect(redirectUrl);
     } catch (error) {
       // Extension login guard denial: send the user where the guard said.
-      if (isLoginDenied(error) && error.redirectUrl) {
-        return reply.redirect(error.redirectUrl);
+      if (isLoginDenied(error)) {
+        if (error.redirectUrl) return reply.redirect(error.redirectUrl);
+      } else {
+        console.error('OIDC callback error:', error);
       }
-      console.error('OIDC callback error:', error);
       const message = error instanceof Error ? error.message : 'Authentication failed';
       return reply.redirect(`${frontendUrl}/login?error=${encodeURIComponent(message)}`);
     }
@@ -184,6 +185,13 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       try {
         const { slug } = request.params;
         const body = ldapLoginSchema.parse(request.body);
+
+        // Local sign-in goes through POST /auth/login only (where the login
+        // guards run). Same answer the local provider gives this body today.
+        const target = await providerRegistry.getProvider(slug);
+        if (target?.config.type === 'local') {
+          return reply.status(401).send({ error: 'Email and password are required' });
+        }
 
         const result = await authenticationService.authenticateWithProvider(slug, body);
 

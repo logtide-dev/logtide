@@ -338,7 +338,56 @@ describe('login guard: with an extension', () => {
       expect(await sessionCount()).toBe(0);
     });
 
-    async function oidcCallback(email: string) {
+    it('LDAP login: a linked identity of a guarded account is denied whatever email LDAP asserts', async () => {
+      const config = await insertProvider('ldap', 'ldap-linked');
+      const user = await createTestUser({ email: 'linked@guarded.test' });
+      const subject = 'uid=linked,dc=personal,dc=test';
+      await db
+        .insertInto('user_identities')
+        .values({ user_id: user.id, provider_id: config.id, provider_user_id: subject, metadata: {} })
+        .execute();
+      const authenticate = vi.fn().mockResolvedValue({
+        success: true,
+        email: 'linked@personal.test',
+        name: 'Linked',
+        providerUserId: subject,
+      });
+      const realGetProvider = providerRegistry.getProvider.bind(providerRegistry);
+      vi.spyOn(providerRegistry, 'getProvider').mockImplementation(async (slug: string) =>
+        slug === 'ldap-linked'
+          ? ({ type: 'ldap', config, authenticate, supportsRedirect: () => false } as any)
+          : realGetProvider(slug)
+      );
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/providers/ldap-linked/login',
+        payload: { username: 'linked', password: 'secret' },
+      });
+
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual(DENIED_WITH_URL);
+      expect(calls).toEqual([
+        { email: 'linked@personal.test', flow: 'provider' },
+        { email: 'linked@guarded.test', flow: 'provider' },
+      ]);
+      expect(await sessionCount()).toBe(0);
+    });
+
+    it('POST /providers/local/login stays refused, with the same answer, without asking the guards', async () => {
+      await createTestUser({ email: 'user@other.test' });
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/providers/local/login',
+        payload: { username: 'user@other.test', email: 'user@other.test', password: 'password123' },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.body).toBe(JSON.stringify({ error: 'Email and password are required' }));
+      expect(calls).toEqual([]);
+      expect(await sessionCount()).toBe(0);
+    });
+
+    async function oidcCallback(email: string, link?: { userId: string }) {
       const config = await insertProvider('oidc', 'oidc-guard');
       const state = `state-${crypto.randomUUID()}`;
       await db
@@ -351,12 +400,19 @@ describe('login guard: with an extension', () => {
           code_verifier: 'verifier',
         })
         .execute();
+      const subject = `sub-${crypto.randomUUID()}`;
+      if (link) {
+        await db
+          .insertInto('user_identities')
+          .values({ user_id: link.userId, provider_id: config.id, provider_user_id: subject, metadata: {} })
+          .execute();
+      }
       const handleCallback = vi.fn().mockResolvedValue({
         success: true,
         email,
         emailVerified: true,
         name: 'Oidc User',
-        providerUserId: `sub-${crypto.randomUUID()}`,
+        providerUserId: subject,
       });
       vi.spyOn(providerRegistry, 'getProviderById').mockResolvedValue({
         type: 'oidc',
@@ -380,6 +436,32 @@ describe('login guard: with an extension', () => {
       expect(calls).toEqual([{ email: 'oidc@guarded.test', flow: 'provider' }]);
       expect(await userByEmail('oidc@guarded.test')).toBeUndefined();
       expect(await sessionCount()).toBe(0);
+    });
+
+    it('OIDC callback: a linked identity of a guarded account is denied whatever email the IdP asserts', async () => {
+      const user = await createTestUser({ email: 'linked@guarded.test', password: null });
+      const errSpy = vi.spyOn(console, 'error');
+      const res = await oidcCallback('linked@personal.test', { userId: user.id });
+      expect(res.statusCode).toBe(302);
+      expect(res.headers.location).toBe(IDP_URL);
+      expect(calls).toEqual([
+        { email: 'linked@personal.test', flow: 'provider' },
+        { email: 'linked@guarded.test', flow: 'provider' },
+      ]);
+      expect(await sessionCount()).toBe(0);
+      expect(errSpy.mock.calls.some((c) => String(c[0]).startsWith('OIDC callback error'))).toBe(false);
+    });
+
+    it('OIDC callback: a denial without redirectUrl goes to the login page and is not logged as an error', async () => {
+      mode = 'bad-url';
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const res = await oidcCallback('oidc@guarded.test');
+      expect(res.statusCode).toBe(302);
+      expect(String(res.headers.location)).toContain(
+        `/login?error=${encodeURIComponent('Sign in with single sign-on to continue')}`
+      );
+      expect(await sessionCount()).toBe(0);
+      expect(errSpy.mock.calls.some((c) => String(c[0]).startsWith('OIDC callback error'))).toBe(false);
     });
 
     it('OIDC callback: other domains still sign in', async () => {
