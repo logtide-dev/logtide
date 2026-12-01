@@ -188,7 +188,7 @@ describe('explore page', () => {
 
   it('adds a group by from a breakdown suggestion and switches to split', async () => {
     render(ExplorePage);
-    const suggestion = await screen.findByRole('button', { name: /resource\.host\.name/ });
+    const suggestion = await screen.findByRole('button', { name: /^host\.name/ });
     await fireEvent.click(suggestion);
     await waitFor(() => expect(h.query).toHaveBeenCalledTimes(2));
     expect(lastRequest().queries[0].groupBy).toEqual([{ scope: 'resource', key: 'host.name' }]);

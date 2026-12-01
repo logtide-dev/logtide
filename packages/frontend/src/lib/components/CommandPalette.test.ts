@@ -113,7 +113,7 @@ describe('CommandPalette', () => {
   it('shows no shortcut chip for combos that are not registered', async () => {
     render(CommandPalette);
     openPalette();
-    await screen.findByText('Metrics');
+    await screen.findByText('Metrics: hosts and services');
     expect(screen.queryByText('G then M')).toBeNull();
   });
 
@@ -121,7 +121,7 @@ describe('CommandPalette', () => {
     shortcutsStore.install();
     render(CommandPalette);
     openPalette();
-    await screen.findByText('Metrics');
+    await screen.findByText('Metrics: hosts and services');
     expect(await screen.findByText('G then M')).toBeInTheDocument();
   });
 
