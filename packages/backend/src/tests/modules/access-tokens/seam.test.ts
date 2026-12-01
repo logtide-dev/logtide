@@ -44,7 +44,7 @@ describe('access token routes on the real server', () => {
     expect(created.statusCode).toBe(201);
     const id = created.json().record.id as string;
 
-    const row = await auditRow('access_token.created', id);
+    const row = await auditRow('accesstoken.created', id);
     expect(row.organization_id).toBe(ctx.organization.id);
     expect(row.user_id).toBe(ctx.user.id);
     expect(row.actor_type).toBe('user');
@@ -52,7 +52,7 @@ describe('access token routes on the real server', () => {
 
     const revoked = await app.inject({ method: 'DELETE', url: `${url}/${id}`, headers });
     expect(revoked.statusCode).toBe(204);
-    const revokedRow = await auditRow('access_token.revoked', id);
+    const revokedRow = await auditRow('accesstoken.revoked', id);
     expect(revokedRow.user_id).toBe(ctx.user.id);
     expect(revokedRow.actor_type).toBe('user');
   });
@@ -66,7 +66,7 @@ describe('access token routes on the real server', () => {
     expect(created.statusCode).toBe(201);
     const id = created.json().record.id as string;
 
-    const row = await auditRow('access_token.created', id);
+    const row = await auditRow('accesstoken.created', id);
     expect(row.organization_id).toBeNull();
     expect(row.user_id).toBe(ctx.user.id);
     expect(row.actor_type).toBe('user');
@@ -74,7 +74,7 @@ describe('access token routes on the real server', () => {
 
     const revoked = await app.inject({ method: 'DELETE', url: `${BASE}/${id}`, headers });
     expect(revoked.statusCode).toBe(204);
-    const revokedRow = await auditRow('access_token.revoked', id);
+    const revokedRow = await auditRow('accesstoken.revoked', id);
     expect(revokedRow.user_id).toBe(ctx.user.id);
     expect(revokedRow.actor_type).toBe('user');
   });

@@ -157,8 +157,8 @@ describe('access token management routes', () => {
       await app.inject({ method: 'DELETE', url: `${BASE}/${record.id}`, headers });
 
       const rows = await db.selectFrom('audit_log').selectAll().where('resource_id', '=', record.id).execute();
-      const created = rows.find((r) => r.action === 'access_token.created');
-      const revoked = rows.find((r) => r.action === 'access_token.revoked');
+      const created = rows.find((r) => r.action === 'accesstoken.created');
+      const revoked = rows.find((r) => r.action === 'accesstoken.revoked');
       expect(created).toBeDefined();
       expect(revoked).toBeDefined();
       expect(created!.resource_type).toBe('access_token');
@@ -326,8 +326,8 @@ describe('access token management routes', () => {
       await app.inject({ method: 'DELETE', url: orgUrl(orgId, `/${record.id}`), headers });
 
       const rows = await db.selectFrom('audit_log').selectAll().where('resource_id', '=', record.id).execute();
-      const created = rows.find((r) => r.action === 'access_token.created');
-      const revoked = rows.find((r) => r.action === 'access_token.revoked');
+      const created = rows.find((r) => r.action === 'accesstoken.created');
+      const revoked = rows.find((r) => r.action === 'accesstoken.revoked');
       expect(created?.organization_id).toBe(orgId);
       expect(revoked?.organization_id).toBe(orgId);
       expect(created?.metadata).toMatchObject({ ownerType: 'organization', allProjects: true, projectCount: 0 });

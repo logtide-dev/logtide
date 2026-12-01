@@ -148,7 +148,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
       });
 
       await auditLogService.record({
-        action: 'access_token.created',
+        action: 'accesstoken.created',
         target: { type: 'access_token', id: record.id },
         organizationId: null,
         metadata: auditMetadata(input.name, 'user', input),
@@ -167,7 +167,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
       if (!revoked) return reply.status(404).send({ error: 'Access token not found' });
 
       await auditLogService.record({
-        action: 'access_token.revoked',
+        action: 'accesstoken.revoked',
         target: { type: 'access_token', id },
         organizationId: null,
         metadata: { ownerType: 'user' },
@@ -227,7 +227,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
       });
 
       await auditLogService.record({
-        action: 'access_token.created',
+        action: 'accesstoken.created',
         target: { type: 'access_token', id: result.record.id },
         organizationId,
         metadata: auditMetadata(input.name, 'organization', input),
@@ -248,7 +248,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
       if (!revoked) return reply.status(404).send({ error: 'Access token not found' });
 
       await auditLogService.record({
-        action: 'access_token.revoked',
+        action: 'accesstoken.revoked',
         target: { type: 'access_token', id },
         organizationId,
         metadata: { ownerType: 'organization' },
