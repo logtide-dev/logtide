@@ -190,32 +190,82 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     return { headers: { authorization: `Bearer ${token}` } as Headers, token, id: record.id };
   }
 
+  interface CallRecord {
+    tool: string;
+    selector: string | undefined;
+    seed: ProjectSeed | null;
+    isError: boolean;
+    text: string;
+  }
+
   /**
    * Calls every tool against every project selector (none, each seeded project,
-   * a random uuid) and with each seeded log and trace id; returns all response texts.
+   * a random uuid) and with each seeded log and trace id. Every call is checked
+   * on its own: a call inside `reach` must succeed and return its own tool's
+   * marker, a call outside it must fail. Returns all response texts, for the
+   * caller's absence checks.
    */
-  async function battery(headers: Headers, t: Tenants): Promise<string> {
+  async function battery(headers: Headers, t: Tenants, reach: ProjectSeed[]): Promise<string> {
     const selectors: Array<string | undefined> = [undefined, t.A1.id, t.A2.id, t.B1.id, randomUUID()];
-    const texts: string[] = [];
-    const run = async (name: string, args: Record<string, unknown>) => {
-      texts.push((await call(headers, name, args)).text);
+    const records: CallRecord[] = [];
+    const run = async (tool: string, selector: string | undefined, seed: ProjectSeed | null, args: Record<string, unknown>) => {
+      const r = await call(headers, tool, { ...(selector === undefined ? {} : { projectId: selector }), ...args });
+      records.push({ tool, selector, seed, isError: r.isError, text: r.text });
     };
-    for (const projectId of selectors) {
-      const p = projectId === undefined ? {} : { projectId };
-      await run('search_logs', { ...p, from: FROM });
-      await run('list_services', p);
-      await run('top_errors', p);
-      await run('search_traces', { ...p, from: FROM });
-      await run('list_alert_rules', p);
-      await run('get_alert_history', p);
+    for (const selector of selectors) {
+      await run('search_logs', selector, null, { from: FROM });
+      await run('list_services', selector, null, {});
+      await run('top_errors', selector, null, {});
+      await run('search_traces', selector, null, { from: FROM });
+      await run('list_alert_rules', selector, null, {});
+      await run('get_alert_history', selector, null, {});
       for (const seed of [t.A1, t.A2, t.B1]) {
-        await run('get_log', { ...p, logId: seed.logId });
-        await run('get_log_context', { ...p, logId: seed.logId });
-        await run('get_trace', { ...p, traceId: seed.traceId });
+        await run('get_log', selector, seed, { logId: seed.logId });
+        await run('get_log_context', selector, seed, { logId: seed.logId });
+        await run('get_trace', selector, seed, { traceId: seed.traceId });
       }
     }
-    texts.push((await call(headers, 'list_projects')).text);
-    return texts.join('\n');
+
+    const reachIds = new Set(reach.map((p) => p.id));
+    for (const r of records) {
+      const label = `${r.tool} selector=${r.selector ?? 'none'} seed=${r.seed?.key ?? '-'}`;
+      // Without a projectId a credential reaching exactly one project uses it; alert tools span all reachable.
+      const effective = r.selector !== undefined ? r.selector : reach.length === 1 ? reach[0].id : undefined;
+      const project = reach.find((p) => p.id === effective);
+      const alertSpan = (r.tool === 'list_alert_rules' || r.tool === 'get_alert_history') && r.selector === undefined;
+
+      if (alertSpan) {
+        expect(r.isError, label).toBe(false);
+        for (const p of reach) expect(r.text, label).toContain(p.ruleId);
+        continue;
+      }
+      const inReach = project !== undefined && reachIds.has(project.id) && (r.seed === null || r.seed.id === project.id);
+      expect(r.isError, `${label}: ${r.text.slice(0, 200)}`).toBe(!inReach);
+      if (!inReach || project === undefined) continue;
+
+      const key = project.key;
+      const own: Record<string, string> = {
+        search_logs: `ZZLOG${key}`,
+        list_services: `ZZSVC${key}`,
+        top_errors: `ZZLOG${key}`,
+        search_traces: `ZZOP${key}`,
+        list_alert_rules: project.ruleId,
+        get_alert_history: project.ruleId,
+        get_log: `ZZLOG${key}`,
+        get_trace: `ZZTRCSVC${key}`,
+      };
+      if (r.tool === 'get_log_context') {
+        expect(r.text, label).toMatch(new RegExp(`ZZ(TRACE)?LOG${key}`));
+      } else {
+        expect(r.text, label).toContain(own[r.tool]);
+      }
+    }
+
+    const projects = await call(headers, 'list_projects');
+    expect(projects.isError).toBe(false);
+    expect(ids(projects.data.projects)).toEqual(reach.map((p) => p.id).sort());
+    for (const p of reach) expect(projects.text).toContain(`ZZPROJ${p.key}`);
+    return [...records.map((r) => r.text), projects.text].join('\n');
   }
 
   function expectNoMarkers(text: string, forbidden: string[]) {
@@ -230,8 +280,12 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     expect(text).not.toContain('.example.com/h');
   }
 
-  /** A project that exists but is out of reach answers exactly like one that does not exist. */
-  async function expectIndistinguishableFromUnknown(headers: Headers, unreachable: ProjectSeed[]) {
+  /**
+   * A project that exists but is out of reach answers exactly like one that does
+   * not exist. Each tool also gets one in-reach call with the same arguments
+   * (against `control`), so a failure of argument validation cannot pass for isolation.
+   */
+  async function expectIndistinguishableFromUnknown(headers: Headers, unreachable: ProjectSeed[], control: ProjectSeed) {
     const tools: Array<[string, (p: ProjectSeed) => Record<string, unknown>]> = [
       ['search_logs', () => ({})],
       ['list_services', () => ({})],
@@ -243,6 +297,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['get_log_context', (p) => ({ logId: p.logId })],
       ['get_trace', (p) => ({ traceId: p.traceId })],
     ];
+    for (const [name, extra] of tools) {
+      const ok = await call(headers, name, { projectId: control.id, ...extra(control) });
+      expect(ok.isError, `${name} control on ${control.key}: ${ok.text}`).toBe(false);
+    }
     for (const seed of unreachable) {
       for (const [name, extra] of tools) {
         const foreign = await call(headers, name, { projectId: seed.id, ...extra(seed) });
@@ -260,18 +318,14 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   describe('full API key of A1', () => {
     it('reaches only A1: no marker of A2, B1 or the B organization-wide rule', async () => {
       const t = await seedTenants();
-      const text = await battery({ 'x-api-key': t.A1.apiKey }, t);
-      // The battery really reads data, so the absence checks below are meaningful.
-      expect(text).toContain('ZZLOGA1');
-      expect(text).toContain('ZZTRCSVCA1');
-      expect(text).toContain('ZZRULEA1');
+      const text = await battery({ 'x-api-key': t.A1.apiKey }, t, [t.A1]);
       expectNoMarkers(text, [...t.A2.markers, ...t.B1.markers, ...t.orgB.orgWideMarkers]);
       expectNoWebhooks(text);
     });
 
     it('answers a foreign projectId exactly like a random uuid', async () => {
       const t = await seedTenants();
-      await expectIndistinguishableFromUnknown({ 'x-api-key': t.A1.apiKey }, [t.A2, t.B1]);
+      await expectIndistinguishableFromUnknown({ 'x-api-key': t.A1.apiKey }, [t.A2, t.B1], t.A1);
     });
 
     it('sees the A organization-wide rule with its count redacted, never the B one', async () => {
@@ -283,13 +337,16 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       const wide = history.data.history.find((r: { ruleId: string }) => r.ruleId === t.orgA.orgWideRuleId);
       expect(wide.valueRedacted).toBe(true);
       expect(wide.value).toBeNull();
-      expect(history.text).not.toContain('777');
+      expect(history.data.history.map((r: { value: number | null }) => r.value)).not.toContain(777);
       expect(history.text).not.toContain(t.orgB.orgWideRuleId);
     });
 
     it('get_log with a log id of A2 and projectId A1 is not found', async () => {
       const t = await seedTenants();
       const h = { 'x-api-key': t.A1.apiKey };
+      const own = await call(h, 'get_log', { projectId: t.A1.id, logId: t.A1.logId });
+      expect(own.isError).toBe(false);
+      expect(own.text).toContain('ZZLOGA1');
       const log = await call(h, 'get_log', { projectId: t.A1.id, logId: t.A2.logId });
       expect(log.isError).toBe(true);
       expect(log.text).not.toContain('ZZLOGA2');
@@ -300,7 +357,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
 
     it('get_trace with a trace id of B1 and no projectId is not found', async () => {
       const t = await seedTenants();
-      const r = await call({ 'x-api-key': t.A1.apiKey }, 'get_trace', { traceId: t.B1.traceId });
+      const h = { 'x-api-key': t.A1.apiKey };
+      const own = await call(h, 'get_trace', { traceId: t.A1.traceId });
+      expect(own.isError).toBe(false);
+      expect(own.text).toContain('ZZTRCSVCA1');
+      const r = await call(h, 'get_trace', { traceId: t.B1.traceId });
       expect(r.isError).toBe(true);
       expectNoMarkers(r.text, t.B1.markers);
     });
@@ -310,11 +371,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     it('reaches only A1', async () => {
       const t = await seedTenants();
       const { headers } = await orgToken(t.orgA.id, t.orgA.ownerId, { projectIds: [t.A1.id] });
-      const text = await battery(headers, t);
-      expect(text).toContain('ZZLOGA1');
+      const text = await battery(headers, t, [t.A1]);
       expectNoMarkers(text, [...t.A2.markers, ...t.B1.markers, ...t.orgB.orgWideMarkers]);
       expectNoWebhooks(text);
-      await expectIndistinguishableFromUnknown(headers, [t.A2, t.B1]);
+      await expectIndistinguishableFromUnknown(headers, [t.A2, t.B1], t.A1);
     });
 
     it('sees the organization-wide rule redacted and never B rules', async () => {
@@ -344,12 +404,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     it('reaches A1 and A2 and nothing of B', async () => {
       const t = await seedTenants();
       const { headers } = await orgToken(t.orgA.id, t.orgA.ownerId, { allProjects: true });
-      const text = await battery(headers, t);
-      expect(text).toContain('ZZLOGA1');
-      expect(text).toContain('ZZLOGA2');
+      const text = await battery(headers, t, [t.A1, t.A2]);
       expectNoMarkers(text, [...t.B1.markers, ...t.orgB.orgWideMarkers]);
       expectNoWebhooks(text);
-      await expectIndistinguishableFromUnknown(headers, [t.B1]);
+      await expectIndistinguishableFromUnknown(headers, [t.B1], t.A2);
     });
 
     it('sees the organization-wide history value unredacted', async () => {
@@ -398,25 +456,26 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       expect(denied.isError).toBe(true);
       expect(denied.text).not.toContain('ZZLOGB1');
 
-      const text = await battery(headers, t);
+      const text = await battery(headers, t, [t.A1, t.A2]);
       expectNoMarkers(text, [...t.B1.markers, ...t.orgB.orgWideMarkers]);
-      await expectIndistinguishableFromUnknown(headers, [t.B1]);
+      expectNoWebhooks(text);
+      await expectIndistinguishableFromUnknown(headers, [t.B1], t.A1);
     });
 
     it('a personal token limited to A1 reaches nothing else, even where the user is a member', async () => {
       const t = await seedTenants();
       const user = await memberOfBoth(t);
       const { headers } = await personalToken(user.id, { allProjects: false, projectIds: [t.A1.id] });
-      const text = await battery(headers, t);
-      expect(text).toContain('ZZLOGA1');
-      expectNoMarkers(text, [...t.A2.markers, ...t.B1.markers]);
+      const text = await battery(headers, t, [t.A1]);
+      expectNoMarkers(text, [...t.A2.markers, ...t.B1.markers, ...t.orgB.orgWideMarkers]);
+      expectNoWebhooks(text);
     });
 
     it('a user who is a member of neither organization reaches nothing', async () => {
       const t = await seedTenants();
       const stranger = await createTestUser({ email: `stranger-${randomUUID()}@example.com` });
       const { headers } = await personalToken(stranger.id, { allProjects: true });
-      const text = await battery(headers, t);
+      const text = await battery(headers, t, []);
       expectNoMarkers(text, [
         ...t.A1.markers, ...t.A2.markers, ...t.B1.markers, ...t.orgA.orgWideMarkers, ...t.orgB.orgWideMarkers,
       ]);
@@ -497,8 +556,13 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       expect((await post(headers, listBody)).statusCode).toBe(401);
     });
 
-    it('an expired token gets 401', async () => {
+    it('an expired token gets 401, the same token with a future expiry gets 200', async () => {
       const t = await seedTenants();
+      const live = await orgToken(t.orgA.id, t.orgA.ownerId, {
+        allProjects: true,
+        expiresAt: new Date(Date.now() + 3_600_000),
+      });
+      expect((await post(live.headers, listBody)).statusCode).toBe(200);
       const { headers } = await orgToken(t.orgA.id, t.orgA.ownerId, {
         allProjects: true,
         expiresAt: new Date(Date.now() - 60_000),
@@ -523,6 +587,15 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   // ------------------------------------------------------------- scopes / REST
 
   describe('scopes and surfaces', () => {
+    it('a token with the traces scope gets data from search_traces', async () => {
+      const t = await seedTenants();
+      const { headers } = await orgToken(t.orgA.id, t.orgA.ownerId, { projectIds: [t.A1.id], scopes: ['traces'] });
+      const r = await call(headers, 'search_traces', { from: FROM });
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain('ZZOPA1');
+      expectNoMarkers(r.text, [...t.A2.markers, ...t.B1.markers]);
+    });
+
     it('a logs-only token calling the trace and alert tools by name gets errors and no data', async () => {
       const t = await seedTenants();
       const { headers } = await orgToken(t.orgA.id, t.orgA.ownerId, { allProjects: true, scopes: ['logs'] });
@@ -540,6 +613,13 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     it('an access token sent to a REST endpoint gets 401', async () => {
       const t = await seedTenants();
       const { token } = await orgToken(t.orgA.id, t.orgA.ownerId, { allProjects: true });
+      // Control: the same REST call works with a project API key.
+      const ok = await app.inject({
+        method: 'GET',
+        url: `/api/v1/logs?projectId=${t.A1.id}`,
+        headers: { 'x-api-key': t.A1.apiKey },
+      });
+      expect(ok.statusCode).toBe(200);
       for (const headers of [{ authorization: `Bearer ${token}` }, { 'x-api-key': token }]) {
         const res = await app.inject({ method: 'GET', url: `/api/v1/logs?projectId=${t.A1.id}`, headers });
         expect(res.statusCode).toBe(401);
