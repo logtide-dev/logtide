@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { queryService, LogNotFoundError } from '../../query/service.js';
 import { LogQueryError } from '../../query/build-log-filter.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { runTool, truncateLog } from '../output.js';
+import { inProject, runTool, truncateLog } from '../output.js';
 
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -29,7 +30,7 @@ export function resolveTimeRange(from: string | undefined, to: string | undefine
 
 const LEVELS = ['debug', 'info', 'warn', 'error', 'critical'] as const;
 
-export function registerLogTools(server: McpServer, ctx: McpAccessContext): void {
+export function registerLogTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.scopes.has('logs')) return;
 
   server.registerTool(
@@ -62,7 +63,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
         const range = resolveTimeRange(args.from, args.to);
         let result;
         try {
-          result = await queryService.queryLogs({
+          result = await inProject(base, project, () => queryService.queryLogs({
             projectId: project.id,
             q: args.query,
             service: args.service,
@@ -72,7 +73,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
             to: range.to,
             limit: args.limit,
             cursor: args.cursor,
-          });
+          }));
         } catch (err) {
           if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
           throw err;
@@ -99,7 +100,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
       runTool('get_log', async () => {
         requireScope(ctx, 'logs');
         const project = pickProject(ctx, args.projectId);
-        const log = await queryService.getLogById(args.logId, project.id);
+        const log = await inProject(base, project, () => queryService.getLogById(args.logId, project.id));
         if (!log) throw new McpToolError('Log not found');
         return log;
       }),
@@ -124,13 +125,15 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
         requireScope(ctx, 'logs');
         const project = pickProject(ctx, args.projectId);
         try {
-          const context = await queryService.getLogContext({
-            projectId: project.id,
-            time: new Date(),
-            logId: args.logId,
-            before: args.before,
-            after: args.after,
-          });
+          const context = await inProject(base, project, () =>
+            queryService.getLogContext({
+              projectId: project.id,
+              time: new Date(),
+              logId: args.logId,
+              before: args.before,
+              after: args.after,
+            }),
+          );
           return {
             before: context.before.map(truncateLog),
             current: context.current ? truncateLog(context.current) : null,
@@ -156,7 +159,9 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
         requireScope(ctx, 'logs');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        return { services: await queryService.getDistinctServices(project.id, range.from, range.to) };
+        return {
+          services: await inProject(base, project, () => queryService.getDistinctServices(project.id, range.from, range.to)),
+        };
       }),
   );
 
@@ -179,7 +184,9 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext): void
         requireScope(ctx, 'logs');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        return { errors: await queryService.getTopErrors(project.id, args.limit, range.from, range.to) };
+        return {
+          errors: await inProject(base, project, () => queryService.getTopErrors(project.id, args.limit, range.from, range.to)),
+        };
       }),
   );
 }

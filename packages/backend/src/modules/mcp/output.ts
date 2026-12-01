@@ -1,3 +1,4 @@
+import { context, type RequestContext } from '@logtide/shared/context';
 import { McpToolError } from './access-context.js';
 
 export const MAX_MESSAGE_CHARS = 2000;
@@ -32,6 +33,24 @@ export function truncateLog<T extends { message: string; metadata?: unknown }>(l
     out.metadata = { _truncated: true, keys: Object.keys(metadata as object) };
   }
   return out;
+}
+
+/**
+ * Runs a read inside the request context of one project, so services and
+ * extension hooks (beforeQuery) see the same organization and project as on
+ * a REST request.
+ */
+export function inProject<T>(
+  base: RequestContext,
+  project: { id: string; organizationId: string },
+  fn: () => Promise<T>,
+): Promise<T> {
+  return context.run({ ...base, organizationId: project.organizationId, projectId: project.id }, fn);
+}
+
+/** Same, for a read that spans a whole organization rather than one project. */
+export function inOrganization<T>(base: RequestContext, organizationId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run({ ...base, organizationId, projectId: null }, fn);
 }
 
 /**

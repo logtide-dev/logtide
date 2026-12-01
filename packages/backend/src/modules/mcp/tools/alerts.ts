@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { alertsService } from '../../alerts/service.js';
 import { pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
-import { runTool } from '../output.js';
+import { inOrganization, runTool } from '../output.js';
 import { projectIdArg } from './logs.js';
 
 /** Reachable project ids grouped by organization. */
@@ -13,7 +14,7 @@ function projectsByOrganization(projects: { id: string; organizationId: string }
   return byOrg;
 }
 
-export function registerAlertTools(server: McpServer, ctx: McpAccessContext): void {
+export function registerAlertTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.scopes.has('alerts')) return;
 
   server.registerTool(
@@ -36,7 +37,9 @@ export function registerAlertTools(server: McpServer, ctx: McpAccessContext): vo
         const reachable = new Set(scoped.map((p) => p.id));
         const rules = [];
         for (const organizationId of projectsByOrganization(scoped).keys()) {
-          const orgRules = await alertsService.getAlertRules(organizationId, { enabledOnly: args.enabledOnly });
+          const orgRules = await inOrganization(base, organizationId, () =>
+            alertsService.getAlertRules(organizationId, { enabledOnly: args.enabledOnly }),
+          );
           // getAlertRules returns every rule of the organization: keep reachable and organization-wide ones.
           rules.push(...orgRules.filter((r) => r.projectId === null || reachable.has(r.projectId)));
         }
@@ -67,15 +70,17 @@ export function registerAlertTools(server: McpServer, ctx: McpAccessContext): vo
         const rows = [];
         let total = 0;
         for (const [organizationId, projectIds] of byOrg) {
-          const page = await alertsService.getAlertHistoryForProjects({
-            organizationId,
-            projectIds,
-            includeOrgWide: true,
-            ruleId: args.ruleId,
-            // With several organizations the merge happens here, so each one is read from the start.
-            limit: single ? args.limit : args.offset + args.limit,
-            offset: single ? args.offset : 0,
-          });
+          const page = await inOrganization(base, organizationId, () =>
+            alertsService.getAlertHistoryForProjects({
+              organizationId,
+              projectIds,
+              includeOrgWide: true,
+              ruleId: args.ruleId,
+              // With several organizations the merge happens here, so each one is read from the start.
+              limit: single ? args.limit : args.offset + args.limit,
+              offset: single ? args.offset : 0,
+            }),
+          );
           rows.push(...page.history);
           total += page.total;
         }

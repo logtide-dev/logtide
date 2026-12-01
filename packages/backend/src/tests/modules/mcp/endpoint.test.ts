@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
+import { hooks } from '../../../hooks/index.js';
+import { tracesService } from '../../../modules/traces/service.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import {
   truncateAllTables,
@@ -34,6 +36,10 @@ describe('POST /mcp', () => {
   });
   beforeEach(async () => {
     await truncateAllTables();
+  });
+  afterEach(() => {
+    hooks.clear();
+    vi.restoreAllMocks();
   });
 
   async function post(headers: Record<string, string>, payload: unknown) {
@@ -238,6 +244,59 @@ describe('POST /mcp', () => {
     });
   });
 
+
+  describe('request context', () => {
+    it('hands the project organization to beforeQuery hooks', async () => {
+      const ctx = await createTestContext();
+      const seen: Array<{ organizationId: string | null; projectIds: string[] }> = [];
+      hooks.register('beforeQuery', (hookCtx) => {
+        seen.push({ organizationId: hookCtx.organizationId, projectIds: hookCtx.projectIds });
+      });
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'search_logs', {});
+      expect(r.isError).toBe(false);
+      expect(seen).toEqual([{ organizationId: ctx.organization.id, projectIds: [ctx.project.id] }]);
+    });
+
+    it('writes CORS headers on a /mcp response for an allowed origin', async () => {
+      const ctx = await createTestContext();
+      const res = await post(
+        { ...keyHeaders(ctx.apiKey.plainKey), origin: 'https://agent.example.com' },
+        { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      );
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['access-control-allow-origin']).toBe('https://agent.example.com');
+    });
+  });
+
+  describe('isolation', () => {
+    it('get_log and get_log_context do not read a log of another project', async () => {
+      const ctx = await createTestContext();
+      const other = await createTestContext();
+      const foreign = await createTestLog({ projectId: other.project.id, message: 'foreign-secret' });
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const log = await call(h, 'get_log', { projectId: ctx.project.id, logId: foreign.id });
+      expect(log.isError).toBe(true);
+      expect(log.text).not.toContain('foreign-secret');
+      const around = await call(h, 'get_log_context', { projectId: ctx.project.id, logId: foreign.id });
+      expect(around.isError).toBe(true);
+      expect(around.text).not.toContain('foreign-secret');
+    });
+
+    it('get_alert_history hides history of a rule in an unreachable project of the same organization', async () => {
+      const ctx = await createTestContext();
+      const hidden = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      const visibleRule = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      const hiddenRule = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: hidden.id });
+      await db.insertInto('alert_history').values({ rule_id: visibleRule.id, triggered_at: new Date(), log_count: 1 }).execute();
+      await db.insertInto('alert_history').values({ rule_id: hiddenRule.id, triggered_at: new Date(), log_count: 2 }).execute();
+      const headers = await tokenHeaders(ctx, { scopes: ['alerts'], allProjects: false, projectIds: [ctx.project.id] });
+      const all = await call(headers, 'get_alert_history', {});
+      expect(all.data.history.map((h: { ruleId: string }) => h.ruleId)).toEqual([visibleRule.id]);
+      const byRule = await call(headers, 'get_alert_history', { ruleId: hiddenRule.id });
+      expect(byRule.data.history).toEqual([]);
+    });
+  });
+
   describe('trace tools', () => {
     it('get_trace with a traces-only token returns spans and no logs key', async () => {
       const ctx = await createTestContext();
@@ -261,6 +320,29 @@ describe('POST /mcp', () => {
       await createTestLog({ projectId: ctx.project.id, trace_id: traceId, message: 'in trace' });
       const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_trace', { traceId });
       expect(r.data.logs).toHaveLength(1);
+    });
+
+
+    it('get_trace caps spans at 500 and reports the total', async () => {
+      const ctx = await createTestContext();
+      const traceId = 'd'.repeat(32);
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      const fake = Array.from({ length: 501 }, (_, i) => ({ span_id: String(i), trace_id: traceId }));
+      vi.spyOn(tracesService, 'getTraceSpans').mockResolvedValue(fake as never);
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_trace', { traceId, includeLogs: false });
+      expect(r.data.spans).toHaveLength(500);
+      expect(r.data.spanCount).toBe(501);
+      expect(r.data.spansTruncated).toBe(true);
+    });
+
+    it('get_trace reports spansTruncated false for a small trace', async () => {
+      const ctx = await createTestContext();
+      const traceId = 'e'.repeat(32);
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      await createTestSpan({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_trace', { traceId });
+      expect(r.data.spanCount).toBe(1);
+      expect(r.data.spansTruncated).toBe(false);
     });
 
     it('search_traces lists seeded traces', async () => {

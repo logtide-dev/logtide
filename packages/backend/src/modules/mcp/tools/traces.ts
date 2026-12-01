@@ -1,12 +1,16 @@
 import { z } from 'zod';
+import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { tracesService } from '../../traces/service.js';
 import { queryService } from '../../query/service.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { runTool, truncateLog } from '../output.js';
+import { inProject, runTool, truncateLog } from '../output.js';
 import { fromArg, projectIdArg, resolveTimeRange, toArg } from './logs.js';
 
-export function registerTraceTools(server: McpServer, ctx: McpAccessContext): void {
+/** Most spans get_trace returns; the rest are reported through spanCount and spansTruncated. */
+export const MAX_TRACE_SPANS = 500;
+
+export function registerTraceTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.scopes.has('traces')) return;
 
   server.registerTool(
@@ -32,16 +36,18 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext): vo
         requireScope(ctx, 'traces');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        return tracesService.listTraces({
-          projectId: project.id,
-          service: args.service,
-          error: args.errorsOnly ? true : undefined,
-          minDurationMs: args.minDurationMs,
-          from: range.from,
-          to: range.to,
-          limit: args.limit,
-          offset: args.offset,
-        });
+        return inProject(base, project, () =>
+          tracesService.listTraces({
+            projectId: project.id,
+            service: args.service,
+            error: args.errorsOnly ? true : undefined,
+            minDurationMs: args.minDurationMs,
+            from: range.from,
+            to: range.to,
+            limit: args.limit,
+            offset: args.offset,
+          }),
+        );
       }),
   );
 
@@ -49,7 +55,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext): vo
     'get_trace',
     {
       description:
-        'Get one trace with all its spans (durations in milliseconds). When includeLogs is true and the credential may read logs, ' +
+        'Get one trace with its spans (durations in milliseconds). At most 500 spans are returned: spanCount is the total and spansTruncated tells whether some were left out. When includeLogs is true and the credential may read logs, ' +
         'the logs carrying the trace id are included under "logs" (long messages shortened).',
       inputSchema: {
         projectId: projectIdArg,
@@ -65,15 +71,22 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext): vo
       runTool('get_trace', async () => {
         requireScope(ctx, 'traces');
         const project = pickProject(ctx, args.projectId);
-        const trace = await tracesService.getTrace(args.traceId, project.id);
-        if (!trace) throw new McpToolError('Trace not found');
-        const spans = await tracesService.getTraceSpans(args.traceId, project.id);
-        const out: Record<string, unknown> = { trace, spans };
-        if (args.includeLogs && ctx.scopes.has('logs')) {
-          const logs = await queryService.getLogsByTraceId(project.id, args.traceId);
-          out.logs = logs.map(truncateLog);
-        }
-        return out;
+        return inProject(base, project, async () => {
+          const trace = await tracesService.getTrace(args.traceId, project.id);
+          if (!trace) throw new McpToolError('Trace not found');
+          const spans = await tracesService.getTraceSpans(args.traceId, project.id);
+          const out: Record<string, unknown> = {
+            trace,
+            spans: spans.slice(0, MAX_TRACE_SPANS),
+            spanCount: spans.length,
+            spansTruncated: spans.length > MAX_TRACE_SPANS,
+          };
+          if (args.includeLogs && ctx.scopes.has('logs')) {
+            const logs = await queryService.getLogsByTraceId(project.id, args.traceId);
+            out.logs = logs.map(truncateLog);
+          }
+          return out;
+        });
       }),
   );
 }

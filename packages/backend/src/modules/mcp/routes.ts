@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
+import { context, type Actor, type RequestContext } from '@logtide/shared/context';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { resolveMcpCredential } from './access-context.js';
 import { buildMcpServer } from './server.js';
@@ -27,7 +28,21 @@ export const mcpRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     // Stateless: a fresh server and transport per request, closed when the response ends.
-    const server = buildMcpServer(auth.context);
+    const actor: Actor =
+      auth.context.credential === 'api_key'
+        ? { type: 'apiKey', id: auth.context.credentialId, apiKeyType: 'full' }
+        : { type: 'system', id: null };
+    const userAgent = request.headers['user-agent'];
+    const base: RequestContext = {
+      requestId: request.id,
+      origin: 'http',
+      actor,
+      organizationId: null,
+      projectId: null,
+      ip: request.ip,
+      userAgent: typeof userAgent === 'string' ? userAgent : undefined,
+    };
+    const server = buildMcpServer(auth.context, base);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -38,9 +53,13 @@ export const mcpRoutes: FastifyPluginAsync = async (fastify) => {
     });
 
     await server.connect(transport);
+    // Headers set by earlier hooks (CORS) live on the reply object, which hijack bypasses.
+    for (const [name, value] of Object.entries(reply.getHeaders())) {
+      if (value !== undefined) reply.raw.setHeader(name, value);
+    }
     reply.hijack();
     try {
-      await transport.handleRequest(request.raw, reply.raw, request.body);
+      await context.run(base, () => transport.handleRequest(request.raw, reply.raw, request.body));
     } catch (err) {
       request.log.error({ err }, 'MCP request failed');
       if (!reply.raw.headersSent) {

@@ -1,6 +1,7 @@
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { RequestContext } from '@logtide/shared/context';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { McpAccessContext } from './access-context.js';
 import { registerProjectTools } from './tools/projects.js';
@@ -13,7 +14,11 @@ const packageVersion: string = JSON.parse(
 ).version;
 
 /** A fresh MCP server exposing only the tools this context's data kinds allow. */
-export function buildMcpServer(ctx: McpAccessContext): McpServer {
+/**
+ * `base` is the request context of the HTTP call; each tool narrows it to the
+ * organization and project it reads.
+ */
+export function buildMcpServer(ctx: McpAccessContext, base: RequestContext): McpServer {
   const server = new McpServer(
     { name: 'logtide', version: packageVersion },
     {
@@ -23,8 +28,8 @@ export function buildMcpServer(ctx: McpAccessContext): McpServer {
     },
   );
   registerProjectTools(server, ctx);
-  registerLogTools(server, ctx);
-  registerTraceTools(server, ctx);
-  registerAlertTools(server, ctx);
+  registerLogTools(server, ctx, base);
+  registerTraceTools(server, ctx, base);
+  registerAlertTools(server, ctx, base);
   return server;
 }
