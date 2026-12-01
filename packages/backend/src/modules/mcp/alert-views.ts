@@ -1,0 +1,111 @@
+import { metricAlertTarget } from '@logtide/shared';
+import type { AlertHistoryRowWithOrg, AlertRule } from '../alerts/service.js';
+import type { McpAccessContext } from './access-context.js';
+
+// Views are built field by field: alert delivery settings (webhookUrl,
+// emailRecipients), metadata filters, baseline/metric metadata and delivery
+// errors are never copied, so adding a column to a source type cannot leak it.
+
+export interface McpAlertRuleView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  alertType: string;
+  scope: 'project' | 'organization';
+  projectId: string | null;
+  projectName: string | null;
+  condition: {
+    service: string | null;
+    level: string[] | null;
+    threshold: number | null;
+    timeWindowMinutes: number | null;
+    query: string | null;
+    metric: {
+      metricName: string | null;
+      aggregation: string | null;
+      operator: string;
+      threshold: number;
+    } | null;
+  };
+  state: string;
+  lastTriggeredAt: string | null;
+  snoozedUntil: string | null;
+}
+
+export interface McpAlertHistoryView {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  scope: 'project' | 'organization';
+  projectId: string | null;
+  triggeredAt: string;
+  threshold: number | null;
+  value: number | null;
+  valueRedacted: boolean;
+}
+
+function iso(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
+function metricCondition(rule: AlertRule): McpAlertRuleView['condition']['metric'] {
+  const config = rule.metricConfig;
+  if (!config) return null;
+  const target = metricAlertTarget(config.query);
+  let metricName: string | null = null;
+  let aggregation: string | null = null;
+  if (target?.kind === 'query') {
+    const spec = config.query.queries.find((q) => q.id === target.id);
+    metricName = spec?.metricName ?? null;
+    aggregation = spec?.aggregation ?? null;
+  } else if (target?.kind === 'formula') {
+    metricName = config.query.formulas.find((f) => f.id === target.id)?.expression ?? null;
+  }
+  return { metricName, aggregation, operator: config.condition, threshold: config.threshold };
+}
+
+export function toAlertRuleView(rule: AlertRule, ctx: McpAccessContext): McpAlertRuleView {
+  const metric = metricCondition(rule);
+  const projectName = rule.projectId
+    ? (ctx.projects.find((p) => p.id === rule.projectId)?.name ?? null)
+    : null;
+  return {
+    id: rule.id,
+    name: rule.name,
+    enabled: rule.enabled,
+    alertType: rule.alertType,
+    scope: rule.projectId ? 'project' : 'organization',
+    projectId: rule.projectId,
+    projectName,
+    condition: {
+      service: rule.service ?? null,
+      level: rule.level?.length ? [...rule.level] : null,
+      threshold: metric ? null : rule.threshold,
+      timeWindowMinutes: metric ? null : rule.timeWindow,
+      query: rule.query ?? null,
+      metric,
+    },
+    state: rule.state,
+    lastTriggeredAt: iso(rule.lastTriggeredAt),
+    snoozedUntil: iso(rule.snoozedUntil),
+  };
+}
+
+export function toAlertHistoryView(row: AlertHistoryRowWithOrg, ctx: McpAccessContext): McpAlertHistoryView {
+  const orgWide = row.projectId === null;
+  // An org-wide count aggregates logs of every project of the organization,
+  // so it is only shown to a context that reaches all of them.
+  const redacted = orgWide && !ctx.fullOrganizations.has(row.organizationId);
+  return {
+    id: row.id,
+    ruleId: row.ruleId,
+    ruleName: row.ruleName,
+    scope: orgWide ? 'organization' : 'project',
+    projectId: row.projectId,
+    triggeredAt: iso(row.triggeredAt) as string,
+    threshold: row.threshold ?? null,
+    value: redacted ? null : row.logCount,
+    valueRedacted: redacted,
+  };
+}

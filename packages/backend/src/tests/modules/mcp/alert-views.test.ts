@@ -1,0 +1,179 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { db } from '../../../database/index.js';
+import { createTestContext, createTestAlertRule, createTestProject } from '../../helpers/factories.js';
+import { alertsService, type AlertRule } from '../../../modules/alerts/service.js';
+import type { McpAccessContext } from '../../../modules/mcp/access-context.js';
+import { toAlertRuleView, toAlertHistoryView } from '../../../modules/mcp/alert-views.js';
+
+function ctx(over: Partial<McpAccessContext> = {}): McpAccessContext {
+  return {
+    credential: 'access_token',
+    credentialId: 'cred',
+    projects: [],
+    scopes: new Set(['alerts']),
+    fullOrganizations: new Set(),
+    ...over,
+  };
+}
+
+function rule(over: Partial<AlertRule> = {}): AlertRule {
+  return {
+    id: 'r1', organizationId: 'org1', projectId: 'p1', name: 'High errors', enabled: true,
+    service: 'api', level: ['error'], threshold: 10, timeWindow: 5, alertType: 'threshold',
+    baselineType: null, deviationMultiplier: null, minBaselineValue: null, cooldownMinutes: null,
+    sustainedMinutes: null,
+    emailRecipients: ['secret-person@example.com'],
+    webhookUrl: 'https://hooks.example.com/SECRET-TOKEN',
+    metadataFilters: [{ key: 'tenant', operator: 'eq', value: 'hidden-filter-value' }] as any,
+    query: null, state: 'ok', lastTriggeredAt: new Date('2026-01-02T03:04:05Z'), lastEvaluatedAt: null,
+    lastNotifiedAt: null, snoozedUntil: null, renotifyMinutes: null, metricConfig: null,
+    createdAt: new Date(), updatedAt: new Date(),
+    ...over,
+  };
+}
+
+describe('toAlertRuleView', () => {
+  it('never exposes delivery secrets or filters', () => {
+    const view = toAlertRuleView(rule(), ctx({ projects: [{ id: 'p1', name: 'Proj', organizationId: 'org1' }] }));
+    const json = JSON.stringify(view);
+    expect(json).not.toContain('secret-person@example.com');
+    expect(json).not.toContain('SECRET-TOKEN');
+    expect(json).not.toContain('hidden-filter-value');
+    expect(json).not.toMatch(/webhookUrl|emailRecipients|metadataFilters/);
+    expect(view.projectName).toBe('Proj');
+    expect(view.scope).toBe('project');
+    expect(view.lastTriggeredAt).toBe('2026-01-02T03:04:05.000Z');
+    expect(view.condition.timeWindowMinutes).toBe(5);
+  });
+
+  it('reduces a metric config to name, aggregation, operator and threshold', () => {
+    const view = toAlertRuleView(
+      rule({
+        alertType: 'metric',
+        metricConfig: {
+          query: {
+            projectIds: ['p1'],
+            queries: [{ id: 'A', metricName: 'system.cpu', aggregation: 'avg', filters: [{ secret: 'x' }], groupBy: [] }],
+            formulas: [],
+          },
+          condition: 'above', threshold: 90, window: '5m', forEvaluations: 3, severity: 'high',
+        } as any,
+      }),
+      ctx(),
+    );
+    expect(view.condition.metric).toEqual({
+      metricName: 'system.cpu', aggregation: 'avg', operator: 'above', threshold: 90,
+    });
+    expect(JSON.stringify(view)).not.toContain('"secret"');
+  });
+
+  it('marks org-wide rules', () => {
+    const view = toAlertRuleView(rule({ projectId: null }), ctx());
+    expect(view.scope).toBe('organization');
+    expect(view.projectId).toBeNull();
+    expect(view.projectName).toBeNull();
+  });
+});
+
+describe('toAlertHistoryView', () => {
+  const row = (projectId: string | null) => ({
+    id: 'h1', ruleId: 'r1', ruleName: 'High errors', projectId, projectName: null,
+    triggeredAt: new Date('2026-01-02T03:04:05Z'), logCount: 42, baselineMetadata: null,
+    notified: true, error: 'smtp boom', threshold: 10, timeWindow: 5, service: null, level: ['error'],
+    alertType: 'threshold', metricMetadata: null, query: null, metadataFilters: [],
+    organizationId: 'org1',
+  }) as any;
+
+  it('redacts the count of org-wide rows without full organization reach', () => {
+    const v = toAlertHistoryView(row(null), ctx());
+    expect(v).toMatchObject({ scope: 'organization', value: null, valueRedacted: true });
+    expect(JSON.stringify(v)).not.toContain('smtp boom');
+  });
+
+  it('keeps the count of org-wide rows with full reach', () => {
+    const v = toAlertHistoryView(row(null), ctx({ fullOrganizations: new Set(['org1']) }));
+    expect(v).toMatchObject({ value: 42, valueRedacted: false });
+  });
+
+  it('always carries the count of project rows', () => {
+    const v = toAlertHistoryView(row('p1'), ctx());
+    expect(v).toMatchObject({ scope: 'project', value: 42, valueRedacted: false, projectId: 'p1' });
+  });
+});
+
+describe('alertsService.getAlertHistoryForProjects', () => {
+  beforeEach(async () => {
+    await db.deleteFrom('alert_history').execute();
+    await db.deleteFrom('alert_rules').execute();
+  });
+
+  async function seed() {
+    const { organization, project: a, user } = await createTestContext();
+    const b = await createTestProject({ organizationId: organization.id, userId: user.id });
+    const c = await createTestProject({ organizationId: organization.id, userId: user.id });
+    const other = await createTestContext();
+    const mk = async (orgId: string, projectId: string | null, name: string, at: number, count: number) => {
+      const r = await createTestAlertRule({ organizationId: orgId, projectId, name });
+      await db.insertInto('alert_history').values({
+        rule_id: r.id, triggered_at: new Date(Date.UTC(2026, 0, 1, 0, at)), log_count: count, notified: true,
+      }).execute();
+      return r;
+    };
+    await mk(organization.id, a.id, 'A', 1, 1);
+    await mk(organization.id, b.id, 'B', 2, 2);
+    await mk(organization.id, null, 'ORG', 3, 3);
+    await mk(organization.id, c.id, 'C', 4, 4);
+    await mk(other.organization.id, null, 'OTHER-ORG', 5, 5);
+    await mk(other.organization.id, other.project.id, 'OTHER-PROJ', 6, 6);
+    return { organization, a, b, c };
+  }
+
+  it('returns only the given projects plus org-wide rows', async () => {
+    const { organization, a, b } = await seed();
+    const res = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [a.id, b.id], includeOrgWide: true, limit: 50, offset: 0,
+    });
+    expect(res.history.map((h) => h.ruleName)).toEqual(['ORG', 'B', 'A']);
+    expect(res.total).toBe(3);
+  });
+
+  it('leaves org-wide rows out when not included', async () => {
+    const { organization, a } = await seed();
+    const res = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [a.id], includeOrgWide: false, limit: 50, offset: 0,
+    });
+    expect(res.history.map((h) => h.ruleName)).toEqual(['A']);
+    expect(res.total).toBe(1);
+  });
+
+  it('returns org-wide rows alone when no projects are given', async () => {
+    const { organization } = await seed();
+    const res = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [], includeOrgWide: true, limit: 50, offset: 0,
+    });
+    expect(res.history.map((h) => h.ruleName)).toEqual(['ORG']);
+  });
+
+  it('returns empty without projects or org-wide', async () => {
+    const { organization } = await seed();
+    const res = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [], includeOrgWide: false, limit: 50, offset: 0,
+    });
+    expect(res).toEqual({ history: [], total: 0 });
+  });
+
+  it('filters by rule and paginates newest first', async () => {
+    const { organization, a, b } = await seed();
+    const page = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [a.id, b.id], includeOrgWide: true, limit: 1, offset: 1,
+    });
+    expect(page.history.map((h) => h.ruleName)).toEqual(['B']);
+    expect(page.total).toBe(3);
+    const ruleId = page.history[0].ruleId;
+    const byRule = await alertsService.getAlertHistoryForProjects({
+      organizationId: organization.id, projectIds: [a.id, b.id], includeOrgWide: true, ruleId, limit: 50, offset: 0,
+    });
+    expect(byRule.history.map((h) => h.ruleName)).toEqual(['B']);
+    expect(byRule.total).toBe(1);
+  });
+});

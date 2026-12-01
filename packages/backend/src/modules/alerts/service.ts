@@ -1,4 +1,4 @@
-import { sql, type Selectable } from 'kysely';
+import { sql, type ExpressionBuilder, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
 import type { LogLevel, MetadataFilter, MetricAlertConfig } from '@logtide/shared';
 import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
@@ -1115,6 +1115,105 @@ export class AlertsService {
   }
 
   /**
+   * Alert history restricted to a set of projects of one organization, plus
+   * (optionally) org-wide rules. Rows carry the rule's organization id so
+   * callers can decide what to redact.
+   */
+  async getAlertHistoryForProjects(params: {
+    organizationId: string;
+    projectIds: string[];
+    includeOrgWide: boolean;
+    ruleId?: string;
+    limit: number;
+    offset: number;
+  }): Promise<{ history: AlertHistoryRowWithOrg[]; total: number }> {
+    if (params.projectIds.length === 0 && !params.includeOrgWide) {
+      return { history: [], total: 0 };
+    }
+
+    const scope = (eb: ExpressionBuilder<any, any>) => {
+      const conditions = [];
+      if (params.projectIds.length > 0) {
+        conditions.push(eb('alert_rules.project_id', 'in', params.projectIds));
+      }
+      if (params.includeOrgWide) conditions.push(eb('alert_rules.project_id', 'is', null));
+      return eb.or(conditions);
+    };
+
+    let query = db
+      .selectFrom('alert_history')
+      .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
+      .leftJoin('projects', 'projects.id', 'alert_rules.project_id')
+      .select([
+        'alert_history.id',
+        'alert_history.rule_id',
+        'alert_rules.organization_id',
+        'alert_rules.name as rule_name',
+        'alert_rules.project_id',
+        'projects.name as project_name',
+        'alert_history.triggered_at',
+        'alert_history.log_count',
+        'alert_history.baseline_metadata',
+        'alert_history.metric_metadata',
+        'alert_history.notified',
+        'alert_history.error',
+        'alert_rules.threshold',
+        'alert_rules.time_window',
+        'alert_rules.service',
+        'alert_rules.level',
+        'alert_rules.alert_type',
+        'alert_rules.query',
+        'alert_rules.metadata_filters',
+      ])
+      .where('alert_rules.organization_id', '=', params.organizationId)
+      .where(scope);
+
+    let totalQuery = db
+      .selectFrom('alert_history')
+      .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
+      .select((eb) => eb.fn.count('alert_history.id').as('count'))
+      .where('alert_rules.organization_id', '=', params.organizationId)
+      .where(scope);
+
+    if (params.ruleId) {
+      query = query.where('alert_history.rule_id', '=', params.ruleId);
+      totalQuery = totalQuery.where('alert_history.rule_id', '=', params.ruleId);
+    }
+
+    const results = await query
+      .orderBy('alert_history.triggered_at', 'desc')
+      .limit(params.limit)
+      .offset(params.offset)
+      .execute();
+    const total = await totalQuery.executeTakeFirst();
+
+    return {
+      history: results.map((row) => ({
+        id: row.id,
+        ruleId: row.rule_id,
+        organizationId: row.organization_id,
+        ruleName: row.rule_name,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        triggeredAt: row.triggered_at,
+        logCount: row.log_count,
+        baselineMetadata: (row as any).baseline_metadata || null,
+        notified: row.notified,
+        error: row.error,
+        threshold: row.threshold,
+        timeWindow: row.time_window,
+        service: row.service,
+        level: row.level,
+        alertType: (row as any).alert_type || 'threshold',
+        metricMetadata: row.metric_metadata ?? null,
+        query: row.query ?? null,
+        metadataFilters: (row.metadata_filters ?? []) as MetadataFilter[],
+      })),
+      total: Number(total?.count || 0),
+    };
+  }
+
+  /**
    * Mark alert as notified
    */
   async markAsNotified(historyId: string, error?: string) {
@@ -1684,3 +1783,9 @@ export class AlertsService {
 }
 
 export const alertsService = new AlertsService();
+
+/** One row of getAlertHistory. */
+export type AlertHistoryRow = Awaited<ReturnType<AlertsService['getAlertHistory']>>['history'][number];
+
+/** A history row plus the organization of its rule. */
+export type AlertHistoryRowWithOrg = AlertHistoryRow & { organizationId: string };
