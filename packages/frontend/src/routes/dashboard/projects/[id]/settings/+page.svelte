@@ -22,6 +22,7 @@
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import McpConfigSnippet from '$lib/components/access-tokens/McpConfigSnippet.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { ConnectSnippets } from '$lib/components/connect';
@@ -51,6 +52,7 @@
   let apiKeys = $state<ApiKey[]>([]);
   let loadingApiKeys = $state(false);
   let showCreateApiKeyDialog = $state(false);
+  let showMcpConfig = $state(false);
   let apiKeyToDelete = $state<ApiKey | null>(null);
   let lastLoadedApiKeysKey = $state<string | null>(null);
   // Full key of the key created in this visit. Memory only: the server never
@@ -556,6 +558,22 @@
     <div id="api-keys" class="scroll-mt-20">
       <SettingsSection title="API keys" description="Manage API keys for sending data to this project">
         <div class="space-y-4">
+          <div class="space-y-2">
+            <p class="text-sm text-muted-foreground">
+              Full-access keys can also be used by AI agents through the MCP endpoint.
+              <button
+                type="button"
+                class="underline underline-offset-2 hover:text-foreground"
+                aria-expanded={showMcpConfig}
+                onclick={() => (showMcpConfig = !showMcpConfig)}
+              >
+                {showMcpConfig ? "Hide MCP configuration" : "Show MCP configuration"}
+              </button>
+            </p>
+            {#if showMcpConfig}
+              <McpConfigSnippet />
+            {/if}
+          </div>
           <div class="flex justify-end">
             <Button onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
               <Plus class="h-4 w-4" aria-hidden="true" />
