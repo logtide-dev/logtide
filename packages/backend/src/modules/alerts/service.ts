@@ -1,4 +1,4 @@
-import { sql, type ExpressionBuilder, type Selectable } from 'kysely';
+import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
 import type { LogLevel, MetadataFilter, MetricAlertConfig } from '@logtide/shared';
 import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
@@ -8,6 +8,7 @@ import type {
   AlertRuleState,
   BaselineType,
   BaselineMetadata,
+  Database,
 } from '../../database/types.js';
 import { baselineCalculator } from './baseline-calculator.js';
 import {
@@ -1131,8 +1132,8 @@ export class AlertsService {
       return { history: [], total: 0 };
     }
 
-    const scope = (eb: ExpressionBuilder<any, any>) => {
-      const conditions = [];
+    const scope = (eb: ExpressionBuilder<Database, 'alert_rules'>) => {
+      const conditions: Expression<SqlBool>[] = [];
       if (params.projectIds.length > 0) {
         conditions.push(eb('alert_rules.project_id', 'in', params.projectIds));
       }

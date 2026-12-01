@@ -36,6 +36,7 @@ export interface McpAlertHistoryView {
   id: string;
   ruleId: string;
   ruleName: string;
+  alertType: string;
   scope: 'project' | 'organization';
   projectId: string | null;
   triggeredAt: string;
@@ -92,20 +93,34 @@ export function toAlertRuleView(rule: AlertRule, ctx: McpAccessContext): McpAler
   };
 }
 
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 export function toAlertHistoryView(row: AlertHistoryRowWithOrg, ctx: McpAccessContext): McpAlertHistoryView {
   const orgWide = row.projectId === null;
   // An org-wide count aggregates logs of every project of the organization,
   // so it is only shown to a context that reaches all of them.
   const redacted = orgWide && !ctx.fullOrganizations.has(row.organizationId);
+  // Metric rows store log_count 0 and the rule threshold column is neutral:
+  // the observed value and the real threshold live in metricMetadata. Only
+  // those two numbers are read from it (no labels, no group key).
+  const isMetric = row.alertType === 'metric';
+  const meta =
+    isMetric && row.metricMetadata && typeof row.metricMetadata === 'object'
+      ? (row.metricMetadata as unknown as Record<string, unknown>)
+      : null;
+  const rawValue = isMetric ? finiteNumber(meta?.value) : row.logCount;
   return {
     id: row.id,
     ruleId: row.ruleId,
     ruleName: row.ruleName,
+    alertType: row.alertType,
     scope: orgWide ? 'organization' : 'project',
     projectId: row.projectId,
     triggeredAt: iso(row.triggeredAt) as string,
-    threshold: row.threshold ?? null,
-    value: redacted ? null : row.logCount,
+    threshold: isMetric ? finiteNumber(meta?.threshold) : (row.threshold ?? null),
+    value: redacted ? null : rawValue,
     valueRedacted: redacted,
   };
 }

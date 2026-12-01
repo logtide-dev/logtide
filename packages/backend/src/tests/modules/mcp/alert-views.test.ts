@@ -101,6 +101,45 @@ describe('toAlertHistoryView', () => {
   });
 });
 
+describe('toAlertHistoryView metric rows', () => {
+  const metricRow = (projectId: string | null) => ({
+    id: 'h2', ruleId: 'r2', ruleName: 'CPU high', projectId, projectName: null,
+    triggeredAt: new Date('2026-01-02T03:04:05Z'), logCount: 0, baselineMetadata: null,
+    notified: true, error: null, threshold: 0, timeWindow: 0, service: null, level: [],
+    alertType: 'metric', query: null, metadataFilters: [], organizationId: 'org1',
+    metricMetadata: {
+      value: 93.5, threshold: 90, condition: 'above', labels: { host: 'LABEL-MARKER' }, group_key: 'GROUPKEY-MARKER',
+    },
+  }) as any;
+
+  it('reports the observed value and real threshold on project rows', () => {
+    const v = toAlertHistoryView(metricRow('p1'), ctx());
+    expect(v).toMatchObject({ alertType: 'metric', value: 93.5, threshold: 90, valueRedacted: false });
+  });
+
+  it('redacts the value of org-wide metric rows without full reach', () => {
+    const v = toAlertHistoryView(metricRow(null), ctx());
+    expect(v).toMatchObject({ value: null, valueRedacted: true, threshold: 90 });
+  });
+
+  it('shows the value of org-wide metric rows with full reach', () => {
+    const v = toAlertHistoryView(metricRow(null), ctx({ fullOrganizations: new Set(['org1']) }));
+    expect(v).toMatchObject({ value: 93.5, valueRedacted: false });
+  });
+
+  it('copies nothing else out of metricMetadata', () => {
+    const json = JSON.stringify(toAlertHistoryView(metricRow('p1'), ctx()));
+    expect(json).not.toContain('LABEL-MARKER');
+    expect(json).not.toContain('GROUPKEY-MARKER');
+  });
+
+  it('yields null for absent or non-finite values', () => {
+    const r = metricRow('p1');
+    r.metricMetadata = { value: 'x', threshold: null };
+    expect(toAlertHistoryView(r, ctx())).toMatchObject({ value: null, threshold: null });
+  });
+});
+
 describe('alertsService.getAlertHistoryForProjects', () => {
   beforeEach(async () => {
     await db.deleteFrom('alert_history').execute();
