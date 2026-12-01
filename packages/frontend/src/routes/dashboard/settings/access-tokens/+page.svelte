@@ -3,6 +3,7 @@
   import { currentOrganization } from '$lib/stores/organization';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
+  import Spinner from '$lib/components/Spinner.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import AccessTokenManager from '$lib/components/access-tokens/AccessTokenManager.svelte';
 
@@ -20,13 +21,17 @@
     description="Tokens that let AI agents read this organization's logs, traces and alerts through the MCP endpoint."
   />
 
-  {#if !canManage}
+  {#if !$currentOrganization}
+    <div class="flex justify-center py-12" data-testid="access-tokens-loading">
+      <Spinner size="md" />
+    </div>
+  {:else if !canManage}
     <EmptyState
       variant="error"
       title="Only organization owners and admins can manage access tokens"
       description="Ask an owner or admin of this organization if you need one."
     />
-  {:else if $currentOrganization}
+  {:else}
     <SettingsSection
       title="Organization tokens"
       description="Read-only. Each token only sees the projects and data kinds you choose."

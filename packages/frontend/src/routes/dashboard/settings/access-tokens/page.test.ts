@@ -35,4 +35,15 @@ describe('organization access tokens page', () => {
     expect(screen.getByText('Only organization owners and admins can manage access tokens')).toBeInTheDocument();
     expect(api.listForOrg).not.toHaveBeenCalled();
   });
+
+  it('shows the loading state, not the owners and admins message, until the organization is known', async () => {
+    render(Page);
+    expect(screen.getByTestId('access-tokens-loading')).toBeInTheDocument();
+    expect(screen.queryByText('Only organization owners and admins can manage access tokens')).not.toBeInTheDocument();
+    expect(api.listForOrg).not.toHaveBeenCalled();
+
+    organizationStore.setCurrentOrganization(org('admin'));
+    expect(await screen.findByText('No access tokens yet')).toBeInTheDocument();
+    expect(screen.queryByTestId('access-tokens-loading')).not.toBeInTheDocument();
+  });
 });
