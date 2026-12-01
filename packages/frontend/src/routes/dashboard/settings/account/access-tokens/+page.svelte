@@ -1,0 +1,24 @@
+<script lang="ts">
+  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SettingsSection from '$lib/components/app/SettingsSection.svelte';
+  import AccessTokenManager from '$lib/components/access-tokens/AccessTokenManager.svelte';
+</script>
+
+<svelte:head>
+  <title>Access tokens - LogTide</title>
+</svelte:head>
+
+<div class="space-y-6">
+  <PageHeader
+    title="Access tokens"
+    appliesTo="you"
+    description="Tokens that let AI agents read your data through the MCP endpoint."
+  />
+
+  <SettingsSection
+    title="Personal tokens"
+    description="Read-only. A personal token can reach any project you can access, across your organizations."
+  >
+    <AccessTokenManager mode="personal" />
+  </SettingsSection>
+</div>
