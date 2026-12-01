@@ -1,0 +1,185 @@
+import { z } from 'zod';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { queryService, LogNotFoundError } from '../../query/service.js';
+import { LogQueryError } from '../../query/build-log-filter.js';
+import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
+import { runTool, truncateLog } from '../output.js';
+
+const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
+
+export const projectIdArg = z
+  .string()
+  .optional()
+  .describe('Project id from list_projects. Optional when the credential reaches exactly one project.');
+
+const isoDate = z.iso.datetime({ offset: true });
+
+export const fromArg = isoDate
+  .optional()
+  .describe('Start of the time range, ISO 8601 (for example 2026-01-31T10:00:00Z). Defaults to 1 hour before "to".');
+export const toArg = isoDate.optional().describe('End of the time range, ISO 8601. Defaults to now.');
+
+/** from/to as dates. With neither given the range is the last hour. */
+export function resolveTimeRange(from: string | undefined, to: string | undefined): { from: Date; to: Date } {
+  const toDate = to ? new Date(to) : new Date();
+  const fromDate = from ? new Date(from) : new Date(toDate.getTime() - DEFAULT_WINDOW_MS);
+  if (fromDate.getTime() > toDate.getTime()) throw new McpToolError('from must be before to');
+  return { from: fromDate, to: toDate };
+}
+
+const LEVELS = ['debug', 'info', 'warn', 'error', 'critical'] as const;
+
+export function registerLogTools(server: McpServer, ctx: McpAccessContext): void {
+  if (!ctx.scopes.has('logs')) return;
+
+  server.registerTool(
+    'search_logs',
+    {
+      description:
+        'Search logs of one project, newest first. Messages longer than 2,000 characters and oversized metadata are shortened: ' +
+        'call get_log with the log id for the full record. Without from/to the last 1 hour is searched. ' +
+        'Page with the returned nextCursor passed back as cursor.',
+      inputSchema: {
+        projectId: projectIdArg,
+        query: z
+          .string()
+          .optional()
+          .describe('LogTide query language expression, for example: error AND service:api. Omit to match every log.'),
+        service: z.string().optional().describe('Only logs of this service name.'),
+        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
+        traceId: z.string().optional().describe('Only logs carrying this trace id.'),
+        from: fromArg,
+        to: toArg,
+        limit: z.number().int().min(1).max(200).default(50).describe('Maximum logs returned, 1 to 200. Default 50.'),
+        cursor: z.string().optional().describe('The nextCursor of a previous search_logs response, to fetch the next page.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('search_logs', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const range = resolveTimeRange(args.from, args.to);
+        let result;
+        try {
+          result = await queryService.queryLogs({
+            projectId: project.id,
+            q: args.query,
+            service: args.service,
+            level: args.level,
+            traceId: args.traceId,
+            from: range.from,
+            to: range.to,
+            limit: args.limit,
+            cursor: args.cursor,
+          });
+        } catch (err) {
+          if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
+          throw err;
+        }
+        return {
+          logs: result.logs.map(truncateLog),
+          nextCursor: result.nextCursor ?? null,
+          hasMore: result.hasMore,
+        };
+      }),
+  );
+
+  server.registerTool(
+    'get_log',
+    {
+      description: 'Get one complete log record by id (message and metadata are never shortened).',
+      inputSchema: {
+        projectId: projectIdArg,
+        logId: z.string().describe('The log id, as returned by search_logs.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('get_log', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const log = await queryService.getLogById(args.logId, project.id);
+        if (!log) throw new McpToolError('Log not found');
+        return log;
+      }),
+  );
+
+  server.registerTool(
+    'get_log_context',
+    {
+      description:
+        'Get the logs written just before and just after one log of a project, to see what led to it. ' +
+        'Rows are ordered oldest first. The neighbouring logs may be shortened like in search_logs.',
+      inputSchema: {
+        projectId: projectIdArg,
+        logId: z.string().describe('The log id to center on.'),
+        before: z.number().int().min(0).max(50).default(10).describe('Logs to return before it, 0 to 50. Default 10.'),
+        after: z.number().int().min(0).max(50).default(10).describe('Logs to return after it, 0 to 50. Default 10.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('get_log_context', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        try {
+          const context = await queryService.getLogContext({
+            projectId: project.id,
+            time: new Date(),
+            logId: args.logId,
+            before: args.before,
+            after: args.after,
+          });
+          return {
+            before: context.before.map(truncateLog),
+            current: context.current ? truncateLog(context.current) : null,
+            after: context.after.map(truncateLog),
+          };
+        } catch (err) {
+          if (err instanceof LogNotFoundError) throw new McpToolError('Log not found');
+          throw err;
+        }
+      }),
+  );
+
+  server.registerTool(
+    'list_services',
+    {
+      description:
+        'List the service names that wrote logs to a project in a time range. Without from/to the last 1 hour is used.',
+      inputSchema: { projectId: projectIdArg, from: fromArg, to: toArg },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('list_services', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const range = resolveTimeRange(args.from, args.to);
+        return { services: await queryService.getDistinctServices(project.id, range.from, range.to) };
+      }),
+  );
+
+  server.registerTool(
+    'top_errors',
+    {
+      description:
+        'The most frequent error and critical log messages of a project in a time range, with counts. ' +
+        'Without from/to the last 1 hour is used.',
+      inputSchema: {
+        projectId: projectIdArg,
+        from: fromArg,
+        to: toArg,
+        limit: z.number().int().min(1).max(50).default(10).describe('Maximum distinct messages returned, 1 to 50. Default 10.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('top_errors', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const range = resolveTimeRange(args.from, args.to);
+        return { errors: await queryService.getTopErrors(project.id, args.limit, range.from, range.to) };
+      }),
+  );
+}

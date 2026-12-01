@@ -1,0 +1,57 @@
+import type { FastifyPluginAsync } from 'fastify';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { resolveMcpCredential } from './access-context.js';
+import { buildMcpServer } from './server.js';
+
+const METHOD_NOT_ALLOWED = {
+  error: 'Method Not Allowed',
+  message: 'This MCP endpoint is stateless: use POST with a JSON-RPC body.',
+};
+
+export const mcpRoutes: FastifyPluginAsync = async (fastify) => {
+  // The global auth plugin skips /mcp: this route authenticates itself, with
+  // the same credentials plus access tokens, and returns before any MCP handling.
+  fastify.post('/mcp', async (request, reply) => {
+    const auth = await resolveMcpCredential({
+      apiKeyHeader: request.headers['x-api-key'] as string | undefined,
+      authorizationHeader: request.headers.authorization,
+      origin: request.headers.origin,
+      ip: request.ip,
+    });
+    if (!auth.ok) {
+      if (auth.status === 401) reply.header('WWW-Authenticate', 'Bearer');
+      return reply.code(auth.status).send({
+        error: auth.status === 401 ? 'Unauthorized' : 'Forbidden',
+        message: auth.message,
+      });
+    }
+
+    // Stateless: a fresh server and transport per request, closed when the response ends.
+    const server = buildMcpServer(auth.context);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    reply.raw.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+
+    await server.connect(transport);
+    reply.hijack();
+    try {
+      await transport.handleRequest(request.raw, reply.raw, request.body);
+    } catch (err) {
+      request.log.error({ err }, 'MCP request failed');
+      if (!reply.raw.headersSent) {
+        reply.raw.writeHead(500, { 'content-type': 'application/json' });
+        reply.raw.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+      }
+    }
+  });
+
+  const methodNotAllowed = async (_request: unknown, reply: import('fastify').FastifyReply) =>
+    reply.code(405).header('Allow', 'POST').send(METHOD_NOT_ALLOWED);
+  fastify.get('/mcp', methodNotAllowed);
+  fastify.delete('/mcp', methodNotAllowed);
+};

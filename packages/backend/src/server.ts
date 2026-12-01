@@ -19,6 +19,7 @@ import { invitationsRoutes } from './modules/invitations/routes.js';
 import { notificationsRoutes } from './modules/notifications/routes.js';
 import { apiKeysRoutes } from './modules/api-keys/routes.js';
 import { accessTokensRoutes } from './modules/access-tokens/routes.js';
+import { mcpRoutes } from './modules/mcp/routes.js';
 import { receiversRoutes } from './modules/receivers/routes.js';
 import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
 import dashboardRoutes from './modules/dashboard/routes.js';
@@ -238,6 +239,7 @@ export async function build(opts: BuildOptions = {}) {
 
   await fastify.register(authPlugin);
   await fastify.register(accessTokensRoutes, { prefix: '/api/v1/access-tokens' });
+  await fastify.register(mcpRoutes);
   await fastify.register(contextPlugin);
   await fastify.register(streamTicketRoutes);
   await fastify.register(ingestionRoutes);

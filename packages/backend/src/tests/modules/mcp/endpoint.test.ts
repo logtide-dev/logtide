@@ -1,0 +1,314 @@
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { build } from '../../../server.js';
+import { db } from '../../../database/index.js';
+import { accessTokensService } from '../../../modules/access-tokens/service.js';
+import {
+  truncateAllTables,
+  createTestContext,
+  createTestProject,
+  createTestLog,
+  createTestTrace,
+  createTestSpan,
+  createTestAlertRule,
+  createTestApiKey,
+} from '../../helpers/index.js';
+import { createTestSession } from '../../helpers/auth.js';
+
+const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+const ALL_TOOLS = [
+  'list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors',
+  'search_traces', 'get_trace', 'list_alert_rules', 'get_alert_history',
+];
+const LOG_TOOLS = ['list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors'];
+
+describe('POST /mcp', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await build();
+    await app.ready();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+  beforeEach(async () => {
+    await truncateAllTables();
+  });
+
+  async function post(headers: Record<string, string>, payload: unknown) {
+    return app.inject({
+      method: 'POST',
+      url: '/mcp',
+      headers: { ...MCP_HEADERS, ...headers },
+      payload: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    });
+  }
+
+  async function rpc(headers: Record<string, string>, method: string, params?: unknown) {
+    const res = await post(headers, { jsonrpc: '2.0', id: 1, method, params });
+    expect(res.statusCode).toBe(200);
+    return res.json();
+  }
+
+  async function call(headers: Record<string, string>, name: string, args: Record<string, unknown> = {}) {
+    const body = await rpc(headers, 'tools/call', { name, arguments: args });
+    const result = body.result;
+    const text: string = result.content[0].text;
+    return { isError: result.isError === true, text, data: result.isError ? null : JSON.parse(text) };
+  }
+
+  const keyHeaders = (plainKey: string) => ({ 'x-api-key': plainKey });
+
+  async function tokenHeaders(
+    ctx: Awaited<ReturnType<typeof createTestContext>>,
+    over: Partial<Parameters<typeof accessTokensService.create>[0]> = {},
+  ) {
+    const { token } = await accessTokensService.create({
+      ownerType: 'organization',
+      organizationId: ctx.organization.id,
+      userId: null,
+      createdBy: ctx.user.id,
+      name: 't',
+      scopes: ['logs', 'traces', 'alerts'],
+      allProjects: true,
+      projectIds: [],
+      expiresAt: null,
+      ...over,
+    });
+    return { authorization: `Bearer ${token}` };
+  }
+
+  describe('authentication', () => {
+    it('401 with WWW-Authenticate without credentials', async () => {
+      const res = await post({}, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(res.statusCode).toBe(401);
+      expect(res.headers['www-authenticate']).toBe('Bearer');
+      expect(res.json()).toMatchObject({ error: expect.any(String), message: expect.any(String) });
+    });
+
+    it('403 for a write-only key', async () => {
+      const ctx = await createTestContext();
+      const write = await createTestApiKey({ projectId: ctx.project.id, type: 'write' });
+      const res = await post(keyHeaders(write.plainKey), { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(res.statusCode).toBe(403);
+    });
+
+    it('401 for a session token', async () => {
+      const ctx = await createTestContext();
+      const session = await createTestSession(ctx.user.id);
+      const res = await post({ authorization: `Bearer ${session.token}` }, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('405 with Allow: POST on GET and DELETE', async () => {
+      for (const method of ['GET', 'DELETE'] as const) {
+        const res = await app.inject({ method, url: '/mcp' });
+        expect(res.statusCode).toBe(405);
+        expect(res.headers.allow).toBe('POST');
+      }
+    });
+  });
+
+  describe('protocol', () => {
+    it('answers initialize with the logtide server info', async () => {
+      const ctx = await createTestContext();
+      const body = await rpc(keyHeaders(ctx.apiKey.plainKey), 'initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1' },
+      });
+      expect(body.result.serverInfo.name).toBe('logtide');
+    });
+
+    it('lists all ten tools for a full key', async () => {
+      const ctx = await createTestContext();
+      const body = await rpc(keyHeaders(ctx.apiKey.plainKey), 'tools/list');
+      expect(body.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([...ALL_TOOLS].sort());
+    });
+
+    it('lists only list_projects and the log tools for a logs-only token', async () => {
+      const ctx = await createTestContext();
+      const headers = await tokenHeaders(ctx, { scopes: ['logs'] });
+      const body = await rpc(headers, 'tools/list');
+      expect(body.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([...LOG_TOOLS].sort());
+    });
+
+    it('does not answer 500 for an unknown tool or a non-JSON body', async () => {
+      const ctx = await createTestContext();
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const unknown = await post(h, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'nope', arguments: {} } });
+      expect(unknown.statusCode).toBeLessThan(500);
+      const body = unknown.json();
+      expect(body.error !== undefined || body.result?.isError === true).toBe(true);
+      const bad = await post(h, 'this is not json');
+      expect(bad.statusCode).toBeLessThan(500);
+    });
+  });
+
+  describe('log tools', () => {
+    it('search_logs returns the seeded log and defaults the limit to 50', async () => {
+      const ctx = await createTestContext();
+      await createTestLog({ projectId: ctx.project.id, message: 'needle in haystack', service: 'api' });
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const r = await call(h, 'search_logs', {});
+      expect(r.isError).toBe(false);
+      expect(r.data.logs).toHaveLength(1);
+      expect(r.data.logs[0].message).toBe('needle in haystack');
+      expect(r.data).toHaveProperty('hasMore');
+      expect(r.data).toHaveProperty('nextCursor');
+
+      const listed = await rpc(h, 'tools/list');
+      const tool = listed.result.tools.find((t: { name: string }) => t.name === 'search_logs');
+      expect(tool.inputSchema.properties.limit.default).toBe(50);
+    });
+
+    it('search_logs rejects limit 201 and from after to as tool errors', async () => {
+      const ctx = await createTestContext();
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const tooMany = await call(h, 'search_logs', { limit: 201 });
+      expect(tooMany.isError).toBe(true);
+      const range = await call(h, 'search_logs', {
+        from: '2026-01-02T00:00:00.000Z',
+        to: '2026-01-01T00:00:00.000Z',
+      });
+      expect(range.isError).toBe(true);
+      expect(range.text).toContain('from must be before to');
+    });
+
+    it('get_log returns the full message that search_logs truncated', async () => {
+      const ctx = await createTestContext();
+      const message = 'x'.repeat(5000);
+      const seeded = await createTestLog({ projectId: ctx.project.id, message });
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const search = await call(h, 'search_logs', {});
+      expect(search.data.logs[0].message.length).toBeLessThan(5000);
+      expect(search.data.logs[0].message).toContain('call get_log for the full record');
+      const full = await call(h, 'get_log', { logId: seeded.id });
+      expect(full.data.message).toBe(message);
+    });
+
+    it('get_log_context, list_services and top_errors work', async () => {
+      const ctx = await createTestContext();
+      const t0 = Date.now();
+      const logs = [];
+      for (let i = 0; i < 3; i++) {
+        logs.push(await createTestLog({
+          projectId: ctx.project.id, service: 'svc-a', level: 'error', message: `boom ${i % 2}`,
+          time: new Date(t0 - (3 - i) * 1000),
+        }));
+      }
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const context = await call(h, 'get_log_context', { logId: logs[1].id, before: 1, after: 1 });
+      expect(context.isError).toBe(false);
+      expect(context.data.before).toHaveLength(1);
+      expect(context.data.after).toHaveLength(1);
+      const services = await call(h, 'list_services', {});
+      expect(JSON.stringify(services.data)).toContain('svc-a');
+      const errors = await call(h, 'top_errors', {});
+      expect(JSON.stringify(errors.data)).toContain('boom');
+    });
+
+    it('a multi-project token must name the project and the error lists both', async () => {
+      const ctx = await createTestContext();
+      const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id, name: 'Second' });
+      const headers = await tokenHeaders(ctx, { scopes: ['logs'] });
+      const r = await call(headers, 'search_logs', {});
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain(ctx.project.id);
+      expect(r.text).toContain(second.id);
+    });
+
+    it('a token reaching no projects lists none and fails tools with status 200', async () => {
+      const ctx = await createTestContext();
+      const headers = await tokenHeaders(ctx, { scopes: ['logs'], allProjects: false, projectIds: [] });
+      const projects = await call(headers, 'list_projects', {});
+      expect(projects.data.projects).toEqual([]);
+      const search = await call(headers, 'search_logs', {});
+      expect(search.isError).toBe(true);
+    });
+
+    it('cannot read another project through projectId', async () => {
+      const ctx = await createTestContext();
+      const other = await createTestContext();
+      await createTestLog({ projectId: other.project.id, message: 'secret' });
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'search_logs', { projectId: other.project.id });
+      expect(r.isError).toBe(true);
+      expect(r.text).not.toContain('secret');
+    });
+  });
+
+  describe('trace tools', () => {
+    it('get_trace with a traces-only token returns spans and no logs key', async () => {
+      const ctx = await createTestContext();
+      const traceId = 'a'.repeat(32);
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      await createTestSpan({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      await createTestLog({ projectId: ctx.project.id, trace_id: traceId, message: 'in trace' });
+      const headers = await tokenHeaders(ctx, { scopes: ['traces'] });
+      const r = await call(headers, 'get_trace', { traceId });
+      expect(r.isError).toBe(false);
+      expect(r.data.spans.length).toBeGreaterThan(0);
+      expect(r.data).not.toHaveProperty('logs');
+      expect(r.text).not.toContain('in trace');
+    });
+
+    it('get_trace includes logs when the context has the logs scope', async () => {
+      const ctx = await createTestContext();
+      const traceId = 'b'.repeat(32);
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      await createTestSpan({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId });
+      await createTestLog({ projectId: ctx.project.id, trace_id: traceId, message: 'in trace' });
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_trace', { traceId });
+      expect(r.data.logs).toHaveLength(1);
+    });
+
+    it('search_traces lists seeded traces', async () => {
+      const ctx = await createTestContext();
+      await createTestTrace({ projectId: ctx.project.id, organizationId: ctx.organization.id, traceId: 'c'.repeat(32) });
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'search_traces', { from: new Date(Date.now() - 86400000).toISOString() });
+      expect(r.isError).toBe(false);
+      expect(JSON.stringify(r.data)).toContain('c'.repeat(32));
+    });
+  });
+
+  describe('alert tools', () => {
+    it('list_alert_rules never exposes the webhook url or recipients', async () => {
+      const ctx = await createTestContext();
+      const rule = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      await db
+        .updateTable('alert_rules')
+        .set({ webhook_url: 'https://hooks.example.com/SECRET-HOOK', email_recipients: ['ceo@secret-corp.example'] })
+        .where('id', '=', rule.id)
+        .execute();
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'list_alert_rules', {});
+      expect(r.isError).toBe(false);
+      expect(r.text).toContain(rule.name);
+      expect(r.text).not.toContain('SECRET-HOOK');
+      expect(r.text).not.toContain('secret-corp');
+    });
+
+    it('list_alert_rules hides rules of unreachable projects but keeps org-wide ones', async () => {
+      const ctx = await createTestContext();
+      const hidden = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'visible-rule' });
+      await createTestAlertRule({ organizationId: ctx.organization.id, projectId: hidden.id, name: 'hidden-rule' });
+      await createTestAlertRule({ organizationId: ctx.organization.id, projectId: null, name: 'org-wide-rule' });
+      const headers = await tokenHeaders(ctx, { scopes: ['alerts'], allProjects: false, projectIds: [ctx.project.id] });
+      const r = await call(headers, 'list_alert_rules', {});
+      expect(r.text).toContain('visible-rule');
+      expect(r.text).toContain('org-wide-rule');
+      expect(r.text).not.toContain('hidden-rule');
+    });
+
+    it('get_alert_history returns history of reachable rules', async () => {
+      const ctx = await createTestContext();
+      const rule = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      await db.insertInto('alert_history').values({ rule_id: rule.id, triggered_at: new Date(), log_count: 12 }).execute();
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_alert_history', {});
+      expect(r.isError).toBe(false);
+      expect(r.data.history).toHaveLength(1);
+      expect(r.data.history[0].ruleId).toBe(rule.id);
+    });
+  });
+});

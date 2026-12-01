@@ -51,6 +51,7 @@
     "@logtide/reservoir": "workspace:*",
     "@logtide/shared": "workspace:*",
     "@maxmind/geoip2-node": "^6.3.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/otlp-transformer": "^0.208.0",
     "bcrypt": "^6.0.0",
     "bullmq": "^5.65.1",
