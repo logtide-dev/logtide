@@ -1165,6 +1165,7 @@ export class AlertsService {
         'alert_rules.alert_type',
         'alert_rules.query',
         'alert_rules.metadata_filters',
+        'alert_rules.metric_config',
       ])
       .where('alert_rules.organization_id', '=', params.organizationId)
       .where(scope);
@@ -1209,6 +1210,7 @@ export class AlertsService {
         metricMetadata: row.metric_metadata ?? null,
         query: row.query ?? null,
         metadataFilters: (row.metadata_filters ?? []) as MetadataFilter[],
+        metricQueryProjectIds: row.metric_config?.query?.projectIds ?? null,
       })),
       total: Number(total?.count || 0),
     };
@@ -1789,4 +1791,8 @@ export const alertsService = new AlertsService();
 export type AlertHistoryRow = Awaited<ReturnType<AlertsService['getAlertHistory']>>['history'][number];
 
 /** A history row plus the organization of its rule. */
-export type AlertHistoryRowWithOrg = AlertHistoryRow & { organizationId: string };
+export type AlertHistoryRowWithOrg = AlertHistoryRow & {
+  organizationId: string;
+  /** projectIds of the metric rule's query (null: organization-wide or not a metric rule). */
+  metricQueryProjectIds?: string[] | null;
+};

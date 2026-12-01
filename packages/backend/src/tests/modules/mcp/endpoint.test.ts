@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
 import { hooks } from '../../../hooks/index.js';
+import { queryService } from '../../../modules/query/service.js';
 import { tracesService } from '../../../modules/traces/service.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import {
@@ -152,6 +153,82 @@ describe('POST /mcp', () => {
     });
   });
 
+  describe('batches', () => {
+    it('rejects a JSON-RPC batch of two calls with 400 and runs no tool', async () => {
+      const ctx = await createTestContext();
+      const spy = vi.spyOn(queryService, 'queryLogs');
+      const res = await post(keyHeaders(ctx.apiKey.plainKey), [
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_logs', arguments: {} } },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'search_logs', arguments: {} } },
+      ]);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({
+        jsonrpc: '2.0',
+        error: { code: -32600, message: 'Batch requests are not supported' },
+        id: null,
+      });
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('lets a single-element array through', async () => {
+      const ctx = await createTestContext();
+      const res = await post(keyHeaders(ctx.apiKey.plainKey), [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }]);
+      expect(res.statusCode).toBe(200);
+    });
+  });
+
+  describe('argument validation', () => {
+    const BAD_UUID = 'not-a-uuid';
+
+    it('rejects a malformed log id in get_log and get_log_context', async () => {
+      const ctx = await createTestContext();
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      for (const tool of ['get_log', 'get_log_context']) {
+        const r = await call(h, tool, { logId: BAD_UUID });
+        expect(r.isError).toBe(true);
+        expect(r.text).toContain('logId must be a UUID');
+      }
+    });
+
+    it('rejects a malformed rule id in get_alert_history', async () => {
+      const ctx = await createTestContext();
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_alert_history', { ruleId: BAD_UUID });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('ruleId must be a UUID');
+    });
+
+    it('rejects offset 1001 and accepts 1000 on get_alert_history and search_traces', async () => {
+      const ctx = await createTestContext();
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      for (const tool of ['get_alert_history', 'search_traces']) {
+        const over = await call(h, tool, { offset: 1001 });
+        expect(over.isError).toBe(true);
+        expect(over.text.toLowerCase()).toContain('offset');
+        const ok = await call(h, tool, { offset: 1000 });
+        expect(ok.isError).toBe(false);
+      }
+    });
+
+    it('rejects an overlong trace id', async () => {
+      const ctx = await createTestContext();
+      const r = await call(keyHeaders(ctx.apiKey.plainKey), 'get_trace', { traceId: 'a'.repeat(129) });
+      expect(r.isError).toBe(true);
+    });
+
+    it('rejects a window longer than 31 days in logs and traces tools, accepts exactly 31', async () => {
+      const ctx = await createTestContext();
+      const h = keyHeaders(ctx.apiKey.plainKey);
+      const to = '2026-03-01T00:00:00.000Z';
+      for (const tool of ['search_logs', 'list_services', 'top_errors', 'search_traces']) {
+        const r = await call(h, tool, { from: '2026-01-28T23:59:59.000Z', to });
+        expect(r.isError).toBe(true);
+        expect(r.text).toBe('Time range cannot exceed 31 days');
+      }
+      const ok = await call(h, 'search_logs', { from: '2026-01-29T00:00:00.000Z', to });
+      expect(ok.isError).toBe(false);
+    });
+  });
+
   describe('log tools', () => {
     it('search_logs returns the seeded log and defaults the limit to 50', async () => {
       const ctx = await createTestContext();
@@ -294,6 +371,53 @@ describe('POST /mcp', () => {
       expect(all.data.history.map((h: { ruleId: string }) => h.ruleId)).toEqual([visibleRule.id]);
       const byRule = await call(headers, 'get_alert_history', { ruleId: hiddenRule.id });
       expect(byRule.data.history).toEqual([]);
+    });
+  });
+
+  describe('metric alert history scope', () => {
+    type Ctx = Awaited<ReturnType<typeof createTestContext>>;
+    async function seedMetricRule(ctx: Ctx, queryProjectIds: string[] | null) {
+      const rule = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      const metricConfig = {
+        query: {
+          projectIds: queryProjectIds,
+          queries: [{ id: 'a', metricName: 'cpu', aggregation: 'avg' }],
+          formulas: [],
+        },
+        condition: 'above', threshold: 90, window: '5m', forEvaluations: 1, severity: 'high',
+      };
+      await db.updateTable('alert_rules')
+        .set({ alert_type: 'metric', metric_config: JSON.stringify(metricConfig) as never })
+        .where('id', '=', rule.id).execute();
+      await db.insertInto('alert_history').values({
+        rule_id: rule.id, triggered_at: new Date(), log_count: 0,
+        metric_metadata: JSON.stringify({ value: 93.5, threshold: 90 }) as never,
+      }).execute();
+    }
+    const history = async (ctx: Ctx) => {
+      const headers = await tokenHeaders(ctx, { scopes: ['alerts'], allProjects: false, projectIds: [ctx.project.id] });
+      return (await call(headers, 'get_alert_history', {})).data.history[0];
+    };
+
+    it('redacts the value of a project metric rule whose query is organization-wide', async () => {
+      const ctx = await createTestContext();
+      await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      await seedMetricRule(ctx, null);
+      expect(await history(ctx)).toMatchObject({ value: null, valueRedacted: true });
+    });
+
+    it('shows the value when the query projectIds are all reachable', async () => {
+      const ctx = await createTestContext();
+      await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      await seedMetricRule(ctx, [ctx.project.id]);
+      expect(await history(ctx)).toMatchObject({ value: 93.5, valueRedacted: false });
+    });
+
+    it('redacts when one query project is outside the context', async () => {
+      const ctx = await createTestContext();
+      const other = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      await seedMetricRule(ctx, [ctx.project.id, other.id]);
+      expect(await history(ctx)).toMatchObject({ value: null, valueRedacted: true });
     });
   });
 

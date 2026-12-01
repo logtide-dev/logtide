@@ -101,7 +101,15 @@ export function toAlertHistoryView(row: AlertHistoryRowWithOrg, ctx: McpAccessCo
   const orgWide = row.projectId === null;
   // An org-wide count aggregates logs of every project of the organization,
   // so it is only shown to a context that reaches all of them.
-  const redacted = orgWide && !ctx.fullOrganizations.has(row.organizationId);
+  // A metric rule can carry a project_id yet aggregate over the whole
+  // organization (its query projectIds are not tied to the column), so a metric
+  // row counts as organization-wide unless its query lists only reachable projects.
+  const reachable = new Set(ctx.projects.map((p) => p.id));
+  const queryIds = row.metricQueryProjectIds;
+  const metricWithinContext =
+    Array.isArray(queryIds) && queryIds.length > 0 && queryIds.every((id) => reachable.has(id));
+  const aggregatesOrganization = orgWide || (row.alertType === 'metric' && !metricWithinContext);
+  const redacted = aggregatesOrganization && !ctx.fullOrganizations.has(row.organizationId);
   // Metric rows store log_count 0 and the rule threshold column is neutral:
   // the observed value and the real threshold live in metricMetadata. Only
   // those two numbers are read from it (no labels, no group key).

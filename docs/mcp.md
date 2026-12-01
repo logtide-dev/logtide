@@ -45,7 +45,7 @@ The token is shown once at creation and cannot be retrieved afterwards. The reac
 - a personal token reaches the selected projects (or every project of every organization the user belongs to) **intersected with what the user can access right now**; a disabled or deleted user makes the token invalid
 - soft-deleted projects are never reachable
 
-Creating and revoking tokens is written to the audit log. Organization tokens are counted by the `access_tokens.max` capability (unlimited by default).
+Personal access tokens are not revoked by signing out of all sessions or by a password reset (those only end user sessions): revoke them from Account settings. Creating and revoking tokens is written to the audit log. Organization tokens are counted by the `access_tokens.max` capability (unlimited by default).
 
 Management API, session auth, under `/api/v1/access-tokens`:
 
@@ -89,7 +89,7 @@ claude mcp add --transport http logtide https://logs.example.com/mcp \
 
 Every tool except `list_projects` takes `projectId`. It is optional when the credential reaches exactly one project and required otherwise. A project that does not exist and one outside the credential give the same `Project not found or not accessible` error.
 
-Time ranges (`from`, `to`) are ISO 8601 with an offset. Without them the last hour is used; `from` must be before `to`.
+Time ranges (`from`, `to`) are ISO 8601 with an offset. Without them the last hour is used; `from` must be before `to` and the range cannot exceed 31 days (longer ranges are rejected with `Time range cannot exceed 31 days`).
 
 ### `list_projects` (any credential)
 
@@ -113,7 +113,7 @@ To keep an agent's context small, list results shorten a message over 2,000 char
 
 | Tool | Arguments | Notes |
 |---|---|---|
-| `search_traces` | `projectId`, `service`, `errorsOnly`, `minDurationMs`, `from`, `to`, `limit` (1 to 100, default 20), `offset` (default 0) | newest first, durations in milliseconds |
+| `search_traces` | `projectId`, `service`, `errorsOnly`, `minDurationMs`, `from`, `to`, `limit` (1 to 100, default 20), `offset` (0 to 1000, default 0) | newest first, durations in milliseconds |
 | `get_trace` | `projectId`, `traceId`, `includeLogs` (default true) | the trace and its spans; at most **500 spans** are returned, `spanCount` is the total and `spansTruncated` says whether spans were left out; with `includeLogs` and the `logs` data kind it also returns the logs carrying the trace id (shortened like in `search_logs`) |
 
 ### Alerts (data kind `alerts`)
@@ -121,15 +121,16 @@ To keep an agent's context small, list results shorten a message over 2,000 char
 | Tool | Arguments | Notes |
 |---|---|---|
 | `list_alert_rules` | `projectId`, `enabledOnly` | rules of the project plus organization-wide rules of its organization; without `projectId`, every reachable project |
-| `get_alert_history` | `projectId`, `ruleId`, `limit` (1 to 100, default 20), `offset` (default 0) | firings, newest first, returned as `history` and `total` |
+| `get_alert_history` | `projectId`, `ruleId`, `limit` (1 to 100, default 20), `offset` (0 to 1000, default 0) | firings, newest first, returned as `history` and `total` |
 
 Alert output is built field by field. A rule returns id, name, type, enabled flag, project (id and name, or organization-wide), condition (service, levels, threshold, time window, query, or the metric condition), state, last fired time and snooze time. Webhook URLs, email recipients, notification channels, metadata filters and delivery errors are never returned.
 
 ## Isolation rules
 
-- A credential only sees the projects in its access context. Every read runs inside the request context of one project, so extension hooks see the same organization and project as on a REST request.
+- A credential only sees the projects in its access context. Log and trace reads run inside the request context of one project, and alert reads inside the context of one organization (once per organization the credential reaches), so extension hooks see the organization, and for logs and traces the project, as on a REST request.
+- Log ids must be UUIDs and `ruleId` too; JSON-RPC batch requests (arrays of more than one message) are rejected with `400`.
 - Organization-wide alert rules of an organization are visible to a credential with the `alerts` data kind that reaches at least one project of it.
-- **Alert redaction:** the observed value of an organization-wide firing counts logs of every project of the organization. When the credential does not reach all non-deleted projects of that organization, the firing keeps its time and threshold, but `value` is `null` and `valueRedacted` is `true`. When it reaches them all, the value is shown. Project-scoped firings always show their value.
+- **Alert redaction:** the observed value of an organization-wide firing counts logs of every project of the organization. When the credential does not reach all non-deleted projects of that organization, the firing keeps its time and threshold, but `value` is `null` and `valueRedacted` is `true`. When it reaches them all, the value is shown. Project-scoped firings always show their value, except metric rules: a metric rule can aggregate beyond its own project, so its value is treated as organization-wide unless the rule's query lists only projects the credential reaches.
 - Metric alert firings expose only the observed value and the threshold, never labels or group keys.
 - A project `full` key follows the same rules as a token that reaches that one project.
 

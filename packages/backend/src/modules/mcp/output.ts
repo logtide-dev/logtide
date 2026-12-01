@@ -1,6 +1,8 @@
 import { context, type RequestContext } from '@logtide/shared/context';
 import { McpToolError } from './access-context.js';
 
+/** Longest from/to window a tool accepts (same cap as the log explorer). */
+export { EXPLORER_MAX_RANGE_MS as MAX_RANGE_MS } from '../query/explorer-routes.js';
 export const MAX_MESSAGE_CHARS = 2000;
 export const MAX_METADATA_JSON_CHARS = 4000;
 

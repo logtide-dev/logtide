@@ -113,7 +113,10 @@ describe('toAlertHistoryView metric rows', () => {
   }) as any;
 
   it('reports the observed value and real threshold on project rows', () => {
-    const v = toAlertHistoryView(metricRow('p1'), ctx());
+    const v = toAlertHistoryView(
+      { ...metricRow('p1'), metricQueryProjectIds: ['p1'] },
+      ctx({ projects: [{ id: 'p1', name: 'P', organizationId: 'org1' }] }),
+    );
     expect(v).toMatchObject({ alertType: 'metric', value: 93.5, threshold: 90, valueRedacted: false });
   });
 
@@ -125,6 +128,18 @@ describe('toAlertHistoryView metric rows', () => {
   it('shows the value of org-wide metric rows with full reach', () => {
     const v = toAlertHistoryView(metricRow(null), ctx({ fullOrganizations: new Set(['org1']) }));
     expect(v).toMatchObject({ value: 93.5, valueRedacted: false });
+  });
+
+  it('treats a project metric row as organization-wide unless its query lists reachable projects only', () => {
+    const projects = [{ id: 'p1', name: 'P', organizationId: 'org1' }];
+    const withIds = (ids: string[] | null) => ({ ...metricRow('p1'), metricQueryProjectIds: ids });
+    expect(toAlertHistoryView(withIds(null), ctx({ projects }))).toMatchObject({ value: null, valueRedacted: true });
+    expect(toAlertHistoryView(withIds([]), ctx({ projects }))).toMatchObject({ value: null, valueRedacted: true });
+    expect(toAlertHistoryView(withIds(['p1']), ctx({ projects }))).toMatchObject({ value: 93.5, valueRedacted: false });
+    expect(toAlertHistoryView(withIds(['p1', 'p9']), ctx({ projects }))).toMatchObject({ value: null, valueRedacted: true });
+    expect(
+      toAlertHistoryView(withIds(null), ctx({ projects, fullOrganizations: new Set(['org1']) })),
+    ).toMatchObject({ value: 93.5, valueRedacted: false });
   });
 
   it('copies nothing else out of metricMetadata', () => {

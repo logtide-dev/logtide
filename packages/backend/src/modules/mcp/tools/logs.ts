@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { queryService, LogNotFoundError } from '../../query/service.js';
 import { LogQueryError } from '../../query/build-log-filter.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { inProject, runTool, truncateLog } from '../output.js';
+import { inProject, MAX_RANGE_MS, runTool, truncateLog } from '../output.js';
 
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -13,11 +13,13 @@ export const projectIdArg = z
   .optional()
   .describe('Project id from list_projects. Optional when the credential reaches exactly one project.');
 
+const logIdArg = (description: string) => z.string().uuid({ message: 'logId must be a UUID' }).describe(description);
+
 const isoDate = z.iso.datetime({ offset: true });
 
 export const fromArg = isoDate
   .optional()
-  .describe('Start of the time range, ISO 8601 (for example 2026-01-31T10:00:00Z). Defaults to 1 hour before "to".');
+  .describe('Start of the time range, ISO 8601 (for example 2026-01-31T10:00:00Z). Defaults to 1 hour before "to". The range cannot exceed 31 days.');
 export const toArg = isoDate.optional().describe('End of the time range, ISO 8601. Defaults to now.');
 
 /** from/to as dates. With neither given the range is the last hour. */
@@ -25,6 +27,7 @@ export function resolveTimeRange(from: string | undefined, to: string | undefine
   const toDate = to ? new Date(to) : new Date();
   const fromDate = from ? new Date(from) : new Date(toDate.getTime() - DEFAULT_WINDOW_MS);
   if (fromDate.getTime() > toDate.getTime()) throw new McpToolError('from must be before to');
+  if (toDate.getTime() - fromDate.getTime() > MAX_RANGE_MS) throw new McpToolError('Time range cannot exceed 31 days');
   return { from: fromDate, to: toDate };
 }
 
@@ -48,7 +51,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
           .describe('LogTide query language expression, for example: error AND service:api. Omit to match every log.'),
         service: z.string().optional().describe('Only logs of this service name.'),
         level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
-        traceId: z.string().optional().describe('Only logs carrying this trace id.'),
+        traceId: z.string().max(128).optional().describe('Only logs carrying this trace id.'),
         from: fromArg,
         to: toArg,
         limit: z.number().int().min(1).max(200).default(50).describe('Maximum logs returned, 1 to 200. Default 50.'),
@@ -92,7 +95,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
       description: 'Get one complete log record by id (message and metadata are never shortened).',
       inputSchema: {
         projectId: projectIdArg,
-        logId: z.string().describe('The log id, as returned by search_logs.'),
+        logId: logIdArg('The log id (UUID), as returned by search_logs.'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -114,7 +117,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         'Rows are ordered oldest first. The neighbouring logs may be shortened like in search_logs.',
       inputSchema: {
         projectId: projectIdArg,
-        logId: z.string().describe('The log id to center on.'),
+        logId: logIdArg('The log id (UUID) to center on.'),
         before: z.number().int().min(0).max(50).default(10).describe('Logs to return before it, 0 to 50. Default 10.'),
         after: z.number().int().min(0).max(50).default(10).describe('Logs to return after it, 0 to 50. Default 10.'),
       },

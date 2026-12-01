@@ -27,6 +27,15 @@ export const mcpRoutes: FastifyPluginAsync = async (fastify) => {
       });
     }
 
+    // The SDK runs a JSON-RPC batch concurrently while the rate limiter counts one request.
+    if (Array.isArray(request.body) && request.body.length > 1) {
+      return reply.code(400).send({
+        jsonrpc: '2.0',
+        error: { code: -32600, message: 'Batch requests are not supported' },
+        id: null,
+      });
+    }
+
     // Stateless: a fresh server and transport per request, closed when the response ends.
     const actor: Actor =
       auth.context.credential === 'api_key'

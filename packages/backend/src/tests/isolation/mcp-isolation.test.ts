@@ -19,7 +19,8 @@ import {
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const ALL_SCOPES = ['logs', 'traces', 'alerts'] as const;
-const FROM = '2000-01-01T00:00:00.000Z';
+// Earliest start the tools accept: the 31 day cap applies to every window.
+const FROM = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
 type Headers = Record<string, string>;
 type Scope = (typeof ALL_SCOPES)[number];

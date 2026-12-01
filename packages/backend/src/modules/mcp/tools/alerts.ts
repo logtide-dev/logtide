@@ -55,9 +55,9 @@ export function registerAlertTools(server: McpServer, ctx: McpAccessContext, bas
         'Without projectId, every reachable project is included. Page with offset.',
       inputSchema: {
         projectId: projectIdArg,
-        ruleId: z.string().optional().describe('Only firings of this alert rule id (from list_alert_rules).'),
+        ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).optional().describe('Only firings of this alert rule id (from list_alert_rules).'),
         limit: z.number().int().min(1).max(100).default(20).describe('Maximum firings returned, 1 to 100. Default 20.'),
-        offset: z.number().int().min(0).default(0).describe('Firings to skip, for paging. Default 0.'),
+        offset: z.number().int().min(0).max(1000).default(0).describe('Firings to skip, for paging, 0 to 1000. Default 0.'),
       },
       annotations: { readOnlyHint: true },
     },

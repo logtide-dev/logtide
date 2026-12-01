@@ -17,7 +17,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     'search_traces',
     {
       description:
-        'Search distributed traces of one project, newest first. Without from/to the last 1 hour is searched. ' +
+        'Search distributed traces of one project, newest first. Without from/to the last 1 hour is searched; a range cannot exceed 31 days. ' +
         'Durations are in milliseconds. Use get_trace with a trace_id for its spans.',
       inputSchema: {
         projectId: projectIdArg,
@@ -27,7 +27,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         from: fromArg,
         to: toArg,
         limit: z.number().int().min(1).max(100).default(20).describe('Maximum traces returned, 1 to 100. Default 20.'),
-        offset: z.number().int().min(0).default(0).describe('Traces to skip, for paging. Default 0.'),
+        offset: z.number().int().min(0).max(1000).default(0).describe('Traces to skip, for paging, 0 to 1000. Default 0.'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -59,7 +59,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         'the logs carrying the trace id are included under "logs" (long messages shortened).',
       inputSchema: {
         projectId: projectIdArg,
-        traceId: z.string().describe('The trace id, as returned by search_traces.'),
+        traceId: z.string().min(1).max(128).describe('The trace id, as returned by search_traces.'),
         includeLogs: z
           .boolean()
           .default(true)
