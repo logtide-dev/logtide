@@ -258,12 +258,32 @@ export class AccessTokensService {
     const selectable = rows.filter((r) => !r.all_projects).map((r) => r.id);
     const byToken = new Map<string, Array<{ id: string; name: string }>>();
     if (selectable.length > 0) {
+      // Only projects the owner can reach: same organization for org tokens, an
+      // organization the user is currently a member of for personal ones.
       const links = await db
         .selectFrom('access_token_projects')
+        .innerJoin('access_tokens', 'access_tokens.id', 'access_token_projects.token_id')
         .innerJoin('projects', 'projects.id', 'access_token_projects.project_id')
+        .leftJoin('organization_members', (join) =>
+          join
+            .onRef('organization_members.organization_id', '=', 'projects.organization_id')
+            .onRef('organization_members.user_id', '=', 'access_tokens.user_id'),
+        )
         .select(['access_token_projects.token_id', 'projects.id', 'projects.name'])
         .where('access_token_projects.token_id', 'in', selectable)
         .where('projects.deleted_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb.and([
+              eb('access_tokens.owner_type', '=', 'organization'),
+              eb('access_tokens.organization_id', '=', eb.ref('projects.organization_id')),
+            ]),
+            eb.and([
+              eb('access_tokens.owner_type', '=', 'user'),
+              eb('organization_members.user_id', 'is not', null),
+            ]),
+          ]),
+        )
         .orderBy('projects.name', 'asc')
         .execute();
       for (const l of links) {
@@ -293,7 +313,6 @@ export class AccessTokensService {
     const now = Date.now();
     const last = this.lastUsedWrites.get(tokenId);
     if (last !== undefined && now - last < AccessTokensService.LAST_USED_DEBOUNCE_MS) return;
-    this.lastUsedWrites.set(tokenId, now);
 
     await db
       .updateTable('access_tokens')
@@ -301,6 +320,7 @@ export class AccessTokensService {
       .set({ last_used_at: new Date() })
       .where('id', '=', tokenId)
       .execute();
+    this.lastUsedWrites.set(tokenId, now);
   }
 }
 

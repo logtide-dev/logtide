@@ -231,6 +231,46 @@ describe('AccessTokensService', () => {
     });
   });
 
+  describe('DTO project disclosure', () => {
+    it('org token DTOs exclude a foreign project in create and list', async () => {
+      const { user, organization, project } = await createTestContext();
+      const other = await createTestContext();
+      const { record } = await accessTokensService.create(
+        orgInput(organization.id, user.id, { projectIds: [project.id, other.project.id] }),
+      );
+      expect(record.projects).toEqual([{ id: project.id, name: project.name }]);
+      const list = await accessTokensService.listForOrganization(organization.id);
+      expect(list[0].projects).toEqual([{ id: project.id, name: project.name }]);
+      expect(JSON.stringify(list)).not.toContain(other.project.name);
+    });
+
+    it('personal token DTOs exclude foreign projects and projects of a left org', async () => {
+      const { user, project } = await createTestContext();
+      const other = await createTestContext();
+      const left = await createTestOrganization({ ownerId: other.user.id, slug: `left-${Date.now()}` });
+      await db
+        .insertInto('organization_members')
+        .values({ user_id: user.id, organization_id: left.id, role: 'member' })
+        .execute();
+      const leftProject = await createTestProject({ organizationId: left.id, userId: other.user.id });
+
+      const { record } = await accessTokensService.create(
+        userInput(user.id, { projectIds: [project.id, other.project.id, leftProject.id] }),
+      );
+      expect(record.projects.map((p) => p.id).sort()).toEqual([project.id, leftProject.id].sort());
+
+      await db
+        .deleteFrom('organization_members')
+        .where('user_id', '=', user.id)
+        .where('organization_id', '=', left.id)
+        .execute();
+      const list = await accessTokensService.listForUser(user.id);
+      expect(list[0].projects).toEqual([{ id: project.id, name: project.name }]);
+      expect(JSON.stringify(list)).not.toContain(other.project.name);
+      expect(JSON.stringify(list)).not.toContain(leftProject.name);
+    });
+  });
+
   describe('listing and counting', () => {
     it('lists non-revoked tokens newest first and counts only live org tokens', async () => {
       const { user, organization, project } = await createTestContext();
