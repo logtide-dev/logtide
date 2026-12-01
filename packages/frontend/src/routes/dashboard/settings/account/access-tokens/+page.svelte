@@ -5,12 +5,12 @@
 </script>
 
 <svelte:head>
-  <title>Access tokens - LogTide</title>
+  <title>Personal access tokens - LogTide</title>
 </svelte:head>
 
 <div class="space-y-6">
   <PageHeader
-    title="Access tokens"
+    title="Personal access tokens"
     appliesTo="you"
     description="Tokens that let AI agents read your data through the MCP endpoint."
   />

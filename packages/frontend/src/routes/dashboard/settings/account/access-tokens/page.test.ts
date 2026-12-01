@@ -17,7 +17,7 @@ describe('personal access tokens page', () => {
 
   it('loads the personal tokens', async () => {
     render(Page);
-    expect(screen.getByRole('heading', { level: 1, name: 'Access tokens' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Personal access tokens' })).toBeInTheDocument();
     expect(await screen.findByText('No access tokens yet')).toBeInTheDocument();
     expect(api.listPersonal).toHaveBeenCalled();
     expect(api.listForOrg).not.toHaveBeenCalled();

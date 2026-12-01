@@ -33,6 +33,7 @@ export const CAPABILITY_LABELS: Record<string, { label: string; unit: 'count' | 
   'alerts.max_rules': { label: 'Alert rules', unit: 'count' },
   'notifications.max_channels': { label: 'Notification channels', unit: 'count' },
   'apikeys.max': { label: 'API keys', unit: 'count' },
+  'access_tokens.max': { label: 'Organization access tokens', unit: 'count' },
   'projects.max': { label: 'Projects', unit: 'count' },
   'sigma.max_active_rules': { label: 'Active Sigma rules', unit: 'count' },
   'dashboards.max_custom': { label: 'Custom dashboards', unit: 'count' },

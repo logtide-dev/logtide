@@ -33,6 +33,7 @@ const META: Record<string, EntitlementMeta> = {
   'status_page.subscribers.max': { label: 'Status page subscribers', group: 'alerting', unit: 'count' },
   'projects.max': { label: 'Active projects', group: 'workspace', unit: 'count' },
   'apikeys.max': { label: 'API keys', group: 'workspace', unit: 'count' },
+  'access_tokens.max': { label: 'Organization access tokens', group: 'workspace', unit: 'count' },
   'dashboards.max_custom': { label: 'Custom dashboards', group: 'workspace', unit: 'count' },
   'receivers.max': { label: 'Inbound webhook receivers', group: 'workspace', unit: 'count' },
   'saved_searches.max_per_org': { label: 'Saved searches', group: 'workspace', unit: 'count' },

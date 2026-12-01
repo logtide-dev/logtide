@@ -36,6 +36,7 @@ const token = (over: Partial<AccessTokenDto> = {}): AccessTokenDto => ({
   tokenPrefix: 'lta_ab12cd',
   ownerType: 'organization',
   organizationId: 'org-1',
+  createdBy: { id: 'u1', name: 'Ada Lovelace' },
   scopes: ['logs', 'traces'],
   allProjects: true,
   projects: [],
@@ -91,6 +92,49 @@ describe('AccessTokenManager', () => {
     expect(screen.getByText('2 projects')).toBeInTheDocument();
     expect(screen.getByText('Logs, Traces')).toBeInTheDocument();
     expect(screen.getByText('Alerts')).toBeInTheDocument();
+  });
+
+  it('shows the creator in organization mode, Former member when the account is gone', async () => {
+    api.listForOrg.mockResolvedValue({
+      tokens: [token(), token({ id: 't2', name: 'Orphan', createdBy: null })],
+    });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('Claude Desktop')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Created by' })).toBeInTheDocument();
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
+    expect(screen.getByText('Former member')).toBeInTheDocument();
+  });
+
+  it('has no Created by column in personal mode', async () => {
+    api.listPersonal.mockResolvedValue({
+      tokens: [token({ ownerType: 'user', organizationId: null, createdBy: null })],
+    });
+    render(AccessTokenManager, { mode: 'personal' });
+    expect(await screen.findByText('Claude Desktop')).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: 'Created by' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Former member')).not.toBeInTheDocument();
+  });
+
+  it('shows the expiry as a date with the year and flags expired tokens', async () => {
+    api.listForOrg.mockResolvedValue({
+      tokens: [
+        token({ id: 'a', name: 'Past', expiresAt: '2020-12-31T17:20:47.000Z' }),
+        token({ id: 'b', name: 'Future', expiresAt: '2999-12-31T12:00:00.000Z' }),
+      ],
+    });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('Past')).toBeInTheDocument();
+    expect(screen.getByText('Dec 31, 2020')).toBeInTheDocument();
+    expect(screen.getByText('Dec 31, 2999')).toBeInTheDocument();
+    expect(screen.getAllByText('Expired')).toHaveLength(1);
+  });
+
+  it('shows last used without seconds', async () => {
+    api.listForOrg.mockResolvedValue({ tokens: [token({ lastUsedAt: '2020-06-15T10:20:47.000Z' })] });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    await screen.findByText('Claude Desktop');
+    const cell = screen.getByText(/Jun 15/);
+    expect(cell.textContent).not.toMatch(/:\d\d:\d\d/);
   });
 
   it('shows an empty state', async () => {
@@ -153,6 +197,17 @@ describe('AccessTokenManager', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.textContent).not.toContain(FULL);
+  });
+
+  it('explains why Create is disabled when no project is ticked', async () => {
+    const dialog = await openDialog();
+    await typeName(dialog, 'Agent');
+    await fireEvent.click(within(dialog).getByRole('radio', { name: 'Selected projects' }));
+    expect(await within(dialog).findByText('0 selected')).toBeInTheDocument();
+    expect(within(dialog).getByText('Select at least one project.')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Create token' })).toBeDisabled();
+    await fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Web app' }));
+    expect(within(dialog).queryByText('Select at least one project.')).not.toBeInTheDocument();
   });
 
   it('sends the selected projects and the chosen expiry', async () => {

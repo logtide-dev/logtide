@@ -41,7 +41,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       { id: 'account-profile', label: 'Profile', href: '/dashboard/settings/account/profile', icon: User, appliesTo: 'you' },
       { id: 'account-preferences', label: 'Preferences', href: '/dashboard/settings/account/preferences', icon: SlidersHorizontal, appliesTo: 'you' },
       { id: 'account-security', label: 'Security', href: '/dashboard/settings/account/security', icon: KeyRound, appliesTo: 'you' },
-      { id: 'account-access-tokens', label: 'Access tokens', href: '/dashboard/settings/account/access-tokens', icon: Bot, appliesTo: 'you' },
+      { id: 'account-access-tokens', label: 'Personal access tokens', href: '/dashboard/settings/account/access-tokens', icon: Bot, appliesTo: 'you' },
     ],
   },
   {

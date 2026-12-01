@@ -87,7 +87,7 @@ describe('access tokens entries', () => {
     for (const role of ['owner', 'admin', 'member', null] as const) {
       const account = visibleSettingsGroups(ctx(role)).find((g) => g.label === 'Account')!;
       const item = account.items.find((i) => i.id === 'account-access-tokens');
-      expect(item?.label).toBe('Access tokens');
+      expect(item?.label).toBe('Personal access tokens');
       expect(item?.href).toBe('/dashboard/settings/account/access-tokens');
     }
   });

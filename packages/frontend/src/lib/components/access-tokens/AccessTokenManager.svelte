@@ -28,6 +28,8 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { Badge } from '$lib/components/ui/badge';
+  import { formatDateShort } from '$lib/utils/datetime';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import McpConfigSnippet from './McpConfigSnippet.svelte';
   import Plus from '@lucide/svelte/icons/plus';
@@ -237,6 +239,9 @@
   const columns = $derived<DataTableColumn<AccessTokenDto>[]>([
     { key: 'name', header: 'Name', cell: asCell<AccessTokenDto>(nameCell) },
     { key: 'token', header: 'Token', cell: asCell<AccessTokenDto>(tokenCell) },
+    ...(mode === 'organization'
+      ? [{ key: 'createdBy', header: 'Created by', cell: asCell<AccessTokenDto>(createdByCell) }]
+      : []),
     { key: 'scopes', header: 'Data kinds', cell: asCell<AccessTokenDto>(scopesCell) },
     { key: 'projects', header: 'Projects', cell: asCell<AccessTokenDto>(projectsCell) },
     { key: 'lastUsed', header: 'Last used', cell: asCell<AccessTokenDto>(lastUsedCell) },
@@ -251,6 +256,10 @@
 
 {#snippet tokenCell(t: AccessTokenDto)}
   <code class="font-mono text-xs">{t.tokenPrefix}...</code>
+{/snippet}
+
+{#snippet createdByCell(t: AccessTokenDto)}
+  <span class="text-sm text-muted-foreground">{t.createdBy ? t.createdBy.name : 'Former member'}</span>
 {/snippet}
 
 {#snippet scopesCell(t: AccessTokenDto)}
@@ -271,13 +280,16 @@
 
 {#snippet lastUsedCell(t: AccessTokenDto)}
   <span class="text-sm text-muted-foreground">
-    {#if t.lastUsedAt}<Timestamp value={t.lastUsedAt} />{:else}Never{/if}
+    {#if t.lastUsedAt}<Timestamp value={t.lastUsedAt} precision="minute" />{:else}Never{/if}
   </span>
 {/snippet}
 
 {#snippet expiresCell(t: AccessTokenDto)}
-  <span class="text-sm text-muted-foreground">
-    {#if t.expiresAt}<Timestamp value={t.expiresAt} />{:else}Never{/if}
+  <span class="flex items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
+    {#if t.expiresAt}
+      <time datetime={t.expiresAt}>{formatDateShort(t.expiresAt)}</time>
+      {#if new Date(t.expiresAt).getTime() <= Date.now()}<Badge variant="outline">Expired</Badge>{/if}
+    {:else}Never{/if}
   </span>
 {/snippet}
 
@@ -427,6 +439,9 @@
               <p class="text-xs text-muted-foreground">
                 {selectedProjectIds.length} selected
               </p>
+              {#if selectedProjectIds.length === 0}
+                <p class="text-xs text-muted-foreground">Select at least one project.</p>
+              {/if}
             </div>
           {/if}
         </fieldset>
