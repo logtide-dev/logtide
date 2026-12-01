@@ -271,7 +271,47 @@ describe('AccessTokensService', () => {
     });
   });
 
+  describe('createdBy', () => {
+    it('names the creator of an organization token, falls back to email, and is null after deletion', async () => {
+      const { organization } = await createTestContext();
+      const creator = await createTestUser({ email: `creator-${Date.now()}@example.com`, name: 'Ada' });
+      await db.insertInto('organization_members').values({ user_id: creator.id, organization_id: organization.id, role: 'admin' }).execute();
+      const { record } = await accessTokensService.create(orgInput(organization.id, creator.id, { allProjects: true }));
+      expect(record.createdBy).toEqual({ id: creator.id, name: 'Ada' });
+
+      await db.updateTable('users').set({ name: '  ' }).where('id', '=', creator.id).execute();
+      const [blank] = await accessTokensService.listForOrganization(organization.id);
+      expect(blank.createdBy).toEqual({ id: creator.id, name: creator.email });
+
+      await db.deleteFrom('organization_members').where('user_id', '=', creator.id).execute();
+      await db.deleteFrom('users').where('id', '=', creator.id).execute();
+      const [gone] = await accessTokensService.listForOrganization(organization.id);
+      expect(gone.createdBy).toBeNull();
+    });
+
+    it('is null on personal tokens', async () => {
+      const { user } = await createTestContext();
+      const { record } = await accessTokensService.create(userInput(user.id, { allProjects: true }));
+      expect(record.createdBy).toBeNull();
+    });
+  });
+
   describe('listing and counting', () => {
+    it('does not count expired tokens toward the organization total', async () => {
+      const { user, organization } = await createTestContext();
+      await accessTokensService.create(orgInput(organization.id, user.id, { allProjects: true }));
+      const dying = await accessTokensService.create(
+        orgInput(organization.id, user.id, { allProjects: true, expiresAt: new Date(Date.now() + 3_600_000) }),
+      );
+      expect(await accessTokensService.countForOrganization(organization.id)).toBe(2);
+      await db
+        .updateTable('access_tokens')
+        .set({ expires_at: new Date(Date.now() - 1000) })
+        .where('id', '=', dying.record.id)
+        .execute();
+      expect(await accessTokensService.countForOrganization(organization.id)).toBe(1);
+    });
+
     it('lists non-revoked tokens newest first and counts only live org tokens', async () => {
       const { user, organization, project } = await createTestContext();
       const a = await accessTokensService.create(orgInput(organization.id, user.id, { name: 'a', projectIds: [project.id] }));

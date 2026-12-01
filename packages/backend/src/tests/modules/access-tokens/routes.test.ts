@@ -193,6 +193,8 @@ describe('access token management routes', () => {
       expect(list.statusCode).toBe(200);
       expect(list.json().tokens).toHaveLength(1);
       expect(list.body).not.toContain(token);
+      expect(list.json().tokens[0].createdBy).toEqual({ id: ctx.user.id, name: ctx.user.name });
+      expect(record.createdBy).toEqual({ id: ctx.user.id, name: ctx.user.name });
 
       const del = await app.inject({ method: 'DELETE', url: orgUrl(orgId, `/${record.id}`), headers });
       expect(del.statusCode).toBe(204);

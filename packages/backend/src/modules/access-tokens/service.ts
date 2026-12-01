@@ -48,6 +48,7 @@ interface TokenRow {
   expires_at: Date | null;
   last_used_at: Date | null;
   created_at: Date;
+  created_by: string | null;
 }
 
 const TOKEN_COLUMNS = [
@@ -61,6 +62,7 @@ const TOKEN_COLUMNS = [
   'expires_at',
   'last_used_at',
   'created_at',
+  'created_by',
 ] as const;
 
 export class AccessTokensService {
@@ -153,6 +155,8 @@ export class AccessTokensService {
       .select((eb) => eb.fn.countAll().as('count'))
       .where('organization_id', '=', organizationId)
       .where('revoked_at', 'is', null)
+      // An expired token no longer authenticates, so it does not use up the limit.
+      .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>', new Date())]))
       .executeTakeFirst();
     return Number(row?.count ?? 0);
   }
@@ -293,12 +297,21 @@ export class AccessTokensService {
       }
     }
 
+    // Organization tokens show who created them; personal tokens never do.
+    const creatorIds = [...new Set(rows.filter((r) => r.owner_type === 'organization' && r.created_by).map((r) => r.created_by as string))];
+    const creators = new Map<string, { id: string; name: string }>();
+    if (creatorIds.length > 0) {
+      const users = await db.selectFrom('users').select(['id', 'name', 'email']).where('id', 'in', creatorIds).execute();
+      for (const u of users) creators.set(u.id, { id: u.id, name: u.name?.trim() ? u.name : u.email });
+    }
+
     return rows.map((r) => ({
       id: r.id,
       name: r.name,
       tokenPrefix: r.token_prefix,
       ownerType: r.owner_type,
       organizationId: r.organization_id,
+      createdBy: r.owner_type === 'organization' && r.created_by ? (creators.get(r.created_by) ?? null) : null,
       scopes: r.scopes as AccessTokenScope[],
       allProjects: r.all_projects,
       projects: byToken.get(r.id) ?? [],

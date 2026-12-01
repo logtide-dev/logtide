@@ -48,6 +48,8 @@ export interface AccessTokenDto {
   tokenPrefix: string;
   ownerType: AccessTokenOwnerType;
   organizationId: string | null;
+  /** Creator of an organization token; null for personal tokens or when the account is gone. */
+  createdBy: { id: string; name: string } | null;
   scopes: AccessTokenScope[];
   allProjects: boolean;
   projects: Array<{ id: string; name: string }>;
