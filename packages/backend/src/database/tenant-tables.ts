@@ -17,7 +17,7 @@ export const TENANT_TABLES = new Set<string>([
   'receivers',
   'saved_searches', 'sigma_rule_exceptions', 'status_page_config', 'status_page_subscribers',
   'project_health_issues', 'project_notification_settings', 'project_health_state',
-  'hardware_hosts', 'metric_catalog',
+  'hardware_hosts', 'metric_catalog', 'access_tokens',
 ]);
 
 /**
@@ -27,7 +27,7 @@ export const CHILD_TABLES = new Set<string>([
   'monitor_status', 'status_incident_updates', 'incident_alerts',
   'incident_comments', 'incident_history', 'stack_frames',
   'alert_rule_channels', 'sigma_rule_channels', 'monitor_channels',
-  'incident_channels', 'error_group_channels', 'receiver_events',
+  'incident_channels', 'error_group_channels', 'receiver_events', 'access_token_projects',
 ]);
 
 /** Intentionally global tables (no tenant scope). */
