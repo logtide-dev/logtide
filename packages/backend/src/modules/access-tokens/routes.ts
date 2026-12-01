@@ -59,6 +59,16 @@ async function projectsAreValid(
     return rows.length === ids.length;
   }
 
+  // verifyProjectAccess ignores soft deletes, so live projects are checked first.
+  const live = await db
+    .selectFrom('projects')
+    .select('id')
+    // tenant-scope-ok: liveness check only, membership is verified right after by verifyProjectAccess
+    .where('deleted_at', 'is', null)
+    .where('id', 'in', ids)
+    .execute();
+  if (live.length !== ids.length) return false;
+
   const results = await Promise.all(ids.map((id) => verifyProjectAccess(id, owner.userId)));
   return results.every(Boolean);
 }

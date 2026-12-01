@@ -135,6 +135,20 @@ describe('access token management routes', () => {
       expect(res.json()).toEqual({ error: 'Invalid project selection' });
     });
 
+    it('rejects a soft-deleted project of an organization the user is in', async () => {
+      const { ctx, headers } = await setup();
+      const gone = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', gone.id).execute();
+      const res = await app.inject({
+        method: 'POST',
+        url: BASE,
+        headers,
+        payload: body({ allProjects: false, projectIds: [gone.id] }),
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: 'Invalid project selection' });
+    });
+
     it('writes audit rows with a null organization', async () => {
       const { headers } = await setup();
       const { record } = (
