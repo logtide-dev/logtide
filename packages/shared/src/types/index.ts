@@ -165,3 +165,6 @@ export * from './incident.js';
 
 // Re-export sigma rule management types (1.6 W10)
 export * from './sigma-rules.js';
+
+// Re-export access token types (MCP endpoint)
+export * from './access-token.js';

@@ -218,6 +218,28 @@ export interface ApiKeysTable {
   key_prefix: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
+export interface AccessTokensTable {
+  id: Generated<string>;
+  name: string;
+  token_hash: string;
+  token_prefix: string;
+  owner_type: 'organization' | 'user';
+  organization_id: string | null;
+  user_id: string | null;
+  created_by: string | null;
+  scopes: string[];
+  all_projects: Generated<boolean>;
+  expires_at: Timestamp | null;
+  last_used_at: Timestamp | null;
+  revoked_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface AccessTokenProjectsTable {
+  token_id: string;
+  project_id: string;
+}
+
 export type AlertType = 'threshold' | 'rate_of_change' | 'metric';
 export type BaselineType = 'same_time_yesterday' | 'same_day_last_week' | 'rolling_7d_avg' | 'percentile_p95';
 
@@ -1373,6 +1395,8 @@ export interface Database {
   organization_invitations: OrganizationInvitationsTable;
   projects: ProjectsTable;
   api_keys: ApiKeysTable;
+  access_tokens: AccessTokensTable;
+  access_token_projects: AccessTokenProjectsTable;
   alert_rules: AlertRulesTable;
   alert_history: AlertHistoryTable;
   notifications: NotificationsTable;
