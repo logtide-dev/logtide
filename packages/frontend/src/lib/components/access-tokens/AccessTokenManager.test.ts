@@ -1,0 +1,223 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
+import type { AccessTokenDto } from '@logtide/shared';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
+
+Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.setPointerCapture ??= () => {};
+Element.prototype.releasePointerCapture ??= () => {};
+Element.prototype.scrollIntoView ??= () => {};
+
+const api = vi.hoisted(() => ({
+  listPersonal: vi.fn(),
+  createPersonal: vi.fn(),
+  revokePersonal: vi.fn(),
+  listForOrg: vi.fn(),
+  createForOrg: vi.fn(),
+  revokeForOrg: vi.fn(),
+}));
+const projectsApi = vi.hoisted(() => ({ getProjects: vi.fn() }));
+const orgsApi = vi.hoisted(() => ({ getOrganizations: vi.fn() }));
+
+vi.mock('$lib/api/access-tokens', () => ({ accessTokensAPI: api }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: projectsApi }));
+vi.mock('$lib/api/organizations', () => ({ organizationsAPI: orgsApi }));
+vi.mock('$lib/config', () => ({
+  getApiUrl: () => 'https://logs.example.com',
+  getApiBaseUrl: () => 'https://logs.example.com/api/v1',
+}));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+import AccessTokenManager from './AccessTokenManager.svelte';
+
+const token = (over: Partial<AccessTokenDto> = {}): AccessTokenDto => ({
+  id: 't1',
+  name: 'Claude Desktop',
+  tokenPrefix: 'lta_ab12cd',
+  ownerType: 'organization',
+  organizationId: 'org-1',
+  scopes: ['logs', 'traces'],
+  allProjects: true,
+  projects: [],
+  expiresAt: null,
+  lastUsedAt: null,
+  createdAt: '2026-12-01T10:00:00.000Z',
+  ...over,
+});
+
+const projects = [
+  { id: 'p1', name: 'Web app', organizationId: 'org-1' },
+  { id: 'p2', name: 'Billing API', organizationId: 'org-1' },
+];
+
+const FULL = 'lta_' + 'a'.repeat(64);
+
+describe('AccessTokenManager', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.listForOrg.mockResolvedValue({ tokens: [token()] });
+    api.listPersonal.mockResolvedValue({ tokens: [] });
+    projectsApi.getProjects.mockResolvedValue({ projects });
+    orgsApi.getOrganizations.mockResolvedValue({
+      organizations: [
+        { id: 'org-1', name: 'Acme' },
+        { id: 'org-2', name: 'Globex' },
+      ],
+    });
+  });
+
+  it('lists tokens with prefix, data kinds and project scope', async () => {
+    api.listForOrg.mockResolvedValue({
+      tokens: [
+        token(),
+        token({
+          id: 't2',
+          name: 'Scoped',
+          tokenPrefix: 'lta_ffee00',
+          scopes: ['alerts'],
+          allProjects: false,
+          projects: [
+            { id: 'p1', name: 'Web app' },
+            { id: 'p2', name: 'Billing API' },
+          ],
+        }),
+      ],
+    });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('Claude Desktop')).toBeInTheDocument();
+    expect(api.listForOrg).toHaveBeenCalledWith('org-1');
+    expect(screen.getByText('lta_ab12cd...')).toBeInTheDocument();
+    expect(screen.getByText('All projects')).toBeInTheDocument();
+    expect(screen.getByText('2 projects')).toBeInTheDocument();
+    expect(screen.getByText('Logs, Traces')).toBeInTheDocument();
+    expect(screen.getByText('Alerts')).toBeInTheDocument();
+  });
+
+  it('shows an empty state', async () => {
+    api.listForOrg.mockResolvedValue({ tokens: [] });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('No access tokens yet')).toBeInTheDocument();
+  });
+
+  it('shows a plain error when the list fails', async () => {
+    api.listForOrg.mockRejectedValue(new Error('boom'));
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('Could not load access tokens')).toBeInTheDocument();
+  });
+
+  async function openDialog() {
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    await screen.findByText('Claude Desktop');
+    await fireEvent.click(screen.getByRole('button', { name: 'Create access token' }));
+    return await screen.findByRole('dialog');
+  }
+
+  const typeName = (dialog: HTMLElement, value: string) =>
+    fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value } });
+
+  it('disables Create until a name and one data kind are set', async () => {
+    const dialog = await openDialog();
+    const submit = within(dialog).getByRole('button', { name: 'Create token' });
+    expect(submit).toBeDisabled();
+    expect(within(dialog).getByRole('checkbox', { name: 'Logs' })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: 'Traces' })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: 'Alerts' })).not.toBeChecked();
+
+    await typeName(dialog, 'Agent');
+    expect(submit).toBeEnabled();
+
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Logs' }));
+    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Traces' }));
+    expect(submit).toBeDisabled();
+  });
+
+  it('sends empty projectIds with allProjects and shows the token once', async () => {
+    api.createForOrg.mockResolvedValue({ token: FULL, record: token({ id: 't9' }) });
+    const dialog = await openDialog();
+    await typeName(dialog, 'Agent');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }));
+
+    await waitFor(() => expect(api.createForOrg).toHaveBeenCalledTimes(1));
+    expect(api.createForOrg).toHaveBeenCalledWith('org-1', {
+      name: 'Agent',
+      scopes: ['logs', 'traces'],
+      allProjects: true,
+      projectIds: [],
+      expiresAt: null,
+    });
+    expect((await screen.findAllByText(FULL)).length).toBeGreaterThan(0);
+    expect(screen.getByText(/will not be shown again/i)).toBeInTheDocument();
+    expect(document.body.textContent).toContain('"mcpServers"');
+    expect(document.body.textContent).toContain('https://logs.example.com/mcp');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.body.textContent).not.toContain(FULL);
+  });
+
+  it('sends the selected projects and the chosen expiry', async () => {
+    api.createForOrg.mockResolvedValue({ token: 'lta_x', record: token() });
+    const dialog = await openDialog();
+    await typeName(dialog, 'Scoped');
+    await fireEvent.click(within(dialog).getByRole('radio', { name: 'Selected projects' }));
+    const submit = within(dialog).getByRole('button', { name: 'Create token' });
+    expect(submit).toBeDisabled();
+    await fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Billing API' }));
+    expect(submit).toBeEnabled();
+
+    await chooseSelectOption(within(dialog).getByRole('combobox', { name: 'Expires' }), '30 days');
+
+    const before = Date.now();
+    await fireEvent.click(submit);
+    await waitFor(() => expect(api.createForOrg).toHaveBeenCalled());
+    const sent = api.createForOrg.mock.calls[0][1];
+    expect(sent.allProjects).toBe(false);
+    expect(sent.projectIds).toEqual(['p2']);
+    const ms = new Date(sent.expiresAt).getTime() - before;
+    expect(ms).toBeGreaterThan(29 * 86400_000);
+    expect(ms).toBeLessThan(31 * 86400_000);
+  });
+
+  it('filters the project list with the search box', async () => {
+    const dialog = await openDialog();
+    await fireEvent.click(within(dialog).getByRole('radio', { name: 'Selected projects' }));
+    const search = await within(dialog).findByPlaceholderText('Search projects');
+    await fireEvent.input(search, { target: { value: 'bill' } });
+    expect(within(dialog).queryByRole('checkbox', { name: 'Web app' })).toBeNull();
+    expect(within(dialog).getByRole('checkbox', { name: 'Billing API' })).toBeInTheDocument();
+  });
+
+  it('shows the error from a rejected create and keeps the dialog open', async () => {
+    api.createForOrg.mockRejectedValue(new Error('Access token limit reached'));
+    const dialog = await openDialog();
+    await typeName(dialog, 'Agent');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }));
+    expect(await within(dialog).findByText('Access token limit reached')).toBeInTheDocument();
+  });
+
+  it('revokes only after confirmation', async () => {
+    api.revokeForOrg.mockResolvedValue(undefined);
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    await screen.findByText('Claude Desktop');
+    await fireEvent.click(screen.getByRole('button', { name: 'Revoke access token Claude Desktop' }));
+    expect(api.revokeForOrg).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke token' }));
+    await waitFor(() => expect(api.revokeForOrg).toHaveBeenCalledWith('org-1', 't1'));
+  });
+
+  it('personal mode lists every accessible project grouped by organization', async () => {
+    projectsApi.getProjects.mockImplementation(async (orgId: string) => ({
+      projects: orgId === 'org-1' ? [projects[0]] : [{ id: 'p3', name: 'Shop', organizationId: 'org-2' }],
+    }));
+    render(AccessTokenManager, { mode: 'personal' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create access token' }));
+    const dialog = await screen.findByRole('dialog');
+    await fireEvent.click(within(dialog).getByRole('radio', { name: 'Selected projects' }));
+    expect(await within(dialog).findByText('Acme')).toBeInTheDocument();
+    expect(within(dialog).getByText('Globex')).toBeInTheDocument();
+    expect(within(dialog).getByRole('checkbox', { name: 'Shop' })).toBeInTheDocument();
+    expect(api.listPersonal).toHaveBeenCalled();
+    expect(api.listForOrg).not.toHaveBeenCalled();
+  });
+});
