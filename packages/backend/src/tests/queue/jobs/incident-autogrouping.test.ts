@@ -20,7 +20,7 @@ vi.mock('../../../modules/siem/enrichment-service.js', () => ({
 }));
 
 import { db } from '../../../database/index.js';
-import { createTestContext, createTestLog } from '../../helpers/factories.js';
+import { createTestContext, createTestLog, createTestProject } from '../../helpers/factories.js';
 import { processIncidentAutoGrouping } from '../../../queue/jobs/incident-autogrouping.js';
 
 // Helper to create a sigma rule
@@ -79,6 +79,7 @@ async function createTestDetectionEvent(
 describe('Incident Auto-Grouping Job', () => {
     let testOrganization: any;
     let testProject: any;
+    let testUser: any;
     let sigmaRule: any;
 
     beforeEach(async () => {
@@ -103,6 +104,7 @@ describe('Incident Auto-Grouping Job', () => {
         const context = await createTestContext();
         testOrganization = context.organization;
         testProject = context.project;
+        testUser = context.user;
 
         // Create sigma rule
         sigmaRule = await createTestSigmaRule(testOrganization.id, testProject.id);
@@ -279,6 +281,76 @@ describe('Incident Auto-Grouping Job', () => {
             expect(incidents).toHaveLength(1);
             expect(incidents[0].title).toContain('Burst Detection');
             expect(incidents[0].detection_count).toBe(3);
+        });
+
+        it('should not mix projects of one organization in a time-window incident', async () => {
+            const projectB = await createTestProject({
+                organizationId: testOrganization.id,
+                userId: testUser.id,
+            });
+            const ruleB = await createTestSigmaRule(testOrganization.id, projectB.id);
+
+            const now = new Date();
+            const windowStart = new Date(now);
+            windowStart.setMinutes(Math.floor(now.getMinutes() / 5) * 5, 0, 0);
+            const baseTime = new Date(windowStart.getTime() + 2.5 * 60 * 1000);
+
+            const idsByProject: Record<string, string[]> = { [testProject.id]: [], [projectB.id]: [] };
+            for (const [proj, rule] of [[testProject, sigmaRule], [projectB, ruleB]] as const) {
+                for (let i = 0; i < 3; i++) {
+                    const log = await createTestLog({ projectId: proj.id, service: 'shared-service', level: 'error', message: `m${i}` });
+                    const ev = await createTestDetectionEvent(testOrganization.id, proj.id, rule.id, log.id, {
+                        service: 'shared-service',
+                        severity: 'high',
+                        time: new Date(baseTime.getTime() - i * 30 * 1000),
+                    });
+                    idsByProject[proj.id].push(ev.id);
+                }
+            }
+
+            await processIncidentAutoGrouping({});
+
+            const incidents = await db.selectFrom('incidents').selectAll().where('organization_id', '=', testOrganization.id).execute();
+            expect(incidents).toHaveLength(2);
+            for (const proj of [testProject, projectB]) {
+                const incident = incidents.find((i) => i.project_id === proj.id);
+                expect(incident).toBeDefined();
+                expect(incident!.detection_count).toBe(3);
+                const linked = await db.selectFrom('detection_events').select(['id', 'project_id']).where('incident_id', '=', incident!.id).execute();
+                expect(linked.map((e) => e.id).sort()).toEqual([...idsByProject[proj.id]].sort());
+                expect(linked.every((e) => e.project_id === proj.id)).toBe(true);
+            }
+        });
+
+        it('should keep a project-less detection group apart from project groups', async () => {
+            const now = new Date();
+            const windowStart = new Date(now);
+            windowStart.setMinutes(Math.floor(now.getMinutes() / 5) * 5, 0, 0);
+            const baseTime = new Date(windowStart.getTime() + 2.5 * 60 * 1000);
+
+            const orgWideIds: string[] = [];
+            for (let i = 0; i < 6; i++) {
+                const withProject = i < 3;
+                const log = await createTestLog({ projectId: testProject.id, service: 'mixed-service', level: 'error', message: `m${i}` });
+                const ev = await createTestDetectionEvent(testOrganization.id, testProject.id, sigmaRule.id, log.id, {
+                    service: 'mixed-service',
+                    severity: 'high',
+                    time: new Date(baseTime.getTime() - i * 20 * 1000),
+                });
+                if (!withProject) {
+                    await db.updateTable('detection_events').set({ project_id: null }).where('id', '=', ev.id).execute();
+                    orgWideIds.push(ev.id);
+                }
+            }
+
+            await processIncidentAutoGrouping({});
+
+            const incidents = await db.selectFrom('incidents').selectAll().where('organization_id', '=', testOrganization.id).execute();
+            expect(incidents).toHaveLength(2);
+            const orgWide = incidents.find((i) => i.project_id === null);
+            expect(orgWide).toBeDefined();
+            const linked = await db.selectFrom('detection_events').select('id').where('incident_id', '=', orgWide!.id).execute();
+            expect(linked.map((e) => e.id).sort()).toEqual([...orgWideIds].sort());
         });
 
         it('should not group events that are too far apart in time', async () => {
