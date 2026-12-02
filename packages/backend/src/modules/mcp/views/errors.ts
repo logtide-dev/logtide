@@ -3,17 +3,25 @@ import { truncateLog } from '../output.js';
 
 export const MAX_RAW_STACK_CHARS = 4000;
 export const MAX_CODE_CONTEXT_LINES = 7;
+export const MAX_CODE_LINE_CHARS = 300;
+export const MAX_LIST_MESSAGE_CHARS = 500;
+export const MAX_DETAIL_MESSAGE_CHARS = 4000;
+export const MAX_FRAMES_PER_EVENT = 30;
+
+function cut(text: string | null, max: number): string | null {
+  return text !== null && text.length > max ? `${text.slice(0, max)}...` : text;
+}
 
 const iso = (v: Date | string | null | undefined): string | null => (v == null ? null : new Date(v).toISOString());
 
 /** Group fields an agent needs. Assignee and resolver are display names only, never emails. */
-export function viewErrorGroup(g: ErrorGroup) {
+export function viewErrorGroup(g: ErrorGroup, messageLimit: number = MAX_LIST_MESSAGE_CHARS) {
   return {
     id: g.id,
     projectId: g.projectId,
     projectName: g.projectName ?? null,
     exceptionType: g.exceptionType,
-    exceptionMessage: g.exceptionMessage,
+    exceptionMessage: cut(g.exceptionMessage, messageLimit),
     language: g.language,
     status: g.status,
     occurrenceCount: g.occurrenceCount,
@@ -37,10 +45,11 @@ export function viewTrend(trend: ErrorGroupTrendBucket[]) {
 /** At most MAX_CODE_CONTEXT_LINES lines: the failing line plus the nearest lines around it. */
 function viewCodeContext(raw: Record<string, unknown> | null) {
   if (!raw) return null;
-  const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const strs = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').map((x) => cut(x, MAX_CODE_LINE_CHARS) as string) : [];
   const pre = strs(raw.pre);
   const post = strs(raw.post);
-  const line = typeof raw.line === 'string' ? raw.line : null;
+  const line = typeof raw.line === 'string' ? cut(raw.line, MAX_CODE_LINE_CHARS) : null;
   const budget = MAX_CODE_CONTEXT_LINES - (line === null ? 0 : 1);
   const postN = Math.min(post.length, Math.floor(budget / 2));
   const preN = Math.min(pre.length, budget - postN);
@@ -81,12 +90,13 @@ export function viewErrorEvent(e: ErrorGroupEvent) {
     id: e.cursor,
     occurredAt: iso(e.exception.createdAt),
     exceptionType: e.exception.exceptionType,
-    exceptionMessage: e.exception.exceptionMessage,
+    exceptionMessage: cut(e.exception.exceptionMessage, MAX_DETAIL_MESSAGE_CHARS),
     rawStackTrace:
       raw.length > MAX_RAW_STACK_CHARS
         ? `${raw.slice(0, MAX_RAW_STACK_CHARS)} ...[truncated, ${(raw.length - MAX_RAW_STACK_CHARS).toLocaleString('en-US')} more chars]`
         : raw,
-    frames: e.frames.map(viewFrame),
+    frames: e.frames.slice(0, MAX_FRAMES_PER_EVENT).map(viewFrame),
+    ...(e.frames.length > MAX_FRAMES_PER_EVENT ? { framesTruncated: true } : {}),
     log,
   };
 }

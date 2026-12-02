@@ -7,7 +7,7 @@ import { ExceptionService } from '../../exceptions/service.js';
 import { ErrorGroupTriageService } from '../../exceptions/triage-service.js';
 import { McpToolError, assertItemReachable, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { inOrganization, inProject, runTool, truncateLog } from '../output.js';
-import { viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
+import { MAX_DETAIL_MESSAGE_CHARS, viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
 import { projectIdArg } from './logs.js';
 
 const exceptionService = new ExceptionService(db);
@@ -75,7 +75,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
           }),
         );
         return {
-          groups: result.groups.map(viewErrorGroup),
+          groups: result.groups.map((g) => viewErrorGroup(g)),
           total: result.total,
           hasMore: args.offset + result.groups.length < result.total,
         };
@@ -111,7 +111,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
               : null,
         }));
         return {
-          group: viewErrorGroup(group),
+          group: viewErrorGroup(group, MAX_DETAIL_MESSAGE_CHARS),
           trend: viewTrend(trend),
           events: (events?.events ?? []).map(viewErrorEvent),
           hasMoreEvents: events?.hasOlder ?? false,

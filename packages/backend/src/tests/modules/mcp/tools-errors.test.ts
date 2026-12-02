@@ -4,10 +4,23 @@ import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/connection.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
-import { truncateAllTables, createTestContext, createTestUser, createTestProject } from '../../helpers/index.js';
+import { truncateAllTables, createTestContext, createTestUser, createTestProject, createTestLog } from '../../helpers/index.js';
+import { MAX_MESSAGE_CHARS, MAX_METADATA_JSON_CHARS } from '../../../modules/mcp/output.js';
+import {
+  MAX_CODE_LINE_CHARS,
+  MAX_DETAIL_MESSAGE_CHARS,
+  MAX_FRAMES_PER_EVENT,
+  MAX_LIST_MESSAGE_CHARS,
+} from '../../../modules/mcp/views/errors.js';
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const ERROR_TOOLS = ['list_error_groups', 'get_error_group', 'get_error_group_logs'];
+
+const GROUP_FIELDS = [
+  'affectedServices', 'assignee', 'exceptionMessage', 'exceptionType', 'firstSeen', 'id', 'ignoreUntilCount',
+  'ignoredUntil', 'language', 'lastSeen', 'occurrenceCount', 'projectId', 'projectName', 'regressedAt',
+  'resolvedAt', 'resolvedBy', 'sampleLogId', 'status',
+];
 
 type Ctx = Awaited<ReturnType<typeof createTestContext>>;
 
@@ -141,21 +154,29 @@ describe('MCP error tools', () => {
     expect(list.data.groups[0].assignee).toBe('Alice Assignee');
   });
 
-  it('returns events with frames, cutting the stack trace and the code context', async () => {
+  it('returns events and logs with every bound applied and exact field sets', async () => {
     const ctx = await createTestContext();
-    const g = await seedGroup(ctx);
+    const longMessage = 'm'.repeat(6000);
+    const g = await seedGroup(ctx, { message: longMessage });
+    const log = await createTestLog({
+      projectId: ctx.project.id,
+      service: 'svc-a',
+      level: 'error',
+      message: 'L'.repeat(MAX_MESSAGE_CHARS + 500),
+      metadata: { owner: 'leak-me@example.com', blob: 'b'.repeat(MAX_METADATA_JSON_CHARS + 100) },
+    });
     const exc = await db
       .insertInto('exceptions')
       .values({
         organization_id: ctx.organization.id,
         project_id: ctx.project.id,
-        log_id: randomUUID(),
+        log_id: log.id,
         exception_type: 'TypeError',
-        exception_message: 'x is undefined',
+        exception_message: longMessage,
         language: 'nodejs',
         fingerprint: g.fingerprint,
         raw_stack_trace: 'a'.repeat(6000),
-        frame_count: 1,
+        frame_count: 35,
         service: 'svc-a',
         top_frame: null,
       })
@@ -163,42 +184,85 @@ describe('MCP error tools', () => {
       .executeTakeFirstOrThrow();
     await db
       .insertInto('stack_frames')
-      .values({
-        exception_id: exc.id,
-        frame_index: 0,
-        file_path: 'src/app.ts',
-        function_name: 'run',
-        line_number: 10,
-        column_number: 4,
-        is_app_code: true,
-        code_context: { pre: ['1', '2', '3', '4', '5'], line: 'boom()', post: ['6', '7', '8', '9', '10'] },
-        metadata: null,
-        original_file: null,
-        original_line: null,
-        original_column: null,
-        original_function: null,
-      })
+      .values(
+        Array.from({ length: 35 }, (_, i) => ({
+          exception_id: exc.id,
+          frame_index: i,
+          file_path: `src/f${i}.ts`,
+          function_name: 'run',
+          line_number: 10,
+          column_number: 4,
+          is_app_code: true,
+          code_context:
+            i === 0
+              ? { pre: ['1', '2', '3', '4', '5'], line: 'x'.repeat(400), post: ['6', '7', '8', '9', 'y'.repeat(400)] }
+              : null,
+          metadata: null,
+          original_file: null,
+          original_line: null,
+          original_column: null,
+          original_function: null,
+        })),
+      )
       .execute();
 
     const h = await tokenFor(ctx);
+
+    const list = await call(h, 'list_error_groups', { projectId: ctx.project.id });
+    expect(list.data.groups[0].exceptionMessage.length).toBeLessThanOrEqual(MAX_LIST_MESSAGE_CHARS + 3);
+    expect(Object.keys(list.data.groups[0]).sort()).toEqual(GROUP_FIELDS);
+
     const r = await call(h, 'get_error_group', { groupId: g.id, events: 2 });
     expect(r.isError).toBe(false);
+    expect(Object.keys(r.data.group).sort()).toEqual(GROUP_FIELDS);
+    expect(r.data.group.exceptionMessage.length).toBeLessThanOrEqual(MAX_DETAIL_MESSAGE_CHARS + 3);
+    expect(r.data.group.exceptionMessage.length).toBeGreaterThan(MAX_LIST_MESSAGE_CHARS + 3);
     expect(r.data.events.length).toBe(1);
     const ev = r.data.events[0];
+    expect(Object.keys(ev).sort()).toEqual(
+      ['exceptionMessage', 'exceptionType', 'frames', 'framesTruncated', 'id', 'log', 'occurredAt', 'rawStackTrace'],
+    );
+    expect(ev.exceptionMessage.length).toBeLessThanOrEqual(MAX_DETAIL_MESSAGE_CHARS + 3);
     expect(ev.rawStackTrace.length).toBeLessThan(4200);
     expect(ev.rawStackTrace).toContain('truncated');
-    const f = ev.frames[0];
-    expect(f).toMatchObject({ file: 'src/app.ts', function: 'run', line: 10, column: 4, inApp: true });
-    expect(f.codeContext.pre.length + 1 + f.codeContext.post.length).toBeLessThanOrEqual(7);
-    expect(f.codeContext.line).toBe('boom()');
+    expect(ev.frames.length).toBe(MAX_FRAMES_PER_EVENT);
+    expect(ev.framesTruncated).toBe(true);
+    expect(ev.frames[0].file).toBe('src/f0.ts');
+    expect(Object.keys(ev.frames[0]).sort()).toEqual(['codeContext', 'column', 'file', 'function', 'inApp', 'line']);
+    const cc = ev.frames[0].codeContext;
+    expect(cc.pre.length + 1 + cc.post.length).toBeLessThanOrEqual(7);
+    expect(cc.line.length).toBeLessThanOrEqual(MAX_CODE_LINE_CHARS + 3);
+    expect(cc.post.every((l: string) => l.length <= MAX_CODE_LINE_CHARS + 3)).toBe(true);
+    expect(Object.keys(ev.log).sort()).toEqual(
+      ['id', 'level', 'message', 'metadata', 'service', 'spanId', 'time', 'traceId'],
+    );
+    expect(ev.log.id).toBe(log.id);
+    expect(ev.log.message).toContain('truncated');
+    expect(ev.log.message.length).toBeLessThan(MAX_MESSAGE_CHARS + 200);
+    expect(ev.log.metadata._truncated).toBe(true);
+    expect(r.text).not.toContain('leak-me@example.com');
 
     const none = await call(h, 'get_error_group', { groupId: g.id, events: 0 });
     expect(none.data.events).toEqual([]);
 
     const logs = await call(h, 'get_error_group_logs', { groupId: g.id });
     expect(logs.isError).toBe(false);
-    expect(Array.isArray(logs.data.logs)).toBe(true);
-    expect(logs.data.total).toBeGreaterThan(0);
+    expect(logs.data.logs.length).toBe(1);
+    const item = logs.data.logs[0];
+    expect(Object.keys(item).sort()).toEqual(['id', 'message', 'metadata', 'service', 'time', 'traceId']);
+    expect(item.id).toBe(log.id);
+    expect(item.message).toContain('truncated');
+    expect(item.metadata._truncated).toBe(true);
+    expect(logs.text).not.toContain('leak-me@example.com');
+  });
+
+  it('refuses a list for a project outside the token reach', async () => {
+    const ctx = await createTestContext();
+    const project2 = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const h = await tokenFor(ctx, { allProjects: false, projectIds: [ctx.project.id] });
+    const r = await call(h, 'list_error_groups', { projectId: project2.id });
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe('Project not found or not accessible');
   });
 
   it('answers the same for a group of another project, another organization and a missing group', async () => {
@@ -224,7 +288,8 @@ describe('MCP error tools', () => {
 
   it('hides a project-less group from partial reach and shows it for full reach', async () => {
     const ctx = await createTestContext();
-    const project2 = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    // a second project makes the token with one project a partial reach
+    await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
     const orphan = await seedGroup(ctx, { projectId: null, message: 'orphan group' });
 
     const partial = await tokenFor(ctx, { allProjects: false, projectIds: [ctx.project.id] });
@@ -236,6 +301,5 @@ describe('MCP error tools', () => {
     const seen = await call(full, 'get_error_group', { groupId: orphan.id });
     expect(seen.isError).toBe(false);
     expect(seen.data.group.exceptionMessage).toBe('orphan group');
-    expect(project2.id).toBeTruthy();
   });
 });
