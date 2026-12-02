@@ -249,6 +249,31 @@ export async function listHostsByProject(projectId: string, organizationId: stri
 }
 
 /**
+ * A host by id inside one organization and one live project. Callers without
+ * a user (MCP access tokens) use this; the caller checked the project.
+ */
+export async function findHostInProject(
+  id: string,
+  projectId: string,
+  organizationId: string
+): Promise<HardwareHostRow | undefined> {
+  const found = await db
+    .selectFrom('hardware_hosts')
+    .innerJoin('projects', (join) =>
+      join
+        .onRef('projects.id', '=', 'hardware_hosts.project_id')
+        .onRef('projects.organization_id', '=', 'hardware_hosts.organization_id')
+    )
+    .selectAll('hardware_hosts')
+    .where('hardware_hosts.id', '=', id)
+    .where('hardware_hosts.project_id', '=', projectId)
+    .where('hardware_hosts.organization_id', '=', organizationId)
+    .where('projects.deleted_at', 'is', null)
+    .executeTakeFirst();
+  return found as HardwareHostRow | undefined;
+}
+
+/**
  * A host by id, only when `userId` is a member of its organization (else
  * undefined, so other organizations see a 404). Returns the caller's role.
  */
