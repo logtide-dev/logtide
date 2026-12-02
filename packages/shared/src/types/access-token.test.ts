@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   ACCESS_TOKEN_SCOPES,
+  ACCESS_TOKEN_WRITABLE_SCOPES,
   ACCESS_TOKEN_OWNER_TYPES,
   ACCESS_TOKEN_PREFIX,
   createAccessTokenSchema,
@@ -18,7 +19,10 @@ const valid = {
 
 describe('access token constants', () => {
   it('exposes the scopes, owner types and prefix', () => {
-    expect([...ACCESS_TOKEN_SCOPES]).toEqual(['logs', 'traces', 'alerts']);
+    expect([...ACCESS_TOKEN_SCOPES]).toEqual([
+      'logs', 'traces', 'alerts', 'metrics', 'security', 'errors', 'monitoring', 'dashboards', 'sessions',
+    ]);
+    expect([...ACCESS_TOKEN_WRITABLE_SCOPES]).toEqual(['alerts', 'security', 'errors', 'monitoring', 'dashboards']);
     expect([...ACCESS_TOKEN_OWNER_TYPES]).toEqual(['organization', 'user']);
     expect(ACCESS_TOKEN_PREFIX).toBe('lta_');
   });
@@ -46,7 +50,7 @@ describe('createAccessTokenSchema', () => {
   });
 
   it('rejects an unknown scope', () => {
-    expect(createAccessTokenSchema.safeParse({ ...valid, scopes: ['metrics'] }).success).toBe(false);
+    expect(createAccessTokenSchema.safeParse({ ...valid, scopes: ['nonsense'] }).success).toBe(false);
   });
 
   it('rejects allProjects false with no project ids', () => {
@@ -73,5 +77,38 @@ describe('createAccessTokenSchema', () => {
     const many = Array.from({ length: 201 }, (_, i) =>
       `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
     expect(createAccessTokenSchema.safeParse({ ...valid, projectIds: many }).success).toBe(false);
+  });
+});
+
+describe('createAccessTokenSchema writeScopes', () => {
+  it('defaults omitted writeScopes to an empty array', () => {
+    const r = createAccessTokenSchema.safeParse(valid);
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.writeScopes).toEqual([]);
+  });
+
+  it('accepts writeScopes that are a subset of scopes', () => {
+    const r = createAccessTokenSchema.safeParse({
+      ...valid, scopes: ['alerts', 'errors'], writeScopes: ['errors'],
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it('rejects a scope that is not writable', () => {
+    expect(createAccessTokenSchema.safeParse({ ...valid, writeScopes: ['logs'] }).success).toBe(false);
+  });
+
+  it('rejects writeScopes outside scopes', () => {
+    const r = createAccessTokenSchema.safeParse({
+      ...valid, scopes: ['alerts'], writeScopes: ['errors'],
+    });
+    expect(r.success).toBe(false);
+    if (!r.success) expect(JSON.stringify(r.error.issues)).toContain('writeScopes must be a subset of scopes');
+  });
+
+  it('rejects duplicate writeScopes', () => {
+    expect(
+      createAccessTokenSchema.safeParse({ ...valid, scopes: ['alerts'], writeScopes: ['alerts', 'alerts'] }).success,
+    ).toBe(false);
   });
 });

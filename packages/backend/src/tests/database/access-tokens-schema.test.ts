@@ -126,4 +126,26 @@ describe('access tokens schema', () => {
     const stillThere = await db.selectFrom('access_tokens').select('id').where('id', '=', token.id).execute();
     expect(stillThere).toHaveLength(1);
   });
+
+  it('defaults write_scopes to an empty array', async () => {
+    const org = await createTestOrganization();
+    const token = await insertOrgToken(org.id);
+    expect(token.write_scopes).toEqual([]);
+  });
+
+  it('accepts write_scopes within scopes and rejects ones outside scopes or not writable', async () => {
+    const org = await createTestOrganization();
+    const base = {
+      name: 'w', token_prefix: 'lta_abcd', owner_type: 'organization' as const, organization_id: org.id,
+    };
+    await expect(
+      db.insertInto('access_tokens').values({ ...base, token_hash: hash(), scopes: ['alerts', 'errors'], write_scopes: ['errors'] }).execute(),
+    ).resolves.toBeDefined();
+    await expect(
+      db.insertInto('access_tokens').values({ ...base, token_hash: hash(), scopes: ['alerts'], write_scopes: ['errors'] }).execute(),
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      db.insertInto('access_tokens').values({ ...base, token_hash: hash(), scopes: ['logs'], write_scopes: ['logs'] }).execute(),
+    ).rejects.toMatchObject({ code: '23514' });
+  });
 });

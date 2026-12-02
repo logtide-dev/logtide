@@ -17,6 +17,7 @@ export interface CreateAccessTokenParams {
   createdBy: string | null;
   name: string;
   scopes: AccessTokenScope[];
+  writeScopes?: AccessTokenScope[];
   allProjects: boolean;
   projectIds: string[];
   expiresAt: Date | null;
@@ -28,6 +29,7 @@ export interface VerifiedAccessToken {
   organizationId: string | null;
   userId: string | null;
   scopes: AccessTokenScope[];
+  writeScopes: AccessTokenScope[];
   allProjects: boolean;
 }
 
@@ -44,6 +46,7 @@ interface TokenRow {
   owner_type: AccessTokenOwnerType;
   organization_id: string | null;
   scopes: string[];
+  write_scopes: string[];
   all_projects: boolean;
   expires_at: Date | null;
   last_used_at: Date | null;
@@ -58,6 +61,7 @@ const TOKEN_COLUMNS = [
   'owner_type',
   'organization_id',
   'scopes',
+  'write_scopes',
   'all_projects',
   'expires_at',
   'last_used_at',
@@ -100,6 +104,7 @@ export class AccessTokensService {
           user_id: input.userId,
           created_by: input.createdBy,
           scopes: input.scopes,
+          write_scopes: input.writeScopes ?? [],
           all_projects: input.allProjects,
           expires_at: input.expiresAt,
         })
@@ -190,7 +195,7 @@ export class AccessTokensService {
 
     const row = await db
       .selectFrom('access_tokens')
-      .select(['id', 'owner_type', 'organization_id', 'user_id', 'scopes', 'all_projects', 'expires_at', 'revoked_at'])
+      .select(['id', 'owner_type', 'organization_id', 'user_id', 'scopes', 'write_scopes', 'all_projects', 'expires_at', 'revoked_at'])
       // tenant-scope-ok: lookup by the SHA-256 of the bearer secret, which is the credential
       .where('token_hash', '=', this.hashToken(token))
       .executeTakeFirst();
@@ -216,6 +221,7 @@ export class AccessTokensService {
       organizationId: row.organization_id,
       userId: row.user_id,
       scopes: row.scopes as AccessTokenScope[],
+      writeScopes: row.write_scopes as AccessTokenScope[],
       allProjects: row.all_projects,
     };
   }
@@ -313,6 +319,7 @@ export class AccessTokensService {
       organizationId: r.organization_id,
       createdBy: r.owner_type === 'organization' && r.created_by ? (creators.get(r.created_by) ?? null) : null,
       scopes: r.scopes as AccessTokenScope[],
+      writeScopes: r.write_scopes as AccessTokenScope[],
       allProjects: r.all_projects,
       projects: byToken.get(r.id) ?? [],
       expiresAt: r.expires_at ? new Date(r.expires_at).toISOString() : null,

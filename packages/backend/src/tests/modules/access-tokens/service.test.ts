@@ -69,6 +69,32 @@ describe('AccessTokensService', () => {
     });
   });
 
+  describe('writeScopes', () => {
+    it('stores write scopes, lists them in the DTO and returns them from verify', async () => {
+      const { user, organization } = await createTestContext();
+      const { token, record } = await accessTokensService.create(
+        orgInput(organization.id, user.id, {
+          scopes: ['alerts', 'errors', 'logs'],
+          writeScopes: ['errors'],
+          allProjects: true,
+        }),
+      );
+      expect(record.writeScopes).toEqual(['errors']);
+      const listed = await accessTokensService.listForOrganization(organization.id);
+      expect(listed[0].writeScopes).toEqual(['errors']);
+      const verified = await accessTokensService.verify(token);
+      expect(verified?.writeScopes).toEqual(['errors']);
+    });
+
+    it('defaults to no write scopes', async () => {
+      const { user, organization } = await createTestContext();
+      const { record } = await accessTokensService.create(
+        orgInput(organization.id, user.id, { allProjects: true }),
+      );
+      expect(record.writeScopes).toEqual([]);
+    });
+  });
+
   describe('verify', () => {
     it('returns the record for a valid token', async () => {
       const { user, organization, project } = await createTestContext();
@@ -82,6 +108,7 @@ describe('AccessTokensService', () => {
         organizationId: organization.id,
         userId: null,
         scopes: ['logs', 'alerts'],
+        writeScopes: [],
         allProjects: false,
       });
     });

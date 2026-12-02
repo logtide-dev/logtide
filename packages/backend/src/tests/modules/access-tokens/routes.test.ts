@@ -165,6 +165,7 @@ describe('access token management routes', () => {
       expect(created!.organization_id).toBeNull();
       expect(revoked!.organization_id).toBeNull();
       expect(created!.metadata).toMatchObject({
+        writeScopes: [],
         name: 'Audited',
         ownerType: 'user',
         scopes: ['logs'],
@@ -172,6 +173,30 @@ describe('access token management routes', () => {
         projectCount: 0,
       });
       expect(JSON.stringify(created!.metadata)).not.toContain('lta_');
+    });
+  });
+
+  describe('write scopes', () => {
+    it('stores writeScopes, returns them and audits them', async () => {
+      const { headers } = await setup();
+      const res = await app.inject({
+        method: 'POST', url: BASE, headers,
+        payload: body({ scopes: ['alerts', 'errors'], writeScopes: ['errors'] }),
+      });
+      expect(res.statusCode).toBe(201);
+      const { record } = res.json();
+      expect(record.writeScopes).toEqual(['errors']);
+      const rows = await db.selectFrom('audit_log').selectAll().where('resource_id', '=', record.id).execute();
+      expect(rows.find((r) => r.action === 'accesstoken.created')!.metadata).toMatchObject({ writeScopes: ['errors'] });
+    });
+
+    it('rejects writeScopes outside scopes with 400', async () => {
+      const { headers } = await setup();
+      const res = await app.inject({
+        method: 'POST', url: BASE, headers,
+        payload: body({ scopes: ['alerts'], writeScopes: ['errors'] }),
+      });
+      expect(res.statusCode).toBe(400);
     });
   });
 

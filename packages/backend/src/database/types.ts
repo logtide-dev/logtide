@@ -228,6 +228,7 @@ export interface AccessTokensTable {
   user_id: string | null;
   created_by: string | null;
   scopes: string[];
+  write_scopes: Generated<string[]>;
   all_projects: Generated<boolean>;
   expires_at: Timestamp | null;
   last_used_at: Timestamp | null;

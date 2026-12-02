@@ -103,12 +103,13 @@ async function sendIfNotOrgAdmin(organizationId: string, userId: string, reply: 
 function auditMetadata(
   name: string,
   ownerType: string,
-  input: Pick<CreateAccessTokenInput, 'scopes' | 'allProjects' | 'projectIds'>,
+  input: Pick<CreateAccessTokenInput, 'scopes' | 'writeScopes' | 'allProjects' | 'projectIds'>,
 ) {
   return {
     name,
     ownerType,
     scopes: input.scopes,
+    writeScopes: input.writeScopes,
     allProjects: input.allProjects,
     projectCount: input.allProjects ? 0 : new Set(input.projectIds).size,
   };
@@ -142,6 +143,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
         createdBy: userId,
         name: input.name,
         scopes: input.scopes,
+        writeScopes: input.writeScopes,
         allProjects: input.allProjects,
         projectIds: input.projectIds,
         expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
@@ -220,6 +222,7 @@ export async function accessTokensRoutes(fastify: FastifyInstance) {
           createdBy: userId,
           name: input.name,
           scopes: input.scopes,
+          writeScopes: input.writeScopes,
           allProjects: input.allProjects,
           projectIds: input.projectIds,
           expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
