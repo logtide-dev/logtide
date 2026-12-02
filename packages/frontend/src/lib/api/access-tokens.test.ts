@@ -8,6 +8,7 @@ import { AccessTokensAPI } from './access-tokens';
 const body = {
   name: 'Claude',
   scopes: ['logs', 'traces'] as ('logs' | 'traces')[],
+  writeScopes: [] as never[],
   allProjects: true,
   projectIds: [],
   expiresAt: null,

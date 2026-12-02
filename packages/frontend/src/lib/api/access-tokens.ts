@@ -1,9 +1,5 @@
-import type { AccessTokenDto, CreateAccessTokenInput as ParsedCreateAccessTokenInput } from '@logtide/shared';
+import type { AccessTokenDto, CreateAccessTokenInput } from '@logtide/shared';
 
-/** The server defaults writeScopes to [], so callers may omit it. */
-type CreateAccessTokenInput = Omit<ParsedCreateAccessTokenInput, 'writeScopes'> & {
-  writeScopes?: ParsedCreateAccessTokenInput['writeScopes'];
-};
 import { getApiBaseUrl } from '$lib/config';
 import { apiErrorMessage } from '$lib/utils/email-verification';
 import { getAuthToken } from '$lib/utils/auth';

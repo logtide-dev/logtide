@@ -38,6 +38,7 @@ const token = (over: Partial<AccessTokenDto> = {}): AccessTokenDto => ({
   organizationId: 'org-1',
   createdBy: { id: 'u1', name: 'Ada Lovelace' },
   scopes: ['logs', 'traces'],
+  writeScopes: [],
   allProjects: true,
   projects: [],
   expiresAt: null,
@@ -51,6 +52,7 @@ const projects = [
   { id: 'p2', name: 'Billing API', organizationId: 'org-1' },
 ];
 
+const WARNING = 'This token can change data in LogTide. Give it only to agents you trust.';
 const FULL = 'lta_' + 'a'.repeat(64);
 
 describe('AccessTokenManager', () => {
@@ -90,8 +92,18 @@ describe('AccessTokenManager', () => {
     expect(screen.getByText('lta_ab12cd...')).toBeInTheDocument();
     expect(screen.getByText('All projects')).toBeInTheDocument();
     expect(screen.getByText('2 projects')).toBeInTheDocument();
-    expect(screen.getByText('Logs, Traces')).toBeInTheDocument();
-    expect(screen.getByText('Alerts')).toBeInTheDocument();
+    expect(screen.getByText('logs, traces')).toBeInTheDocument();
+    expect(screen.getByText('alerts')).toBeInTheDocument();
+    expect(screen.queryByText('write')).not.toBeInTheDocument();
+  });
+
+  it('marks tokens that can write and flags the writable kinds', async () => {
+    api.listForOrg.mockResolvedValue({
+      tokens: [token({ scopes: ['logs', 'alerts', 'dashboards'], writeScopes: ['alerts'] })],
+    });
+    render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
+    expect(await screen.findByText('alerts (write), dashboards, logs')).toBeInTheDocument();
+    expect(screen.getByText('write')).toBeInTheDocument();
   });
 
   it('shows the creator in organization mode, Former member when the account is gone', async () => {
@@ -159,20 +171,74 @@ describe('AccessTokenManager', () => {
   const typeName = (dialog: HTMLElement, value: string) =>
     fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value } });
 
+  const group = (dialog: HTMLElement, label: string) =>
+    within(dialog).getByRole('radiogroup', { name: label });
+  const pick = (dialog: HTMLElement, label: string, mode: string) =>
+    fireEvent.click(within(group(dialog, label)).getByRole('radio', { name: mode }));
+
+  it('shows nine data kinds with Off, Read and Read and write', async () => {
+    const dialog = await openDialog();
+    for (const label of ['Logs', 'Traces', 'Alerts', 'Metrics', 'Security', 'Errors', 'Monitoring', 'Dashboards', 'Sessions']) {
+      const g = group(dialog, label);
+      expect(within(g).getAllByRole('radio')).toHaveLength(3);
+      expect(within(g).getByRole('radio', { name: 'Off' })).toBeInTheDocument();
+      expect(within(g).getByRole('radio', { name: 'Read' })).toBeInTheDocument();
+    }
+    for (const label of ['Logs', 'Traces', 'Metrics', 'Sessions']) {
+      expect(within(group(dialog, label)).getByRole('radio', { name: 'Read and write' })).toBeDisabled();
+    }
+    for (const label of ['Alerts', 'Security', 'Errors', 'Monitoring', 'Dashboards']) {
+      expect(within(group(dialog, label)).getByRole('radio', { name: 'Read and write' })).toBeEnabled();
+    }
+  });
+
+  it('defaults to Logs, Traces and Alerts on Read', async () => {
+    const dialog = await openDialog();
+    for (const label of ['Logs', 'Traces', 'Alerts']) {
+      expect(within(group(dialog, label)).getByRole('radio', { name: 'Read' })).toBeChecked();
+    }
+    for (const label of ['Metrics', 'Security', 'Errors', 'Monitoring', 'Dashboards', 'Sessions']) {
+      expect(within(group(dialog, label)).getByRole('radio', { name: 'Off' })).toBeChecked();
+    }
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
+  });
+
   it('disables Create until a name and one data kind are set', async () => {
     const dialog = await openDialog();
     const submit = within(dialog).getByRole('button', { name: 'Create token' });
     expect(submit).toBeDisabled();
-    expect(within(dialog).getByRole('checkbox', { name: 'Logs' })).toBeChecked();
-    expect(within(dialog).getByRole('checkbox', { name: 'Traces' })).toBeChecked();
-    expect(within(dialog).getByRole('checkbox', { name: 'Alerts' })).not.toBeChecked();
 
     await typeName(dialog, 'Agent');
     expect(submit).toBeEnabled();
 
-    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Logs' }));
-    await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Traces' }));
+    await pick(dialog, 'Logs', 'Off');
+    await pick(dialog, 'Traces', 'Off');
+    await pick(dialog, 'Alerts', 'Off');
     expect(submit).toBeDisabled();
+  });
+
+  it('sends scopes and writeScopes and warns when anything can write', async () => {
+    api.createForOrg.mockResolvedValue({ token: FULL, record: token({ id: 't9' }) });
+    const dialog = await openDialog();
+    await typeName(dialog, 'Agent');
+    await pick(dialog, 'Alerts', 'Read and write');
+    await pick(dialog, 'Errors', 'Read and write');
+    await pick(dialog, 'Metrics', 'Read');
+    await pick(dialog, 'Traces', 'Off');
+    expect(within(dialog).getByText(WARNING)).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }));
+    await waitFor(() => expect(api.createForOrg).toHaveBeenCalledTimes(1));
+    const sent = api.createForOrg.mock.calls[0][1];
+    expect(sent.scopes).toEqual(['logs', 'alerts', 'metrics', 'errors']);
+    expect(sent.writeScopes).toEqual(['alerts', 'errors']);
+  });
+
+  it('drops the warning when write is switched back', async () => {
+    const dialog = await openDialog();
+    await pick(dialog, 'Alerts', 'Read and write');
+    expect(within(dialog).getByText(WARNING)).toBeInTheDocument();
+    await pick(dialog, 'Alerts', 'Read');
+    expect(within(dialog).queryByText(WARNING)).not.toBeInTheDocument();
   });
 
   it('sends empty projectIds with allProjects and shows the token once', async () => {
@@ -184,7 +250,8 @@ describe('AccessTokenManager', () => {
     await waitFor(() => expect(api.createForOrg).toHaveBeenCalledTimes(1));
     expect(api.createForOrg).toHaveBeenCalledWith('org-1', {
       name: 'Agent',
-      scopes: ['logs', 'traces'],
+      scopes: ['logs', 'traces', 'alerts'],
+      writeScopes: [],
       allProjects: true,
       projectIds: [],
       expiresAt: null,

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import {
     ACCESS_TOKEN_SCOPES,
+    ACCESS_TOKEN_WRITABLE_SCOPES,
     type AccessTokenDto,
     type AccessTokenScope,
   } from '@logtide/shared';
@@ -49,7 +50,37 @@
     logs: 'Logs',
     traces: 'Traces',
     alerts: 'Alerts',
+    metrics: 'Metrics',
+    security: 'Security',
+    errors: 'Errors',
+    monitoring: 'Monitoring',
+    dashboards: 'Dashboards',
+    sessions: 'Sessions',
   };
+
+  type ScopeMode = 'off' | 'read' | 'write';
+  const MODE_OPTIONS: { value: ScopeMode; label: string }[] = [
+    { value: 'off', label: 'Off' },
+    { value: 'read', label: 'Read' },
+    { value: 'write', label: 'Read and write' },
+  ];
+  const WRITE_WARNING = 'This token can change data in LogTide. Give it only to agents you trust.';
+
+  const canWrite = (scope: AccessTokenScope) =>
+    (ACCESS_TOKEN_WRITABLE_SCOPES as readonly AccessTokenScope[]).includes(scope);
+
+  const defaultModes = (): Record<AccessTokenScope, ScopeMode> =>
+    Object.fromEntries(
+      ACCESS_TOKEN_SCOPES.map((s) => [s, s === 'logs' || s === 'traces' || s === 'alerts' ? 'read' : 'off']),
+    ) as Record<AccessTokenScope, ScopeMode>;
+
+  /** Alphabetical, writable kinds marked: "alerts (write), logs". */
+  function formatKinds(t: AccessTokenDto): string {
+    return [...t.scopes]
+      .sort()
+      .map((s) => (t.writeScopes.includes(s) ? `${s} (write)` : s))
+      .join(', ');
+  }
 
   const EXPIRY_OPTIONS = [
     { value: 'never', label: 'Never' },
@@ -64,7 +95,7 @@
 
   let dialogOpen = $state(false);
   let name = $state('');
-  let scopes = $state<AccessTokenScope[]>(['logs', 'traces']);
+  let modes = $state<Record<AccessTokenScope, ScopeMode>>(defaultModes());
   let allProjects = $state(true);
   let selectedProjectIds = $state<string[]>([]);
   let expiry = $state('never');
@@ -79,6 +110,9 @@
   let projectsLoaded = false;
 
   let tokenToRevoke = $state<AccessTokenDto | null>(null);
+
+  const scopes = $derived(ACCESS_TOKEN_SCOPES.filter((s) => modes[s] !== 'off'));
+  const writeScopes = $derived(ACCESS_TOKEN_WRITABLE_SCOPES.filter((s) => modes[s] === 'write'));
 
   const canSubmit = $derived(
     name.trim().length > 0 &&
@@ -143,7 +177,7 @@
 
   function resetForm() {
     name = '';
-    scopes = ['logs', 'traces'];
+    modes = defaultModes();
     allProjects = true;
     selectedProjectIds = [];
     expiry = 'never';
@@ -170,12 +204,6 @@
     if (dialogOpen && !allProjects) loadProjects();
   });
 
-  function toggleScope(scope: AccessTokenScope, checked: boolean) {
-    scopes = checked
-      ? ACCESS_TOKEN_SCOPES.filter((s) => s === scope || scopes.includes(s))
-      : scopes.filter((s) => s !== scope);
-  }
-
   function toggleProject(id: string, checked: boolean) {
     selectedProjectIds = checked
       ? [...selectedProjectIds, id]
@@ -195,6 +223,7 @@
     const body = {
       name: name.trim(),
       scopes,
+      writeScopes,
       allProjects,
       projectIds: allProjects ? [] : selectedProjectIds,
       expiresAt: expiresAt(),
@@ -263,7 +292,8 @@
 {/snippet}
 
 {#snippet scopesCell(t: AccessTokenDto)}
-  <span class="text-sm">{t.scopes.map((s) => SCOPE_LABELS[s]).join(', ')}</span>
+  <span class="text-sm">{formatKinds(t)}</span>
+  {#if t.writeScopes.length > 0}<Badge variant="outline" class="ml-2">write</Badge>{/if}
 {/snippet}
 
 {#snippet projectsCell(t: AccessTokenDto)}
@@ -321,7 +351,7 @@
       {#snippet empty()}
         <div class="space-y-1 py-4">
           <p>No access tokens yet</p>
-          <p class="text-sm">Create a token to let an AI agent read your logs, traces and alerts</p>
+          <p class="text-sm">Create a token to let an AI agent work with your LogTide data</p>
         </div>
       {/snippet}
     </DataTable>
@@ -329,16 +359,17 @@
 </div>
 
 <Dialog bind:open={dialogOpen}>
-  <DialogContent class="sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
+  <DialogContent class="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-[600px]">
     {#if createdToken === null}
-      <DialogHeader>
+      <DialogHeader class="px-6 pb-2 pt-6">
         <DialogTitle>Create access token</DialogTitle>
         <DialogDescription>
-          Give an AI agent read-only access to the data you choose, through the MCP endpoint.
+          Give an AI agent access to the data you choose, through the MCP endpoint.
         </DialogDescription>
       </DialogHeader>
 
-      <form onsubmit={handleSubmit} class="space-y-4 py-4">
+      <form onsubmit={handleSubmit} class="flex min-h-0 flex-1 flex-col">
+        <div data-dialog-scroll-body class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
         <div class="space-y-2">
           <Label for="access-token-name">Name</Label>
           <Input
@@ -356,20 +387,37 @@
 
         <fieldset class="space-y-2">
           <legend class="text-sm font-medium leading-none">Data kinds</legend>
-          <div class="flex flex-wrap gap-x-6 gap-y-2 pt-1">
+          <div class="divide-y divide-border rounded-md border border-input">
             {#each ACCESS_TOKEN_SCOPES as scope (scope)}
-              <div class="flex items-center gap-2">
-                <Checkbox
-                  id="access-token-scope-{scope}"
-                  checked={scopes.includes(scope)}
-                  onCheckedChange={(v) => toggleScope(scope, v === true)}
-                  disabled={submitting}
-                />
-                <Label for="access-token-scope-{scope}" class="font-normal">{SCOPE_LABELS[scope]}</Label>
+              <div class="flex items-center justify-between gap-3 px-3 py-2">
+                <span class="text-sm">{SCOPE_LABELS[scope]}</span>
+                <div class="flex items-center gap-3" role="radiogroup" aria-label={SCOPE_LABELS[scope]}>
+                  {#each MODE_OPTIONS as opt (opt.value)}
+                    {@const unavailable = opt.value === 'write' && !canWrite(scope)}
+                    <label class="flex items-center gap-1.5 text-xs {unavailable ? 'text-muted-foreground opacity-50' : ''}">
+                      <input
+                        type="radio"
+                        name="access-token-scope-{scope}"
+                        value={opt.value}
+                        checked={modes[scope] === opt.value}
+                        onchange={() => (modes[scope] = opt.value)}
+                        disabled={submitting || unavailable}
+                      />
+                      {opt.label}
+                    </label>
+                  {/each}
+                </div>
               </div>
             {/each}
           </div>
-          <p class="text-xs text-muted-foreground">Pick at least one. The agent can only read what you select.</p>
+          <p class="text-xs text-muted-foreground">
+            Pick at least one. Read lets the agent look at the data. Read and write also lets it change it.
+          </p>
+          {#if writeScopes.length > 0}
+            <Alert.Root variant="destructive">
+              <Alert.Description>{WRITE_WARNING}</Alert.Description>
+            </Alert.Root>
+          {/if}
         </fieldset>
 
         <fieldset class="space-y-2">
@@ -454,8 +502,9 @@
         {#if error}
           <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
         {/if}
+        </div>
 
-        <DialogFooter>
+        <DialogFooter class="border-t px-6 py-4">
           <Button type="button" variant="outline" onclick={closeDialog} disabled={submitting}>Cancel</Button>
           <Button type="submit" disabled={!canSubmit} class="gap-2">
             {#if submitting}
@@ -469,12 +518,12 @@
         </DialogFooter>
       </form>
     {:else}
-      <DialogHeader>
+      <DialogHeader class="px-6 pb-2 pt-6">
         <DialogTitle>Access token created</DialogTitle>
         <DialogDescription>Add it to your agent's MCP configuration.</DialogDescription>
       </DialogHeader>
 
-      <div class="space-y-4 py-4">
+      <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
         <Alert.Root variant="destructive">
           <Alert.Title>Save this token now</Alert.Title>
           <Alert.Description>
@@ -498,7 +547,7 @@
         <McpConfigSnippet token={createdToken} />
       </div>
 
-      <DialogFooter>
+      <DialogFooter class="border-t px-6 py-4">
         <Button onclick={closeDialog}>Done</Button>
       </DialogFooter>
     {/if}
