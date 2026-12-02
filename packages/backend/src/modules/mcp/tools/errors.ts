@@ -4,8 +4,9 @@ import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { db } from '../../../database/connection.js';
 import { ExceptionService } from '../../exceptions/service.js';
-import { ErrorGroupTriageService } from '../../exceptions/triage-service.js';
-import { McpToolError, assertItemReachable, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
+import { ErrorGroupTriageService, ErrorGroupValidationError } from '../../exceptions/triage-service.js';
+import { McpToolError, assertItemReachable, pickProject, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
+import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
 import { inOrganization, inProject, runTool, truncateLog } from '../output.js';
 import { MAX_DETAIL_MESSAGE_CHARS, viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
 import { projectIdArg } from './logs.js';
@@ -36,6 +37,7 @@ function inGroup<T>(base: RequestContext, group: ErrorGroup, fn: () => Promise<T
 
 export function registerErrorTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.scopes.has('errors')) return;
+  registerErrorWriteTools(server, ctx, base);
 
   server.registerTool(
     'list_error_groups',
@@ -160,6 +162,86 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
           ),
           total: result.total,
         };
+      }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Write tools (write scope errors)
+// ---------------------------------------------------------------------------
+
+const updateErrorGroupInput = z
+  .object({
+    groupId: groupIdArg,
+    action: z.enum(['resolve', 'reopen', 'ignore', 'assign']).describe('resolve, reopen, ignore (optionally until a date or an event count) or assign.'),
+    assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('assign only: user id from list_members, or null to unassign.'),
+    ignoreUntil: z.string().datetime({ offset: true }).optional().describe('ignore only: ISO 8601 date in the future.'),
+    ignoreUntilCount: z.number().int().min(1).max(1_000_000).optional().describe('ignore only: ignore until this many more events.'),
+  })
+  .strict();
+
+function registerErrorWriteTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
+  if (!ctx.writeScopes.has('errors')) return;
+
+  server.registerTool(
+    'update_error_group',
+    {
+      description:
+        'Triage an error group: resolve, reopen, ignore (forever, until a date or until a number of events) or assign it to an organization member (assigneeId from list_members).',
+      inputSchema: updateErrorGroupInput,
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    (args) =>
+      runTool('update_error_group', async () => {
+        requireWrite(ctx, 'errors');
+        const group = await loadReachableErrorGroup(ctx, args.groupId);
+        const organizationId = group.organizationId;
+        if (args.action !== 'ignore' && (args.ignoreUntil !== undefined || args.ignoreUntilCount !== undefined)) {
+          throw new McpToolError('ignoreUntil and ignoreUntilCount apply to the ignore action only');
+        }
+        if (args.action === 'assign' && args.assigneeId === undefined) {
+          throw new McpToolError('assigneeId is required for assign (null unassigns)');
+        }
+        if (args.action !== 'assign' && args.assigneeId !== undefined) {
+          throw new McpToolError('assigneeId applies to the assign action only');
+        }
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx); // counts attempts, including ones refused below by the service
+
+        const patch =
+          args.action === 'resolve'
+            ? { status: 'resolved' as const }
+            : args.action === 'reopen'
+              ? { status: 'open' as const }
+              : args.action === 'ignore'
+                ? {
+                    status: 'ignored' as const,
+                    ...(args.ignoreUntil !== undefined ? { ignoredUntil: args.ignoreUntil } : {}),
+                    ...(args.ignoreUntilCount !== undefined ? { ignoreUntilCount: args.ignoreUntilCount } : {}),
+                  }
+                : { assignedTo: args.assigneeId };
+        let updated: ErrorGroup | null;
+        try {
+          updated = await inGroup(base, group, () =>
+            triageService.updateErrorGroup(group.id, organizationId, patch, actor.userId),
+          );
+        } catch (err) {
+          if (err instanceof ErrorGroupValidationError) throw new McpToolError(err.message);
+          throw err;
+        }
+        if (!updated) throw new McpToolError('Error group not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'errorgroup.updated',
+          resourceType: 'error_group',
+          resourceId: group.id,
+          metadata: {
+            action: args.action,
+            status: updated.status,
+            ...(args.action === 'assign' ? { assigneeId: args.assigneeId } : {}),
+          },
+        });
+        return { group: viewErrorGroup(updated, MAX_DETAIL_MESSAGE_CHARS) };
       }),
   );
 }

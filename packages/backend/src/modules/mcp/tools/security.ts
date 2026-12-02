@@ -6,6 +6,11 @@ import { incidentsService } from '../../incidents/service.js';
 import { db } from '../../../database/connection.js';
 import { SiemService } from '../../siem/service.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
+import { IncidentError } from '../../incidents/types.js';
+import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
+import { getPackById } from '../../detection-packs/pack-definitions.js';
+import { notificationChannelsService } from '../../notification-channels/service.js';
+import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
 import { detectionPacksService } from '../../detection-packs/service.js';
 import {
@@ -15,8 +20,10 @@ import {
   pickProject,
   requireFullOrganization,
   requireScope,
+  requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
+import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../write.js';
 import { MAX_RANGE_MS, inOrganization, inProject, runTool } from '../output.js';
 import {
   isRowReachable,
@@ -108,6 +115,7 @@ function detectionRange(from: string | undefined, to: string | undefined): { fro
 
 export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.scopes.has('security')) return;
+  registerSecurityWriteTools(server, ctx, base);
 
   server.registerTool(
     'list_incidents',
@@ -360,6 +368,270 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
           detectionPacksService.listPacksWithStatus(organizationId),
         );
         return { packs: packs.map(viewDetectionPack) };
+      }),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Write tools (write scope `security`)
+// ---------------------------------------------------------------------------
+
+const incidentIdArg = z.string().uuid({ message: 'incidentId must be a UUID' }).describe('Incident id from list_incidents.');
+
+const updateIncidentInput = z
+  .object({
+    incidentId: incidentIdArg,
+    organizationId: orgArg,
+    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only.'),
+    severity: severityArg.optional(),
+    assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('User id from list_members, or null to unassign.'),
+    title: z.string().min(1).max(500).optional().describe('Needs a credential that reaches every project when the incident links detections of other projects.'),
+    description: z.string().max(10000).optional().describe('Same reach rule as title.'),
+  })
+  .strict();
+
+const acknowledgeIncidentInput = z.object({ incidentId: incidentIdArg, organizationId: orgArg }).strict();
+
+const addIncidentCommentInput = z
+  .object({
+    incidentId: incidentIdArg,
+    organizationId: orgArg,
+    comment: z.string().min(1).max(5000),
+  })
+  .strict();
+
+const setSigmaRuleEnabledInput = z
+  .object({
+    ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Rule id from list_sigma_rules.'),
+    organizationId: orgArg,
+    enabled: z.boolean(),
+  })
+  .strict();
+
+const setDetectionPackEnabledInput = z
+  .object({
+    organizationId: orgArg,
+    packId: z.string().min(1).max(100).describe('Pack id from list_detection_packs.'),
+    enabled: z.boolean().describe('false removes the rules the pack generated.'),
+    channelIds: z.array(z.string().uuid()).max(50).optional().describe('Enable only: notification channel ids from list_notification_channels, linked to every generated rule.'),
+  })
+  .strict();
+
+/** The view get_incident gives: redacted when the incident links detections this credential cannot read. */
+async function viewIncidentFor(ctx: McpAccessContext, base: RequestContext, incident: IncidentListItem) {
+  const crossProject = (await crossProjectIncidents(ctx, base, incident.organizationId, [incident.id])).has(incident.id);
+  return viewIncidentDetail(incident, crossProject);
+}
+
+/** Service failures the agent can act on become normal tool failures. */
+async function asSecurityToolError<T>(body: () => Promise<T>): Promise<T> {
+  try {
+    return await body();
+  } catch (err) {
+    if (err instanceof IncidentError || err instanceof CapabilityError) throw new McpToolError(err.message);
+    throw err;
+  }
+}
+
+function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
+  if (!ctx.writeScopes.has('security')) return;
+  const annotations = { readOnlyHint: false, destructiveHint: false };
+
+  server.registerTool(
+    'update_incident',
+    {
+      description:
+        'Change an incident: status, severity, assignee (assigneeId from list_members, null unassigns), title or description. Only the fields you send change. ' +
+        'The result hides aggregates when the incident links detections of projects this credential cannot read; ' +
+        'title and description then need a credential that reaches every project.',
+      inputSchema: updateIncidentInput,
+      annotations,
+    },
+    (args) =>
+      runTool('update_incident', async () => {
+        requireWrite(ctx, 'security');
+        const { incidentId, organizationId: orgArgValue, ...patch } = args;
+        const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k);
+        if (changed.length === 0) throw new McpToolError('Send at least one field to change');
+        const incident = await loadReachableIncident(ctx, incidentId, orgArgValue);
+        const organizationId = incident.organizationId;
+        const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
+        if (crossProject && (patch.title !== undefined || patch.description !== undefined)) {
+          throw new McpToolError('Editing title or description needs a credential that reaches every project of the organization');
+        }
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx); // counts attempts, including ones refused below by the service
+
+        // incident_history.user_id and incidents.acknowledged_by/resolved_by are nullable and update() takes null.
+        const updated = await asSecurityToolError(() =>
+          inOrganization(base, organizationId, () => incidentsService.update(incident.id, organizationId, patch, actor.userId)),
+        );
+        if (!updated) throw new McpToolError('Incident not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: patch.status ? 'incident.status_changed' : 'incident.updated',
+          resourceType: 'incident',
+          resourceId: incident.id,
+          metadata: { updatedFields: changed },
+        });
+        return { incident: await viewIncidentFor(ctx, base, updated) };
+      }),
+  );
+
+  server.registerTool(
+    'acknowledge_incident',
+    {
+      description: 'Acknowledge an open incident (it moves to investigating). Already acknowledged incidents are returned unchanged. Personal access tokens only.',
+      inputSchema: acknowledgeIncidentInput,
+      annotations,
+    },
+    (args) =>
+      runTool('acknowledge_incident', async () => {
+        requireWrite(ctx, 'security');
+        const incident = await loadReachableIncident(ctx, args.incidentId, args.organizationId);
+        const organizationId = incident.organizationId;
+        const actor = await resolveActor(ctx, organizationId);
+        // acknowledge() takes a user id, not null.
+        const userId = requireUser(actor, 'Acknowledging an incident');
+        checkWriteRate(ctx);
+
+        const row = await asSecurityToolError(() =>
+          inOrganization(base, organizationId, () => incidentsService.acknowledge(incident.id, organizationId, userId)),
+        );
+        if (!row) throw new McpToolError('Incident not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'incident.status_changed',
+          resourceType: 'incident',
+          resourceId: incident.id,
+          metadata: { status: 'investigating', acknowledged: true },
+        });
+        const fresh = await inOrganization(base, organizationId, () => incidentsService.getItem(incident.id, organizationId));
+        if (!fresh) throw new McpToolError('Incident not found or not accessible');
+        return { incident: await viewIncidentFor(ctx, base, fresh) };
+      }),
+  );
+
+  server.registerTool(
+    'add_incident_comment',
+    {
+      description: "Add a comment (1 to 5,000 characters) to an incident, under the token owner's name. Personal access tokens only.",
+      inputSchema: addIncidentCommentInput,
+      annotations,
+    },
+    (args) =>
+      runTool('add_incident_comment', async () => {
+        requireWrite(ctx, 'security');
+        const incident = await loadReachableIncident(ctx, args.incidentId, args.organizationId);
+        const organizationId = incident.organizationId;
+        const actor = await resolveActor(ctx, organizationId);
+        // incident_comments.user_id is NOT NULL.
+        const userId = requireUser(actor, 'Commenting on an incident');
+        checkWriteRate(ctx);
+
+        const comment = await inOrganization(base, organizationId, () =>
+          incidentsService.addComment({ incidentId: incident.id, organizationId, userId, comment: args.comment }),
+        );
+        if (!comment) throw new McpToolError('Incident not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'incident.commented',
+          resourceType: 'incident',
+          resourceId: incident.id,
+          metadata: { commentId: comment.id, length: args.comment.length },
+        });
+        return { incidentId: incident.id, comment: viewIncidentComment(comment) };
+      }),
+  );
+
+  server.registerTool(
+    'set_sigma_rule_enabled',
+    {
+      description:
+        'Enable or disable a Sigma rule. Enabling counts against the active rule limit of the plan. ' +
+        'An organization-wide rule needs a credential that reaches every project.',
+      inputSchema: setSigmaRuleEnabledInput,
+      annotations,
+    },
+    (args) =>
+      runTool('set_sigma_rule_enabled', async () => {
+        requireWrite(ctx, 'security');
+        const rule = await loadReachableSigmaRule(ctx, args.ruleId, args.organizationId);
+        const organizationId = rule.organizationId;
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx);
+
+        const toggled = await asSecurityToolError(() =>
+          inOrganization(base, organizationId, () => setSigmaRuleEnabledChecked(rule.id, organizationId, args.enabled)),
+        );
+        if (!toggled) throw new McpToolError('Sigma rule not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: args.enabled ? 'rule.enabled' : 'rule.disabled',
+          resourceType: 'sigma_rule',
+          resourceId: rule.id,
+          metadata: { enabled: args.enabled },
+        });
+        const fresh = await inOrganization(base, organizationId, () => ruleManagementService.getDetail(rule.id, organizationId));
+        if (!fresh) throw new McpToolError('Sigma rule not found or not accessible');
+        return { rule: viewSigmaRuleDetail(fresh) };
+      }),
+  );
+
+  server.registerTool(
+    'set_detection_pack_enabled',
+    {
+      description:
+        'Enable or disable a detection pack for the organization. Enabling creates organization-wide Sigma rules (counted against the active rule limit); ' +
+        'disabling deletes the rules the pack generated. Needs a credential that reaches every project. ' +
+        'Notification goes to channels only (channelIds); webhook URLs and email recipients cannot be set here.',
+      inputSchema: setDetectionPackEnabledInput,
+      annotations,
+    },
+    (args) =>
+      runTool('set_detection_pack_enabled', async () => {
+        requireWrite(ctx, 'security');
+        const organizationId = pickOrganization(ctx, args.organizationId);
+        requireFullOrganization(ctx, organizationId, 'A detection pack');
+        if (!getPackById(args.packId)) throw new McpToolError(`Detection pack not found: ${args.packId}`);
+        if (!args.enabled && args.channelIds !== undefined) throw new McpToolError('channelIds apply when enabling a pack only');
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx);
+
+        await asSecurityToolError(() =>
+          inOrganization(base, organizationId, async () => {
+            if (args.channelIds && args.channelIds.length > 0) {
+              if (!(await notificationChannelsService.channelsBelongToOrg(args.channelIds, organizationId))) {
+                throw new McpToolError('One or more channels do not belong to this organization');
+              }
+            }
+            try {
+              if (args.enabled) {
+                await detectionPacksService.enablePack(organizationId, args.packId, undefined, undefined, undefined, args.channelIds);
+              } else {
+                await detectionPacksService.disablePack(organizationId, args.packId);
+              }
+            } catch (err) {
+              // The service reports "already enabled" and "is not enabled" as plain errors.
+              if (err instanceof Error && /already enabled|is not enabled|Pack not found/.test(err.message)) {
+                throw new McpToolError(err.message);
+              }
+              throw err;
+            }
+          }),
+        );
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: args.enabled ? 'detectionpack.enabled' : 'detectionpack.disabled',
+          resourceType: 'detection_pack',
+          resourceId: args.packId,
+          metadata: { packId: args.packId, ...(args.channelIds ? { channelIds: args.channelIds } : {}) },
+        });
+        const pack = await inOrganization(base, organizationId, () =>
+          detectionPacksService.getPackWithStatus(organizationId, args.packId),
+        );
+        if (!pack) throw new McpToolError(`Detection pack not found: ${args.packId}`);
+        return { pack: viewDetectionPack(pack) };
       }),
   );
 }

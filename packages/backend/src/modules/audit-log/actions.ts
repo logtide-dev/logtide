@@ -67,6 +67,11 @@ export const AUDIT_ACTIONS = {
   'pipeline.updated': 'config_change',
   'pipeline.deleted': 'config_change',
   'pipeline.imported': 'config_change',
+  // error groups
+  'errorgroup.updated': 'config_change',
+  // detection packs
+  'detectionpack.enabled': 'config_change',
+  'detectionpack.disabled': 'config_change',
   // custom dashboards
   'dashboard.created': 'config_change',
   'dashboard.updated': 'config_change',
@@ -103,6 +108,7 @@ export const AUDIT_ACTIONS = {
   // incidents
   'incident.updated': 'config_change',
   'incident.status_changed': 'config_change',
+  'incident.commented': 'config_change',
   'incident.deleted': 'data_modification',
   // system settings
   'settings.updated': 'config_change',
