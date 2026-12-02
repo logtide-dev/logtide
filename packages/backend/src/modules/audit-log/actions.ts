@@ -71,7 +71,6 @@ export const AUDIT_ACTIONS = {
   'errorgroup.updated': 'config_change',
   // detection packs
   'detectionpack.enabled': 'config_change',
-  'detectionpack.disabled': 'config_change',
   // custom dashboards
   'dashboard.created': 'config_change',
   'dashboard.updated': 'config_change',

@@ -149,7 +149,7 @@ describe('MCP security write tools', () => {
 
   it('offers the tools only with write on security, with write annotations; never to an API key', async () => {
     const ctx = await createTestContext();
-    const names = ['update_incident', 'acknowledge_incident', 'add_incident_comment', 'set_sigma_rule_enabled', 'set_detection_pack_enabled'];
+    const names = ['update_incident', 'acknowledge_incident', 'add_incident_comment', 'set_sigma_rule_enabled', 'enable_detection_pack'];
     const listed = await raw(await orgToken(ctx), 'tools/list');
     const tools = (listed.result.tools as { name: string; annotations: Record<string, boolean> }[]).filter((t) => names.includes(t.name));
     expect(tools.map((t) => t.name).sort()).toEqual([...names].sort());
@@ -293,6 +293,17 @@ describe('MCP security write tools', () => {
       const rows = await audit(ctx.organization.id, 'incident.status_changed');
       expect(rows).toHaveLength(1);
       expect(rows[0].metadata).toMatchObject({ via: 'mcp', acknowledged: true });
+    });
+
+    it('a repeated acknowledge changes nothing and writes no second audit row', async () => {
+      const ctx = await createTestContext();
+      const id = await addIncident(ctx);
+      const h = await userToken(ctx.user.id);
+      expect((await call(h, 'acknowledge_incident', { incidentId: id })).isError).toBe(false);
+      const again = await call(h, 'acknowledge_incident', { incidentId: id });
+      expect(again.isError).toBe(false);
+      expect(again.data.incident.status).toBe('investigating');
+      expect(await audit(ctx.organization.id, 'incident.status_changed')).toHaveLength(1);
     });
 
     it('an organization token gets the personal-token message and nothing is written', async () => {
@@ -460,8 +471,8 @@ describe('MCP security write tools', () => {
     });
   });
 
-  describe('set_detection_pack_enabled', () => {
-    it('enables a pack (org-wide rules, no recipients or webhook) and disables it again, with audit rows', async () => {
+  describe('enable_detection_pack', () => {
+    it('enables a pack (org-wide rules, no recipients or webhook) with an audit row', async () => {
       const ctx = await createTestContext();
       const channel = await notificationChannelsService.createChannel(ctx.organization.id, {
         name: 'Mail',
@@ -469,7 +480,7 @@ describe('MCP security write tools', () => {
         config: { recipients: ['ops@example.com'] },
       });
       const h = await orgToken(ctx);
-      const on = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true, channelIds: [channel.id] });
+      const on = await call(h, 'enable_detection_pack', { packId: PACK_ID, channelIds: [channel.id] });
       expect(on.isError).toBe(false);
       expect(on.data.pack).toMatchObject({ id: PACK_ID, enabled: true });
       expect(on.text).not.toContain('ops@example.com');
@@ -486,21 +497,66 @@ describe('MCP security write tools', () => {
       expect(enabledAudit).toHaveLength(1);
       expect(enabledAudit[0].resource_id).toBe(PACK_ID);
       expect(enabledAudit[0].metadata).toMatchObject({ via: 'mcp' });
-
-      const off = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: false });
-      expect(off.isError).toBe(false);
-      expect(off.data.pack.enabled).toBe(false);
-      expect(await audit(ctx.organization.id, 'detectionpack.disabled')).toHaveLength(1);
     });
 
-    it('returns "already enabled" and "is not enabled" as tool errors without an audit row', async () => {
+    it('has no disable path: set_detection_pack_enabled is gone and enabled is rejected', async () => {
       const ctx = await createTestContext();
       const h = await orgToken(ctx);
-      const notEnabled = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: false });
-      expect(notEnabled.isError).toBe(true);
-      expect(notEnabled.text).toContain('is not enabled');
-      expect((await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true })).isError).toBe(false);
-      const again = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true });
+      const listed = await raw(h, 'tools/list');
+      const tools = listed.result.tools as { name: string; description: string; inputSchema: { properties: Record<string, unknown> } }[];
+      expect(tools.map((t) => t.name)).not.toContain('set_detection_pack_enabled');
+      const tool = tools.find((t) => t.name === 'enable_detection_pack');
+      expect(tool?.inputSchema.properties).not.toHaveProperty('enabled');
+      expect(tool?.description).toContain('only from the LogTide UI');
+      const res = await call(h, 'enable_detection_pack', { packId: PACK_ID, enabled: false });
+      expect(res.isError).toBe(true);
+      const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
+      expect(rules).toHaveLength(0);
+    });
+
+    it('keeps custom thresholds of an activation that was disabled earlier', async () => {
+      const ctx = await createTestContext();
+      const thresholds = { 'high-error-rate': { threshold: 99 } };
+      await db
+        .insertInto('detection_pack_activations')
+        .values({
+          organization_id: ctx.organization.id,
+          pack_id: PACK_ID,
+          enabled: false,
+          custom_thresholds: JSON.stringify(thresholds),
+        } as never)
+        .execute();
+      const res = await call(await orgToken(ctx), 'enable_detection_pack', { packId: PACK_ID });
+      expect(res.isError).toBe(false);
+      const row = await db
+        .selectFrom('detection_pack_activations')
+        .selectAll()
+        .where('organization_id', '=', ctx.organization.id)
+        .where('pack_id', '=', PACK_ID)
+        .executeTakeFirstOrThrow();
+      expect(row.enabled).toBe(true);
+      expect(row.custom_thresholds).toEqual(thresholds);
+    });
+
+    it('de-duplicates channelIds instead of failing on the unique constraint', async () => {
+      const ctx = await createTestContext();
+      const channel = await notificationChannelsService.createChannel(ctx.organization.id, {
+        name: 'Mail',
+        type: 'email',
+        config: { recipients: ['ops@example.com'] },
+      });
+      const res = await call(await orgToken(ctx), 'enable_detection_pack', { packId: PACK_ID, channelIds: [channel.id, channel.id] });
+      expect(res.isError).toBe(false);
+      const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
+      const links = await db.selectFrom('sigma_rule_channels').select('channel_id').execute();
+      expect(links.length).toBe(rules.length);
+    });
+
+    it('returns "already enabled" as a tool error without a second audit row', async () => {
+      const ctx = await createTestContext();
+      const h = await orgToken(ctx);
+      expect((await call(h, 'enable_detection_pack', { packId: PACK_ID })).isError).toBe(false);
+      const again = await call(h, 'enable_detection_pack', { packId: PACK_ID });
       expect(again.isError).toBe(true);
       expect(again.text).toContain('already enabled');
       expect(await audit(ctx.organization.id, 'detectionpack.enabled')).toHaveLength(1);
@@ -515,10 +571,10 @@ describe('MCP security write tools', () => {
         config: { recipients: ['x@example.com'] },
       });
       const h = await orgToken(ctx);
-      const unknown = await call(h, 'set_detection_pack_enabled', { packId: 'nope', enabled: true });
+      const unknown = await call(h, 'enable_detection_pack', { packId: 'nope' });
       expect(unknown.isError).toBe(true);
       expect(unknown.text).toContain('not found');
-      const bad = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true, channelIds: [foreign.id] });
+      const bad = await call(h, 'enable_detection_pack', { packId: PACK_ID, channelIds: [foreign.id] });
       expect(bad.isError).toBe(true);
       expect(bad.text).toContain('channels do not belong');
       const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
@@ -530,7 +586,7 @@ describe('MCP security write tools', () => {
       const ctx = await createTestContext();
       await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
       const h = await orgToken(ctx, { allProjects: false, projectIds: [ctx.project.id] });
-      const res = await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true });
+      const res = await call(h, 'enable_detection_pack', { packId: PACK_ID });
       expect(res.isError).toBe(true);
       expect(res.text).toContain('every project of the organization');
       const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
@@ -540,7 +596,7 @@ describe('MCP security write tools', () => {
     it('is refused at sigma.max_active_rules', async () => {
       const ctx = await createTestContext();
       await setLimit(ctx.organization.id, 'sigma.max_active_rules', 1);
-      const res = await call(await orgToken(ctx), 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true });
+      const res = await call(await orgToken(ctx), 'enable_detection_pack', { packId: PACK_ID });
       expect(res.isError).toBe(true);
       const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
       expect(rules).toHaveLength(0);
@@ -551,11 +607,11 @@ describe('MCP security write tools', () => {
       const ctx = await createTestContext();
       const h = await orgToken(ctx);
       for (const extra of [{ webhookUrl: 'https://example.com/hook' }, { emailRecipients: ['a@example.com'] }]) {
-        expect((await call(h, 'set_detection_pack_enabled', { packId: PACK_ID, enabled: true, ...extra })).isError).toBe(true);
+        expect((await call(h, 'enable_detection_pack', { packId: PACK_ID, ...extra })).isError).toBe(true);
       }
       const listed = await raw(h, 'tools/list');
       const tool = (listed.result.tools as { name: string; inputSchema: { properties: Record<string, unknown> } }[]).find(
-        (t) => t.name === 'set_detection_pack_enabled',
+        (t) => t.name === 'enable_detection_pack',
       );
       expect(tool?.inputSchema.properties).not.toHaveProperty('webhookUrl');
       expect(tool?.inputSchema.properties).not.toHaveProperty('emailRecipients');

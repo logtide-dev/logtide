@@ -408,12 +408,11 @@ const setSigmaRuleEnabledInput = z
   })
   .strict();
 
-const setDetectionPackEnabledInput = z
+const enableDetectionPackInput = z
   .object({
     organizationId: orgArg,
     packId: z.string().min(1).max(100).describe('Pack id from list_detection_packs.'),
-    enabled: z.boolean().describe('false removes the rules the pack generated.'),
-    channelIds: z.array(z.string().uuid()).max(50).optional().describe('Enable only: notification channel ids from list_notification_channels, linked to every generated rule.'),
+    channelIds: z.array(z.string().uuid()).max(50).optional().describe('Notification channel ids from list_notification_channels, linked to every generated rule.'),
   })
   .strict();
 
@@ -499,13 +498,16 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
           inOrganization(base, organizationId, () => incidentsService.acknowledge(incident.id, organizationId, userId)),
         );
         if (!row) throw new McpToolError('Incident not found or not accessible');
-        await recordMcpWrite(ctx, actor, {
-          organizationId,
-          action: 'incident.status_changed',
-          resourceType: 'incident',
-          resourceId: incident.id,
-          metadata: { status: 'investigating', acknowledged: true },
-        });
+        // The service returns an already acknowledged incident unchanged: only a real change is audited.
+        if (incident.status === 'open') {
+          await recordMcpWrite(ctx, actor, {
+            organizationId,
+            action: 'incident.status_changed',
+            resourceType: 'incident',
+            resourceId: incident.id,
+            metadata: { status: 'investigating', acknowledged: true },
+          });
+        }
         const fresh = await inOrganization(base, organizationId, () => incidentsService.getItem(incident.id, organizationId));
         if (!fresh) throw new McpToolError('Incident not found or not accessible');
         return { incident: await viewIncidentFor(ctx, base, fresh) };
@@ -579,41 +581,46 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
   );
 
   server.registerTool(
-    'set_detection_pack_enabled',
+    'enable_detection_pack',
     {
       description:
-        'Enable or disable a detection pack for the organization. Enabling creates organization-wide Sigma rules (counted against the active rule limit); ' +
-        'disabling deletes the rules the pack generated. Needs a credential that reaches every project. ' +
-        'Notification goes to channels only (channelIds); webhook URLs and email recipients cannot be set here.',
-      inputSchema: setDetectionPackEnabledInput,
+        'Enable a detection pack for the organization. This creates organization-wide Sigma rules (counted against the active rule limit). ' +
+        'Needs a credential that reaches every project. Notification goes to channels only (channelIds); webhook URLs and email recipients cannot be set here. ' +
+        'Packs can be disabled only from the LogTide UI, because disabling deletes the rules the pack generated.',
+      inputSchema: enableDetectionPackInput,
       annotations,
     },
     (args) =>
-      runTool('set_detection_pack_enabled', async () => {
+      runTool('enable_detection_pack', async () => {
         requireWrite(ctx, 'security');
         const organizationId = pickOrganization(ctx, args.organizationId);
         requireFullOrganization(ctx, organizationId, 'A detection pack');
         if (!getPackById(args.packId)) throw new McpToolError(`Detection pack not found: ${args.packId}`);
-        if (!args.enabled && args.channelIds !== undefined) throw new McpToolError('channelIds apply when enabling a pack only');
+        const channelIds = args.channelIds ? [...new Set(args.channelIds)] : undefined;
         const actor = await resolveActor(ctx, organizationId);
         checkWriteRate(ctx);
 
         await asSecurityToolError(() =>
           inOrganization(base, organizationId, async () => {
-            if (args.channelIds && args.channelIds.length > 0) {
-              if (!(await notificationChannelsService.channelsBelongToOrg(args.channelIds, organizationId))) {
+            if (channelIds && channelIds.length > 0) {
+              if (!(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
                 throw new McpToolError('One or more channels do not belong to this organization');
               }
             }
+            // enablePack overwrites custom_thresholds on an existing activation, so keep what a human configured.
+            const activation = await detectionPacksService.getActivation(organizationId, args.packId);
             try {
-              if (args.enabled) {
-                await detectionPacksService.enablePack(organizationId, args.packId, undefined, undefined, undefined, args.channelIds);
-              } else {
-                await detectionPacksService.disablePack(organizationId, args.packId);
-              }
+              await detectionPacksService.enablePack(
+                organizationId,
+                args.packId,
+                activation?.customThresholds ?? undefined,
+                undefined,
+                undefined,
+                channelIds,
+              );
             } catch (err) {
-              // The service reports "already enabled" and "is not enabled" as plain errors.
-              if (err instanceof Error && /already enabled|is not enabled|Pack not found/.test(err.message)) {
+              // The service reports "already enabled" as a plain error.
+              if (err instanceof Error && /already enabled|Pack not found/.test(err.message)) {
                 throw new McpToolError(err.message);
               }
               throw err;
@@ -622,10 +629,10 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         );
         await recordMcpWrite(ctx, actor, {
           organizationId,
-          action: args.enabled ? 'detectionpack.enabled' : 'detectionpack.disabled',
+          action: 'detectionpack.enabled',
           resourceType: 'detection_pack',
           resourceId: args.packId,
-          metadata: { packId: args.packId, ...(args.channelIds ? { channelIds: args.channelIds } : {}) },
+          metadata: { packId: args.packId, ...(channelIds ? { channelIds } : {}) },
         });
         const pack = await inOrganization(base, organizationId, () =>
           detectionPacksService.getPackWithStatus(organizationId, args.packId),
