@@ -1048,6 +1048,122 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     }
   });
 
+  describe('item ids: a real id out of reach answers exactly like an unknown id', () => {
+    interface IdCase {
+      tool: string;
+      /** Arguments for the item behind `ids`, aimed through a project the credential reaches. */
+      args: (ids: ItemIds, reach: ProjectSeed, org: OrgSeed) => Record<string, unknown>;
+    }
+    interface ItemIds {
+      errorGroupId: string;
+      incidentId: string;
+      sigmaRuleId: string;
+      monitorId: string;
+      statusIncidentId: string;
+      maintenanceId: string;
+      hostId: string;
+      dashboardId: string;
+      ruleId: string;
+    }
+    const idsOf = (p: ProjectSeed, sigmaRuleId: string): ItemIds => ({
+      errorGroupId: p.errorGroupId,
+      incidentId: p.incidentId,
+      sigmaRuleId,
+      monitorId: p.monitorId,
+      statusIncidentId: p.statusIncidentId,
+      maintenanceId: p.maintenanceId,
+      hostId: p.hostId,
+      dashboardId: p.dashboardId,
+      ruleId: p.ruleId,
+    });
+    const panelConfig = (projectId: string) => ({
+      type: 'log_table', title: 'ZZPANEL', source: 'logs', projectId, mode: 'snapshot', timeRange: '24h',
+      levels: [], service: null, maxRows: 20, columns: [], builtinColumns: ['time', 'message'], wrapCells: false,
+    });
+    const CASES: IdCase[] = [
+      { tool: 'get_error_group', args: (i) => ({ groupId: i.errorGroupId }) },
+      { tool: 'get_error_group_logs', args: (i) => ({ groupId: i.errorGroupId }) },
+      { tool: 'update_error_group', args: (i) => ({ groupId: i.errorGroupId, action: 'resolve' }) },
+      { tool: 'get_incident', args: (i) => ({ incidentId: i.incidentId }) },
+      { tool: 'update_incident', args: (i) => ({ incidentId: i.incidentId, severity: 'critical' }) },
+      { tool: 'acknowledge_incident', args: (i) => ({ incidentId: i.incidentId }) },
+      { tool: 'add_incident_comment', args: (i) => ({ incidentId: i.incidentId, comment: 'ZZCOMMENT' }) },
+      { tool: 'get_sigma_rule', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id }) },
+      { tool: 'set_sigma_rule_enabled', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, enabled: false }) },
+      { tool: 'get_monitor', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId }) },
+      { tool: 'set_monitor_enabled', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId, enabled: false }) },
+      { tool: 'get_status_incident', args: (i, p) => ({ projectId: p.id, incidentId: i.statusIncidentId }) },
+      { tool: 'update_maintenance', args: (i, p) => ({ projectId: p.id, maintenanceId: i.maintenanceId, title: 'ZZRENAMED' }) },
+      { tool: 'get_hardware_host', args: (i, p) => ({ projectId: p.id, hostId: i.hostId }) },
+      { tool: 'get_dashboard', args: (i) => ({ dashboardId: i.dashboardId }) },
+      { tool: 'add_dashboard_panel', args: (i, p) => ({ dashboardId: i.dashboardId, config: panelConfig(p.id) }) },
+      { tool: 'update_alert_rule', args: (i) => ({ ruleId: i.ruleId, name: 'ZZRENAMED' }) },
+      { tool: 'snooze_alert_rule', args: (i) => ({ ruleId: i.ruleId, until: inAnHour() }) },
+    ];
+
+    it('another organization, an unreachable project of the same organization and a random uuid read the same', async () => {
+      const t = await seedTenants();
+      // The owner of A, limited to A1: A2 is an unreachable project of the same organization.
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const own = idsOf(t.A1, t.orgA.sigmaRuleId);
+      const foreign = idsOf(t.B1, t.orgB.sigmaRuleId);
+      const sameOrg = idsOf(t.A2, t.orgA.sigmaRuleId);
+      const random = (): ItemIds => ({
+        errorGroupId: randomUUID(), incidentId: randomUUID(), sigmaRuleId: randomUUID(), monitorId: randomUUID(),
+        statusIncidentId: randomUUID(), maintenanceId: randomUUID(), hostId: randomUUID(), dashboardId: randomUUID(),
+        ruleId: randomUUID(),
+      });
+      const before = await snapshot(t.orgA.id);
+      const beforeB = await snapshot(t.orgB.id);
+
+      for (const c of CASES) {
+        const aim = (ids: ItemIds) => c.args(ids, t.A1, t.orgA);
+        const unknown = await call(headers, c.tool, aim(random()));
+        expect(unknown.isError, `${c.tool} unknown id`).toBe(true);
+        const other = await call(headers, c.tool, aim(foreign));
+        expect(other.isError, `${c.tool} id of another organization`).toBe(true);
+        expect(other.text, `${c.tool} id of another organization`).toBe(unknown.text);
+        // For Sigma rules the same-organization id is hidden by partial reach (they are organization wide).
+        const hidden = await call(headers, c.tool, aim(sameOrg));
+        expect(hidden.isError, `${c.tool} id of an unreachable project`).toBe(true);
+        expect(hidden.text, `${c.tool} id of an unreachable project`).toBe(unknown.text);
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
+      expect(await snapshot(t.orgB.id)).toBe(beforeB);
+
+      // Control: the same calls with the id of the reachable project work, so the failures above are about the id.
+      const full = await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES });
+      for (const c of CASES) {
+        const r = await call(c.tool.includes('sigma') ? full.headers : headers, c.tool, c.args(own, t.A1, t.orgA));
+        expect(r.isError, `${c.tool} control: ${r.text.slice(0, 200)}`).toBe(false);
+      }
+    });
+
+    it('an organization-wide alert rule of the organization reads like an unknown id without full reach', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      for (const [tool, extra] of [
+        ['update_alert_rule', { name: 'ZZRENAMED' }],
+        ['snooze_alert_rule', { until: inAnHour() }],
+      ] as const) {
+        const unknown = await call(headers, tool, { ruleId: randomUUID(), ...extra });
+        const wide = await call(headers, tool, { ruleId: t.orgA.orgWideRuleId, ...extra });
+        expect(wide.isError, tool).toBe(true);
+        expect(wide.text, tool).toBe(unknown.text);
+      }
+    });
+  });
+
   describe('a read-only token, on every write tool', () => {
     for (const kind of ['organization', 'personal'] as const) {
       it(`${kind} token with every data kind and no write grant lists no write tool and is refused by name`, async () => {
