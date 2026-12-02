@@ -105,6 +105,12 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
       resolve({ logs, timedOut: logs.length === 0 });
     }
 
+    /** A failed read still returns what was already collected; it rejects only when nothing was. */
+    function fail(err: unknown): void {
+      if (collected.size > 0) finish();
+      else finish(err);
+    }
+
     function add(logs: ApiLog[]): void {
       for (const log of logs) if (!collected.has(log.id)) collected.set(log.id, log);
       if (collected.size === 0 || settled) return;
@@ -116,16 +122,19 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
     }
 
     let flush: () => Promise<void> = async () => finish();
+    let onTimeout: () => Promise<void> = async () => finish();
+    let closing = false;
 
     if (signal?.aborted) {
       finish();
       return;
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    timeoutTimer = setTimeout(() => finish(), timeoutMs);
+    timeoutTimer = setTimeout(() => void onTimeout(), timeoutMs);
 
     if (notificationManager.isReady()) {
-      unsubscribe = notificationManager.subscribe({
+      try {
+        unsubscribe = notificationManager.subscribe({
         id: `mcp-wait-${randomUUID()}`,
         projectId,
         services: filter.service ? [filter.service] : undefined,
@@ -137,10 +146,13 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
             if (settled) return;
             add(rows.filter((row) => matches(row)).map(mapApiLog));
           } catch (err) {
-            finish(err);
+            fail(err);
           }
         },
       });
+      } catch (err) {
+        finish(err);
+      }
       return;
     }
 
@@ -165,7 +177,21 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
         await poll();
         finish();
       } catch (err) {
-        finish(err);
+        fail(err);
+      }
+    };
+    // Read once more at the deadline, so logs of the last seconds are not missed.
+    onTimeout = async () => {
+      if (settled) return;
+      closing = true;
+      if (batchTimer) clearTimeout(batchTimer);
+      if (pollTimer) clearTimeout(pollTimer);
+      batchTimer = pollTimer = undefined;
+      try {
+        await poll();
+        finish();
+      } catch (err) {
+        fail(err);
       }
     };
     const schedule = () => {
@@ -174,10 +200,10 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
         try {
           await poll();
         } catch (err) {
-          finish(err);
+          fail(err);
           return;
         }
-        if (!settled && !batchTimer) schedule();
+        if (!settled && !closing && !batchTimer) schedule();
       }, POLL_INTERVAL_MS);
     };
     schedule();

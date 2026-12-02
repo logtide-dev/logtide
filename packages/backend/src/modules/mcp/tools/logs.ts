@@ -201,7 +201,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
       description:
         'Wait for new logs of a project to arrive, up to timeoutSeconds. Returns as soon as at least one log matching the filter ' +
         'is ingested (collecting for up to 0.5 seconds more to batch a burst), or { logs: [], timedOut: true }. ' +
-        'Only logs ingested after the call starts are returned. At most 2 waits run at once per credential.',
+        'Only logs ingested after the call starts are returned. When live notifications are unavailable the wait polls by log timestamp, so a log shipped with a timestamp older than the call start can be missed. At most 2 waits run at once per credential.',
       inputSchema: {
         projectId: projectIdArg,
         service: z.string().optional().describe('Only logs of this service name.'),

@@ -112,6 +112,28 @@ describe('waitForLogs', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('returns collected logs when a later read fails', async () => {
+    const p = waitForLogs(params());
+    await notify(['a'], [stored('a')]);
+    vi.spyOn(reservoir, 'getByIds').mockRejectedValue(new Error('boom'));
+    await subscriber!.onNotification({ projectId: PROJECT, logIds: ['b'], timestamp: '' });
+    const r = await p;
+    expect(r.logs.map((l) => l.id)).toEqual(['a']);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cleans up timers and abort listener when subscribe throws', async () => {
+    vi.spyOn(notificationManager, 'subscribe').mockImplementation(() => {
+      throw new Error('no subscribe');
+    });
+    const ac = new AbortController();
+    const remove = vi.spyOn(ac.signal, 'removeEventListener');
+    await expect(waitForLogs(params({ signal: ac.signal }))).rejects.toThrow('no subscribe');
+    expect(vi.getTimerCount()).toBe(0);
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
   it('applies q like the live tail', async () => {
     const p = waitForLogs(params({ filter: { q: 'timeout' }, timeoutMs: 1000 }));
     await notify(['a'], [stored('a', { message: 'all fine' })]);
@@ -144,6 +166,49 @@ describe('waitForLogs', () => {
       expect(arg.from?.getTime()).toBe(start);
       expect(arg.skipCache).toBe(true);
       expect(arg.service).toBe('api');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('returns a log that appears at 0.3 s of a 1 s wait', async () => {
+      const t0 = Date.now();
+      vi.spyOn(queryService, 'queryLogs').mockImplementation(
+        async () => ({ logs: Date.now() - t0 >= 300 ? [stored('a')] : [] }) as never,
+      );
+      const p = waitForLogs(params({ timeoutMs: 1000 }));
+      await vi.advanceTimersByTimeAsync(1000);
+      const r = await p;
+      expect(r.timedOut).toBe(false);
+      expect(r.logs.map((l) => l.id)).toEqual(['a']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('returns a log that appears 1 s before a 10 s deadline', async () => {
+      const t0 = Date.now();
+      vi.spyOn(queryService, 'queryLogs').mockImplementation(
+        async () => ({ logs: Date.now() - t0 >= 9000 ? [stored('a')] : [] }) as never,
+      );
+      const p = waitForLogs(params({ timeoutMs: 10_000 }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      const r = await p;
+      expect(r.timedOut).toBe(false);
+      expect(r.logs.map((l) => l.id)).toEqual(['a']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('returns collected logs when a later poll throws, rejects when nothing was collected', async () => {
+      vi.spyOn(queryService, 'queryLogs')
+        .mockResolvedValueOnce({ logs: [stored('a')] } as never)
+        .mockRejectedValue(new Error('db down'));
+      const p = waitForLogs(params());
+      await vi.advanceTimersByTimeAsync(2600);
+      expect((await p).logs.map((l) => l.id)).toEqual(['a']);
+      expect(vi.getTimerCount()).toBe(0);
+
+      vi.spyOn(queryService, 'queryLogs').mockRejectedValue(new Error('db down'));
+      const q = waitForLogs(params());
+      const assertion = expect(q).rejects.toThrow('db down');
+      await vi.advanceTimersByTimeAsync(2000);
+      await assertion;
       expect(vi.getTimerCount()).toBe(0);
     });
 
