@@ -222,20 +222,25 @@ function assertRuleShape(
   if (input.timeWindow === undefined) throw new McpToolError('timeWindow is required');
 }
 
-/** A metric query spanning projects outside the context, or the whole organization without full reach, is not writable. */
-function assertMetricQueryReachable(
-  ctx: McpAccessContext,
-  organizationId: string,
-  config: MetricAlertConfig | null | undefined,
-): void {
-  if (!config) return;
-  const ids = config.query.projectIds ?? [];
-  if (ids.length === 0) {
-    requireFullOrganization(ctx, organizationId, 'A metric alert over every project');
+/**
+ * The project a metric rule is stored under, by the same rule as the alerts
+ * service: the query's project when it names exactly one, else none (organization-wide).
+ */
+function storedMetricProject(config: MetricAlertConfig): string | null {
+  const ids = config.query.projectIds;
+  return ids && ids.length === 1 ? ids[0] : null;
+}
+
+/** Stored organization-wide means full reach is needed; a single project must be reachable. */
+function assertMetricStorageReachable(ctx: McpAccessContext, organizationId: string, config: MetricAlertConfig): void {
+  const projectId = storedMetricProject(config);
+  if (projectId === null) {
+    requireFullOrganization(ctx, organizationId, 'A metric alert over several projects or every project');
     return;
   }
-  const reachable = new Set(ctx.projects.map((p) => p.id));
-  if (!ids.every((id) => reachable.has(id))) throw new McpToolError('Project not found or not accessible');
+  if (!ctx.projects.some((p) => p.id === projectId && p.organizationId === organizationId)) {
+    throw new McpToolError('Project not found or not accessible');
+  }
 }
 
 async function ruleView(ctx: McpAccessContext, base: RequestContext, organizationId: string, rule: AlertRule) {
@@ -247,21 +252,13 @@ async function ruleView(ctx: McpAccessContext, base: RequestContext, organizatio
 
 /** The rule and its organization, only when it exists and this credential reaches it. */
 async function loadWritableRule(ctx: McpAccessContext, base: RequestContext, ruleId: string) {
-  const notFound = new McpToolError('Alert rule not found or not accessible');
   for (const organizationId of new Set(ctx.projects.map((p) => p.organizationId))) {
     const rule = await inOrganization(base, organizationId, () => alertsService.getAlertRule(ruleId, organizationId));
     if (!rule) continue;
     assertItemReachable(ctx, { organizationId, projectId: rule.projectId }, 'Alert rule');
-    if (rule.alertType === 'metric') {
-      try {
-        assertMetricQueryReachable(ctx, organizationId, rule.metricConfig);
-      } catch {
-        throw notFound;
-      }
-    }
     return { rule, organizationId };
   }
-  throw notFound;
+  throw new McpToolError('Alert rule not found or not accessible');
 }
 
 function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
@@ -281,9 +278,22 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
     (args) =>
       runTool('create_alert_rule', async () => {
         requireWrite(ctx, 'alerts');
+        assertRuleShape(args, true);
+        const metric = args.metricConfig as MetricAlertConfig | undefined;
+        // The project the rule will be stored under: a metric rule follows its query, not projectId.
+        let projectId: string | undefined = args.projectId;
+        if (metric) {
+          const stored = storedMetricProject(metric) ?? undefined;
+          if (args.projectId !== undefined && args.projectId !== stored) {
+            throw new McpToolError(
+              'projectId must be the single project named in the metric query; omit it for a query over several projects or every project (organization-wide)',
+            );
+          }
+          projectId = stored;
+        }
         let organizationId: string;
-        if (args.projectId !== undefined) {
-          const project = pickProject(ctx, args.projectId);
+        if (projectId !== undefined) {
+          const project = pickProject(ctx, projectId);
           if (args.organizationId !== undefined && args.organizationId !== project.organizationId) {
             throw new McpToolError('Organization not found or not accessible');
           }
@@ -292,12 +302,10 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
           organizationId = pickOrganization(ctx, args.organizationId);
           requireFullOrganization(ctx, organizationId, 'An organization-wide alert rule');
         }
-        assertRuleShape(args, true);
-        assertMetricQueryReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig | undefined);
         const actor = await resolveActor(ctx, organizationId);
-        checkWriteRate(ctx);
+        checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
-        const { organizationId: _org, projectId, ...fields } = args;
+        const { organizationId: _org, projectId: _project, ...fields } = args;
         const rule = await asToolError(() =>
           inOrganization(base, organizationId, () =>
             createAlertRuleChecked({
@@ -336,9 +344,9 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         requireWrite(ctx, 'alerts');
         const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
         assertRuleShape(args, false);
-        assertMetricQueryReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig | undefined);
+        if (args.metricConfig) assertMetricStorageReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig);
         const actor = await resolveActor(ctx, organizationId);
-        checkWriteRate(ctx);
+        checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
         const { ruleId, ...patch } = args;
         const rule = await asToolError(() =>
@@ -370,7 +378,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         requireWrite(ctx, 'alerts');
         const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
         const actor = await resolveActor(ctx, organizationId);
-        checkWriteRate(ctx);
+        checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
         const until = args.until === null ? null : new Date(args.until);
         const rule = await asToolError(() =>

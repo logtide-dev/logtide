@@ -75,6 +75,39 @@ describe('MCP alert write tools', () => {
     ...extra,
   });
 
+  function metricConfig(projectIds: string[] | null) {
+    return {
+      query: {
+        projectIds,
+        queries: [{ id: 'A', metricName: 'system.cpu.utilization', aggregation: 'avg', filters: [], groupBy: [] }],
+        formulas: [],
+        interval: 'auto',
+        compareTo: 'none',
+        display: 'lines',
+      },
+      condition: 'above',
+      threshold: 0.9,
+      window: '5m',
+      forEvaluations: 3,
+      severity: 'high',
+    };
+  }
+  const metricRule = (projectIds: string[] | null, extra: Record<string, unknown> = {}) => ({
+    name: 'CPU high',
+    alertType: 'metric',
+    metricConfig: metricConfig(projectIds),
+    ...extra,
+  });
+
+  /** Organization with projects A, B and C, plus a token reaching A and B only. */
+  async function partialReach() {
+    const ctx = await createTestContext();
+    const b = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const c = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const partial = await token(ctx, { allProjects: false, projectIds: [ctx.project.id, b.id] });
+    return { ctx, a: ctx.project, b, c, partial };
+  }
+
   async function ruleCount(organizationId: string): Promise<number> {
     const rows = await db.selectFrom('alert_rules').select('id').where('organization_id', '=', organizationId).execute();
     return rows.length;
@@ -255,5 +288,78 @@ describe('MCP alert write tools', () => {
     const ended = await call(h, 'snooze_alert_rule', { ruleId: created.id, until: null });
     expect(ended.isError).toBe(false);
     expect(ended.data.rule.snoozedUntil).toBeNull();
+  });
+
+  it('refuses a metric rule over two reachable projects for partial reach and creates nothing', async () => {
+    const { ctx, a, b, partial } = await partialReach();
+    const res = await call(partial, 'create_alert_rule', metricRule([a.id, b.id]));
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain('every project of the organization');
+    expect(await ruleCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('creates a metric rule over a single reachable project for partial reach, with or without projectId', async () => {
+    const { a, b, partial } = await partialReach();
+    const withoutId = await call(partial, 'create_alert_rule', metricRule([a.id]));
+    expect(withoutId.isError).toBe(false);
+    expect(withoutId.data.rule).toMatchObject({ scope: 'project', projectId: a.id, alertType: 'metric' });
+    const withId = await call(partial, 'create_alert_rule', metricRule([b.id], { projectId: b.id }));
+    expect(withId.isError).toBe(false);
+    expect(withId.data.rule.projectId).toBe(b.id);
+  });
+
+  it('refuses a projectId that differs from the metric query project', async () => {
+    const { ctx, a, b, partial } = await partialReach();
+    const res = await call(partial, 'create_alert_rule', metricRule([a.id], { projectId: b.id }));
+    expect(res.isError).toBe(true);
+    expect(res.text).toContain('single project named in the metric query');
+    expect(await ruleCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('refuses a metric rule over an unreachable single project', async () => {
+    const { ctx, c, partial } = await partialReach();
+    const res = await call(partial, 'create_alert_rule', metricRule([c.id]));
+    expect(res.isError).toBe(true);
+    expect(await ruleCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('refuses to widen a single-project metric rule to two projects and leaves it unchanged', async () => {
+    const { ctx, a, b, partial } = await partialReach();
+    const created = await call(partial, 'create_alert_rule', metricRule([a.id]));
+    const res = await call(partial, 'update_alert_rule', { ruleId: created.data.rule.id, metricConfig: metricConfig([a.id, b.id]) });
+    expect(res.isError).toBe(true);
+    const row = await db.selectFrom('alert_rules').select(['project_id', 'metric_config']).where('id', '=', created.data.rule.id).executeTakeFirstOrThrow();
+    expect(row.project_id).toBe(a.id);
+    expect((row.metric_config as { query: { projectIds: string[] } }).query.projectIds).toEqual([a.id]);
+    expect(await ruleCount(ctx.organization.id)).toBe(1);
+  });
+
+  it('lets a full-reach token create and widen metric rules over several projects', async () => {
+    const ctx = await createTestContext();
+    const b = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const h = await token(ctx);
+    const created = await call(h, 'create_alert_rule', metricRule([ctx.project.id]));
+    expect(created.isError).toBe(false);
+    const widened = await call(h, 'update_alert_rule', { ruleId: created.data.rule.id, metricConfig: metricConfig([ctx.project.id, b.id]) });
+    expect(widened.isError).toBe(false);
+    expect(widened.data.rule.scope).toBe('organization');
+    const wide = await call(h, 'create_alert_rule', metricRule(null, { name: 'All hosts' }));
+    expect(wide.isError).toBe(false);
+    expect(wide.data.rule.scope).toBe('organization');
+  });
+
+  it('refuses an update with a channel of another organization and keeps the rule channels', async () => {
+    const ctx = await createTestContext();
+    const other = await createTestContext();
+    const own = await notificationChannelsService.createChannel(ctx.organization.id, { name: 'Own', type: 'email', config: { recipients: ['a@example.com'] } });
+    const foreign = await notificationChannelsService.createChannel(other.organization.id, { name: 'Foreign', type: 'email', config: { recipients: ['b@example.com'] } });
+    const h = await token(ctx);
+    const created = await call(h, 'create_alert_rule', rule({ projectId: ctx.project.id, channelIds: [own.id] }));
+    const res = await call(h, 'update_alert_rule', { ruleId: created.data.rule.id, name: 'Renamed', channelIds: [foreign.id] });
+    expect(res.isError).toBe(true);
+    const links = await db.selectFrom('alert_rule_channels').select('channel_id').where('alert_rule_id', '=', created.data.rule.id).execute();
+    expect(links.map((l) => l.channel_id)).toEqual([own.id]);
+    const row = await db.selectFrom('alert_rules').select('name').where('id', '=', created.data.rule.id).executeTakeFirstOrThrow();
+    expect(row.name).toBe('High errors');
   });
 });

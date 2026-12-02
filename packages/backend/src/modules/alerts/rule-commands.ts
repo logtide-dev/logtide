@@ -113,7 +113,13 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
   });
 
   if (channelIds && channelIds.length > 0) {
-    await notificationChannelsService.setAlertRuleChannels(alertRule.id, channelIds, organizationId);
+    try {
+      await notificationChannelsService.setAlertRuleChannels(alertRule.id, channelIds, organizationId);
+    } catch (err) {
+      // The services share no transaction: do not leave a rule without its channels behind.
+      await alertsService.deleteAlertRule(alertRule.id, organizationId).catch(() => undefined);
+      throw err;
+    }
   }
   return alertRule;
 }
