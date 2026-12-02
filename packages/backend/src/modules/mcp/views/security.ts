@@ -59,7 +59,19 @@ function viewIpRecords(value: Record<string, unknown> | null, keys: string[]): R
   return out;
 }
 
-export function viewIncidentSummary(i: IncidentListItem) {
+/**
+ * crossProject: the incident links detections of projects the credential does
+ * not reach, so every aggregate over its detections is left out.
+ */
+export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
+  const aggregates = crossProject
+    ? {}
+    : {
+        detectionCount: i.detectionCount,
+        affectedServices: i.affectedServices,
+        mitreTactics: i.mitreTactics,
+        mitreTechniques: i.mitreTechniques,
+      };
   return {
     id: i.id,
     title: i.title,
@@ -69,10 +81,8 @@ export function viewIncidentSummary(i: IncidentListItem) {
     projectId: i.projectId,
     projectName: i.project?.name ?? null,
     assigneeName: i.assignee?.name ?? null,
-    detectionCount: i.detectionCount,
-    affectedServices: i.affectedServices,
-    mitreTactics: i.mitreTactics,
-    mitreTechniques: i.mitreTechniques,
+    ...aggregates,
+    crossProject,
     sourceRef: i.sourceRef ? { kind: i.sourceRef.kind, id: i.sourceRef.id, name: i.sourceRef.name } : null,
     lastEventAt: iso(i.lastEventAt),
     createdAt: iso(i.createdAt),
@@ -80,14 +90,20 @@ export function viewIncidentSummary(i: IncidentListItem) {
   };
 }
 
-export function viewIncidentDetail(i: IncidentListItem) {
+export function viewIncidentDetail(i: IncidentListItem, crossProject = false) {
+  const summary = viewIncidentSummary(i, crossProject);
+  const base = {
+    acknowledgedAt: iso(i.acknowledgedAt),
+    updatedAt: iso(i.updatedAt),
+  };
+  if (crossProject) return { ...summary, description: null, ...base };
   return {
-    ...viewIncidentSummary(i),
+    ...summary,
+    ...base,
     description: cut(i.description, MAX_TEXT_CHARS),
     traceId: i.traceId,
     timeWindowStart: iso(i.timeWindowStart),
     timeWindowEnd: iso(i.timeWindowEnd),
-    acknowledgedAt: iso(i.acknowledgedAt),
     ipReputation: viewIpRecords(i.ipReputation, [
       'ip',
       'reputation',
@@ -98,7 +114,6 @@ export function viewIncidentDetail(i: IncidentListItem) {
       'source',
     ]),
     geoData: viewIpRecords(i.geoData, ['ip', 'country', 'countryCode', 'city', 'timezone', 'source']),
-    updatedAt: iso(i.updatedAt),
   };
 }
 

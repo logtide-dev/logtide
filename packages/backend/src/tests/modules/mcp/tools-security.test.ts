@@ -280,6 +280,70 @@ describe('MCP security tools', () => {
     expect(res.text).not.toContain('LEAK');
   });
 
+  describe('incidents spanning projects', () => {
+    const SECRETS = ['4242', '198.51.100.77', 'T9999.9', 'only-foreign-svc', 'from 4242 detection events'];
+
+    async function seedCross(w: World) {
+      const aggregates = {
+        detection_count: 4242,
+        description: 'from 4242 detection events',
+        affected_services: ['only-foreign-svc'],
+        mitre_techniques: ['T9999.9'],
+        mitre_tactics: ['only-foreign-tactic'],
+        ip_reputation: JSON.stringify({ '198.51.100.77': { ip: '198.51.100.77', reputation: 'malicious', source: 'IPsum' } }),
+        geo_data: JSON.stringify({ '198.51.100.77': { ip: '198.51.100.77', country: 'Foreign', source: 'GeoLite2' } }),
+        time_window_start: new Date('2026-01-01T00:00:00Z'),
+        time_window_end: new Date('2026-01-02T00:00:00Z'),
+      };
+      await db.updateTable('incidents').set(aggregates as never).where('id', '=', w.ids.incP1).execute();
+      const clean = await addIncident(w, 'Inc clean', { project_id: w.p1.id, ...aggregates });
+      await addDetection(w, w.ids.rP1, w.p1.id, { incident_id: clean, service: 'only-foreign-svc' });
+      return clean;
+    }
+
+    it('partial reach: aggregates of a cross-project incident are hidden in both tools', async () => {
+      const w = await world();
+      const clean = await seedCross(w);
+      const h = await token(w, [w.p1.id]);
+      const list = await call(h, 'list_incidents', {});
+      const cross = list.data.incidents.find((i: { title: string }) => i.title === 'Inc P1');
+      expect(cross.crossProject).toBe(true);
+      expect(cross).not.toHaveProperty('detectionCount');
+      expect(cross.severity).toBe('high');
+      const get = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
+      expect(get.data.incident.crossProject).toBe(true);
+      expect(get.data.incident.description).toBeNull();
+      expect(get.data.incident.assigneeName).toBe('Alice');
+      expect(get.data.detections.map((d: { ruleTitle: string }) => d.ruleTitle)).toEqual(['det-p1']);
+      const listText = JSON.stringify(list.data.incidents.filter((i: { id: string }) => i.id === w.ids.incP1));
+      for (const secret of SECRETS) {
+        expect(listText).not.toContain(secret);
+        expect(get.text).not.toContain(secret);
+      }
+      // Detections of the clean incident include the service name legitimately, so only check the aggregates.
+      const cleanList = list.data.incidents.find((i: { id: string }) => i.id === clean);
+      expect(cleanList.crossProject).toBe(false);
+      expect(cleanList.detectionCount).toBe(4242);
+      const cleanGet = await call(h, 'get_incident', { incidentId: clean });
+      expect(cleanGet.data.incident.crossProject).toBe(false);
+      expect(cleanGet.data.incident.ipReputation['198.51.100.77'].reputation).toBe('malicious');
+      expect(cleanGet.data.incident.mitreTechniques).toEqual(['T9999.9']);
+    });
+
+    it('full reach: nothing is hidden', async () => {
+      const w = await world();
+      await seedCross(w);
+      const h = await token(w, all(w));
+      const list = await call(h, 'list_incidents', {});
+      const cross = list.data.incidents.find((i: { title: string }) => i.title === 'Inc P1');
+      expect(cross.crossProject).toBe(false);
+      expect(cross.detectionCount).toBe(4242);
+      const get = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
+      expect(get.data.incident.crossProject).toBe(false);
+      for (const secret of SECRETS) expect(get.text).toContain(secret);
+    });
+  });
+
   it('list_detections: always one project, bounded raw content', async () => {
     const w = await world();
     await addDetection(w, w.ids.rP1, w.p1.id, {

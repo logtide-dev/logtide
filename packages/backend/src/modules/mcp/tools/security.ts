@@ -81,6 +81,23 @@ export async function loadReachableSigmaRule(
   return rule;
 }
 
+/**
+ * Incidents (of the ids) that link detections of projects outside the context.
+ * With full reach of the organization there are none by definition.
+ */
+async function crossProjectIncidents(
+  ctx: McpAccessContext,
+  base: RequestContext,
+  organizationId: string,
+  incidentIds: string[],
+): Promise<Set<string>> {
+  if (ctx.fullOrganizations.has(organizationId)) return new Set();
+  const projectIds = ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id);
+  return inOrganization(base, organizationId, () =>
+    incidentsService.findIncidentIdsWithForeignDetections(organizationId, incidentIds, projectIds),
+  );
+}
+
 function detectionRange(from: string | undefined, to: string | undefined): { from: Date; to: Date } {
   const toDate = to ? new Date(to) : new Date();
   const fromDate = from ? new Date(from) : new Date(toDate.getTime() - DEFAULT_DETECTION_WINDOW_MS);
@@ -97,7 +114,8 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
     {
       description:
         'List incidents (security, alert, uptime, hardware and manual), newest activity first. With projectId: that project. ' +
-        'Without it: every reachable project of the organization, and project-less incidents too when the credential reaches every project.',
+        'Without it: every reachable project of the organization, and project-less incidents too when the credential reaches every project.' +
+        ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
         projectId: projectIdArg,
         organizationId: orgArg,
@@ -136,7 +154,11 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
           }),
         );
         const reachable = result.incidents.filter((i) => isRowReachable(ctx, i));
-        return { total: result.total, incidents: reachable.map(viewIncidentSummary) };
+        const crossProject = await crossProjectIncidents(ctx, base, organizationId, reachable.map((i) => i.id));
+        return {
+          total: result.total,
+          incidents: reachable.map((i) => viewIncidentSummary(i, crossProject.has(i.id))),
+        };
       }),
   );
 
@@ -145,7 +167,8 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
     {
       description:
         'One incident with its description, IP reputation and GeoIP of the attacker IPs, the newest comments and history, and the linked detections (only those in projects this credential reaches). ' +
-        'Pass organizationId when the credential reaches several organizations.',
+        'Pass organizationId when the credential reaches several organizations.' +
+        ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
         incidentId: z.string().uuid({ message: 'incidentId must be a UUID' }).describe('Incident id from list_incidents.'),
         organizationId: orgArg,
@@ -166,10 +189,11 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
             siemService.getIncidentDetections(incident.id, organizationId),
           ]),
         );
+        const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
         const reachable = detections.filter((d) => isRowReachable(ctx, d));
         const shown = reachable.slice(0, 20);
         return {
-          incident: viewIncidentDetail(incident),
+          incident: viewIncidentDetail(incident, crossProject),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
           history: (history ?? []).slice(0, args.history).map(viewIncidentHistory),
           detections: shown.map(viewDetection),
