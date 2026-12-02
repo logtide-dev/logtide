@@ -4,7 +4,12 @@ import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import {
   resolveMcpCredential,
   pickProject,
+  pickOrganization,
   requireScope,
+  requireWrite,
+  requireFullOrganization,
+  assertItemReachable,
+  API_KEY_SCOPES,
   McpToolError,
   type McpAccessContext,
 } from '../../../modules/mcp/access-context.js';
@@ -64,7 +69,9 @@ describe('resolveMcpCredential', () => {
     expect(r.context.projects).toEqual([
       { id: project.id, name: project.name, organizationId: organization.id },
     ]);
-    expect([...r.context.scopes].sort()).toEqual(['alerts', 'logs', 'traces']);
+    expect([...r.context.scopes].sort()).toEqual([...API_KEY_SCOPES].sort());
+    expect(r.context.writeScopes.size).toBe(0);
+    expect(r.context.owner).toEqual({ type: 'api_key' });
     expect(r.context.fullOrganizations.has(organization.id)).toBe(true);
   });
 
@@ -178,6 +185,8 @@ describe('resolveMcpCredential', () => {
     expect(ctx.projects.map((p) => p.id)).toEqual([project.id]);
     expect(ctx.projects.map((p) => p.id)).not.toContain(other.id);
     expect([...ctx.scopes].sort()).toEqual(['logs', 'traces']);
+    expect(ctx.writeScopes.size).toBe(0);
+    expect(ctx.owner).toEqual({ type: 'organization', organizationId: organization.id });
     // one of two projects: not the whole organization
     expect(ctx.fullOrganizations.has(organization.id)).toBe(false);
   });
@@ -244,6 +253,27 @@ describe('resolveMcpCredential', () => {
     expect(ctx.fullOrganizations.has(orgB.id)).toBe(true);
   });
 
+  it('carries writeScopes and a user owner for a personal token', async () => {
+    const user = await createTestUser();
+    const org = await createTestOrganization({ ownerId: user.id });
+    await createTestProject({ organizationId: org.id, userId: user.id });
+    const { token } = await accessTokensService.create({
+      ownerType: 'user',
+      organizationId: null,
+      userId: user.id,
+      createdBy: user.id,
+      name: 'w',
+      scopes: ['alerts'],
+      writeScopes: ['alerts'],
+      allProjects: true,
+      projectIds: [],
+      expiresAt: null,
+    });
+    const ctx = await resolveOk(`Bearer ${token}`);
+    expect([...ctx.writeScopes]).toEqual(['alerts']);
+    expect(ctx.owner).toEqual({ type: 'user', userId: user.id });
+  });
+
   it('does not mark an organization full for a personal token limited to one of its projects', async () => {
     const user = await createTestUser();
     const org = await createTestOrganization({ ownerId: user.id });
@@ -275,6 +305,8 @@ function ctxWith(
     credentialId: 'c',
     projects: projects.map((p) => ({ ...p, organizationId: 'o' })),
     scopes: new Set(scopes),
+    writeScopes: new Set(),
+    owner: { type: 'organization', organizationId: 'o' },
     fullOrganizations: new Set(),
   };
 }
@@ -317,5 +349,71 @@ describe('requireScope', () => {
     const ctx = ctxWith([], ['logs', 'traces']);
     expect(() => requireScope(ctx, 'alerts')).toThrow(McpToolError);
     expect(() => requireScope(ctx, 'alerts')).toThrow('This credential does not have the alerts data kind');
+  });
+});
+
+describe('requireWrite', () => {
+  it('passes with the write scope and throws without it', () => {
+    const ctx: McpAccessContext = { ...ctxWith([], ['alerts']), writeScopes: new Set(['alerts']) };
+    expect(() => requireWrite(ctx, 'alerts')).not.toThrow();
+    expect(() => requireWrite(ctx, 'logs')).toThrow(
+      'This credential cannot write logs. Create an access token with read and write for logs.',
+    );
+  });
+});
+
+function ctxIn(
+  projects: Array<{ id: string; organizationId: string }>,
+  full: string[] = [],
+): McpAccessContext {
+  return {
+    ...ctxWith([], ['logs']),
+    projects: projects.map((p) => ({ ...p, name: p.id })),
+    fullOrganizations: new Set(full),
+  };
+}
+
+describe('pickOrganization', () => {
+  it('returns the only organization, lists several, rejects unknown', () => {
+    const one = ctxIn([{ id: 'p1', organizationId: 'o1' }, { id: 'p2', organizationId: 'o1' }]);
+    expect(pickOrganization(one, undefined)).toBe('o1');
+    expect(pickOrganization(one, 'o1')).toBe('o1');
+    const two = ctxIn([{ id: 'p1', organizationId: 'o1' }, { id: 'p2', organizationId: 'o2' }]);
+    expect(() => pickOrganization(two, undefined)).toThrow('organizationId is required. This credential reaches: o1, o2');
+    expect(() => pickOrganization(two, 'o3')).toThrow('Organization not found or not accessible');
+    expect(() => pickOrganization(two, 'o3')).toThrow(McpToolError);
+  });
+});
+
+describe('requireFullOrganization', () => {
+  it('requires full reach', () => {
+    expect(() => requireFullOrganization(ctxIn([], ['o1']), 'o1', 'Org-wide rules')).not.toThrow();
+    expect(() => requireFullOrganization(ctxIn([]), 'o1', 'Org-wide rules')).toThrow(
+      'Org-wide rules needs a credential that reaches every project of the organization',
+    );
+  });
+});
+
+describe('assertItemReachable', () => {
+  const ctx = ctxIn([{ id: 'p1', organizationId: 'o1' }], []);
+  const full = ctxIn([{ id: 'p1', organizationId: 'o1' }], ['o1']);
+  it('rejects another organization', () => {
+    expect(() => assertItemReachable(ctx, { organizationId: 'o2', projectId: 'p1' }, 'Rule')).toThrow(
+      'Rule not found or not accessible',
+    );
+  });
+  it('rejects another project of a reached organization', () => {
+    expect(() => assertItemReachable(ctx, { organizationId: 'o1', projectId: 'p9' }, 'Rule')).toThrow(
+      'Rule not found or not accessible',
+    );
+  });
+  it('rejects an org-wide item on partial reach', () => {
+    expect(() => assertItemReachable(ctx, { organizationId: 'o1', projectId: null }, 'Rule')).toThrow(
+      'Rule not found or not accessible',
+    );
+  });
+  it('accepts an org-wide item on full reach and a reachable project item', () => {
+    expect(() => assertItemReachable(full, { organizationId: 'o1', projectId: null }, 'Rule')).not.toThrow();
+    expect(() => assertItemReachable(ctx, { organizationId: 'o1', projectId: 'p1' }, 'Rule')).not.toThrow();
   });
 });

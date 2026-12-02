@@ -1,4 +1,4 @@
-import { ACCESS_TOKEN_PREFIX, ACCESS_TOKEN_SCOPES, type AccessTokenScope } from '@logtide/shared';
+import { ACCESS_TOKEN_PREFIX, type AccessTokenScope } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { apiKeysService } from '../api-keys/service.js';
 import { accessTokensService, type ReachableProject } from '../access-tokens/service.js';
@@ -6,11 +6,22 @@ import { isAllowedByAllowlist, normalizeIp } from '../auth/origin-allowlist.js';
 
 export type McpScope = AccessTokenScope;
 
+/** Data kinds a project API key can read through MCP. API keys never write. */
+export const API_KEY_SCOPES: McpScope[] = ['logs', 'traces', 'alerts', 'metrics'];
+
+export type McpOwner =
+  | { type: 'api_key' }
+  | { type: 'organization'; organizationId: string }
+  | { type: 'user'; userId: string };
+
 export interface McpAccessContext {
   credential: 'api_key' | 'access_token';
   credentialId: string;
   projects: ReachableProject[];
   scopes: ReadonlySet<McpScope>;
+  /** Data kinds this credential may also write. Always empty for API keys. */
+  writeScopes: ReadonlySet<McpScope>;
+  owner: McpOwner;
   /** Organizations in which this context reaches every non-deleted project. */
   fullOrganizations: ReadonlySet<string>;
 }
@@ -81,6 +92,11 @@ export async function resolveMcpCredential(input: {
         credentialId: token.id,
         projects,
         scopes: new Set(token.scopes),
+        writeScopes: new Set(token.writeScopes),
+        owner:
+          token.ownerType === 'organization' && token.organizationId
+            ? { type: 'organization', organizationId: token.organizationId }
+            : { type: 'user', userId: token.userId as string },
         fullOrganizations: await computeFullOrganizations(projects),
       },
     };
@@ -121,7 +137,9 @@ export async function resolveMcpCredential(input: {
       credential: 'api_key',
       credentialId: key.id,
       projects,
-      scopes: new Set<McpScope>(ACCESS_TOKEN_SCOPES),
+      scopes: new Set<McpScope>(API_KEY_SCOPES),
+      writeScopes: new Set<McpScope>(),
+      owner: { type: 'api_key' },
       fullOrganizations: await computeFullOrganizations(projects),
     },
   };
@@ -145,5 +163,46 @@ export function pickProject(ctx: McpAccessContext, projectId: string | undefined
 export function requireScope(ctx: McpAccessContext, scope: McpScope): void {
   if (!ctx.scopes.has(scope)) {
     throw new McpToolError(`This credential does not have the ${scope} data kind`);
+  }
+}
+
+export function requireWrite(ctx: McpAccessContext, scope: McpScope): void {
+  if (!ctx.writeScopes.has(scope)) {
+    throw new McpToolError(
+      `This credential cannot write ${scope}. Create an access token with read and write for ${scope}.`,
+    );
+  }
+}
+
+/** Organization to use for a tool call, over the distinct organizations of the reachable projects. */
+export function pickOrganization(ctx: McpAccessContext, organizationId: string | undefined): string {
+  const ids = [...new Set(ctx.projects.map((p) => p.organizationId))];
+  if (organizationId === undefined) {
+    if (ids.length === 1) return ids[0];
+    if (ids.length === 0) throw new McpToolError('This credential currently reaches no organizations.');
+    throw new McpToolError(`organizationId is required. This credential reaches: ${ids.join(', ')}`);
+  }
+  if (!ids.includes(organizationId)) throw new McpToolError('Organization not found or not accessible');
+  return organizationId;
+}
+
+export function requireFullOrganization(ctx: McpAccessContext, organizationId: string, what: string): void {
+  if (!ctx.fullOrganizations.has(organizationId)) {
+    throw new McpToolError(`${what} needs a credential that reaches every project of the organization`);
+  }
+}
+
+/** Whether an organization or project scoped item is inside what this credential reaches. */
+export function assertItemReachable(
+  ctx: McpAccessContext,
+  item: { organizationId: string; projectId: string | null },
+  what: string,
+): void {
+  const notFound = new McpToolError(`${what} not found or not accessible`);
+  if (!ctx.projects.some((p) => p.organizationId === item.organizationId)) throw notFound;
+  if (item.projectId !== null) {
+    if (!ctx.projects.some((p) => p.id === item.projectId && p.organizationId === item.organizationId)) throw notFound;
+  } else if (!ctx.fullOrganizations.has(item.organizationId)) {
+    throw notFound;
   }
 }

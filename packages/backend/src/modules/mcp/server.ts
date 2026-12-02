@@ -23,8 +23,8 @@ export function buildMcpServer(ctx: McpAccessContext, base: RequestContext): Mcp
     { name: 'logtide', version: packageVersion },
     {
       instructions:
-        'LogTide log management. Read-only. Call list_projects first, then pass a projectId to the other tools ' +
-        '(optional when the credential reaches a single project).',
+        'LogTide log management. Call list_projects first, then pass a projectId to the other tools ' +
+        '(optional when the credential reaches a single project). Write tools appear only when the token allows them.',
     },
   );
   registerProjectTools(server, ctx);
