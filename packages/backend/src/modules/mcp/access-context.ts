@@ -174,6 +174,11 @@ export function requireWrite(ctx: McpAccessContext, scope: McpScope): void {
   }
 }
 
+/** Ids of the projects of one organization this credential reaches. */
+export function reachableProjectIds(ctx: McpAccessContext, organizationId: string): Set<string> {
+  return new Set(ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id));
+}
+
 /** Organization to use for a tool call, over the distinct organizations of the reachable projects. */
 export function pickOrganization(ctx: McpAccessContext, organizationId: string | undefined): string {
   const ids = [...new Set(ctx.projects.map((p) => p.organizationId))];

@@ -62,13 +62,10 @@ describe('MCP dashboard and saved search tools', () => {
         panels: JSON.stringify([
           {
             id: 'a1',
-            x: 0,
-            y: 0,
-            w: 4,
-            h: 3,
-            config: { type: 'log_table', projectId: w.p2.id, mode: 'snapshot' },
+            layout: { x: 0, y: 0, w: 4, h: 3 },
+            config: { type: 'log_table', title: 'P2 logs', projectId: w.p2.id, mode: 'snapshot' },
           },
-          { id: 'a2', x: 4, y: 0, w: 4, h: 3, config: { type: 'log_table', projectId: w.p1.id, mode: 'snapshot' } },
+          { id: 'a2', layout: { x: 4, y: 0, w: 4, h: 3 }, config: { type: 'log_table', projectId: w.p1.id, mode: 'snapshot' } },
         ]),
         ...over,
       } as never)
@@ -212,16 +209,49 @@ describe('MCP dashboard and saved search tools', () => {
     }
   });
 
-  it('get_dashboard returns the definition and lists only reachable referenced projects', async () => {
+  it('get_dashboard shows reachable panels and hides panels of unreachable projects', async () => {
     const w = await world();
     const h = await orgToken(w, [w.p1.id]);
     const res = await call(h, 'get_dashboard', { dashboardId: w.ids.p1Shared });
     const d = res.data.dashboard;
     expect(d.panels).toHaveLength(2);
-    expect(d.panels[0].config.type).toBe('log_table');
+    expect(d.panels[0]).toEqual({ id: 'a1', type: 'log_table', title: 'P2 logs', hidden: true });
+    expect(d.panels[1].config.type).toBe('log_table');
+    expect(d.hiddenPanels).toBe(1);
     expect(d.variables).toEqual([]);
     expect(d.referencedProjectIds).toEqual([w.p1.id]);
+    expect(res.text).not.toContain(w.p2.id);
     expect(res.text).not.toContain('"logs":');
+  });
+
+  it('get_dashboard hides panels that name no project unless the credential has full reach', async () => {
+    const w = await world();
+    const id = await addDashboard(w, 'Mixed', {
+      created_by: w.alice.id,
+      project_id: w.p1.id,
+      is_personal: false,
+      variables: JSON.stringify([
+        { kind: 'project', name: 'proj', label: 'Project', default: w.p2.id },
+      ]),
+      panels: JSON.stringify([
+        { id: 'n1', layout: { x: 0, y: 0, w: 4, h: 3 }, config: { type: 'log_table', projectId: null, mode: 'snapshot' } },
+        {
+          id: 'm1',
+          layout: { x: 4, y: 0, w: 4, h: 3 },
+          config: { type: 'log_table', projectId: w.p1.id, mode: 'snapshot' },
+        },
+      ]),
+    });
+    const partial = (await call(await orgToken(w, [w.p1.id]), 'get_dashboard', { dashboardId: id })).data.dashboard;
+    expect(partial.panels[0]).toEqual({ id: 'n1', type: 'log_table', title: null, hidden: true });
+    expect(partial.panels[1].config.projectId).toBe(w.p1.id);
+    expect(partial.hiddenPanels).toBe(1);
+    expect(partial.variables[0].default).toBeNull();
+    const full = (await call(await orgToken(w, [w.p1.id, w.p2.id]), 'get_dashboard', { dashboardId: id })).data
+      .dashboard;
+    expect(full.hiddenPanels).toBe(0);
+    expect(full.panels[0].config.type).toBe('log_table');
+    expect(full.variables[0].default).toBe(w.p2.id);
   });
 
   it('saved searches: organization token sees organization searches inside its reach only', async () => {

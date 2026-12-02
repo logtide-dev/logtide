@@ -12,6 +12,7 @@ import {
   McpToolError,
   assertItemReachable,
   pickOrganization,
+  reachableProjectIds,
   requireFullOrganization,
   requireScope,
   requireWrite,
@@ -21,6 +22,8 @@ import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../wr
 import { inOrganization, runTool } from '../output.js';
 import {
   isSavedSearchReachable,
+  panelProjectIds,
+  viewPanel,
   viewDashboardDetail,
   viewDashboardSummary,
   viewSavedSearch,
@@ -240,17 +243,6 @@ const createSavedSearchInput = z
   })
   .strict();
 
-/** Project ids a panel config points at: its projectId and the projectIds of a metrics query. */
-function configProjectIds(config: unknown): string[] {
-  const c = config as { projectId?: unknown; query?: { projectIds?: unknown } };
-  const ids: string[] = [];
-  if (typeof c.projectId === 'string') ids.push(c.projectId);
-  if (Array.isArray(c.query?.projectIds)) {
-    for (const id of c.query.projectIds) if (typeof id === 'string') ids.push(id);
-  }
-  return ids;
-}
-
 /** Validates a config like the REST routes do and requires every project it names to be in the context. */
 function checkPanelConfig(ctx: McpAccessContext, organizationId: string, config: unknown): void {
   const parsed = panelConfigSchema.safeParse(config);
@@ -259,8 +251,8 @@ function checkPanelConfig(ctx: McpAccessContext, organizationId: string, config:
     const where = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
     throw new McpToolError(`Invalid panel config: ${where}${issue.message}`);
   }
-  const reachable = new Set(ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id));
-  for (const id of configProjectIds(parsed.data)) {
+  const reachable = reachableProjectIds(ctx, organizationId);
+  for (const id of panelProjectIds(parsed.data)) {
     if (!reachable.has(id)) throw new McpToolError('Project not found or not accessible');
   }
 }
@@ -418,7 +410,7 @@ function registerDashboardWriteTools(server: McpServer, ctx: McpAccessContext, b
         if (ids.length === 0) {
           requireFullOrganization(ctx, organizationId, 'A saved search over every project');
         } else {
-          const reachable = new Set(ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id));
+          const reachable = reachableProjectIds(ctx, organizationId);
           if (!ids.every((id) => reachable.has(id))) throw new McpToolError('Project not found or not accessible');
         }
         const actor = await resolveActor(ctx, organizationId);
