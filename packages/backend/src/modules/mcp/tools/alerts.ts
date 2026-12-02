@@ -195,6 +195,14 @@ async function asToolError<T>(body: () => Promise<T>): Promise<T> {
   }
 }
 
+/** A rule never gives access to a data kind the credential lacks: metric rules need metrics, log based rules need logs. */
+function requireRuleKind(ctx: McpAccessContext, alertType: string | undefined): void {
+  const kind = alertType === 'metric' ? 'metrics' : 'logs';
+  if (!ctx.scopes.has(kind)) {
+    throw new McpToolError(`This credential needs the ${kind} data kind to manage this type of alert rule`);
+  }
+}
+
 /** Mirrors the REST body refinements that a strict tool schema cannot express. */
 function assertRuleShape(
   input: {
@@ -279,6 +287,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
       runTool('create_alert_rule', async () => {
         requireWrite(ctx, 'alerts');
         assertRuleShape(args, true);
+        requireRuleKind(ctx, args.alertType ?? 'threshold');
         const metric = args.metricConfig as MetricAlertConfig | undefined;
         // The project the rule will be stored under: a metric rule follows its query, not projectId.
         let projectId: string | undefined = args.projectId;
@@ -335,7 +344,8 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
     {
       description:
         'Change an alert rule: only the fields you send are changed. Includes enabled and channelIds ' +
-        "(channelIds replaces the rule's channels). Webhook URLs and email recipients cannot be set here.",
+        "(channelIds replaces the rule's channels). Disabling a rule (enabled false) resolves its open incident and sends the resolve notifications. " +
+        'Webhook URLs and email recipients cannot be set here. Metric rules need the metrics data kind, log based rules the logs data kind.',
       inputSchema: updateRuleInput,
       annotations,
     },
@@ -344,6 +354,8 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         requireWrite(ctx, 'alerts');
         const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
         assertRuleShape(args, false);
+        requireRuleKind(ctx, existing.alertType);
+        if (args.alertType !== undefined && args.alertType !== existing.alertType) requireRuleKind(ctx, args.alertType);
         if (args.metricConfig) assertMetricStorageReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig);
         const actor = await resolveActor(ctx, organizationId);
         checkWriteRate(ctx); // counts attempts, including ones refused below by the command

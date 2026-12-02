@@ -50,7 +50,7 @@ describe('MCP alert write tools', () => {
 
   async function token(
     ctx: Awaited<ReturnType<typeof createTestContext>>,
-    over: { writeScopes?: 'alerts'[]; allProjects?: boolean; projectIds?: string[] } = {},
+    over: { writeScopes?: 'alerts'[]; allProjects?: boolean; projectIds?: string[]; scopes?: ('logs' | 'alerts' | 'metrics')[] } = {},
   ) {
     const { token: plain } = await accessTokensService.create({
       ownerType: 'organization',
@@ -58,7 +58,7 @@ describe('MCP alert write tools', () => {
       userId: null,
       createdBy: ctx.user.id,
       name: 't',
-      scopes: ['logs', 'alerts'],
+      scopes: over.scopes ?? ['logs', 'alerts', 'metrics'],
       writeScopes: over.writeScopes ?? ['alerts'],
       allProjects: over.allProjects ?? true,
       projectIds: over.projectIds ?? [],
@@ -332,6 +332,34 @@ describe('MCP alert write tools', () => {
     expect(row.project_id).toBe(a.id);
     expect((row.metric_config as { query: { projectIds: string[] } }).query.projectIds).toEqual([a.id]);
     expect(await ruleCount(ctx.organization.id)).toBe(1);
+  });
+
+  it('needs the metrics kind for metric rules and the logs kind for log rules, on create and update', async () => {
+    const ctx = await createTestContext();
+    const full = await token(ctx);
+    const noMetrics = await token(ctx, { scopes: ['logs', 'alerts'] });
+    const noLogs = await token(ctx, { scopes: ['metrics', 'alerts'] });
+    const metricMsg = 'This credential needs the metrics data kind to manage this type of alert rule';
+    const logsMsg = 'This credential needs the logs data kind to manage this type of alert rule';
+
+    const m = await call(noMetrics, 'create_alert_rule', metricRule([ctx.project.id]));
+    expect(m.isError).toBe(true);
+    expect(m.text).toBe(metricMsg);
+    const l = await call(noLogs, 'create_alert_rule', rule({ projectId: ctx.project.id }));
+    expect(l.isError).toBe(true);
+    expect(l.text).toBe(logsMsg);
+    expect(await ruleCount(ctx.organization.id)).toBe(0);
+
+    const metricRuleCreated = await call(full, 'create_alert_rule', metricRule([ctx.project.id]));
+    const logRuleCreated = await call(full, 'create_alert_rule', rule({ projectId: ctx.project.id }));
+    const um = await call(noMetrics, 'update_alert_rule', { ruleId: metricRuleCreated.data.rule.id, enabled: false });
+    expect(um.text).toBe(metricMsg);
+    const ul = await call(noLogs, 'update_alert_rule', { ruleId: logRuleCreated.data.rule.id, enabled: false });
+    expect(ul.text).toBe(logsMsg);
+    const rows = await db.selectFrom('alert_rules').select('enabled').where('organization_id', '=', ctx.organization.id).execute();
+    expect(rows.every((r) => r.enabled === true)).toBe(true);
+    // The matching kind still works.
+    expect((await call(noLogs, 'update_alert_rule', { ruleId: metricRuleCreated.data.rule.id, enabled: false })).isError).toBe(false);
   });
 
   it('lets a full-reach token create and widen metric rules over several projects', async () => {
