@@ -144,7 +144,7 @@ export function registerMetricTools(server: McpServer, ctx: McpAccessContext, ba
     {
       description:
         'Per service, each metric with its latest, average, minimum and maximum value and point count over a time range. ' +
-        'Without from/to the last 1 hour is used.',
+        'Without from/to the last 1 hour is used. At most 50 services and 50 metrics per service are returned; truncated is true when something was cut.',
       inputSchema: {
         projectId: projectIdArg,
         from: fromArg,

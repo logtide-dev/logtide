@@ -2,6 +2,8 @@ import type { MetricTimeBucket, MetricsOverviewResult } from '@logtide/reservoir
 
 export const MAX_SERIES = 20;
 export const MAX_POINTS_PER_SERIES = 300;
+export const MAX_OVERVIEW_SERVICES = 50;
+export const MAX_OVERVIEW_METRICS_PER_SERVICE = 50;
 
 export interface MetricSeriesView {
   labels: Record<string, string>;
@@ -44,11 +46,14 @@ export function viewMetricSeries(
   return { series, truncated };
 }
 
+/** At most MAX_OVERVIEW_SERVICES services and MAX_OVERVIEW_METRICS_PER_SERVICE metrics each; `truncated` tells the agent something was cut. */
 export function viewMetricsOverview(result: MetricsOverviewResult) {
-  return {
-    services: result.services.map((svc) => ({
+  let truncated = result.services.length > MAX_OVERVIEW_SERVICES;
+  const services = result.services.slice(0, MAX_OVERVIEW_SERVICES).map((svc) => {
+    if (svc.metrics.length > MAX_OVERVIEW_METRICS_PER_SERVICE) truncated = true;
+    return {
       serviceName: svc.serviceName,
-      metrics: svc.metrics.map((m) => ({
+      metrics: svc.metrics.slice(0, MAX_OVERVIEW_METRICS_PER_SERVICE).map((m) => ({
         metricName: m.metricName,
         metricType: m.metricType,
         latestValue: m.latestValue,
@@ -57,6 +62,7 @@ export function viewMetricsOverview(result: MetricsOverviewResult) {
         maxValue: m.maxValue,
         pointCount: m.pointCount,
       })),
-    })),
-  };
+    };
+  });
+  return { services, truncated };
 }

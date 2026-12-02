@@ -4,6 +4,13 @@ import { build } from '../../../server.js';
 import { metricsService } from '../../../modules/metrics/service.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { truncateAllTables, createTestContext } from '../../helpers/index.js';
+import {
+  MAX_OVERVIEW_METRICS_PER_SERVICE,
+  MAX_OVERVIEW_SERVICES,
+  MAX_POINTS_PER_SERIES,
+  viewMetricSeries,
+  viewMetricsOverview,
+} from '../../../modules/mcp/views/metrics.js';
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const METRIC_TOOLS = ['list_metrics', 'get_metric_labels', 'query_metric', 'metrics_overview'];
@@ -162,5 +169,46 @@ describe('MCP metric tools', () => {
     const q = await call(keyHeaders(ctx.apiKey.plainKey), 'query_metric', { metricName: 'many', aggregation: 'max', groupBy: ['host'] });
     expect(q.data.series.length).toBe(20);
     expect(q.data.truncated).toBe(true);
+  });
+
+  it('caps points per series at 300 and keeps the newest, with truncated: true', () => {
+    // The automatic bucket size never yields this many points, so the cap is a safeguard: test the view.
+    const start = Date.UTC(2026, 0, 1);
+    const buckets = Array.from({ length: 400 }, (_, i) => ({
+      bucket: new Date(start + i * 60_000),
+      value: i,
+      labels: { host: 'h1' },
+    }));
+    const { series, truncated } = viewMetricSeries(buckets as never);
+    expect(series).toHaveLength(1);
+    expect(series[0].points).toHaveLength(MAX_POINTS_PER_SERIES);
+    expect(series[0].points[MAX_POINTS_PER_SERIES - 1].value).toBe(399);
+    expect(series[0].points[0].value).toBe(100);
+    expect(truncated).toBe(true);
+    expect(viewMetricSeries(buckets.slice(0, 300) as never).truncated).toBe(false);
+  });
+
+  it('caps the overview at 50 services and 50 metrics per service', () => {
+    const metric = (n: number) => ({
+      metricName: `m${n}`,
+      metricType: 'gauge',
+      latestValue: 1,
+      avgValue: 1,
+      minValue: 1,
+      maxValue: 1,
+      pointCount: 1,
+    });
+    const service = (n: number, metrics: number) => ({
+      serviceName: `s${n}`,
+      metrics: Array.from({ length: metrics }, (_, i) => metric(i)),
+    });
+    const wide = viewMetricsOverview({ services: Array.from({ length: 60 }, (_, i) => service(i, 1)) } as never);
+    expect(wide.services).toHaveLength(MAX_OVERVIEW_SERVICES);
+    expect(wide.truncated).toBe(true);
+    const deep = viewMetricsOverview({ services: [service(0, 70)] } as never);
+    expect(deep.services[0].metrics).toHaveLength(MAX_OVERVIEW_METRICS_PER_SERVICE);
+    expect(deep.truncated).toBe(true);
+    const small = viewMetricsOverview({ services: [service(0, 3)] } as never);
+    expect(small.truncated).toBe(false);
   });
 });
