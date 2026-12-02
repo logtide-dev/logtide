@@ -127,7 +127,7 @@ describe('recordMcpWrite', () => {
     const user = await createTestUser();
     const org = await createTestOrganization({ ownerId: user.id });
     const ctx = ctxOf({ type: 'user', userId: user.id }, 'tok-123');
-    recordMcpWrite(ctx, { userId: user.id, role: 'owner' }, {
+    await recordMcpWrite(ctx, { userId: user.id, role: 'owner' }, {
       organizationId: org.id,
       action: 'rule.created',
       resourceType: 'alert_rule',

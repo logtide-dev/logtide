@@ -37,7 +37,7 @@ export function requireUser(actor: McpActor, what: string): string {
   return actor.userId;
 }
 
-export function recordMcpWrite(
+export async function recordMcpWrite(
   ctx: McpAccessContext,
   actor: McpActor,
   entry: {
@@ -47,8 +47,9 @@ export function recordMcpWrite(
     resourceId: string;
     metadata?: Record<string, unknown>;
   },
-): void {
-  void auditLogService.record({
+): Promise<void> {
+  // Awaited like the REST routes do; record() swallows its own failures.
+  await auditLogService.record({
     action: entry.action,
     target: { type: entry.resourceType, id: entry.resourceId },
     organizationId: entry.organizationId,

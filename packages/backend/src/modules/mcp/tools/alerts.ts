@@ -1,9 +1,32 @@
 import { z } from 'zod';
+import { LOG_LEVELS, metadataFilterSchema, type MetricAlertConfig } from '@logtide/shared';
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { alertsService } from '../../alerts/service.js';
+import { alertsService, type AlertRule } from '../../alerts/service.js';
+import { AlertRuleInputError } from '../../alerts/validation.js';
+import { metricAlertConfigSchema } from '../../alerts/metric-config.js';
+import {
+  AlertRuleChannelError,
+  AlertRuleProjectError,
+  createAlertRuleChecked,
+  snoozeAlertRuleChecked,
+  updateAlertRuleChecked,
+  type CreateAlertRuleCommandInput,
+  type UpdateAlertRuleCommandInput,
+} from '../../alerts/rule-commands.js';
+import { CapabilityError } from '../../../capabilities/errors.js';
 import { notificationChannelsService } from '../../notification-channels/service.js';
-import { pickProject, requireScope, type McpAccessContext } from '../access-context.js';
+import {
+  McpToolError,
+  assertItemReachable,
+  pickOrganization,
+  pickProject,
+  requireFullOrganization,
+  requireScope,
+  requireWrite,
+  type McpAccessContext,
+} from '../access-context.js';
+import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
 import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
 import { inOrganization, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
@@ -96,6 +119,272 @@ export function registerAlertTools(server: McpServer, ctx: McpAccessContext, bas
         rows.sort((a, b) => new Date(b.triggeredAt).getTime() - new Date(a.triggeredAt).getTime());
         const paged = single ? rows : rows.slice(args.offset, args.offset + args.limit);
         return { history: paged.map((r) => toAlertHistoryView(r, ctx)), total };
+      }),
+  );
+
+  registerAlertWriteTools(server, ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// Write tools (write scope `alerts`)
+//
+// Pattern for every write tool: requireWrite -> resolve and check the target
+// (reachability) -> resolveActor -> checkWriteRate -> checked command ->
+// recordMcpWrite (awaited, like the REST routes) -> return a view.
+// Nothing is written before every check has passed.
+// ---------------------------------------------------------------------------
+
+const ruleFields = {
+  name: z.string().min(1).max(200),
+  enabled: z.boolean().optional(),
+  service: z.string().max(100).nullable().optional(),
+  level: z.array(z.enum(LOG_LEVELS)).min(1).optional().describe('Log rules: levels to count. Required unless alertType is metric.'),
+  threshold: z.number().int().min(1).optional().describe('Log rules: count that fires the alert. Required unless alertType is metric.'),
+  timeWindow: z.number().int().min(1).optional().describe('Log rules: window in minutes. Required unless alertType is metric.'),
+  alertType: z.enum(['threshold', 'rate_of_change', 'metric']).optional().describe('Default threshold. A metric rule needs metricConfig.'),
+  baselineType: z.enum(['same_time_yesterday', 'same_day_last_week', 'rolling_7d_avg', 'percentile_p95']).nullable().optional(),
+  deviationMultiplier: z.number().min(1.5).max(20).nullable().optional(),
+  minBaselineValue: z.number().int().min(0).nullable().optional(),
+  cooldownMinutes: z.number().int().min(5).max(1440).nullable().optional(),
+  sustainedMinutes: z.number().int().min(1).max(60).nullable().optional(),
+  channelIds: z.array(z.string().uuid()).optional().describe('Notification channel ids from list_notification_channels. Replaces the current set on update.'),
+  // Not metadataFiltersSchema: its default([]) would make a partial update wipe the stored filters.
+  metadataFilters: z.array(metadataFilterSchema).max(10).optional(),
+  query: z.string().max(2000).nullable().optional(),
+  renotifyMinutes: z.number().int().min(5).max(1440).nullable().optional(),
+  metricConfig: metricAlertConfigSchema.optional().describe('Metric rules only.'),
+};
+
+// Strict: webhookUrl, emailRecipients and any other unknown key are rejected, not ignored.
+const createRuleInput = z
+  .object({
+    projectId: z.string().optional().describe('Project id from list_projects. Omit for an organization-wide rule (needs a credential that reaches every project).'),
+    organizationId: z.string().optional().describe('Organization id, only for an organization-wide rule when the credential reaches several organizations.'),
+    ...ruleFields,
+  })
+  .strict();
+
+const { name: _name, ...patchFields } = ruleFields;
+const updateRuleInput = z
+  .object({
+    ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Alert rule id from list_alert_rules.'),
+    name: ruleFields.name.optional(),
+    ...patchFields,
+  })
+  .strict();
+
+const snoozeRuleInput = z
+  .object({
+    ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Alert rule id from list_alert_rules.'),
+    until: z.string().datetime({ offset: true }).nullable().describe('ISO 8601 date with offset, in the future and within 365 days. null ends the snooze.'),
+  })
+  .strict();
+
+/** Command failures the agent can act on become normal tool failures. */
+async function asToolError<T>(body: () => Promise<T>): Promise<T> {
+  try {
+    return await body();
+  } catch (err) {
+    if (err instanceof AlertRuleInputError) {
+      throw new McpToolError(err.position !== undefined ? `${err.message} (at position ${err.position})` : err.message);
+    }
+    if (err instanceof AlertRuleProjectError || err instanceof AlertRuleChannelError || err instanceof CapabilityError) {
+      throw new McpToolError(err.message);
+    }
+    throw err;
+  }
+}
+
+/** Mirrors the REST body refinements that a strict tool schema cannot express. */
+function assertRuleShape(
+  input: {
+    alertType?: string;
+    level?: unknown[];
+    threshold?: number;
+    timeWindow?: number;
+    baselineType?: unknown;
+    deviationMultiplier?: unknown;
+    metricConfig?: unknown;
+  },
+  creating: boolean,
+): void {
+  if (input.alertType === 'rate_of_change' && (!input.baselineType || input.deviationMultiplier == null)) {
+    throw new McpToolError('Rate-of-change alerts require baselineType and deviationMultiplier');
+  }
+  if (!creating) return;
+  if (input.alertType === 'metric') {
+    if (!input.metricConfig) throw new McpToolError('Metric alerts require metricConfig');
+    return;
+  }
+  if (input.metricConfig !== undefined) throw new McpToolError('metricConfig is only supported on metric alerts');
+  if (!input.level || input.level.length === 0) throw new McpToolError('At least one level is required');
+  if (input.threshold === undefined) throw new McpToolError('threshold is required');
+  if (input.timeWindow === undefined) throw new McpToolError('timeWindow is required');
+}
+
+/** A metric query spanning projects outside the context, or the whole organization without full reach, is not writable. */
+function assertMetricQueryReachable(
+  ctx: McpAccessContext,
+  organizationId: string,
+  config: MetricAlertConfig | null | undefined,
+): void {
+  if (!config) return;
+  const ids = config.query.projectIds ?? [];
+  if (ids.length === 0) {
+    requireFullOrganization(ctx, organizationId, 'A metric alert over every project');
+    return;
+  }
+  const reachable = new Set(ctx.projects.map((p) => p.id));
+  if (!ids.every((id) => reachable.has(id))) throw new McpToolError('Project not found or not accessible');
+}
+
+async function ruleView(ctx: McpAccessContext, base: RequestContext, organizationId: string, rule: AlertRule) {
+  const channels = await inOrganization(base, organizationId, () =>
+    notificationChannelsService.getChannelsForAlertRules([rule.id], organizationId),
+  );
+  return { rule: toAlertRuleView(rule, ctx, (channels.get(rule.id) ?? []).map(toChannelView)) };
+}
+
+/** The rule and its organization, only when it exists and this credential reaches it. */
+async function loadWritableRule(ctx: McpAccessContext, base: RequestContext, ruleId: string) {
+  const notFound = new McpToolError('Alert rule not found or not accessible');
+  for (const organizationId of new Set(ctx.projects.map((p) => p.organizationId))) {
+    const rule = await inOrganization(base, organizationId, () => alertsService.getAlertRule(ruleId, organizationId));
+    if (!rule) continue;
+    assertItemReachable(ctx, { organizationId, projectId: rule.projectId }, 'Alert rule');
+    if (rule.alertType === 'metric') {
+      try {
+        assertMetricQueryReachable(ctx, organizationId, rule.metricConfig);
+      } catch {
+        throw notFound;
+      }
+    }
+    return { rule, organizationId };
+  }
+  throw notFound;
+}
+
+function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
+  if (!ctx.writeScopes.has('alerts')) return;
+  const annotations = { readOnlyHint: false, destructiveHint: false };
+
+  server.registerTool(
+    'create_alert_rule',
+    {
+      description:
+        'Create an alert rule in a project, or an organization-wide rule when projectId is omitted. ' +
+        'Notification goes to channels only (channelIds from list_notification_channels); ' +
+        'webhook URLs and email recipients cannot be set here.',
+      inputSchema: createRuleInput,
+      annotations,
+    },
+    (args) =>
+      runTool('create_alert_rule', async () => {
+        requireWrite(ctx, 'alerts');
+        let organizationId: string;
+        if (args.projectId !== undefined) {
+          const project = pickProject(ctx, args.projectId);
+          if (args.organizationId !== undefined && args.organizationId !== project.organizationId) {
+            throw new McpToolError('Organization not found or not accessible');
+          }
+          organizationId = project.organizationId;
+        } else {
+          organizationId = pickOrganization(ctx, args.organizationId);
+          requireFullOrganization(ctx, organizationId, 'An organization-wide alert rule');
+        }
+        assertRuleShape(args, true);
+        assertMetricQueryReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig | undefined);
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx);
+
+        const { organizationId: _org, projectId, ...fields } = args;
+        const rule = await asToolError(() =>
+          inOrganization(base, organizationId, () =>
+            createAlertRuleChecked({
+              ...fields,
+              organizationId,
+              projectId: projectId ?? null,
+            } as CreateAlertRuleCommandInput),
+          ),
+        );
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'rule.created',
+          resourceType: 'alert_rule',
+          resourceId: rule.id,
+          metadata: {
+            name: rule.name,
+            threshold: rule.metricConfig ? rule.metricConfig.threshold : rule.threshold,
+            alertType: rule.alertType,
+          },
+        });
+        return ruleView(ctx, base, organizationId, rule);
+      }),
+  );
+
+  server.registerTool(
+    'update_alert_rule',
+    {
+      description:
+        'Change an alert rule: only the fields you send are changed. Includes enabled and channelIds ' +
+        "(channelIds replaces the rule's channels). Webhook URLs and email recipients cannot be set here.",
+      inputSchema: updateRuleInput,
+      annotations,
+    },
+    (args) =>
+      runTool('update_alert_rule', async () => {
+        requireWrite(ctx, 'alerts');
+        const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
+        assertRuleShape(args, false);
+        assertMetricQueryReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig | undefined);
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx);
+
+        const { ruleId, ...patch } = args;
+        const rule = await asToolError(() =>
+          inOrganization(base, organizationId, () =>
+            updateAlertRuleChecked(existing.id, organizationId, patch as UpdateAlertRuleCommandInput),
+          ),
+        );
+        if (!rule) throw new McpToolError('Alert rule not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'rule.updated',
+          resourceType: 'alert_rule',
+          resourceId: ruleId,
+          metadata: { updatedFields: Object.keys(patch) },
+        });
+        return ruleView(ctx, base, organizationId, rule);
+      }),
+  );
+
+  server.registerTool(
+    'snooze_alert_rule',
+    {
+      description: 'Snooze an alert rule until a date (at most 365 days ahead), or pass until null to end the snooze.',
+      inputSchema: snoozeRuleInput,
+      annotations,
+    },
+    (args) =>
+      runTool('snooze_alert_rule', async () => {
+        requireWrite(ctx, 'alerts');
+        const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
+        const actor = await resolveActor(ctx, organizationId);
+        checkWriteRate(ctx);
+
+        const until = args.until === null ? null : new Date(args.until);
+        const rule = await asToolError(() =>
+          inOrganization(base, organizationId, () => snoozeAlertRuleChecked(existing.id, organizationId, until)),
+        );
+        if (!rule) throw new McpToolError('Alert rule not found or not accessible');
+        await recordMcpWrite(ctx, actor, {
+          organizationId,
+          action: 'rule.updated',
+          resourceType: 'alert_rule',
+          resourceId: args.ruleId,
+          metadata: { updatedFields: ['snoozedUntil'], snoozedUntil: until ? until.toISOString() : null },
+        });
+        return ruleView(ctx, base, organizationId, rule);
       }),
   );
 }
