@@ -189,6 +189,49 @@ export class CustomDashboardsService {
     return rows.map((r) => this.mapRow(r as unknown as DashboardRow));
   }
 
+  /**
+   * Shared (non personal) dashboards only, for callers with no user, such as an
+   * organization access token. Same project filter as list().
+   */
+  async listShared(organizationId: string, projectId?: string | null): Promise<CustomDashboard[]> {
+    let query = db
+      .selectFrom('custom_dashboards')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('is_personal', '=', false);
+
+    if (projectId !== undefined) {
+      if (projectId === null) {
+        query = query.where('project_id', 'is', null);
+      } else {
+        query = query.where((eb) => eb.or([eb('project_id', '=', projectId), eb('project_id', 'is', null)]));
+      }
+    }
+
+    const rows = await query.orderBy('updated_at', 'desc').execute();
+    return rows.map((r) => this.mapRow(r as unknown as DashboardRow));
+  }
+
+  /** One shared (non personal) dashboard, for callers with no user. */
+  async getSharedById(id: string, organizationId: string): Promise<CustomDashboard | null> {
+    const row = await db
+      .selectFrom('custom_dashboards')
+      .selectAll()
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .where('is_personal', '=', false)
+      .executeTakeFirst();
+    return row ? this.mapRow(row as unknown as DashboardRow) : null;
+  }
+
+  /** Display names of users (id to name), nothing else about them. */
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(userIds)];
+    if (unique.length === 0) return new Map();
+    const rows = await db.selectFrom('users').select(['id', 'name']).where('id', 'in', unique).execute();
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+
   async getById(
     id: string,
     organizationId: string,

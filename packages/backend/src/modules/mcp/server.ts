@@ -13,6 +13,7 @@ import { registerOrganizationTools } from './tools/organization.js';
 import { registerErrorTools } from './tools/errors.js';
 import { registerSessionTools } from './tools/sessions.js';
 import { registerMonitoringTools } from './tools/monitoring.js';
+import { registerDashboardTools } from './tools/dashboards.js';
 
 const packageVersion: string = JSON.parse(
   readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../package.json'), 'utf-8'),
@@ -41,5 +42,6 @@ export function buildMcpServer(ctx: McpAccessContext, base: RequestContext): Mcp
   registerErrorTools(server, ctx, base);
   registerSessionTools(server, ctx, base);
   registerMonitoringTools(server, ctx, base);
+  registerDashboardTools(server, ctx, base);
   return server;
 }
