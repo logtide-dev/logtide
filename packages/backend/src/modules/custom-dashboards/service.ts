@@ -268,11 +268,19 @@ export class CustomDashboardsService {
     }
   }
 
-  async create(input: CreateDashboardInput, userId: string): Promise<CustomDashboard> {
+  async create(
+    input: CreateDashboardInput,
+    userId: string,
+    opts: { trustStoredPanels?: boolean } = {}
+  ): Promise<CustomDashboard> {
     await this.assertProjectInOrg(input.projectId, input.organizationId);
     const variables = this.validateVariables(input.variables ?? []);
     const panels = this.validatePanels(input.panels ?? [], variables);
-    await this.assertPanelProjectsInOrg(panels, input.organizationId);
+    // Duplicating copies panels that are already stored, stale references
+    // included; only new content (create, import, template) is checked.
+    if (!opts.trustStoredPanels) {
+      await this.assertPanelProjectsInOrg(panels, input.organizationId);
+    }
 
     const row = await db
       .insertInto('custom_dashboards')
@@ -321,7 +329,8 @@ export class CustomDashboardsService {
         panels: source.panels.map((p) => ({ ...p, id: this.generatePanelId() })),
         variables: source.variables,
       },
-      userId
+      userId,
+      { trustStoredPanels: true }
     );
   }
 
@@ -340,17 +349,24 @@ export class CustomDashboardsService {
       // Panels and variables are validated together: a panel may only refer
       // to declared variables, and a variable cannot be removed while a panel
       // still uses it.
-      const existing =
-        input.panels === undefined || input.variables === undefined
-          ? await this.getById(id, organizationId, userId)
-          : null;
+      const existing = await this.getById(id, organizationId, userId);
       if (!existing && (input.panels === undefined || input.variables === undefined)) {
         throw new Error('Dashboard not found');
       }
       const variables = this.validateVariables(input.variables ?? existing!.variables);
       const panels = this.validatePanels(input.panels ?? existing!.panels, variables);
       if (input.panels !== undefined) {
-        await this.assertPanelProjectsInOrg(panels, organizationId);
+        // The editor saves the whole panel array, so panels that are already
+        // stored and keep their project references must not block a save
+        // (a stale reference to a deleted project stays editable and removable).
+        // Only new panels and panels whose references changed are checked.
+        const storedRefs = new Map(
+          (existing?.panels ?? []).map((p) => [p.id, panelProjectIds(p.config).slice().sort().join('|')])
+        );
+        const touched = panels.filter(
+          (p) => storedRefs.get(p.id) !== panelProjectIds(p.config).slice().sort().join('|')
+        );
+        await this.assertPanelProjectsInOrg(touched, organizationId);
       }
       // schema_version is bumped below, so the (possibly migrated) panels must
       // always be written with it, even when only variables changed.
@@ -697,24 +713,10 @@ export class CustomDashboardsService {
   ): Promise<{ dashboard: CustomDashboard; panel: PanelInstance }> {
     const config = panelConfigSchema.parse(input.config) as PanelConfig;
 
-    if ('projectId' in config && config.projectId) {
-      const project = await db
-        .selectFrom('projects')
-        .select('id')
-        .where('id', '=', config.projectId)
-        .where('organization_id', '=', organizationId)
-        .executeTakeFirst();
-      if (!project) {
-        throw new Error('Project does not belong to the organization');
-      }
-    }
-
-    if (config.type === 'metrics') {
-      await this.assertPanelProjectsInOrg(
-        [{ id: 'new', layout: { x: 0, y: 0, w: 1, h: 1 }, config }],
-        organizationId
-      );
-    }
+    await this.assertPanelProjectsInOrg(
+      [{ id: 'new', layout: { x: 0, y: 0, w: 1, h: 1 }, config }],
+      organizationId
+    );
 
     const defaults = panelRegistry[config.type as keyof typeof panelRegistry].defaultLayout;
 

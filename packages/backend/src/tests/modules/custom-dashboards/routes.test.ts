@@ -1128,7 +1128,7 @@ describe('panel project references must belong to the organization', () => {
     expect(await dashboardCount(ctx.organization.id)).toBe(0);
   });
 
-  it('duplicate refuses a stored dashboard whose panel points at a foreign project', async () => {
+  it('duplicate copies stored panels as they are, even with a stale project reference', async () => {
     const { db } = await import('../../../database/index.js');
     const other = await createTestContext();
     const src = await db
@@ -1143,7 +1143,105 @@ describe('panel project references must belong to the organization', () => {
       .returning('id')
       .executeTakeFirstOrThrow();
     const res = await send('POST', `/api/v1/dashboards/${src.id}/duplicate?organizationId=${ctx.organization.id}`, {});
+    expect(res.statusCode).toBe(201);
+    expect(await dashboardCount(ctx.organization.id)).toBe(2);
+  });
+});
+
+describe('dashboards that already hold stale panel project references', () => {
+  const send = (method: 'POST' | 'PUT', url: string, payload: Record<string, unknown>) =>
+    app.inject({ method, url, headers: authHeaders(authToken), payload });
+
+  const panelFor = (id: string, projectId: string | null, x = 0) => ({
+    ...makePanel(id),
+    layout: { x, y: 0, w: 4, h: 3 },
+    config: { ...makePanel().config, projectId },
+  });
+
+  let foreign: Awaited<ReturnType<typeof createTestContext>>;
+  let deletedProjectId: string;
+  let dashboardId: string;
+  let stale: ReturnType<typeof panelFor>[];
+  let good: ReturnType<typeof panelFor>;
+
+  beforeEach(async () => {
+    const { db } = await import('../../../database/index.js');
+    const { createTestProject } = await import('../../helpers/factories.js');
+    foreign = await createTestContext();
+    const doomed = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', doomed.id).execute();
+    deletedProjectId = doomed.id;
+    stale = [panelFor('stale-foreign', foreign.project.id, 4), panelFor('stale-deleted', deletedProjectId, 8)];
+    good = panelFor('good', ctx.project.id, 0);
+    const row = await db
+      .insertInto('custom_dashboards')
+      .values({
+        organization_id: ctx.organization.id,
+        created_by: ctx.user.id,
+        name: 'Legacy',
+        schema_version: 2,
+        panels: JSON.stringify([good, ...stale]) as never,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    dashboardId = row.id;
+  });
+
+  const put = (payload: Record<string, unknown>) =>
+    send('PUT', `/api/v1/dashboards/${dashboardId}?organizationId=${ctx.organization.id}`, payload);
+
+  it('can be renamed', async () => {
+    const res = await put({ name: 'Renamed' });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('can have another panel moved while sending the whole array', async () => {
+    const moved = { ...good, layout: { ...good.layout, y: 5 } };
+    const res = await put({ panels: [moved, ...stale] });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('can get a new valid panel added', async () => {
+    const res = await put({ panels: [good, ...stale, panelFor('fresh', ctx.project.id, 0)] });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('can have the stale panels removed, one at a time', async () => {
+    const first = await put({ panels: [good, stale[1]] });
+    expect(first.statusCode).toBe(200);
+    const second = await put({ panels: [good] });
+    expect(second.statusCode).toBe(200);
+  });
+
+  it('can be duplicated', async () => {
+    const res = await send('POST', `/api/v1/dashboards/${dashboardId}/duplicate?organizationId=${ctx.organization.id}`, {});
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('still refuses a NEW panel pointing at a foreign or soft-deleted project on update', async () => {
+    for (const bad of [foreign.project.id, deletedProjectId]) {
+      const res = await put({ panels: [good, ...stale, panelFor('new-bad', bad, 0)] });
+      expect(res.statusCode).toBe(400);
+    }
+  });
+
+  it('refuses changing an existing valid panel to a foreign project', async () => {
+    const res = await put({ panels: [panelFor('good', foreign.project.id, 0), ...stale] });
     expect(res.statusCode).toBe(400);
-    expect(await dashboardCount(ctx.organization.id)).toBe(1);
+  });
+
+  it('addPanel refuses a foreign or soft-deleted project for a non-metrics panel, and accepts a valid one', async () => {
+    for (const bad of [foreign.project.id, deletedProjectId]) {
+      const res = await send('POST', `/api/v1/dashboards/${dashboardId}/panels?organizationId=${ctx.organization.id}`, {
+        organizationId: ctx.organization.id,
+        config: panelFor('x', bad).config,
+      });
+      expect(res.statusCode).toBe(400);
+    }
+    const ok = await send('POST', `/api/v1/dashboards/${dashboardId}/panels?organizationId=${ctx.organization.id}`, {
+      organizationId: ctx.organization.id,
+      config: panelFor('x', ctx.project.id).config,
+    });
+    expect(ok.statusCode).toBe(201);
   });
 });
