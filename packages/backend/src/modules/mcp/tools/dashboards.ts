@@ -251,8 +251,11 @@ function checkPanelConfig(ctx: McpAccessContext, organizationId: string, config:
     const where = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
     throw new McpToolError(`Invalid panel config: ${where}${issue.message}`);
   }
+  const named = panelProjectIds(parsed.data);
+  // A panel that names no project reads the whole organization when viewed.
+  if (named.length === 0) requireFullOrganization(ctx, organizationId, 'A panel that names no project');
   const reachable = reachableProjectIds(ctx, organizationId);
-  for (const id of panelProjectIds(parsed.data)) {
+  for (const id of named) {
     if (!reachable.has(id)) throw new McpToolError('Project not found or not accessible');
   }
 }
@@ -366,6 +369,11 @@ function registerDashboardWriteTools(server: McpServer, ctx: McpAccessContext, b
         requireWrite(ctx, 'dashboards');
         const existing = await loadReachableDashboard(ctx, args.dashboardId);
         checkPanelConfig(ctx, existing.organizationId, args.config);
+        if (existing.panels.some((p) => !p.layout)) {
+          throw new McpToolError(
+            'This dashboard has panels without a layout, so a panel cannot be added. Open and save it once in the dashboard editor.',
+          );
+        }
         const actor = await resolveActor(ctx, existing.organizationId);
         const userId = requireUser(actor, 'Adding a dashboard panel');
         checkWriteRate(ctx); // counts attempts, including ones refused below by the command
@@ -388,7 +396,7 @@ function registerDashboardWriteTools(server: McpServer, ctx: McpAccessContext, b
         const names = await creatorNames([dashboard]);
         return {
           dashboard: viewDashboardDetail(ctx, dashboard, dashboard.createdBy ? (names.get(dashboard.createdBy) ?? null) : null),
-          panel,
+          panel: viewPanel(ctx, existing.organizationId, panel),
         };
       }),
   );

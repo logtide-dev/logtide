@@ -231,7 +231,7 @@ describe('MCP dashboard and saved search write tools', () => {
   });
 
   describe('add_dashboard_panel', () => {
-    it('appends a panel and audits it, also one that names no project on a project dashboard', async () => {
+    it('appends a panel and audits it, also one that names no project with full reach', async () => {
       const ctx = await createTestContext();
       const h = await personal(ctx);
       const created = await call(h, 'create_dashboard', { projectId: ctx.project.id, name: 'Ops' });
@@ -263,6 +263,49 @@ describe('MCP dashboard and saved search write tools', () => {
         expect(res.text).toContain('not found or not accessible');
       }
       expect(await panelsOf(id)).toHaveLength(0);
+    });
+
+    it('needs full reach for a panel that names no project, also on a project dashboard', async () => {
+      const { a, partial } = await partialReach();
+      const created = await call(partial, 'create_dashboard', { projectId: a.id, name: 'Ops' });
+      const id = created.data.dashboard.id as string;
+      for (const config of [timeSeries(null), metricsPanel(null), metricsPanel([])]) {
+        const res = await call(partial, 'add_dashboard_panel', { dashboardId: id, config });
+        expect(res.isError).toBe(true);
+        expect(res.text).toContain('reaches every project');
+      }
+      const onCreate = await call(partial, 'create_dashboard', {
+        projectId: a.id,
+        name: 'Bad',
+        panels: [{ config: timeSeries(null) }],
+      });
+      expect(onCreate.isError).toBe(true);
+      expect(await panelsOf(id)).toHaveLength(0);
+    });
+
+    it('returns the added panel through the panel view', async () => {
+      const ctx = await createTestContext();
+      const h = await personal(ctx);
+      const created = await call(h, 'create_dashboard', { projectId: ctx.project.id, name: 'Ops' });
+      const res = await call(h, 'add_dashboard_panel', { dashboardId: created.data.dashboard.id, config: timeSeries(ctx.project.id) });
+      expect(res.data.panel.config.projectId).toBe(ctx.project.id);
+      expect(res.data.panel.hidden).toBeUndefined();
+    });
+
+    it('answers a clear error for a stored dashboard with panels that have no layout', async () => {
+      const ctx = await createTestContext();
+      const h = await personal(ctx);
+      const created = await call(h, 'create_dashboard', { projectId: ctx.project.id, name: 'Old' });
+      const id = created.data.dashboard.id as string;
+      await db
+        .updateTable('custom_dashboards')
+        .set({ panels: JSON.stringify([{ id: 'x1', x: 0, y: 0, w: 4, h: 3, config: timeSeries(ctx.project.id) }]) } as never)
+        .where('id', '=', id)
+        .execute();
+      const res = await call(h, 'add_dashboard_panel', { dashboardId: id, config: timeSeries(ctx.project.id) });
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain('without a layout');
+      expect(res.text).not.toContain('Internal error');
     });
 
     it('accepts a metrics panel over reachable projects', async () => {
