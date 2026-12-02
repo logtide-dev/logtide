@@ -151,7 +151,7 @@ To keep an agent's context small, list results shorten a message over 2,000 char
 | `update_alert_rule` (write) | edit a rule, including enabling and disabling it. Disabling a rule resolves its open incident and sends the resolve notifications |
 | `snooze_alert_rule` (write) | snooze until a date within 365 days, or `null` to end the snooze |
 
-Managing a metric alert rule needs the `metrics` kind and managing a log based rule needs the `logs` kind, on top of write on `alerts`. Rules notify through channels only: `channelIds` come from `list_notification_channels`, and each must belong to the rule's organization. Webhook URLs and email recipients cannot be set through MCP.
+Creating or updating a metric alert rule needs the `metrics` kind, and creating or updating a log based rule needs the `logs` kind, on top of write on `alerts`. Snoozing a rule needs only write on `alerts`. Rules notify through channels only: `channelIds` come from `list_notification_channels`, and each must belong to the rule's organization. Webhook URLs and email recipients cannot be set through MCP.
 
 ### Security (`security`)
 
@@ -174,7 +174,7 @@ There is no tool to disable a detection pack, because disabling a pack deletes t
 
 | Tool | Notes |
 |---|---|
-| `list_error_groups` | filters `status`, `search`, `service`, `from` and `to`, `sort`; `limit`, `offset`. No default window: groups of any age are listed. A given range must have `from` before `to` and stay within 31 days. Groups without a project are not listed; read one by id with `get_error_group` and full reach |
+| `list_error_groups` | filters `status`, `search`, `service`, `from` and `to`, `sort`; `limit`, `offset`. No default window: groups of any age are listed. When both `from` and `to` are given, `from` must be before `to` and the range must stay within 31 days. Groups without a project are not listed; read one by id with `get_error_group` and full reach |
 | `get_error_group` | trend and a small page of recent events with stack frames; raw stack traces are truncated |
 | `get_error_group_logs` | the logs of a group |
 | `update_error_group` (write) | `resolve`, `reopen`, `ignore` (forever, until a date or until a number of events) or `assign` to a member. There is no merge |
@@ -239,7 +239,7 @@ A kind you grant gives access to what that kind's tools return for the selected 
 ## What the endpoint never exposes
 
 - Webhook URLs, channel configuration (URLs, headers, auth, routing keys) and email recipients, in alert rules, Sigma rules and channels. Channels appear by id, name, type and enabled flag only.
-- Monitor targets beyond scheme and host, and monitor HTTP headers or credentials.
+- Monitor targets beyond scheme, host and port, and monitor HTTP headers or credentials.
 - Email addresses of LogTide accounts (members, assignees, authors, recipients). Assignees and authors appear by display name. Values that come from your own log data, such as the session `user` field, are returned as stored and may contain an email.
 - Anything the credential cannot reach: other projects, other organizations, soft-deleted projects.
 - Audit log, usage and metering, API keys and access tokens, and organization, member and admin settings.
