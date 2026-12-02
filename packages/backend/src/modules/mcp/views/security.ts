@@ -84,7 +84,8 @@ export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
     ...aggregates,
     crossProject,
     sourceRef: i.sourceRef ? { kind: i.sourceRef.kind, id: i.sourceRef.id, name: i.sourceRef.name } : null,
-    lastEventAt: iso(i.lastEventAt),
+    // Set from the newest detection, which may belong to a project outside the context.
+    lastEventAt: crossProject ? null : iso(i.lastEventAt),
     createdAt: iso(i.createdAt),
     resolvedAt: iso(i.resolvedAt),
   };

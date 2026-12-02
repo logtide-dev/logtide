@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
+import { incidentsService } from '../../../modules/incidents/service.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import {
   truncateAllTables,
@@ -310,9 +311,11 @@ describe('MCP security tools', () => {
       expect(cross.crossProject).toBe(true);
       expect(cross).not.toHaveProperty('detectionCount');
       expect(cross.severity).toBe('high');
+      expect(cross.lastEventAt).toBeNull();
       const get = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
       expect(get.data.incident.crossProject).toBe(true);
       expect(get.data.incident.description).toBeNull();
+      expect(get.data.incident.lastEventAt).toBeNull();
       expect(get.data.incident.assigneeName).toBe('Alice');
       expect(get.data.detections.map((d: { ruleTitle: string }) => d.ruleTitle)).toEqual(['det-p1']);
       const listText = JSON.stringify(list.data.incidents.filter((i: { id: string }) => i.id === w.ids.incP1));
@@ -338,9 +341,50 @@ describe('MCP security tools', () => {
       const cross = list.data.incidents.find((i: { title: string }) => i.title === 'Inc P1');
       expect(cross.crossProject).toBe(false);
       expect(cross.detectionCount).toBe(4242);
+      expect(cross.lastEventAt).not.toBeNull();
       const get = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
+      expect(get.data.incident.lastEventAt).not.toBeNull();
       expect(get.data.incident.crossProject).toBe(false);
       for (const secret of SECRETS) expect(get.text).toContain(secret);
+    });
+  });
+
+  describe('findIncidentIdsWithForeignDetections', () => {
+    it('flags an incident whose only foreign detection has no project', async () => {
+      const w = await world();
+      const inc = await addIncident(w, 'null only', { project_id: w.p1.id });
+      await addDetection(w, w.ids.rP1, w.p1.id, { incident_id: inc });
+      await addDetection(w, w.ids.rP1, null, { incident_id: inc });
+      const found = await incidentsService.findIncidentIdsWithForeignDetections(w.org.id, [inc], [w.p1.id]);
+      expect([...found]).toEqual([inc]);
+    });
+
+    it('flags an incident whose only foreign detection is in another project, and not a clean one', async () => {
+      const w = await world();
+      const foreign = await addIncident(w, 'other project only', { project_id: w.p1.id });
+      await addDetection(w, w.ids.rP1, w.p1.id, { incident_id: foreign });
+      await addDetection(w, w.ids.rP1, w.p2.id, { incident_id: foreign });
+      const clean = await addIncident(w, 'clean', { project_id: w.p1.id });
+      await addDetection(w, w.ids.rP1, w.p1.id, { incident_id: clean });
+      const empty = await addIncident(w, 'no detections', { project_id: w.p1.id });
+      const found = await incidentsService.findIncidentIdsWithForeignDetections(
+        w.org.id,
+        [foreign, clean, empty],
+        [w.p1.id],
+      );
+      expect([...found]).toEqual([foreign]);
+    });
+
+    it('with no reachable project every incident with a linked detection is returned', async () => {
+      const w = await world();
+      const none = await addIncident(w, 'none', { project_id: w.p1.id });
+      const found = await incidentsService.findIncidentIdsWithForeignDetections(
+        w.org.id,
+        [w.ids.incP1, none],
+        [],
+      );
+      expect([...found]).toEqual([w.ids.incP1]);
+      expect((await incidentsService.findIncidentIdsWithForeignDetections(w.org.id, [], [w.p1.id])).size).toBe(0);
     });
   });
 
