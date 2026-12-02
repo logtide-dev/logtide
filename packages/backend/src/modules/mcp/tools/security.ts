@@ -9,10 +9,9 @@ import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
 import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
 import { getPackById } from '../../detection-packs/pack-definitions.js';
-import { notificationChannelsService } from '../../notification-channels/service.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
-import { detectionPacksService } from '../../detection-packs/service.js';
+import { detectionPacksService, DetectionPackChannelsError } from '../../detection-packs/service.js';
 import {
   McpToolError,
   assertItemReachable,
@@ -581,7 +580,7 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
       description:
         'Enable a detection pack for the organization. This creates organization-wide Sigma rules (counted against the active rule limit). ' +
         'Needs a credential that reaches every project. Notification goes to channels only (channelIds); webhook URLs and email recipients cannot be set here. ' +
-        'Packs can be disabled only from the LogTide UI, because disabling deletes the rules the pack generated.',
+        'Packs can be disabled only from the LogTide UI. Disabling turns the generated rules off and keeps them, with their history and exceptions.',
       inputSchema: enableDetectionPackInput,
       annotations,
     },
@@ -597,11 +596,6 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
 
         await asSecurityToolError(() =>
           inOrganization(base, organizationId, async () => {
-            if (channelIds && channelIds.length > 0) {
-              if (!(await notificationChannelsService.channelsBelongToOrg(channelIds, organizationId))) {
-                throw new McpToolError('One or more channels do not belong to this organization');
-              }
-            }
             // enablePack overwrites custom_thresholds on an existing activation, so keep what a human configured.
             const activation = await detectionPacksService.getActivation(organizationId, args.packId);
             try {
@@ -615,6 +609,7 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
               );
             } catch (err) {
               // The service reports "already enabled" as a plain error.
+              if (err instanceof DetectionPackChannelsError) throw new McpToolError(err.message);
               if (err instanceof Error && /already enabled|Pack not found/.test(err.message)) {
                 throw new McpToolError(err.message);
               }

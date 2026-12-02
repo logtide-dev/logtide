@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { DetectionPacksService } from '../../../modules/detection-packs/service.js';
 import { DETECTION_PACKS, getPackById } from '../../../modules/detection-packs/pack-definitions.js';
-import { createTestContext, createTestOrganization } from '../../helpers/factories.js';
+import { createTestContext, createTestOrganization, createTestLog } from '../../helpers/factories.js';
+import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
+import { capabilities } from '../../../capabilities/facade.js';
 
 describe('DetectionPacksService', () => {
     let service: DetectionPacksService;
@@ -338,8 +340,9 @@ describe('DetectionPacksService', () => {
             ).rejects.toThrow('Pack is not enabled: startup-reliability');
         });
 
-        it('should delete sigma rules when disabling', async () => {
+        it('should keep sigma rules, turned off, when disabling', async () => {
             const { organization } = await createTestContext();
+            const packDef = getPackById('startup-reliability');
 
             await service.enablePack(organization.id, 'startup-reliability');
             await service.disablePack(organization.id, 'startup-reliability');
@@ -351,7 +354,8 @@ describe('DetectionPacksService', () => {
                 .where('sigma_id', 'like', 'pack-startup-reliability-%')
                 .execute();
 
-            expect(sigmaRules).toHaveLength(0);
+            expect(sigmaRules).toHaveLength(packDef!.rules.length);
+            expect(sigmaRules.every((r) => r.enabled === false)).toBe(true);
         });
 
         it('should not affect other packs when disabling', async () => {
@@ -620,6 +624,180 @@ describe('DetectionPacksService', () => {
 
             expect(pack1?.enabled).toBe(true);
             expect(pack2?.enabled).toBe(true);
+        });
+    });
+
+    describe('disable/enable cycle keeps rule data', () => {
+        const PACK = 'startup-reliability';
+
+        async function packRules(orgId: string) {
+            return db
+                .selectFrom('sigma_rules')
+                .selectAll()
+                .where('organization_id', '=', orgId)
+                .where('sigma_id', 'like', `pack-${PACK}-%`)
+                .execute();
+        }
+
+        async function mkChannel(orgId: string, name = 'Mail') {
+            return notificationChannelsService.createChannel(orgId, {
+                name,
+                type: 'email',
+                config: { recipients: ['ops@example.com'] },
+            });
+        }
+
+        it('keeps detection events, exceptions and channel links across disable and enable', async () => {
+            const { organization, project } = await createTestContext();
+            const channel = await mkChannel(organization.id);
+            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [channel.id]);
+
+            const [rule] = await packRules(organization.id);
+            const log = await createTestLog({ projectId: project.id, level: 'error' });
+            await db.insertInto('detection_events').values({
+                organization_id: organization.id,
+                project_id: project.id,
+                sigma_rule_id: rule.id,
+                log_id: log.id,
+                severity: 'high',
+                rule_title: rule.title,
+                service: 'svc',
+                log_level: 'error',
+                log_message: 'boom',
+                time: new Date(),
+            }).execute();
+            await db.insertInto('sigma_rule_exceptions').values({
+                organization_id: organization.id,
+                sigma_rule_id: rule.id,
+                conditions: JSON.stringify([{ field: 'service', operator: 'equals', values: ['svc'] }]),
+                reason: 'hand written',
+            }).execute();
+
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK);
+
+            const events = await db.selectFrom('detection_events').select('id').where('sigma_rule_id', '=', rule.id).execute();
+            const exceptions = await db.selectFrom('sigma_rule_exceptions').select('id').where('sigma_rule_id', '=', rule.id).execute();
+            const links = await db.selectFrom('sigma_rule_channels').select('channel_id').where('sigma_rule_id', '=', rule.id).execute();
+            expect(events).toHaveLength(1);
+            expect(exceptions).toHaveLength(1);
+            expect(links.map((l) => l.channel_id)).toEqual([channel.id]);
+            const after = await packRules(organization.id);
+            expect(after.find((r) => r.id === rule.id)?.enabled).toBe(true);
+        });
+
+        it('disabled rules are not selected by the detection engine query', async () => {
+            const { organization } = await createTestContext();
+            await service.enablePack(organization.id, PACK);
+            await service.disablePack(organization.id, PACK);
+
+            const evaluated = await db
+                .selectFrom('sigma_rules')
+                .select('id')
+                .where('organization_id', '=', organization.id)
+                .where('enabled', '=', true)
+                .execute();
+            expect(evaluated).toHaveLength(0);
+        });
+
+        it('enabling twice around a disable does not duplicate rules and inserts missing ones', async () => {
+            const { organization } = await createTestContext();
+            const packDef = getPackById(PACK)!;
+            await service.enablePack(organization.id, PACK);
+            // Simulate a rule the pack definition gained after the first activation
+            await db
+                .deleteFrom('sigma_rules')
+                .where('organization_id', '=', organization.id)
+                .where('sigma_id', '=', `pack-${PACK}-${packDef.rules[0].id}`)
+                .execute();
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK);
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK);
+
+            const rules = await packRules(organization.id);
+            expect(rules).toHaveLength(packDef.rules.length);
+            expect(new Set(rules.map((r) => r.sigma_id)).size).toBe(packDef.rules.length);
+            expect(rules.every((r) => r.enabled)).toBe(true);
+        });
+
+        it('refreshes thresholds from the new activation on re-enable', async () => {
+            const { organization } = await createTestContext();
+            const packDef = getPackById(PACK)!;
+            const ruleId = packDef.rules[0].id;
+            await service.enablePack(organization.id, PACK);
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK, { [ruleId]: { level: 'low' } });
+
+            const rule = await db
+                .selectFrom('sigma_rules')
+                .select('level')
+                .where('organization_id', '=', organization.id)
+                .where('sigma_id', '=', `pack-${PACK}-${ruleId}`)
+                .executeTakeFirstOrThrow();
+            expect(rule.level).toBe('low');
+        });
+
+        it('keeps channel links when channelIds is not passed and replaces them when it is', async () => {
+            const { organization } = await createTestContext();
+            const a = await mkChannel(organization.id, 'A');
+            const b = await mkChannel(organization.id, 'B');
+            const total = getPackById(PACK)!.rules.length;
+            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [a.id]);
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK);
+            let links = await db.selectFrom('sigma_rule_channels').select('channel_id').execute();
+            expect(links.every((l) => l.channel_id === a.id)).toBe(true);
+            expect(links.length).toBe(total);
+
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK, undefined, undefined, undefined, [b.id]);
+            links = await db.selectFrom('sigma_rule_channels').select('channel_id').execute();
+            expect(links.every((l) => l.channel_id === b.id)).toBe(true);
+            expect(links.length).toBe(total);
+        });
+
+        it('refuses a channel of another organization and writes nothing', async () => {
+            const { organization } = await createTestContext();
+            const other = await createTestContext();
+            const foreign = await mkChannel(other.organization.id, 'Foreign');
+
+            await expect(
+                service.enablePack(organization.id, PACK, undefined, undefined, undefined, [foreign.id])
+            ).rejects.toThrow('do not belong to this organization');
+
+            expect(await packRules(organization.id)).toHaveLength(0);
+            expect(await service.getActivation(organization.id, PACK)).toBeNull();
+        });
+
+        it('refuses to enable when the active rule limit would be exceeded, nothing written', async () => {
+            const { organization } = await createTestContext();
+            await db
+                .insertInto('organization_entitlements')
+                .values({ organization_id: organization.id, capability: 'sigma.max_active_rules', enabled: null, limit_value: 1 })
+                .execute();
+            capabilities.invalidate(organization.id);
+
+            await expect(service.enablePack(organization.id, PACK)).rejects.toMatchObject({
+                code: 'capability.sigma.max_active_rules.limit_reached',
+            });
+            expect(await packRules(organization.id)).toHaveLength(0);
+            expect(await service.getActivation(organization.id, PACK)).toBeNull();
+        });
+
+        it('lets a re-enable fit exactly in the limit (disabled rules count once enabled)', async () => {
+            const { organization } = await createTestContext();
+            const total = getPackById(PACK)!.rules.length;
+            await service.enablePack(organization.id, PACK);
+            await service.disablePack(organization.id, PACK);
+            await db
+                .insertInto('organization_entitlements')
+                .values({ organization_id: organization.id, capability: 'sigma.max_active_rules', enabled: null, limit_value: total })
+                .execute();
+            capabilities.invalidate(organization.id);
+
+            await service.enablePack(organization.id, PACK);
+            expect((await packRules(organization.id)).every((r) => r.enabled)).toBe(true);
         });
     });
 });

@@ -168,7 +168,7 @@ Creating or updating a metric alert rule needs the `metrics` kind, and creating 
 | `set_sigma_rule_enabled` (write) | enables or disables a rule; enabling honors the active rule limit |
 | `enable_detection_pack` (write) | enables a pack for the organization, creating organization-wide rules; honors the active rule limit |
 
-There is no tool to disable a detection pack, because disabling a pack deletes the rules it created and their detection history. Do that from the LogTide UI. Running new IP reputation or GeoIP lookups is not exposed: only data already stored on an incident is returned.
+There is no tool to disable a detection pack. Do that from the LogTide UI; disabling turns the rules the pack created off and keeps them with their detection history and exceptions. Running new IP reputation or GeoIP lookups is not exposed: only data already stored on an incident is returned.
 
 ### Errors (`errors`)
 
