@@ -85,6 +85,10 @@ export const AUDIT_ACTIONS = {
   'channel.created': 'config_change',
   'channel.updated': 'config_change',
   'channel.deleted': 'config_change',
+  // uptime monitors and scheduled maintenances (MCP write tools)
+  'monitor.updated': 'config_change',
+  'maintenance.created': 'config_change',
+  'maintenance.updated': 'config_change',
   // public status page admin writes
   'statuspage.config_updated': 'config_change',
   'statuspage.components_updated': 'config_change',

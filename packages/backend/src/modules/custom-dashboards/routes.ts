@@ -7,8 +7,7 @@ import { panelInstanceSchema } from './panel-registry.js';
 import { applyProjectVariable, dashboardVariablesSchema, selectedProject } from './variables.js';
 import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js';
 import { PANEL_TIME_RANGES } from '@logtide/shared';
-import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { createWithinLimit } from './create-limit.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
 import { listDashboardTemplates } from './templates.js';
@@ -84,23 +83,7 @@ async function checkMembership(userId: string, orgId: string): Promise<boolean> 
   return orgs.some((o) => o.id === orgId);
 }
 
-/**
- * Run a dashboard-creating callback under the per-org limit lock, after
- * checking `dashboards.max_custom`. Every endpoint that adds a dashboard row
- * goes through this so the capability check cannot be forgotten. A
- * CapabilityError propagates to the global error handler.
- */
-export async function createWithinLimit<T>(organizationId: string, create: () => Promise<T>): Promise<T> {
-  return withLimitLock(organizationId, 'dashboards.max_custom', async () => {
-    await context.runAsSystem('dashboards:create-limit-check', async () => {
-      await context.with({ organizationId }, async () => {
-        const count = await customDashboardsService.countForOrg(organizationId);
-        await assertWithinLimit('dashboards.max_custom', count);
-      });
-    });
-    return create();
-  });
-}
+export { createWithinLimit };
 
 export async function customDashboardsRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', authenticate);
