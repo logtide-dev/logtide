@@ -17,7 +17,7 @@
 
   <SettingsSection
     title="Personal tokens"
-    description="Read-only. A personal token can reach any project you can access, across your organizations."
+    description="A personal token can reach any project you can access, across your organizations."
   >
     <AccessTokenManager mode="personal" />
   </SettingsSection>

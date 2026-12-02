@@ -75,12 +75,12 @@
       ACCESS_TOKEN_SCOPES.map((s) => [s, s === 'logs' || s === 'traces' || s === 'alerts' ? 'read' : 'off']),
     ) as Record<AccessTokenScope, ScopeMode>;
 
-  /** Alphabetical, writable kinds marked: "alerts (write), logs". */
-  function formatKinds(t: AccessTokenDto): string {
-    return [...t.scopes]
-      .sort()
-      .map((s) => (t.writeScopes.includes(s) ? `${s} (write)` : s))
-      .join(', ');
+  /** Labels of the kinds the token can change (write) or only read, alphabetical. */
+  function kindLabels(t: AccessTokenDto, write: boolean): string[] {
+    return t.scopes
+      .filter((s) => t.writeScopes.includes(s) === write)
+      .map((s) => SCOPE_LABELS[s])
+      .sort();
   }
 
   const EXPIRY_OPTIONS = [
@@ -268,33 +268,43 @@
 
   const columns = $derived<DataTableColumn<AccessTokenDto>[]>([
     { key: 'name', header: 'Name', cell: asCell<AccessTokenDto>(nameCell) },
-    { key: 'token', header: 'Token', cell: asCell<AccessTokenDto>(tokenCell) },
-    ...(mode === 'organization'
-      ? [{ key: 'createdBy', header: 'Created by', cell: asCell<AccessTokenDto>(createdByCell) }]
-      : []),
     { key: 'scopes', header: 'Data kinds', cell: asCell<AccessTokenDto>(scopesCell) },
-    { key: 'projects', header: 'Projects', cell: asCell<AccessTokenDto>(projectsCell) },
-    { key: 'lastUsed', header: 'Last used', cell: asCell<AccessTokenDto>(lastUsedCell) },
-    { key: 'expires', header: 'Expires', cell: asCell<AccessTokenDto>(expiresCell) },
-    { key: 'actions', header: 'Actions', class: 'text-right', cell: asCell<AccessTokenDto>(actionsCell) },
+    { key: 'projects', header: 'Projects', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(projectsCell) },
+    { key: 'lastUsed', header: 'Last used', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(lastUsedCell) },
+    { key: 'expires', header: 'Expires', class: 'whitespace-nowrap', cell: asCell<AccessTokenDto>(expiresCell) },
+    { key: 'actions', header: '', class: 'w-10 text-right', cell: asCell<AccessTokenDto>(actionsCell) },
   ]);
 </script>
 
 {#snippet nameCell(t: AccessTokenDto)}
-  <span class="font-medium">{t.name}</span>
-{/snippet}
-
-{#snippet tokenCell(t: AccessTokenDto)}
-  <code class="font-mono text-xs">{t.tokenPrefix}...</code>
-{/snippet}
-
-{#snippet createdByCell(t: AccessTokenDto)}
-  <span class="text-sm text-muted-foreground">{t.createdBy ? t.createdBy.name : 'Former member'}</span>
+  <div class="min-w-0 space-y-0.5">
+    <div class="font-medium">{t.name}</div>
+    <code class="block font-mono text-xs text-muted-foreground">{t.tokenPrefix}...</code>
+    {#if mode === 'organization'}
+      <div class="whitespace-nowrap text-xs text-muted-foreground">
+        Created by <span>{t.createdBy ? t.createdBy.name : 'Former member'}</span>
+      </div>
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet scopesCell(t: AccessTokenDto)}
-  <span class="text-sm">{formatKinds(t)}</span>
-  {#if t.writeScopes.length > 0}<Badge variant="outline" class="ml-2">write</Badge>{/if}
+  {@const write = kindLabels(t, true)}
+  {@const read = kindLabels(t, false)}
+  <dl class="min-w-[11rem] space-y-0.5 text-sm">
+    {#if write.length > 0}
+      <div class="flex gap-2">
+        <dt class="w-10 shrink-0 text-muted-foreground">Write</dt>
+        <dd>{write.join(', ')}</dd>
+      </div>
+    {/if}
+    {#if read.length > 0}
+      <div class="flex gap-2">
+        <dt class="w-10 shrink-0 text-muted-foreground">Read</dt>
+        <dd class={write.length > 0 ? 'text-muted-foreground' : ''}>{read.join(', ')}</dd>
+      </div>
+    {/if}
+  </dl>
 {/snippet}
 
 {#snippet projectsCell(t: AccessTokenDto)}
@@ -327,14 +337,32 @@
 {#snippet actionsCell(t: AccessTokenDto)}
   <Button
     variant="ghost"
-    size="sm"
+    size="icon"
     aria-label="Revoke access token {t.name}"
+    title="Revoke"
     onclick={() => (tokenToRevoke = t)}
-    class="gap-2 text-destructive-text hover:text-destructive-text"
+    class="h-8 w-8 text-destructive-text hover:text-destructive-text"
   >
     <Trash2 class="h-4 w-4" aria-hidden="true" />
-    Revoke
   </Button>
+{/snippet}
+
+{#snippet mobileRow(t: AccessTokenDto)}
+  <div class="space-y-3">
+    <div class="flex items-start justify-between gap-2">
+      {@render nameCell(t)}
+      {@render actionsCell(t)}
+    </div>
+    {@render scopesCell(t)}
+    <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+      <dt class="text-muted-foreground">Projects</dt>
+      <dd>{@render projectsCell(t)}</dd>
+      <dt class="text-muted-foreground">Last used</dt>
+      <dd>{@render lastUsedCell(t)}</dd>
+      <dt class="text-muted-foreground">Expires</dt>
+      <dd>{@render expiresCell(t)}</dd>
+    </dl>
+  </div>
 {/snippet}
 
 <div class="space-y-4">
@@ -348,7 +376,7 @@
   {#if loadError}
     <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
   {:else}
-    <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading}>
+    <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} {mobileRow}>
       {#snippet empty()}
         <div class="space-y-1 py-4">
           <p>No access tokens yet</p>

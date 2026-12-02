@@ -92,9 +92,9 @@ describe('AccessTokenManager', () => {
     expect(screen.getByText('lta_ab12cd...')).toBeInTheDocument();
     expect(screen.getByText('All projects')).toBeInTheDocument();
     expect(screen.getByText('2 projects')).toBeInTheDocument();
-    expect(screen.getByText('logs, traces')).toBeInTheDocument();
-    expect(screen.getByText('alerts')).toBeInTheDocument();
-    expect(screen.queryByText('write')).not.toBeInTheDocument();
+    expect(screen.getByText('Logs, Traces')).toBeInTheDocument();
+    expect(screen.getByText('Alerts')).toBeInTheDocument();
+    expect(screen.queryByText('Write')).not.toBeInTheDocument();
   });
 
   it('marks tokens that can write and flags the writable kinds', async () => {
@@ -102,8 +102,9 @@ describe('AccessTokenManager', () => {
       tokens: [token({ scopes: ['logs', 'alerts', 'dashboards'], writeScopes: ['alerts'] })],
     });
     render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
-    expect(await screen.findByText('alerts (write), dashboards, logs')).toBeInTheDocument();
-    expect(screen.getByText('write')).toBeInTheDocument();
+    const write = await screen.findByText('Write');
+    expect(write.nextElementSibling).toHaveTextContent('Alerts');
+    expect(screen.getByText('Read').nextElementSibling).toHaveTextContent('Dashboards, Logs');
   });
 
   it('shows the creator in organization mode, Former member when the account is gone', async () => {
@@ -112,18 +113,18 @@ describe('AccessTokenManager', () => {
     });
     render(AccessTokenManager, { mode: 'organization', organizationId: 'org-1' });
     expect(await screen.findByText('Claude Desktop')).toBeInTheDocument();
-    expect(screen.getByRole('columnheader', { name: 'Created by' })).toBeInTheDocument();
+    expect(screen.getAllByText(/Created by/)).toHaveLength(2);
     expect(screen.getByText('Ada Lovelace')).toBeInTheDocument();
     expect(screen.getByText('Former member')).toBeInTheDocument();
   });
 
-  it('has no Created by column in personal mode', async () => {
+  it('does not show the creator in personal mode', async () => {
     api.listPersonal.mockResolvedValue({
       tokens: [token({ ownerType: 'user', organizationId: null, createdBy: null })],
     });
     render(AccessTokenManager, { mode: 'personal' });
     expect(await screen.findByText('Claude Desktop')).toBeInTheDocument();
-    expect(screen.queryByRole('columnheader', { name: 'Created by' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Created by/)).not.toBeInTheDocument();
     expect(screen.queryByText('Former member')).not.toBeInTheDocument();
   });
 

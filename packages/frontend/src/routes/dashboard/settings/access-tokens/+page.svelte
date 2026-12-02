@@ -34,7 +34,7 @@
   {:else}
     <SettingsSection
       title="Organization tokens"
-      description="Read-only. Each token only sees the projects and data kinds you choose."
+      description="Each token only sees the projects and data kinds you choose."
     >
       {#key $currentOrganization.id}
         <AccessTokenManager mode="organization" organizationId={$currentOrganization.id} />
