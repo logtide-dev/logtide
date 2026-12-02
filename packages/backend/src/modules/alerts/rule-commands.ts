@@ -5,6 +5,8 @@ import { AlertRuleInputError, assertValidRuleCriteria } from './validation.js';
 import { assertValidMetricConfig } from './metric-config.js';
 import { projectsService } from '../projects/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
+import { hub } from '@logtide/core';
+import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 
 // Shared by the REST routes and the MCP write tools: every check that guards an
@@ -117,7 +119,14 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
       await notificationChannelsService.setAlertRuleChannels(alertRule.id, channelIds, organizationId);
     } catch (err) {
       // The services share no transaction: do not leave a rule without its channels behind.
-      await alertsService.deleteAlertRule(alertRule.id, organizationId).catch(() => undefined);
+      await alertsService.deleteAlertRule(alertRule.id, organizationId).catch((deleteErr: unknown) => {
+        // The rule stays behind without its channels: leave a trace for the operator.
+        console.error('[Alerts] compensation delete of alert rule failed:', alertRule.id, deleteErr);
+        /* v8 ignore next 3 -- telemetry, disabled in tests */
+        if (isInternalLoggingEnabled()) {
+          hub.captureLog('error', 'alert rule compensation delete failed', { ruleId: alertRule.id, organizationId });
+        }
+      });
       throw err;
     }
   }
