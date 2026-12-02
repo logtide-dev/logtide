@@ -480,6 +480,23 @@ export class OrganizationsService {
   }
 
   /**
+   * Members of an organization as id, display name and role only (no email).
+   * Trusted callers only: the caller has already established access.
+   */
+  async listMemberSummaries(
+    organizationId: string
+  ): Promise<{ id: string; name: string; role: OrgRole }[]> {
+    const rows = await db
+      .selectFrom('organization_members')
+      .innerJoin('users', 'organization_members.user_id', 'users.id')
+      .select(['users.id as id', 'users.name as name', 'organization_members.role as role'])
+      .where('organization_members.organization_id', '=', organizationId)
+      .orderBy('organization_members.created_at', 'asc')
+      .execute();
+    return rows.map((r) => ({ id: r.id, name: r.name, role: r.role as OrgRole }));
+  }
+
+  /**
    * Get organization members with user details
    */
   async getOrganizationMembersWithDetails(

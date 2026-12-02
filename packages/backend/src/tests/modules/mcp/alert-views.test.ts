@@ -4,6 +4,7 @@ import { createTestContext, createTestAlertRule, createTestProject } from '../..
 import { alertsService, type AlertRule } from '../../../modules/alerts/service.js';
 import type { McpAccessContext } from '../../../modules/mcp/access-context.js';
 import { toAlertRuleView, toAlertHistoryView } from '../../../modules/mcp/alert-views.js';
+import { toChannelView } from '../../../modules/mcp/views/channels.js';
 
 function ctx(over: Partial<McpAccessContext> = {}): McpAccessContext {
   return {
@@ -31,6 +32,17 @@ function rule(over: Partial<AlertRule> = {}): AlertRule {
     ...over,
   };
 }
+
+describe('toChannelView', () => {
+  it('copies only id, name, type and enabled', () => {
+    const view = toChannelView({
+      id: 'c1', organizationId: 'org1', name: 'Hook', type: 'webhook', enabled: true, description: 'DESC-MARKER',
+      config: { url: 'https://hooks.example.com/SECRET' }, createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    expect(view).toEqual({ id: 'c1', name: 'Hook', type: 'webhook', enabled: true });
+    expect(JSON.stringify(view)).not.toMatch(/SECRET|DESC-MARKER/);
+  });
+});
 
 describe('toAlertRuleView', () => {
   it('never exposes delivery secrets or filters', () => {
@@ -149,9 +161,11 @@ describe('toAlertHistoryView metric rows', () => {
   });
 
   it('yields null for absent or non-finite values', () => {
-    const r = metricRow('p1');
+    // The query lists p1 and the context reaches p1, so this is not the redaction path.
+    const r = { ...metricRow('p1'), metricQueryProjectIds: ['p1'] };
     r.metricMetadata = { value: 'x', threshold: null };
-    expect(toAlertHistoryView(r, ctx())).toMatchObject({ value: null, threshold: null });
+    const reaching = ctx({ projects: [{ id: 'p1', name: 'P', organizationId: 'org1' }] });
+    expect(toAlertHistoryView(r, reaching)).toMatchObject({ value: null, threshold: null, valueRedacted: false });
   });
 });
 

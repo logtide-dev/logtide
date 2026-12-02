@@ -2,9 +2,11 @@ import { z } from 'zod';
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { alertsService } from '../../alerts/service.js';
+import { notificationChannelsService } from '../../notification-channels/service.js';
 import { pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
 import { inOrganization, runTool } from '../output.js';
+import { toChannelView } from '../views/channels.js';
 import { projectIdArg } from './logs.js';
 
 /** Reachable project ids grouped by organization. */
@@ -35,15 +37,22 @@ export function registerAlertTools(server: McpServer, ctx: McpAccessContext, bas
         requireScope(ctx, 'alerts');
         const scoped = args.projectId !== undefined ? [pickProject(ctx, args.projectId)] : ctx.projects;
         const reachable = new Set(scoped.map((p) => p.id));
-        const rules = [];
+        const rules: { rule: Awaited<ReturnType<typeof alertsService.getAlertRules>>[number]; channels: ReturnType<typeof toChannelView>[] }[] = [];
         for (const organizationId of projectsByOrganization(scoped).keys()) {
           const orgRules = await inOrganization(base, organizationId, () =>
             alertsService.getAlertRules(organizationId, { enabledOnly: args.enabledOnly }),
           );
           // getAlertRules returns every rule of the organization: keep reachable and organization-wide ones.
-          rules.push(...orgRules.filter((r) => r.projectId === null || reachable.has(r.projectId)));
+          const kept = orgRules.filter((r) => r.projectId === null || reachable.has(r.projectId));
+          // One batched, organization-scoped read for the channels of every kept rule.
+          const channelsByRule = await inOrganization(base, organizationId, () =>
+            notificationChannelsService.getChannelsForAlertRules(kept.map((r) => r.id), organizationId),
+          );
+          for (const rule of kept) {
+            rules.push({ rule, channels: (channelsByRule.get(rule.id) ?? []).map(toChannelView) });
+          }
         }
-        return { rules: rules.map((r) => toAlertRuleView(r, ctx)) };
+        return { rules: rules.map(({ rule, channels }) => toAlertRuleView(rule, ctx, channels)) };
       }),
   );
 

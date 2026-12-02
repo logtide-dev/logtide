@@ -1,6 +1,7 @@
 import { metricAlertTarget } from '@logtide/shared';
 import type { AlertHistoryRowWithOrg, AlertRule } from '../alerts/service.js';
 import type { McpAccessContext } from './access-context.js';
+import type { McpChannelView } from './views/channels.js';
 
 // Views are built field by field: alert delivery settings (webhookUrl,
 // emailRecipients), metadata filters, baseline/metric metadata and delivery
@@ -27,6 +28,7 @@ export interface McpAlertRuleView {
       threshold: number;
     } | null;
   };
+  channels: McpChannelView[];
   state: string;
   lastTriggeredAt: string | null;
   snoozedUntil: string | null;
@@ -66,7 +68,11 @@ function metricCondition(rule: AlertRule): McpAlertRuleView['condition']['metric
   return { metricName, aggregation, operator: config.condition, threshold: config.threshold };
 }
 
-export function toAlertRuleView(rule: AlertRule, ctx: McpAccessContext): McpAlertRuleView {
+export function toAlertRuleView(
+  rule: AlertRule,
+  ctx: McpAccessContext,
+  channels: McpChannelView[] = [],
+): McpAlertRuleView {
   const metric = metricCondition(rule);
   const projectName = rule.projectId
     ? (ctx.projects.find((p) => p.id === rule.projectId)?.name ?? null)
@@ -87,6 +93,7 @@ export function toAlertRuleView(rule: AlertRule, ctx: McpAccessContext): McpAler
       query: rule.query ?? null,
       metric,
     },
+    channels,
     state: rule.state,
     lastTriggeredAt: iso(rule.lastTriggeredAt),
     snoozedUntil: iso(rule.snoozedUntil),
