@@ -1,11 +1,12 @@
 # MCP endpoint
 
-LogTide serves a read-only [Model Context Protocol](https://modelcontextprotocol.io) endpoint so AI agents (Claude Code, Cursor, and any MCP client) can search logs, follow traces and check alerts while debugging. The endpoint is part of the backend: there is nothing extra to deploy, on self-hosted or cloud.
+LogTide serves a [Model Context Protocol](https://modelcontextprotocol.io) endpoint so AI agents (Claude Code, Cursor, and any MCP client) can search logs, follow traces, query metrics, check alerts, triage errors and incidents, and, when you allow it, act on them. The endpoint is part of the backend: there is nothing extra to deploy, on self-hosted or cloud.
 
 - URL: `POST <api origin>/mcp`
-- Transport: MCP Streamable HTTP, **stateless** (no session id, JSON responses), so it works behind several replicas
+- Transport: MCP Streamable HTTP, stateless (no session id, JSON responses), so it works behind several replicas
 - `GET /mcp` and `DELETE /mcp` answer `405` with `Allow: POST`
-- Read-only: no tool creates, edits, snoozes or deletes anything
+- Read-only by default. Write tools exist for five data kinds and appear only when the token creator turned writing on for that kind (see [Write access](#write-access))
+- No tool deletes anything, with any credential
 
 ## Credentials
 
@@ -13,11 +14,13 @@ Send the credential as `Authorization: Bearer <credential>` or as `X-API-Key: <c
 
 | Credential | Format | Reach |
 |---|---|---|
-| Project API key, type `full` | `lp_` + 64 hex | its project: logs, traces and alerts |
+| Project API key, type `full` | `lp_` + 64 hex | its project: `logs`, `traces`, `metrics` and `alerts`, read only |
 | Project API key, type `write` | `lp_` + 64 hex | rejected with `403` (ingest-only keys cannot read) |
-| Access token | `lta_` + 64 hex | the projects and data kinds chosen when it was created |
+| Access token | `lta_` + 64 hex | the projects, data kinds and write grants chosen when it was created |
 
-A user session token is **not** accepted on `/mcp`. The endpoint always requires a key or token, also when authentication is disabled.
+A project API key never writes through MCP and cannot read the other data kinds (security, errors, monitoring, dashboards, sessions). Use an access token for those.
+
+A user session token is not accepted on `/mcp`. The endpoint always requires a key or token, also when authentication is disabled.
 
 API key origin and IP allowlists apply on `/mcp` exactly as on the rest of the API. A revoked project key behaves as on the REST API (it can stay valid for the length of the key verification cache). Access token revocation and expiry take effect immediately.
 
@@ -28,21 +31,23 @@ Failures before MCP handling:
 | `401` | no credential, or an unknown, revoked or expired one (with `WWW-Authenticate: Bearer`) |
 | `403` | a `write` API key, or an origin or IP outside the key's allowlist |
 
-Requests are rate limited per credential, with the same global limit as the rest of the API.
+Requests are rate limited per credential, with the same global limit as the rest of the API. Write tools have a lower limit of their own (see [Limits](#limits)).
 
 ## Access tokens
 
 An access token is an MCP-only credential (it does not authenticate the REST API). It has:
 
-- an owner: an **organization** (created by owners and admins in Settings > Access tokens; it survives its creator leaving) or a **user** (created in Settings > Account > Access tokens)
-- data kinds: any of `logs`, `traces`, `alerts`
+- an owner: an organization (created by owners and admins in Settings > Access tokens; it survives its creator leaving) or a user (created in Settings > Account > Access tokens)
+- data kinds, each either read or read and write: `logs`, `traces`, `alerts`, `metrics`, `security`, `errors`, `monitoring`, `dashboards`, `sessions`. Only `alerts`, `security`, `errors`, `monitoring` and `dashboards` can be writable
 - projects: a selection, or "all projects" (including projects created later)
 - an optional expiry
 
-The token is shown once at creation and cannot be retrieved afterwards. The reachable projects are resolved on every request:
+The token is shown once at creation and cannot be retrieved afterwards. Tokens that existed before write grants were introduced stay read-only. Write grants are fixed at creation: to change them, create a new token and revoke the old one.
+
+The reachable projects are resolved on every request:
 
 - an organization token reaches the selected projects that still belong to the organization, or all of its non-deleted projects
-- a personal token reaches the selected projects (or every project of every organization the user belongs to) **intersected with what the user can access right now**; a disabled or deleted user makes the token invalid
+- a personal token reaches the selected projects (or every project of every organization the user belongs to) intersected with what the user can access right now; a disabled or deleted user makes the token invalid
 - soft-deleted projects are never reachable
 
 Personal access tokens are not revoked by signing out of all sessions or by a password reset (those only end user sessions): revoke them from Account settings. Creating and revoking tokens is written to the audit log. Organization tokens are counted by the `access_tokens.max` capability (unlimited by default).
@@ -54,7 +59,7 @@ Management API, session auth, under `/api/v1/access-tokens`:
 | `GET /`, `POST /`, `DELETE /:id` | personal tokens of the current user |
 | `GET /organizations/:organizationId`, `POST /organizations/:organizationId`, `DELETE /organizations/:organizationId/:id` | organization tokens (owner and admin only) |
 
-Create body: `name` (1 to 100 characters), `scopes` (at least one data kind), `allProjects` (boolean), `projectIds` (empty when `allProjects` is true, at least one otherwise), `expiresAt` (ISO date or `null`). The full token only appears in the create response.
+Create body: `name` (1 to 100 characters), `scopes` (at least one data kind), `writeScopes` (a subset of `scopes` limited to the writable kinds, default empty), `allProjects` (boolean), `projectIds` (empty when `allProjects` is true, at least one otherwise), `expiresAt` (ISO date or `null`). The full token only appears in the create response.
 
 ## Client configuration
 
@@ -79,60 +84,179 @@ claude mcp add --transport http logtide https://logs.example.com/mcp \
   --header "Authorization: Bearer lta_..."
 ```
 
+A project API key goes in the same place, for example `"Authorization": "Bearer lp_..."` or an `X-API-Key` header.
+
 ## Reverse proxies
 
 `/mcp` is served by the backend, not the frontend. If the frontend and the API share one origin behind a reverse proxy, route `/mcp` to the backend the same way as `/api` (the bundled `docker/docker-compose.traefik.yml` and the Vite dev proxy already do).
 
 ## Tools
 
-`tools/list` only returns the tools whose data kind the credential has. All tools are annotated read-only and return their result as JSON text. A tool failure (unknown project, bad argument, missing data kind, invalid query) comes back as a tool result with `isError: true`, not as a protocol error; unexpected failures are reported as `Internal error` without details.
+`tools/list` only returns the tools the credential can use: a data kind it does not have hides that kind's tools, and a kind it cannot write hides that kind's write tools. Every tool declares `readOnlyHint` (true for reads, false for writes). Results are JSON text. A tool failure (unknown project, bad argument, missing data kind or write grant, invalid query, rate limit) comes back as a tool result with `isError: true`, not as a protocol error; unexpected failures are reported as `Internal error` without details.
 
-Every tool except `list_projects` takes `projectId`. It is optional when the credential reaches exactly one project and required otherwise. A project that does not exist and one outside the credential give the same `Project not found or not accessible` error.
+### Choosing the project
 
-Time ranges (`from`, `to`) are ISO 8601 with an offset. Without them the last hour is used; `from` must be before `to` and the range cannot exceed 31 days (longer ranges are rejected with `Time range cannot exceed 31 days`).
+Tools that read project data take `projectId`. It is optional when the credential reaches exactly one project and required otherwise. A project that does not exist and one outside the credential give the same `Project not found or not accessible` error. Tools on organization-level objects (channels, members, saved searches, detection packs) take `organizationId`, optional when the credential reaches exactly one organization.
+
+Single-item tools (`get_log`, `get_monitor`, `get_incident`, ...) load the item and check its organization and project against the credential. An item of another project or organization gives `not found or not accessible`, the same as an id that does not exist.
+
+Time ranges (`from`, `to`) are ISO 8601 with an offset. List and query tools default to a recent window (the last hour for most, 24 hours for sessions). `from` must be before `to` and the range cannot exceed 31 days; longer ranges are rejected with `Time range cannot exceed 31 days`. Single-item reads are not limited by that window.
 
 ### `list_projects` (any credential)
 
 No arguments. Returns `projects` (`id`, `name`, `organizationId`) and `dataKinds`. Call this first.
 
-### Logs (data kind `logs`)
+### Logs (`logs`)
 
-| Tool | Arguments | Notes |
-|---|---|---|
-| `search_logs` | `projectId`, `query`, `service`, `level[]`, `traceId`, `from`, `to`, `limit` (1 to 200, default 50), `cursor` | newest first; returns `logs`, `nextCursor`, `hasMore`; `query` is the LogTide query language (for example `error AND service:api`) |
-| `get_log` | `projectId`, `logId` | the full record, never shortened |
-| `get_log_context` | `projectId`, `logId`, `before` (0 to 50, default 10), `after` (0 to 50, default 10) | neighbouring logs, oldest first, returned as `before`, `current`, `after` |
-| `list_services` | `projectId`, `from`, `to` | service names that wrote logs in the range |
-| `top_errors` | `projectId`, `from`, `to`, `limit` (1 to 50, default 10) | most frequent error and critical messages, with counts |
+| Tool | Notes |
+|---|---|
+| `search_logs` | newest first, `query` is the LogTide query language (for example `error AND service:api`), `limit` 1 to 200 (default 50), `cursor` paging |
+| `get_log` | the full record, never shortened |
+| `get_log_context` | neighbouring logs, `before` and `after` 0 to 50 (default 10 each) |
+| `list_services` | service names that wrote logs in the range |
+| `top_errors` | most frequent error and critical messages, with counts |
+| `wait_for_logs` | waits up to `timeoutSeconds` (1 to 30, default 10) for new logs matching `service`, `level` and `q`, and returns at most `limit` (1 to 50, default 20), or `{ logs: [], timedOut: true }`. It returns shortly after the first match (up to half a second more is collected to batch a burst) and only returns logs ingested after the call started |
+| `find_correlated_logs` | logs that share an identifier value (request id, user id, trace id) within `windowMinutes` of a reference time |
 
 `level` values: `debug`, `info`, `warn`, `error`, `critical`.
 
+`wait_for_logs` listens for live notifications. When those are not available it polls every two seconds and filters on the log timestamp, so in that mode a log shipped with a timestamp older than the start of the call can be missed.
+
 To keep an agent's context small, list results shorten a message over 2,000 characters (with a marker pointing to `get_log`) and replace metadata over 4,000 characters of JSON with `{ "_truncated": true, "keys": [...] }`.
 
-### Traces (data kind `traces`)
+### Traces (`traces`)
 
-| Tool | Arguments | Notes |
-|---|---|---|
-| `search_traces` | `projectId`, `service`, `errorsOnly`, `minDurationMs`, `from`, `to`, `limit` (1 to 100, default 20), `offset` (0 to 1000, default 0) | newest first, durations in milliseconds |
-| `get_trace` | `projectId`, `traceId`, `includeLogs` (default true) | the trace and its spans; at most **500 spans** are returned, `spanCount` is the total and `spansTruncated` says whether spans were left out; with `includeLogs` and the `logs` data kind it also returns the logs carrying the trace id (shortened like in `search_logs`) |
+| Tool | Notes |
+|---|---|
+| `search_traces` | filters `service`, `errorsOnly`, `minDurationMs`; `limit` 1 to 100 (default 20), `offset` 0 to 1000; durations in milliseconds |
+| `get_trace` | the trace and its spans, at most 500 spans (`spanCount` is the total, `spansTruncated` says whether spans were left out); with `includeLogs` and the `logs` data kind it also returns the logs carrying the trace id |
 
-### Alerts (data kind `alerts`)
+### Metrics (`metrics`)
 
-| Tool | Arguments | Notes |
-|---|---|---|
-| `list_alert_rules` | `projectId`, `enabledOnly` | rules of the project plus organization-wide rules of its organization; without `projectId`, every reachable project |
-| `get_alert_history` | `projectId`, `ruleId`, `limit` (1 to 100, default 20), `offset` (0 to 1000, default 0) | firings, newest first, returned as `history` and `total` |
+| Tool | Notes |
+|---|---|
+| `list_metrics` | metric names a project received in the range, with their type; optional `search` |
+| `get_metric_labels` | label keys of a metric, or the values of one key (`labelKey`) |
+| `query_metric` | aggregates one metric (`avg`, `sum`, `rate`, ...) into series; the bucket size is chosen automatically, optional `groupBy` (up to 2 keys) and label `filters`. At most 20 series and 300 points per series; `truncated` says when something was cut |
+| `metrics_overview` | per service, each metric with its latest, average, minimum and maximum value and point count over the range (default last hour) |
 
-Alert output is built field by field. A rule returns id, name, type, enabled flag, project (id and name, or organization-wide), condition (service, levels, threshold, time window, query, or the metric condition), state, last fired time and snooze time. Webhook URLs, email recipients, notification channels, metadata filters and delivery errors are never returned.
+### Alerts (`alerts`)
+
+| Tool | Notes |
+|---|---|
+| `list_alert_rules` | rules of the project plus organization-wide rules of its organization; without `projectId`, every reachable project. Each rule lists its notification `channels` (id, name, type) |
+| `get_alert_history` | firings, newest first; `ruleId`, `limit` 1 to 100, `offset` 0 to 1000 |
+| `list_notification_channels` | id, name, type and enabled flag of the organization's channels. Nothing from the channel configuration |
+| `create_alert_rule` (write) | log threshold, rate-of-change or metric rule in a project, or an organization-wide rule when `projectId` is omitted |
+| `update_alert_rule` (write) | edit a rule, including enabling and disabling it |
+| `snooze_alert_rule` (write) | snooze until a date within 365 days, or `null` to end the snooze |
+
+Rules notify through channels only: `channelIds` come from `list_notification_channels`, and each must belong to the rule's organization. Webhook URLs and email recipients cannot be set through MCP.
+
+### Security (`security`)
+
+| Tool | Notes |
+|---|---|
+| `list_incidents`, `get_incident` | incidents with filters (`status`, `severity`, `source`); the detail includes comments, history and linked detections |
+| `list_detections` | Sigma rule matches, newest first |
+| `security_overview` | the dashboard statistics for 24 hours, 7 or 30 days |
+| `list_sigma_rules`, `get_sigma_rule` | rules with filters; the detail has the rule YAML and recent matches |
+| `list_detection_packs` | packs with their activation state |
+| `update_incident` (write) | status, severity, assignee, title, description. An invalid transition returns the service's error |
+| `acknowledge_incident` (write) | moves an open incident to investigating |
+| `add_incident_comment` (write) | adds a comment |
+| `set_sigma_rule_enabled` (write) | enables or disables a rule; enabling honors the active rule limit |
+| `enable_detection_pack` (write) | enables a pack for the organization, creating organization-wide rules; honors the active rule limit |
+
+There is no tool to disable a detection pack, because disabling a pack deletes the rules it created and their detection history. Do that from the LogTide UI. IP reputation and GeoIP lookups are not exposed.
+
+### Errors (`errors`)
+
+| Tool | Notes |
+|---|---|
+| `list_error_groups` | filters `status`, `search`, `service`, time range, `sort`; `limit`, `offset` |
+| `get_error_group` | trend and a small page of recent events with stack frames; raw stack traces are truncated |
+| `get_error_group_logs` | the logs of a group |
+| `update_error_group` (write) | `resolve`, `reopen`, `ignore` (forever, until a date or until a number of events) or `assign` to a member. There is no merge |
+
+### Monitoring (`monitoring`)
+
+| Tool | Notes |
+|---|---|
+| `list_monitors`, `get_monitor` | status, recent results, uptime summary and outages |
+| `list_status_incidents`, `get_status_incident` | status page incidents with their updates (read only) |
+| `list_maintenances` | scheduled maintenances |
+| `project_health` | ingestion health of a project: status, last event time, open and recently resolved health issues and 24 hour counters |
+| `list_hardware_hosts`, `get_hardware_host` | hosts reported by the hardware agent |
+| `set_monitor_enabled` (write) | pause or resume a monitor |
+| `create_maintenance` (write) | schedule a maintenance; status page subscribers are notified as from the UI |
+| `update_maintenance` (write) | change a maintenance |
+
+Monitors are returned with the target reduced to scheme and host, and without HTTP headers or credentials. Monitors cannot be created or edited through MCP.
+
+### Dashboards (`dashboards`)
+
+| Tool | Notes |
+|---|---|
+| `list_dashboards`, `get_dashboard` | the definition of a dashboard, without panel data (query logs and metrics directly instead) |
+| `list_saved_searches` | saved log searches |
+| `create_dashboard` (write) | a dashboard, project-scoped or organization-wide, with optional panels |
+| `add_dashboard_panel` (write) | appends a panel, validated like in the dashboard editor |
+| `create_saved_search` (write) | a saved log search, within the saved-search limit |
+
+An organization token sees shared dashboards and searches only. A personal token also sees the user's own private ones.
+
+### Sessions (`sessions`)
+
+| Tool | Notes |
+|---|---|
+| `list_sessions` | sessions with filters `hasErrors`, `service`; `limit` 1 to 50, `cursor` paging |
+| `get_session_events` | the events of a session, default 100, at most 300, long metadata shortened |
+| `web_vitals_summary` | p75, rating and distribution per web vital, and the busiest routes (default last 24 hours) |
+
+The session `user` field is returned as is: it is the key used to debug a user's session. Reading sessions is recorded in the audit log like on the REST API (`data.sessions_listed`, `data.session_events_viewed`).
+
+### Members (any credential with a write grant)
+
+`list_members` returns the id, display name and role of the organization's members, so an agent can assign work (`assigneeId`). Email addresses are not returned.
+
+## Write access
+
+Write is opt-in, per data kind, chosen when the token is created. The create dialog has Off, Read and Read and write for each kind. A token with any write grant shows a write badge in the token list.
+
+- Project API keys never write.
+- A read-only token does not list write tools, and calling one by name fails.
+- A write goes through the same checks as the REST API: validation, plan and capability limits, the project and organization ownership checks, and the active rule limits.
+- Each write adds an audit log entry with the action the REST route records (for example `rule.created`, `dashboard.updated`, `detectionpack.enabled`) and `via: "mcp"` plus the token id in its metadata. Writes whose REST route has no audit entry get one from the tool.
+- Some actions need a person as author, so they need a personal token: `create_dashboard`, `add_dashboard_panel`, `create_saved_search`, `acknowledge_incident` and `add_incident_comment`. An organization token calling them gets a tool error that says so. Other writes work with an organization token and are recorded without a user.
+- Actions that are limited to organization owners and admins in the UI keep that rule: `create_maintenance` and `update_maintenance` need an owner or admin (an organization token counts as admin). A personal token acts with the role the user has in that organization right now.
+- No tool deletes anything. The write tools never set webhook URLs, email recipients or monitor targets.
+
+## What the endpoint never exposes
+
+- Webhook URLs, channel configuration (URLs, headers, auth, routing keys) and email recipients, in alert rules, Sigma rules and channels. Channels appear by id, name, type and enabled flag only.
+- Monitor targets beyond scheme and host, and monitor HTTP headers or credentials.
+- Email addresses of users. Assignees and authors appear by display name.
+- Anything the credential cannot reach: other projects, other organizations, soft-deleted projects.
+- Audit log, usage and metering, API keys and access tokens, and organization, member and admin settings.
 
 ## Isolation rules
 
-- A credential only sees the projects in its access context. Log and trace reads run inside the request context of one project, and alert reads inside the context of one organization (once per organization the credential reaches), so extension hooks see the organization, and for logs and traces the project, as on a REST request.
-- Log ids must be UUIDs and `ruleId` too; JSON-RPC batch requests (arrays of more than one message) are rejected with `400`.
-- Organization-wide alert rules of an organization are visible to a credential with the `alerts` data kind that reaches at least one project of it.
-- **Alert redaction:** the observed value of an organization-wide firing counts logs of every project of the organization. When the credential does not reach all non-deleted projects of that organization, the firing keeps its time and threshold, but `value` is `null` and `valueRedacted` is `true`. When it reaches them all, the value is shown. Project-scoped firings always show their value, except metric rules: a metric rule can aggregate beyond its own project, so its value is treated as organization-wide unless the rule's query lists only projects the credential reaches.
+- A credential only sees the projects in its access context. Reads run inside the request context of the organization (and, for logs, traces and metrics, the project), so extension hooks see them as on a REST request.
+- Items without a project (organization-wide Sigma rules, detection packs, project-less incidents, detections and error groups, organization-wide dashboards) are readable and writable only with a credential that reaches every non-deleted project of the organization. Exceptions: organization-wide alert rules are listed to any credential with `alerts` that reaches one project of the organization (with redacted values, below); notification channels and `list_members` need only one reachable project; a saved search is visible, and can be created, when every project in its state is reachable.
+- Creating an organization-wide alert rule or dashboard needs full organization reach. Every other create takes a project.
+- An incident that groups detections from projects the credential cannot read is returned with `crossProject: true` and without its aggregate fields.
+- Alert redaction: the observed value of an organization-wide firing counts logs of every project of the organization. When the credential does not reach all of them, the firing keeps its time and threshold, but `value` is `null` and `valueRedacted` is `true`. A metric alert rule whose query spans several projects is organization-wide in the same way: it needs full reach to be changed, and its values are redacted otherwise.
 - Metric alert firings expose only the observed value and the threshold, never labels or group keys.
-- A project `full` key follows the same rules as a token that reaches that one project.
+- Ids that are UUIDs are validated as such; JSON-RPC batch requests (arrays of more than one message) are rejected with `400`.
+- A project `full` key follows the same rules as a token that reaches that one project, restricted to `logs`, `traces`, `metrics` and `alerts`.
+
+## Limits
+
+- Write rate limit: 30 write calls per minute per credential. Every attempt counts, including ones refused by validation or permissions. The error is `Write rate limit reached, retry in a minute`.
+- `wait_for_logs`: at most 2 waits at the same time per credential.
+- Both limits are kept in the memory of each backend process, because the endpoint is stateless and Redis is optional. With several replicas the effective limit is that number times the replicas.
+- Output is truncated as described above, lists have a maximum page size, and time-filtered tools cap the range at 31 days.
 
 ## Storage engines
 

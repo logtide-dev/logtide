@@ -7,9 +7,10 @@ export function registerProjectTools(server: McpServer, ctx: McpAccessContext): 
     'list_projects',
     {
       description:
-        'List the projects this credential can read, with the kinds of data it may query (logs, traces, alerts). ' +
+        'List the projects this credential can read, with the kinds of data it may query. ' +
         'Call this first: other tools take a projectId taken from this list. ' +
         'When the credential reaches exactly one project, projectId can be omitted elsewhere.',
+      annotations: { readOnlyHint: true },
     },
     () =>
       runTool('list_projects', async () => ({

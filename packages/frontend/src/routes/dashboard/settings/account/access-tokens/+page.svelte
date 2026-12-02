@@ -12,7 +12,7 @@
   <PageHeader
     title="Personal access tokens"
     appliesTo="you"
-    description="Tokens that let AI agents read your data through the MCP endpoint."
+    description="Tokens that let AI agents read, and optionally change, your data through the MCP endpoint."
   />
 
   <SettingsSection

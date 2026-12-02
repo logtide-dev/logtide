@@ -5,6 +5,8 @@ import { build } from '../../server.js';
 import { db } from '../../database/index.js';
 import { hooks } from '../../hooks/index.js';
 import { accessTokensService } from '../../modules/access-tokens/service.js';
+import { notificationChannelsService } from '../../modules/notification-channels/service.js';
+import { ACCESS_TOKEN_SCOPES, ACCESS_TOKEN_WRITABLE_SCOPES } from '@logtide/shared';
 import {
   truncateAllTables,
   createTestUser,
@@ -19,11 +21,19 @@ import {
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const ALL_SCOPES = ['logs', 'traces', 'alerts'] as const;
+const EVERY_SCOPE = [...ACCESS_TOKEN_SCOPES];
+const WRITABLE_SCOPES = [...ACCESS_TOKEN_WRITABLE_SCOPES];
+/** Seeded secrets: none of these may ever appear in any tool output. */
+const SECRETS = [
+  'ZZHOOK', 'ZZSECRETHOOK', 'ZZROUTINGKEY', 'ZZSIGMAHOOK', 'zzsigmasecret',
+  'ZZMONUSER', 'ZZMONPASS', 'ZZMONTOKEN', 'ZZMONHEADER', 'zzmembersecret', 'owner-',
+];
+const allOutputs: string[] = [];
 // Earliest start the tools accept: the 31 day cap applies to every window.
 const FROM = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
 type Headers = Record<string, string>;
-type Scope = (typeof ALL_SCOPES)[number];
+type Scope = (typeof ACCESS_TOKEN_SCOPES)[number];
 
 /** Everything seeded for one project, each piece carrying a distinctive marker. */
 interface ProjectSeed {
@@ -34,6 +44,14 @@ interface ProjectSeed {
   logId: string;
   traceId: string;
   ruleId: string;
+  monitorId: string;
+  statusIncidentId: string;
+  maintenanceId: string;
+  hostId: string;
+  errorGroupId: string;
+  dashboardId: string;
+  incidentId: string;
+  sessionId: string;
   /** Strings that must never reach a credential that cannot read this project. */
   markers: string[];
 }
@@ -42,6 +60,9 @@ interface OrgSeed {
   id: string;
   ownerId: string;
   orgWideRuleId: string;
+  sigmaRuleId: string;
+  savedSearchId: string;
+  memberId: string;
   /** Strings of the organization-wide rule. */
   orgWideMarkers: string[];
 }
@@ -62,6 +83,10 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   afterEach(() => {
     hooks.clear();
   });
+  afterAll(() => {
+    // Whatever any test of this file read, no seeded secret was in it.
+    for (const text of allOutputs) for (const secret of SECRETS) expect(text, `leaked ${secret}`).not.toContain(secret);
+  });
 
   // ---------------------------------------------------------------- plumbing
 
@@ -79,8 +104,12 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     const res = await post(headers, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    if (body.error) return { isError: true, text: JSON.stringify(body.error), data: null as any };
+    if (body.error) {
+      allOutputs.push(JSON.stringify(body.error));
+      return { isError: true, text: JSON.stringify(body.error), data: null as any };
+    }
     const text: string = body.result.content[0].text;
+    allOutputs.push(text);
     const isError = body.result.isError === true;
     return { isError, text, data: isError ? null : (JSON.parse(text) as any) };
   }
@@ -120,6 +149,96 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         .where('id', '=', rule.id)
         .execute();
       await db.insertInto('alert_history').values({ rule_id: rule.id, triggered_at: new Date(), log_count: 5 }).execute();
+      const monitor = await db
+        .insertInto('monitors')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          name: `ZZMON${key}`,
+          type: 'http',
+          target: `https://ZZMONUSER:ZZMONPASS@zzmonhost${key}.example.org/path?token=ZZMONTOKEN`,
+          http_config: { method: 'GET', expectedStatus: 200, headers: { Authorization: 'Bearer ZZMONHEADER' } },
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('monitor_status')
+        .values({ monitor_id: monitor.id, status: 'up', last_checked_at: new Date(), response_time_ms: 120 } as never)
+        .execute();
+      const statusIncident = await db
+        .insertInto('status_incidents')
+        .values({ organization_id: org.id, project_id: project.id, title: `ZZSTATUS${key}` } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const maintenance = await db
+        .insertInto('scheduled_maintenances')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          title: `ZZMAINT${key}`,
+          scheduled_start: new Date(Date.now() + 3600_000),
+          scheduled_end: new Date(Date.now() + 7200_000),
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const host = await db
+        .insertInto('hardware_hosts')
+        .values({ organization_id: org.id, project_id: project.id, host_name: `ZZHOST${key}` } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const group = await db
+        .insertInto('error_groups')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          fingerprint: randomUUID(),
+          exception_type: `ZZERR${key}`,
+          exception_message: `ZZERRMSG${key}`,
+          language: 'nodejs',
+          occurrence_count: 3,
+          first_seen: new Date(Date.now() - 3600_000),
+          last_seen: new Date(),
+          affected_services: ['svc-a'],
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const dashboard = await db
+        .insertInto('custom_dashboards')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          name: `ZZDASH${key}`,
+          schema_version: 2,
+          panels: JSON.stringify([
+            { id: 'a1', layout: { x: 0, y: 0, w: 4, h: 3 }, config: { type: 'log_table', projectId: project.id, mode: 'snapshot' } },
+          ]),
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const incident = await db
+        .insertInto('incidents')
+        .values({
+          organization_id: org.id,
+          project_id: project.id,
+          title: `ZZINC${key}`,
+          severity: 'high',
+          source: 'sigma',
+          description: 'desc',
+        } as never)
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const sessionId = `zz-session-${key}`;
+      await db
+        .insertInto('logs')
+        .values({
+          project_id: project.id,
+          service: svcMarker,
+          level: 'info',
+          message: `ZZSESSMSG${key}`,
+          time: new Date(),
+          session_id: sessionId,
+        } as never)
+        .execute();
       projects[p] = {
         key,
         id: project.id,
@@ -128,7 +247,17 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         logId: log.id,
         traceId,
         ruleId: rule.id,
+        monitorId: monitor.id,
+        statusIncidentId: statusIncident.id,
+        maintenanceId: maintenance.id,
+        hostId: host.id,
+        errorGroupId: group.id,
+        dashboardId: dashboard.id,
+        incidentId: incident.id,
+        sessionId,
         markers: [
+          `ZZMON${key}`, `ZZSTATUS${key}`, `ZZMAINT${key}`, `ZZHOST${key}`, `ZZERR${key}`, `ZZDASH${key}`,
+          `ZZINC${key}`, sessionId, monitor.id, statusIncident.id, maintenance.id, host.id, group.id, dashboard.id, incident.id,
           logMarker, svcMarker, traceSvcMarker, `ZZOP${key}`, `ZZTRACELOG${key}`, ruleMarker,
           `ZZPROJ${key}`, project.id, traceId, log.id,
         ],
@@ -142,7 +271,65 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       .where('id', '=', wide.id)
       .execute();
     await db.insertInto('alert_history').values({ rule_id: wide.id, triggered_at: new Date(), log_count: 777 }).execute();
-    const orgSeed: OrgSeed = { id: org.id, ownerId: owner.id, orgWideRuleId: wide.id, orgWideMarkers: [wideMarker] };
+    // Organization-level secrets: channel config, a Sigma rule's targets, a member's address.
+    const channelNames = [`ZZCHAN${tag}HOOK`, `ZZCHAN${tag}PD`, `ZZCHAN${tag}MAIL`];
+    await notificationChannelsService.createChannel(org.id, {
+      name: channelNames[0],
+      type: 'webhook',
+      config: { url: `https://ZZSECRETHOOK${tag}.example.com/x`, headers: { 'X-Secret': 'ZZSECRETHOOK' } },
+    });
+    await notificationChannelsService.createChannel(org.id, {
+      name: channelNames[1],
+      type: 'pagerduty',
+      config: { routingKey: 'ZZROUTINGKEY0123456789abcdef' },
+    });
+    await notificationChannelsService.createChannel(org.id, {
+      name: channelNames[2],
+      type: 'email',
+      config: { recipients: ['zzsigmasecret-mail@example.com'] },
+    });
+    const sigma = await db
+      .insertInto('sigma_rules')
+      .values({
+        organization_id: org.id,
+        title: `ZZSIGMA${tag}`,
+        level: 'high',
+        logsource: JSON.stringify({ product: 'linux' }),
+        detection: JSON.stringify({ selection: { a: 'b' }, condition: 'selection' }),
+        email_recipients: ['zzsigmasecret@example.com'],
+        webhook_url: 'https://ZZSIGMAHOOK.example.com/s',
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const member = await createTestUser({
+      email: `zzmembersecret-${tag}-${randomUUID().slice(0, 8)}@example.com`,
+      name: `ZZMemberName${tag}`,
+    });
+    await db
+      .insertInto('organization_members')
+      .values({ user_id: member.id, organization_id: org.id, role: 'member' })
+      .execute();
+    const firstProject = projects[projectTags[0]];
+    const search = await db
+      .insertInto('saved_searches')
+      .values({
+        organization_id: org.id,
+        created_by: owner.id,
+        name: `ZZSEARCH${tag}`,
+        visibility: 'organization',
+        state: JSON.stringify({ q: 'level:error', projectIds: [firstProject.id] }),
+      } as never)
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const orgSeed: OrgSeed = {
+      id: org.id,
+      ownerId: owner.id,
+      orgWideRuleId: wide.id,
+      sigmaRuleId: sigma.id,
+      savedSearchId: search.id,
+      memberId: member.id,
+      orgWideMarkers: [wideMarker, ...channelNames, `ZZSIGMA${tag}`, `ZZSEARCH${tag}`, `ZZMemberName${tag}`, sigma.id, search.id],
+    };
     return { org: orgSeed, projects };
   }
 
@@ -157,7 +344,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
   async function orgToken(
     orgId: string,
     createdBy: string,
-    over: { scopes?: Scope[]; allProjects?: boolean; projectIds?: string[]; expiresAt?: Date | null } = {},
+    over: { scopes?: Scope[]; writeScopes?: Scope[]; allProjects?: boolean; projectIds?: string[]; expiresAt?: Date | null } = {},
   ) {
     const { token, record } = await accessTokensService.create({
       ownerType: 'organization',
@@ -166,6 +353,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       createdBy,
       name: 't',
       scopes: over.scopes ?? [...ALL_SCOPES],
+      writeScopes: over.writeScopes ?? [],
       allProjects: over.allProjects ?? false,
       projectIds: over.projectIds ?? [],
       expiresAt: over.expiresAt ?? null,
@@ -175,7 +363,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
 
   async function personalToken(
     userId: string,
-    over: { allProjects?: boolean; projectIds?: string[]; scopes?: Scope[] } = {},
+    over: { allProjects?: boolean; projectIds?: string[]; scopes?: Scope[]; writeScopes?: Scope[] } = {},
   ) {
     const { token, record } = await accessTokensService.create({
       ownerType: 'user',
@@ -184,6 +372,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       createdBy: userId,
       name: 'p',
       scopes: over.scopes ?? [...ALL_SCOPES],
+      writeScopes: over.writeScopes ?? [],
       allProjects: over.allProjects ?? true,
       projectIds: over.projectIds ?? [],
       expiresAt: null,
@@ -626,6 +815,324 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         expect(res.statusCode).toBe(401);
         expect(res.body).not.toContain('ZZLOG');
       }
+    });
+  });
+
+  // --------------------------------------------------------------- every tool
+
+  /**
+   * One entry per tool the server can register. The suite drives its loops from
+   * the server's own tools/list for a full-power token and FAILS when a tool is
+   * missing here, so a new tool cannot ship without being added to this table.
+   * `scope` is the data kind that makes the tool visible; `args` are minimal
+   * valid arguments aimed at the given target (a project and its organization).
+   */
+  interface Target {
+    p: ProjectSeed;
+    org: OrgSeed;
+  }
+  interface ToolSpec {
+    scope: Scope | 'always' | 'any-write';
+    write: boolean;
+    args: (t: Target) => Record<string, unknown>;
+  }
+  const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
+  const inTwoHours = () => new Date(Date.now() + 7_200_000).toISOString();
+  const proj = (t: Target) => ({ projectId: t.p.id });
+  const orgArg = (t: Target) => ({ organizationId: t.org.id });
+  const TOOLS: Record<string, ToolSpec> = {
+    list_projects: { scope: 'always', write: false, args: () => ({}) },
+    search_logs: { scope: 'logs', write: false, args: proj },
+    get_log: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), logId: t.p.logId }) },
+    get_log_context: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), logId: t.p.logId }) },
+    list_services: { scope: 'logs', write: false, args: proj },
+    top_errors: { scope: 'logs', write: false, args: proj },
+    wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
+    find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
+    search_traces: { scope: 'traces', write: false, args: proj },
+    get_trace: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), traceId: t.p.traceId }) },
+    list_alert_rules: { scope: 'alerts', write: false, args: proj },
+    get_alert_history: { scope: 'alerts', write: false, args: proj },
+    list_notification_channels: { scope: 'alerts', write: false, args: orgArg },
+    create_alert_rule: {
+      scope: 'alerts',
+      write: true,
+      args: (t) => ({ ...proj(t), name: 'ZZCREATED', level: ['error'], threshold: 1000, timeWindow: 5 }),
+    },
+    update_alert_rule: { scope: 'alerts', write: true, args: (t) => ({ ruleId: t.p.ruleId, name: 'ZZRENAMED' }) },
+    snooze_alert_rule: { scope: 'alerts', write: true, args: (t) => ({ ruleId: t.p.ruleId, until: inAnHour() }) },
+    list_metrics: { scope: 'metrics', write: false, args: proj },
+    get_metric_labels: { scope: 'metrics', write: false, args: (t) => ({ ...proj(t), metricName: 'zz.cpu' }) },
+    query_metric: {
+      scope: 'metrics',
+      write: false,
+      args: (t) => ({ ...proj(t), metricName: 'zz.cpu', aggregation: 'avg' }),
+    },
+    metrics_overview: { scope: 'metrics', write: false, args: proj },
+    list_error_groups: { scope: 'errors', write: false, args: proj },
+    get_error_group: { scope: 'errors', write: false, args: (t) => ({ groupId: t.p.errorGroupId }) },
+    get_error_group_logs: { scope: 'errors', write: false, args: (t) => ({ groupId: t.p.errorGroupId }) },
+    update_error_group: {
+      scope: 'errors',
+      write: true,
+      args: (t) => ({ groupId: t.p.errorGroupId, action: 'resolve' }),
+    },
+    list_sessions: { scope: 'sessions', write: false, args: proj },
+    get_session_events: { scope: 'sessions', write: false, args: (t) => ({ ...proj(t), sessionId: t.p.sessionId }) },
+    web_vitals_summary: { scope: 'sessions', write: false, args: proj },
+    list_monitors: { scope: 'monitoring', write: false, args: proj },
+    get_monitor: { scope: 'monitoring', write: false, args: (t) => ({ ...proj(t), monitorId: t.p.monitorId }) },
+    list_status_incidents: { scope: 'monitoring', write: false, args: proj },
+    get_status_incident: { scope: 'monitoring', write: false, args: (t) => ({ ...proj(t), incidentId: t.p.statusIncidentId }) },
+    list_maintenances: { scope: 'monitoring', write: false, args: proj },
+    project_health: { scope: 'monitoring', write: false, args: proj },
+    list_hardware_hosts: { scope: 'monitoring', write: false, args: proj },
+    get_hardware_host: { scope: 'monitoring', write: false, args: (t) => ({ ...proj(t), hostId: t.p.hostId }) },
+    set_monitor_enabled: {
+      scope: 'monitoring',
+      write: true,
+      args: (t) => ({ ...proj(t), monitorId: t.p.monitorId, enabled: false }),
+    },
+    create_maintenance: {
+      scope: 'monitoring',
+      write: true,
+      args: (t) => ({ ...proj(t), title: 'ZZMAINTCREATED', scheduledStart: inAnHour(), scheduledEnd: inTwoHours() }),
+    },
+    update_maintenance: {
+      scope: 'monitoring',
+      write: true,
+      args: (t) => ({ ...proj(t), maintenanceId: t.p.maintenanceId, title: 'ZZMAINTRENAMED' }),
+    },
+    list_dashboards: { scope: 'dashboards', write: false, args: proj },
+    get_dashboard: { scope: 'dashboards', write: false, args: (t) => ({ dashboardId: t.p.dashboardId }) },
+    list_saved_searches: { scope: 'dashboards', write: false, args: orgArg },
+    create_dashboard: { scope: 'dashboards', write: true, args: (t) => ({ ...proj(t), name: 'ZZDASHCREATED' }) },
+    add_dashboard_panel: {
+      scope: 'dashboards',
+      write: true,
+      args: (t) => ({ dashboardId: t.p.dashboardId, config: {
+          type: 'log_table', title: 'ZZPANEL', source: 'logs', projectId: t.p.id, mode: 'snapshot', timeRange: '24h',
+          levels: [], service: null, maxRows: 20, columns: [], builtinColumns: ['time', 'message'], wrapCells: false,
+        },
+      }),
+    },
+    create_saved_search: {
+      scope: 'dashboards',
+      write: true,
+      args: (t) => ({ ...orgArg(t), name: 'ZZSEARCHCREATED', state: { q: 'level:error', projectIds: [t.p.id] } }),
+    },
+    list_incidents: { scope: 'security', write: false, args: proj },
+    get_incident: { scope: 'security', write: false, args: (t) => ({ incidentId: t.p.incidentId }) },
+    list_detections: { scope: 'security', write: false, args: proj },
+    security_overview: { scope: 'security', write: false, args: proj },
+    list_sigma_rules: { scope: 'security', write: false, args: proj },
+    get_sigma_rule: { scope: 'security', write: false, args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t) }) },
+    list_detection_packs: { scope: 'security', write: false, args: orgArg },
+    update_incident: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ incidentId: t.p.incidentId, severity: 'critical' }),
+    },
+    acknowledge_incident: { scope: 'security', write: true, args: (t) => ({ incidentId: t.p.incidentId }) },
+    add_incident_comment: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ incidentId: t.p.incidentId, comment: 'ZZCOMMENT' }),
+    },
+    set_sigma_rule_enabled: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), enabled: false }),
+    },
+    enable_detection_pack: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ...orgArg(t), packId: 'startup-reliability' }),
+    },
+    list_members: { scope: 'any-write', write: false, args: orgArg },
+  };
+  const API_KEY_KINDS: string[] = ['logs', 'traces', 'alerts', 'metrics'];
+
+  interface ListedTool {
+    name: string;
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  }
+  async function listTools(headers: Headers): Promise<ListedTool[]> {
+    const res = await post(headers, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(res.statusCode).toBe(200);
+    return res.json().result.tools as ListedTool[];
+  }
+
+  /** Every row an organization owns in the tables the write tools touch, plus the audit trail. */
+  async function snapshot(orgId: string): Promise<string> {
+    const out: Record<string, unknown> = {};
+    for (const table of [
+      'alert_rules', 'monitors', 'error_groups', 'incidents', 'sigma_rules', 'custom_dashboards',
+      'saved_searches', 'scheduled_maintenances', 'notification_channels',
+    ]) {
+      const rows = await (db as any).selectFrom(table).selectAll().where('organization_id', '=', orgId).execute();
+      out[table] = rows.map((r: unknown) => JSON.stringify(r)).sort();
+    }
+    out.comments = (await db.selectFrom('incident_comments').selectAll().execute()).length;
+    out.audit = (await db.selectFrom('audit_log').selectAll().where('organization_id', '=', orgId).execute()).length;
+    return JSON.stringify(out);
+  }
+
+  const writeTools = Object.entries(TOOLS).filter(([, s]) => s.write).map(([n]) => n);
+
+  describe('registry guard', () => {
+    it('every tool a full-power token lists is in the suite table, annotated, and none deletes', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const tools = await listTools(headers);
+      const names = tools.map((x) => x.name);
+      expect(new Set(names).size).toBe(names.length);
+
+      for (const tool of tools) {
+        const spec = TOOLS[tool.name];
+        expect(spec, `tool ${tool.name} is not in the TOOLS table of the isolation suite: add it`).toBeDefined();
+        expect(typeof tool.annotations?.readOnlyHint, `${tool.name} needs annotations.readOnlyHint`).toBe('boolean');
+        expect(tool.annotations?.readOnlyHint, `${tool.name} readOnlyHint disagrees with the table`).toBe(!spec.write);
+        expect(tool.annotations?.destructiveHint, `${tool.name} must not be destructive`).not.toBe(true);
+        expect(tool.name, `${tool.name}: no tool deletes or removes`).not.toMatch(/^(delete|remove)_/);
+      }
+      for (const name of Object.keys(TOOLS)) {
+        expect(names, `table entry ${name} is not registered`).toContain(name);
+      }
+      // The disabling of a detection pack deletes history and stays out of MCP.
+      expect(names).not.toContain('set_detection_pack_enabled');
+    });
+
+    it('an organization token lists the same tools as a personal one with the same grants', async () => {
+      const t = await seedTenants();
+      const personal = await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES });
+      const org = await orgToken(t.orgA.id, t.orgA.ownerId, {
+        allProjects: true,
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const a = (await listTools(personal.headers)).map((x) => x.name).sort();
+      const b = (await listTools(org.headers)).map((x) => x.name).sort();
+      expect(b).toEqual(a);
+    });
+  });
+
+  describe('a token of another organization, on every tool', () => {
+    for (const kind of ['organization', 'personal'] as const) {
+      it(`${kind} token of B, aimed at the ids of A, gets no data and changes nothing`, async () => {
+        const t = await seedTenants();
+        const { headers } =
+          kind === 'organization'
+            ? await orgToken(t.orgB.id, t.orgB.ownerId, {
+                allProjects: true, scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES,
+              })
+            : await personalToken(t.orgB.ownerId, { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES });
+        const before = await snapshot(t.orgA.id);
+        const forbidden = [...t.A1.markers, ...t.A2.markers, ...t.orgA.orgWideMarkers, t.orgA.id, t.orgA.ownerId, t.A1.ruleId];
+        const target: Target = { p: t.A1, org: t.orgA };
+
+        for (const tool of await listTools(headers)) {
+          const spec = TOOLS[tool.name];
+          expect(spec, `${tool.name} missing from the table`).toBeDefined();
+          const r = await call(headers, tool.name, spec.args(target));
+          expectNoMarkers(r.text, forbidden);
+          if (tool.name !== 'list_projects') {
+            expect(r.isError, `${tool.name} must refuse the ids of another organization: ${r.text.slice(0, 200)}`).toBe(true);
+          }
+        }
+        expect(await snapshot(t.orgA.id)).toBe(before);
+      });
+    }
+  });
+
+  describe('a read-only token, on every write tool', () => {
+    for (const kind of ['organization', 'personal'] as const) {
+      it(`${kind} token with every data kind and no write grant lists no write tool and is refused by name`, async () => {
+        const t = await seedTenants();
+        const { headers } =
+          kind === 'organization'
+            ? await orgToken(t.orgA.id, t.orgA.ownerId, { allProjects: true, scopes: EVERY_SCOPE })
+            : await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE });
+        const listed = await listTools(headers);
+        expect(listed.filter((x) => x.annotations?.readOnlyHint !== true).map((x) => x.name)).toEqual([]);
+
+        const before = await snapshot(t.orgA.id);
+        const target: Target = { p: t.A1, org: t.orgA };
+        for (const name of writeTools) {
+          const r = await call(headers, name, TOOLS[name].args(target));
+          expect(r.isError, `${name} must fail for a read-only token`).toBe(true);
+        }
+        expect(await snapshot(t.orgA.id)).toBe(before);
+      });
+    }
+
+    it('the arguments of the table are valid: a full personal token succeeds on every write tool', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES });
+      const target: Target = { p: t.A1, org: t.orgA };
+      for (const name of writeTools) {
+        const r = await call(headers, name, TOOLS[name].args(target));
+        expect(r.isError, `${name} control: ${r.text.slice(0, 300)}`).toBe(false);
+      }
+    });
+  });
+
+  describe('a full project API key, on every tool', () => {
+    it('lists exactly the tools of logs, traces, alerts and metrics, and no write tool', async () => {
+      const t = await seedTenants();
+      const tools = await listTools({ 'x-api-key': t.A1.apiKey });
+      const expected = Object.entries(TOOLS)
+        .filter(([, s]) => !s.write && (s.scope === 'always' || API_KEY_KINDS.includes(s.scope)))
+        .map(([n]) => n)
+        .sort();
+      expect(tools.map((x) => x.name).sort()).toEqual(expected);
+      for (const tool of tools) expect(tool.annotations?.readOnlyHint, tool.name).toBe(true);
+    });
+
+    it('is refused by name on every write tool and on every tool of another data kind', async () => {
+      const t = await seedTenants();
+      const headers = { 'x-api-key': t.A1.apiKey };
+      const before = await snapshot(t.orgA.id);
+      const target: Target = { p: t.A1, org: t.orgA };
+      const refused = Object.entries(TOOLS).filter(
+        ([, s]) => s.write || s.scope === 'any-write' || (s.scope !== 'always' && !API_KEY_KINDS.includes(s.scope)),
+      );
+      expect(refused.length).toBeGreaterThan(writeTools.length);
+      for (const [name, spec] of refused) {
+        const r = await call(headers, name, spec.args(target));
+        expect(r.isError, `${name} must be refused to an API key`).toBe(true);
+        expectNoMarkers(r.text, [...t.A1.markers.filter((m) => m !== t.A1.id), ...t.orgA.orgWideMarkers]);
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
+    });
+  });
+
+  describe('secrets', () => {
+    it('no read tool of a full-power token shows a webhook, routing key, monitor credential or member email', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, { scopes: EVERY_SCOPE, writeScopes: WRITABLE_SCOPES });
+      const target: Target = { p: t.A1, org: t.orgA };
+      const texts: string[] = [];
+      for (const [name, spec] of Object.entries(TOOLS)) {
+        if (spec.write) continue;
+        const r = await call(headers, name, spec.args(target));
+        texts.push(r.text);
+        // Control: the tools do answer here, so an empty answer cannot pass for "no secrets".
+        expect(r.isError, `${name}: ${r.text.slice(0, 300)}`).toBe(false);
+      }
+      const joined = texts.join('\n');
+      for (const secret of SECRETS) expect(joined, `leaked ${secret}`).not.toContain(secret);
+      // The seeded items really came back (names, not their secrets).
+      for (const shown of [
+        `ZZMON${t.A1.key}`, `ZZCHANAHOOK`, `ZZCHANAPD`, `ZZMemberNameA`, `ZZSIGMAA`, `ZZERR${t.A1.key}`,
+        `ZZINC${t.A1.key}`, `ZZDASH${t.A1.key}`, `ZZSTATUS${t.A1.key}`, `ZZMAINT${t.A1.key}`, `ZZHOST${t.A1.key}`,
+      ]) {
+        expect(joined, `${shown} should be listed`).toContain(shown);
+      }
+      expect(joined).toContain(`zzmonhost${t.A1.key}.example.org`.toLowerCase());
     });
   });
 });

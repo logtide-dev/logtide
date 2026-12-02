@@ -18,7 +18,7 @@
   <PageHeader
     title="Access tokens"
     appliesTo="organization"
-    description="Tokens that let AI agents read this organization's logs, traces and alerts through the MCP endpoint."
+    description="Tokens that let AI agents read, and optionally change, this organization's data through the MCP endpoint."
   />
 
   {#if !$currentOrganization}
