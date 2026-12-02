@@ -517,6 +517,13 @@ describe('project scope: metrics panels', () => {
     expect(fetchMetricsPanelData).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects a soft-deleted project of the organization at read time', async () => {
+    const { db } = await import('../../../database/index.js');
+    await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', projectA).execute();
+    await expect(fetchPanelData(metricsConfig([projectA]), ctx())).rejects.toThrow(/does not belong/);
+    expect(fetchMetricsPanelData).not.toHaveBeenCalled();
+  });
+
   it('rejects a foreign project id in any query slot without calling the query service', async () => {
     await expect(fetchPanelData(metricsConfig([projectA, foreignProject]), ctx())).rejects.toThrow(
       /does not belong/,

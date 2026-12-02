@@ -1,5 +1,6 @@
 import { isProjectVariable, type CustomDashboard, type DashboardVariable, type PanelInstance, type SavedSearch } from '@logtide/shared';
 import { reachableProjectIds, type McpAccessContext } from '../access-context.js';
+import { panelProjectIds } from '../../custom-dashboards/panel-projects.js';
 
 /** Dashboard without its definition (list responses). */
 export function viewDashboardSummary(d: CustomDashboard, creatorName: string | null) {
@@ -14,17 +15,6 @@ export function viewDashboardSummary(d: CustomDashboard, creatorName: string | n
     panelCount: d.panels.length,
     updatedAt: d.updatedAt,
   };
-}
-
-/** Project ids a panel config points at: its projectId and the projectIds of a metrics query. */
-export function panelProjectIds(config: unknown): string[] {
-  const c = (config ?? {}) as { projectId?: unknown; query?: { projectIds?: unknown } };
-  const ids: string[] = [];
-  if (typeof c.projectId === 'string') ids.push(c.projectId);
-  if (Array.isArray(c.query?.projectIds)) {
-    for (const id of c.query.projectIds) if (typeof id === 'string') ids.push(id);
-  }
-  return ids;
 }
 
 /**

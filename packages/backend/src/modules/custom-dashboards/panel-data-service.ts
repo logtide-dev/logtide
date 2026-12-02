@@ -1399,6 +1399,7 @@ async function ensureProjectInOrg(
     .select('id')
     .where('id', '=', projectId)
     .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
   if (!row) {
     throw new Error('Panel projectId does not belong to the requesting organization');

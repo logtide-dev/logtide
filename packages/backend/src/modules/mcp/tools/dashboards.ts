@@ -6,6 +6,7 @@ import { customDashboardsService } from '../../custom-dashboards/service.js';
 import { savedSearchesService } from '../../saved-searches/service.js';
 import { createSavedSearchChecked } from '../../saved-searches/commands.js';
 import { createWithinLimit } from '../../custom-dashboards/create-limit.js';
+import { panelProjectIds } from '../../custom-dashboards/panel-projects.js';
 import { panelConfigSchema, panelRegistry } from '../../custom-dashboards/panel-registry.js';
 import {
   McpToolError,
@@ -22,7 +23,6 @@ import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../wr
 import { asToolError, inOrganization, organizationIdArg, runTool } from '../output.js';
 import {
   isSavedSearchReachable,
-  panelProjectIds,
   viewPanel,
   viewDashboardDetail,
   viewDashboardSummary,

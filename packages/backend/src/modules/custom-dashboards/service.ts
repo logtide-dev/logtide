@@ -25,6 +25,7 @@ import {
 import { assertPanelVariableRefs, dashboardVariablesSchema } from './variables.js';
 import { buildTemplateYaml } from './templates.js';
 import { projectBelongsToOrg } from './options-service.js';
+import { panelProjectIds } from './panel-projects.js';
 
 interface DashboardRow {
   id: string;
@@ -136,16 +137,17 @@ export class CustomDashboardsService {
     return dashboardVariablesSchema.parse(variables) as DashboardVariable[];
   }
 
-  /** Every project a metrics panel queries must belong to the organization. */
-  private async assertMetricsProjectsInOrg(
+  /**
+   * Every project any panel points at (its projectId, or the projectIds of a
+   * metrics query) must be a live project of the organization.
+   */
+  private async assertPanelProjectsInOrg(
     panels: PanelInstance[],
     organizationId: string
   ): Promise<void> {
     const ids = new Set<string>();
     for (const p of panels) {
-      if (p.config.type === 'metrics') {
-        for (const id of p.config.query.projectIds ?? []) ids.add(id);
-      }
+      for (const id of panelProjectIds(p.config)) ids.add(id);
     }
     if (ids.size === 0) return;
     const rows = await db
@@ -270,7 +272,7 @@ export class CustomDashboardsService {
     await this.assertProjectInOrg(input.projectId, input.organizationId);
     const variables = this.validateVariables(input.variables ?? []);
     const panels = this.validatePanels(input.panels ?? [], variables);
-    await this.assertMetricsProjectsInOrg(panels, input.organizationId);
+    await this.assertPanelProjectsInOrg(panels, input.organizationId);
 
     const row = await db
       .insertInto('custom_dashboards')
@@ -348,7 +350,7 @@ export class CustomDashboardsService {
       const variables = this.validateVariables(input.variables ?? existing!.variables);
       const panels = this.validatePanels(input.panels ?? existing!.panels, variables);
       if (input.panels !== undefined) {
-        await this.assertMetricsProjectsInOrg(panels, organizationId);
+        await this.assertPanelProjectsInOrg(panels, organizationId);
       }
       // schema_version is bumped below, so the (possibly migrated) panels must
       // always be written with it, even when only variables changed.
@@ -708,7 +710,7 @@ export class CustomDashboardsService {
     }
 
     if (config.type === 'metrics') {
-      await this.assertMetricsProjectsInOrg(
+      await this.assertPanelProjectsInOrg(
         [{ id: 'new', layout: { x: 0, y: 0, w: 1, h: 1 }, config }],
         organizationId
       );

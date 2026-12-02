@@ -1039,3 +1039,111 @@ panels: []
     expect(await dashboardCount(ctx.organization.id)).toBe(0);
   });
 });
+
+describe('panel project references must belong to the organization', () => {
+  async function dashboardCount(orgId: string) {
+    const { db } = await import('../../../database/index.js');
+    const row = await db
+      .selectFrom('custom_dashboards')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', orgId)
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
+  }
+
+  const send = (method: 'POST' | 'PUT', url: string, payload: Record<string, unknown>) =>
+    app.inject({ method, url, headers: authHeaders(authToken), payload });
+
+  const panelFor = (projectId: string) => ({ ...makePanel('p-foreign'), config: { ...makePanel().config, projectId } });
+
+  it('create refuses a non-metrics panel pointing at a foreign project, writing nothing', async () => {
+    const other = await createTestContext();
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Leaky',
+      panels: [panelFor(other.project.id)],
+    });
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('create refuses a panel pointing at a soft-deleted project of the organization', async () => {
+    const { db } = await import('../../../database/index.js');
+    await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', ctx.project.id).execute();
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Gone',
+      panels: [panelFor(ctx.project.id)],
+    });
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('create accepts a panel pointing at a project of the organization', async () => {
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Fine',
+      panels: [panelFor(ctx.project.id)],
+    });
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('update refuses a non-metrics panel pointing at a foreign project and keeps the old panels', async () => {
+    const other = await createTestContext();
+    const created = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Keep',
+      panels: [makePanel()],
+    });
+    const { dashboard } = JSON.parse(created.payload);
+    const res = await send('PUT', `/api/v1/dashboards/${dashboard.id}?organizationId=${ctx.organization.id}`, {
+      panels: [panelFor(other.project.id)],
+    });
+    expect(res.statusCode).toBe(400);
+    const { db } = await import('../../../database/index.js');
+    const row = await db.selectFrom('custom_dashboards').select('panels').where('id', '=', dashboard.id).executeTakeFirstOrThrow();
+    expect(JSON.stringify(row.panels)).not.toContain(other.project.id);
+  });
+
+  it('import-yaml refuses a non-metrics panel pointing at a foreign project, writing nothing', async () => {
+    const other = await createTestContext();
+    const yaml = [
+      'name: Imported',
+      'schema_version: 1',
+      'panels:',
+      '  - id: p1',
+      '    layout: { x: 0, y: 0, w: 4, h: 3 }',
+      '    config:',
+      '      type: time_series',
+      '      title: Logs',
+      '      source: logs',
+      `      projectId: ${other.project.id}`,
+      '      interval: 24h',
+      '      levels: [info]',
+      '      service: null',
+      '',
+    ].join('\n');
+    const res = await send('POST', '/api/v1/dashboards/import-yaml', { organizationId: ctx.organization.id, yaml });
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('duplicate refuses a stored dashboard whose panel points at a foreign project', async () => {
+    const { db } = await import('../../../database/index.js');
+    const other = await createTestContext();
+    const src = await db
+      .insertInto('custom_dashboards')
+      .values({
+        organization_id: ctx.organization.id,
+        created_by: ctx.user.id,
+        name: 'Legacy',
+        schema_version: 2,
+        panels: JSON.stringify([panelFor(other.project.id)]) as never,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const res = await send('POST', `/api/v1/dashboards/${src.id}/duplicate?organizationId=${ctx.organization.id}`, {});
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(1);
+  });
+});
