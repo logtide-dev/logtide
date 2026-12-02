@@ -1,0 +1,237 @@
+import type {
+  DashboardStats,
+  DetectionEvent,
+  DetectionPackWithStatus,
+  IncidentComment,
+  IncidentHistoryEntry,
+  IncidentListItem,
+  SigmaRuleDetail,
+  SigmaRuleListItem,
+} from '@logtide/shared';
+import type { McpAccessContext } from '../access-context.js';
+import { truncateLog } from '../output.js';
+
+export const MAX_MATCHED_FIELD_CHARS = 500;
+const MAX_MATCHED_FIELDS = 30;
+const MAX_TEXT_CHARS = 2000;
+const MAX_COMMENT_CHARS = 1000;
+const MAX_HISTORY_VALUE_CHARS = 200;
+const MAX_IPS = 20;
+export const MAX_YAML_CHARS = 20000;
+
+function iso(value: Date | string | null | undefined): string | null {
+  return value ? new Date(value).toISOString() : null;
+}
+
+function cut(value: string | null, max: number): string | null {
+  if (value === null) return null;
+  return value.length > max
+    ? `${value.slice(0, max)} ...[truncated, ${(value.length - max).toLocaleString('en-US')} more chars]`
+    : value;
+}
+
+/** Whether a project scoped (or project-less) row of an organization is inside what this context reaches. */
+export function isRowReachable(
+  ctx: McpAccessContext,
+  row: { organizationId: string; projectId: string | null },
+): boolean {
+  if (row.projectId === null) return ctx.fullOrganizations.has(row.organizationId);
+  return ctx.projects.some((p) => p.id === row.projectId && p.organizationId === row.organizationId);
+}
+
+function pickFields(source: unknown, keys: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (source === null || typeof source !== 'object') return out;
+  const record = source as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') out[key] = value;
+    else if (value === null) out[key] = null;
+  }
+  return out;
+}
+
+/** Per IP records of the enrichment, through a field allowlist and a cap on the IP count. */
+function viewIpRecords(value: Record<string, unknown> | null, keys: string[]): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  for (const [ip, record] of Object.entries(value).slice(0, MAX_IPS)) out[ip] = pickFields(record, keys);
+  return out;
+}
+
+export function viewIncidentSummary(i: IncidentListItem) {
+  return {
+    id: i.id,
+    title: i.title,
+    severity: i.severity,
+    status: i.status,
+    source: i.source,
+    projectId: i.projectId,
+    projectName: i.project?.name ?? null,
+    assigneeName: i.assignee?.name ?? null,
+    detectionCount: i.detectionCount,
+    affectedServices: i.affectedServices,
+    mitreTactics: i.mitreTactics,
+    mitreTechniques: i.mitreTechniques,
+    sourceRef: i.sourceRef ? { kind: i.sourceRef.kind, id: i.sourceRef.id, name: i.sourceRef.name } : null,
+    lastEventAt: iso(i.lastEventAt),
+    createdAt: iso(i.createdAt),
+    resolvedAt: iso(i.resolvedAt),
+  };
+}
+
+export function viewIncidentDetail(i: IncidentListItem) {
+  return {
+    ...viewIncidentSummary(i),
+    description: cut(i.description, MAX_TEXT_CHARS),
+    traceId: i.traceId,
+    timeWindowStart: iso(i.timeWindowStart),
+    timeWindowEnd: iso(i.timeWindowEnd),
+    acknowledgedAt: iso(i.acknowledgedAt),
+    ipReputation: viewIpRecords(i.ipReputation, [
+      'ip',
+      'reputation',
+      'abuseConfidenceScore',
+      'country',
+      'isp',
+      'usageType',
+      'source',
+    ]),
+    geoData: viewIpRecords(i.geoData, ['ip', 'country', 'countryCode', 'city', 'timezone', 'source']),
+    updatedAt: iso(i.updatedAt),
+  };
+}
+
+export function viewIncidentComment(c: IncidentComment) {
+  return {
+    id: c.id,
+    authorName: c.userName ?? null,
+    comment: cut(c.comment, MAX_COMMENT_CHARS),
+    edited: c.edited,
+    createdAt: iso(c.createdAt),
+  };
+}
+
+export function viewIncidentHistory(h: IncidentHistoryEntry) {
+  // Assignment values are user ids or emails, so only the fact of the change is shown.
+  const hideValues = h.action === 'assignment_change';
+  const reason = h.metadata && typeof h.metadata.reason === 'string' ? h.metadata.reason : null;
+  return {
+    id: h.id,
+    action: h.action,
+    fieldName: h.fieldName,
+    oldValue: hideValues ? null : cut(h.oldValue, MAX_HISTORY_VALUE_CHARS),
+    newValue: hideValues ? null : cut(h.newValue, MAX_HISTORY_VALUE_CHARS),
+    reason,
+    actorName: h.userName ?? null,
+    createdAt: iso(h.createdAt),
+  };
+}
+
+function viewMatchedFields(fields: Record<string, unknown> | null) {
+  if (!fields || typeof fields !== 'object') return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields).slice(0, MAX_MATCHED_FIELDS)) {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    if (text === undefined) continue;
+    out[key] =
+      text.length > MAX_MATCHED_FIELD_CHARS ? `${text.slice(0, MAX_MATCHED_FIELD_CHARS)} ...[truncated]` : value;
+  }
+  return out;
+}
+
+/** A detection with the raw log content bounded; the log itself is reachable through get_log. */
+export function viewDetection(d: DetectionEvent) {
+  return {
+    id: d.id,
+    time: iso(d.time),
+    projectId: d.projectId,
+    sigmaRuleId: d.sigmaRuleId,
+    logId: d.logId,
+    severity: d.severity,
+    category: d.category,
+    ruleTitle: d.ruleTitle,
+    ruleDescription: cut(d.ruleDescription, 500),
+    mitreTactics: d.mitreTactics,
+    mitreTechniques: d.mitreTechniques,
+    service: d.service,
+    logLevel: d.logLevel,
+    logMessage: truncateLog({ message: d.logMessage ?? '' }).message,
+    traceId: d.traceId,
+    incidentId: d.incidentId,
+    matchedFields: viewMatchedFields(d.matchedFields),
+  };
+}
+
+export function viewSigmaRuleSummary(r: SigmaRuleListItem) {
+  return {
+    id: r.id,
+    projectId: r.projectId,
+    sigmaId: r.sigmaId,
+    title: r.title,
+    description: cut(r.description, 500),
+    level: r.level,
+    status: r.status,
+    enabled: r.enabled,
+    source: r.source,
+    packId: r.packId,
+    tags: r.tags,
+    mitreTactics: r.mitreTactics,
+    mitreTechniques: r.mitreTechniques,
+    hits7d: r.hits7d,
+    lastFiredAt: r.lastFiredAt,
+    exceptionCount: r.exceptionCount,
+    conversionStatus: r.conversionStatus,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+}
+
+/** Rule with its YAML. Never carries webhookUrl, emailRecipients or the linked alert rule. */
+export function viewSigmaRuleDetail(r: SigmaRuleDetail) {
+  const yamlTooLong = r.yaml.length > MAX_YAML_CHARS;
+  return {
+    ...viewSigmaRuleSummary(r),
+    author: r.author,
+    logsource: r.logsource,
+    yaml: yamlTooLong ? r.yaml.slice(0, MAX_YAML_CHARS) : r.yaml,
+    yamlTruncated: yamlTooLong,
+    yamlReconstructed: r.yamlReconstructed,
+    conversionNotes: cut(r.conversionNotes, 500),
+  };
+}
+
+export function viewSecurityOverview(s: DashboardStats) {
+  return {
+    totalDetections: s.totalDetections,
+    totalIncidents: s.totalIncidents,
+    openIncidents: s.openIncidents,
+    criticalIncidents: s.criticalIncidents,
+    severityDistribution: s.severityDistribution,
+    topThreats: s.topThreats.slice(0, 10).map((t) => ({
+      ruleId: t.ruleId,
+      ruleTitle: t.ruleTitle,
+      count: t.count,
+      severity: t.severity,
+      mitreTactics: t.mitreTactics,
+      mitreTechniques: t.mitreTechniques,
+    })),
+    affectedServices: s.affectedServices.slice(0, 10),
+    mitreHeatmap: s.mitreHeatmap.slice(0, 20),
+    timeline: s.timeline.map((b) => ({ timestamp: iso(b.timestamp), count: b.count })),
+  };
+}
+
+/** Pack with its activation state. Thresholds and notification choices stay out. */
+export function viewDetectionPack(p: DetectionPackWithStatus) {
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    category: p.category,
+    ruleCount: p.rules.length,
+    enabled: p.enabled,
+    activatedAt: p.activatedAt,
+    generatedRulesCount: p.generatedRulesCount,
+  };
+}

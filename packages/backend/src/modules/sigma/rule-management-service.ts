@@ -17,6 +17,14 @@ export interface SigmaRuleListResult {
   pageSize: number;
 }
 
+/** List query plus options only server side callers (MCP) use. */
+export type SigmaRuleListOptions = SigmaRuleListQuery & {
+  /** With projectId: only that project's own rules, not the organization-wide ones. */
+  excludeOrgWide?: boolean;
+  /** Row offset; overrides the page based offset. */
+  offset?: number;
+};
+
 export type BulkAction = 'enable' | 'disable' | 'delete';
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -85,7 +93,7 @@ const LEVEL_RANK_SQL = sql`CASE sigma_rules.level
  */
 export class RuleManagementService {
   /** Optional filters shared by the page query and the count query (the org filter is applied by callers). */
-  private applyFilters(qb: any, q: SigmaRuleListQuery): any {
+  private applyFilters(qb: any, q: SigmaRuleListOptions): any {
     let query = qb;
 
     const search = q.search?.trim().slice(0, MAX_SEARCH_LENGTH);
@@ -102,7 +110,9 @@ export class RuleManagementService {
     }
     if (q.category?.length) query = query.where('sigma_rules.category', 'in', q.category);
     if (q.enabled !== undefined) query = query.where('sigma_rules.enabled', '=', q.enabled);
-    if (q.projectId) {
+    if (q.projectId && q.excludeOrgWide) {
+      query = query.where('sigma_rules.project_id', '=', q.projectId);
+    } else if (q.projectId) {
       // Org-wide rules (no project) apply to every project.
       query = query.where((eb: any) =>
         eb.or([
@@ -123,7 +133,7 @@ export class RuleManagementService {
     return query;
   }
 
-  async list(q: SigmaRuleListQuery): Promise<SigmaRuleListResult> {
+  async list(q: SigmaRuleListOptions): Promise<SigmaRuleListResult> {
     const paged = q.page !== undefined || q.pageSize !== undefined;
     const pageSize = paged
       ? Math.min(Math.max(q.pageSize ?? DEFAULT_PAGE_SIZE, 1), MAX_PAGE_SIZE)
@@ -172,7 +182,7 @@ export class RuleManagementService {
     }
     query = query.orderBy('sigma_rules.id', 'asc');
 
-    if (paged) query = query.limit(pageSize).offset((page - 1) * pageSize);
+    if (paged) query = query.limit(pageSize).offset(q.offset ?? (page - 1) * pageSize);
 
     const rows: any[] = await query.execute();
     const ids = rows.map((r) => r.id as string);
