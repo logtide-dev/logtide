@@ -22,6 +22,7 @@ const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/j
 const ALL_TOOLS = [
   'list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors',
   'search_traces', 'get_trace', 'list_alert_rules', 'get_alert_history',
+  'list_metrics', 'get_metric_labels', 'query_metric', 'metrics_overview',
 ];
 const LOG_TOOLS = ['list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors'];
 
@@ -128,7 +129,7 @@ describe('POST /mcp', () => {
       expect(body.result.serverInfo.name).toBe('logtide');
     });
 
-    it('lists all ten tools for a full key', async () => {
+    it('lists every tool for a full key', async () => {
       const ctx = await createTestContext();
       const body = await rpc(keyHeaders(ctx.apiKey.plainKey), 'tools/list');
       expect(body.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([...ALL_TOOLS].sort());
