@@ -64,6 +64,7 @@
     { value: 'read', label: 'Read' },
     { value: 'write', label: 'Read and write' },
   ];
+  const READ_ONLY_HINT = 'This data kind is read-only';
   const WRITE_WARNING = 'This token can change data in LogTide. Give it only to agents you trust.';
 
   const canWrite = (scope: AccessTokenScope) =>
@@ -387,14 +388,18 @@
 
         <fieldset class="space-y-2">
           <legend class="text-sm font-medium leading-none">Data kinds</legend>
+          <span id="access-token-read-only-hint" class="sr-only">{READ_ONLY_HINT}</span>
           <div class="divide-y divide-border rounded-md border border-input">
             {#each ACCESS_TOKEN_SCOPES as scope (scope)}
-              <div class="flex items-center justify-between gap-3 px-3 py-2">
+              <div class="flex flex-col gap-1.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                 <span class="text-sm">{SCOPE_LABELS[scope]}</span>
-                <div class="flex items-center gap-3" role="radiogroup" aria-label={SCOPE_LABELS[scope]}>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1" role="radiogroup" aria-label={SCOPE_LABELS[scope]}>
                   {#each MODE_OPTIONS as opt (opt.value)}
                     {@const unavailable = opt.value === 'write' && !canWrite(scope)}
-                    <label class="flex items-center gap-1.5 text-xs {unavailable ? 'text-muted-foreground opacity-50' : ''}">
+                    <label
+                      class="flex items-center gap-1.5 whitespace-nowrap text-xs {unavailable ? 'text-muted-foreground opacity-50' : ''}"
+                      title={unavailable ? READ_ONLY_HINT : undefined}
+                    >
                       <input
                         type="radio"
                         name="access-token-scope-{scope}"
@@ -402,6 +407,7 @@
                         checked={modes[scope] === opt.value}
                         onchange={() => (modes[scope] = opt.value)}
                         disabled={submitting || unavailable}
+                        aria-describedby={unavailable ? 'access-token-read-only-hint' : undefined}
                       />
                       {opt.label}
                     </label>
@@ -504,7 +510,10 @@
         {/if}
         </div>
 
-        <DialogFooter class="border-t px-6 py-4">
+        <DialogFooter class="items-center border-t px-6 py-4">
+          {#if scopes.length === 0}
+            <p class="text-xs text-muted-foreground sm:mr-auto" role="status">Select at least one data kind</p>
+          {/if}
           <Button type="button" variant="outline" onclick={closeDialog} disabled={submitting}>Cancel</Button>
           <Button type="submit" disabled={!canSubmit} class="gap-2">
             {#if submitting}

@@ -192,6 +192,29 @@ describe('AccessTokenManager', () => {
     }
   });
 
+  it('explains why Read and write is unavailable for read-only kinds', async () => {
+    const dialog = await openDialog();
+    const radio = within(group(dialog, 'Logs')).getByRole('radio', { name: 'Read and write' });
+    expect(radio.closest('label')).toHaveAttribute('title', 'This data kind is read-only');
+    const hintId = radio.getAttribute('aria-describedby');
+    expect(hintId).toBeTruthy();
+    expect(document.getElementById(hintId as string)).toHaveTextContent('This data kind is read-only');
+    const writable = within(group(dialog, 'Alerts')).getByRole('radio', { name: 'Read and write' });
+    expect(writable).not.toHaveAttribute('aria-describedby');
+    expect(writable.closest('label')).not.toHaveAttribute('title');
+  });
+
+  it('shows a message next to Create when every data kind is Off', async () => {
+    const dialog = await openDialog();
+    expect(within(dialog).queryByText('Select at least one data kind')).not.toBeInTheDocument();
+    await pick(dialog, 'Logs', 'Off');
+    await pick(dialog, 'Traces', 'Off');
+    await pick(dialog, 'Alerts', 'Off');
+    expect(within(dialog).getByText('Select at least one data kind')).toBeInTheDocument();
+    await pick(dialog, 'Logs', 'Read');
+    expect(within(dialog).queryByText('Select at least one data kind')).not.toBeInTheDocument();
+  });
+
   it('defaults to Logs, Traces and Alerts on Read', async () => {
     const dialog = await openDialog();
     for (const label of ['Logs', 'Traces', 'Alerts']) {
