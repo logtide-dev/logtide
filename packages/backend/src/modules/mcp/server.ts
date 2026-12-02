@@ -11,6 +11,7 @@ import { registerAlertTools } from './tools/alerts.js';
 import { registerMetricTools } from './tools/metrics.js';
 import { registerOrganizationTools } from './tools/organization.js';
 import { registerErrorTools } from './tools/errors.js';
+import { registerSessionTools } from './tools/sessions.js';
 
 const packageVersion: string = JSON.parse(
   readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../package.json'), 'utf-8'),
@@ -37,5 +38,6 @@ export function buildMcpServer(ctx: McpAccessContext, base: RequestContext): Mcp
   registerMetricTools(server, ctx, base);
   registerOrganizationTools(server, ctx, base);
   registerErrorTools(server, ctx, base);
+  registerSessionTools(server, ctx, base);
   return server;
 }
