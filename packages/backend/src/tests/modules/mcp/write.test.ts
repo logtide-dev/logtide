@@ -10,11 +10,15 @@ import {
 } from '../../../modules/mcp/write.js';
 import { createTestUser, createTestOrganization } from '../../helpers/index.js';
 
-function ctxOf(owner: McpAccessContext['owner'], credentialId = 'cred'): McpAccessContext {
+function ctxOf(
+  owner: McpAccessContext['owner'],
+  credentialId = 'cred',
+  orgIds: string[] = [],
+): McpAccessContext {
   return {
     credential: owner.type === 'api_key' ? 'api_key' : 'access_token',
     credentialId,
-    projects: [],
+    projects: orgIds.map((organizationId, i) => ({ id: `p${i}`, name: `p${i}`, organizationId })),
     scopes: new Set(),
     writeScopes: new Set(),
     owner,
@@ -24,13 +28,13 @@ function ctxOf(owner: McpAccessContext['owner'], credentialId = 'cred'): McpAcce
 
 describe('resolveActor', () => {
   it('gives an organization token admin without a user', async () => {
-    const actor = await resolveActor(ctxOf({ type: 'organization', organizationId: 'o1' }), 'o1');
+    const actor = await resolveActor(ctxOf({ type: 'organization', organizationId: 'o1' }, 'cred', ['o1']), 'o1');
     expect(actor).toEqual({ userId: null, role: 'admin' });
   });
 
   it('rejects an organization token for another organization', async () => {
     await expect(
-      resolveActor(ctxOf({ type: 'organization', organizationId: 'o1' }), 'o2'),
+      resolveActor(ctxOf({ type: 'organization', organizationId: 'o1' }, 'cred', ['o1']), 'o2'),
     ).rejects.toThrow('Organization not found or not accessible');
   });
 
@@ -42,7 +46,7 @@ describe('resolveActor', () => {
       .insertInto('organization_members')
       .values({ organization_id: org.id, user_id: member.id, role: 'member' })
       .execute();
-    const ctx = ctxOf({ type: 'user', userId: member.id });
+    const ctx = ctxOf({ type: 'user', userId: member.id }, 'cred', [org.id]);
     expect(await resolveActor(ctx, org.id)).toEqual({ userId: member.id, role: 'member' });
 
     await db
@@ -53,7 +57,7 @@ describe('resolveActor', () => {
       .execute();
     expect(await resolveActor(ctx, org.id)).toEqual({ userId: member.id, role: 'admin' });
 
-    expect(await resolveActor(ctxOf({ type: 'user', userId: owner.id }), org.id)).toEqual({
+    expect(await resolveActor(ctxOf({ type: 'user', userId: owner.id }, 'cred', [org.id]), org.id)).toEqual({
       userId: owner.id,
       role: 'owner',
     });
@@ -63,12 +67,23 @@ describe('resolveActor', () => {
     const owner = await createTestUser();
     const member = await createTestUser();
     const org = await createTestOrganization({ ownerId: owner.id });
-    const ctx = ctxOf({ type: 'user', userId: member.id });
+    const ctx = ctxOf({ type: 'user', userId: member.id }, 'cred', [org.id]);
     await expect(resolveActor(ctx, org.id)).rejects.toThrow('Organization not found or not accessible');
   });
 
+  it('rejects an organization the token does not reach even if the user is admin there', async () => {
+    const user = await createTestUser();
+    const orgA = await createTestOrganization({ ownerId: user.id });
+    const orgB = await createTestOrganization({ ownerId: user.id });
+    await db.updateTable('organization_members').set({ role: 'admin' })
+      .where('organization_id', '=', orgB.id).where('user_id', '=', user.id).execute();
+    const ctx = ctxOf({ type: 'user', userId: user.id }, 'cred', [orgA.id]);
+    expect((await resolveActor(ctx, orgA.id)).userId).toBe(user.id);
+    await expect(resolveActor(ctx, orgB.id)).rejects.toThrow('Organization not found or not accessible');
+  });
+
   it('never resolves an actor for an API key', async () => {
-    await expect(resolveActor(ctxOf({ type: 'api_key' }), 'o1')).rejects.toThrow(McpToolError);
+    await expect(resolveActor(ctxOf({ type: 'api_key' }, 'cred', ['o1']), 'o1')).rejects.toThrow(McpToolError);
   });
 });
 

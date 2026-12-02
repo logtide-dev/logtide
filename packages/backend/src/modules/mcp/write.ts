@@ -12,6 +12,9 @@ export interface McpActor {
 
 /** Who acts for this credential in an organization. Membership is read live on every call. */
 export async function resolveActor(ctx: McpAccessContext, organizationId: string): Promise<McpActor> {
+  if (!ctx.projects.some((p) => p.organizationId === organizationId)) {
+    throw new McpToolError('Organization not found or not accessible');
+  }
   const owner = ctx.owner;
   if (owner.type === 'organization') {
     if (owner.organizationId !== organizationId) throw new McpToolError('Organization not found or not accessible');
