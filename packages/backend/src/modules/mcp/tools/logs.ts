@@ -5,6 +5,8 @@ import { queryService, LogNotFoundError } from '../../query/service.js';
 import { LogQueryError } from '../../query/build-log-filter.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { inProject, MAX_RANGE_MS, runTool, truncateLog } from '../output.js';
+import { correlationService } from '../../correlation/service.js';
+import { acquireWaitSlot, waitForLogs } from '../wait-for-logs.js';
 
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -189,6 +191,85 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         const range = resolveTimeRange(args.from, args.to);
         return {
           errors: await inProject(base, project, () => queryService.getTopErrors(project.id, args.limit, range.from, range.to)),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'wait_for_logs',
+    {
+      description:
+        'Wait for new logs of a project to arrive, up to timeoutSeconds. Returns as soon as at least one log matching the filter ' +
+        'is ingested (collecting for up to 0.5 seconds more to batch a burst), or { logs: [], timedOut: true }. ' +
+        'Only logs ingested after the call starts are returned. At most 2 waits run at once per credential.',
+      inputSchema: {
+        projectId: projectIdArg,
+        service: z.string().optional().describe('Only logs of this service name.'),
+        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
+        q: z.string().optional().describe('LogTide query language expression, for example: timeout AND service:api.'),
+        timeoutSeconds: z.number().int().min(1).max(30).default(10).describe('How long to wait, 1 to 30 seconds. Default 10.'),
+        limit: z.number().int().min(1).max(50).default(20).describe('Maximum logs returned, 1 to 50. Default 20.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args, extra) =>
+      runTool('wait_for_logs', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const release = acquireWaitSlot(ctx.credentialId);
+        try {
+          const result = await waitForLogs({
+            projectId: project.id,
+            organizationId: project.organizationId,
+            filter: { service: args.service, level: args.level, q: args.q },
+            timeoutMs: args.timeoutSeconds * 1000,
+            limit: args.limit,
+            signal: extra?.signal,
+            run: (fn) => inProject(base, project, fn),
+          });
+          return { logs: result.logs.map(truncateLog), timedOut: result.timedOut };
+        } catch (err) {
+          if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
+          throw err;
+        } finally {
+          release();
+        }
+      }),
+  );
+
+  server.registerTool(
+    'find_correlated_logs',
+    {
+      description:
+        'Find logs of a project that share an identifier (trace id, request id, user id, UUID and similar values LogTide extracts from logs) ' +
+        'within a window around a reference time. Rows are ordered oldest first and may be shortened like in search_logs.',
+      inputSchema: {
+        projectId: projectIdArg,
+        identifier: z.string().min(1).max(500).describe('The identifier value to correlate on.'),
+        referenceTime: isoDate.optional().describe('Center of the window, ISO 8601. Defaults to now.'),
+        windowMinutes: z.number().int().min(1).max(120).default(15).describe('Minutes before and after the reference time, 1 to 120. Default 15.'),
+        limit: z.number().int().min(1).max(100).default(50).describe('Maximum logs returned, 1 to 100. Default 50.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('find_correlated_logs', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const result = await inProject(base, project, () =>
+          correlationService.findCorrelatedLogs({
+            projectId: project.id,
+            identifierValue: args.identifier,
+            referenceTime: args.referenceTime ? new Date(args.referenceTime) : undefined,
+            timeWindowMinutes: args.windowMinutes,
+            limit: args.limit,
+          }),
+        );
+        return {
+          identifier: result.identifier,
+          total: result.total,
+          timeWindow: result.timeWindow,
+          logs: result.logs.map(truncateLog),
         };
       }),
   );

@@ -23,8 +23,9 @@ const ALL_TOOLS = [
   'list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors',
   'search_traces', 'get_trace', 'list_alert_rules', 'get_alert_history',
   'list_metrics', 'get_metric_labels', 'query_metric', 'metrics_overview',
+  'wait_for_logs', 'find_correlated_logs',
 ];
-const LOG_TOOLS = ['list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors'];
+const LOG_TOOLS = ['list_projects', 'search_logs', 'get_log', 'get_log_context', 'list_services', 'top_errors', 'wait_for_logs', 'find_correlated_logs'];
 
 describe('POST /mcp', () => {
   let app: FastifyInstance;
