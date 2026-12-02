@@ -24,6 +24,7 @@ import {
 } from './panel-registry.js';
 import { assertPanelVariableRefs, dashboardVariablesSchema } from './variables.js';
 import { buildTemplateYaml } from './templates.js';
+import { projectBelongsToOrg } from './options-service.js';
 
 interface DashboardRow {
   id: string;
@@ -250,7 +251,23 @@ export class CustomDashboardsService {
     return row ? this.mapRow(row as unknown as DashboardRow) : null;
   }
 
+  /**
+   * A dashboard (or a request to create one from a template) may only be
+   * attached to a live project of its own organization. REST and the MCP tools
+   * both reach dashboards through this service, so the check lives here.
+   */
+  private async assertProjectInOrg(
+    projectId: string | null | undefined,
+    organizationId: string
+  ): Promise<void> {
+    if (!projectId) return;
+    if (!(await projectBelongsToOrg(projectId, organizationId))) {
+      throw new Error('Project does not belong to the organization');
+    }
+  }
+
   async create(input: CreateDashboardInput, userId: string): Promise<CustomDashboard> {
+    await this.assertProjectInOrg(input.projectId, input.organizationId);
     const variables = this.validateVariables(input.variables ?? []);
     const panels = this.validatePanels(input.panels ?? [], variables);
     await this.assertMetricsProjectsInOrg(panels, input.organizationId);
@@ -759,17 +776,7 @@ export class CustomDashboardsService {
       throw new Error('Template not found');
     }
 
-    if (opts.projectId) {
-      const project = await db
-        .selectFrom('projects')
-        .select('id')
-        .where('id', '=', opts.projectId)
-        .where('organization_id', '=', organizationId)
-        .executeTakeFirst();
-      if (!project) {
-        throw new Error('Project does not belong to the organization');
-      }
-    }
+    await this.assertProjectInOrg(opts.projectId, organizationId);
 
     return this.importYaml(yamlText, organizationId, userId);
   }

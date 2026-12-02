@@ -933,3 +933,109 @@ describe('POST /api/v1/dashboards/from-template', () => {
     expect(res.statusCode).toBe(403);
   });
 });
+
+describe('dashboard project must belong to the organization', () => {
+  async function dashboardCount(orgId: string) {
+    const { db } = await import('../../../database/index.js');
+    const row = await db
+      .selectFrom('custom_dashboards')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', orgId)
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
+  }
+
+  const send = (method: 'POST' | 'PUT', url: string, payload: Record<string, unknown>) =>
+    app.inject({ method, url, headers: authHeaders(authToken), payload });
+
+  it('create refuses a project of another organization and writes nothing', async () => {
+    const other = await createTestContext();
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Sneaky',
+      projectId: other.project.id,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.payload).error).toContain('Project does not belong');
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('create refuses a soft-deleted project', async () => {
+    const { db } = await import('../../../database/index.js');
+    await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', ctx.project.id).execute();
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Gone',
+      projectId: ctx.project.id,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+
+  it('create still works for a project of the same organization', async () => {
+    const res = await send('POST', '/api/v1/dashboards', {
+      organizationId: ctx.organization.id,
+      name: 'Mine',
+      projectId: ctx.project.id,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(JSON.parse(res.payload).dashboard.projectId).toBe(ctx.project.id);
+  });
+
+  it('update cannot move a dashboard to a project of another organization', async () => {
+    const other = await createTestContext();
+    const created = await send('POST', '/api/v1/dashboards', { organizationId: ctx.organization.id, name: 'Stay' });
+    const { dashboard } = JSON.parse(created.payload);
+    await send('PUT', `/api/v1/dashboards/${dashboard.id}?organizationId=${ctx.organization.id}`, {
+      name: 'Stay 2',
+      projectId: other.project.id,
+    });
+    const { db } = await import('../../../database/index.js');
+    const row = await db.selectFrom('custom_dashboards').select('project_id').where('id', '=', dashboard.id).executeTakeFirstOrThrow();
+    expect(row.project_id).toBeNull();
+  });
+
+  it('duplicate refuses a source whose project is not in the organization, writing nothing', async () => {
+    const { db } = await import('../../../database/index.js');
+    const other = await createTestContext();
+    const src = await db
+      .insertInto('custom_dashboards')
+      .values({
+        organization_id: ctx.organization.id,
+        project_id: other.project.id,
+        created_by: ctx.user.id,
+        name: 'Legacy',
+        schema_version: 1,
+        panels: '[]' as never,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const res = await send('POST', `/api/v1/dashboards/${src.id}/duplicate?organizationId=${ctx.organization.id}`, {});
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(1);
+  });
+
+  it('import-yaml never attaches a project from the document', async () => {
+    const other = await createTestContext();
+    const yaml = `name: Imported
+project_id: ${other.project.id}
+projectId: ${other.project.id}
+schema_version: 1
+panels: []
+`;
+    const res = await send('POST', '/api/v1/dashboards/import-yaml', { organizationId: ctx.organization.id, yaml });
+    expect(res.statusCode).toBe(201);
+    expect(JSON.parse(res.payload).dashboard.projectId).toBeNull();
+  });
+
+  it('from-template refuses a project of another organization and writes nothing', async () => {
+    const other = await createTestContext();
+    const res = await send('POST', '/api/v1/dashboards/from-template', {
+      organizationId: ctx.organization.id,
+      templateId: 'service-health',
+      projectId: other.project.id,
+    });
+    expect(res.statusCode).toBe(400);
+    expect(await dashboardCount(ctx.organization.id)).toBe(0);
+  });
+});
