@@ -147,6 +147,10 @@ describe('MCP monitoring tools', () => {
     expect(redactTarget('example.com')).toBe('example.com');
     expect(redactTarget('https://%zz:secret@')).not.toContain('secret');
     expect(redactTarget(null)).toBeNull();
+    expect(redactTarget(['host secret', 'foo'].join(String.fromCharCode(10)))).toBe('host');
+    expect(redactTarget('my heartbeat token abc')).toBe('my');
+    expect(redactTarget('tok=abc/def xyz')).toBe('');
+    expect(redactTarget('a b')).not.toContain(' ');
   });
 
   it('lists the tools only with the monitoring scope, never for API keys', async () => {
@@ -246,6 +250,8 @@ describe('MCP monitoring tools', () => {
     expect(health.isError).toBe(false);
     expect(health.data.status).toBeDefined();
     expect(health.text).not.toContain('healthChannelIds');
+    expect(Object.keys(health.data).sort()).toEqual(['checks', 'issues', 'lastEventAt', 'silentEnabled', 'silentMinutes', 'status']);
+    expect(Object.keys(health.data.checks).sort()).toEqual(['piiRejected24h', 'receiving', 'revokedKey24h', 'skew']);
 
     const hosts = await call(headers, 'list_hardware_hosts', {});
     expect(hosts.data.hosts.map((h: { id: string }) => h.id)).toEqual([host]);

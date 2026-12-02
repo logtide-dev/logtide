@@ -39,7 +39,11 @@ export function redactTarget(target: string | null): string | null {
       // fall through to the bare host
     }
   }
-  return bareHost(target.replace(SCHEME_URL, ''));
+  // Free text (a heartbeat target can be any string) is cut at the first whitespace;
+  // what is left must still look like a host, else nothing is returned.
+  const word = target.trim().split(/\s/)[0] ?? '';
+  const host = bareHost(word.replace(SCHEME_URL, ''));
+  return /^[A-Za-z0-9._:\-[\]]+$/.test(host) ? host : '';
 }
 
 /** Monitor fields an agent needs. No headers, body assertion, full target or channel data. */
@@ -150,13 +154,44 @@ export function viewMaintenance(m: Maintenance) {
   };
 }
 
+const HEALTH_DETAIL_KEYS = ['lastEventAt', 'silentMinutes', 'count60m', 'count24h', 'maxPastHours', 'maxFutureHours'];
+
+function viewSkew(s: ProjectHealthDetail['checks']['skew'][keyof ProjectHealthDetail['checks']['skew']]) {
+  return s
+    ? { count24h: s.count24h, maxPastMs: s.maxPastMs, maxFutureMs: s.maxFutureMs, lastSeenAt: s.lastSeenAt }
+    : null;
+}
+
 /** Project health without the settings block (it holds notification channel ids). */
 export function viewProjectHealth(h: ProjectHealthDetail) {
   return {
     status: h.status,
     lastEventAt: h.lastEventAt,
-    issues: h.issues,
-    checks: h.checks,
+    issues: h.issues.map((i) => ({
+      id: i.id,
+      checkKey: i.checkKey,
+      severity: i.severity,
+      openedAt: i.openedAt,
+      lastSeenAt: i.lastSeenAt,
+      resolvedAt: i.resolvedAt,
+      details: Object.fromEntries(
+        HEALTH_DETAIL_KEYS.filter((k) => ['string', 'number', 'boolean'].includes(typeof i.details[k])).map((k) => [
+          k,
+          i.details[k],
+        ]),
+      ),
+      mute: i.mute ? { until: i.mute.until, untilResolved: i.mute.untilResolved } : null,
+    })),
+    checks: {
+      receiving: h.checks.receiving,
+      piiRejected24h: h.checks.piiRejected24h,
+      revokedKey24h: h.checks.revokedKey24h,
+      skew: {
+        logs: viewSkew(h.checks.skew.logs),
+        spans: viewSkew(h.checks.skew.spans),
+        metrics: viewSkew(h.checks.skew.metrics),
+      },
+    },
     silentEnabled: h.settings.silentEnabled,
     silentMinutes: h.settings.silentMinutes,
   };
