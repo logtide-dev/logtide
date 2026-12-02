@@ -3,24 +3,21 @@ import { LOG_LEVELS, metadataFilterSchema, type MetricAlertConfig } from '@logti
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { alertsService, type AlertRule } from '../../alerts/service.js';
-import { AlertRuleInputError } from '../../alerts/validation.js';
 import { metricAlertConfigSchema } from '../../alerts/metric-config.js';
 import {
-  AlertRuleChannelError,
-  AlertRuleProjectError,
   createAlertRuleChecked,
   snoozeAlertRuleChecked,
   updateAlertRuleChecked,
   type CreateAlertRuleCommandInput,
   type UpdateAlertRuleCommandInput,
 } from '../../alerts/rule-commands.js';
-import { CapabilityError } from '../../../capabilities/errors.js';
 import { notificationChannelsService } from '../../notification-channels/service.js';
 import {
   McpToolError,
   assertItemReachable,
   pickOrganization,
   pickProject,
+  reachableProjectIds,
   requireFullOrganization,
   requireScope,
   requireWrite,
@@ -28,7 +25,7 @@ import {
 } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
 import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
-import { inOrganization, runTool } from '../output.js';
+import { asToolError, inOrganization, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
 import { projectIdArg } from './logs.js';
 
@@ -180,21 +177,6 @@ const snoozeRuleInput = z
   })
   .strict();
 
-/** Command failures the agent can act on become normal tool failures. */
-async function asToolError<T>(body: () => Promise<T>): Promise<T> {
-  try {
-    return await body();
-  } catch (err) {
-    if (err instanceof AlertRuleInputError) {
-      throw new McpToolError(err.position !== undefined ? `${err.message} (at position ${err.position})` : err.message);
-    }
-    if (err instanceof AlertRuleProjectError || err instanceof AlertRuleChannelError || err instanceof CapabilityError) {
-      throw new McpToolError(err.message);
-    }
-    throw err;
-  }
-}
-
 /** A rule never gives access to a data kind the credential lacks: metric rules need metrics, log based rules need logs. */
 function requireRuleKind(ctx: McpAccessContext, alertType: string | undefined): void {
   const kind = alertType === 'metric' ? 'metrics' : 'logs';
@@ -246,7 +228,7 @@ function assertMetricStorageReachable(ctx: McpAccessContext, organizationId: str
     requireFullOrganization(ctx, organizationId, 'A metric alert over several projects or every project');
     return;
   }
-  if (!ctx.projects.some((p) => p.id === projectId && p.organizationId === organizationId)) {
+  if (!reachableProjectIds(ctx, organizationId).has(projectId)) {
     throw new McpToolError('Project not found or not accessible');
   }
 }

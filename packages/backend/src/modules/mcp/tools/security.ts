@@ -18,13 +18,14 @@ import {
   assertItemReachable,
   pickOrganization,
   pickProject,
+  reachableProjectIds,
   requireFullOrganization,
   requireScope,
   requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../write.js';
-import { MAX_RANGE_MS, inOrganization, inProject, runTool } from '../output.js';
+import { MAX_RANGE_MS, inOrganization, inProject, organizationIdArg, runTool } from '../output.js';
 import {
   isRowReachable,
   viewDetection,
@@ -45,12 +46,6 @@ const siemDashboardService = new SiemDashboardService(db);
 const DEFAULT_DETECTION_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MATCH_PAGE_SIZE = 100;
 const MATCH_MAX_PAGES = 5;
-
-const orgArg = z
-  .string()
-  .uuid({ message: 'organizationId must be a UUID' })
-  .optional()
-  .describe('Organization to read. Optional when the credential reaches a single organization.');
 
 const severityArg = z.enum(['critical', 'high', 'medium', 'low', 'informational']);
 const limitArg = z.number().int().min(1).max(50).default(20).describe('Rows to return, 1 to 50.');
@@ -99,7 +94,7 @@ async function crossProjectIncidents(
   incidentIds: string[],
 ): Promise<Set<string>> {
   if (ctx.fullOrganizations.has(organizationId)) return new Set();
-  const projectIds = ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id);
+  const projectIds = [...reachableProjectIds(ctx, organizationId)];
   return inOrganization(base, organizationId, () =>
     incidentsService.findIncidentIdsWithForeignDetections(organizationId, incidentIds, projectIds),
   );
@@ -126,7 +121,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
         projectId: projectIdArg,
-        organizationId: orgArg,
+        organizationId: organizationIdArg,
         status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('Only this status.'),
         severity: severityArg.optional().describe('Only this severity.'),
         source: z.enum(['sigma', 'alert', 'monitor', 'manual', 'hardware']).optional().describe('Only this source.'),
@@ -147,7 +142,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         } else {
           organizationId = pickOrganization(ctx, args.organizationId);
           if (!ctx.fullOrganizations.has(organizationId)) {
-            projectIds = ctx.projects.filter((p) => p.organizationId === organizationId).map((p) => p.id);
+            projectIds = [...reachableProjectIds(ctx, organizationId)];
           }
         }
         const result = await inOrganization(base, organizationId, () =>
@@ -179,7 +174,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
         incidentId: z.string().uuid({ message: 'incidentId must be a UUID' }).describe('Incident id from list_incidents.'),
-        organizationId: orgArg,
+        organizationId: organizationIdArg,
         comments: z.number().int().min(0).max(50).default(10).describe('Newest comments to include, 0 to 50.'),
         history: z.number().int().min(0).max(50).default(10).describe('Newest history entries to include, 0 to 50.'),
       },
@@ -319,7 +314,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         'Notification settings of the rule are never returned.',
       inputSchema: {
         ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Rule id from list_sigma_rules.'),
-        organizationId: orgArg,
+        organizationId: organizationIdArg,
         matches: z.number().int().min(0).max(20).default(5).describe('Recent matches to include, 0 to 20.'),
       },
       annotations: { readOnlyHint: true },
@@ -356,7 +351,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
     {
       description:
         'List the detection packs and whether each is enabled for the organization. Needs a credential that reaches every project of the organization.',
-      inputSchema: { organizationId: orgArg },
+      inputSchema: { organizationId: organizationIdArg },
       annotations: { readOnlyHint: true },
     },
     (args) =>
@@ -381,7 +376,7 @@ const incidentIdArg = z.string().uuid({ message: 'incidentId must be a UUID' }).
 const updateIncidentInput = z
   .object({
     incidentId: incidentIdArg,
-    organizationId: orgArg,
+    organizationId: organizationIdArg,
     status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only.'),
     severity: severityArg.optional(),
     assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('User id from list_members, or null to unassign.'),
@@ -390,12 +385,12 @@ const updateIncidentInput = z
   })
   .strict();
 
-const acknowledgeIncidentInput = z.object({ incidentId: incidentIdArg, organizationId: orgArg }).strict();
+const acknowledgeIncidentInput = z.object({ incidentId: incidentIdArg, organizationId: organizationIdArg }).strict();
 
 const addIncidentCommentInput = z
   .object({
     incidentId: incidentIdArg,
-    organizationId: orgArg,
+    organizationId: organizationIdArg,
     comment: z.string().min(1).max(5000),
   })
   .strict();
@@ -403,14 +398,14 @@ const addIncidentCommentInput = z
 const setSigmaRuleEnabledInput = z
   .object({
     ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Rule id from list_sigma_rules.'),
-    organizationId: orgArg,
+    organizationId: organizationIdArg,
     enabled: z.boolean(),
   })
   .strict();
 
 const enableDetectionPackInput = z
   .object({
-    organizationId: orgArg,
+    organizationId: organizationIdArg,
     packId: z.string().min(1).max(100).describe('Pack id from list_detection_packs.'),
     channelIds: z.array(z.string().uuid()).max(50).optional().describe('Notification channel ids from list_notification_channels, linked to every generated rule.'),
   })
@@ -449,10 +444,10 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
     (args) =>
       runTool('update_incident', async () => {
         requireWrite(ctx, 'security');
-        const { incidentId, organizationId: orgArgValue, ...patch } = args;
+        const { incidentId, organizationId: organizationIdArgValue, ...patch } = args;
         const changed = Object.entries(patch).filter(([, v]) => v !== undefined).map(([k]) => k);
         if (changed.length === 0) throw new McpToolError('Send at least one field to change');
-        const incident = await loadReachableIncident(ctx, incidentId, orgArgValue);
+        const incident = await loadReachableIncident(ctx, incidentId, organizationIdArgValue);
         const organizationId = incident.organizationId;
         const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
         if (crossProject && (patch.title !== undefined || patch.description !== undefined)) {

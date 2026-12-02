@@ -7,14 +7,13 @@ import { ExceptionService } from '../../exceptions/service.js';
 import { ErrorGroupTriageService, ErrorGroupValidationError } from '../../exceptions/triage-service.js';
 import { McpToolError, assertItemReachable, pickProject, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
-import { MAX_RANGE_MS, inOrganization, inProject, runTool, truncateLog } from '../output.js';
+import { MAX_RANGE_MS, inOrganization, inProject, isoDate, runTool, truncateLog } from '../output.js';
 import { MAX_DETAIL_MESSAGE_CHARS, viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
 import { projectIdArg } from './logs.js';
 
 const exceptionService = new ExceptionService(db);
 const triageService = new ErrorGroupTriageService(db);
 
-const isoDate = z.iso.datetime({ offset: true });
 const groupIdArg = z.string().uuid({ message: 'groupId must be a UUID' }).describe('Error group id from list_error_groups.');
 const offsetArg = z.number().int().min(0).max(1000).default(0).describe('Items to skip, for paging, 0 to 1000. Default 0.');
 

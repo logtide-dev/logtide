@@ -1,19 +1,12 @@
-import { z } from 'zod';
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { notificationChannelsService } from '../../notification-channels/service.js';
 import { OrganizationsService } from '../../organizations/service.js';
 import { McpToolError, pickOrganization, type McpAccessContext } from '../access-context.js';
-import { inOrganization, runTool } from '../output.js';
+import { inOrganization, organizationIdArg, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
 
 const organizationsService = new OrganizationsService();
-
-const organizationIdArg = z
-  .string()
-  .uuid({ message: 'organizationId must be a UUID' })
-  .optional()
-  .describe('Organization id (from list_projects). Optional when the credential reaches a single organization.');
 
 /** Channels are listed with the alerts kind, or with write on security (enable_detection_pack needs channel ids). */
 function canListChannels(ctx: McpAccessContext): boolean {

@@ -7,13 +7,12 @@ import type { Monitor } from '../../monitoring/types.js';
 import { statusIncidentService, type StatusIncident } from '../../status-incidents/service.js';
 import { maintenanceService, type Maintenance } from '../../maintenances/service.js';
 import {
-  MaintenanceProjectError,
   createMaintenanceChecked,
   createMaintenanceSchema,
   updateMaintenanceChecked,
   updateMaintenanceSchema,
 } from '../../maintenances/commands.js';
-import { InvalidMonitorIdsError, MAX_LINKED_MONITORS } from '../../monitoring/component-links.js';
+import { MAX_LINKED_MONITORS } from '../../monitoring/component-links.js';
 import { getProjectHealthDetail } from '../../projects/stats.js';
 import { findHostInProject, listHostsByProject, toHostDetail, toHostSummary } from '../../hardware/repository.js';
 import {
@@ -25,7 +24,7 @@ import {
   type McpAccessContext,
 } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, requireAdmin, resolveActor } from '../write.js';
-import { inProject, runTool } from '../output.js';
+import { asToolError, inProject, isoDate, runTool } from '../output.js';
 import {
   toMonitorView,
   viewHardwareHost,
@@ -255,8 +254,8 @@ const optionalProjectId = z
   .optional()
   .describe('Project id from list_projects. Optional when the credential reaches a single project.');
 
-const isoDate = (what: string) =>
-  z.string().datetime({ offset: true }).describe(`${what} as an ISO 8601 date with offset, for example 2026-12-05T22:00:00Z.`);
+const dateArg = (what: string) =>
+  isoDate.describe(`${what} as an ISO 8601 date with offset, for example 2026-12-05T22:00:00Z.`);
 
 const setMonitorEnabledInput = z
   .object({
@@ -271,8 +270,8 @@ const createMaintenanceInput = z
     projectId: optionalProjectId,
     title: z.string().min(1).max(255),
     description: z.string().max(5000).optional(),
-    scheduledStart: isoDate('Start of the window'),
-    scheduledEnd: isoDate('End of the window, after the start'),
+    scheduledStart: dateArg('Start of the window'),
+    scheduledEnd: dateArg('End of the window, after the start'),
     autoUpdateStatus: z
       .boolean()
       .optional()
@@ -292,8 +291,8 @@ const updateMaintenanceInput = z
     title: z.string().min(1).max(255).optional(),
     description: z.string().max(5000).optional(),
     status: z.enum(['scheduled', 'in_progress', 'completed']).optional(),
-    scheduledStart: isoDate('Start of the window').optional(),
-    scheduledEnd: isoDate('End of the window').optional(),
+    scheduledStart: dateArg('Start of the window').optional(),
+    scheduledEnd: dateArg('End of the window').optional(),
     autoUpdateStatus: z.boolean().optional(),
     monitorIds: z
       .array(z.string().uuid())
@@ -302,18 +301,6 @@ const updateMaintenanceInput = z
       .describe('Replaces the affected monitors; an empty list clears them.'),
   })
   .strict();
-
-/** Command failures the agent can act on become normal tool failures. */
-async function asToolError<T>(body: () => Promise<T>): Promise<T> {
-  try {
-    return await body();
-  } catch (err) {
-    if (err instanceof MaintenanceProjectError || err instanceof InvalidMonitorIdsError) {
-      throw new McpToolError(err.message);
-    }
-    throw err;
-  }
-}
 
 const toIso = (value: string | undefined) => (value === undefined ? undefined : new Date(value).toISOString());
 

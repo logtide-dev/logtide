@@ -4,14 +4,14 @@ import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { customDashboardsService } from '../../custom-dashboards/service.js';
 import { savedSearchesService } from '../../saved-searches/service.js';
-import { SavedSearchStateError, createSavedSearchChecked } from '../../saved-searches/commands.js';
+import { createSavedSearchChecked } from '../../saved-searches/commands.js';
 import { createWithinLimit } from '../../custom-dashboards/create-limit.js';
 import { panelConfigSchema, panelRegistry } from '../../custom-dashboards/panel-registry.js';
-import { CapabilityError } from '../../../capabilities/errors.js';
 import {
   McpToolError,
   assertItemReachable,
   pickOrganization,
+  pickProject,
   reachableProjectIds,
   requireFullOrganization,
   requireScope,
@@ -19,7 +19,7 @@ import {
   type McpAccessContext,
 } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../write.js';
-import { inOrganization, runTool } from '../output.js';
+import { asToolError, inOrganization, organizationIdArg, runTool } from '../output.js';
 import {
   isSavedSearchReachable,
   panelProjectIds,
@@ -28,12 +28,6 @@ import {
   viewDashboardSummary,
   viewSavedSearch,
 } from '../views/dashboards.js';
-
-const orgArg = z
-  .string()
-  .uuid({ message: 'organizationId must be a UUID' })
-  .optional()
-  .describe('Organization to read. Optional when the credential reaches a single organization.');
 
 /**
  * Dashboards of an organization as this credential may see them: a personal
@@ -99,7 +93,7 @@ export function registerDashboardTools(server: McpServer, ctx: McpAccessContext,
           .uuid({ message: 'projectId must be a UUID' })
           .optional()
           .describe('Only dashboards of this project (and organization-wide ones with full reach).'),
-        organizationId: orgArg,
+        organizationId: organizationIdArg,
       },
       annotations: { readOnlyHint: true },
     },
@@ -108,9 +102,7 @@ export function registerDashboardTools(server: McpServer, ctx: McpAccessContext,
         requireScope(ctx, 'dashboards');
         let organizationId: string;
         if (args.projectId !== undefined) {
-          const project = ctx.projects.find((p) => p.id === args.projectId);
-          if (!project) throw new McpToolError('Project not found or not accessible');
-          organizationId = project.organizationId;
+          organizationId = pickProject(ctx, args.projectId).organizationId;
         } else {
           organizationId = pickOrganization(ctx, args.organizationId);
         }
@@ -157,7 +149,7 @@ export function registerDashboardTools(server: McpServer, ctx: McpAccessContext,
       description:
         'List saved log searches (query text, time range, projects, columns). A search that points at a project this credential does not reach is hidden, ' +
         "and one that is not limited to projects needs a credential that reaches every project. A personal token also sees its owner's private searches; an organization token sees organization searches only.",
-      inputSchema: { organizationId: orgArg },
+      inputSchema: { organizationId: organizationIdArg },
       annotations: { readOnlyHint: true },
     },
     (args) =>
@@ -260,28 +252,6 @@ function checkPanelConfig(ctx: McpAccessContext, organizationId: string, config:
   }
 }
 
-/** Failures the agent can act on become normal tool failures. */
-async function asToolError<T>(body: () => Promise<T>): Promise<T> {
-  try {
-    return await body();
-  } catch (err) {
-    if (err instanceof SavedSearchStateError) {
-      throw new McpToolError(err.position !== undefined ? `${err.message} (at position ${err.position})` : err.message);
-    }
-    if (err instanceof CapabilityError) throw new McpToolError(err.message);
-    if (err instanceof z.ZodError) {
-      throw new McpToolError(`Invalid input: ${err.issues[0]?.message ?? 'validation failed'}`);
-    }
-    if (err instanceof Error && err.message === 'Project does not belong to the organization') {
-      throw new McpToolError('Project not found or not accessible');
-    }
-    if (err instanceof Error && err.message === 'Dashboard not found') {
-      throw new McpToolError('Dashboard not found or not accessible');
-    }
-    throw err;
-  }
-}
-
 function registerDashboardWriteTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   if (!ctx.writeScopes.has('dashboards')) return;
   const annotations = { readOnlyHint: false, destructiveHint: false };
@@ -300,8 +270,7 @@ function registerDashboardWriteTools(server: McpServer, ctx: McpAccessContext, b
         requireWrite(ctx, 'dashboards');
         let organizationId: string;
         if (args.projectId !== undefined) {
-          const project = ctx.projects.find((p) => p.id === args.projectId);
-          if (!project) throw new McpToolError('Project not found or not accessible');
+          const project = pickProject(ctx, args.projectId);
           if (args.organizationId !== undefined && args.organizationId !== project.organizationId) {
             throw new McpToolError('Organization not found or not accessible');
           }

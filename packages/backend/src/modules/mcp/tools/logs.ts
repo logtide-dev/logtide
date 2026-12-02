@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { queryService, LogNotFoundError } from '../../query/service.js';
 import { LogQueryError } from '../../query/build-log-filter.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { inProject, MAX_RANGE_MS, runTool, truncateLog } from '../output.js';
+import { inProject, isoDate, MAX_RANGE_MS, runTool, truncateLog } from '../output.js';
 import { correlationService } from '../../correlation/service.js';
 import { acquireWaitSlot, waitForLogs } from '../wait-for-logs.js';
 
@@ -17,7 +17,6 @@ export const projectIdArg = z
 
 const logIdArg = (description: string) => z.string().uuid({ message: 'logId must be a UUID' }).describe(description);
 
-const isoDate = z.iso.datetime({ offset: true });
 
 export const fromArg = isoDate
   .optional()

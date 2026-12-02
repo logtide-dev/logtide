@@ -5,12 +5,11 @@ import { sessionsService } from '../../sessions/service.js';
 import { webVitalsService } from '../../web-vitals/service.js';
 import { auditLogService } from '../../audit-log/service.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { inProject, MAX_RANGE_MS, runTool } from '../output.js';
+import { inProject, isoDate, MAX_RANGE_MS, runTool } from '../output.js';
 import { projectIdArg } from './logs.js';
 import { viewSession, viewSessionEvent, viewWebVitals } from '../views/sessions.js';
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-const isoDate = z.iso.datetime({ offset: true });
 
 const fromArg = isoDate
   .optional()
