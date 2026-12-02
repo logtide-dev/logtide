@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../database/index.js';
 import { DetectionPacksService } from '../../../modules/detection-packs/service.js';
 import { DETECTION_PACKS, getPackById } from '../../../modules/detection-packs/pack-definitions.js';
 import { createTestContext, createTestOrganization, createTestLog } from '../../helpers/factories.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
+import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { capabilities } from '../../../capabilities/facade.js';
 
 describe('DetectionPacksService', () => {
@@ -686,18 +687,18 @@ describe('DetectionPacksService', () => {
             expect(after.find((r) => r.id === rule.id)?.enabled).toBe(true);
         });
 
-        it('disabled rules are not selected by the detection engine query', async () => {
+        it('the real detection engine rule loading skips a disabled pack and loads it again once enabled', async () => {
             const { organization } = await createTestContext();
+            const load = (orgId: string) => (SigmaDetectionEngine as any).loadActiveRules(orgId) as Promise<{ id: string }[]>;
             await service.enablePack(organization.id, PACK);
-            await service.disablePack(organization.id, PACK);
+            const total = getPackById(PACK)!.rules.length;
+            expect(await load(organization.id)).toHaveLength(total);
 
-            const evaluated = await db
-                .selectFrom('sigma_rules')
-                .select('id')
-                .where('organization_id', '=', organization.id)
-                .where('enabled', '=', true)
-                .execute();
-            expect(evaluated).toHaveLength(0);
+            await service.disablePack(organization.id, PACK);
+            expect(await load(organization.id)).toHaveLength(0);
+
+            await service.enablePack(organization.id, PACK);
+            expect(await load(organization.id)).toHaveLength(total);
         });
 
         it('enabling twice around a disable does not duplicate rules and inserts missing ones', async () => {
@@ -783,6 +784,128 @@ describe('DetectionPacksService', () => {
             });
             expect(await packRules(organization.id)).toHaveLength(0);
             expect(await service.getActivation(organization.id, PACK)).toBeNull();
+        });
+
+        it('never touches a user rule with a pack- prefixed id that is not in the definition', async () => {
+            const { organization } = await createTestContext();
+            const mine = await db
+                .insertInto('sigma_rules')
+                .values({
+                    organization_id: organization.id,
+                    sigma_id: `pack-${PACK}-user-made`,
+                    title: 'Mine',
+                    level: 'low',
+                    status: 'stable',
+                    logsource: JSON.stringify({ product: 'linux' }),
+                    detection: JSON.stringify({ selection: { a: 'b' }, condition: 'selection' }),
+                    enabled: true,
+                } as never)
+                .returning('id')
+                .executeTakeFirstOrThrow();
+
+            await service.enablePack(organization.id, PACK);
+
+            const row = await db.selectFrom('sigma_rules').selectAll().where('id', '=', mine.id).executeTakeFirstOrThrow();
+            expect(row.title).toBe('Mine');
+            expect(row.level).toBe('low');
+            expect(row.enabled).toBe(true);
+            expect(row.conversion_notes).toBeNull();
+        });
+
+        it('keeps the definition and YAML of an edited pack rule across disable and enable', async () => {
+            const { organization } = await createTestContext();
+            const packDef = getPackById(PACK)!;
+            const ruleId = packDef.rules[0].id;
+            const sigmaId = `pack-${PACK}-${ruleId}`;
+            await service.enablePack(organization.id, PACK);
+            const custom = { selection: { message: 'edited' }, condition: 'selection' };
+            await db
+                .updateTable('sigma_rules')
+                .set({
+                    raw_yaml: 'title: Edited by user',
+                    detection: JSON.stringify(custom) as never,
+                    title: 'Edited by user',
+                })
+                .where('organization_id', '=', organization.id)
+                .where('sigma_id', '=', sigmaId)
+                .execute();
+
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK, { [ruleId]: { level: 'low' } });
+
+            const row = await db
+                .selectFrom('sigma_rules')
+                .selectAll()
+                .where('organization_id', '=', organization.id)
+                .where('sigma_id', '=', sigmaId)
+                .executeTakeFirstOrThrow();
+            expect(row.enabled).toBe(true);
+            expect(row.raw_yaml).toBe('title: Edited by user');
+            expect(row.title).toBe('Edited by user');
+            expect(row.detection).toEqual(custom);
+            expect(row.level).toBe('low');
+        });
+
+        it('leaves a stale rule (no longer in the definition) disabled and does not count it', async () => {
+            const { organization } = await createTestContext();
+            const packDef = getPackById(PACK)!;
+            await service.enablePack(organization.id, PACK);
+            await db
+                .insertInto('sigma_rules')
+                .values({
+                    organization_id: organization.id,
+                    sigma_id: `pack-${PACK}-removed-rule`,
+                    title: 'Stale',
+                    level: 'low',
+                    status: 'stable',
+                    logsource: JSON.stringify({ product: 'linux' }),
+                    detection: JSON.stringify({ selection: { a: 'b' }, condition: 'selection' }),
+                    enabled: true,
+                } as never)
+                .execute();
+            await service.disablePack(organization.id, PACK);
+            await service.enablePack(organization.id, PACK);
+
+            const stale = await db
+                .selectFrom('sigma_rules')
+                .select('enabled')
+                .where('organization_id', '=', organization.id)
+                .where('sigma_id', '=', `pack-${PACK}-removed-rule`)
+                .executeTakeFirstOrThrow();
+            expect(stale.enabled).toBe(false);
+            const status = await service.getPackWithStatus(organization.id, PACK);
+            expect(status?.generatedRulesCount).toBe(packDef.rules.length);
+            const listed = (await service.listPacksWithStatus(organization.id)).find((p) => p.id === PACK);
+            expect(listed?.generatedRulesCount).toBe(packDef.rules.length);
+        });
+
+        it('reports already enabled when the activation exists and writes no rules', async () => {
+            const { organization } = await createTestContext();
+            await db
+                .insertInto('detection_pack_activations')
+                .values({ organization_id: organization.id, pack_id: PACK, enabled: true })
+                .execute();
+            await expect(service.enablePack(organization.id, PACK)).rejects.toThrow('already enabled');
+            expect(await packRules(organization.id)).toHaveLength(0);
+        });
+
+        it('turns a unique violation on the activation insert into already enabled', async () => {
+            const { organization } = await createTestContext();
+            const realTransaction = db.transaction.bind(db);
+            let calls = 0;
+            const spy = vi.spyOn(db, 'transaction').mockImplementation((() => {
+                calls++;
+                // call 1 is the limit lock; call 2 is the write transaction, where another request "won" the insert
+                if (calls === 2) {
+                    return { execute: async () => { throw Object.assign(new Error('duplicate key value'), { code: '23505' }); } };
+                }
+                return realTransaction();
+            }) as never);
+            try {
+                await expect(service.enablePack(organization.id, PACK)).rejects.toThrow('already enabled');
+            } finally {
+                spy.mockRestore();
+            }
         });
 
         it('lets a re-enable fit exactly in the limit (disabled rules count once enabled)', async () => {

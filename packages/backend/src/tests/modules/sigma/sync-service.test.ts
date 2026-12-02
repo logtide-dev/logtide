@@ -289,6 +289,27 @@ describe('SigmaSyncService - extra methods', () => {
       expect(result.imported).toBe(1);
     });
 
+    it('skips a rule whose id starts with pack- (reserved for detection packs)', async () => {
+      const { sigmahqClient } = await import('../../../modules/sigma/github-client.js');
+      (sigmahqClient.fetchRulesByCategory as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+        { path: 'rules/linux/sq.yml', name: 'sq.yml', category: 'linux', downloadUrl: 'http://x', sha: 'sha1' },
+      ]);
+      (sigmahqClient.fetchRule as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        VALID_YAML.replace('b0000000-0000-0000-0000-000000000001', 'pack-auth-security-x')
+      );
+
+      const result = await service.syncFromSigmaHQ({
+        organizationId: orgId,
+        selection: { categories: ['linux'] },
+        autoCreateAlerts: false,
+      });
+
+      expect(result.imported).toBe(0);
+      expect(result.skipped).toBe(1);
+      const rows = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', orgId).execute();
+      expect(rows).toHaveLength(0);
+    });
+
     it('handles parse failure for a rule gracefully', async () => {
       const { sigmahqClient } = await import('../../../modules/sigma/github-client.js');
       (sigmahqClient.fetchRulesByCategory as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
