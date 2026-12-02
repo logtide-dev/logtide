@@ -166,6 +166,7 @@ describe('MCP session tools', () => {
     expect(rows.map((r) => r.action).sort()).toEqual(['data.session_events_viewed', 'data.sessions_listed']);
     for (const row of rows) {
       expect(row.user_id).toBe(ctx.user.id);
+      expect(row.organization_id).toBe(ctx.organization.id);
       expect((row.metadata as Record<string, unknown>).via).toBe('mcp');
     }
   });
@@ -181,6 +182,7 @@ describe('MCP session tools', () => {
     ).filter((r) => (r.metadata as Record<string, unknown>)?.accessTokenId === id);
     expect(rows.length).toBe(1);
     expect(rows[0].user_id).toBeNull();
+    expect(rows[0].organization_id).toBe(ctx.organization.id);
   });
 
   it('rejects a window over 31 days in every session tool', async () => {

@@ -28,6 +28,7 @@ function resolveRange(from: string | undefined, to: string | undefined): { from:
 /** Same audit actions as the REST routes. Credentials here are always access tokens. */
 function audit(
   ctx: McpAccessContext,
+  project: { organizationId: string },
   action: 'data.sessions_listed' | 'data.session_events_viewed',
   target: { type: string; id: string },
   metadata: Record<string, unknown>,
@@ -41,7 +42,7 @@ function audit(
       action,
       target,
       metadata: { ...metadata, via: 'mcp', accessTokenId: ctx.credentialId },
-      organizationId: null,
+      organizationId: project.organizationId,
       actor,
     },
     { buffered: true },
@@ -90,7 +91,7 @@ export function registerSessionTools(server: McpServer, ctx: McpAccessContext, b
           if (err instanceof RangeError) throw new McpToolError(err.message);
           throw err;
         }
-        audit(ctx, 'data.sessions_listed', { type: 'project', id: project.id }, {
+        audit(ctx, project, 'data.sessions_listed', { type: 'project', id: project.id }, {
           from: args.from,
           to: args.to,
           hasErrors: args.hasErrors,
@@ -121,7 +122,7 @@ export function registerSessionTools(server: McpServer, ctx: McpAccessContext, b
           sessionsService.getSessionEvents({ projectId: project.id, sessionId: args.sessionId, limit: args.limit }),
         );
         if (result.events.length === 0) throw new McpToolError('Session not found');
-        audit(ctx, 'data.session_events_viewed', { type: 'session', id: args.sessionId }, {
+        audit(ctx, project, 'data.session_events_viewed', { type: 'session', id: args.sessionId }, {
           projectId: project.id,
           limit: args.limit,
         });

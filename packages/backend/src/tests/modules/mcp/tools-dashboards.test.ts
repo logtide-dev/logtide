@@ -278,6 +278,25 @@ describe('MCP dashboard and saved search tools', () => {
     expect(res.text).not.toContain(w.bob.id);
   });
 
+  it('hides a stored search whose projectIds is not an array instead of failing', async () => {
+    const w = await world();
+    for (const state of [{ q: 'x' }, { q: 'x', projectIds: 'all' }, { q: 'x', projectIds: null }]) {
+      await db
+        .insertInto('saved_searches')
+        .values({
+          organization_id: w.org.id,
+          created_by: w.alice.id,
+          name: 'Broken',
+          visibility: 'organization',
+          state: JSON.stringify(state),
+        } as never)
+        .execute();
+    }
+    const res = await call(await orgToken(w, [w.p1.id, w.p2.id]), 'list_saved_searches', {});
+    expect(res.isError).toBe(false);
+    expect(names(res.data.savedSearches)).toEqual(['Org P1', 'Org P1 and P2', 'Org all projects']);
+  });
+
   it('saved search pointing at an unreachable project is hidden from a personal token too', async () => {
     const w = await world();
     const res = await call(await userToken(w, w.alice.id, [w.p1.id]), 'list_saved_searches', {});

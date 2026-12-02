@@ -35,7 +35,7 @@ export function isPanelVisible(ctx: McpAccessContext, organizationId: string, co
   const ids = panelProjectIds(config);
   if (ids.length === 0) return ctx.fullOrganizations.has(organizationId);
   const reachable = reachableProjectIds(ctx, organizationId);
-  return ids.every((id) => reachable.has(id));
+  return ids.every((id) => typeof id === 'string' && reachable.has(id));
 }
 
 /** A panel as stored, or a bare placeholder when it reads projects this credential cannot reach. */
@@ -98,8 +98,10 @@ export function viewSavedSearch(s: SavedSearch) {
 
 /** Whether every project a saved search points at is in this context; a search with none needs full reach. */
 export function isSavedSearchReachable(ctx: McpAccessContext, s: SavedSearch): boolean {
-  const ids = s.state.projectIds;
+  const ids: unknown = s.state?.projectIds;
+  // A stored state that does not hold a project list is hidden rather than guessed at.
+  if (!Array.isArray(ids)) return false;
   if (ids.length === 0) return ctx.fullOrganizations.has(s.organizationId);
   const reachable = reachableProjectIds(ctx, s.organizationId);
-  return ids.every((id) => reachable.has(id));
+  return ids.every((id) => typeof id === 'string' && reachable.has(id));
 }
