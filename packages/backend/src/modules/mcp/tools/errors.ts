@@ -7,7 +7,7 @@ import { ExceptionService } from '../../exceptions/service.js';
 import { ErrorGroupTriageService, ErrorGroupValidationError } from '../../exceptions/triage-service.js';
 import { McpToolError, assertItemReachable, pickProject, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
-import { inOrganization, inProject, runTool, truncateLog } from '../output.js';
+import { MAX_RANGE_MS, inOrganization, inProject, runTool, truncateLog } from '../output.js';
 import { MAX_DETAIL_MESSAGE_CHARS, viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
 import { projectIdArg } from './logs.js';
 
@@ -44,7 +44,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'List the error groups (grouped exceptions) of one project, with counts, status and assignee name. ' +
-        'Groups without a project are not listed. Page with offset.',
+        'Groups without a project are not listed. Without from/to groups of any age are listed. A from and to range cannot exceed 31 days. Page with offset.',
       inputSchema: {
         projectId: projectIdArg,
         status: z.enum(ERROR_GROUP_STATUSES).optional().describe('Only groups with this status.'),
@@ -62,6 +62,12 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
       runTool('list_error_groups', async () => {
         requireScope(ctx, 'errors');
         const project = pickProject(ctx, args.projectId);
+        // No default window: open errors of any age are listed. A range given in full is bounded like everywhere else.
+        if (args.from && args.to) {
+          const span = new Date(args.to).getTime() - new Date(args.from).getTime();
+          if (span <= 0) throw new McpToolError('from must be before to');
+          if (span > MAX_RANGE_MS) throw new McpToolError('Time range cannot exceed 31 days');
+        }
         const result = await inProject(base, project, () =>
           exceptionService.getErrorGroups({
             organizationId: project.organizationId,

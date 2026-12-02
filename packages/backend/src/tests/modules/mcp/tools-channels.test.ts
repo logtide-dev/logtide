@@ -48,8 +48,8 @@ describe('MCP channel and member tools', () => {
   async function token(
     ctx: Awaited<ReturnType<typeof createTestContext>>,
     over: {
-      scopes?: ('logs' | 'alerts')[];
-      writeScopes?: 'alerts'[];
+      scopes?: ('logs' | 'alerts' | 'security')[];
+      writeScopes?: ('alerts' | 'security')[];
       allProjects?: boolean;
       projectIds?: string[];
     } = {},
@@ -142,6 +142,22 @@ describe('MCP channel and member tools', () => {
     const body = await rpc(await token(ctx, { scopes: ['logs'] }), 'tools/list');
     const names: string[] = body.result.tools.map((t: { name: string }) => t.name);
     expect(names).not.toContain('list_notification_channels');
+  });
+
+  it('list_notification_channels is offered to a security read and write token without alerts', async () => {
+    const ctx = await createTestContext();
+    await seedChannels(ctx.organization.id);
+    const rw = await token(ctx, { scopes: ['security'], writeScopes: ['security'] });
+    const names: string[] = (await rpc(rw, 'tools/list')).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain('list_notification_channels');
+    const res = await call(rw, 'list_notification_channels');
+    expect(res.isError).toBe(false);
+    expect(res.data.channels).toHaveLength(3);
+    expectNoSecrets(res.text);
+
+    const readOnly = await token(ctx, { scopes: ['security'] });
+    const readNames: string[] = (await rpc(readOnly, 'tools/list')).result.tools.map((t: { name: string }) => t.name);
+    expect(readNames).not.toContain('list_notification_channels');
   });
 
   it('list_alert_rules includes the channels of each rule', async () => {

@@ -273,6 +273,10 @@ const createMaintenanceInput = z
     description: z.string().max(5000).optional(),
     scheduledStart: isoDate('Start of the window'),
     scheduledEnd: isoDate('End of the window, after the start'),
+    autoUpdateStatus: z
+      .boolean()
+      .optional()
+      .describe('Move the status from scheduled to in progress to completed by itself at the window times. Default true.'),
     monitorIds: z
       .array(z.string().uuid())
       .max(MAX_LINKED_MONITORS)
@@ -368,6 +372,7 @@ function registerMonitoringWriteTools(server: McpServer, ctx: McpAccessContext, 
           description: args.description,
           scheduledStart: toIso(args.scheduledStart),
           scheduledEnd: toIso(args.scheduledEnd),
+          autoUpdateStatus: args.autoUpdateStatus,
           monitorIds: args.monitorIds,
         });
         if (!parsed.success) throw new McpToolError(parsed.error.issues[0].message);

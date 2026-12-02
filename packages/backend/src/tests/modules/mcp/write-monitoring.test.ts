@@ -204,6 +204,15 @@ describe('MCP monitoring write tools', () => {
       expect(enqueueStatusSubscriberNotification).not.toHaveBeenCalled();
     });
 
+    it('create_maintenance accepts autoUpdateStatus', async () => {
+      const ctx = await createTestContext();
+      const admin = await memberOf(ctx, 'admin');
+      const res = await call(await userToken(admin.id), 'create_maintenance', maintenance(ctx, { autoUpdateStatus: false }));
+      expect(res.isError).toBe(false);
+      const row = await db.selectFrom('scheduled_maintenances').selectAll().executeTakeFirstOrThrow();
+      expect(row.auto_update_status).toBe(false);
+    });
+
     it('lets an admin schedule one, enqueues the subscriber notification and records the creator', async () => {
       const ctx = await createTestContext();
       const admin = await memberOf(ctx, 'admin');

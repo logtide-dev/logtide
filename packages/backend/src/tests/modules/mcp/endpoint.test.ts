@@ -309,8 +309,30 @@ describe('POST /mcp', () => {
       const headers = await tokenHeaders(ctx, { scopes: ['logs'], allProjects: false, projectIds: [] });
       const projects = await call(headers, 'list_projects', {});
       expect(projects.data.projects).toEqual([]);
+      expect(projects.data.writableDataKinds).toEqual([]);
       const search = await call(headers, 'search_logs', {});
       expect(search.isError).toBe(true);
+    });
+
+    it('list_projects reports dataKinds and writableDataKinds, sorted', async () => {
+      const ctx = await createTestContext();
+      const { token } = await accessTokensService.create({
+        ownerType: 'organization',
+        organizationId: ctx.organization.id,
+        userId: null,
+        createdBy: ctx.user.id,
+        name: 'rw',
+        scopes: ['logs', 'alerts', 'dashboards'],
+        writeScopes: ['dashboards', 'alerts'],
+        allProjects: true,
+        projectIds: [],
+        expiresAt: null,
+      });
+      const res = await call({ authorization: `Bearer ${token}` }, 'list_projects', {});
+      expect(res.data.dataKinds).toEqual(['alerts', 'dashboards', 'logs']);
+      expect(res.data.writableDataKinds).toEqual(['alerts', 'dashboards']);
+      const key = await call(keyHeaders(ctx.apiKey.plainKey), 'list_projects', {});
+      expect(key.data.writableDataKinds).toEqual([]);
     });
 
     it('cannot read another project through projectId', async () => {

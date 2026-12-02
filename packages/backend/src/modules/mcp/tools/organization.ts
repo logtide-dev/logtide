@@ -3,7 +3,7 @@ import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { notificationChannelsService } from '../../notification-channels/service.js';
 import { OrganizationsService } from '../../organizations/service.js';
-import { pickOrganization, requireScope, type McpAccessContext } from '../access-context.js';
+import { McpToolError, pickOrganization, type McpAccessContext } from '../access-context.js';
 import { inOrganization, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
 
@@ -15,10 +15,16 @@ const organizationIdArg = z
   .optional()
   .describe('Organization id (from list_projects). Optional when the credential reaches a single organization.');
 
+/** Channels are listed with the alerts kind, or with write on security (enable_detection_pack needs channel ids). */
+function canListChannels(ctx: McpAccessContext): boolean {
+  return ctx.scopes.has('alerts') || ctx.writeScopes.has('security');
+}
+
 export function registerOrganizationTools(server: McpServer, ctx: McpAccessContext, base: RequestContext): void {
   // Reaching at least one project of the organization is enough for both tools:
   // channel and member names are organization-level, not project data.
-  if (ctx.scopes.has('alerts')) {
+  // Detection packs take channel ids too, so a credential that may write security sees the channels as well.
+  if (canListChannels(ctx)) {
     server.registerTool(
       'list_notification_channels',
       {
@@ -30,7 +36,7 @@ export function registerOrganizationTools(server: McpServer, ctx: McpAccessConte
       },
       (args) =>
         runTool('list_notification_channels', async () => {
-          requireScope(ctx, 'alerts');
+          if (!canListChannels(ctx)) throw new McpToolError('This credential does not have the alerts data kind');
           const organizationId = pickOrganization(ctx, args.organizationId);
           const channels = await inOrganization(base, organizationId, () =>
             notificationChannelsService.getChannels(organizationId),

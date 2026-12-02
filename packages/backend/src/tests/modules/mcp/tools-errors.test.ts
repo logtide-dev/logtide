@@ -135,6 +135,40 @@ describe('MCP error tools', () => {
     expect(r.data.hasMore).toBe(false);
   });
 
+  it('bounds a from and to range and applies no default window', async () => {
+    const ctx = await createTestContext();
+    const h = await tokenFor(ctx);
+    const old = await seedGroup(ctx, { message: 'ancient' });
+    await db
+      .updateTable('error_groups')
+      .set({ last_seen: new Date('2020-01-01T00:00:00Z'), first_seen: new Date('2020-01-01T00:00:00Z') } as never)
+      .where('id', '=', old.id)
+      .execute();
+    const open = await call(h, 'list_error_groups', { projectId: ctx.project.id });
+    expect(open.data.groups.map((g: { id: string }) => g.id)).toEqual([old.id]);
+
+    const reversed = await call(h, 'list_error_groups', {
+      projectId: ctx.project.id,
+      from: '2026-01-02T00:00:00Z',
+      to: '2026-01-01T00:00:00Z',
+    });
+    expect(reversed.isError).toBe(true);
+    expect(reversed.text).toBe('from must be before to');
+    const wide = await call(h, 'list_error_groups', {
+      projectId: ctx.project.id,
+      from: '2026-01-01T00:00:00Z',
+      to: '2026-03-01T00:00:00Z',
+    });
+    expect(wide.isError).toBe(true);
+    expect(wide.text).toBe('Time range cannot exceed 31 days');
+    const ok = await call(h, 'list_error_groups', {
+      projectId: ctx.project.id,
+      from: '2019-12-31T00:00:00Z',
+      to: '2020-01-05T00:00:00Z',
+    });
+    expect(ok.data.groups).toHaveLength(1);
+  });
+
   it('gets a group with trend and shows display names, never emails', async () => {
     const ctx = await createTestContext();
     const assignee = await createTestUser({ email: 'assignee-secret@example.com', name: 'Alice Assignee' });
