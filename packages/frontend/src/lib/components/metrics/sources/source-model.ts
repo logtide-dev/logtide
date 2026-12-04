@@ -19,7 +19,7 @@ export type KindFilter = 'all' | MetricSourceKind;
 
 export const SETUP_DOCS = {
   hardware: 'https://logtide.dev/docs/hardware-health/',
-  otlp: 'https://logtide.dev/docs/otlp/',
+  otlp: 'https://logtide.dev/docs/opentelemetry/',
 } as const;
 
 /** `?kind=host|service`; anything else shows every kind. */
