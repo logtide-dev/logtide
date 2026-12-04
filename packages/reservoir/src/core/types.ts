@@ -466,18 +466,45 @@ export interface ServiceHealthStat {
   p95LatencyMs: number | null;
 }
 
-/** Parameters for a time-bucketed span aggregation (volume + latency). */
+/**
+ * Parameters for a time-bucketed span aggregation (volume + latency). Spans
+ * are selected on their start time inside `[from, to]`; only non-empty
+ * buckets are returned, ascending.
+ */
 export interface SpanTimeseriesParams {
   projectIds: string[];
   from: Date;
   to: Date;
-  bucket: 'hour' | 'day';
-  serviceName?: string;
+  /** Calendar bucket (start of hour or day). Required unless `bucketSeconds` is set. */
+  bucket?: 'hour' | 'day';
+  /**
+   * Fixed bucket width in seconds, an integer from 60 to 86,400. Buckets start
+   * at multiples of it since the Unix epoch. Overrides `bucket` when set.
+   */
+  bucketSeconds?: number;
+  /** One service or a list (any of them). An empty string means no filter. */
+  serviceName?: string | string[];
+  /** Keep only spans of these kinds (non-empty), e.g. `['SERVER', 'CONSUMER']` for entry spans. */
+  kinds?: SpanKind[];
+  /**
+   * Filters with the semantics of `SpanQueryParams.attributeFilters`: a key
+   * starting with `resource.` reads `resourceAttributes` with the rest of the
+   * key, any other key reads `attributes`; every filter must hold.
+   */
+  attributeFilters?: MetadataFilter[];
+  /**
+   * One row per (bucket, service) instead of per bucket, each carrying its
+   * `serviceName`; counts and percentiles are per service. Rows are ordered
+   * by bucket time, then service name (byte order), both ascending.
+   */
+  groupByService?: boolean;
 }
 
 /** One time bucket of span volume + latency percentiles. */
 export interface SpanTimeseriesBucket {
   time: Date;
+  /** The service of the row; set only when `groupByService` is true. */
+  serviceName?: string;
   spanCount: number;
   errorCount: number;
   p50: number | null;
@@ -509,6 +536,15 @@ export interface HistogramData {
   /** Histogram: bucket counts per explicit bound */
   bucket_counts?: number[];
   explicit_bounds?: number[];
+  /**
+   * 1.8: id of a canonical bucket grid (e.g. "exp2-s2-v1", exponential
+   * histograms re-bucketed at ingest). When set, bucket_counts are the counts
+   * on that grid and explicit_bounds is omitted: the engines treat the id as
+   * opaque (merge class key, returned as MetricHistogramValue.grid) and the
+   * backend expands it to explicit bounds. Takes precedence over
+   * explicit_bounds when both are present.
+   */
+  grid?: string;
   /** ExponentialHistogram fields */
   scale?: number;
   zero_count?: number;
@@ -539,6 +575,12 @@ export interface MetricRecord {
   serviceName: string;
   attributes?: Record<string, unknown>;
   resourceAttributes?: Record<string, unknown>;
+  /** 1.8: OTLP unit (e.g. "By", "%", "s"). Engines do not store it; the backend metric catalog does. */
+  unit?: string;
+  /** 1.8: OTLP description. Engines do not store it; the backend metric catalog does. */
+  description?: string;
+  /** 1.8: OTLP aggregation temporality of sums and histograms. Engines do not store it; the catalog does. */
+  temporality?: 'cumulative' | 'delta';
   histogramData?: HistogramData;
   exemplars?: MetricExemplar[];
 }
@@ -579,7 +621,55 @@ export interface MetricQueryResult {
 }
 
 /** Aggregation function for metric time-series */
-export type MetricAggregationFn = 'avg' | 'sum' | 'min' | 'max' | 'count' | 'last' | 'p50' | 'p95' | 'p99';
+/**
+ * hist_last / hist_sum (1.8) work on histogram_data with explicit buckets
+ * (explicit_bounds + bucket_counts; exponential histograms are converted to
+ * explicit buckets at ingest) and fill MetricTimeBucket.histogram:
+ * - hist_last: the histogram of the latest point in the bucket (per group).
+ *   For cumulative temporality, where each point is a running total.
+ * - hist_sum: element-wise sum of bucket_counts, sum of sum and count, over
+ *   every point in the bucket (per group). For delta temporality.
+ * Merge classes: only points with IDENTICAL explicit_bounds (same length and
+ * same values in order) are added together. A point with a `grid` id
+ * (HistogramData.grid) is valid when bucket_counts is a non-empty array; its
+ * merge class key is the grid id plus the bucket_counts length (never its
+ * bounds), so grid points and explicit-bounds points are separate classes.
+ * The pick is the class of the latest point of the bucket (per group); its
+ * bounds (or grid id, with bounds []) are returned and points of other classes
+ * are skipped (ties on time: engine-defined). Points without histogram_data or
+ * buckets are ignored. MetricTimeBucket.value = count.
+ */
+export type MetricAggregationFn =
+  | 'avg'
+  | 'sum'
+  | 'min'
+  | 'max'
+  | 'count'
+  | 'last'
+  | 'p50'
+  | 'p95'
+  | 'p99'
+  | 'hist_last'
+  | 'hist_sum';
+
+/** 1.8: a histogram value returned by hist_last / hist_sum. */
+export interface MetricHistogramValue {
+  /**
+   * Explicit upper bounds (length n); counts has n + 1 entries (last is +Inf).
+   * Empty when `grid` is set.
+   */
+  bounds: number[];
+  /**
+   * 1.8: the canonical grid id of the merge class (HistogramData.grid), set
+   * for points stored with a grid instead of explicit bounds. The engines do
+   * not know the grid's bounds: `bounds` is then [] and the caller expands
+   * the id (counts are the counts on that grid).
+   */
+  grid?: string;
+  counts: number[];
+  sum: number;
+  count: number;
+}
 
 /** Parameters for time-series aggregation of metrics */
 export interface MetricAggregateParams {
@@ -595,6 +685,41 @@ export interface MetricAggregateParams {
   /** Group results by these label keys */
   groupBy?: string[];
   attributes?: Record<string, string>;
+  /**
+   * 1.8: group by metric or resource attributes, after groupBy. Each ref adds
+   * a label keyed by metricAttrLabel(ref) ("resource." prefix for resource keys).
+   */
+  groupByAttrs?: MetricAttrRef[];
+  /** 1.8: filters on metric or resource attributes, all ANDed. */
+  filters?: MetricAttrFilter[];
+}
+
+/** Which attribute map a key lives in: data point attributes or resource attributes. */
+export type MetricAttrScope = 'metric' | 'resource';
+
+/** A reference to one attribute of a metric data point or of its resource. */
+export interface MetricAttrRef {
+  scope: MetricAttrScope;
+  /** Literal key, dots included ("host.name" is one key, never a path). */
+  key: string;
+}
+
+/**
+ * Attribute filter (1.8). Values compare as text, except gte/lt which compare
+ * numerically (a missing or non-numeric value never matches). exists and
+ * notExists ignore values. eq/neq take exactly one value, in/nin one or more.
+ * neq/nin match data points that lack the key.
+ */
+export type MetricAttrFilterOp = 'eq' | 'neq' | 'in' | 'nin' | 'exists' | 'notExists' | 'gte' | 'lt';
+
+export interface MetricAttrFilter extends MetricAttrRef {
+  op: MetricAttrFilterOp;
+  values?: string[];
+}
+
+/** Label key of a grouped attribute in MetricTimeBucket.labels. */
+export function metricAttrLabel(ref: MetricAttrRef): string {
+  return ref.scope === 'resource' ? `resource.${ref.key}` : ref.key;
 }
 
 /** A single time bucket in a metric aggregation result */
@@ -602,6 +727,8 @@ export interface MetricTimeBucket {
   bucket: Date;
   value: number;
   labels?: Record<string, string>;
+  /** 1.8: set for hist_last / hist_sum. */
+  histogram?: MetricHistogramValue;
 }
 
 /** Result of a metric aggregation query */
@@ -620,6 +747,8 @@ export interface MetricNamesParams {
   from?: Date;
   to?: Date;
   limit?: number;
+  /** 1.8: only names with at least one data point matching every filter (e.g. resource host.name = X). */
+  filters?: MetricAttrFilter[];
 }
 
 /** Result of metric name listing */
@@ -632,10 +761,53 @@ export interface MetricNamesResult {
 export interface MetricLabelParams {
   organizationId?: string | string[];
   projectId: string | string[];
+  /** Required for metric scope. With resource scope, an empty string means every metric. */
   metricName: string;
   from?: Date;
   to?: Date;
   limit?: number;
+  /** 1.8: which attribute map keys/values come from. Default 'metric'. */
+  scope?: MetricAttrScope;
+}
+
+/**
+ * 1.8: who sends metrics. One row per distinct value of a resource attribute
+ * (for example host.name or service.name) across the projects and window.
+ */
+export interface MetricSourcesParams {
+  organizationId?: string | string[];
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  /** Resource attribute that identifies a source, e.g. "host.name". */
+  key: string;
+  /** Only count data points whose metric name starts with one of these prefixes. */
+  includeMetricPrefixes?: string[];
+  /** Ignore data points whose metric name starts with one of these prefixes. */
+  excludeMetricPrefixes?: string[];
+  /** Other resource attributes collected per source (distinct values, at most 20 each, sorted). */
+  coKeys?: string[];
+  /** Max sources, ordered by value ascending. Default 500. */
+  limit?: number;
+}
+
+export interface MetricSource {
+  /** Value of the identifying resource attribute (non-empty). */
+  value: string;
+  /** Projects where the source was seen, sorted. */
+  projectIds: string[];
+  lastSeen: Date;
+  /** Distinct metric names sent by the source in the window. */
+  metricCount: number;
+  /** Data points in the window. */
+  pointCount: number;
+  /** Distinct non-empty values per requested co-key, at most 20 (which 20 is engine-defined when there are more), sorted; every requested key present, possibly empty. */
+  co: Record<string, string[]>;
+}
+
+export interface MetricSourcesResult {
+  sources: MetricSource[];
+  executionTimeMs?: number;
 }
 
 /** Result of metric label query */

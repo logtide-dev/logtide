@@ -46,6 +46,8 @@ import type {
   DeleteMetricsByTimeRangeParams,
   MetricsOverviewParams,
   MetricsOverviewResult,
+  MetricSourcesParams,
+  MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
   LogFacetsParams,
@@ -72,6 +74,7 @@ import {
   normalizeDiscoverParams,
   normalizeOperationStatsParams,
   normalizeSpanQueryParams,
+  normalizeSpanTimeseriesParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
 } from './core/normalize.js';
@@ -336,7 +339,7 @@ export class Reservoir implements IReservoir {
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
     this.ensureInitialized();
-    return this.engine.getSpanTimeseries(params);
+    return this.engine.getSpanTimeseries(normalizeSpanTimeseriesParams(params));
   }
 
   async deleteSpansByTimeRange(params: DeleteSpansByTimeRangeParams): Promise<DeleteResult> {
@@ -397,6 +400,11 @@ export class Reservoir implements IReservoir {
   async getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult> {
     this.ensureInitialized();
     return this.engine.getMetricsOverview(params);
+  }
+
+  async getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult> {
+    this.ensureInitialized();
+    return this.engine.getMetricSources(params);
   }
 
   /**

@@ -25,6 +25,7 @@ import {
   type AuthenticationResult,
   type UserIdentity,
 } from './providers/index.js';
+import { assertLoginAllowed, hasLoginGuards } from '../../extensions/login-guard.js';
 
 const OIDC_STATE_TTL = 300; // 5 minutes
 
@@ -72,6 +73,12 @@ export class AuthenticationService {
       );
     }
 
+    // Extension login guards. The local flows (/login, /register) ask them in
+    // the route, before the password check.
+    if (provider.config.type !== 'local') {
+      await this.assertProviderLoginAllowed(provider, result);
+    }
+
     // Find or create user
     const { user, isNewUser } = await this.findOrCreateUser(
       provider,
@@ -79,7 +86,7 @@ export class AuthenticationService {
     );
 
     // Create session
-    const session = await this.createSession(user.id);
+    const session = await this.createSessionForUser(user.id);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
@@ -227,16 +234,51 @@ export class AuthenticationService {
       );
     }
 
+    // Extension login guards, before any user is created, linked or signed in.
+    await this.assertProviderLoginAllowed(provider, result);
+
     // Find or create user
     const { user, isNewUser } = await this.findOrCreateUser(provider, result);
 
     // Create session
-    const session = await this.createSession(user.id);
+    const session = await this.createSessionForUser(user.id);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
 
     return { user, session, isNewUser };
+  }
+
+  /**
+   * Ask the extension login guards about the email the provider asserted
+   * and, when an existing identity link would sign in an account with a
+   * different email, about that account's email too (findOrCreateUser
+   * resolves a linked identity whatever the asserted email is). The first
+   * denial wins. A result with no email string never gets a session
+   * (findOrCreateUser dereferences it first), so the asserted email check is
+   * skipped then and the existing error stays as it was.
+   */
+  private async assertProviderLoginAllowed(
+    provider: AuthProvider,
+    result: AuthenticationResult
+  ): Promise<void> {
+    if (!hasLoginGuards()) return;
+    const asserted = typeof result.email === 'string' ? result.email : null;
+    if (asserted !== null) {
+      await assertLoginAllowed(asserted, 'provider');
+    }
+
+    if (!result.providerUserId) return;
+    const linked = await db
+      .selectFrom('user_identities')
+      .innerJoin('users', 'users.id', 'user_identities.user_id')
+      .select('users.email')
+      .where('user_identities.provider_id', '=', provider.config.id)
+      .where('user_identities.provider_user_id', '=', result.providerUserId)
+      .executeTakeFirst();
+    if (linked && linked.email.toLowerCase().trim() !== asserted?.toLowerCase().trim()) {
+      await assertLoginAllowed(linked.email, 'provider');
+    }
   }
 
   /**
@@ -440,12 +482,12 @@ export class AuthenticationService {
   }
 
   /**
-   * Create a session for the user
+   * Create a session for the user (30 days unless ttlSeconds says otherwise).
+   * No eligibility checks: callers decide who may get a session.
    */
-  private async createSession(userId: string): Promise<SessionInfo> {
+  async createSessionForUser(userId: string, ttlSeconds: number = 2592000): Promise<SessionInfo> {
     const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 30); // 30 days
+    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
 
     const session = await db
       .insertInto('sessions')

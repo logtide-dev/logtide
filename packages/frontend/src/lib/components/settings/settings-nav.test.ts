@@ -66,6 +66,7 @@ describe('settings nav definition', () => {
       '/dashboard/settings/account/profile',
       '/dashboard/settings/account/preferences',
       '/dashboard/settings/account/security',
+      '/dashboard/settings/account/access-tokens',
     ]);
     for (const i of group.items) expect(i.appliesTo).toBe('you');
   });
@@ -73,5 +74,33 @@ describe('settings nav definition', () => {
   it('drops groups that end up empty', () => {
     const groups = visibleSettingsGroups({ role: 'member', authConfig: { authMode: 'standard', signupEnabled: true } });
     for (const g of groups) expect(g.items.length).toBeGreaterThan(0);
+  });
+});
+
+describe('access tokens entries', () => {
+  const ctx = (role: 'owner' | 'admin' | 'member' | null) => ({
+    role,
+    authConfig: { authMode: 'standard', signupEnabled: true } as never,
+  });
+
+  it('puts a personal entry under Account for everyone', () => {
+    for (const role of ['owner', 'admin', 'member', null] as const) {
+      const account = visibleSettingsGroups(ctx(role)).find((g) => g.label === 'Account')!;
+      const item = account.items.find((i) => i.id === 'account-access-tokens');
+      expect(item?.label).toBe('Personal access tokens');
+      expect(item?.href).toBe('/dashboard/settings/account/access-tokens');
+    }
+  });
+
+  it('shows the organization entry to owners and admins only', () => {
+    for (const role of ['owner', 'admin'] as const) {
+      const org = visibleSettingsGroups(ctx(role)).find((g) => g.label === 'Organization')!;
+      const item = org.items.find((i) => i.id === 'access-tokens');
+      expect(item?.href).toBe('/dashboard/settings/access-tokens');
+    }
+    for (const role of ['member', null] as const) {
+      const org = visibleSettingsGroups(ctx(role)).find((g) => g.label === 'Organization')!;
+      expect(org.items.find((i) => i.id === 'access-tokens')).toBeUndefined();
+    }
   });
 });

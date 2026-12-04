@@ -10,6 +10,7 @@ import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
+import { setSigmaRuleEnabledChecked } from './rule-commands.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
@@ -355,41 +356,8 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
       // Update enabled status if provided
       if (body.enabled !== undefined) {
-        if (body.enabled === true) {
-          // Pre-fetch current state to avoid false positives on already-enabled rules
-          const existingRule = await sigmaService.getRuleEnabledState(
-            params.id,
-            body.organizationId
-          );
-          if (!existingRule) {
-            return reply.code(404).send({ error: 'Sigma rule not found' });
-          }
-          // Cap on enabled sigma rules - only check when actually transitioning
-          // disabled -> enabled. Serialize the count + enable per org so two
-          // concurrent enables can't race past the cap.
-          if (!existingRule.enabled) {
-            rule = await withLimitLock(body.organizationId, 'sigma.max_active_rules', async () => {
-              await context.runAsSystem('sigma:enable-limit-check', async () => {
-                await context.with({ organizationId: body.organizationId }, async () => {
-                  const activeCount = await sigmaService.countActiveRules(body.organizationId);
-                  await assertWithinLimit('sigma.max_active_rules', activeCount);
-                });
-              });
-              // Inside the `body.enabled === true` branch: enable explicitly.
-              return sigmaService.toggleSigmaRule(params.id, body.organizationId, true);
-            });
-          }
-        }
-
-        // For non-enable-transition cases (disable, or already enabled) toggle now.
-        if (!rule) {
-          rule = await sigmaService.toggleSigmaRule(
-            params.id,
-            body.organizationId,
-            body.enabled
-          );
-        }
-
+        // The disabled -> enabled cap check lives in the shared command.
+        rule = await setSigmaRuleEnabledChecked(params.id, body.organizationId, body.enabled);
         if (!rule) {
           return reply.code(404).send({ error: 'Sigma rule not found' });
         }

@@ -1,5 +1,5 @@
 import { db } from '../../database/connection.js';
-import { SigmaParser } from './parser.js';
+import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import type { SigmaRuleRecord, ParsedSigmaRule } from './types.js';
 import { ruleManagementService } from './rule-management-service.js';
@@ -38,6 +38,19 @@ export class SigmaService {
     }
 
     const sigmaRule = parseResult.rule;
+
+    // Ids with the pack prefix identify detection pack rules (matched by id on
+    // pack enable), so a user rule must not carry one.
+    if (isReservedPackSigmaId(sigmaRule.id)) {
+      return {
+        sigmaRule: null as any,
+        alertRule: null,
+        warnings: [],
+        errors: [
+          `Sigma id "${sigmaRule.id}" is reserved: ids starting with "${RESERVED_PACK_SIGMA_ID_PREFIX}" belong to detection packs. Change the id of the rule.`,
+        ],
+      };
+    }
 
     // Step 2: Generate conversion notes (for display purposes)
     const conversionResult = SigmaConverter.convert(sigmaRule, {

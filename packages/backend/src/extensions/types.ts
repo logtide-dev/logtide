@@ -37,7 +37,30 @@ export interface ExtensionAuth {
    * 403 `{ error: 'forbidden' }`. On success sets `request.extAdmin`.
    */
   readonly requireInstanceAdmin: preHandlerHookHandler[];
+  /**
+   * Register a guard consulted before every login, registration, password
+   * reset and instance provider sign-in. Inside register() only, at most once
+   * per extension. See `LoginGuard`.
+   */
+  onLogin(guard: LoginGuard): void;
 }
+
+/** Flow a login guard is consulted for. */
+export type LoginFlow = 'login' | 'register' | 'password_reset' | 'provider';
+
+/** Answer of a login guard. `redirectUrl` must be an absolute http(s) URL, else it is dropped. */
+export type LoginGuardResult = { allow: true } | { allow: false; redirectUrl?: string };
+
+/**
+ * Decides whether an email may sign in through a core flow. `email` is trimmed
+ * and lowercased. Guards run in registration order and the first denial wins.
+ * A guard that throws, returns anything else than a LoginGuardResult or does
+ * not answer within 3000 ms counts as `{ allow: true }` (logged).
+ */
+export type LoginGuard = (input: {
+  email: string;
+  flow: LoginFlow;
+}) => LoginGuardResult | Promise<LoginGuardResult>;
 
 /** Queue job registered by an extension (populated by the worker runtime). */
 export interface ExtensionJob {
@@ -89,6 +112,8 @@ export interface ExtensionApi {
   readonly queue: ExtensionQueue;
   readonly mail: ExtensionMail;
   readonly admin: ExtensionAdmin;
+  readonly users: ExtensionUsers;
+  readonly sessions: ExtensionSessions;
 }
 
 /** One admin action of an extension, recorded as core action `ext.admin_action`. */
@@ -163,7 +188,18 @@ export interface ExtensionRetention {
   ): Promise<Record<string, unknown>>;
 }
 
-/** Read-only organization lookups. Malformed ids behave like missing ones. */
+/** Roles an extension may grant. The owner role is never assigned or changed by extensions. */
+export type ExtensionMemberRole = 'admin' | 'member';
+
+/** Thrown when an operation would change or remove the organization owner. */
+export class OwnerProtectedError extends Error {
+  constructor(message = '[Extensions] The organization owner cannot be changed or removed') {
+    super(message);
+    this.name = 'OwnerProtectedError';
+  }
+}
+
+/** Organization lookups and membership. Malformed ids behave like missing ones. */
 export interface ExtensionOrgSummary {
   id: string;
   name: string;
@@ -183,6 +219,111 @@ export interface ExtensionOrgs {
   listOwnersAndAdmins(
     orgId: string
   ): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>;
+  /** Exact slug match. Unknown slug: null. */
+  getBySlug(slug: string): Promise<{ id: string; name: string; slug: string } | null>;
+  /** Every member with email and name, owner first. Malformed id: []. */
+  listMembers(
+    orgId: string
+  ): Promise<Array<{ userId: string; email: string; name: string; role: OrgRole }>>;
+  /**
+   * Add a user to an org. Never changes an existing membership: an existing
+   * member gives `{ added: false, role: <current role> }`. Ignores the user's
+   * organization limit (it counts created orgs, not memberships). Unknown or
+   * malformed org or user throws; any role other than admin or member is a TypeError.
+   */
+  addMember(
+    orgId: string,
+    userId: string,
+    role: ExtensionMemberRole
+  ): Promise<{ added: boolean; role: OrgRole }>;
+  /**
+   * Change a member's role. Same role or non-member: `{ changed: false }`.
+   * The owner throws OwnerProtectedError.
+   */
+  setMemberRole(
+    orgId: string,
+    userId: string,
+    role: ExtensionMemberRole
+  ): Promise<{ changed: boolean }>;
+  /** Remove a member. Non-member: `{ removed: false }`. The owner throws OwnerProtectedError. */
+  removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>;
+}
+
+/** A user account as extensions see it (no secrets, no hashes). */
+export interface ExtensionUser {
+  id: string;
+  email: string;
+  name: string;
+  disabled: boolean;
+  /** True when a local password is set. */
+  hasPassword: boolean;
+  emailVerified: boolean;
+  isInstanceAdmin: boolean;
+}
+
+/** Thrown by `users.create` when the email is already taken. */
+export class EmailExistsError extends Error {
+  constructor(message = '[Extensions] A user with this email already exists') {
+    super(message);
+    this.name = 'EmailExistsError';
+  }
+}
+
+/** Thrown when the operation is refused for this user (disabled, unknown, or an instance admin). */
+export class UserNotAllowedError extends Error {
+  constructor(message = '[Extensions] Operation not allowed for this user') {
+    super(message);
+    this.name = 'UserNotAllowedError';
+  }
+}
+
+/** User lookups and provisioning. Malformed ids and emails behave like missing ones. */
+export interface ExtensionUsers {
+  /** Case-insensitive, trimmed lookup. Unknown or malformed email: null. */
+  getByEmail(email: string): Promise<ExtensionUser | null>;
+  /**
+   * Users in the order of their first occurrence in `userIds`. Missing or
+   * malformed ids are skipped, duplicates collapsed. More than 500 distinct
+   * ids throws a RangeError.
+   */
+  getMany(userIds: string[]): Promise<ExtensionUser[]>;
+  /**
+   * Create a verified user without a password and without admin rights,
+   * whatever the signup setting says. Throws EmailExistsError when the email
+   * is taken, and a plain Error when the instance has no admin yet (it never
+   * creates or promotes the first admin).
+   */
+  create(input: { email: string; name: string }): Promise<ExtensionUser>;
+  /**
+   * Remove the local password. `cleared` is false when there was none.
+   * Instance admins are refused with UserNotAllowedError.
+   */
+  clearPassword(userId: string): Promise<{ cleared: boolean }>;
+}
+
+export interface ExtensionSession {
+  sessionId: string;
+  token: string;
+  expiresAt: Date;
+}
+
+/** Login sessions, the same ones the core issues on login. */
+export interface ExtensionSessions {
+  /**
+   * Open a session for a user (default 30 days, `ttlSeconds` 60 to 2592000,
+   * else RangeError). Updates `last_login` and writes an `auth.login_succeeded`
+   * audit row with `metadata.method = 'extension'`. A disabled or unknown user
+   * throws UserNotAllowedError. With `request`, ip and user agent are recorded.
+   */
+  create(
+    userId: string,
+    opts?: { ttlSeconds?: number },
+    request?: FastifyRequest
+  ): Promise<ExtensionSession>;
+  /** Close one session at once. Unknown or malformed id: `{ revoked: 0 }`. */
+  revoke(sessionId: string): Promise<{ revoked: number }>;
+  /** Close every session of a user. */
+  revokeAll(userId: string): Promise<{ revoked: number }>;
 }
 
 export interface LogtideExtension {

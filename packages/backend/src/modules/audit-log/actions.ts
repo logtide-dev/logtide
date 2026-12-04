@@ -24,6 +24,9 @@ export const AUDIT_ACTIONS = {
   // api keys
   'apikey.created': 'config_change',
   'apikey.revoked': 'config_change',
+  // access tokens (MCP endpoint)
+  'accesstoken.created': 'config_change',
+  'accesstoken.revoked': 'config_change',
   // inbound webhook receivers (#155)
   'receiver.created': 'config_change',
   'receiver.deleted': 'config_change',
@@ -38,6 +41,8 @@ export const AUDIT_ACTIONS = {
   'user.invite_accepted': 'user_management',
   'user.invite_revoked': 'user_management',
   'user.invite_resent': 'user_management',
+  'user.added': 'user_management',
+  'user.password_cleared': 'user_management',
   'user.removed': 'user_management',
   'user.role_changed': 'user_management',
   'user.organization_limits_changed': 'user_management',
@@ -62,6 +67,10 @@ export const AUDIT_ACTIONS = {
   'pipeline.updated': 'config_change',
   'pipeline.deleted': 'config_change',
   'pipeline.imported': 'config_change',
+  // error groups
+  'errorgroup.updated': 'config_change',
+  // detection packs
+  'detectionpack.enabled': 'config_change',
   // custom dashboards
   'dashboard.created': 'config_change',
   'dashboard.updated': 'config_change',
@@ -75,6 +84,12 @@ export const AUDIT_ACTIONS = {
   'channel.created': 'config_change',
   'channel.updated': 'config_change',
   'channel.deleted': 'config_change',
+  // uptime monitors (REST routes and MCP write tools) and scheduled maintenances
+  'monitor.created': 'config_change',
+  'monitor.updated': 'config_change',
+  'monitor.deleted': 'config_change',
+  'maintenance.created': 'config_change',
+  'maintenance.updated': 'config_change',
   // public status page admin writes
   'statuspage.config_updated': 'config_change',
   'statuspage.components_updated': 'config_change',
@@ -98,6 +113,7 @@ export const AUDIT_ACTIONS = {
   // incidents
   'incident.updated': 'config_change',
   'incident.status_changed': 'config_change',
+  'incident.commented': 'config_change',
   'incident.deleted': 'data_modification',
   // system settings
   'settings.updated': 'config_change',

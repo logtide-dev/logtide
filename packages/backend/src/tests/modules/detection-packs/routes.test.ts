@@ -5,6 +5,7 @@ import { detectionPacksRoutes } from '../../../modules/detection-packs/routes.js
 import { DetectionPacksService } from '../../../modules/detection-packs/service.js';
 import { DETECTION_PACKS, getPackById } from '../../../modules/detection-packs/pack-definitions.js';
 import { createTestContext, createTestUser, createTestOrganization } from '../../helpers/factories.js';
+import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import crypto from 'crypto';
 
 // Helper to create a session for a user
@@ -309,6 +310,31 @@ describe('Detection Packs Routes', () => {
             expect(response.statusCode).toBe(404);
         });
 
+        it('should return 400 for a channel of another organization and write nothing', async () => {
+            const other = await createTestContext();
+            const foreign = await notificationChannelsService.createChannel(other.organization.id, {
+                name: 'Foreign',
+                type: 'email',
+                config: { recipients: ['ops@example.com'] },
+            });
+
+            const response = await app.inject({
+                method: 'POST',
+                url: '/api/v1/detection-packs/auth-security/enable',
+                headers: { Authorization: `Bearer ${authToken}` },
+                payload: { organizationId: testOrganization.id, channelIds: [foreign.id] },
+            });
+
+            expect(response.statusCode).toBe(400);
+            const rules = await db
+                .selectFrom('sigma_rules')
+                .select('id')
+                .where('organization_id', '=', testOrganization.id)
+                .where('sigma_id', 'like', 'pack-auth-security-%')
+                .execute();
+            expect(rules).toHaveLength(0);
+        });
+
         it('should return 409 when pack already enabled', async () => {
             // Enable first
             await app.inject({
@@ -439,7 +465,7 @@ describe('Detection Packs Routes', () => {
             expect(pack?.enabled).toBe(false);
         });
 
-        it('should delete sigma rules when disabling', async () => {
+        it('should keep sigma rules, turned off, when disabling', async () => {
             await app.inject({
                 method: 'POST',
                 url: `/api/v1/detection-packs/startup-reliability/disable?organizationId=${testOrganization.id}`,
@@ -455,7 +481,8 @@ describe('Detection Packs Routes', () => {
                 .where('sigma_id', 'like', 'pack-startup-reliability-%')
                 .execute();
 
-            expect(sigmaRules).toHaveLength(0);
+            expect(sigmaRules.length).toBeGreaterThan(0);
+            expect(sigmaRules.every((r) => r.enabled === false)).toBe(true);
         });
 
         it('should return 404 for non-existent pack', async () => {

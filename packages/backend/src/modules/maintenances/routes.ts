@@ -1,11 +1,15 @@
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import { maintenanceService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import { db } from '../../database/connection.js';
-import { projectsService } from '../projects/service.js';
-import { InvalidMonitorIdsError, MAX_LINKED_MONITORS } from '../monitoring/component-links.js';
-import { enqueueStatusSubscriberNotification } from '../../queue/jobs/monitor-status-subscribers.js';
+import { InvalidMonitorIdsError } from '../monitoring/component-links.js';
+import {
+  MaintenanceProjectError,
+  createMaintenanceChecked,
+  createMaintenanceSchema,
+  updateMaintenanceChecked,
+  updateMaintenanceSchema,
+} from './commands.js';
 
 async function checkOrgAdmin(userId: string, organizationId: string): Promise<boolean> {
   const member = await db
@@ -26,29 +30,6 @@ async function checkOrgMember(userId: string, organizationId: string): Promise<b
     .executeTakeFirst();
   return !!member;
 }
-
-const createSchema = z.object({
-  organizationId: z.string().guid(),
-  projectId: z.string().guid(),
-  title: z.string().min(1).max(255),
-  description: z.string().max(5000).optional(),
-  scheduledStart: z.string().datetime(),
-  scheduledEnd: z.string().datetime(),
-  autoUpdateStatus: z.boolean().optional(),
-  monitorIds: z.array(z.string().guid()).max(MAX_LINKED_MONITORS).optional(),
-}).refine((d) => new Date(d.scheduledEnd) > new Date(d.scheduledStart), {
-  message: 'End time must be after start time',
-});
-
-const updateSchema = z.object({
-  title: z.string().min(1).max(255).optional(),
-  description: z.string().max(5000).optional(),
-  status: z.enum(['scheduled', 'in_progress', 'completed']).optional(),
-  scheduledStart: z.string().datetime().optional(),
-  scheduledEnd: z.string().datetime().optional(),
-  autoUpdateStatus: z.boolean().optional(),
-  monitorIds: z.array(z.string().guid()).max(MAX_LINKED_MONITORS).optional(),
-});
 
 export async function maintenanceRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', authenticate);
@@ -82,44 +63,18 @@ export async function maintenanceRoutes(fastify: FastifyInstance) {
 
   // Create maintenance (admin/owner only)
   fastify.post('/', async (request: any, reply) => {
-    const parse = createSchema.safeParse(request.body);
+    const parse = createMaintenanceSchema.safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     if (!(await checkOrgAdmin(request.user.id, parse.data.organizationId))) {
       return reply.status(403).send({ error: 'Admin or owner role required' });
     }
 
-    // The projectId is attacker-controlled in the body; ensure it belongs to the
-    // caller's organization, otherwise a maintenance with a victim project_id
-    // could be injected onto another tenant's public status page.
-    if (!(await projectsService.projectBelongsToOrg(parse.data.projectId, parse.data.organizationId))) {
-      return reply.status(400).send({ error: 'projectId does not belong to the organization' });
-    }
-
     try {
-      const maintenance = await maintenanceService.create({
-        organizationId: parse.data.organizationId,
-        projectId: parse.data.projectId,
-        title: parse.data.title,
-        description: parse.data.description,
-        scheduledStart: new Date(parse.data.scheduledStart),
-        scheduledEnd: new Date(parse.data.scheduledEnd),
-        autoUpdateStatus: parse.data.autoUpdateStatus,
-        monitorIds: parse.data.monitorIds,
-        createdBy: request.user.id,
-      });
-      // Best effort: a failing queue must not fail the request.
-      await enqueueStatusSubscriberNotification({
-        kind: 'maintenance_scheduled',
-        organizationId: maintenance.organizationId,
-        projectId: maintenance.projectId,
-        title: maintenance.title,
-        message: maintenance.description ?? undefined,
-        scheduledStart: maintenance.scheduledStart.toISOString(),
-        scheduledEnd: maintenance.scheduledEnd.toISOString(),
-      });
+      const maintenance = await createMaintenanceChecked(parse.data, request.user.id);
       return reply.status(201).send({ maintenance });
     } catch (err) {
+      if (err instanceof MaintenanceProjectError) return reply.status(400).send({ error: err.message });
       if (err instanceof InvalidMonitorIdsError) return reply.status(400).send({ error: err.message });
       throw err;
     }
@@ -133,21 +88,11 @@ export async function maintenanceRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: 'Admin or owner role required' });
     }
 
-    const parse = updateSchema.safeParse(request.body);
+    const parse = updateMaintenanceSchema.safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
-    const input: Record<string, unknown> = {};
-    if (parse.data.title !== undefined) input.title = parse.data.title;
-    if (parse.data.description !== undefined) input.description = parse.data.description;
-    if (parse.data.status !== undefined) input.status = parse.data.status;
-    if (parse.data.scheduledStart !== undefined) input.scheduledStart = new Date(parse.data.scheduledStart);
-    if (parse.data.scheduledEnd !== undefined) input.scheduledEnd = new Date(parse.data.scheduledEnd);
-    if (parse.data.autoUpdateStatus !== undefined) input.autoUpdateStatus = parse.data.autoUpdateStatus;
-
-    if (parse.data.monitorIds !== undefined) input.monitorIds = parse.data.monitorIds;
-
     try {
-      const maintenance = await maintenanceService.update(request.params.id, organizationId, input as any);
+      const maintenance = await updateMaintenanceChecked(request.params.id, organizationId, parse.data);
       if (!maintenance) return reply.status(404).send({ error: 'Not found' });
       return reply.send({ maintenance });
     } catch (err) {

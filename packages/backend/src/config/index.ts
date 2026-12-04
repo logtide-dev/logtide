@@ -171,6 +171,9 @@ const configSchema = z.object({
   LOGTIDE_PRIVACY_URL: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
   LOGTIDE_TERMS_VERSION: z.preprocess((v) => (v === '' ? undefined : v), z.string().optional()),
 
+  // Comma separated slugs that organizations may not use
+  RESERVED_ORGANIZATION_SLUGS: z.string().optional(),
+
   // Hosting seam: retention new organizations start with, in days (1-365). Unset or
   // empty = the column default (90). Any other value = boot failure.
   DEFAULT_ORG_RETENTION_DAYS: z.preprocess(

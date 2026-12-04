@@ -1,14 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { getAuthConfig, getProviders } = vi.hoisted(() => ({
+const { getAuthConfig, getProviders, login, loginWithLdap, discoveryFactory } = vi.hoisted(() => ({
   getAuthConfig: vi.fn(),
   getProviders: vi.fn(),
+  login: vi.fn(),
+  loginWithLdap: vi.fn(),
+  discoveryFactory: vi.fn(),
 }));
 
 vi.mock('$lib/api/auth', () => ({
-  authAPI: { getAuthConfig, getProviders, login: vi.fn() },
+  authAPI: { getAuthConfig, getProviders, login, loginWithLdap },
 }));
+
+vi.mock('$lib/extensions/registry', async (importActual) => {
+  const actual = await importActual<typeof import('$lib/extensions/registry')>();
+  return { ...actual, extensionLoginDiscovery: discoveryFactory };
+});
 
 import LoginPage from './+page.svelte';
 import { page } from '../../test-stubs/app-state';
@@ -30,6 +38,10 @@ describe('/login page', () => {
     localStorage.clear();
     getAuthConfig.mockReset();
     getProviders.mockReset();
+    login.mockReset();
+    loginWithLdap.mockReset();
+    discoveryFactory.mockReset();
+    discoveryFactory.mockReturnValue(null);
     page.url = new URL('http://localhost/login');
     getAuthConfig.mockResolvedValue({ authMode: 'standard', signupEnabled: true });
     getProviders.mockResolvedValue({ providers: [LOCAL] });
@@ -63,5 +75,170 @@ describe('/login page', () => {
     getProviders.mockResolvedValue({ providers: [LOCAL, OIDC] });
     render(LoginPage);
     expect(await screen.findByRole('button', { name: 'Sign in with email' })).toBeTruthy();
+  });
+
+  describe('two step login', () => {
+    const assign = vi.fn();
+    const discover = vi.fn();
+
+    beforeEach(() => {
+      assign.mockReset();
+      discover.mockReset();
+      vi.stubGlobal('location', { ...window.location, assign });
+      discoveryFactory.mockReturnValue(discover);
+    });
+
+    async function enterEmail(value = 'a@acme.io') {
+      const input = await screen.findByLabelText('Email');
+      await fireEvent.input(input, { target: { value } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    }
+
+    it('without discovery shows the password right away and no Continue', async () => {
+      discoveryFactory.mockReturnValue(null);
+      render(LoginPage);
+      expect(await screen.findByLabelText('Password')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull();
+    });
+
+    it('starts with only the email and Continue when discovery exists', async () => {
+      render(LoginPage);
+      await screen.findByLabelText('Email');
+      expect(screen.queryByLabelText('Password')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
+    });
+
+    it('null result reveals the password with a read-only email', async () => {
+      discover.mockResolvedValue(null);
+      render(LoginPage);
+      await enterEmail();
+      const pw = await screen.findByLabelText('Password');
+      expect(pw).toBeTruthy();
+      expect((screen.getByLabelText('Email') as HTMLInputElement).readOnly).toBe(true);
+      expect(discover).toHaveBeenCalledWith('a@acme.io');
+      expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Use a different email' }));
+      expect(screen.queryByLabelText('Password')).toBeNull();
+      expect((screen.getByLabelText('Email') as HTMLInputElement).readOnly).toBe(false);
+      expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
+    });
+
+    it('a redirect result offers single sign-on and a password fallback', async () => {
+      discover.mockResolvedValue({ redirectUrl: 'https://idp.example/start' });
+      render(LoginPage);
+      await enterEmail();
+      const sso = await screen.findByRole('button', { name: 'Continue with single sign-on' });
+      await fireEvent.click(sso);
+      expect(assign).toHaveBeenCalledWith('https://idp.example/start');
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Sign in with a password instead' }));
+      expect(await screen.findByLabelText('Password')).toBeTruthy();
+    });
+
+    it('rejects an invalid email without calling discovery', async () => {
+      render(LoginPage);
+      const input = await screen.findByLabelText('Email');
+      await fireEvent.input(input, { target: { value: 'nope' } });
+      // Submit the form directly: jsdom would otherwise block it on native validation.
+      await fireEvent.submit(input.closest('form')!);
+      expect(await screen.findByText('Please enter a valid email')).toBeTruthy();
+      expect(discover).not.toHaveBeenCalled();
+    });
+
+    it('a throwing discovery falls back to the password field', async () => {
+      discover.mockRejectedValue(new Error('boom'));
+      render(LoginPage);
+      await enterEmail();
+      expect(await screen.findByLabelText('Password')).toBeTruthy();
+    });
+
+    it('sso_required with a valid redirectUrl shows the error and the SSO button', async () => {
+      discoveryFactory.mockReturnValue(null);
+      login.mockRejectedValue(
+        Object.assign(new Error('Sign in with single sign-on to continue'), {
+          code: 'sso_required',
+          redirectUrl: 'https://idp.example/start',
+        })
+      );
+      render(LoginPage);
+      await fireEvent.input(await screen.findByLabelText('Email'), { target: { value: 'a@acme.io' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByText('Sign in with single sign-on to continue')).toBeTruthy();
+      const sso = await screen.findByRole('button', { name: 'Continue with single sign-on' });
+      await fireEvent.click(sso);
+      expect(assign).toHaveBeenCalledWith('https://idp.example/start');
+    });
+
+    it('sso_required with an unsafe redirectUrl shows no SSO button', async () => {
+      discoveryFactory.mockReturnValue(null);
+      login.mockRejectedValue(
+        Object.assign(new Error('Sign in with single sign-on to continue'), {
+          code: 'sso_required',
+          redirectUrl: 'javascript:alert(1)',
+        })
+      );
+      render(LoginPage);
+      await fireEvent.input(await screen.findByLabelText('Email'), { target: { value: 'a@acme.io' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      expect(await screen.findByText('Sign in with single sign-on to continue')).toBeTruthy();
+      await waitFor(() => expect(login).toHaveBeenCalled());
+      expect(screen.queryByRole('button', { name: 'Continue with single sign-on' })).toBeNull();
+    });
+
+    it('editing the email clears a stale SSO prompt', async () => {
+      discoveryFactory.mockReturnValue(null);
+      login.mockRejectedValue(
+        Object.assign(new Error('Sign in with single sign-on to continue'), {
+          code: 'sso_required',
+          redirectUrl: 'https://idp.example/start',
+        })
+      );
+      render(LoginPage);
+      const email = await screen.findByLabelText('Email');
+      await fireEvent.input(email, { target: { value: 'a@acme.io' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+      await screen.findByRole('button', { name: 'Continue with single sign-on' });
+      await fireEvent.input(email, { target: { value: 'b@other.io' } });
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: 'Continue with single sign-on' })).toBeNull()
+      );
+    });
+
+    describe('ldap', () => {
+      const LDAP = { ...LOCAL, id: 'p-ldap', type: 'ldap', name: 'Corp LDAP', slug: 'corp', supportsRedirect: false };
+
+      async function ldapSubmit(redirectUrl: string) {
+        discoveryFactory.mockReturnValue(null);
+        getProviders.mockResolvedValue({ providers: [LOCAL, LDAP] });
+        loginWithLdap.mockRejectedValue(
+          Object.assign(new Error('Sign in with single sign-on to continue'), {
+            code: 'sso_required',
+            redirectUrl,
+          })
+        );
+        render(LoginPage);
+        await fireEvent.click(await screen.findByRole('button', { name: /Corp LDAP/ }));
+        await fireEvent.input(await screen.findByLabelText('Username'), { target: { value: 'jdoe' } });
+        await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+        await fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+        await screen.findByText('Sign in with single sign-on to continue');
+      }
+
+      it('sso_required with a valid redirectUrl shows the SSO button', async () => {
+        await ldapSubmit('https://idp.example/start');
+        const sso = await screen.findByRole('button', { name: 'Continue with single sign-on' });
+        await fireEvent.click(sso);
+        expect(assign).toHaveBeenCalledWith('https://idp.example/start');
+      });
+
+      it('sso_required with an unsafe redirectUrl shows no SSO button', async () => {
+        await ldapSubmit('javascript:alert(1)');
+        expect(screen.queryByRole('button', { name: 'Continue with single sign-on' })).toBeNull();
+      });
+    });
   });
 });

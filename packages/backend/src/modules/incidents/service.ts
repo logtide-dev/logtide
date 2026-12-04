@@ -274,6 +274,32 @@ export class IncidentsService {
     return row ? mapIncidentListRow(row) : null;
   }
 
+  /**
+   * Ids (among `incidentIds`) of incidents with at least one linked detection
+   * whose project is not in `projectIds`; a detection without a project counts
+   * as outside. One query for the whole batch.
+   */
+  async findIncidentIdsWithForeignDetections(
+    organizationId: string,
+    incidentIds: string[],
+    projectIds: string[]
+  ): Promise<Set<string>> {
+    if (incidentIds.length === 0) return new Set();
+    const rows = await this.db
+      .selectFrom('detection_events')
+      .select('incident_id')
+      .distinct()
+      .where('organization_id', '=', organizationId)
+      .where('incident_id', 'in', incidentIds)
+      .where((eb) =>
+        projectIds.length > 0
+          ? eb.or([eb('project_id', 'is', null), eb('project_id', 'not in', projectIds)])
+          : eb.val(true)
+      )
+      .execute();
+    return new Set(rows.map((r) => r.incident_id).filter((id): id is string => id !== null));
+  }
+
   /** Items for the given ids in input order; unknown ids and ids of other organizations are dropped. */
   async listByIds(organizationId: string, ids: string[]): Promise<IncidentListItem[]> {
     if (ids.length === 0) return [];

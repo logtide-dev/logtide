@@ -19,6 +19,7 @@ import { config } from '../../config/index.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/service.js';
+import { isLoginDenied, loginDeniedBody } from '../../extensions/login-guard.js';
 
 // Validation schemas
 const ldapLoginSchema = z.object({
@@ -158,7 +159,12 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       const redirectUrl = `${frontendUrl}/auth/callback?token=${result.session.token}&expires=${result.session.expiresAt.toISOString()}&new_user=${result.isNewUser}`;
       return reply.redirect(redirectUrl);
     } catch (error) {
-      console.error('OIDC callback error:', error);
+      // Extension login guard denial: send the user where the guard said.
+      if (isLoginDenied(error)) {
+        if (error.redirectUrl) return reply.redirect(error.redirectUrl);
+      } else {
+        console.error('OIDC callback error:', error);
+      }
       const message = error instanceof Error ? error.message : 'Authentication failed';
       return reply.redirect(`${frontendUrl}/login?error=${encodeURIComponent(message)}`);
     }
@@ -179,6 +185,13 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
       try {
         const { slug } = request.params;
         const body = ldapLoginSchema.parse(request.body);
+
+        // Local sign-in goes through POST /auth/login only (where the login
+        // guards run). Same answer the local provider gives this body today.
+        const target = await providerRegistry.getProvider(slug);
+        if (target?.config.type === 'local') {
+          return reply.status(401).send({ error: 'Email and password are required' });
+        }
 
         const result = await authenticationService.authenticateWithProvider(slug, body);
 
@@ -208,6 +221,10 @@ export async function publicAuthRoutes(fastify: FastifyInstance) {
             error: 'Validation error',
             details: error.issues,
           });
+        }
+
+        if (isLoginDenied(error)) {
+          return reply.status(401).send(loginDeniedBody(error));
         }
 
         const message = error instanceof Error ? error.message : 'Authentication failed';

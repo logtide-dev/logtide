@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { SIGMA_LEVELS } from '@logtide/shared';
-import { detectionPacksService } from './service.js';
+import { detectionPacksService, DetectionPackChannelsError } from './service.js';
 import { getPackById } from './pack-definitions.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -155,6 +155,11 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({
           error: 'Validation error',
           details: error.issues,
+        });
+      }
+      if (error instanceof DetectionPackChannelsError) {
+        return reply.status(400).send({
+          error: error.message,
         });
       }
       if (error instanceof Error && error.message.includes('already enabled')) {

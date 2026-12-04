@@ -17,6 +17,8 @@ export const PROJECT_B = '00000000-0000-4000-8000-0000000000b1';
 export const PROJECT_C = '00000000-0000-4000-8000-0000000000c1';
 /** Metadata path resolution edges (OTLP resource and body shapes, literal splits): logs L40 and up. */
 export const PROJECT_D = '00000000-0000-4000-8000-0000000000d1';
+/** 1.8 histogram aggregations only (hist_last / hist_sum): metrics HA*, HB*, HN*. */
+export const PROJECT_E = '00000000-0000-4000-8000-0000000000e1';
 export const ORG_ID = '00000000-0000-4000-8000-0000000000f1';
 
 const BASE_MS = CONFORMANCE_BASE.getTime();
@@ -195,9 +197,11 @@ const TB1 = traceHex(0x401);
 const TX1 = traceHex(0x501);
 const pad2 = (n: number) => String(n).padStart(2, '0');
 // Resource attributes: the orders spans carry a nested service version, the
-// worker spans an OpenTelemetry-style literal dotted key.
-const ORDERS_RESOURCE = { 'deployment.environment': 'prod', service: { version: '1.4.0' } };
-const WORKER_RESOURCE = { 'deployment.environment': 'staging', 'service.version': '2.0.0' };
+// worker spans an OpenTelemetry-style literal dotted key. The host name is
+// the other way round: a literal `host.name` key on the orders spans, a
+// nested `host: { name }` on the worker spans.
+const ORDERS_RESOURCE = { 'deployment.environment': 'prod', service: { version: '1.4.0' }, 'host.name': 'vps-app' };
+const WORKER_RESOURCE = { 'deployment.environment': 'staging', 'service.version': '2.0.0', host: { name: 'vps-worker' } };
 
 function buildSpanRows(): SpanRow[] {
   const rows: SpanRow[] = [];
@@ -366,8 +370,142 @@ const METRIC_ROWS: { id: string; t: number; value: number; attributes: Record<st
   { id: 'MX5', t: 4, value: 100, attributes: { http: { request: { method: 'PUT' } } } },
 ];
 
-export const CORPUS_METRICS: readonly { readonly id: string; readonly record: MetricRecord }[] = Object.freeze(
-  METRIC_ROWS.map((row) => Object.freeze({
+/** 1.8 source metrics: a host agent gauge and an application gauge. */
+export const METRIC_CPU = 'system.cpu.utilization';
+export const METRIC_QUEUE = 'app.queue.depth';
+/** Only in PROJECT_C: one host with more instances than the co-key cap. */
+export const METRIC_JOBS = 'app.jobs.count';
+export const HOST_AGENT_SERVICE = 'hw-agent';
+
+type SourceRow = {
+  id: string;
+  t: number;
+  project: string;
+  metric: string;
+  value: number;
+  resource: Record<string, unknown>;
+  attributes: Record<string, unknown>;
+};
+
+const host1 = { 'host.name': 'host-1', 'service.name': HOST_AGENT_SERVICE, 'host.cpus': 8 };
+const host2 = { 'host.name': 'host-2', 'service.name': HOST_AGENT_SERVICE, 'host.cpus': 4 };
+
+// 2 hosts x 2 services across PROJECT_A and PROJECT_B, plus the edge cases:
+// a point without host.name (MH6, MQ5), an empty host.name (MQ6), a nested
+// `host: { name }` that is not the literal key (MQ7), a point outside WINDOW
+// (MQ8), `cpu.core` as a number, a numeric string, a word and a boolean, and
+// a JSON null `cpu.state` (MH6), which counts as a missing key.
+const SOURCE_ROWS: SourceRow[] = [
+  { id: 'MH1', t: 1, project: PROJECT_A, metric: METRIC_CPU, value: 20, resource: host1, attributes: { 'cpu.state': 'user', 'cpu.core': 0 } },
+  { id: 'MH2', t: 2, project: PROJECT_A, metric: METRIC_CPU, value: 40, resource: host2, attributes: { 'cpu.state': 'user', 'cpu.core': 1 } },
+  { id: 'MH3', t: 3, project: PROJECT_A, metric: METRIC_CPU, value: 10, resource: host1, attributes: { 'cpu.state': 'system', 'cpu.core': '2' } },
+  { id: 'MH4', t: 16, project: PROJECT_A, metric: METRIC_CPU, value: 30, resource: host1, attributes: { 'cpu.state': 'user', 'cpu.core': 4 } },
+  { id: 'MH5', t: 4, project: PROJECT_B, metric: METRIC_CPU, value: 50, resource: host2, attributes: { 'cpu.state': 'idle', 'cpu.core': 'high' } },
+  { id: 'MH6', t: 5, project: PROJECT_A, metric: METRIC_CPU, value: 60, resource: { 'service.name': HOST_AGENT_SERVICE }, attributes: { 'cpu.core': true, 'cpu.state': null } },
+  { id: 'MQ1', t: 1, project: PROJECT_A, metric: METRIC_QUEUE, value: 5, resource: { 'host.name': 'host-1', 'service.name': 'checkout' }, attributes: { 'queue.name': 'orders' } },
+  { id: 'MQ2', t: 2, project: PROJECT_A, metric: METRIC_QUEUE, value: 7, resource: { 'host.name': 'host-2', 'service.name': 'checkout' }, attributes: { 'queue.name': 'orders' } },
+  { id: 'MQ3', t: 3, project: PROJECT_B, metric: METRIC_QUEUE, value: 2, resource: { 'host.name': 'host-1', 'service.name': 'cart' }, attributes: { 'queue.name': 'carts' } },
+  { id: 'MQ4', t: 17, project: PROJECT_B, metric: METRIC_QUEUE, value: 4, resource: { 'host.name': 'host-2', 'service.name': 'cart' }, attributes: {} },
+  { id: 'MQ5', t: 6, project: PROJECT_A, metric: METRIC_QUEUE, value: 9, resource: { 'service.name': 'checkout' }, attributes: { 'queue.name': 'orders' } },
+  { id: 'MQ6', t: 7, project: PROJECT_A, metric: METRIC_QUEUE, value: 1, resource: { 'host.name': '', 'service.name': 'cart' }, attributes: { 'queue.name': 'carts' } },
+  { id: 'MQ7', t: 8, project: PROJECT_B, metric: METRIC_QUEUE, value: 3, resource: { host: { name: 'nested-host' }, 'service.name': 'cart' }, attributes: { 'queue.name': 'carts' } },
+  { id: 'MQ8', t: -60, project: PROJECT_A, metric: METRIC_QUEUE, value: 100, resource: { 'host.name': 'host-3', 'service.name': 'checkout' }, attributes: { 'queue.name': 'orders' } },
+  // One host, instances out of order and repeated: co-keys are distinct and sorted.
+  ...['i-10', 'i-02', 'i-01', 'i-02'].map((instance, i): SourceRow => ({
+    id: `MJ${i + 1}`, t: 10, project: PROJECT_C, metric: METRIC_JOBS, value: 1,
+    resource: { 'host.name': 'host-9', 'service.name': 'jobs', 'service.instance.id': instance }, attributes: {},
+  })),
+];
+
+/** 1.8 histogram metric (explicit buckets), only in PROJECT_E. */
+export const METRIC_LATENCY = 'http.server.request.duration';
+
+type HistogramRow = {
+  id: string;
+  t: number;
+  route: string;
+  service: string;
+  histogram?: MetricRecord['histogramData'];
+};
+
+const hist = (counts: number[], sum: number, count: number, bounds: number[] = [10, 100]): MetricRecord['histogramData'] => ({
+  explicit_bounds: bounds,
+  bucket_counts: counts,
+  sum,
+  count,
+});
+
+// Two series (http.route /a on api, /b on web) over three 15m buckets. Only
+// points with IDENTICAL bounds are merged (a merge class); the pick is the
+// class of the latest point. HB2 has one bucket more than its neighbours and
+// HA5 has as many buckets but other bounds ([10,50]): neither is ever the
+// latest point of a bucket, so hist_sum skips both. In bucket 15 the latest
+// points of /b (HB5, HB6) have bounds [20,200], same length as [10,100]: that
+// class wins and HA3 / HB4 are skipped there unless a group or filter leaves
+// them alone. HN1 has no histogram_data, HN2 has sum and count but no
+// buckets: both are the latest points of bucket 0 and are ignored.
+const HISTOGRAM_ROWS: HistogramRow[] = [
+  { id: 'HA1', t: 1, route: '/a', service: 'api', histogram: hist([1, 2, 0], 50, 3) },
+  { id: 'HB1', t: 2, route: '/b', service: 'web', histogram: hist([0, 1, 1], 150, 2) },
+  { id: 'HA5', t: 3, route: '/a', service: 'api', histogram: hist([5, 0, 0], 20, 5, [10, 50]) },
+  { id: 'HA2', t: 5, route: '/a', service: 'api', histogram: hist([2, 3, 1], 300, 6) },
+  { id: 'HB2', t: 7, route: '/b', service: 'web', histogram: hist([1, 1, 1, 1], 2000, 4, [10, 100, 1000]) },
+  { id: 'HB3', t: 9, route: '/b', service: 'web', histogram: hist([1, 2, 1], 200, 4) },
+  { id: 'HN1', t: 12, route: '/a', service: 'api' },
+  { id: 'HN2', t: 13, route: '/b', service: 'web', histogram: { sum: 10, count: 1 } },
+  { id: 'HA3', t: 16, route: '/a', service: 'api', histogram: hist([3, 4, 1], 400, 8) },
+  { id: 'HB4', t: 20, route: '/b', service: 'web', histogram: hist([0, 0, 5], 900, 5) },
+  { id: 'HB5', t: 21, route: '/b', service: 'web', histogram: hist([0, 2, 1], 300, 3, [20, 200]) },
+  { id: 'HB6', t: 22, route: '/b', service: 'web', histogram: hist([1, 1, 0], 60, 2, [20, 200]) },
+  { id: 'HA4', t: 31, route: '/a', service: 'api', histogram: hist([4, 4, 2], 600, 10) },
+];
+
+/** 1.8 histogram metric whose points mostly carry a grid id, only in PROJECT_E. */
+export const METRIC_GRID_LATENCY = 'rpc.server.duration';
+
+/** Grid ids used by the conformance rows (opaque to the engines). */
+export const GRID_G1 = 'conf-grid-1';
+export const GRID_G2 = 'conf-grid-2';
+
+const gridHist = (grid: string, counts: number[], sum: number, count: number): MetricRecord['histogramData'] => ({
+  grid,
+  bucket_counts: counts,
+  sum,
+  count,
+});
+
+// Grid points (grid id + counts, no explicit_bounds) mixed with points stored
+// with explicit bounds, over 5m buckets. The merge class of a grid point is
+// (grid id, counts length); an explicit-bounds point is its own class family
+// (identical bounds), so the two never add up. GA4 has one count more than
+// the other g1 points (other class). GB5 carries a grid AND explicit_bounds:
+// the grid wins. GN1 has an empty grid id and no bounds: ignored.
+const GRID_HISTOGRAM_ROWS: HistogramRow[] = [
+  // bucket 0
+  { id: 'GA1', t: 1, route: '/a', service: 'api', histogram: gridHist(GRID_G1, [1, 2, 0], 10, 3) },
+  { id: 'GB1', t: 2, route: '/b', service: 'web', histogram: hist([1, 1, 1], 100, 3) },
+  { id: 'GA2', t: 3, route: '/a', service: 'api', histogram: gridHist(GRID_G1, [0, 1, 4], 50, 5) },
+  // bucket 5
+  { id: 'GB2', t: 6, route: '/b', service: 'web', histogram: gridHist(GRID_G1, [2, 0, 0], 4, 2) },
+  { id: 'GA3', t: 7, route: '/a', service: 'api', histogram: gridHist(GRID_G2, [1, 1, 1], 30, 3) },
+  { id: 'GB3', t: 8, route: '/b', service: 'web', histogram: hist([0, 0, 1], 500, 1) },
+  { id: 'GN1', t: 9, route: '/b', service: 'web', histogram: { grid: '', bucket_counts: [9, 9, 9], sum: 1, count: 27 } },
+  // bucket 10
+  { id: 'GA4', t: 11, route: '/a', service: 'api', histogram: gridHist(GRID_G1, [1, 0, 0, 0], 1, 1) },
+  { id: 'GA5', t: 12, route: '/a', service: 'api', histogram: gridHist(GRID_G1, [0, 1, 0], 5, 1) },
+  { id: 'GB4', t: 13, route: '/b', service: 'web', histogram: gridHist(GRID_G1, [0, 0, 2], 40, 2) },
+  // bucket 15
+  { id: 'GB5', t: 16, route: '/b', service: 'web', histogram: { ...gridHist(GRID_G1, [3, 0, 0], 3, 3), explicit_bounds: [1, 2] } },
+  { id: 'GA6', t: 17, route: '/a', service: 'api', histogram: gridHist(GRID_G1, [1, 0, 0], 1, 1) },
+];
+
+const serviceOf = (row: SourceRow): string => {
+  const name = row.resource['service.name'];
+  return typeof name === 'string' ? name : 'unknown';
+};
+
+export const CORPUS_METRICS: readonly { readonly id: string; readonly record: MetricRecord }[] = Object.freeze([
+  ...METRIC_ROWS.map((row) => Object.freeze({
     id: row.id,
     record: {
       time: minutes(row.t),
@@ -381,7 +519,51 @@ export const CORPUS_METRICS: readonly { readonly id: string; readonly record: Me
       attributes: structuredClone(row.attributes),
     } satisfies MetricRecord,
   })),
-);
+  ...SOURCE_ROWS.map((row) => Object.freeze({
+    id: row.id,
+    record: {
+      time: minutes(row.t),
+      organizationId: ORG_ID,
+      projectId: row.project,
+      metricName: row.metric,
+      metricType: 'gauge',
+      value: row.value,
+      serviceName: serviceOf(row),
+      attributes: structuredClone(row.attributes),
+      resourceAttributes: structuredClone(row.resource),
+    } satisfies MetricRecord,
+  })),
+  ...HISTOGRAM_ROWS.map((row) => Object.freeze({
+    id: row.id,
+    record: {
+      time: minutes(row.t),
+      organizationId: ORG_ID,
+      projectId: PROJECT_E,
+      metricName: METRIC_LATENCY,
+      metricType: 'histogram',
+      value: row.histogram?.count ?? 7,
+      serviceName: row.service,
+      attributes: { 'http.route': row.route },
+      resourceAttributes: { 'service.name': row.service },
+      ...(row.histogram ? { histogramData: structuredClone(row.histogram) } : {}),
+    } satisfies MetricRecord,
+  })),
+  ...GRID_HISTOGRAM_ROWS.map((row) => Object.freeze({
+    id: row.id,
+    record: {
+      time: minutes(row.t),
+      organizationId: ORG_ID,
+      projectId: PROJECT_E,
+      metricName: METRIC_GRID_LATENCY,
+      metricType: 'exp_histogram',
+      value: row.histogram?.count ?? 0,
+      serviceName: row.service,
+      attributes: { 'http.route': row.route },
+      resourceAttributes: { 'service.name': row.service },
+      ...(row.histogram ? { histogramData: structuredClone(row.histogram) } : {}),
+    } satisfies MetricRecord,
+  })),
+]);
 
 /** A corpus span record by its fixture id, e.g. `corpusSpan('PAGE-3').spanId`. */
 export function corpusSpan(id: string): SpanRecord {

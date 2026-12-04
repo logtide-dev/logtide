@@ -50,7 +50,10 @@ const authPlugin: FastifyPluginAsync = async (fastify) => {
       request.url.startsWith('/api/v1/receivers') ||
       // Extension routes pick their own auth (api.auth.* preHandlers) or
       // verify the request themselves (e.g. payment-provider webhooks).
-      request.url.startsWith('/api/v1/ext/')
+      request.url.startsWith('/api/v1/ext/') ||
+      // MCP endpoint: the route authenticates itself (API keys and access tokens).
+      request.url === '/mcp' ||
+      request.url.startsWith('/mcp?')
     ) {
       return;
     }

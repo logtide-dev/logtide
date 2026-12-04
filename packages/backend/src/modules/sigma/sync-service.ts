@@ -5,7 +5,7 @@
  */
 
 import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
-import { SigmaParser } from './parser.js';
+import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';
 import { db } from '../../database/connection.js';
@@ -243,6 +243,14 @@ export class SigmaSyncService {
           }
 
           const sigmaRule = parseResult.rule;
+
+          if (isReservedPackSigmaId(sigmaRule.id)) {
+            console.warn(
+              `[SigmaSync] Skipping ${ruleFile.name}: id "${sigmaRule.id}" uses the reserved "${RESERVED_PACK_SIGMA_ID_PREFIX}" prefix`
+            );
+            result.skipped++;
+            continue;
+          }
 
           // Extract MITRE data from tags
           const mitre = MITREMapper.parseFromTags(sigmaRule.tags || []);

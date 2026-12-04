@@ -11,6 +11,21 @@ import type { MetricRecord, HistogramData, MetricExemplar } from '@logtide/reser
 import { attributesToRecord, sanitizeForPostgres, extractServiceName, nanosToIso, type OtlpKeyValue } from './transformer.js';
 import { isGzipCompressed, decompressGzip } from './parser.js';
 import { createRequire } from 'module';
+import {
+  EXP_CANONICAL_BOUNDS,
+  EXP_CANONICAL_SCALE,
+  EXP_GRID_ID,
+  EXP_GRID_MAX_INDEX,
+  EXP_GRID_MIN_INDEX,
+} from './exp-histogram-grid.js';
+
+export {
+  EXP_CANONICAL_BOUNDS,
+  EXP_CANONICAL_SCALE,
+  EXP_GRID_ID,
+  EXP_GRID_MAX_INDEX,
+  EXP_GRID_MIN_INDEX,
+} from './exp-histogram-grid.js';
 
 // Import the generated protobuf definitions from @opentelemetry/otlp-transformer
 const require = createRequire(import.meta.url);
@@ -232,6 +247,7 @@ export function transformOtlpToMetrics(
     for (const scopeMetric of resourceMetric.scopeMetrics ?? []) {
       for (const metric of scopeMetric.metrics ?? []) {
         const metricName = sanitizeForPostgres(metric.name || 'unknown');
+        const firstIndex = records.length;
 
         if (metric.gauge) {
           records.push(
@@ -253,6 +269,19 @@ export function transformOtlpToMetrics(
           records.push(
             ...transformSummaryDataPoints(metric.summary, metricName, serviceName, resourceAttributes)
           );
+        }
+
+        // 1.8 catalog: carry the metric unit and description on every record
+        const unit = typeof metric.unit === 'string' && metric.unit !== '' ? sanitizeForPostgres(metric.unit) : undefined;
+        const description =
+          typeof metric.description === 'string' && metric.description !== ''
+            ? sanitizeForPostgres(metric.description)
+            : undefined;
+        if (unit !== undefined || description !== undefined) {
+          for (let i = firstIndex; i < records.length; i++) {
+            if (unit !== undefined) records[i].unit = unit;
+            if (description !== undefined) records[i].description = description;
+          }
         }
       }
     }
@@ -305,6 +334,7 @@ function transformSumDataPoints(
     metricType: 'sum' as const,
     value: extractScalarValue(dp),
     isMonotonic: sum.isMonotonic,
+    temporality: toTemporality(sum.aggregationTemporality),
     serviceName,
     attributes: attributesToRecord(dp.attributes),
     resourceAttributes,
@@ -341,6 +371,7 @@ function transformHistogramDataPoints(
       metricName,
       metricType: 'histogram' as const,
       value,
+      temporality: toTemporality(histogram.aggregationTemporality),
       serviceName,
       attributes: attributesToRecord(dp.attributes),
       resourceAttributes,
@@ -365,6 +396,10 @@ function transformExpHistogramDataPoints(
       count: toNumber(dp.count),
       min: dp.min,
       max: dp.max,
+      // Counts on the fixed canonical grid (grid id + counts, no explicit
+      // bounds: readers expand the id), so every point of a series is in the
+      // same merge class for hist_last / hist_sum.
+      ...expToCanonicalBuckets(dp),
       scale: dp.scale,
       zero_count: toNumber(dp.zeroCount),
       positive: dp.positive ? {
@@ -386,6 +421,7 @@ function transformExpHistogramDataPoints(
       metricName,
       metricType: 'exp_histogram' as const,
       value,
+      temporality: toTemporality(expHistogram.aggregationTemporality),
       serviceName,
       attributes: attributesToRecord(dp.attributes),
       resourceAttributes,
@@ -448,6 +484,128 @@ function extractScalarValue(dp: OtlpNumberDataPoint): number {
     return toNumber(dp.asInt);
   }
   return 0;
+}
+
+/**
+ * OTLP AggregationTemporality: 1 = DELTA, 2 = CUMULATIVE, 0 / missing = unspecified.
+ * Protobuf decoders may also hand back the enum name.
+ */
+export function toTemporality(v: unknown): 'cumulative' | 'delta' | undefined {
+  if (v === 1 || v === 'AGGREGATION_TEMPORALITY_DELTA') return 'delta';
+  if (v === 2 || v === 'AGGREGATION_TEMPORALITY_CUMULATIVE') return 'cumulative';
+  return undefined;
+}
+
+/**
+ * Most buckets an exponential histogram point may carry per side (positive or
+ * negative). OTel SDKs default to 160; anything far above that is
+ * pathological and the whole request is rejected with a clear error, so the
+ * work per point stays bounded.
+ */
+export const EXP_MAX_BUCKETS_PER_SIDE = 16384;
+
+/** Raised for an exponential histogram point with too many buckets. */
+export class ExpHistogramTooLargeError extends Error {
+  constructor(side: 'positive' | 'negative', length: number) {
+    super(
+      `exponential histogram data point has ${length} ${side} buckets (max ${EXP_MAX_BUCKETS_PER_SIDE})`
+    );
+    this.name = 'ExpHistogramTooLargeError';
+  }
+}
+
+function checkBucketCount(side: 'positive' | 'negative', counts: unknown): void {
+  if (Array.isArray(counts) && counts.length > EXP_MAX_BUCKETS_PER_SIDE) {
+    throw new ExpHistogramTooLargeError(side, counts.length);
+  }
+}
+
+/** Position in bucket_counts of canonical bucket index i (in the grid). */
+function gridSlot(index: number): number {
+  return 2 + index - EXP_GRID_MIN_INDEX;
+}
+const UNDERFLOW_SLOT = 1;
+const OVERFLOW_SLOT = EXP_CANONICAL_BOUNDS.length;
+
+/**
+ * Convert an exponential histogram data point to counts on the canonical grid
+ * (exp-histogram-grid.ts): `grid` is EXP_GRID_ID, bucket_counts has
+ * EXP_CANONICAL_BOUNDS.length + 1 entries. Stored as is (no explicit bounds):
+ * readers expand the grid id to its bounds.
+ *
+ * Conversion of a source point at scale s (clamped to the OTLP range -10..20):
+ * - s >= 2: source bucket j lies entirely inside canonical bucket
+ *   floor(j / 2^(s - 2)) (the OTLP downscale), so the counts are exact;
+ * - s < 2: source bucket j spans the n = 2^(2 - s) canonical buckets
+ *   j * n .. (j + 1) * n - 1 and its count c is split evenly across them:
+ *   sub-bucket k gets ceil((c - k) / n), i.e. with c = q * n + r the first r
+ *   sub-buckets get q + 1 and the others q, which adds up to c and never
+ *   decreases when c grows (a cumulative series never looks like a reset
+ *   because of the split). Non-integer counts split as c / n.
+ *   Only the sub-buckets inside the grid are visited; the mass of the ones
+ *   below / above it goes to the underflow / overflow bucket in closed form,
+ *   so a point costs O(source buckets + grid slots) whatever the scale.
+ *
+ * Throws ExpHistogramTooLargeError above EXP_MAX_BUCKETS_PER_SIDE buckets.
+ */
+export function expToCanonicalBuckets(
+  dp: Pick<OtlpExponentialHistogramDataPoint, 'scale' | 'zeroCount' | 'positive' | 'negative'>
+): { grid: string; bucket_counts: number[] } {
+  checkBucketCount('positive', dp.positive?.bucketCounts);
+  checkBucketCount('negative', dp.negative?.bucketCounts);
+  const rawScale = typeof dp.scale === 'number' && Number.isFinite(dp.scale) ? Math.trunc(dp.scale) : 0;
+  const scale = Math.min(Math.max(rawScale, -10), 20);
+  const rawOffset = dp.positive?.offset;
+  const offset = typeof rawOffset === 'number' && Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0;
+  const positive = (dp.positive?.bucketCounts ?? []).map(toNumber);
+  const negativeTotal = (dp.negative?.bucketCounts ?? []).map(toNumber).reduce((a, b) => a + b, 0);
+
+  const counts = new Array<number>(EXP_CANONICAL_BOUNDS.length + 1).fill(0);
+  counts[0] = toNumber(dp.zeroCount) + negativeTotal;
+
+  if (scale >= EXP_CANONICAL_SCALE) {
+    const width = Math.pow(2, scale - EXP_CANONICAL_SCALE);
+    for (let j = 0; j < positive.length; j++) {
+      const c = positive[j];
+      if (!(c > 0) || !Number.isFinite(c)) continue;
+      const index = Math.floor((offset + j) / width);
+      const slot = index < EXP_GRID_MIN_INDEX ? UNDERFLOW_SLOT : index > EXP_GRID_MAX_INDEX ? OVERFLOW_SLOT : gridSlot(index);
+      counts[slot] += c;
+    }
+  } else {
+    const n = Math.pow(2, EXP_CANONICAL_SCALE - scale);
+    for (let j = 0; j < positive.length; j++) {
+      const c = positive[j];
+      if (!(c > 0) || !Number.isFinite(c)) continue;
+      const integer = Number.isInteger(c);
+      const q = integer ? Math.floor(c / n) : 0;
+      const r = integer ? c - q * n : 0;
+      /** Mass of sub-buckets 0 .. a - 1. */
+      const massBefore = (a: number): number => (integer ? a * q + Math.min(a, r) : (a * c) / n);
+      const first = (offset + j) * n;
+      const last = first + n - 1;
+      if (last < EXP_GRID_MIN_INDEX) {
+        counts[UNDERFLOW_SLOT] += c;
+        continue;
+      }
+      if (first > EXP_GRID_MAX_INDEX) {
+        counts[OVERFLOW_SLOT] += c;
+        continue;
+      }
+      const lo = Math.max(first, EXP_GRID_MIN_INDEX);
+      const hi = Math.min(last, EXP_GRID_MAX_INDEX);
+      const below = massBefore(lo - first);
+      const upToHi = massBefore(hi - first + 1);
+      if (below > 0) counts[UNDERFLOW_SLOT] += below;
+      if (c - upToHi > 0) counts[OVERFLOW_SLOT] += c - upToHi;
+      for (let index = lo; index <= hi; index++) {
+        const k = index - first;
+        const part = integer ? (k < r ? q + 1 : q) : c / n;
+        if (part !== 0) counts[gridSlot(index)] += part;
+      }
+    }
+  }
+  return { grid: EXP_GRID_ID, bucket_counts: counts };
 }
 
 /**

@@ -32,7 +32,16 @@ describe('corpus', () => {
     expect(CORPUS_LOGS).toHaveLength(40);
     expect(CORPUS_SPANS).toHaveLength(131);
     expect(CORPUS_TRACES).toHaveLength(16);
-    expect(CORPUS_METRICS.map((m) => m.id)).toEqual(['MX1', 'MX2', 'MX3', 'MX4', 'MX5']);
+    const metricIds = CORPUS_METRICS.map((m) => m.id);
+    expect(metricIds.slice(0, 19)).toEqual([
+      'MX1', 'MX2', 'MX3', 'MX4', 'MX5',
+      'MH1', 'MH2', 'MH3', 'MH4', 'MH5', 'MH6',
+      'MQ1', 'MQ2', 'MQ3', 'MQ4', 'MQ5', 'MQ6', 'MQ7', 'MQ8',
+    ]);
+    expect(metricIds.slice(19, 23)).toEqual(['MJ1', 'MJ2', 'MJ3', 'MJ4']);
+    expect(metricIds.slice(23, 36)).toEqual(['HA1', 'HB1', 'HA5', 'HA2', 'HB2', 'HB3', 'HN1', 'HN2', 'HA3', 'HB4', 'HB5', 'HB6', 'HA4']);
+    expect(metricIds.slice(36)).toEqual(['GA1', 'GB1', 'GA2', 'GB2', 'GA3', 'GB3', 'GN1', 'GA4', 'GA5', 'GB4', 'GB5', 'GA6']);
+    expect(new Set(metricIds).size).toBe(metricIds.length);
     const logKeys = new Set(CORPUS_LOGS.map((l) => `${l.record.projectId}|${l.record.time.toISOString()}|${l.record.message}`));
     expect(logKeys.size).toBe(40);
     expect(new Set(CORPUS_SPANS.map((s) => `${s.record.projectId}|${s.record.traceId}|${s.record.spanId}`)).size).toBe(131);

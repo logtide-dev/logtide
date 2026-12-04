@@ -8,6 +8,8 @@ export interface PipelineStep {
   source?: string;
   field?: string;
   target?: string;
+  shortCountryNames?: boolean;
+  hit?: { hostField?: string; roleField?: string };
 }
 
 export interface Pipeline {

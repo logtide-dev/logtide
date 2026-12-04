@@ -3,6 +3,7 @@ import { canManageMembers } from '@logtide/shared';
 import User from '@lucide/svelte/icons/user';
 import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 import KeyRound from '@lucide/svelte/icons/key-round';
+import Bot from '@lucide/svelte/icons/bot';
 import Building2 from '@lucide/svelte/icons/building-2';
 import Users from '@lucide/svelte/icons/users';
 import ChartColumn from '@lucide/svelte/icons/chart-column';
@@ -40,6 +41,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       { id: 'account-profile', label: 'Profile', href: '/dashboard/settings/account/profile', icon: User, appliesTo: 'you' },
       { id: 'account-preferences', label: 'Preferences', href: '/dashboard/settings/account/preferences', icon: SlidersHorizontal, appliesTo: 'you' },
       { id: 'account-security', label: 'Security', href: '/dashboard/settings/account/security', icon: KeyRound, appliesTo: 'you' },
+      { id: 'account-access-tokens', label: 'Personal access tokens', href: '/dashboard/settings/account/access-tokens', icon: Bot, appliesTo: 'you' },
     ],
   },
   {
@@ -49,6 +51,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
       { id: 'members', label: 'Members', href: '/dashboard/settings/members', icon: Users, appliesTo: 'organization' },
       { id: 'usage', label: 'Usage', href: '/dashboard/settings/usage', icon: ChartColumn, appliesTo: 'organization' },
       { id: 'audit-log', label: 'Audit log', href: '/dashboard/settings/audit-log', icon: ClipboardList, adminOnly: true, appliesTo: 'organization' },
+      { id: 'access-tokens', label: 'Access tokens', href: '/dashboard/settings/access-tokens', icon: Bot, adminOnly: true, appliesTo: 'organization' },
     ],
   },
   {

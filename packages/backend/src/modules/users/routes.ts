@@ -14,6 +14,12 @@ import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { auditLogService } from '../audit-log/index.js';
 import { assertStrongPassword, WeakPasswordError, weakPasswordDetails } from '../../lib/password-policy.js';
+import {
+  assertLoginAllowed,
+  isLoginDenied,
+  loginDeniedBody,
+  runLoginGuards,
+} from '../../extensions/login-guard.js';
 
 const registerSchema = z.object({
   email: z.string().email(),
@@ -127,6 +133,9 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
         const body = registerSchema.parse(request.body);
 
+        // Extension login guards: a denied email never gets an account.
+        await assertLoginAllowed(body.email, 'register');
+
         try {
           assertStrongPassword(body.password, { email: body.email, name: body.name });
         } catch (weak) {
@@ -215,6 +224,10 @@ export async function usersRoutes(fastify: FastifyInstance) {
           });
         }
 
+        if (isLoginDenied(error)) {
+          return reply.status(401).send(loginDeniedBody(error));
+        }
+
         if (error instanceof Error) {
           if (error.message.includes('already exists')) {
             return reply.status(409).send({
@@ -240,6 +253,9 @@ export async function usersRoutes(fastify: FastifyInstance) {
       let parsedBody: { email: string; password: string } | undefined;
       try {
         parsedBody = loginSchema.parse(request.body);
+
+        // Extension login guards, before the password is even checked.
+        await assertLoginAllowed(parsedBody.email, 'login');
 
         const { user, session } = await authenticationService.authenticateWithProvider('local', parsedBody);
 
@@ -293,6 +309,9 @@ export async function usersRoutes(fastify: FastifyInstance) {
               actor: { type: 'user', id: null, label: parsedBody?.email ?? null },
               metadata: { method: 'local', reason: mapped.reason },
             });
+            if (isLoginDenied(error)) {
+              return reply.status(mapped.status).send(loginDeniedBody(error));
+            }
             return reply.status(mapped.status).send({
               error: error.message,
             });
@@ -682,9 +701,14 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
       const parsed = passwordResetRequestSchema.safeParse(request.body ?? {});
       if (parsed.success) {
-        void passwordResetService
-          .requestForEmail(parsed.data.email)
-          .catch((error) => logVerificationError('[Auth] Password reset request failed', null, error));
+        const email = parsed.data.email;
+        // The extension login guards run after the response too: a denied
+        // email gets the same 202 and nothing is sent.
+        void (async () => {
+          const guard = await runLoginGuards({ email, flow: 'password_reset' });
+          if (!guard.allow) return;
+          await passwordResetService.requestForEmail(email);
+        })().catch((error) => logVerificationError('[Auth] Password reset request failed', null, error));
       }
 
       return reply.status(202).send({
@@ -722,6 +746,15 @@ export async function usersRoutes(fastify: FastifyInstance) {
       const tokenUser = await passwordResetService.findTokenUser(parsed.data.token, sessionUser?.id);
       if (!tokenUser) {
         return reply.status(400).send({ error: 'invalid_or_expired_token' });
+      }
+      // Extension login guards: a denied user keeps the token unconsumed.
+      try {
+        await assertLoginAllowed(tokenUser.email, 'password_reset');
+      } catch (denied) {
+        if (isLoginDenied(denied)) {
+          return reply.status(401).send(loginDeniedBody(denied));
+        }
+        throw denied;
       }
       try {
         assertStrongPassword(parsed.data.password, tokenUser);

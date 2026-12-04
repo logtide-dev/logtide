@@ -99,11 +99,14 @@ export enum AuthErrorCode {
  */
 export class AuthError extends Error {
   readonly code: AuthErrorCode;
+  /** Where the user should go to sign in instead (absolute http(s) URL). */
+  readonly redirectUrl?: string;
 
-  constructor(message: string, code: AuthErrorCode) {
+  constructor(message: string, code: AuthErrorCode, redirectUrl?: string) {
     super(message);
     this.name = 'AuthError';
     this.code = code;
+    if (redirectUrl !== undefined) this.redirectUrl = redirectUrl;
   }
 }
 

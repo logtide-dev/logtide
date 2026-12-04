@@ -137,6 +137,11 @@ export const CAPABILITIES = {
     defaultLimit: null,
     description: 'Maximum saved log searches per organization',
   },
+  'access_tokens.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum organization access tokens',
+  },
   'hardware.max_hosts': {
     kind: 'limit',
     defaultLimit: null,

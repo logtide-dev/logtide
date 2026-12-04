@@ -2,6 +2,7 @@
   import type { PipelineStep } from '$lib/api/log-pipeline';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
+  import { Switch } from '$lib/components/ui/switch';
   import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '$lib/components/ui/select';
 
   interface Props {
@@ -9,6 +10,15 @@
     onUpdate: (s: PipelineStep) => void;
   }
   let { step, onUpdate }: Props = $props();
+
+  const geoPrefix = $derived(step.target || 'geo');
+
+  function updateHit(patch: { hostField?: string; roleField?: string }) {
+    const next = { ...(step.hit ?? {}), ...patch };
+    if (!next.hostField) delete next.hostField;
+    if (!next.roleField) delete next.roleField;
+    onUpdate({ ...step, hit: next });
+  }
 </script>
 
 <div class="space-y-3">
@@ -77,6 +87,58 @@
         value={step.target ?? ''}
         oninput={(e) => onUpdate({ ...step, target: (e.currentTarget as HTMLInputElement).value })}
       />
+      <p class="text-xs text-muted-foreground">
+        Also writes flat keys for dashboards: <span class="font-mono">{geoPrefix}_place</span> for the geo map,
+        <span class="font-mono">{geoPrefix}_label</span> (for example "Rome, Italy") for Top-N and log tables.
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <Switch
+        id="geoip-short-names"
+        checked={step.shortCountryNames === true}
+        onCheckedChange={(v) => onUpdate({ ...step, shortCountryNames: v || undefined })}
+      />
+      <Label for="geoip-short-names" class="text-sm">Short country names in labels (USA, UK, UAE)</Label>
+    </div>
+    <div class="space-y-3">
+      <div class="flex items-center gap-2">
+        <Switch
+          id="geoip-hit"
+          checked={step.hit !== undefined}
+          onCheckedChange={(v) => onUpdate({ ...step, hit: v ? {} : undefined })}
+        />
+        <Label for="geoip-hit" class="text-sm">
+          Location and target key (<span class="font-mono">{geoPrefix}_hit</span>)
+        </Label>
+      </div>
+      {#if step.hit}
+        <p class="text-xs text-muted-foreground">
+          For example "New York, USA &rarr; host.domain.com - agent". Written only when the host field is present;
+          a URL is reduced to its hostname.
+        </p>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="space-y-1.5">
+            <Label for="geoip-hit-host">Host field</Label>
+            <Input
+              id="geoip-hit-host"
+              type="text"
+              placeholder="http_host"
+              value={step.hit.hostField ?? ''}
+              oninput={(e) => updateHit({ hostField: (e.currentTarget as HTMLInputElement).value })}
+            />
+          </div>
+          <div class="space-y-1.5">
+            <Label for="geoip-hit-role">Role field <span class="text-muted-foreground text-xs">(optional)</span></Label>
+            <Input
+              id="geoip-hit-role"
+              type="text"
+              placeholder="hit_class"
+              value={step.hit.roleField ?? ''}
+              oninput={(e) => updateHit({ roleField: (e.currentTarget as HTMLInputElement).value })}
+            />
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
 </div>

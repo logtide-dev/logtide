@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildGeoPlace, parseGeoPlace } from '../../../modules/log-pipeline/geo-place.js';
+import { buildGeoLabel, buildGeoPlace, normalizeHitHost, parseGeoPlace } from '../../../modules/log-pipeline/geo-place.js';
 
 describe('buildGeoPlace', () => {
   it('rounds coordinates to 2 decimals and joins city and country', () => {
@@ -64,5 +64,33 @@ describe('parseGeoPlace', () => {
 
   it('parses a value with no label as empty label', () => {
     expect(parseGeoPlace('1.00,2.00|')).toEqual({ lat: 1, lon: 2, label: '' });
+  });
+});
+
+describe('normalizeHitHost', () => {
+  it.each([
+    ['host.domain.com', 'host.domain.com'],
+    ['HOST.Domain.com:8443', 'host.domain.com'],
+    ['https://user:pw@host.domain.com:443/a/b?c=1#d', 'host.domain.com'],
+    ['[2001:db8::1]:443', '[2001:db8::1]'],
+    ['  ', null],
+    [42, null],
+    [undefined, null],
+  ])('%j -> %j', (input, expected) => {
+    expect(normalizeHitHost(input)).toBe(expected);
+  });
+
+  it('caps very long hosts', () => {
+    expect(normalizeHitHost('a'.repeat(500) + '.com')!.length).toBe(100);
+  });
+});
+
+describe('buildGeoLabel', () => {
+  it('returns null for a blank country', () => {
+    expect(buildGeoLabel({ city: 'Rome', country: ' ' })).toBeNull();
+  });
+
+  it('leaves unknown countries unchanged when shortening', () => {
+    expect(buildGeoLabel({ city: null, country: 'Italy' }, { shortCountryNames: true })).toBe('Italy');
   });
 });

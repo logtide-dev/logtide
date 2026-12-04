@@ -31,7 +31,8 @@ export interface CreateMaintenanceInput {
   scheduledEnd: Date;
   autoUpdateStatus?: boolean;
   monitorIds?: string[];
-  createdBy: string;
+  /** Null when an organization access token created it (the column is nullable). */
+  createdBy: string | null;
 }
 
 export interface UpdateMaintenanceInput {

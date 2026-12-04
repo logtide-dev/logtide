@@ -1080,3 +1080,92 @@ describe('monitor stats routes (W12)', () => {
     expect(bad.statusCode).toBe(400);
   });
 });
+
+describe('monitor audit trail (REST)', () => {
+  const SECRET = 'hunter2-s3cr3t';
+
+  async function auditRows(action: string, monitorId?: string) {
+    let q = db
+      .selectFrom('audit_log')
+      .selectAll()
+      .where('organization_id', '=', ctx.organization.id)
+      .where('action', '=', action);
+    if (monitorId) q = q.where('resource_id', '=', monitorId);
+    return q.execute();
+  }
+
+  async function createMonitor() {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/monitors',
+      headers: authHeaders(authToken),
+      payload: {
+        organizationId: ctx.organization.id,
+        projectId: ctx.project.id,
+        name: 'Audited API',
+        type: 'http',
+        target: `https://svc:${SECRET}@example.com/health`,
+        httpConfig: { headers: { Authorization: `Bearer ${SECRET}` } },
+      },
+    });
+    expect(res.statusCode).toBe(201);
+    return JSON.parse(res.payload).monitor as { id: string };
+  }
+
+  it('create writes one monitor.created row without the target or httpConfig', async () => {
+    const monitor = await createMonitor();
+    const rows = await auditRows('monitor.created', monitor.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].resource_type).toBe('monitor');
+    expect(rows[0].user_id).toBe(ctx.user.id);
+    expect(rows[0].metadata).toEqual({ name: 'Audited API', type: 'http' });
+    expect(JSON.stringify(rows[0])).not.toContain(SECRET);
+  });
+
+  it('update writes one monitor.updated row with field names only', async () => {
+    const monitor = await createMonitor();
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${monitor.id}?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+      payload: {
+        name: 'Renamed',
+        target: `https://svc:${SECRET}@example.com/other`,
+        httpConfig: { headers: { Authorization: `Bearer ${SECRET}` } },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const rows = await auditRows('monitor.updated', monitor.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadata).toEqual({
+      name: 'Renamed',
+      type: 'http',
+      updatedFields: ['httpConfig', 'name', 'target'],
+    });
+    expect(JSON.stringify(rows[0])).not.toContain(SECRET);
+  });
+
+  it('delete writes one monitor.deleted row', async () => {
+    const monitor = await createMonitor();
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/monitors/${monitor.id}?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(204);
+    const rows = await auditRows('monitor.deleted', monitor.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].metadata).toEqual({ name: 'Audited API', type: 'http' });
+    expect(JSON.stringify(rows[0])).not.toContain(SECRET);
+  });
+
+  it('deleting a monitor that does not exist writes no audit row', async () => {
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/monitors/00000000-0000-4000-8000-000000000000?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(204);
+    expect(await auditRows('monitor.deleted')).toHaveLength(0);
+  });
+});

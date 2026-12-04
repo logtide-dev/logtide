@@ -1,12 +1,25 @@
 import { db } from '../../database/connection.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { notificationChannelsService } from '../notification-channels/service.js';
 import { DETECTION_PACKS, getPackById } from './pack-definitions.js';
 import type {
   DetectionPackWithStatus,
   PackActivation,
   ThresholdMap,
 } from './types.js';
+
+/** Exact sigma ids of the rules a pack definition generates. */
+function packSigmaIds(pack: { id: string; rules: Array<{ id: string }> }): string[] {
+  return pack.rules.map((r) => `pack-${pack.id}-${r.id}`);
+}
+
+export class DetectionPackChannelsError extends Error {
+  constructor() {
+    super('One or more channels do not belong to this organization');
+    this.name = 'DetectionPackChannelsError';
+  }
+}
 
 export class DetectionPacksService {
   /**
@@ -62,19 +75,12 @@ export class DetectionPacksService {
       .where('sigma_id', 'like', 'pack-%')
       .execute();
 
+    // Count only rules of the current definition (exact sigma ids), so rules
+    // removed from a newer definition or look-alike user rules are not counted.
+    const existingIds = new Set(sigmaRules.map((r) => r.sigma_id));
     const ruleCountByPack = new Map<string, number>();
-    for (const rule of sigmaRules) {
-      // sigma_id format: pack-{packId}-{ruleId}
-      // packId may contain hyphens, so we need to find which pack this rule belongs to
-      if (rule.sigma_id) {
-        for (const pack of DETECTION_PACKS) {
-          const prefix = `pack-${pack.id}-`;
-          if (rule.sigma_id.startsWith(prefix)) {
-            ruleCountByPack.set(pack.id, (ruleCountByPack.get(pack.id) || 0) + 1);
-            break;
-          }
-        }
-      }
+    for (const pack of DETECTION_PACKS) {
+      ruleCountByPack.set(pack.id, packSigmaIds(pack).filter((id) => existingIds.has(id)).length);
     }
 
     return DETECTION_PACKS.map((pack): DetectionPackWithStatus => {
@@ -111,7 +117,7 @@ export class DetectionPacksService {
       .selectFrom('sigma_rules')
       .select((eb) => eb.fn.count('id').as('count'))
       .where('organization_id', '=', organizationId)
-      .where('sigma_id', 'like', `pack-${packId}-%`)
+      .where('sigma_id', 'in', packSigmaIds(pack))
       .executeTakeFirst();
 
     return {
@@ -142,118 +148,199 @@ export class DetectionPacksService {
       throw new Error(`Pack not found: ${packId}`);
     }
 
-    // Check if already enabled
-    const existing = await db
-      .selectFrom('detection_pack_activations')
-      .select(['id', 'enabled'])
-      .where('organization_id', '=', organizationId)
-      .where('pack_id', '=', packId)
-      .executeTakeFirst();
-
-    if (existing?.enabled) {
-      throw new Error(`Pack already enabled: ${packId}`);
+    const uniqueChannelIds = channelIds ? [...new Set(channelIds)] : undefined;
+    // Validate before anything is written: a channel of another organization
+    // must never get linked to this organization's rules.
+    if (uniqueChannelIds && uniqueChannelIds.length > 0) {
+      if (!(await notificationChannelsService.channelsBelongToOrg(uniqueChannelIds, organizationId))) {
+        throw new DetectionPackChannelsError();
+      }
     }
 
     // Default email to empty array if not provided (user can add later)
     const recipients = emailRecipients ?? [];
 
-    // Enforce the active-rule cap for the whole batch this pack would create,
-    // so enabling a pack cannot bypass sigma.max_active_rules (parity with the
-    // single-import and SigmaHQ-sync paths).
-    await context.runAsSystem('detection-pack:enable-limit-check', async () => {
-      await context.with({ organizationId }, async () => {
-        const activeCountRow = await db
-          .selectFrom('sigma_rules')
-          .select((eb) => eb.fn.countAll().as('count'))
-          .where('organization_id', '=', organizationId)
-          .where('enabled', '=', true)
-          .executeTakeFirst();
-        await assertWithinLimit(
-          'sigma.max_active_rules',
-          Number(activeCountRow?.count ?? 0),
-          pack.rules.length
-        );
-      });
-    });
+    // The cap check and the writes run under the per-organization limit lock,
+    // like the other sigma paths, so concurrent enables cannot race past
+    // sigma.max_active_rules.
+    await withLimitLock(organizationId, 'sigma.max_active_rules', async () => {
+      // Read under the lock so a concurrent enable or disable cannot slip in
+      // between this check and the writes below.
+      const existing = await db
+        .selectFrom('detection_pack_activations')
+        .select(['id', 'enabled'])
+        .where('organization_id', '=', organizationId)
+        .where('pack_id', '=', packId)
+        .executeTakeFirst();
 
-    // Start transaction
-    await db.transaction().execute(async (trx) => {
-      // Upsert activation record
-      if (existing) {
-        await trx
-          .updateTable('detection_pack_activations')
-          .set({
-            enabled: true,
-            custom_thresholds: customThresholds ?? null,
-            updated_at: new Date(),
-          })
-          .where('id', '=', existing.id)
-          .execute();
-      } else {
-        await trx
-          .insertInto('detection_pack_activations')
-          .values({
-            organization_id: organizationId,
-            pack_id: packId,
-            enabled: true,
-            custom_thresholds: customThresholds ?? null,
-          })
-          .execute();
+      if (existing?.enabled) {
+        throw new Error(`Pack already enabled: ${packId}`);
       }
 
-      // Create Sigma rules for each rule in the pack
-      for (const rule of pack.rules) {
-        const override = customThresholds?.[rule.id];
-        const level = override?.level ?? rule.level;
-        const mitre = this.extractMitreTags(rule.tags);
+      // Rules generated by an earlier activation are kept across disable/enable
+      // (they carry detection history, exceptions and channel links), so they
+      // are re-enabled instead of inserted again. They are matched by the EXACT
+      // sigma ids of the current definition, never by prefix: a rule that only
+      // looks like a pack rule (or was removed from the definition) is not ours.
+      const existingRules = await db
+        .selectFrom('sigma_rules')
+        .select(['id', 'sigma_id', 'enabled', 'raw_yaml'])
+        .where('organization_id', '=', organizationId)
+        .where('sigma_id', 'in', packSigmaIds(pack))
+        .execute();
+      const existingBySigmaId = new Map(existingRules.map((r) => [r.sigma_id, r]));
 
-        const insertedRule = await trx
-          .insertInto('sigma_rules')
-          .values({
-            organization_id: organizationId,
-            project_id: null, // Pack rules are org-wide
-            sigma_id: `pack-${packId}-${rule.id}`,
+      // Only rules going from disabled or absent to enabled count against the cap.
+      let toActivate = 0;
+      for (const rule of pack.rules) {
+        const found = existingBySigmaId.get(`pack-${packId}-${rule.id}`);
+        if (!found || !found.enabled) toActivate++;
+      }
+
+      await context.runAsSystem('detection-pack:enable-limit-check', async () => {
+        await context.with({ organizationId }, async () => {
+          const activeCountRow = await db
+            .selectFrom('sigma_rules')
+            .select((eb) => eb.fn.countAll().as('count'))
+            .where('organization_id', '=', organizationId)
+            .where('enabled', '=', true)
+            .executeTakeFirst();
+          await assertWithinLimit(
+            'sigma.max_active_rules',
+            Number(activeCountRow?.count ?? 0),
+            toActivate
+          );
+        });
+      });
+
+      try {
+      await db.transaction().execute(async (trx) => {
+        // Upsert activation record
+        if (existing) {
+          await trx
+            .updateTable('detection_pack_activations')
+            .set({
+              enabled: true,
+              custom_thresholds: customThresholds ?? null,
+              updated_at: new Date(),
+            })
+            .where('id', '=', existing.id)
+            .execute();
+        } else {
+          await trx
+            .insertInto('detection_pack_activations')
+            .values({
+              organization_id: organizationId,
+              pack_id: packId,
+              enabled: true,
+              custom_thresholds: customThresholds ?? null,
+            })
+            .execute();
+        }
+
+        for (const rule of pack.rules) {
+          const override = customThresholds?.[rule.id];
+          const level = override?.level ?? rule.level;
+          const mitre = this.extractMitreTags(rule.tags);
+          const sigmaId = `pack-${packId}-${rule.id}`;
+          const found = existingBySigmaId.get(sigmaId);
+
+          const definitionFields = {
             title: `[${pack.name}] ${rule.name}`,
             description: rule.description,
             author: pack.author ?? 'LogTide',
-            date: new Date(),
             level,
             status: rule.status,
             logsource: rule.logsource as any,
             detection: rule.detection as any,
-            email_recipients: recipients,
-            webhook_url: webhookUrl ?? null,
-            alert_rule_id: null,
-            conversion_status: 'success',
+            conversion_status: 'success' as const,
             conversion_notes: `Generated from Detection Pack: ${pack.name}`,
             enabled: true,
             tags: rule.tags ?? null,
             mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
             mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
             category: pack.category,
-          })
-          .returning('id')
-          .executeTakeFirstOrThrow();
+          };
 
-        // Link notification channels to the sigma rule
-        if (channelIds && channelIds.length > 0) {
-          for (const channelId of channelIds) {
+          let sigmaRuleId: string;
+          if (found && found.raw_yaml) {
+            // The user edited this rule's YAML: the UI shows that YAML, so the
+            // engine must keep running it. Only switch it on and apply the
+            // threshold level when one was given.
             await trx
-              .insertInto('sigma_rule_channels')
-              .values({
-                sigma_rule_id: insertedRule.id,
-                channel_id: channelId,
+              .updateTable('sigma_rules')
+              .set({
+                enabled: true,
+                ...(override?.level !== undefined ? { level: override.level } : {}),
+                ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
+                ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
+                updated_at: new Date(),
               })
+              .where('id', '=', found.id)
+              .where('organization_id', '=', organizationId)
               .execute();
+            sigmaRuleId = found.id;
+          } else if (found) {
+            await trx
+              .updateTable('sigma_rules')
+              .set({
+                ...definitionFields,
+                // Recipients and webhook are only touched when the caller passed them.
+                ...(emailRecipients !== undefined ? { email_recipients: recipients } : {}),
+                ...(webhookUrl !== undefined ? { webhook_url: webhookUrl } : {}),
+                updated_at: new Date(),
+              })
+              .where('id', '=', found.id)
+              .where('organization_id', '=', organizationId)
+              .execute();
+            sigmaRuleId = found.id;
+          } else {
+            const inserted = await trx
+              .insertInto('sigma_rules')
+              .values({
+                ...definitionFields,
+                organization_id: organizationId,
+                project_id: null, // Pack rules are org-wide
+                sigma_id: sigmaId,
+                date: new Date(),
+                email_recipients: recipients,
+                webhook_url: webhookUrl ?? null,
+                alert_rule_id: null,
+              })
+              .returning('id')
+              .executeTakeFirstOrThrow();
+            sigmaRuleId = inserted.id;
+          }
+
+          // Channel links: set when passed, kept as they are otherwise.
+          if (uniqueChannelIds !== undefined) {
+            await trx
+              .deleteFrom('sigma_rule_channels')
+              .where('sigma_rule_id', '=', sigmaRuleId)
+              .execute();
+            for (const channelId of uniqueChannelIds) {
+              await trx
+                .insertInto('sigma_rule_channels')
+                .values({ sigma_rule_id: sigmaRuleId, channel_id: channelId })
+                .execute();
+            }
           }
         }
+      });
+      } catch (err) {
+        // Another request inserted the activation first: same outcome as the check above.
+        if ((err as { code?: string } | null)?.code === '23505') {
+          throw new Error(`Pack already enabled: ${packId}`);
+        }
+        throw err;
       }
     });
   }
 
   /**
    * Disable a pack for an organization
-   * Deletes all generated Sigma rules
+   * Turns the generated Sigma rules off but keeps them, so detection history,
+   * exceptions and channel links survive a later enable.
    */
   async disablePack(organizationId: string, packId: string): Promise<void> {
     const pack = getPackById(packId);
@@ -261,36 +348,43 @@ export class DetectionPacksService {
       throw new Error(`Pack not found: ${packId}`);
     }
 
-    // Check if pack is actually enabled
-    const existing = await db
-      .selectFrom('detection_pack_activations')
-      .select(['id', 'enabled'])
-      .where('organization_id', '=', organizationId)
-      .where('pack_id', '=', packId)
-      .executeTakeFirst();
-
-    if (!existing || !existing.enabled) {
-      throw new Error(`Pack is not enabled: ${packId}`);
-    }
-
-    await db.transaction().execute(async (trx) => {
-      // Update activation record
-      await trx
-        .updateTable('detection_pack_activations')
-        .set({
-          enabled: false,
-          updated_at: new Date(),
-        })
+    // Same lock as enable, so a disable cannot interleave with an enable's
+    // limit count and writes.
+    await withLimitLock(organizationId, 'sigma.max_active_rules', async () => {
+      // Check if pack is actually enabled
+      const existing = await db
+        .selectFrom('detection_pack_activations')
+        .select(['id', 'enabled'])
         .where('organization_id', '=', organizationId)
         .where('pack_id', '=', packId)
-        .execute();
+        .executeTakeFirst();
 
-      // Delete all Sigma rules for this pack (identified by sigma_id prefix)
-      await trx
-        .deleteFrom('sigma_rules')
-        .where('organization_id', '=', organizationId)
-        .where('sigma_id', 'like', `pack-${packId}-%`)
-        .execute();
+      if (!existing || !existing.enabled) {
+        throw new Error(`Pack is not enabled: ${packId}`);
+      }
+
+      await db.transaction().execute(async (trx) => {
+        // Update activation record
+        await trx
+          .updateTable('detection_pack_activations')
+          .set({
+            enabled: false,
+            updated_at: new Date(),
+          })
+          .where('organization_id', '=', organizationId)
+          .where('pack_id', '=', packId)
+          .execute();
+
+        // Keep the rules but stop evaluating them. The prefix match is enough
+        // here (it only turns rules off) and also covers rules removed from a
+        // newer pack definition.
+        await trx
+          .updateTable('sigma_rules')
+          .set({ enabled: false, updated_at: new Date() })
+          .where('organization_id', '=', organizationId)
+          .where('sigma_id', 'like', `pack-${packId}-%`)
+          .execute();
+      });
     });
   }
 

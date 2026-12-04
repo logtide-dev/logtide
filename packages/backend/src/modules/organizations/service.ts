@@ -3,7 +3,7 @@ import { notificationsService } from '../notifications/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { config } from '../../config/index.js';
 import { withLimitLock } from '../../capabilities/limit-lock.js';
-import { validateSlug } from '../../utils/slug.js';
+import { validateSlug, isConfiguredReservedSlug } from '../../utils/slug.js';
 import { CacheManager } from '../../utils/cache.js';
 import { capabilities } from '../../capabilities/facade.js';
 import { startOfUtcMonth } from '../../capabilities/month.js';
@@ -62,7 +62,7 @@ export class OrganizationsService {
         .where('slug', '=', slug)
         .executeTakeFirst();
 
-      if (!existing) {
+      if (!existing && !isConfiguredReservedSlug(slug)) {
         return slug;
       }
 
@@ -312,7 +312,7 @@ export class OrganizationsService {
     // Check if user is owner
     const org = await db
       .selectFrom('organizations')
-      .select('owner_id')
+      .select(['owner_id', 'slug'])
       .where('id', '=', organizationId)
       .executeTakeFirst();
 
@@ -333,6 +333,10 @@ export class OrganizationsService {
         const validationError = validateSlug(input.slug);
         if (validationError) {
           throw new Error(validationError);
+        }
+        // An organization that already holds a reserved slug may keep it
+        if (input.slug !== org.slug && isConfiguredReservedSlug(input.slug)) {
+          throw new Error(`"${input.slug}" is a reserved slug`);
         }
         const conflict = await trx
           .selectFrom('organizations')
@@ -356,7 +360,8 @@ export class OrganizationsService {
             .where('slug', '=', slug)
             .where('id', '!=', organizationId)
             .executeTakeFirst();
-          if (!existing) break;
+          const reserved = slug !== org.slug && isConfiguredReservedSlug(slug);
+          if (!existing && !reserved) break;
           slug = `${baseSlug}-${counter++}`;
         }
         newSlug = slug;
@@ -472,6 +477,23 @@ export class OrganizationsService {
       role: m.role as OrgRole,
       createdAt: new Date(m.created_at),
     }));
+  }
+
+  /**
+   * Members of an organization as id, display name and role only (no email).
+   * Trusted callers only: the caller has already established access.
+   */
+  async listMemberSummaries(
+    organizationId: string
+  ): Promise<{ id: string; name: string; role: OrgRole }[]> {
+    const rows = await db
+      .selectFrom('organization_members')
+      .innerJoin('users', 'organization_members.user_id', 'users.id')
+      .select(['users.id as id', 'users.name as name', 'organization_members.role as role'])
+      .where('organization_members.organization_id', '=', organizationId)
+      .orderBy('organization_members.created_at', 'asc')
+      .execute();
+    return rows.map((r) => ({ id: r.id, name: r.name, role: r.role as OrgRole }));
   }
 
   /**
@@ -605,12 +627,34 @@ export class OrganizationsService {
       throw new Error('Admins can only manage member-level roles');
     }
 
-    await db
-      .updateTable('organization_members')
-      .set({ role: newRole })
-      .where('id', '=', memberId)
-      .execute();
+    await this.applyMemberRole(
+      organizationId,
+      memberId,
+      targetMember.user_id,
+      newRole,
+      targetMember.user_id !== userId
+    );
+  }
 
+  /**
+   * Write a role change and notify the member. No permission checks: callers
+   * (updateMemberRole, extensions) decide who may do this. With `guardOwner`
+   * the write is skipped when the member is an owner; returns whether a row changed.
+   */
+  async applyMemberRole(
+    organizationId: string,
+    memberId: string,
+    targetUserId: string,
+    newRole: OrgRole,
+    notify = true,
+    guardOwner = false
+  ): Promise<boolean> {
+    let update = db.updateTable('organization_members').set({ role: newRole }).where('id', '=', memberId);
+    if (guardOwner) update = update.where('role', '!=', 'owner');
+    const res = await update.executeTakeFirst();
+    if (guardOwner && Number(res.numUpdatedRows) === 0) return false;
+
+    if (!notify) return true;
     // Create notification for the affected user
     const org = await db
       .selectFrom('organizations')
@@ -618,15 +662,16 @@ export class OrganizationsService {
       .where('id', '=', organizationId)
       .executeTakeFirst();
 
-    if (org && targetMember.user_id !== userId) {
+    if (org) {
       await notificationsService.createNotification({
-        userId: targetMember.user_id,
+        userId: targetUserId,
         type: 'system',
         title: `Role changed in ${org.name}`,
         message: `Your role has been changed to ${newRole}`,
         organizationId,
       });
     }
+    return true;
   }
 
   /**
@@ -680,11 +725,27 @@ export class OrganizationsService {
       throw new Error('Admins can only remove members');
     }
 
-    await db
+    await this.deleteMember(organizationId, memberId, targetMember.user_id);
+  }
+
+  /**
+   * Delete a membership row and notify the user. No permission checks: callers
+   * (removeMember, extensions) decide who may do this. With `guardOwner` an
+   * owner row is never deleted; returns whether a row was deleted.
+   */
+  async deleteMember(
+    organizationId: string,
+    memberId: string,
+    targetUserId: string,
+    guardOwner = false
+  ): Promise<boolean> {
+    let del = db
       .deleteFrom('organization_members')
       .where('id', '=', memberId)
-      .where('organization_id', '=', organizationId)
-      .execute();
+      .where('organization_id', '=', organizationId);
+    if (guardOwner) del = del.where('role', '!=', 'owner');
+    const res = await del.executeTakeFirst();
+    if (guardOwner && Number(res.numDeletedRows) === 0) return false;
 
     // Notify the removed user
     const org = await db
@@ -695,13 +756,14 @@ export class OrganizationsService {
 
     if (org) {
       await notificationsService.createNotification({
-        userId: targetMember.user_id,
+        userId: targetUserId,
         type: 'system',
         title: `Removed from ${org.name}`,
         message: `You have been removed from ${org.name}`,
         organizationId,
       });
     }
+    return true;
   }
 
   /**
