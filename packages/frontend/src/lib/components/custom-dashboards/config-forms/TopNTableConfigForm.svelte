@@ -105,14 +105,14 @@
       <Label for="topn-metadata-field">Metadata field</Label>
       <SuggestInput
         id="topn-metadata-field"
-        placeholder="geo_place"
+        placeholder="geo_label"
         value={config.metadataField ?? ''}
         options={metadataKeys.list}
         loading={metadataKeys.loading}
         onChange={(v) => update('metadataField', v.length > 0 ? v.slice(0, 64) : null)}
       />
       <p class="text-xs text-muted-foreground">
-        Flat metadata key, e.g. geo_place or upstream_geo_city
+        Flat metadata key, e.g. geo_label, geo_hit or upstream_geo_city
       </p>
       {#if !config.metadataField}
         <p class="text-sm text-destructive">A metadata field is required</p>

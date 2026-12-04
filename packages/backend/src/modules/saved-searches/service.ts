@@ -143,6 +143,20 @@ export class SavedSearchesService {
     return (rows as SavedSearchRow[]).map((row) => toSavedSearch(row, userId, role));
   }
 
+  /** Organization searches only, for callers with no user, such as an organization access token. */
+  async listShared(organizationId: string): Promise<SavedSearch[]> {
+    const rows = await this.selectRows(organizationId)
+      .where('saved_searches.visibility', '=', 'organization')
+      .orderBy(sql`lower(saved_searches.name)`)
+      .orderBy('saved_searches.created_at')
+      .execute();
+    // No viewer: nobody is an editor.
+    return (rows as SavedSearchRow[]).map((row) => ({
+      ...toSavedSearch(row, '', 'member'),
+      canEdit: false,
+    }));
+  }
+
   async create(input: CreateSavedSearchInput): Promise<SavedSearch> {
     const inserted = await db
       .insertInto('saved_searches')

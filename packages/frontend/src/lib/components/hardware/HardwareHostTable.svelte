@@ -8,26 +8,33 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ComponentChips from './ComponentChips.svelte';
   import HardwareStatusBadge from './HardwareStatusBadge.svelte';
+  import { hardwareHostHref } from './hardware-meta';
 
   interface Props {
     hosts: HardwareHostSummary[];
     loading?: boolean;
+    /** project id -> name; when set, a Project column tells hosts of several projects apart. */
+    projectNames?: Map<string, string> | null;
   }
 
-  let { hosts, loading = false }: Props = $props();
+  let { hosts, loading = false, projectNames = null }: Props = $props();
 
   type Cell = DataTableColumn<HardwareHostSummary>['cell'];
 
-  const columns: DataTableColumn<HardwareHostSummary>[] = [
+  const columns = $derived<DataTableColumn<HardwareHostSummary>[]>([
     { key: 'status', header: 'Status', cell: statusCell as unknown as Cell },
     { key: 'host', header: 'Host', class: 'min-w-[10rem]', cell: hostCell as unknown as Cell },
+    ...(projectNames
+      ? [{ key: 'project', header: 'Project', class: 'hidden lg:table-cell', cell: projectCell as unknown as Cell }]
+      : []),
     { key: 'components', header: 'Components', class: 'min-w-[16rem]', cell: componentsCell as unknown as Cell },
     { key: 'findings', header: 'Findings', class: 'hidden sm:table-cell', cell: findingsCell as unknown as Cell },
     { key: 'seen', header: 'Last seen', class: 'hidden md:table-cell', cell: seenCell as unknown as Cell },
     { key: 'open', header: '', class: 'w-8 pr-3 text-right', cell: openCell as unknown as Cell },
-  ];
+  ]);
 
-  const hostHref = (h: HardwareHostSummary) => `/dashboard/hardware/${encodeURIComponent(h.id)}`;
+  // A row opens the Hardware tab of the host page.
+  const hostHref = (h: HardwareHostSummary) => hardwareHostHref(h);
 
   const plural = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'finding' : 'findings'}`;
 </script>
@@ -61,6 +68,10 @@
       </p>
     {/if}
   </div>
+{/snippet}
+
+{#snippet projectCell(h: HardwareHostSummary)}
+  <span class="text-sm text-muted-foreground">{projectNames?.get(h.projectId) ?? '-'}</span>
 {/snippet}
 
 {#snippet componentsCell(h: HardwareHostSummary)}

@@ -3,7 +3,7 @@
  * organization_id and/or project_id.
  */
 export const TENANT_TABLES = new Set<string>([
-  'logs', 'api_keys', 'alert_rules', 'alert_history', 'notifications',
+  'logs', 'api_keys', 'alert_rules', 'alert_history', 'alert_metric_instances', 'notifications',
   'sigma_rules', 'traces', 'spans', 'logs_hourly_stats', 'logs_daily_stats', 'logs_minute_stats',
   'spans_hourly_stats', 'spans_daily_stats', 'detection_events_hourly_stats',
   'detection_events_daily_stats', 'detection_events_rule_stats', 'detection_events',
@@ -17,7 +17,7 @@ export const TENANT_TABLES = new Set<string>([
   'receivers',
   'saved_searches', 'sigma_rule_exceptions', 'status_page_config', 'status_page_subscribers',
   'project_health_issues', 'project_notification_settings', 'project_health_state',
-  'hardware_hosts',
+  'hardware_hosts', 'metric_catalog', 'access_tokens',
 ]);
 
 /**
@@ -27,7 +27,7 @@ export const CHILD_TABLES = new Set<string>([
   'monitor_status', 'status_incident_updates', 'incident_alerts',
   'incident_comments', 'incident_history', 'stack_frames',
   'alert_rule_channels', 'sigma_rule_channels', 'monitor_channels',
-  'incident_channels', 'error_group_channels', 'receiver_events',
+  'incident_channels', 'error_group_channels', 'receiver_events', 'access_token_projects',
 ]);
 
 /** Intentionally global tables (no tenant scope). */

@@ -158,6 +158,7 @@ describe('project settings page', () => {
     expect(m.firstSignal).toHaveBeenCalledWith('p1');
   });
 
+it('offers the MCP configuration for full-access keys behind a toggle', async () => {    await renderLoaded();    expect(      screen.getByText('Full-access keys can also be used by AI agents through the MCP endpoint.'),    ).toBeInTheDocument();    expect(screen.queryByText('MCP endpoint')).toBeNull();    const toggle = screen.getByRole('button', { name: 'Show MCP configuration' });    expect(toggle).toHaveAttribute('aria-expanded', 'false');    await fireEvent.click(toggle);    expect(screen.getByText('MCP endpoint')).toBeInTheDocument();    expect(document.body.textContent).toContain('Bearer YOUR_TOKEN');    await fireEvent.click(screen.getByRole('button', { name: 'Hide MCP configuration' }));    expect(screen.queryByText('MCP endpoint')).toBeNull();  });
   it('deletes an API key through the confirm dialog', async () => {
     await renderLoaded();
     await fireEvent.click(screen.getByRole('button', { name: 'Delete API key Server key' }));

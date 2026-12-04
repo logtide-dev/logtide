@@ -134,4 +134,21 @@ describe('Alert History', () => {
         expect(page2.history).toHaveLength(5);
         expect(page2.total).toBe(15);
     });
+
+    it('getAlertHistoryForProjects scopes to the given projects and org-wide rules', async () => {
+        const { organization, project } = await createTestContext();
+        const own = await createTestAlertRule({ organizationId: organization.id, projectId: project.id, name: 'Own' });
+        const orgWide = await createTestAlertRule({ organizationId: organization.id, projectId: null, name: 'Wide' });
+        const otherOrg = await createTestContext();
+        const foreign = await createTestAlertRule({ organizationId: otherOrg.organization.id, projectId: null, name: 'Foreign' });
+        for (const r of [own, orgWide, foreign]) {
+            await db.insertInto('alert_history').values({ rule_id: r.id, triggered_at: new Date(), log_count: 1, notified: true }).execute();
+        }
+
+        const res = await alertsService.getAlertHistoryForProjects({
+            organizationId: organization.id, projectIds: [project.id], includeOrgWide: true, limit: 50, offset: 0,
+        });
+        expect(res.history.map((h) => h.ruleName).sort()).toEqual(['Own', 'Wide']);
+        expect(res.total).toBe(2);
+    });
 });

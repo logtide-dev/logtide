@@ -1,5 +1,5 @@
 import type { GeoIpStep, LogForPipeline } from '../types.js';
-import { buildGeoPlace } from '../geo-place.js';
+import { buildGeoHit, buildGeoLabel, buildGeoPlace, normalizeHitHost } from '../geo-place.js';
 
 // Lazy import to avoid crashing when GeoLite2 DB is not present
 async function tryGeoLookup(ip: string): Promise<Record<string, unknown> | null> {
@@ -50,6 +50,23 @@ export async function runGeoIpStep(
         country: geo.country,
       });
       if (place) out[`${step.target}_place`] = place;
+    }
+
+    if (typeof geo.country === 'string' && geo.country) {
+      const label = buildGeoLabel(
+        { city: typeof geo.city === 'string' ? geo.city : null, country: geo.country },
+        { shortCountryNames: step.shortCountryNames === true }
+      );
+      if (label) {
+        out[`${step.target}_label`] = label;
+        if (step.hit) {
+          const host = normalizeHitHost(meta[step.hit.hostField || 'http_host']);
+          if (host) {
+            const role = step.hit.roleField ? meta[step.hit.roleField] : undefined;
+            out[`${step.target}_hit`] = buildGeoHit(label, host, role);
+          }
+        }
+      }
     }
 
     return out;

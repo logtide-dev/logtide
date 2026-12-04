@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateSlug, RESERVED_SLUGS } from '../../utils/slug.js';
+import { validateSlug, RESERVED_SLUGS, isReservedOrganizationSlug } from '../../utils/slug.js';
 
 describe('validateSlug', () => {
   it('accepts valid lowercase hyphenated slugs', () => {
@@ -34,5 +34,24 @@ describe('validateSlug', () => {
       'api', 'admin', 'dashboard', 'status', 'auth',
       'login', 'signup', 'logout', '_app', 'health',
     ]));
+  });
+});
+
+describe('isReservedOrganizationSlug', () => {
+  it('matches the extra list on lowercase, trimmed values', () => {
+    expect(isReservedOrganizationSlug('Acme', ' acme , support ')).toBe(true);
+    expect(isReservedOrganizationSlug('support', ' acme , support ')).toBe(true);
+    expect(isReservedOrganizationSlug('other', 'acme')).toBe(false);
+  });
+
+  it('always reserves the built-in slugs', () => {
+    expect(isReservedOrganizationSlug('api', '')).toBe(true);
+    expect(isReservedOrganizationSlug('api', undefined)).toBe(true);
+  });
+
+  it('ignores empty entries', () => {
+    expect(isReservedOrganizationSlug('', '')).toBe(false);
+    expect(isReservedOrganizationSlug('', ',, ,')).toBe(false);
+    expect(isReservedOrganizationSlug('acme', ',,acme,,')).toBe(true);
   });
 });

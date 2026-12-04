@@ -14,7 +14,7 @@ const MAX_ORG_PROJECTS = 50;
 const MAX_TRACE_PROJECTS = 20;
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** True when the project exists and belongs to the organization. */
+/** True when the project exists, is not soft-deleted and belongs to the organization. */
 export async function projectBelongsToOrg(
   projectId: string,
   organizationId: string
@@ -24,6 +24,7 @@ export async function projectBelongsToOrg(
     .select('id')
     .where('id', '=', projectId)
     .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
   return !!row;
 }

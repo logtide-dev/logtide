@@ -1,12 +1,14 @@
-import { sql, type Selectable } from 'kysely';
+import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
-import type { LogLevel, MetadataFilter } from '@logtide/shared';
+import type { LogLevel, MetadataFilter, MetricAlertConfig } from '@logtide/shared';
+import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
 import type {
   AlertRulesTable,
   AlertType,
   AlertRuleState,
   BaselineType,
   BaselineMetadata,
+  Database,
 } from '../../database/types.js';
 import { baselineCalculator } from './baseline-calculator.js';
 import {
@@ -24,6 +26,13 @@ import {
   type RateOfChangeSignal,
 } from './lifecycle.js';
 import { openAlertIncident, resolveAlertIncident } from './incident-sync.js';
+import {
+  evaluateMetricRule,
+  metricInstancePayload,
+  metricWindowFromConfig,
+  takeMetricInstances,
+  type MetricInstanceRow,
+} from './metric-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -131,6 +140,8 @@ export interface AlertRule {
   lastNotifiedAt: Date | null;
   snoozedUntil: Date | null;
   renotifyMinutes: number | null;
+  /** 1.8 metric rules (alertType 'metric'): the rule definition; null on log rules. */
+  metricConfig: MetricAlertConfig | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -155,8 +166,10 @@ export interface CreateAlertRuleInput {
   metadataFilters?: MetadataFilter[] | null;
   /** Grammar query (threshold rules only); blank is stored as null. */
   query?: string | null;
-  /** Threshold rules only, 5 to 1440. */
+  /** Threshold and metric rules, 5 to 1440. */
   renotifyMinutes?: number | null;
+  /** Metric rules only (alertType 'metric'). */
+  metricConfig?: MetricAlertConfig | null;
 }
 
 export interface UpdateAlertRuleInput {
@@ -177,6 +190,7 @@ export interface UpdateAlertRuleInput {
   metadataFilters?: MetadataFilter[] | null;
   query?: string | null;
   renotifyMinutes?: number | null;
+  metricConfig?: MetricAlertConfig | null;
 }
 
 function toDateOrNull(value: Date | string | null | undefined): Date | null {
@@ -202,6 +216,7 @@ export class AlertsService {
    * Create a new alert rule
    */
   async createAlertRule(input: CreateAlertRuleInput): Promise<AlertRule> {
+    if (input.alertType === 'metric') return this.createMetricAlertRule(input);
     const alertRule = await db
       .insertInto('alert_rules')
       .values({
@@ -224,6 +239,40 @@ export class AlertsService {
         metadata_filters: sql`${JSON.stringify(input.metadataFilters ?? [])}::jsonb`,
         query: normalizeAlertQuery(input.query),
         renotify_minutes: input.renotifyMinutes ?? null,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return this.mapAlertRule(alertRule);
+  }
+
+  /**
+   * Create a metric rule: the definition lives in metric_config; the log
+   * columns get neutral values (no levels, threshold 0, time_window = the
+   * evaluation window in minutes). project_id is the query's project when it
+   * reads exactly one, else null (org-wide).
+   */
+  private async createMetricAlertRule(input: CreateAlertRuleInput): Promise<AlertRule> {
+    const config = input.metricConfig;
+    if (!config) throw new AlertRuleInputError('Metric alerts require a metric configuration');
+    const projectIds = config.query.projectIds;
+    const alertRule = await db
+      .insertInto('alert_rules')
+      .values({
+        organization_id: input.organizationId,
+        project_id: projectIds && projectIds.length === 1 ? projectIds[0] : null,
+        name: input.name,
+        enabled: input.enabled ?? true,
+        service: null,
+        level: [],
+        threshold: 0,
+        time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
+        alert_type: 'metric',
+        email_recipients: input.emailRecipients,
+        webhook_url: input.webhookUrl || null,
+        metadata_filters: sql`'[]'::jsonb`,
+        renotify_minutes: input.renotifyMinutes ?? null,
+        metric_config: JSON.stringify(config),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -323,17 +372,23 @@ export class AlertsService {
     if (input.metadataFilters !== undefined) updateData.metadata_filters = sql`${JSON.stringify(input.metadataFilters ?? [])}::jsonb`;
     if (input.query !== undefined) updateData.query = normalizeAlertQuery(input.query);
     if (input.renotifyMinutes !== undefined) updateData.renotify_minutes = input.renotifyMinutes;
+    if (input.metricConfig !== undefined && input.metricConfig !== null) {
+      updateData.metric_config = JSON.stringify(input.metricConfig);
+      updateData.time_window = METRIC_ALERT_WINDOW_MINUTES[input.metricConfig.window];
+      const ids = input.metricConfig.query.projectIds;
+      updateData.project_id = ids && ids.length === 1 ? ids[0] : null;
+    }
 
     if (input.enabled === false) {
-      // A disabled rule is no longer evaluated: it leaves the firing state in
-      // the same UPDATE (no alert.resolved is sent), and its incident is
-      // resolved as manual first (row A1).
-      const current = await this.getLifecycleState(id, organizationId);
-      if (!current) return null;
-      if (current.state === 'firing') {
-        await this.resolveFiringRule(current);
+      // A disabled rule is no longer evaluated (row A1): it is flipped to
+      // disabled and ok under the rule row lock, then its incident is
+      // resolved as manual and the resolve notifications are queued.
+      const stopped = await this.stopRule(id, organizationId, updateData);
+      if (!stopped) return null;
+      if (stopped.previous.state === 'firing') {
+        await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
       }
-      updateData.state = 'ok';
+      return this.mapAlertRule(stopped.row);
     }
 
     const rule = await db
@@ -353,10 +408,13 @@ export class AlertsService {
    * afterwards the incident could no longer be found by its rule.
    */
   async deleteAlertRule(id: string, organizationId: string): Promise<boolean> {
-    const current = await this.getLifecycleState(id, organizationId);
-    if (!current) return false;
-    if (current.state === 'firing') {
-      await this.resolveFiringRule(current);
+    // Disabled first under the rule row lock, so a running evaluation can no
+    // longer apply a run or (re)open the incident; then the incident is
+    // resolved while the rule still exists, then the row goes.
+    const stopped = await this.stopRule(id, organizationId, { updated_at: new Date() });
+    if (!stopped) return false;
+    if (stopped.previous.state === 'firing') {
+      await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
     }
 
     const result = await db
@@ -395,11 +453,16 @@ export class AlertsService {
   private async resolveFiringRule(
     rule: Pick<
       Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'last_triggered_at' | 'last_notified_at'
-    >
+      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'last_triggered_at' | 'last_notified_at' | 'metric_config'
+    >,
+    firingInstances: MetricInstanceRow[]
   ): Promise<void> {
     const now = new Date();
     const incidentId = await resolveAlertIncident(rule, 'manual', now);
+    if (rule.alert_type === 'metric') {
+      await this.resolveFiringMetricInstances(rule, firingInstances, incidentId, now);
+      return;
+    }
 
     const lastTriggeredAt = toDateOrNull(rule.last_triggered_at);
     const lastNotifiedAt = toDateOrNull(rule.last_notified_at);
@@ -432,22 +495,96 @@ export class AlertsService {
     }
   }
 
-  private async getLifecycleState(
+  /**
+   * Metric rule disabled or deleted while firing: one `resolved` job per
+   * firing instance whose episode notified anyone (same as a recovery). The
+   * instances were already forgotten by stopRule (a re-enabled rule starts
+   * from scratch).
+   */
+  private async resolveFiringMetricInstances(
+    rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'metric_config'>,
+    firing: MetricInstanceRow[],
+    incidentId: string | null,
+    now: Date
+  ): Promise<void> {
+    const config = rule.metric_config as MetricAlertConfig | null;
+    try {
+      const notified = firing.filter(
+        (i) =>
+          i.last_notified_at !== null &&
+          (i.last_triggered_at === null || i.last_notified_at.getTime() >= i.last_triggered_at.getTime())
+      );
+      if (config && notified.length > 0) {
+        const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
+        const window = metricWindowFromConfig(config);
+        const results: AlertEvaluationResult[] = notified.map((i) => ({
+          kind: 'resolved',
+          rule_id: rule.id,
+          rule_name: rule.name,
+          organization_id: rule.organization_id,
+          project_id: rule.project_id ?? null,
+          alert_type: 'metric',
+          log_count: 0,
+          threshold: config.threshold,
+          time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
+          firing_since: (i.last_triggered_at ?? now).toISOString(),
+          resolved_at: now.toISOString(),
+          incident_id: incidentId,
+          ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
+          metric: metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),
+        }));
+        const { createQueue } = await import('../../queue/connection.js');
+        const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
+        await enqueueAlertNotifications(results, createQueue<AlertNotificationJobData>('alert-notifications'));
+      }
+    } catch (error) {
+      console.error(`[Alerts] Failed to queue the resolve of metric rule ${rule.id}:`, error);
+    }
+  }
+
+  /**
+   * Disable a rule under its row lock (SELECT ... FOR UPDATE, the lock the
+   * evaluation takes before applying a run): `enabled = false`, state ok,
+   * plus `set`, and the metric instances are forgotten in the same
+   * transaction. An evaluation that already holds the lock finishes first; one
+   * that comes later finds the rule disabled and applies nothing. Returns the
+   * lifecycle state before the change, the firing metric instances and the
+   * updated row, or null when the rule is not in the organization.
+   */
+  private async stopRule(
     id: string,
-    organizationId: string
-  ): Promise<
-    | Pick<
-        Selectable<AlertRulesTable>,
-        'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at'
-      >
-    | undefined
-  > {
-    return db
-      .selectFrom('alert_rules')
-      .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at'])
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst();
+    organizationId: string,
+    set: Record<string, unknown>
+  ): Promise<{
+    previous: Pick<
+      Selectable<AlertRulesTable>,
+      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config'
+    >;
+    firingInstances: MetricInstanceRow[];
+    row: Selectable<AlertRulesTable>;
+  } | null> {
+    return db.transaction().execute(async (trx) => {
+      const previous = await trx
+        .selectFrom('alert_rules')
+        .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config'])
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!previous) return null;
+
+      // Pending breach counters of a disabled rule start over when re-enabled.
+      const firingInstances = previous.alert_type === 'metric' ? await takeMetricInstances(trx, previous) : [];
+
+      const row = await trx
+        .updateTable('alert_rules')
+        .set({ ...set, enabled: false, state: 'ok' })
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      return { previous, firingInstances, row };
+    });
   }
 
   /**
@@ -480,7 +617,7 @@ export class AlertsService {
 
     // PERFORMANCE: Pre-fetch all org->projects mappings in one query
     // instead of querying per rule (N+1 fix)
-    const orgIds = [...new Set(rules.filter(r => !r.project_id).map(r => r.organization_id))];
+    const orgIds = [...new Set(rules.filter(r => !r.project_id && r.alert_type !== 'metric').map(r => r.organization_id))];
     const orgProjectsMap = new Map<string, string[]>();
 
     if (orgIds.length > 0) {
@@ -506,7 +643,7 @@ export class AlertsService {
           await hooks.run('beforeAlertEvaluation', {
             organizationId: rule.organization_id,
             ruleId: rule.id,
-            ruleType: rule.alert_type === 'rate_of_change' ? 'rate_of_change' : 'threshold',
+            ruleType: rule.alert_type,
           });
         } catch (err) {
           if (err instanceof HookRejectionError) {
@@ -519,6 +656,11 @@ export class AlertsService {
       }
 
       try {
+        if (rule.alert_type === 'metric') {
+          results.push(...(await evaluateMetricRule(rule, now)));
+          evaluated.push(rule);
+          continue;
+        }
         const result = await this.checkRule(rule, orgProjectsMap, now);
         evaluated.push(rule);
         if (result) results.push(result);
@@ -900,6 +1042,7 @@ export class AlertsService {
         'alert_history.triggered_at',
         'alert_history.log_count',
         'alert_history.baseline_metadata',
+        'alert_history.metric_metadata',
         'alert_history.notified',
         'alert_history.error',
         // Alert rule details
@@ -962,12 +1105,114 @@ export class AlertsService {
         service: row.service,
         level: row.level,
         alertType: (row as any).alert_type || 'threshold',
+        metricMetadata: row.metric_metadata ?? null,
         query: row.query ?? null,
         metadataFilters: (row.metadata_filters ?? []) as MetadataFilter[],
       })),
       total: Number(total?.count || 0),
       limit: options?.limit ?? 100,
       offset: options?.offset ?? 0,
+    };
+  }
+
+  /**
+   * Alert history restricted to a set of projects of one organization, plus
+   * (optionally) org-wide rules. Rows carry the rule's organization id so
+   * callers can decide what to redact.
+   */
+  async getAlertHistoryForProjects(params: {
+    organizationId: string;
+    projectIds: string[];
+    includeOrgWide: boolean;
+    ruleId?: string;
+    limit: number;
+    offset: number;
+  }): Promise<{ history: AlertHistoryRowWithOrg[]; total: number }> {
+    if (params.projectIds.length === 0 && !params.includeOrgWide) {
+      return { history: [], total: 0 };
+    }
+
+    const scope = (eb: ExpressionBuilder<Database, 'alert_rules'>) => {
+      const conditions: Expression<SqlBool>[] = [];
+      if (params.projectIds.length > 0) {
+        conditions.push(eb('alert_rules.project_id', 'in', params.projectIds));
+      }
+      if (params.includeOrgWide) conditions.push(eb('alert_rules.project_id', 'is', null));
+      return eb.or(conditions);
+    };
+
+    let query = db
+      .selectFrom('alert_history')
+      .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
+      .leftJoin('projects', 'projects.id', 'alert_rules.project_id')
+      .select([
+        'alert_history.id',
+        'alert_history.rule_id',
+        'alert_rules.organization_id',
+        'alert_rules.name as rule_name',
+        'alert_rules.project_id',
+        'projects.name as project_name',
+        'alert_history.triggered_at',
+        'alert_history.log_count',
+        'alert_history.baseline_metadata',
+        'alert_history.metric_metadata',
+        'alert_history.notified',
+        'alert_history.error',
+        'alert_rules.threshold',
+        'alert_rules.time_window',
+        'alert_rules.service',
+        'alert_rules.level',
+        'alert_rules.alert_type',
+        'alert_rules.query',
+        'alert_rules.metadata_filters',
+        'alert_rules.metric_config',
+      ])
+      .where('alert_rules.organization_id', '=', params.organizationId)
+      .where(scope);
+
+    let totalQuery = db
+      .selectFrom('alert_history')
+      .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
+      .select((eb) => eb.fn.count('alert_history.id').as('count'))
+      .where('alert_rules.organization_id', '=', params.organizationId)
+      .where(scope);
+
+    if (params.ruleId) {
+      query = query.where('alert_history.rule_id', '=', params.ruleId);
+      totalQuery = totalQuery.where('alert_history.rule_id', '=', params.ruleId);
+    }
+
+    const results = await query
+      .orderBy('alert_history.triggered_at', 'desc')
+      .limit(params.limit)
+      .offset(params.offset)
+      .execute();
+    const total = await totalQuery.executeTakeFirst();
+
+    return {
+      history: results.map((row) => ({
+        id: row.id,
+        ruleId: row.rule_id,
+        organizationId: row.organization_id,
+        ruleName: row.rule_name,
+        projectId: row.project_id,
+        projectName: row.project_name,
+        triggeredAt: row.triggered_at,
+        logCount: row.log_count,
+        baselineMetadata: (row as any).baseline_metadata || null,
+        notified: row.notified,
+        error: row.error,
+        threshold: row.threshold,
+        timeWindow: row.time_window,
+        service: row.service,
+        level: row.level,
+        alertType: (row as any).alert_type || 'threshold',
+        metricMetadata: row.metric_metadata ?? null,
+        query: row.query ?? null,
+        metadataFilters: (row.metadata_filters ?? []) as MetadataFilter[],
+        metricQueryProjectIds: row.metric_config?.query?.projectIds ?? null,
+      })),
+      total: Number(total?.count || 0),
     };
   }
 
@@ -1533,6 +1778,7 @@ export class AlertsService {
       lastNotifiedAt: toDateOrNull(row.last_notified_at),
       snoozedUntil: toDateOrNull(row.snoozed_until),
       renotifyMinutes: row.renotify_minutes != null ? Number(row.renotify_minutes) : null,
+      metricConfig: row.metric_config ?? null,
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
     };
@@ -1540,3 +1786,13 @@ export class AlertsService {
 }
 
 export const alertsService = new AlertsService();
+
+/** One row of getAlertHistory. */
+export type AlertHistoryRow = Awaited<ReturnType<AlertsService['getAlertHistory']>>['history'][number];
+
+/** A history row plus the organization of its rule. */
+export type AlertHistoryRowWithOrg = AlertHistoryRow & {
+  organizationId: string;
+  /** projectIds of the metric rule's query (null: organization-wide or not a metric rule). */
+  metricQueryProjectIds?: string[] | null;
+};

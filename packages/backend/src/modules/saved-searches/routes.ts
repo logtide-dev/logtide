@@ -4,10 +4,8 @@ import { savedSearchCreateSchema, savedSearchUpdateSchema } from '@logtide/share
 import type { OrgRole, SavedSearchState } from '@logtide/shared';
 import { authenticate } from '../auth/middleware.js';
 import { auditLogService } from '../audit-log/service.js';
-import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
-import { buildLogFilter, LogQueryError } from '../query/build-log-filter.js';
+import { assertSavedSearchState, createSavedSearchChecked, SavedSearchStateError } from './commands.js';
 import {
   SavedSearchForbiddenError,
   SavedSearchNotFoundError,
@@ -41,25 +39,29 @@ async function requireMember(
   return { ok: true, role };
 }
 
-/** `state.q` parses like `q` on /api/v1/logs and `state.projectIds` belong to the organization. */
+/** Runs the shared state check and answers 400 when it fails. */
 async function checkState(reply: FastifyReply, organizationId: string, state: SavedSearchState): Promise<boolean> {
   try {
-    buildLogFilter({ q: state.q });
+    await assertSavedSearchState(organizationId, state);
   } catch (err) {
-    if (err instanceof LogQueryError) {
-      reply.status(400).send({ error: err.message, position: err.position });
+    if (err instanceof SavedSearchStateError) {
+      sendStateError(reply, err);
       return false;
     }
     throw err;
   }
-  if (!(await savedSearchesService.projectsBelongToOrg(organizationId, state.projectIds))) {
-    reply.status(400).send({ error: 'Some projects do not belong to this organization' });
-    return false;
-  }
   return true;
 }
 
+function sendStateError(reply: FastifyReply, err: SavedSearchStateError): void {
+  reply.status(400).send(err.position !== undefined ? { error: err.message, position: err.position } : { error: err.message });
+}
+
 function sendKnownError(reply: FastifyReply, err: unknown): boolean {
+  if (err instanceof SavedSearchStateError) {
+    sendStateError(reply, err);
+    return true;
+  }
   if (err instanceof SavedSearchNotFoundError) {
     reply.status(404).send({ error: err.message });
     return true;
@@ -98,22 +100,12 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
       const body = savedSearchCreateSchema.parse(request.body);
       const member = await requireMember(reply, request.user.id, body.organizationId);
       if (!member.ok) return reply;
-      if (!(await checkState(reply, body.organizationId, body.state))) return reply;
-
-      const orgId = body.organizationId;
-      const savedSearch = await withLimitLock(orgId, 'saved_searches.max_per_org', async () => {
-        await context.runAsSystem('saved-searches:create-limit-check', () =>
-          context.with({ organizationId: orgId }, async () => {
-            await assertWithinLimit('saved_searches.max_per_org', await savedSearchesService.countForOrg(orgId));
-          }),
-        );
-        return savedSearchesService.create({
-          organizationId: orgId,
-          userId: request.user.id,
-          name: body.name,
-          visibility: body.visibility,
-          state: body.state,
-        });
+      const savedSearch = await createSavedSearchChecked({
+        organizationId: body.organizationId,
+        userId: request.user.id,
+        name: body.name,
+        visibility: body.visibility,
+        state: body.state,
       });
 
       await auditLogService.record({

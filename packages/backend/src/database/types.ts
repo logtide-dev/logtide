@@ -1,6 +1,8 @@
 import type { ColumnType } from 'kysely';
 import type {
   LogLevel,
+  MetricAlertConfig,
+  MetricAlertInstancePayload,
   OrgRole,
   SpanKind,
   SpanStatusCode,
@@ -17,6 +19,7 @@ import type {
   PackCategory,
   ApiKeyType,
   PanelInstance,
+  DashboardVariable,
   MetadataFilter,
   DigestSections,
 } from '@logtide/shared';
@@ -215,7 +218,30 @@ export interface ApiKeysTable {
   key_prefix: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
-export type AlertType = 'threshold' | 'rate_of_change';
+export interface AccessTokensTable {
+  id: Generated<string>;
+  name: string;
+  token_hash: string;
+  token_prefix: string;
+  owner_type: 'organization' | 'user';
+  organization_id: string | null;
+  user_id: string | null;
+  created_by: string | null;
+  scopes: string[];
+  write_scopes: Generated<string[]>;
+  all_projects: Generated<boolean>;
+  expires_at: Timestamp | null;
+  last_used_at: Timestamp | null;
+  revoked_at: Timestamp | null;
+  created_at: Generated<Timestamp>;
+}
+
+export interface AccessTokenProjectsTable {
+  token_id: string;
+  project_id: string;
+}
+
+export type AlertType = 'threshold' | 'rate_of_change' | 'metric';
 export type BaselineType = 'same_time_yesterday' | 'same_day_last_week' | 'rolling_7d_avg' | 'percentile_p95';
 
 export interface BaselineMetadata {
@@ -997,6 +1023,18 @@ export interface ProjectHealthIssuesTable {
   created_at: Generated<Timestamp>;
 }
 
+export interface MetricCatalogTable {
+  project_id: string;
+  metric_name: string;
+  metric_type: string;
+  unit: string | null;
+  description: string | null;
+  is_monotonic: boolean | null;
+  temporality: 'cumulative' | 'delta' | null;
+  first_seen_at: Timestamp;
+  last_seen_at: Timestamp;
+}
+
 export interface HardwareHostsTable {
   id: Generated<string>;
   organization_id: string;
@@ -1272,6 +1310,7 @@ export interface CustomDashboardsTable {
   is_personal: Generated<boolean>;
   schema_version: Generated<number>;
   panels: ColumnType<PanelInstance[], PanelInstance[] | string, PanelInstance[] | string>;
+  variables: ColumnType<DashboardVariable[], DashboardVariable[] | string | undefined, DashboardVariable[] | string>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -1357,6 +1396,8 @@ export interface Database {
   organization_invitations: OrganizationInvitationsTable;
   projects: ProjectsTable;
   api_keys: ApiKeysTable;
+  access_tokens: AccessTokensTable;
+  access_token_projects: AccessTokenProjectsTable;
   alert_rules: AlertRulesTable;
   alert_history: AlertHistoryTable;
   notifications: NotificationsTable;
@@ -1410,6 +1451,8 @@ export interface Database {
   project_health_state: ProjectHealthStateTable;
   // Hardware health (migration 079)
   hardware_hosts: HardwareHostsTable;
+  // Metric catalog (migration 081)
+  metric_catalog: MetricCatalogTable;
   // PII masking
   pii_masking_rules: PiiMaskingRulesTable;
   organization_pii_salts: OrganizationPiiSaltsTable;
@@ -1488,4 +1531,36 @@ export interface AlertRulesTable {
   last_notified_at: Timestamp | null;
   snoozed_until: Timestamp | null;
   renotify_minutes: number | null;
+}
+
+// 1.8 metric alert rules, migration 083. Declaration merging extends the tables above.
+export interface AlertRulesTable {
+  metric_config: ColumnType<MetricAlertConfig | null, string | null, string | null>;
+}
+
+export interface AlertHistoryTable {
+  metric_metadata: ColumnType<
+    MetricAlertInstancePayload | null,
+    string | null | undefined,
+    string | null
+  >;
+}
+
+export interface AlertMetricInstancesTable {
+  rule_id: string;
+  organization_id: string;
+  group_key: string;
+  labels: ColumnType<Record<string, string>, string | undefined, string>;
+  state: Generated<AlertRuleState>;
+  consecutive_breaches: Generated<number>;
+  last_value: number | null;
+  last_triggered_at: Timestamp | null;
+  last_notified_at: Timestamp | null;
+  no_data_since: Timestamp | null;
+  no_data_evaluations: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface Database {
+  alert_metric_instances: AlertMetricInstancesTable;
 }

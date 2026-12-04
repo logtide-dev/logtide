@@ -1,20 +1,28 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { LOG_LEVELS, metadataFiltersSchema } from '@logtide/shared';
-import { context } from '@logtide/shared/context';
 import { alertsService } from './service.js';
-import { AlertRuleInputError, assertValidRuleCriteria } from './validation.js';
+import { AlertRuleInputError } from './validation.js';
+import {
+  AlertRuleProjectError,
+  assertValidSnoozeUntil,
+  createAlertRuleChecked,
+  snoozeAlertRuleChecked,
+  updateAlertRuleChecked,
+  type CreateAlertRuleCommandInput,
+  type UpdateAlertRuleCommandInput,
+} from './rule-commands.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { auditLogService } from '../audit-log/index.js';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { metricAlertConfigSchema } from './metric-config.js';
 
 const organizationsService = new OrganizationsService();
 
 const levelEnum = z.enum(LOG_LEVELS);
-const alertTypeEnum = z.enum(['threshold', 'rate_of_change']);
+const alertTypeEnum = z.enum(['threshold', 'rate_of_change', 'metric']);
 const baselineTypeEnum = z.enum(['same_time_yesterday', 'same_day_last_week', 'rolling_7d_avg', 'percentile_p95']);
 
 const createAlertRuleSchema = z.object({
@@ -23,9 +31,10 @@ const createAlertRuleSchema = z.object({
   name: z.string().min(1).max(200),
   enabled: z.boolean().optional(),
   service: z.string().max(100).optional().nullable(),
-  level: z.array(levelEnum).min(1),
-  threshold: z.number().int().min(1),
-  timeWindow: z.number().int().min(1),
+  // Log rules only (threshold, rate_of_change): required there, ignored on metric rules.
+  level: z.array(levelEnum).optional(),
+  threshold: z.number().int().min(1).optional(),
+  timeWindow: z.number().int().min(1).optional(),
   alertType: alertTypeEnum.optional(),
   baselineType: baselineTypeEnum.optional().nullable(),
   deviationMultiplier: z.number().min(1.5).max(20).optional().nullable(),
@@ -38,6 +47,7 @@ const createAlertRuleSchema = z.object({
   metadataFilters: metadataFiltersSchema,
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
+  metricConfig: metricAlertConfigSchema.optional(),
 }).refine(
   (data) => {
     if (data.alertType === 'rate_of_change') {
@@ -46,7 +56,26 @@ const createAlertRuleSchema = z.object({
     return true;
   },
   { message: 'Rate-of-change alerts require baselineType and deviationMultiplier' }
-);
+).superRefine((data, ctx) => {
+  if (data.alertType === 'metric') {
+    if (!data.metricConfig) {
+      ctx.addIssue({ code: 'custom', message: 'Metric alerts require metricConfig', path: ['metricConfig'] });
+    }
+    return;
+  }
+  if (data.metricConfig !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'metricConfig is only supported on metric alerts', path: ['metricConfig'] });
+  }
+  if (!data.level || data.level.length === 0) {
+    ctx.addIssue({ code: 'custom', message: 'At least one level is required', path: ['level'] });
+  }
+  if (data.threshold === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'threshold is required', path: ['threshold'] });
+  }
+  if (data.timeWindow === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'timeWindow is required', path: ['timeWindow'] });
+  }
+});
 
 const updateAlertRuleSchema = z.object({
   name: z.string().min(1).max(200).optional(),
@@ -67,6 +96,7 @@ const updateAlertRuleSchema = z.object({
   metadataFilters: metadataFiltersSchema.optional(),
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
+  metricConfig: metricAlertConfigSchema.optional(),
 }).refine(
   (data) => {
     if (data.alertType === 'rate_of_change') {
@@ -180,8 +210,6 @@ const snoozeBodySchema = z.object({
   until: z.string().datetime({ offset: true }),
 });
 
-const SNOOZE_MAX_MS = 365 * DAY_MS;
-
 /**
  * Shared body of POST/DELETE /:id/snooze: membership (403), rule in the
  * organization (404), update, audit `rule.updated`, enriched response.
@@ -200,7 +228,7 @@ async function setSnooze(
     });
   }
 
-  const alertRule = await alertsService.snoozeAlertRule(id, organizationId, until);
+  const alertRule = await snoozeAlertRuleChecked(id, organizationId, until);
   if (!alertRule) {
     return reply.status(404).send({
       error: 'Alert rule not found',
@@ -243,56 +271,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Ensure the supplied project actually belongs to the organization.
-      // Org membership alone does not authorize an arbitrary projectId.
-      if (body.projectId && !(await projectsService.projectBelongsToOrg(body.projectId, body.organizationId))) {
-        return reply.status(403).send({
-          error: 'Project does not belong to this organization',
-        });
-      }
-
-      // Lifecycle criteria: query and renotify on threshold rules only, and
-      // the query must parse (AlertRuleInputError -> 400 below).
-      assertValidRuleCriteria({
-        alertType: body.alertType ?? 'threshold',
-        query: body.query ?? null,
-        renotifyMinutes: body.renotifyMinutes ?? null,
-        level: body.level,
-        service: body.service ?? null,
-        metadataFilters: body.metadataFilters ?? [],
-      });
-
-      // Capability: enforce the alerts.max_rules static cap before creating.
-      // Session-auth requests don't populate request.organizationId in the ALS
-      // context, so we establish a scoped system context with the org from the
-      // validated body. Same pattern as otlp/trace-routes.ts.
-      // The count -> insert is serialized per org via withLimitLock so concurrent
-      // creates can't race past the cap.
-      const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, ...alertData } = body;
-      const alertRule = await withLimitLock(body.organizationId, 'alerts.max_rules', async () => {
-        await context.runAsSystem('alerts:create-limit-check', async () => {
-          await context.with({ organizationId: body.organizationId }, async () => {
-            const currentRuleCount = await alertsService.countAlertRules(body.organizationId);
-            await assertWithinLimit('alerts.max_rules', currentRuleCount);
-          });
-        });
-        return alertsService.createAlertRule({
-          ...alertData,
-          alertType: alertType || 'threshold',
-          baselineType: baselineType || null,
-          deviationMultiplier: deviationMultiplier ?? null,
-          minBaselineValue: minBaselineValue ?? null,
-          cooldownMinutes: cooldownMinutes ?? null,
-          sustainedMinutes: sustainedMinutes ?? null,
-          emailRecipients: alertData.emailRecipients || [],
-          metadataFilters: metadataFilters ?? [],
-        });
-      });
-
-      // Associate channels with the alert rule
-      if (channelIds && channelIds.length > 0) {
-        await notificationChannelsService.setAlertRuleChannels(alertRule.id, channelIds, body.organizationId);
-      }
+      const alertRule = await createAlertRuleChecked(body as CreateAlertRuleCommandInput);
 
       const enrichedRule = await enrichAlertRuleWithChannels(alertRule);
 
@@ -300,7 +279,11 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         action: 'rule.created',
         target: { type: 'alert_rule', id: alertRule.id },
         organizationId: body.organizationId,
-        metadata: { name: alertRule.name, threshold: alertRule.threshold },
+        metadata: {
+          name: alertRule.name,
+          threshold: alertRule.metricConfig ? alertRule.metricConfig.threshold : alertRule.threshold,
+          alertType: alertRule.alertType,
+        },
       });
 
       // A new rule has no history yet.
@@ -314,6 +297,9 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       }
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
+      }
+      if (error instanceof AlertRuleProjectError) {
+        return reply.status(403).send({ error: error.message });
       }
 
       throw error;
@@ -440,16 +426,14 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       const { until } = snoozeBodySchema.parse(request.body ?? {});
 
       const untilDate = new Date(until);
-      const now = Date.now();
-      if (untilDate.getTime() <= now) {
-        return reply.status(400).send({ error: 'Snooze end must be in the future' });
-      }
-      if (untilDate.getTime() > now + SNOOZE_MAX_MS) {
-        return reply.status(400).send({ error: 'Snooze end must be within 365 days' });
-      }
+      // Validated before the membership check, as before.
+      assertValidSnoozeUntil(untilDate);
 
       return await setSnooze(request, reply, params.data.id, organizationId, untilDate);
     } catch (error) {
+      if (error instanceof AlertRuleInputError) {
+        return reply.status(400).send(inputErrorBody(error));
+      }
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
           error: 'Validation error',
@@ -534,47 +518,11 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         });
       }
 
-      // Load the stored rule first: criteria are validated on the merged
-      // result (body value when present, else the stored value).
-      const existing = await alertsService.getAlertRule(id, organizationId);
-      if (!existing) {
-        return reply.status(404).send({
-          error: 'Alert rule not found',
-        });
-      }
-      assertValidRuleCriteria({
-        alertType: body.alertType ?? existing.alertType,
-        query: body.query !== undefined ? body.query : existing.query,
-        renotifyMinutes: body.renotifyMinutes !== undefined ? body.renotifyMinutes : existing.renotifyMinutes,
-        level: body.level ?? existing.level,
-        service: body.service !== undefined ? body.service : existing.service,
-        metadataFilters: body.metadataFilters !== undefined ? (body.metadataFilters ?? []) : existing.metadataFilters,
-      });
-
-      const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, ...updateData } = body;
-      const rateOfChangeFields: Record<string, unknown> = {};
-      if (alertType !== undefined) rateOfChangeFields.alertType = alertType;
-      if (baselineType !== undefined) rateOfChangeFields.baselineType = baselineType;
-      if (deviationMultiplier !== undefined) rateOfChangeFields.deviationMultiplier = deviationMultiplier;
-      if (minBaselineValue !== undefined) rateOfChangeFields.minBaselineValue = minBaselineValue;
-      if (cooldownMinutes !== undefined) rateOfChangeFields.cooldownMinutes = cooldownMinutes;
-      if (sustainedMinutes !== undefined) rateOfChangeFields.sustainedMinutes = sustainedMinutes;
-      if (metadataFilters !== undefined) rateOfChangeFields.metadataFilters = metadataFilters;
-
-      const alertRule = await alertsService.updateAlertRule(id, organizationId, {
-        ...updateData,
-        ...rateOfChangeFields,
-      } as any);
-
+      const alertRule = await updateAlertRuleChecked(id, organizationId, body as UpdateAlertRuleCommandInput);
       if (!alertRule) {
         return reply.status(404).send({
           error: 'Alert rule not found',
         });
-      }
-
-      // Update channels if provided
-      if (channelIds !== undefined) {
-        await notificationChannelsService.setAlertRuleChannels(id, channelIds, organizationId);
       }
 
       const [enrichedRule] = await withTriggersLast24h(organizationId, [
@@ -598,6 +546,9 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       }
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
+      }
+      if (error instanceof AlertRuleProjectError) {
+        return reply.status(403).send({ error: error.message });
       }
 
       throw error;

@@ -59,6 +59,7 @@ import type {
   DeleteMetricsByTimeRangeParams,
   MetricType,
   MetricTimeBucket,
+  MetricHistogramValue,
   MetricExemplar,
   MetricOverviewItem,
   MetricsOverviewParams,
@@ -77,7 +78,11 @@ import type {
   ListSessionsResult,
   HasSessionsParams,
   SessionSummary,
+  MetricSourcesParams,
+  MetricSourcesResult,
+  MetricSource,
 } from '../../core/types.js';
+import { metricAttrLabel } from '../../core/types.js';
 import { FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT } from '../../core/constants.js';
 import {
   assertTimeRange,
@@ -86,9 +91,17 @@ import {
   normalizeHistogramParams,
   normalizeListSessionsParams,
   normalizeOperationStatsParams,
+  normalizeSpanTimeseriesParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
+import {
+  SqlParams,
+  likePrefixPattern,
+  metricAttrColumn,
+  metricAttrFiltersSql,
+  metricAttrText,
+} from './metric-attr-sql.js';
 import { assembleFacets, histogramRowsToResult, type FacetRow, type HistogramRow } from './log-analytics.js';
 import {
   buildSpanConditions,
@@ -98,6 +111,7 @@ import {
   operationStatRows,
   operationStatsSql,
   spanOrderSql,
+  spanTimeseriesSql,
   traceOrderSql,
   traceSpanMatchSql,
   type EntryMode,
@@ -114,6 +128,10 @@ const EXACT_COUNT_THRESHOLD = 50_000;
 function sanitizeNull(value: string): string {
   return value.includes('\0') ? value.replace(/\0/g, '') : value;
 }
+
+/** getMetricSources: default number of sources, and values kept per co-key. */
+const DEFAULT_SOURCES_LIMIT = 500;
+const MAX_SOURCE_CO_VALUES = 20;
 
 const METRIC_INTERVAL_MAP: Record<AggregationInterval, string> = {
   '1m': '1 minute',
@@ -1221,36 +1239,16 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
-    const { projectIds, from, to, bucket, serviceName } = params;
-    if (projectIds.length === 0) return [];
+    // Same validation as the client, for direct engine calls.
+    const normalized = normalizeSpanTimeseriesParams(params);
+    if (normalized.projectIds.length === 0) return [];
 
-    const s = this.schema;
-    // bucket is a validated union ('hour' | 'day'), safe to inline as a literal.
-    const trunc = bucket === 'day' ? 'day' : 'hour';
-    const values: unknown[] = [projectIds, from, to];
-    let svcFilter = '';
-    if (serviceName) {
-      svcFilter = ` AND service_name = $4`;
-      values.push(serviceName);
-    }
-
-    const result = await this.runQuery(
-      `SELECT
-        date_trunc('${trunc}', start_time) AS bucket,
-        COUNT(*)::int AS span_count,
-        SUM(CASE WHEN status_code = 'ERROR' THEN 1 ELSE 0 END)::int AS error_count,
-        percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50,
-        percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95,
-        percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99
-      FROM ${s}.spans
-      WHERE project_id = ANY($1) AND start_time >= $2 AND start_time <= $3${svcFilter}
-      GROUP BY bucket
-      ORDER BY bucket ASC`,
-      values,
-    );
+    const native = spanTimeseriesSql(this.schema, normalized);
+    const result = await this.runQuery(native.query as string, native.parameters ?? []);
 
     return result.rows.map((r) => ({
-      time: new Date(r.bucket as unknown as string),
+      time: r.bucket_s != null ? new Date(Number(r.bucket_s) * 1000) : new Date(r.bucket as unknown as string),
+      ...(normalized.groupByService ? { serviceName: String(r.service_name) } : {}),
       spanCount: Number(r.span_count ?? 0),
       errorCount: Number(r.error_count ?? 0),
       p50: r.p50 != null ? Number(r.p50) : null,
@@ -1563,8 +1561,6 @@ export class TimescaleEngine extends StorageEngine {
       values.push(JSON.stringify(params.attributes));
     }
 
-    const where = `WHERE ${conditions.join(' AND ')}`;
-
     // Build aggregation expression
     let aggExpr: string;
     switch (params.aggregation) {
@@ -1599,17 +1595,32 @@ export class TimescaleEngine extends StorageEngine {
         aggExpr = 'AVG(value)';
     }
 
-    // Build groupBy columns (parameterized to prevent SQL injection)
+    // Build groupBy columns (keys are bound parameters, never interpolated).
+    // Legacy groupBy reads metric attributes under the bare key; groupByAttrs
+    // reads either scope under metricAttrLabel(ref). A missing key groups as ''.
+    const sqlParams = new SqlParams(values);
+    const groupLabels: string[] = [];
     const groupByColumns: string[] = [];
     const selectExtra: string[] = [];
-    if (params.groupBy && params.groupBy.length > 0) {
-      for (const key of params.groupBy) {
-        const alias = `label_${groupByColumns.length}`;
-        selectExtra.push(`attributes->>$${idx++} AS ${alias}`);
-        values.push(key);
-        groupByColumns.push(alias);
-      }
+    const addGroup = (label: string, textExpr: string) => {
+      const alias = `label_${groupByColumns.length}`;
+      selectExtra.push(`COALESCE(${textExpr}, '') AS ${alias}`);
+      groupByColumns.push(alias);
+      groupLabels.push(label);
+    };
+    for (const key of params.groupBy ?? []) {
+      addGroup(key, metricAttrText('metric', sqlParams.add(key)));
     }
+    for (const ref of params.groupByAttrs ?? []) {
+      addGroup(metricAttrLabel(ref), metricAttrText(ref.scope, sqlParams.add(ref.key)));
+    }
+    conditions.push(...metricAttrFiltersSql(params.filters, sqlParams));
+
+    if (params.aggregation === 'hist_last' || params.aggregation === 'hist_sum') {
+      return this.aggregateMetricHistograms(params, start, conditions, sqlParams, selectExtra, groupByColumns, groupLabels);
+    }
+
+    const where = `WHERE ${conditions.join(' AND ')}`;
 
     const selectCols = [
       `time_bucket($1, time) AS bucket`,
@@ -1625,7 +1636,7 @@ export class TimescaleEngine extends StorageEngine {
        ${where}
        GROUP BY ${groupByCols}
        ORDER BY bucket ASC`,
-      values,
+      sqlParams.values,
     );
 
     const timeseries: MetricTimeBucket[] = result.rows.map((row: Record<string, unknown>) => {
@@ -1633,10 +1644,10 @@ export class TimescaleEngine extends StorageEngine {
         bucket: row.bucket as Date,
         value: Number(row.agg_value),
       };
-      if (params.groupBy && params.groupBy.length > 0) {
+      if (groupLabels.length > 0) {
         const labels: Record<string, string> = {};
-        for (let i = 0; i < params.groupBy.length; i++) {
-          labels[params.groupBy[i]] = (row[`label_${i}`] as string) ?? '';
+        for (let i = 0; i < groupLabels.length; i++) {
+          labels[groupLabels[i]] = (row[`label_${i}`] as string) ?? '';
         }
         bucket.labels = labels;
       }
@@ -1651,11 +1662,117 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
+  /**
+   * hist_last / hist_sum over histogram_data (explicit buckets). The pick of
+   * a bucket and group is its latest valid point (DISTINCT ON); hist_sum adds
+   * up bucket_counts element-wise (by ordinality), sum and count over the
+   * points of the pick's merge class (h_key): identical explicit_bounds
+   * (jsonb equality: same length, same values in order) or, for points stored
+   * on a canonical grid (histogram_data.grid), the same grid id and
+   * bucket_counts length. Points of other classes are skipped. Grid classes
+   * return the grid id with empty bounds.
+   */
+  private async aggregateMetricHistograms(
+    params: MetricAggregateParams,
+    start: number,
+    conditions: string[],
+    sqlParams: SqlParams,
+    selectExtra: string[],
+    groupByColumns: string[],
+    groupLabels: string[],
+  ): Promise<MetricAggregateResult> {
+    const s = this.schema;
+    const keys = ['bucket', ...groupByColumns];
+    const keyList = keys.join(', ');
+    const isGrid = `(jsonb_typeof(histogram_data->'grid') = 'string' AND histogram_data->>'grid' <> '')`;
+    // CASE keeps jsonb_array_length away from non-arrays (it raises on them).
+    const valid = [
+      `jsonb_typeof(histogram_data->'bucket_counts') = 'array'`,
+      `(CASE WHEN ${isGrid} THEN jsonb_array_length(histogram_data->'bucket_counts') > 0
+        WHEN jsonb_typeof(histogram_data->'explicit_bounds') = 'array'
+          THEN jsonb_array_length(histogram_data->'bucket_counts') = jsonb_array_length(histogram_data->'explicit_bounds') + 1
+        ELSE false END)`,
+    ];
+    const pts = `pts AS (
+        SELECT time_bucket($1, time) AS bucket, ${[...selectExtra, ''].join(', ')}time,
+          CASE WHEN ${isGrid} THEN '[]'::jsonb ELSE histogram_data->'explicit_bounds' END AS h_bounds,
+          CASE WHEN ${isGrid} THEN histogram_data->>'grid' END AS h_grid,
+          CASE WHEN ${isGrid}
+            THEN jsonb_build_array('grid', histogram_data->'grid', jsonb_array_length(histogram_data->'bucket_counts'))
+            ELSE jsonb_build_array('bounds', histogram_data->'explicit_bounds') END AS h_key,
+          histogram_data->'bucket_counts' AS h_counts,
+          COALESCE((histogram_data->>'sum')::float8, 0) AS h_sum,
+          COALESCE((histogram_data->>'count')::float8, 0) AS h_count
+        FROM ${s}.metrics
+        WHERE ${[...conditions, ...valid].join(' AND ')}
+      ),
+      picked AS (
+        SELECT DISTINCT ON (${keyList}) ${keyList}, h_bounds, h_grid, h_key, h_counts, h_sum, h_count
+        FROM pts
+        ORDER BY ${keyList}, time DESC
+      )`;
+
+    const query = params.aggregation === 'hist_last'
+      ? `WITH ${pts}
+         SELECT ${keyList}, h_bounds, h_grid, h_counts, h_sum, h_count FROM picked ORDER BY bucket ASC`
+      : `WITH ${pts},
+      matched AS (
+        SELECT p.* FROM pts p JOIN picked k USING (${keyList})
+        WHERE p.h_key = k.h_key
+      ),
+      elems AS (
+        SELECT ${keyList}, e.ord, SUM(e.val::float8) AS v
+        FROM matched CROSS JOIN LATERAL jsonb_array_elements_text(h_counts) WITH ORDINALITY AS e(val, ord)
+        GROUP BY ${keyList}, e.ord
+      ),
+      counts AS (
+        SELECT ${keyList}, array_agg(v ORDER BY ord) AS h_counts FROM elems GROUP BY ${keyList}
+      ),
+      totals AS (
+        SELECT ${keyList}, SUM(h_sum) AS h_sum, SUM(h_count) AS h_count FROM matched GROUP BY ${keyList}
+      )
+      SELECT ${keyList}, k.h_bounds, k.h_grid, c.h_counts, t.h_sum, t.h_count
+      FROM picked k JOIN counts c USING (${keyList}) JOIN totals t USING (${keyList})
+      ORDER BY bucket ASC`;
+
+    const result = await this.runQuery(query, sqlParams.values);
+    const timeseries: MetricTimeBucket[] = result.rows.map((row: Record<string, unknown>) => {
+      const histogram: MetricHistogramValue = {
+        bounds: (row.h_bounds as unknown[]).map(Number),
+        counts: (row.h_counts as unknown[]).map(Number),
+        sum: Number(row.h_sum),
+        count: Number(row.h_count),
+      };
+      if (typeof row.h_grid === 'string') histogram.grid = row.h_grid;
+      const bucket: MetricTimeBucket = { bucket: row.bucket as Date, value: histogram.count, histogram };
+      if (groupLabels.length > 0) {
+        const labels: Record<string, string> = {};
+        for (let i = 0; i < groupLabels.length; i++) {
+          labels[groupLabels[i]] = (row[`label_${i}`] as string) ?? '';
+        }
+        bucket.labels = labels;
+      }
+      return bucket;
+    });
+
+    return {
+      metricName: params.metricName,
+      metricType: params.metricType ?? 'histogram',
+      timeseries,
+      executionTimeMs: Date.now() - start,
+    };
+  }
+
   private canUseMetricRollup(params: MetricAggregateParams): boolean {
     if (params.interval !== '1h' && params.interval !== '1d') return false;
+    if (params.aggregation === 'hist_last' || params.aggregation === 'hist_sum') return false;
     if (params.aggregation === 'last' || params.aggregation === 'p50' || params.aggregation === 'p95' || params.aggregation === 'p99') return false;
     if (params.groupBy && params.groupBy.length > 0) return false;
     if (params.attributes && Object.keys(params.attributes).length > 0) return false;
+    // 1.8: the rollups carry no attributes, so attribute groups and filters
+    // always read raw points.
+    if (params.groupByAttrs && params.groupByAttrs.length > 0) return false;
+    if (params.filters && params.filters.length > 0) return false;
     return true;
   }
 
@@ -1753,6 +1870,11 @@ export class TimescaleEngine extends StorageEngine {
       conditions.push(`time <= $${idx++}`);
       values.push(params.to);
     }
+    // 1.8: only names with at least one point matching every filter.
+    if (params.filters && params.filters.length > 0) {
+      conditions.push(...metricAttrFiltersSql(params.filters, new SqlParams(values)));
+      idx = values.length + 1;
+    }
 
     const where = `WHERE ${conditions.join(' AND ')}`;
     const limitClause = params.limit ? `LIMIT $${idx++}` : '';
@@ -1776,49 +1898,50 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
+  /**
+   * Shared WHERE of the label discovery queries. With metricName '' every
+   * metric counts (used with resource scope, where keys span metrics).
+   */
+  private metricLabelConditions(params: MetricLabelParams, sqlParams: SqlParams): string[] {
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const conditions = [`project_id = ANY(${sqlParams.add(pids)})`];
+    if (params.metricName !== '') {
+      conditions.push(`metric_name = ${sqlParams.add(params.metricName)}`);
+    }
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      conditions.push(`organization_id = ANY(${sqlParams.add(oids)})`);
+    }
+    if (params.from) {
+      conditions.push(`time >= ${sqlParams.add(params.from)}`);
+    }
+    if (params.to) {
+      conditions.push(`time <= ${sqlParams.add(params.to)}`);
+    }
+    return conditions;
+  }
+
   async getMetricLabelKeys(params: MetricLabelParams): Promise<MetricLabelResult> {
     const start = Date.now();
     const s = this.schema;
+    const col = metricAttrColumn(params.scope ?? 'metric');
 
-    const conditions: string[] = [];
-    const values: unknown[] = [];
-    let idx = 1;
-
-    // Project filter
-    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id = ANY($${idx++})`);
-    values.push(pids);
-
-    // Metric name
-    conditions.push(`metric_name = $${idx++}`);
-    values.push(params.metricName);
-
-    // Optional filters
-    if (params.organizationId) {
-      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
-      conditions.push(`organization_id = ANY($${idx++})`);
-      values.push(oids);
-    }
-    if (params.from) {
-      conditions.push(`time >= $${idx++}`);
-      values.push(params.from);
-    }
-    if (params.to) {
-      conditions.push(`time <= $${idx++}`);
-      values.push(params.to);
-    }
-
-    const where = `WHERE ${conditions.join(' AND ')}`;
-    const limitClause = params.limit ? `LIMIT $${idx++}` : '';
-    const limitValues = params.limit ? [params.limit] : [];
+    const sqlParams = new SqlParams();
+    const conditions = this.metricLabelConditions(params, sqlParams);
+    conditions.push(`${col} IS NOT NULL`);
+    const limitClause = params.limit ? `LIMIT ${sqlParams.add(params.limit)}` : '';
 
     const result = await this.runQuery(
-      `SELECT DISTINCT jsonb_object_keys(attributes) AS key
-       FROM ${s}.metrics
-       ${where} AND attributes IS NOT NULL
-       ORDER BY key ASC
+      // Byte order (C collation), like the other engines: the first
+      // `limit` keys are the same everywhere.
+      `SELECT key FROM (
+         SELECT DISTINCT jsonb_object_keys(${col}) AS key
+         FROM ${s}.metrics
+         WHERE ${conditions.join(' AND ')}
+       ) k
+       ORDER BY key COLLATE "C" ASC
        ${limitClause}`,
-      [...values, ...limitValues],
+      sqlParams.values,
     );
 
     return {
@@ -1830,58 +1953,103 @@ export class TimescaleEngine extends StorageEngine {
   async getMetricLabelValues(params: MetricLabelParams, labelKey: string): Promise<MetricLabelResult> {
     const start = Date.now();
     const s = this.schema;
+    const col = metricAttrColumn(params.scope ?? 'metric');
 
-    const conditions: string[] = [];
-    const values: unknown[] = [];
-    let idx = 1;
-
-    // Project filter
-    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id = ANY($${idx++})`);
-    values.push(pids);
-
-    // Metric name
-    conditions.push(`metric_name = $${idx++}`);
-    values.push(params.metricName);
-
-    // Must have the key
-    conditions.push(`attributes ? $${idx++}`);
-    values.push(labelKey);
-
-    // Optional filters
-    if (params.organizationId) {
-      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
-      conditions.push(`organization_id = ANY($${idx++})`);
-      values.push(oids);
-    }
-    if (params.from) {
-      conditions.push(`time >= $${idx++}`);
-      values.push(params.from);
-    }
-    if (params.to) {
-      conditions.push(`time <= $${idx++}`);
-      values.push(params.to);
-    }
-
-    const where = `WHERE ${conditions.join(' AND ')}`;
-    const limitClause = params.limit ? `LIMIT $${idx++}` : '';
-    const limitValues = params.limit ? [params.limit] : [];
+    const sqlParams = new SqlParams();
+    const conditions = this.metricLabelConditions(params, sqlParams);
+    const key = sqlParams.add(labelKey);
+    // Must have the key, with a non-empty text form.
+    conditions.push(`${col} ? ${key}`);
+    conditions.push(`${col}->>${key} <> ''`);
+    const limitClause = params.limit ? `LIMIT ${sqlParams.add(params.limit)}` : '';
 
     const result = await this.runQuery(
-      `SELECT DISTINCT attributes->>$${idx++} AS value
+      `SELECT DISTINCT ${col}->>${key} AS value
        FROM ${s}.metrics
-       ${where}
+       WHERE ${conditions.join(' AND ')}
        ORDER BY value ASC
        ${limitClause}`,
-      [...values, ...limitValues, labelKey],
+      sqlParams.values,
     );
 
     return {
       values: result.rows
         .map((row: Record<string, unknown>) => row.value as string)
-        .filter((v) => v != null),
+        .filter((v) => v != null && v !== ''),
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /**
+   * One row per distinct non-empty value of resource_attributes[key] in the
+   * window. A single pass over the metrics hypertable (chunk exclusion on
+   * time, project_id = ANY), every key and prefix bound as a parameter.
+   */
+  async getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult> {
+    const start = Date.now();
+    const s = this.schema;
+    const sqlParams = new SqlParams();
+
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const value = metricAttrText('resource', sqlParams.add(params.key));
+    const conditions = [
+      `project_id = ANY(${sqlParams.add(pids)})`,
+      `time >= ${sqlParams.add(params.from)}`,
+      `time <= ${sqlParams.add(params.to)}`,
+      `${value} <> ''`,
+    ];
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      conditions.push(`organization_id = ANY(${sqlParams.add(oids)})`);
+    }
+    if (params.includeMetricPrefixes && params.includeMetricPrefixes.length > 0) {
+      const patterns = params.includeMetricPrefixes.map(likePrefixPattern);
+      conditions.push(`metric_name LIKE ANY(${sqlParams.add(patterns)}::text[])`);
+    }
+    if (params.excludeMetricPrefixes && params.excludeMetricPrefixes.length > 0) {
+      const patterns = params.excludeMetricPrefixes.map(likePrefixPattern);
+      conditions.push(`NOT (metric_name LIKE ANY(${sqlParams.add(patterns)}::text[]))`);
+    }
+
+    const coKeys = [...new Set(params.coKeys ?? [])];
+    const coSelects = coKeys.map((coKey, i) => {
+      const co = `(${metricAttrText('resource', sqlParams.add(coKey))} COLLATE "C")`;
+      return `(array_agg(DISTINCT ${co} ORDER BY ${co}) FILTER (WHERE ${co} <> ''))[1:${MAX_SOURCE_CO_VALUES}] AS co_${i}`;
+    });
+
+    const limit = params.limit && params.limit > 0 ? params.limit : DEFAULT_SOURCES_LIMIT;
+
+    const result = await this.runQuery(
+      `SELECT ${value} COLLATE "C" AS value,
+              array_agg(DISTINCT project_id::text ORDER BY project_id::text) AS project_ids,
+              MAX(time) AS last_seen,
+              COUNT(DISTINCT metric_name)::int AS metric_count,
+              COUNT(*)::bigint AS point_count${coSelects.map((c) => `,
+              ${c}`).join('')}
+       FROM ${s}.metrics
+       WHERE ${conditions.join(' AND ')}
+       GROUP BY 1
+       ORDER BY 1 ASC
+       LIMIT ${sqlParams.add(limit)}`,
+      sqlParams.values,
+    );
+
+    const sources: MetricSource[] = result.rows.map((row: Record<string, unknown>) => {
+      const co: Record<string, string[]> = {};
+      coKeys.forEach((coKey, i) => {
+        co[coKey] = (row[`co_${i}`] as string[] | null) ?? [];
+      });
+      return {
+        value: row.value as string,
+        projectIds: row.project_ids as string[],
+        lastSeen: row.last_seen as Date,
+        metricCount: Number(row.metric_count),
+        pointCount: Number(row.point_count),
+        co,
+      };
+    });
+
+    return { sources, executionTimeMs: Date.now() - start };
   }
 
   async deleteMetricsByTimeRange(params: DeleteMetricsByTimeRangeParams): Promise<DeleteResult> {

@@ -50,6 +50,8 @@ import type {
   MetricQueryResult,
   MetricAggregateParams,
   MetricAggregateResult,
+  MetricHistogramValue,
+  MetricTimeBucket,
   MetricNamesParams,
   MetricNamesResult,
   MetricLabelParams,
@@ -61,6 +63,10 @@ import type {
   MetricOverviewItem,
   MetricsOverviewParams,
   MetricsOverviewResult,
+  MetricSourcesParams,
+  MetricSourcesResult,
+  MetricAttrRef,
+  MetricAttrFilter,
   LogHistogramParams,
   LogHistogramResult,
   LogFacetsParams,
@@ -75,10 +81,13 @@ import type {
   ListSessionsResult,
   HasSessionsParams,
 } from '../../core/types.js';
-import { GLOBAL_SCOPE, type LogFilterParams } from '../../core/types.js';
+import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/types.js';
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
-import { zeroFillHistogram } from '../../core/aggregation-helpers.js';
+import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
+import { scalarTextExpr } from './json-path.js';
+import { escapeRegex } from './text-query.js';
+import { toNumber } from './bson-number.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -86,6 +95,7 @@ import {
   normalizeHistogramParams,
   normalizeListSessionsParams,
   normalizeOperationStatsParams,
+  normalizeSpanTimeseriesParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -121,6 +131,7 @@ import {
   latencyHistogramPipeline,
   operationStatsPipeline,
   spanSort,
+  spanTimeseriesPipeline,
   traceMatchPipeline,
   traceSort,
   type EntryMode,
@@ -167,7 +178,8 @@ const INTERVAL_DATETRUNC: Record<AggregationInterval, { unit: string; binSize: n
   '1w': { unit: 'week', binSize: 1 },
 };
 
-const AGG_ACCUMULATORS: Record<MetricAggregationFn, Document> = {
+// hist_last / hist_sum run their own pipeline (aggregateMetricHistograms).
+const AGG_ACCUMULATORS: Record<Exclude<MetricAggregationFn, 'hist_last' | 'hist_sum'>, Document> = {
   avg: { $avg: '$value' },
   sum: { $sum: '$value' },
   min: { $min: '$value' },
@@ -1154,39 +1166,19 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
-    const { projectIds, from, to, bucket, serviceName } = params;
-    if (projectIds.length === 0) return [];
+    // Same validation as the client, for direct engine calls.
+    const normalized = normalizeSpanTimeseriesParams(params);
+    if (normalized.projectIds.length === 0) return [];
 
-    const col = this.spansCol();
-    const match: Document = {
-      project_id: { $in: projectIds },
-      start_time: { $gte: from, $lte: to },
-    };
-    if (serviceName) match.service_name = serviceName;
+    const rows = await this.spansCol().aggregate(spanTimeseriesPipeline(normalized), { ...ctxOpts() }).toArray();
 
-    // $dateTrunc (Mongo 5.0+) for the bucket; $percentile (Mongo 7.0+, approximate
-    // t-digest) for the latency percentiles - same convention as getServiceHealthStats.
-    const pipeline: Document[] = [
-      { $match: match },
-      {
-        $group: {
-          _id: { $dateTrunc: { date: '$start_time', unit: bucket, binSize: 1 } },
-          span_count: { $sum: 1 },
-          error_count: { $sum: { $cond: [{ $eq: ['$status_code', 'ERROR'] }, 1, 0] } },
-          p: {
-            $percentile: { input: '$duration_ms', p: [0.5, 0.95, 0.99], method: 'approximate' },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ];
-
-    const rows = await col.aggregate(pipeline, { ...ctxOpts() }).toArray();
-
+    const grouped = normalized.groupByService === true;
     return rows.map((r) => {
       const p = Array.isArray(r.p) ? r.p : [];
+      const t = grouped ? r._id?.t : r._id;
       return {
-        time: r._id instanceof Date ? r._id : new Date(r._id as string),
+        time: t instanceof Date ? t : new Date(t as string),
+        ...(grouped ? { serviceName: String(r._id?.s ?? '') } : {}),
         spanCount: Number(r.span_count ?? 0),
         errorCount: Number(r.error_count ?? 0),
         p50: p[0] != null ? Number(p[0]) : null,
@@ -1411,8 +1403,18 @@ export class MongoDBEngine extends StorageEngine {
     const groupId: Document = { bucket: bucketExpr };
     if (params.groupBy && params.groupBy.length > 0) {
       params.groupBy.forEach((key, i) => {
-        groupId[`label_${i}`] = metricLabelExpr(key);
+        groupId[`label_${i}`] = { $ifNull: [metricAttrTextExpr({ scope: 'metric', key }), ''] };
       });
+    }
+    // A missing value and an empty string are the same group ('').
+    const attrRefs = params.groupByAttrs ?? [];
+    attrRefs.forEach((ref, i) => {
+      groupId[`attr_${i}`] = { $ifNull: [metricAttrTextExpr(ref), ''] };
+    });
+    const grouped = (params.groupBy?.length ?? 0) > 0 || attrRefs.length > 0;
+
+    if (params.aggregation === 'hist_last' || params.aggregation === 'hist_sum') {
+      return this.aggregateMetricHistograms(params, start, col, filter, groupId, grouped, attrRefs);
     }
 
     const aggExpr = AGG_ACCUMULATORS[params.aggregation] ?? AGG_ACCUMULATORS.avg;
@@ -1462,10 +1464,13 @@ export class MongoDBEngine extends StorageEngine {
         value: Number(row.agg_value),
       };
 
-      if (params.groupBy && params.groupBy.length > 0) {
+      if (grouped) {
         const labels: Record<string, string> = {};
-        params.groupBy.forEach((key, i) => {
+        (params.groupBy ?? []).forEach((key, i) => {
           labels[key] = String(row._id[`label_${i}`] ?? '');
+        });
+        attrRefs.forEach((ref, i) => {
+          labels[metricAttrLabel(ref)] = String(row._id[`attr_${i}`] ?? '');
         });
         bucket.labels = labels;
       }
@@ -1489,6 +1494,148 @@ export class MongoDBEngine extends StorageEngine {
     return {
       metricName: params.metricName,
       metricType,
+      timeseries,
+      executionTimeMs: Date.now() - start,
+    };
+  }
+
+  /**
+   * hist_last / hist_sum over histogram_data (explicit buckets). Points are
+   * sorted by time; hist_last keeps the $last per bucket and group. hist_sum
+   * unwinds bucket_counts with their index and sums per (group, bounds,
+   * index): a merge class is the points with identical explicit_bounds (same
+   * length is not enough). It rebuilds the arrays in index order, then keeps
+   * the class of the latest point (the pick), whose bounds it carries.
+   */
+  private async aggregateMetricHistograms(
+    params: MetricAggregateParams,
+    start: number,
+    col: Collection,
+    filter: Document,
+    groupId: Document,
+    grouped: boolean,
+    attrRefs: MetricAttrRef[],
+  ): Promise<MetricAggregateResult> {
+    const counts = '$histogram_data.bucket_counts';
+    const bounds = '$histogram_data.explicit_bounds';
+    const gridField = '$histogram_data.grid';
+    // A point stored on a canonical grid: a non-empty string id.
+    const isGrid: Document = {
+      $and: [{ $eq: [{ $type: gridField }, 'string'] }, { $ne: [gridField, ''] }],
+    };
+    // $cond keeps $size away from non-arrays (it raises on them).
+    const valid: Document = {
+      $expr: {
+        $cond: [
+          { $not: [{ $isArray: counts }] },
+          false,
+          {
+            $cond: [
+              isGrid,
+              { $gt: [{ $size: counts }, 0] },
+              {
+                $cond: [
+                  { $isArray: bounds },
+                  { $eq: [{ $size: counts }, { $add: [{ $size: bounds }, 1] }] },
+                  false,
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    // Merge class parts: grid points carry their id and bounds [], the
+    // others no id and their explicit bounds; h_len splits grid classes by
+    // counts length.
+    const gridOf = { $cond: [isGrid, gridField, null] };
+    const boundsOf = { $cond: [isGrid, [], bounds] };
+    const sumOf = { $ifNull: ['$histogram_data.sum', 0] };
+    const countOf = { $ifNull: ['$histogram_data.count', 0] };
+    // Group keys (bucket, label_i, attr_i) carried over from a previous $group.
+    const carried = (extra: Record<string, string> = {}): Document => ({
+      ...Object.fromEntries(Object.keys(groupId).map((k) => [k, `$_id.${k}`])),
+      ...extra,
+    });
+
+    const pipeline: Document[] = [{ $match: { $and: [filter, valid] } }, { $sort: { time: 1 } }];
+    if (params.aggregation === 'hist_last') {
+      pipeline.push({
+        $group: {
+          _id: groupId,
+          h: { $last: { bounds: boundsOf, grid: gridOf, counts, sum: sumOf, count: countOf } },
+        },
+      });
+    } else {
+      pipeline.push(
+        // The merge class is (grid id, bounds, counts length): only points
+        // with identical explicit_bounds, or the same grid and length, are
+        // added together.
+        { $addFields: { h_grid: gridOf, h_bounds: boundsOf, h_len: { $size: counts } } },
+        { $unwind: { path: counts, includeArrayIndex: 'h_idx' } },
+        {
+          $group: {
+            _id: { ...groupId, h_grid: '$h_grid', h_bounds: '$h_bounds', h_len: '$h_len', h_idx: '$h_idx' },
+            v: { $sum: counts },
+            // One element per point carries its sum and count.
+            sum: { $sum: { $cond: [{ $eq: ['$h_idx', 0] }, sumOf, 0] } },
+            count: { $sum: { $cond: [{ $eq: ['$h_idx', 0] }, countOf, 0] } },
+            last_t: { $max: '$time' },
+          },
+        },
+        { $sort: { '_id.h_idx': 1 } },
+        {
+          $group: {
+            _id: carried({ h_grid: '$_id.h_grid', h_bounds: '$_id.h_bounds', h_len: '$_id.h_len' }),
+            counts: { $push: '$v' },
+            sum: { $sum: '$sum' },
+            count: { $sum: '$count' },
+            last_t: { $max: '$last_t' },
+            bounds: { $first: '$_id.h_bounds' },
+            grid: { $first: '$_id.h_grid' },
+          },
+        },
+        { $sort: { last_t: 1 } },
+        {
+          $group: {
+            _id: carried(),
+            h: { $last: { bounds: '$bounds', grid: '$grid', counts: '$counts', sum: '$sum', count: '$count' } },
+          },
+        },
+      );
+    }
+    pipeline.push({ $sort: { '_id.bucket': 1 } });
+
+    const rows = await col.aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
+    const timeseries = rows.map((row) => {
+      const histogram: MetricHistogramValue = {
+        bounds: (row.h.bounds as unknown[]).map(toNumber),
+        counts: (row.h.counts as unknown[]).map(toNumber),
+        sum: toNumber(row.h.sum),
+        count: toNumber(row.h.count),
+      };
+      if (typeof row.h.grid === 'string' && row.h.grid !== '') histogram.grid = row.h.grid;
+      const bucket: MetricTimeBucket = {
+        bucket: row._id.bucket instanceof Date ? row._id.bucket : new Date(row._id.bucket),
+        value: histogram.count,
+        histogram,
+      };
+      if (grouped) {
+        const labels: Record<string, string> = {};
+        (params.groupBy ?? []).forEach((key, i) => {
+          labels[key] = String(row._id[`label_${i}`] ?? '');
+        });
+        attrRefs.forEach((ref, i) => {
+          labels[metricAttrLabel(ref)] = String(row._id[`attr_${i}`] ?? '');
+        });
+        bucket.labels = labels;
+      }
+      return bucket;
+    });
+
+    return {
+      metricName: params.metricName,
+      metricType: params.metricType ?? 'histogram',
       timeseries,
       executionTimeMs: Date.now() - start,
     };
@@ -1531,7 +1678,16 @@ export class MongoDBEngine extends StorageEngine {
 
     const pipeline: Document[] = [
       { $match: filter },
-      { $project: { keys: { $objectToArray: { $ifNull: ['$attributes', {}] } } } },
+      {
+        $project: {
+          keys: {
+            $let: {
+              vars: { o: params.scope === 'resource' ? '$resource_attributes' : '$attributes' },
+              in: { $cond: [{ $eq: [{ $type: '$$o' }, 'object'] }, { $objectToArray: '$$o' }, []] },
+            },
+          },
+        },
+      },
       { $unwind: '$keys' },
       { $group: { _id: '$keys.k' } },
       { $sort: { _id: 1 } },
@@ -1556,7 +1712,11 @@ export class MongoDBEngine extends StorageEngine {
 
     const pipeline: Document[] = [
       { $match: filter },
-      { $group: { _id: metricLabelExpr(labelKey) } },
+      {
+        $group: {
+          _id: metricAttrTextExpr({ scope: params.scope ?? 'metric', key: labelKey }),
+        },
+      },
       { $match: { _id: { $nin: [null, ''] } } },
       { $sort: { _id: 1 } },
       { $limit: limit },
@@ -1617,6 +1777,73 @@ export class MongoDBEngine extends StorageEngine {
     }
 
     return { deleted: result.deletedCount, executionTimeMs: Date.now() - start };
+  }
+
+  async getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult> {
+    const start = Date.now();
+    const db = this.getDb();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const limit = params.limit ?? 500;
+    const coKeys = params.coKeys ?? [];
+
+    const match: Document = {
+      project_id: pids.length === 1 ? pids[0] : { $in: pids },
+      time: { $gte: params.from, $lte: params.to },
+    };
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      match.organization_id = oids.length === 1 ? oids[0] : { $in: oids };
+    }
+    const names = metricPrefixClause(params.includeMetricPrefixes, params.excludeMetricPrefixes);
+    if (names) match.metric_name = names;
+
+    const projection: Document = {
+      _id: 0,
+      src: metricAttrTextExpr({ scope: 'resource', key: params.key }),
+      project_id: 1,
+      time: 1,
+      metric_name: 1,
+    };
+    const group: Document = {
+      _id: '$src',
+      projects: { $addToSet: '$project_id' },
+      last_seen: { $max: '$time' },
+      names: { $addToSet: '$metric_name' },
+      points: { $sum: 1 },
+    };
+    coKeys.forEach((key, i) => {
+      projection[`co_${i}`] = metricAttrTextExpr({ scope: 'resource', key });
+      group[`co_${i}`] = { $addToSet: `$co_${i}` };
+    });
+
+    const pipeline: Document[] = [
+      { $match: match },
+      { $project: projection },
+      { $match: { src: { $nin: [null, ''] } } },
+      { $group: group },
+      { $sort: { _id: 1 } },
+      { $limit: limit },
+      { $addFields: { names: { $size: '$names' } } },
+    ];
+
+    const rows = await db.collection('metrics').aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
+
+    const texts = (values: unknown): string[] =>
+      (Array.isArray(values) ? values : [])
+        .filter((v): v is string => typeof v === 'string' && v !== '')
+        .sort(compareByteOrder);
+
+    return {
+      sources: rows.map((row) => ({
+        value: String(row._id),
+        projectIds: texts(row.projects),
+        lastSeen: row.last_seen instanceof Date ? row.last_seen : new Date(row.last_seen),
+        metricCount: Number(row.names),
+        pointCount: Number(row.points),
+        co: Object.fromEntries(coKeys.map((key, i) => [key, texts(row[`co_${i}`]).slice(0, 20)])),
+      })),
+      executionTimeMs: Date.now() - start,
+    };
   }
 
   async getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult> {
@@ -1892,6 +2119,7 @@ export class MongoDBEngine extends StorageEngine {
     if (params.attributes) {
       addMetricLabelFilters(filter, params.attributes);
     }
+    addMetricAttrFilters(filter, params.filters);
 
     return filter;
   }
@@ -1916,6 +2144,7 @@ export class MongoDBEngine extends StorageEngine {
     if (params.to) {
       filter.time = { ...filter.time, $lte: params.to };
     }
+    addMetricAttrFilters(filter, params.filters);
 
     return filter;
   }
@@ -1924,8 +2153,11 @@ export class MongoDBEngine extends StorageEngine {
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const filter: Document = {
       project_id: pids.length === 1 ? pids[0] : { $in: pids },
-      metric_name: params.metricName,
     };
+    // An empty metric name means every metric.
+    if (params.metricName !== '') {
+      filter.metric_name = params.metricName;
+    }
 
     if (params.organizationId) {
       const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
@@ -1970,6 +2202,124 @@ export function addMetricLabelFilters(filter: Document, attributes: Record<strin
     }
   }
   if (exprs.length > 0) filter.$and = [...((filter.$and as Document[] | undefined) ?? []), ...exprs];
+}
+
+// =============================================================================
+// Metric attribute refs and filters (1.8)
+// =============================================================================
+// A ref reads one literal key (dots included) of `attributes` (metric scope)
+// or `resource_attributes` (resource scope). The value is missing when the
+// key is absent or the map is not an object. Comparisons use the text form
+// (strings as they are, numbers and booleans as JSON scalars, anything else
+// none); gte/lt convert that text to a number (strings that do not parse,
+// booleans, null, objects and arrays never match).
+
+const NUMBER_TYPES = ['int', 'long', 'double', 'decimal'];
+
+/** Plain decimal numbers only: `$convert` alone would also accept "Infinity" or "NaN". */
+const NUMERIC_TEXT_RE = /^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+
+/** The raw value of `ref` (missing when the key is absent). */
+export function metricAttrValueExpr(ref: MetricAttrRef): Document {
+  const root = ref.scope === 'resource' ? '$resource_attributes' : '$attributes';
+  return {
+    $let: {
+      vars: { o: root },
+      in: {
+        $cond: [
+          { $eq: [{ $type: '$$o' }, 'object'] },
+          { $getField: { field: { $literal: ref.key }, input: '$$o' } },
+          '$$REMOVE',
+        ],
+      },
+    },
+  };
+}
+
+/** The text form of `ref` (null when missing or not a scalar). */
+export function metricAttrTextExpr(ref: MetricAttrRef): Document {
+  return scalarTextExpr(metricAttrValueExpr(ref));
+}
+
+/** The numeric value of `ref` (null when missing or not numeric). */
+export function metricAttrNumberExpr(ref: MetricAttrRef): Document {
+  return {
+    $let: {
+      vars: { v: metricAttrValueExpr(ref) },
+      in: {
+        $switch: {
+          branches: [
+            { case: { $in: [{ $type: '$$v' }, NUMBER_TYPES] }, then: { $toDouble: '$$v' } },
+            {
+              case: { $eq: [{ $type: '$$v' }, 'string'] },
+              then: {
+                $cond: [
+                  { $regexMatch: { input: '$$v', regex: NUMERIC_TEXT_RE.source } },
+                  { $convert: { input: '$$v', to: 'double', onError: null, onNull: null } },
+                  null,
+                ],
+              },
+            },
+          ],
+          default: null,
+        },
+      },
+    },
+  };
+}
+
+const NEVER: Document = { $expr: { $literal: false } };
+
+/** One `$match` clause for a metric attribute filter. */
+export function metricAttrFilterClause(filter: MetricAttrFilter): Document {
+  const values = filter.values ?? [];
+  const text = () => metricAttrTextExpr(filter);
+  switch (filter.op) {
+    case 'eq':
+      return values.length > 0 ? { $expr: { $eq: [text(), { $literal: values[0] }] } } : NEVER;
+    case 'neq':
+      return values.length > 0 ? { $expr: { $ne: [text(), { $literal: values[0] }] } } : {};
+    case 'in':
+      return { $expr: { $in: [text(), { $literal: values }] } };
+    case 'nin':
+      return { $expr: { $not: [{ $in: [text(), { $literal: values }] }] } };
+    // A JSON null counts as a missing key.
+    case 'exists':
+      return { $expr: { $not: [{ $in: [{ $type: metricAttrValueExpr(filter) }, ['missing', 'null']] }] } };
+    case 'notExists':
+      return { $expr: { $in: [{ $type: metricAttrValueExpr(filter) }, ['missing', 'null']] } };
+    case 'gte':
+    case 'lt': {
+      const raw = values[0];
+      const threshold = raw !== undefined && NUMERIC_TEXT_RE.test(raw) ? Number(raw) : NaN;
+      if (!Number.isFinite(threshold)) return NEVER;
+      return {
+        $expr: {
+          $let: {
+            vars: { n: metricAttrNumberExpr(filter) },
+            in: { $and: [{ $ne: ['$$n', null] }, { [filter.op === 'gte' ? '$gte' : '$lt']: ['$$n', threshold] }] },
+          },
+        },
+      };
+    }
+    default:
+      throw new Error(`Unsupported metric attribute filter op: ${String((filter as MetricAttrFilter).op)}`);
+  }
+}
+
+/** ANDs the attribute filters into `filter`. */
+export function addMetricAttrFilters(filter: Document, filters: MetricAttrFilter[] | undefined): void {
+  const clauses = (filters ?? []).map(metricAttrFilterClause).filter((c) => Object.keys(c).length > 0);
+  if (clauses.length > 0) filter.$and = [...((filter.$and as Document[] | undefined) ?? []), ...clauses];
+}
+
+/** A `metric_name` clause for prefix include/exclude lists (undefined when neither applies). */
+function metricPrefixClause(include: string[] | undefined, exclude: string[] | undefined): Document | undefined {
+  const re = (p: string) => new RegExp(`^${escapeRegex(p)}`);
+  const clause: Document = {};
+  if (include && include.length > 0) clause.$in = include.map(re);
+  if (exclude && exclude.length > 0) clause.$nin = exclude.map(re);
+  return Object.keys(clause).length > 0 ? clause : undefined;
 }
 
 // =============================================================================

@@ -14,8 +14,16 @@
 // No other backend file needs to change.
 
 import { z } from 'zod';
-import { PANEL_TIME_RANGES } from '@logtide/shared';
-import type { PanelType, PanelConfig, PanelLayout } from '@logtide/shared';
+import { PANEL_TIME_RANGES, migrateLegacyMetricPanel } from '@logtide/shared';
+import type {
+  MetricChartConfig,
+  MetricStatConfig,
+  PanelType,
+  PanelConfig,
+  PanelLayout,
+} from '@logtide/shared';
+import { dashboardVariablesSchema, collectVariableRefs } from './variables.js';
+import { metricExplorerQuerySchema } from '../metrics/query/schema.js';
 
 const levelEnum = z.enum(['debug', 'info', 'warn', 'error', 'critical']);
 
@@ -112,48 +120,15 @@ const alertStatusSchema = z.object({
   limit: z.number().int().min(3).max(20),
 });
 
-const metricAggregationEnum = z.enum([
-  'avg',
-  'sum',
-  'min',
-  'max',
-  'count',
-  'last',
-  'rate',
-  'p50',
-  'p95',
-  'p99',
-]);
-const metricIntervalEnum = z.enum(['1m', '5m', '15m', '1h', '6h', '1d']);
+// The explorer query schema is shared with the query routes and metric
+// alerts (metrics/query/schema.ts): a query saved anywhere validates the same.
 
-const METRIC_GROUP_BY_KEY = /^[a-zA-Z_][a-zA-Z0-9_.]{0,63}$/;
-
-const metricChartSchema = z.object({
-  type: z.literal('metric_chart'),
+const metricsSchema = z.object({
+  type: z.literal('metrics'),
   title: z.string().min(1).max(100),
   source: z.literal('metrics'),
-  projectId: z.string().guid().nullable(),
-  metricName: z.string().min(1).max(255),
-  aggregation: metricAggregationEnum,
-  interval: metricIntervalEnum,
+  query: metricExplorerQuerySchema,
   timeRange: timeRangeEnum,
-  serviceName: z.string().max(200).nullable(),
-  // Optional so every document saved before this field existed stays valid.
-  // The key charset is the first injection barrier; the reservoir
-  // parameterizes group-by keys as well.
-  groupBy: z.array(z.string().regex(METRIC_GROUP_BY_KEY)).max(2).optional(),
-});
-
-const metricStatSchema = z.object({
-  type: z.literal('metric_stat'),
-  title: z.string().min(1).max(100),
-  source: z.literal('metrics'),
-  projectId: z.string().guid().nullable(),
-  metricName: z.string().min(1).max(255),
-  aggregation: metricAggregationEnum,
-  timeRange: timeRangeEnum,
-  serviceName: z.string().max(200).nullable(),
-  unit: z.string().max(20).nullable(),
 });
 
 const traceLatencySchema = z.object({
@@ -285,18 +260,32 @@ function refineLogTable(cfg: LogTableShape, ctx: z.RefinementCtx): void {
 
 const logTableSchema = logTableBaseSchema.superRefine(refineLogTable);
 
+// API and YAML clients written for 1.7 still send metric_chart / metric_stat.
+// They are upgraded to the metrics panel before validation, the same way
+// stored v1 documents are migrated on read; anything that cannot be upgraded
+// falls through and is rejected by the union.
+function upgradeLegacyMetricPanel(input: unknown): unknown {
+  if (!input || typeof input !== 'object') return input;
+  const type = (input as { type?: unknown }).type;
+  if (type !== 'metric_chart' && type !== 'metric_stat') return input;
+  try {
+    return migrateLegacyMetricPanel(input as MetricChartConfig | MetricStatConfig);
+  } catch {
+    return input;
+  }
+}
+
 // The union members must stay plain ZodObjects (discriminatedUnion cannot
 // contain refined schemas), so log_table's and top_n_table's cross-field rules
 // are re-applied on top of the union.
-export const panelConfigSchema = z
+const currentPanelConfigSchema = z
   .discriminatedUnion('type', [
     timeSeriesSchema,
     singleStatSchema,
     topNTableBaseSchema,
     liveLogStreamSchema,
     alertStatusSchema,
-    metricChartSchema,
-    metricStatSchema,
+    metricsSchema,
     traceLatencySchema,
     traceVolumeSchema,
     detectionEventsSchema,
@@ -311,13 +300,23 @@ export const panelConfigSchema = z
     if (cfg.type === 'top_n_table') refineTopNTable(cfg, ctx);
   });
 
+export const panelConfigSchema = z.preprocess(upgradeLegacyMetricPanel, currentPanelConfigSchema);
+
 export interface BackendPanelDefinition {
   readonly type: PanelType;
   readonly schema: z.ZodType<PanelConfig>;
   readonly defaultLayout: Pick<PanelLayout, 'w' | 'h'>;
 }
 
-export const panelRegistry: Record<PanelType, BackendPanelDefinition> = {
+/** metric_chart / metric_stat only exist as v1 documents (migrated on read/import). */
+export type RegisteredPanelType = Exclude<PanelType, 'metric_chart' | 'metric_stat'>;
+
+export const panelRegistry: Record<RegisteredPanelType, BackendPanelDefinition> = {
+  metrics: {
+    type: 'metrics',
+    schema: metricsSchema as unknown as z.ZodType<PanelConfig>,
+    defaultLayout: { w: 6, h: 4 },
+  },
   time_series: {
     type: 'time_series',
     schema: timeSeriesSchema as unknown as z.ZodType<PanelConfig>,
@@ -342,16 +341,6 @@ export const panelRegistry: Record<PanelType, BackendPanelDefinition> = {
     type: 'alert_status',
     schema: alertStatusSchema as unknown as z.ZodType<PanelConfig>,
     defaultLayout: { w: 4, h: 3 },
-  },
-  metric_chart: {
-    type: 'metric_chart',
-    schema: metricChartSchema as unknown as z.ZodType<PanelConfig>,
-    defaultLayout: { w: 6, h: 4 },
-  },
-  metric_stat: {
-    type: 'metric_stat',
-    schema: metricStatSchema as unknown as z.ZodType<PanelConfig>,
-    defaultLayout: { w: 3, h: 2 },
   },
   trace_latency: {
     type: 'trace_latency',
@@ -408,7 +397,23 @@ export const panelInstanceSchema = z.object({
   config: panelConfigSchema,
 });
 
-export const dashboardDocumentSchema = z.object({
-  schema_version: z.number().int().min(1),
-  panels: z.array(panelInstanceSchema),
-});
+export const dashboardDocumentSchema = z
+  .object({
+    schema_version: z.number().int().min(1),
+    panels: z.array(panelInstanceSchema),
+    variables: dashboardVariablesSchema.optional(),
+  })
+  .superRefine((doc, ctx) => {
+    const declared = new Set((doc.variables ?? []).map((v) => v.name));
+    doc.panels.forEach((panel, i) => {
+      for (const name of collectVariableRefs(panel.config as PanelConfig)) {
+        if (!declared.has(name)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `Unknown variable "$${name}"`,
+            path: ['panels', i, 'config'],
+          });
+        }
+      }
+    });
+  });

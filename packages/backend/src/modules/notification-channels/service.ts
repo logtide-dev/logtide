@@ -452,6 +452,37 @@ export class NotificationChannelsService {
     return rows.map((r) => this.mapChannel(r));
   }
 
+  /**
+   * Channels linked to each of several alert rules in one query, scoped to the
+   * organization. Disabled channels are included (the caller sees the flag).
+   */
+  async getChannelsForAlertRules(
+    alertRuleIds: string[],
+    organizationId: string
+  ): Promise<Map<string, NotificationChannel[]>> {
+    const byRule = new Map<string, NotificationChannel[]>();
+    if (alertRuleIds.length === 0) return byRule;
+    const rows = await db
+      .selectFrom('alert_rule_channels')
+      .innerJoin(
+        'notification_channels',
+        'notification_channels.id',
+        'alert_rule_channels.channel_id'
+      )
+      .selectAll('notification_channels')
+      .select('alert_rule_channels.alert_rule_id as linked_rule_id')
+      .where('alert_rule_channels.alert_rule_id', 'in', alertRuleIds)
+      .where('notification_channels.organization_id', '=', organizationId)
+      .orderBy('notification_channels.name', 'asc')
+      .execute();
+    for (const { linked_rule_id, ...row } of rows) {
+      const list = byRule.get(linked_rule_id) ?? [];
+      list.push(this.mapChannel(row as never));
+      byRule.set(linked_rule_id, list);
+    }
+    return byRule;
+  }
+
   /** Organization that owns an alert rule, or null if the rule does not exist. */
   async getAlertRuleOrganizationId(alertRuleId: string): Promise<string | null> {
     const row = await db

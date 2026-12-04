@@ -36,6 +36,21 @@ export interface RegisterResponse {
 export interface ErrorResponse {
   error: string;
   details?: any;
+  code?: string;
+  redirectUrl?: string;
+}
+
+/** A failed login. `code` and `redirectUrl` are set when the server asks for another sign-in method. */
+export class LoginError extends Error {
+  code?: string;
+  redirectUrl?: string;
+
+  constructor(message: string, code?: string, redirectUrl?: string) {
+    super(message);
+    this.name = 'LoginError';
+    this.code = typeof code === 'string' ? code : undefined;
+    this.redirectUrl = typeof redirectUrl === 'string' ? redirectUrl : undefined;
+  }
 }
 
 export interface AuthProvider {
@@ -107,7 +122,7 @@ export class AuthAPI {
       const error: ErrorResponse = await response
         .json()
         .catch(() => ({ error: response.statusText }));
-      throw new Error(error.error || 'Login failed');
+      throw new LoginError(error.error || 'Login failed', error.code, error.redirectUrl);
     }
 
     return response.json();
@@ -226,7 +241,7 @@ export class AuthAPI {
       const error: ErrorResponse = await response
         .json()
         .catch(() => ({ error: response.statusText }));
-      throw new Error(error.error || 'Login failed');
+      throw new LoginError(error.error || 'Login failed', error.code, error.redirectUrl);
     }
 
     return response.json();

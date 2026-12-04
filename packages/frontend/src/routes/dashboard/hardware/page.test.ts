@@ -73,7 +73,8 @@ describe('hardware list page', () => {
   it('renders status, links, VM badge, muted icon, chips and findings per host', async () => {
     await renderPage();
     const link = await screen.findByRole('link', { name: 'db-01' });
-    expect(link.getAttribute('href')).toBe('/dashboard/hardware/h-crit');
+    // A host opens the Hardware tab of its page in Metrics.
+    expect(link.getAttribute('href')).toBe('/dashboard/metrics/hosts/db-01?tab=hardware&hw=h-crit');
 
     const row = link.closest('tr') as HTMLElement;
     expect(within(row).getByTestId('hardware-status').textContent).toContain('Critical');
@@ -135,12 +136,44 @@ describe('hardware list page', () => {
     expect(await screen.findByText('db-01')).toBeTruthy();
   });
 
-  it('asks for a project when none is in scope', async () => {
+  it('asks to create a project when the organization has none', async () => {
     scopeStore.reset();
     h.getProjects.mockResolvedValue({ projects: [] });
     render(Page);
     expect(await screen.findByText('Create a project first')).toBeTruthy();
     expect(h.list).not.toHaveBeenCalled();
+  });
+
+  it('reads every project of the organization when none is selected and shows the project column', async () => {
+    scopeStore.reset();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Project One' }, { id: 'p2', name: 'Project Two' }] });
+    h.list.mockImplementation(async (projectId: string) => ({
+      hosts: projectId === 'p1' ? [hostList[0]] : [{ ...hostList[1], projectId: 'p2' }],
+    }));
+    render(Page);
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
+    expect(h.list.mock.calls.map((c) => c[0]).sort()).toEqual(['p1', 'p2']);
+    const row = (await screen.findByRole('link', { name: 'db-01' })).closest('tr') as HTMLElement;
+    expect(within(row).getByText('Project Two')).toBeTruthy();
+    expect(screen.getByTestId('summary-all').textContent?.trim()).toBe('2');
+  });
+
+  it('hides the project column when every host is in one project', async () => {
+    await renderPage();
+    await screen.findByText('db-01');
+    expect(screen.queryByRole('columnheader', { name: 'Project' })).toBeNull();
+  });
+
+  it('keeps the hosts it could read when one project fails', async () => {
+    scopeStore.reset();
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Project One' }, { id: 'p2', name: 'Project Two' }] });
+    h.list.mockImplementation(async (projectId: string) => {
+      if (projectId === 'p2') throw new Error('nope');
+      return { hosts: hostList };
+    });
+    render(Page);
+    expect(await screen.findByText('db-01')).toBeTruthy();
+    expect(screen.getByText('Could not load the hosts of Project Two.')).toBeTruthy();
   });
 
   it('refreshes every 60 seconds and keeps the data when a refresh fails', async () => {

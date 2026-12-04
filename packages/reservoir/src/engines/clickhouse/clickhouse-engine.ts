@@ -78,6 +78,7 @@ import type {
   MetricQueryResult,
   MetricAggregateParams,
   MetricAggregateResult,
+  MetricTimeBucket,
   MetricNamesParams,
   MetricNamesResult,
   MetricLabelParams,
@@ -109,6 +110,7 @@ import {
   normalizeFacetsParams,
   normalizeHistogramParams,
   normalizeListSessionsParams,
+  normalizeSpanTimeseriesParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -131,6 +133,7 @@ import {
   normalizeEntryParams,
   operationStatsSql,
   spanOrderSql,
+  spanTimeseriesSql,
   traceOrderSql,
   type EntryMode,
 } from './apm-queries.js';
@@ -144,6 +147,9 @@ import {
   type RepartitionSpec,
 } from './repartition.js';
 import { logsTableDdl, spansTableDdl } from './daily-tables.js';
+import { metricAttrLabel } from '../../core/types.js';
+import type { MetricSource, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
+import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
 import { isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 
@@ -1529,52 +1535,16 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
-    const { projectIds, from, to, bucket, serviceName } = params;
-    if (projectIds.length === 0) return [];
+    // Same validation as the client: bucketSeconds is bound, but a direct
+    // engine call must not get past the bucket and kind rules either.
+    const normalized = normalizeSpanTimeseriesParams(params);
+    if (normalized.projectIds.length === 0) return [];
 
-    const truncFn = bucket === 'day' ? 'toStartOfDay' : 'toStartOfHour';
-    const queryParams: Record<string, unknown> = {
-      p_pids: projectIds,
-      p_from: toDateTime64(from),
-      p_to: toDateTime64(to),
-    };
-    let svcFilter = '';
-    if (serviceName) {
-      svcFilter = ` AND service_name = {p_service:String}`;
-      queryParams.p_service = serviceName;
-    }
-
-    const resultSet = await this.runQuery({
-      query: `
-        SELECT
-          ${truncFn}(start_time) AS bucket,
-          count() AS span_count,
-          countIf(status_code = 'ERROR') AS error_count,
-          quantile(0.5)(duration_ms) AS p50,
-          quantile(0.95)(duration_ms) AS p95,
-          quantile(0.99)(duration_ms) AS p99
-        FROM spans
-        WHERE project_id IN {p_pids:Array(String)}
-          AND start_time >= {p_from:DateTime64(3)}
-          AND start_time <= {p_to:DateTime64(3)}${svcFilter}
-        GROUP BY bucket
-        ORDER BY bucket ASC
-      `,
-      query_params: queryParams,
-      format: 'JSONEachRow',
-    });
-
-    const rows = await resultSet.json<{
-      bucket: string;
-      span_count: string;
-      error_count: string;
-      p50: number | null;
-      p95: number | null;
-      p99: number | null;
-    }>();
+    const rows = await this.runNative(spanTimeseriesSql(normalized), 'span-timeseries');
 
     return rows.map((r) => ({
-      time: parseClickHouseTime(r.bucket),
+      time: r.bucket_ms !== undefined ? new Date(Number(r.bucket_ms)) : parseClickHouseTime(r.bucket),
+      ...(normalized.groupByService ? { serviceName: String(r.service_name) } : {}),
       spanCount: Number(r.span_count ?? 0),
       errorCount: Number(r.error_count ?? 0),
       p50: r.p50 != null ? Number(r.p50) : null,
@@ -1862,13 +1832,15 @@ export class ClickHouseEngine extends StorageEngine {
     const conditions: string[] = [];
     const queryParams: Record<string, unknown> = {};
 
+    // Project and window (primary key prefix and partition) go to PREWHERE.
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id IN {p_pids:Array(String)}`);
+    const prewhere = [
+      `project_id IN {p_pids:Array(String)}`,
+      `time >= {p_from:DateTime64(3)}`,
+      `time <= {p_to:DateTime64(3)}`,
+    ];
     queryParams.p_pids = pids;
-
-    conditions.push(`time >= {p_from:DateTime64(3)}`);
     queryParams.p_from = toDateTime64(params.from);
-    conditions.push(`time <= {p_to:DateTime64(3)}`);
     queryParams.p_to = toDateTime64(params.to);
 
     conditions.push(`metric_name = {p_name:String}`);
@@ -1902,7 +1874,12 @@ export class ClickHouseEngine extends StorageEngine {
       }
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    // 1.8 attribute filters (metric or resource scope), all ANDed
+    if (params.filters && params.filters.length > 0) {
+      conditions.push(...compileMetricAttrFilters(params.filters, queryParams, 'p_mf'));
+    }
+
+    const where = `PREWHERE ${prewhere.join(' AND ')} WHERE ${conditions.join(' AND ')}`;
 
     // Build GROUP BY columns for groupBy label keys
     const groupByColumns = ['bucket'];
@@ -1917,14 +1894,73 @@ export class ClickHouseEngine extends StorageEngine {
         groupByColumns.push(alias);
       }
     }
+    const attrRefs = params.groupByAttrs ?? [];
+    for (let i = 0; i < attrRefs.length; i++) {
+      const alias = `label_attr_${i}`;
+      selectExtra.push(`${metricAttrLabelExpr(attrRefs[i], `p_gba_key_${i}`, queryParams)} AS ${alias}`);
+      groupByColumns.push(alias);
+    }
 
-    const selectCols = [
-      `toStartOfInterval(time, INTERVAL ${interval}) AS bucket`,
-      `${aggExpr} AS agg_value`,
-      ...selectExtra,
-    ].join(', ');
-
-    const query = `SELECT ${selectCols} FROM metrics ${where} GROUP BY ${groupByColumns.join(', ')} ORDER BY bucket ASC`;
+    const histogram = params.aggregation === 'hist_last' || params.aggregation === 'hist_sum';
+    let query: string;
+    if (histogram) {
+      // hist_last / hist_sum: points with buckets only. The inner level
+      // aggregates per bucket, group and merge class (element-wise
+      // sumForEach for hist_sum, argMax by time for hist_last): a class is
+      // the points whose explicit_bounds are identical or, for points stored
+      // on a canonical grid (histogram_data.grid), the same grid id and
+      // bucket_counts length (bounds []). The outer level keeps the class of
+      // the latest point (the pick); points of other classes, even of the
+      // same length, are never added together.
+      // histogram_data is Nullable(String); arrays cannot be Nullable.
+      const hd = `ifNull(histogram_data, '')`;
+      const counts = `JSONExtract(${hd}, 'bucket_counts', 'Array(Float64)')`;
+      const bounds = `JSONExtract(${hd}, 'explicit_bounds', 'Array(Float64)')`;
+      // '' when missing or not a string.
+      const grid = `JSONExtractString(${hd}, 'grid')`;
+      const valid = [
+        `JSONHas(${hd}, 'bucket_counts')`,
+        `length(${counts}) > 0`,
+        `(${grid} != '' OR (JSONHas(${hd}, 'explicit_bounds') AND length(${counts}) = length(${bounds}) + 1))`,
+      ];
+      const histWhere = `${where} AND ${valid.join(' AND ')}`;
+      const keys = groupByColumns.join(', ');
+      const labelCols = groupByColumns.slice(1);
+      const inner = [
+        `toStartOfInterval(time, INTERVAL ${interval}) AS bucket`,
+        ...selectExtra,
+        'time',
+        `${grid} AS h_grid`,
+        `if(h_grid != '', emptyArrayFloat64(), ${bounds}) AS h_bounds`,
+        `${counts} AS h_counts`,
+        `JSONExtract(${hd}, 'sum', 'Float64') AS h_sum`,
+        `JSONExtract(${hd}, 'count', 'Float64') AS h_count`,
+      ].join(', ');
+      const classValue = params.aggregation === 'hist_last'
+        ? 'argMax(tuple(h_bounds, h_counts, h_sum, h_count, h_grid), time)'
+        : 'tuple(any(h_bounds), sumForEach(h_counts), sum(h_sum), sum(h_count), any(h_grid))';
+      query = `SELECT ${['bucket', ...labelCols].join(', ')},
+          argMax(h_class, last_t) AS picked,
+          tupleElement(picked, 1) AS h_bounds,
+          tupleElement(picked, 2) AS h_counts,
+          tupleElement(picked, 3) AS h_sum,
+          tupleElement(picked, 4) AS h_count,
+          tupleElement(picked, 5) AS h_grid
+        FROM (
+          SELECT ${keys}, max(time) AS last_t, ${classValue} AS h_class
+          FROM (SELECT ${inner} FROM metrics ${histWhere})
+          GROUP BY ${keys}, h_grid, h_bounds, length(h_counts)
+        )
+        GROUP BY ${keys}
+        ORDER BY bucket ASC`;
+    } else {
+      const selectCols = [
+        `toStartOfInterval(time, INTERVAL ${interval}) AS bucket`,
+        `${aggExpr} AS agg_value`,
+        ...selectExtra,
+      ].join(', ');
+      query = `SELECT ${selectCols} FROM metrics ${where} GROUP BY ${groupByColumns.join(', ')} ORDER BY bucket ASC`;
+    }
 
     const resultSet = await this.runQuery({
       query,
@@ -1934,15 +1970,32 @@ export class ClickHouseEngine extends StorageEngine {
     const rows = await resultSet.json<Record<string, unknown>>();
 
     const timeseries = rows.map(row => {
-      const bucket: { bucket: Date; value: number; labels?: Record<string, string> } = {
+      const bucket: MetricTimeBucket = {
         bucket: parseClickHouseTime(row.bucket),
         value: Number(row.agg_value),
       };
+      if (histogram) {
+        bucket.histogram = {
+          bounds: (row.h_bounds as unknown[]).map(Number),
+          counts: (row.h_counts as unknown[]).map(Number),
+          sum: Number(row.h_sum),
+          count: Number(row.h_count),
+        };
+        if (typeof row.h_grid === 'string' && row.h_grid !== '') bucket.histogram.grid = row.h_grid;
+        bucket.value = bucket.histogram.count;
+      }
 
       if (params.groupBy && params.groupBy.length > 0) {
         const labels: Record<string, string> = {};
         for (let i = 0; i < params.groupBy.length; i++) {
           labels[params.groupBy[i]] = String(row[`label_${i}`] ?? '');
+        }
+        bucket.labels = labels;
+      }
+      if (attrRefs.length > 0) {
+        const labels: Record<string, string> = bucket.labels ?? {};
+        for (let i = 0; i < attrRefs.length; i++) {
+          labels[metricAttrLabel(attrRefs[i])] = String(row[`label_attr_${i}`] ?? '');
         }
         bucket.labels = labels;
       }
@@ -1974,9 +2027,12 @@ export class ClickHouseEngine extends StorageEngine {
 
   private canUseMetricRollup(params: MetricAggregateParams): boolean {
     if (params.interval !== '1h' && params.interval !== '1d') return false;
+    if (params.aggregation === 'hist_last' || params.aggregation === 'hist_sum') return false;
     if (params.aggregation === 'last' || params.aggregation === 'p50' || params.aggregation === 'p95' || params.aggregation === 'p99') return false;
     if (params.groupBy && params.groupBy.length > 0) return false;
     if (params.attributes && Object.keys(params.attributes).length > 0) return false;
+    if (params.groupByAttrs && params.groupByAttrs.length > 0) return false;
+    if (params.filters && params.filters.length > 0) return false;
     return true;
   }
 
@@ -2056,9 +2112,18 @@ export class ClickHouseEngine extends StorageEngine {
     const conditions: string[] = [];
     const queryParams: Record<string, unknown> = {};
 
+    // Project and window go to PREWHERE; the rest to WHERE.
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id IN {p_pids:Array(String)}`);
+    const prewhere = [`project_id IN {p_pids:Array(String)}`];
     queryParams.p_pids = pids;
+    if (params.from) {
+      prewhere.push(`time >= {p_from:DateTime64(3)}`);
+      queryParams.p_from = toDateTime64(params.from);
+    }
+    if (params.to) {
+      prewhere.push(`time <= {p_to:DateTime64(3)}`);
+      queryParams.p_to = toDateTime64(params.to);
+    }
 
     if (params.organizationId) {
       const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
@@ -2070,16 +2135,12 @@ export class ClickHouseEngine extends StorageEngine {
       conditions.push(`metric_type IN {p_types:Array(String)}`);
       queryParams.p_types = types;
     }
-    if (params.from) {
-      conditions.push(`time >= {p_from:DateTime64(3)}`);
-      queryParams.p_from = toDateTime64(params.from);
-    }
-    if (params.to) {
-      conditions.push(`time <= {p_to:DateTime64(3)}`);
-      queryParams.p_to = toDateTime64(params.to);
+    // 1.8: names with at least one point matching every attribute filter
+    if (params.filters && params.filters.length > 0) {
+      conditions.push(...compileMetricAttrFilters(params.filters, queryParams, 'p_mf'));
     }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const where = `PREWHERE ${prewhere.join(' AND ')}${conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''}`;
 
     const resultSet = await this.runQuery({
       query: `SELECT metric_name, metric_type FROM metrics ${where} GROUP BY metric_name, metric_type ORDER BY metric_name ASC LIMIT ${limit}`,
@@ -2097,40 +2158,46 @@ export class ClickHouseEngine extends StorageEngine {
     };
   }
 
-  async getMetricLabelKeys(params: MetricLabelParams): Promise<MetricLabelResult> {
-    const start = Date.now();
-    const limit = params.limit ?? 100;
+  /**
+   * PREWHERE (project, window) and WHERE (metric name, organization) of the
+   * label queries. An empty metric name means every metric (either scope).
+   */
+  private metricLabelClauses(params: MetricLabelParams, queryParams: Record<string, unknown>): string {
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const prewhere = [`project_id IN {p_pids:Array(String)}`];
+    queryParams.p_pids = pids;
+    if (params.from) {
+      prewhere.push(`time >= {p_from:DateTime64(3)}`);
+      queryParams.p_from = toDateTime64(params.from);
+    }
+    if (params.to) {
+      prewhere.push(`time <= {p_to:DateTime64(3)}`);
+      queryParams.p_to = toDateTime64(params.to);
+    }
 
     const conditions: string[] = [];
-    const queryParams: Record<string, unknown> = {};
-
-    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id IN {p_pids:Array(String)}`);
-    queryParams.p_pids = pids;
-
-    conditions.push(`metric_name = {p_name:String}`);
-    queryParams.p_name = params.metricName;
-
+    if (params.metricName !== '') {
+      conditions.push(`metric_name = {p_name:String}`);
+      queryParams.p_name = params.metricName;
+    }
     if (params.organizationId) {
       const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
       conditions.push(`organization_id IN {p_oids:Array(String)}`);
       queryParams.p_oids = oids;
     }
-    if (params.from) {
-      conditions.push(`time >= {p_from:DateTime64(3)}`);
-      queryParams.p_from = toDateTime64(params.from);
-    }
-    if (params.to) {
-      conditions.push(`time <= {p_to:DateTime64(3)}`);
-      queryParams.p_to = toDateTime64(params.to);
-    }
+    return `PREWHERE ${prewhere.join(' AND ')}${conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''}`;
+  }
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  async getMetricLabelKeys(params: MetricLabelParams): Promise<MetricLabelResult> {
+    const start = Date.now();
+    const limit = Math.max(0, Math.floor(params.limit ?? 100));
+    const queryParams: Record<string, unknown> = {};
+    const clauses = this.metricLabelClauses(params, queryParams);
+    const column = metricAttrColumn(params.scope ?? 'metric');
 
-    // ClickHouse has no native JSONB keys function, so we sample rows
-    // and extract keys client-side using JSONExtractKeys
     const resultSet = await this.runQuery({
-      query: `SELECT DISTINCT arrayJoin(JSONExtractKeys(attributes)) AS key FROM metrics ${where} LIMIT ${limit}`,
+      // Byte order, like the other engines: the first `limit` keys are the same everywhere.
+      query: `SELECT DISTINCT arrayJoin(JSONExtractKeys(${column})) AS key FROM metrics ${clauses} ORDER BY key ASC LIMIT ${limit}`,
       query_params: queryParams,
       format: 'JSONEachRow',
     });
@@ -2144,37 +2211,16 @@ export class ClickHouseEngine extends StorageEngine {
 
   async getMetricLabelValues(params: MetricLabelParams, labelKey: string): Promise<MetricLabelResult> {
     const start = Date.now();
-    const limit = params.limit ?? 100;
-
-    const conditions: string[] = [];
+    const limit = Math.max(0, Math.floor(params.limit ?? 100));
     const queryParams: Record<string, unknown> = {};
-
-    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-    conditions.push(`project_id IN {p_pids:Array(String)}`);
-    queryParams.p_pids = pids;
-
-    conditions.push(`metric_name = {p_name:String}`);
-    queryParams.p_name = params.metricName;
-
-    if (params.organizationId) {
-      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
-      conditions.push(`organization_id IN {p_oids:Array(String)}`);
-      queryParams.p_oids = oids;
-    }
-    if (params.from) {
-      conditions.push(`time >= {p_from:DateTime64(3)}`);
-      queryParams.p_from = toDateTime64(params.from);
-    }
-    if (params.to) {
-      conditions.push(`time <= {p_to:DateTime64(3)}`);
-      queryParams.p_to = toDateTime64(params.to);
-    }
-
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const clauses = this.metricLabelClauses(params, queryParams);
+    // Values are the scalar text of the attribute (numbers and booleans as JSON text),
+    // the same form attribute filters compare against.
+    const valueExpr = metricAttrLabelExpr({ scope: params.scope ?? 'metric', key: labelKey }, 'p_label_key', queryParams);
 
     const resultSet = await this.runQuery({
-      query: `SELECT DISTINCT JSONExtractString(attributes, {p_label_key:String}) AS val FROM metrics ${where} HAVING val != '' LIMIT ${limit}`,
-      query_params: { ...queryParams, p_label_key: labelKey },
+      query: `SELECT DISTINCT ${valueExpr} AS val FROM metrics ${clauses} HAVING val != '' LIMIT ${limit}`,
+      query_params: queryParams,
       format: 'JSONEachRow',
     });
     const rows = await resultSet.json<{ val: string }>();
@@ -2183,6 +2229,86 @@ export class ClickHouseEngine extends StorageEngine {
       values: rows.map(r => r.val),
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /**
+   * 1.8: one row per distinct non-empty value of `resource_attributes[key]`,
+   * in one query grouped by that value. Bounded by project and window
+   * (PREWHERE), the prefix of the metrics table sort key.
+   */
+  async getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult> {
+    const start = Date.now();
+    const limit = Math.max(0, Math.floor(params.limit ?? 500));
+    const queryParams: Record<string, unknown> = {};
+
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    queryParams.p_pids = pids;
+    queryParams.p_from = toDateTime64(params.from);
+    queryParams.p_to = toDateTime64(params.to);
+    const prewhere = [
+      `project_id IN {p_pids:Array(String)}`,
+      `time >= {p_from:DateTime64(3)}`,
+      `time <= {p_to:DateTime64(3)}`,
+    ];
+
+    const sourceExpr = metricAttrLabelExpr({ scope: 'resource', key: params.key }, 'p_src_key', queryParams);
+    const conditions = [`${sourceExpr} != ''`];
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      conditions.push(`organization_id IN {p_oids:Array(String)}`);
+      queryParams.p_oids = oids;
+    }
+    const include = params.includeMetricPrefixes ?? [];
+    if (include.length > 0) {
+      const ors = include.map((prefix, i) => {
+        queryParams[`p_inc_${i}`] = prefix;
+        return `startsWith(metric_name, {p_inc_${i}:String})`;
+      });
+      conditions.push(`(${ors.join(' OR ')})`);
+    }
+    (params.excludeMetricPrefixes ?? []).forEach((prefix, i) => {
+      queryParams[`p_exc_${i}`] = prefix;
+      conditions.push(`NOT startsWith(metric_name, {p_exc_${i}:String})`);
+    });
+
+    const coKeys = params.coKeys ?? [];
+    const coSelects = coKeys.map((key, i) => {
+      const expr = metricAttrLabelExpr({ scope: 'resource', key }, `p_co_key_${i}`, queryParams);
+      return `arraySort(groupUniqArrayIf(20)(${expr}, ${expr} != '')) AS co_${i}`;
+    });
+
+    queryParams.p_limit = limit;
+    const query = [
+      `SELECT ${sourceExpr} AS source,`,
+      `arraySort(groupUniqArray(project_id)) AS project_ids,`,
+      `max(time) AS last_seen,`,
+      `uniqExact(metric_name) AS metric_count,`,
+      `count() AS point_count${coSelects.length > 0 ? ',' : ''}`,
+      coSelects.join(', '),
+      `FROM metrics PREWHERE ${prewhere.join(' AND ')}`,
+      `WHERE ${conditions.join(' AND ')}`,
+      `GROUP BY source ORDER BY source ASC LIMIT {p_limit:UInt32}`,
+    ].filter(part => part !== '').join(' ');
+
+    const resultSet = await this.runQuery({ query, query_params: queryParams, format: 'JSONEachRow' }, 'metric-sources');
+    const rows = await resultSet.json<Record<string, unknown>>();
+
+    const sources: MetricSource[] = rows.map(row => {
+      const co: Record<string, string[]> = {};
+      coKeys.forEach((key, i) => {
+        co[key] = ((row[`co_${i}`] as unknown[] | undefined) ?? []).map(String);
+      });
+      return {
+        value: String(row.source),
+        projectIds: ((row.project_ids as unknown[] | undefined) ?? []).map(String),
+        lastSeen: parseClickHouseTime(row.last_seen),
+        metricCount: Number(row.metric_count),
+        pointCount: Number(row.point_count),
+        co,
+      };
+    });
+
+    return { sources, executionTimeMs: Date.now() - start };
   }
 
   async deleteMetricsByTimeRange(params: DeleteMetricsByTimeRangeParams): Promise<DeleteResult> {

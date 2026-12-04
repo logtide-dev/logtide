@@ -13,6 +13,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { assertHttpTargetAllowed, resolveAndValidateHost, SsrfBlockedError } from '../../utils/ssrf-guard.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { statusSubscribersService } from './subscribers.js';
+import { auditLogService } from '../audit-log/service.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
@@ -33,6 +34,11 @@ function parsePositiveInt(raw: unknown, fallback: number, max: number): number {
   const n = Number(raw);
   if (isNaN(n) || n < 1) return fallback;
   return Math.min(n, max);
+}
+
+function auditActor(request: any) {
+  const user = request.user as { id: string; email?: string };
+  return { type: 'user' as const, id: user.id, label: user.email ?? null };
 }
 
 async function checkOrgMembership(userId: string, organizationId: string): Promise<boolean> {
@@ -253,6 +259,16 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!checkConfig.ok) return reply.status(400).send({ error: checkConfig.error });
 
     const monitor = await monitorService.createMonitor({ ...input, checkConfig: checkConfig.value });
+
+    // Never the target or httpConfig: they can carry credentials.
+    await auditLogService.record({
+      action: 'monitor.created',
+      actor: auditActor(request),
+      target: { type: 'monitor', id: monitor.id },
+      organizationId: input.organizationId,
+      metadata: { name: monitor.name, type: monitor.type },
+    });
+
     return reply.status(201).send({ monitor });
   });
 
@@ -305,6 +321,19 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
 
     const monitor = await monitorService.updateMonitor(id, organizationId, update);
     if (!monitor) return reply.status(404).send({ error: 'Not found' });
+
+    // Field names only: values (target, httpConfig) can carry credentials.
+    const updatedFields = [
+      ...Object.keys(update).filter((k) => (update as Record<string, unknown>)[k] !== undefined),
+    ].sort();
+    await auditLogService.record({
+      action: 'monitor.updated',
+      actor: auditActor(request),
+      target: { type: 'monitor', id: monitor.id },
+      organizationId,
+      metadata: { name: monitor.name, type: monitor.type, updatedFields },
+    });
+
     return reply.send({ monitor });
   });
 
@@ -315,7 +344,17 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
 
+    const existing = await monitorService.getMonitor(id, organizationId);
     await monitorService.deleteMonitor(id, organizationId);
+    if (existing) {
+      await auditLogService.record({
+        action: 'monitor.deleted',
+        actor: auditActor(request),
+        target: { type: 'monitor', id },
+        organizationId,
+        metadata: { name: existing.name, type: existing.type },
+      });
+    }
     return reply.status(204).send();
   });
 

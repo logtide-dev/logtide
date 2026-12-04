@@ -147,7 +147,8 @@ async function groupByTimeWindow(organizationId: string): Promise<void> {
 
     console.log(`[IncidentAutoGrouping] Processing ${recentEvents.length} recent events`);
 
-    // Group events by service + severity + time window
+    // Group events by project + service + severity + time window, so an
+    // incident only ever links detections of one project (null is its own group)
     const groups = new Map<string, typeof recentEvents>();
 
     for (const event of recentEvents) {
@@ -156,7 +157,7 @@ async function groupByTimeWindow(organizationId: string): Promise<void> {
       windowStart.setSeconds(0);
       windowStart.setMilliseconds(0);
 
-      const groupKey = `${event.service}_${event.severity}_${windowStart.getTime()}`;
+      const groupKey = `${event.project_id ?? 'none'}_${event.service}_${event.severity}_${windowStart.getTime()}`;
 
       const existing = groups.get(groupKey) || [];
       existing.push(event);

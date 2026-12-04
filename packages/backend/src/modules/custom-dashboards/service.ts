@@ -12,6 +12,7 @@ import {
   migrateDashboard,
   type CustomDashboard,
   type DashboardDocument,
+  type DashboardVariable,
   type PanelConfig,
   type PanelInstance,
 } from '@logtide/shared';
@@ -21,7 +22,10 @@ import {
   panelInstanceSchema,
   panelConfigSchema,
 } from './panel-registry.js';
+import { assertPanelVariableRefs, dashboardVariablesSchema } from './variables.js';
 import { buildTemplateYaml } from './templates.js';
+import { projectBelongsToOrg } from './options-service.js';
+import { panelProjectIds } from './panel-projects.js';
 
 interface DashboardRow {
   id: string;
@@ -34,6 +38,7 @@ interface DashboardRow {
   is_personal: boolean;
   schema_version: number;
   panels: unknown;
+  variables?: unknown;
   created_at: Date;
   updated_at: Date;
 }
@@ -45,6 +50,7 @@ export interface CreateDashboardInput {
   description?: string | null;
   isPersonal?: boolean;
   panels?: PanelInstance[];
+  variables?: DashboardVariable[];
 }
 
 export interface UpdateDashboardInput {
@@ -52,6 +58,7 @@ export interface UpdateDashboardInput {
   description?: string | null;
   isPersonal?: boolean;
   panels?: PanelInstance[];
+  variables?: DashboardVariable[];
 }
 
 export class CustomDashboardsService {
@@ -66,6 +73,7 @@ export class CustomDashboardsService {
     const rawDoc: DashboardDocument = {
       schema_version: safeVersion,
       panels: this.normalizePanelsField(row.panels),
+      variables: this.normalizeVariablesField(row.variables),
     };
     const migrated = migrateDashboard(rawDoc, CURRENT_SCHEMA_VERSION);
 
@@ -80,9 +88,23 @@ export class CustomDashboardsService {
       isPersonal: row.is_personal,
       schemaVersion: migrated.schema_version,
       panels: migrated.panels,
+      variables: migrated.variables ?? [],
       createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString(),
     };
+  }
+
+  private normalizeVariablesField(value: unknown): DashboardVariable[] {
+    if (Array.isArray(value)) return value as DashboardVariable[];
+    if (typeof value === 'string') {
+      try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
   }
 
   private normalizePanelsField(value: unknown): PanelInstance[] {
@@ -102,8 +124,42 @@ export class CustomDashboardsService {
    * Validate every panel in a list against its registered Zod schema. Throws
    * a ZodError on any failure - handlers translate that into HTTP 400.
    */
-  private validatePanels(panels: PanelInstance[]): PanelInstance[] {
-    return panels.map((p) => panelInstanceSchema.parse(p) as PanelInstance);
+  private validatePanels(
+    panels: PanelInstance[],
+    variables: DashboardVariable[] = []
+  ): PanelInstance[] {
+    const validated = panels.map((p) => panelInstanceSchema.parse(p) as PanelInstance);
+    assertPanelVariableRefs(validated, variables);
+    return validated;
+  }
+
+  private validateVariables(variables: DashboardVariable[]): DashboardVariable[] {
+    return dashboardVariablesSchema.parse(variables) as DashboardVariable[];
+  }
+
+  /**
+   * Every project any panel points at (its projectId, or the projectIds of a
+   * metrics query) must be a live project of the organization.
+   */
+  private async assertPanelProjectsInOrg(
+    panels: PanelInstance[],
+    organizationId: string
+  ): Promise<void> {
+    const ids = new Set<string>();
+    for (const p of panels) {
+      for (const id of panelProjectIds(p.config)) ids.add(id);
+    }
+    if (ids.size === 0) return;
+    const rows = await db
+      .selectFrom('projects')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('id', 'in', [...ids])
+      .where('deleted_at', 'is', null)
+      .execute();
+    if (rows.length !== ids.size) {
+      throw new Error('Project does not belong to the organization');
+    }
   }
 
   async list(organizationId: string, userId: string, projectId?: string | null): Promise<CustomDashboard[]> {
@@ -136,6 +192,49 @@ export class CustomDashboardsService {
     return rows.map((r) => this.mapRow(r as unknown as DashboardRow));
   }
 
+  /**
+   * Shared (non personal) dashboards only, for callers with no user, such as an
+   * organization access token. Same project filter as list().
+   */
+  async listShared(organizationId: string, projectId?: string | null): Promise<CustomDashboard[]> {
+    let query = db
+      .selectFrom('custom_dashboards')
+      .selectAll()
+      .where('organization_id', '=', organizationId)
+      .where('is_personal', '=', false);
+
+    if (projectId !== undefined) {
+      if (projectId === null) {
+        query = query.where('project_id', 'is', null);
+      } else {
+        query = query.where((eb) => eb.or([eb('project_id', '=', projectId), eb('project_id', 'is', null)]));
+      }
+    }
+
+    const rows = await query.orderBy('updated_at', 'desc').execute();
+    return rows.map((r) => this.mapRow(r as unknown as DashboardRow));
+  }
+
+  /** One shared (non personal) dashboard, for callers with no user. */
+  async getSharedById(id: string, organizationId: string): Promise<CustomDashboard | null> {
+    const row = await db
+      .selectFrom('custom_dashboards')
+      .selectAll()
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .where('is_personal', '=', false)
+      .executeTakeFirst();
+    return row ? this.mapRow(row as unknown as DashboardRow) : null;
+  }
+
+  /** Display names of users (id to name), nothing else about them. */
+  async getUserNames(userIds: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(userIds)];
+    if (unique.length === 0) return new Map();
+    const rows = await db.selectFrom('users').select(['id', 'name']).where('id', 'in', unique).execute();
+    return new Map(rows.map((r) => [r.id, r.name]));
+  }
+
   async getById(
     id: string,
     organizationId: string,
@@ -154,8 +253,34 @@ export class CustomDashboardsService {
     return row ? this.mapRow(row as unknown as DashboardRow) : null;
   }
 
-  async create(input: CreateDashboardInput, userId: string): Promise<CustomDashboard> {
-    const panels = this.validatePanels(input.panels ?? []);
+  /**
+   * A dashboard (or a request to create one from a template) may only be
+   * attached to a live project of its own organization. REST and the MCP tools
+   * both reach dashboards through this service, so the check lives here.
+   */
+  private async assertProjectInOrg(
+    projectId: string | null | undefined,
+    organizationId: string
+  ): Promise<void> {
+    if (!projectId) return;
+    if (!(await projectBelongsToOrg(projectId, organizationId))) {
+      throw new Error('Project does not belong to the organization');
+    }
+  }
+
+  async create(
+    input: CreateDashboardInput,
+    userId: string,
+    opts: { trustStoredPanels?: boolean } = {}
+  ): Promise<CustomDashboard> {
+    await this.assertProjectInOrg(input.projectId, input.organizationId);
+    const variables = this.validateVariables(input.variables ?? []);
+    const panels = this.validatePanels(input.panels ?? [], variables);
+    // Duplicating copies panels that are already stored, stale references
+    // included; only new content (create, import, template) is checked.
+    if (!opts.trustStoredPanels) {
+      await this.assertPanelProjectsInOrg(panels, input.organizationId);
+    }
 
     const row = await db
       .insertInto('custom_dashboards')
@@ -168,6 +293,7 @@ export class CustomDashboardsService {
         is_personal: input.isPersonal ?? false,
         schema_version: CURRENT_SCHEMA_VERSION,
         panels: JSON.stringify(panels) as unknown as PanelInstance[],
+        variables: JSON.stringify(variables),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -201,8 +327,10 @@ export class CustomDashboardsService {
         description: source.description,
         isPersonal: source.isPersonal,
         panels: source.panels.map((p) => ({ ...p, id: this.generatePanelId() })),
+        variables: source.variables,
       },
-      userId
+      userId,
+      { trustStoredPanels: true }
     );
   }
 
@@ -217,8 +345,33 @@ export class CustomDashboardsService {
     if (input.name !== undefined) updates.name = input.name;
     if (input.description !== undefined) updates.description = input.description;
     if (input.isPersonal !== undefined) updates.is_personal = input.isPersonal;
-    if (input.panels !== undefined) {
-      updates.panels = JSON.stringify(this.validatePanels(input.panels));
+    if (input.panels !== undefined || input.variables !== undefined) {
+      // Panels and variables are validated together: a panel may only refer
+      // to declared variables, and a variable cannot be removed while a panel
+      // still uses it.
+      const existing = await this.getById(id, organizationId, userId);
+      if (!existing && (input.panels === undefined || input.variables === undefined)) {
+        throw new Error('Dashboard not found');
+      }
+      const variables = this.validateVariables(input.variables ?? existing!.variables);
+      const panels = this.validatePanels(input.panels ?? existing!.panels, variables);
+      if (input.panels !== undefined) {
+        // The editor saves the whole panel array, so panels that are already
+        // stored and keep their project references must not block a save
+        // (a stale reference to a deleted project stays editable and removable).
+        // Only new panels and panels whose references changed are checked.
+        const storedRefs = new Map(
+          (existing?.panels ?? []).map((p) => [p.id, panelProjectIds(p.config).slice().sort().join('|')])
+        );
+        const touched = panels.filter(
+          (p) => storedRefs.get(p.id) !== panelProjectIds(p.config).slice().sort().join('|')
+        );
+        await this.assertPanelProjectsInOrg(touched, organizationId);
+      }
+      // schema_version is bumped below, so the (possibly migrated) panels must
+      // always be written with it, even when only variables changed.
+      updates.panels = JSON.stringify(panels);
+      if (input.variables !== undefined) updates.variables = JSON.stringify(variables);
       updates.schema_version = CURRENT_SCHEMA_VERSION;
     }
 
@@ -481,6 +634,7 @@ export class CustomDashboardsService {
       description: dashboard.description,
       schema_version: dashboard.schemaVersion,
       panels: dashboard.panels,
+      variables: dashboard.variables,
     };
     return yaml.dump(exportable, { noRefs: true, sortKeys: false });
   }
@@ -519,6 +673,7 @@ export class CustomDashboardsService {
     const rawDoc: DashboardDocument = {
       schema_version: rawSchemaVersion,
       panels: Array.isArray(obj.panels) ? (obj.panels as PanelInstance[]) : [],
+      variables: Array.isArray(obj.variables) ? (obj.variables as DashboardVariable[]) : undefined,
     };
 
     // Migrate to current version, then validate
@@ -537,6 +692,7 @@ export class CustomDashboardsService {
         name: obj.name,
         description: typeof obj.description === 'string' ? obj.description : null,
         panels: panelsWithFreshIds as PanelInstance[],
+        variables: (validated.variables ?? []) as DashboardVariable[],
       },
       userId
     );
@@ -557,19 +713,12 @@ export class CustomDashboardsService {
   ): Promise<{ dashboard: CustomDashboard; panel: PanelInstance }> {
     const config = panelConfigSchema.parse(input.config) as PanelConfig;
 
-    if ('projectId' in config && config.projectId) {
-      const project = await db
-        .selectFrom('projects')
-        .select('id')
-        .where('id', '=', config.projectId)
-        .where('organization_id', '=', organizationId)
-        .executeTakeFirst();
-      if (!project) {
-        throw new Error('Project does not belong to the organization');
-      }
-    }
+    await this.assertPanelProjectsInOrg(
+      [{ id: 'new', layout: { x: 0, y: 0, w: 1, h: 1 }, config }],
+      organizationId
+    );
 
-    const defaults = panelRegistry[config.type].defaultLayout;
+    const defaults = panelRegistry[config.type as keyof typeof panelRegistry].defaultLayout;
 
     return db.transaction().execute(async (trx) => {
       const row = await trx
@@ -597,6 +746,8 @@ export class CustomDashboardsService {
         },
         config,
       }) as PanelInstance;
+
+      assertPanelVariableRefs([panel], current.variables);
 
       const updated = await trx
         .updateTable('custom_dashboards')
@@ -629,17 +780,7 @@ export class CustomDashboardsService {
       throw new Error('Template not found');
     }
 
-    if (opts.projectId) {
-      const project = await db
-        .selectFrom('projects')
-        .select('id')
-        .where('id', '=', opts.projectId)
-        .where('organization_id', '=', organizationId)
-        .executeTakeFirst();
-      if (!project) {
-        throw new Error('Project does not belong to the organization');
-      }
-    }
+    await this.assertProjectInOrg(opts.projectId, organizationId);
 
     return this.importYaml(yamlText, organizationId, userId);
   }

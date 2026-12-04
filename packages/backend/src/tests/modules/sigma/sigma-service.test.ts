@@ -82,6 +82,29 @@ tags:
         });
     });
 
+    describe('importSigmaRule reserved ids', () => {
+        it('refuses a sigma id starting with pack- (reserved for detection packs)', async () => {
+            const { organization } = await createTestContext();
+            const result = await sigmaService.importSigmaRule({
+                yaml: `title: Squatter
+id: pack-auth-security-x
+status: stable
+level: high
+logsource:
+  product: linux
+detection:
+  selection:
+    message|contains: x
+  condition: selection
+`,
+                organizationId: organization.id,
+            });
+            expect(result.errors.join(' ')).toContain('pack-');
+            const rows = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', organization.id).execute();
+            expect(rows).toHaveLength(0);
+        });
+    });
+
     describe('importSigmaRule', () => {
         it('should import a valid Sigma rule', async () => {
             const { organization } = await createTestContext();
