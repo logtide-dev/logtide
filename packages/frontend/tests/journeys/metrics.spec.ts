@@ -97,7 +97,7 @@ test.describe('Metrics Journey', () => {
     // Not grouped yet: the breakdown suggestions offer the host attribute
     const suggestions = page.getByRole('region', { name: 'Breakdown suggestions' });
     await expect(suggestions).toBeVisible({ timeout: 20000 });
-    await suggestions.getByRole('button', { name: /resource\.host\.name/ }).click();
+    await suggestions.getByRole('button', { name: /^host\.name/ }).click();
 
     // Grouping by a source attribute defaults to the split view: one card per host
     await expect(page.getByTestId('split-card')).toHaveCount(2, { timeout: 20000 });

@@ -128,11 +128,11 @@ test.describe('Metrics sources journey', () => {
     await expect(page.getByTestId('template-panel-cpu-state').locator('canvas, svg').first()).toBeVisible({ timeout: 30000 });
   });
 
-  test('the Metrics tab lists every metric the host sends', async ({ page }) => {
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/metrics/hosts/e2e-host-calm?tab=metrics`);
-    await expect(page.getByTestId('metrics-grid')).toBeVisible({ timeout: 30000 });
-    await expect(page.getByTestId('metric-card').filter({ hasText: 'system.cpu.utilization.total' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Open system.cpu.utilization.total in Explore' })).toBeVisible();
+  test('the Metrics link opens the catalog filtered to the host', async ({ page }) => {
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/metrics/hosts/e2e-host-calm`);
+    await page.getByRole('link', { name: /^Metrics \(\d+\)$/ }).click();
+    await expect(page).toHaveURL(/\/dashboard\/metrics\/catalog\?.*source=host%3Ae2e-host-calm/);
+    await expect(page.getByRole('button', { name: 'system.cpu.utilization.total' })).toBeVisible({ timeout: 30000 });
   });
 
   test('Hardware is its own page and lights up in the sidebar', async ({ page }) => {
