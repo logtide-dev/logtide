@@ -112,7 +112,7 @@ describe('panel form pickers', () => {
     await waitFor(() =>
       expect(loadMetadataKeys).toHaveBeenCalledWith({ organizationId: 'org-1', projectId: 'proj-1' })
     );
-    await fireEvent.focus(screen.getByPlaceholderText('geo_place'));
+    await fireEvent.focus(screen.getByPlaceholderText('geo_label'));
     expect(await screen.findByText('http_host')).toBeInTheDocument();
   });
 
