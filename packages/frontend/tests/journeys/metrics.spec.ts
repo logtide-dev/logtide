@@ -90,7 +90,7 @@ test.describe('Metrics Journey', () => {
 
     const metric = page.getByRole('combobox', { name: 'Metric A' });
     await metric.click();
-    await page.getByRole('option', { name: new RegExp(METRIC.replace(/\./g, '\\.')) }).click();
+    await page.getByRole('option', { name: METRIC }).click();
     await expect(metric).toHaveValue(METRIC);
     await expect(page).toHaveURL(/[?&]q=/);
 
@@ -116,7 +116,7 @@ test.describe('Metrics Journey', () => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/metrics/explore?project=${projectId}`);
     const metric = page.getByRole('combobox', { name: 'Metric A' });
     await metric.click();
-    await page.getByRole('option', { name: new RegExp(METRIC.replace(/\./g, '\\.')) }).click();
+    await page.getByRole('option', { name: METRIC }).click();
     await expect(page).toHaveURL(/[?&]q=/);
 
     await page.reload();

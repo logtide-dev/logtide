@@ -31,7 +31,7 @@ const last = (fn: ReturnType<typeof vi.fn>) => fn.mock.calls.at(-1)![0] as Metri
 async function pickMetric(name: string, id = 'A') {
   const input = screen.getByRole('combobox', { name: `Metric ${id}` });
   await fireEvent.focus(input);
-  await fireEvent.click(await screen.findByRole('option', { name: new RegExp(name.replace(/\./g, '\\.')) }));
+  await fireEvent.click(await screen.findByRole('option', { name: (accessibleName) => accessibleName.includes(name) }));
 }
 
 beforeEach(() => vi.clearAllMocks());
