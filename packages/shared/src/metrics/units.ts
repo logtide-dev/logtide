@@ -44,7 +44,19 @@ const BYTE_PREFIX: Record<string, number> = {
 
 /** Strips UCUM annotations: "{request}" -> "", "{operation}/s" -> "/s", "By{read}" -> "By". */
 function stripAnnotations(unit: string): string {
-  return unit.replace(/\{[^}]*\}/g, '').trim();
+  // Linear scan instead of /\{[^}]*\}/g: units come from OTLP clients, and the
+  // regex is quadratic on input like "{{{{..." with no closing brace.
+  let out = '';
+  let i = 0;
+  while (i < unit.length) {
+    const open = unit.indexOf('{', i);
+    if (open === -1) break;
+    const close = unit.indexOf('}', open + 1);
+    if (close === -1) break;
+    out += unit.slice(i, open);
+    i = close + 1;
+  }
+  return (out + unit.slice(i)).trim();
 }
 
 /** Classifies a unit. Unknown non-empty units are 'other' and shown verbatim. */

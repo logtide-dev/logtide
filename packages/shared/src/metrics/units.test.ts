@@ -74,3 +74,19 @@ describe('metricUnitLabel and metricDisplayScale', () => {
     expect(metricDisplayScale('1', 'system.cpu.load_average.5m')).toBe(1);
   });
 });
+
+describe('metricUnitFamily annotations', () => {
+  it('strips UCUM annotations like the regex did', () => {
+    expect(metricUnitFamily('{request}')).toBe('count');
+    expect(metricUnitFamily('{operation}/s')).toBe('rate');
+    expect(metricUnitFamily('By{read}')).toBe('bytes');
+    expect(metricUnitFamily('{a}{b}By')).toBe('bytes');
+    expect(metricUnitFamily('{unclosed')).toBe('other');
+  });
+
+  it('stays linear on many opening braces without a closing one', () => {
+    const start = Date.now();
+    metricUnitFamily('{'.repeat(200_000));
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+});
