@@ -376,7 +376,7 @@
   {#if loadError}
     <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{loadError}</div>
   {:else}
-    <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} {mobileRow}>
+    <DataTable {columns} rows={tokens} rowKey={(t: AccessTokenDto) => t.id} {loading} mobileRow={asCell<AccessTokenDto>(mobileRow)}>
       {#snippet empty()}
         <div class="space-y-1 py-4">
           <p>No access tokens yet</p>
