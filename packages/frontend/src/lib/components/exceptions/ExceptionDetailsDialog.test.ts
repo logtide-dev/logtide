@@ -7,6 +7,8 @@ const { getExceptionByLogId, goto } = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/api/exceptions', () => ({ getExceptionByLogId }));
+vi.mock('$lib/utils/upgrade-availability', () => ({ instanceUpgradeEnabled: () => false }));
+vi.mock('$lib/utils/viewer-role', () => ({ viewerCanManageOrg: () => false }));
 vi.mock('$app/navigation', () => ({ goto }));
 
 import ExceptionDetailsDialog from './ExceptionDetailsDialog.svelte';
@@ -67,5 +69,25 @@ describe('ExceptionDetailsDialog', () => {
     const { button, onClose } = await setup('group-1');
     await fireEvent.click(button);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  it('shows the plan sentence, not the raw key, when error tracking is off', async () => {
+    const err = Object.assign(new Error("Feature 'errors.enabled' is not enabled for this organization"), {
+      code: 'capability.errors.enabled.denied',
+    });
+    getExceptionByLogId.mockRejectedValue(err);
+    render(ExceptionDetailsDialog, { open: true, logId: 'log1', organizationId: 'org1', onClose: vi.fn() });
+    expect(
+      await screen.findByText(
+        "Error tracking is not included in this organization's plan. Ask an owner or admin of the organization.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/errors\.enabled/)).toBeNull();
+  });
+
+  it('falls back to the message for an error without a code', async () => {
+    getExceptionByLogId.mockRejectedValue(new Error('boom'));
+    render(ExceptionDetailsDialog, { open: true, logId: 'log1', organizationId: 'org1', onClose: vi.fn() });
+    expect(await screen.findByText('boom')).toBeTruthy();
   });
 });
