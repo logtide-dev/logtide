@@ -159,19 +159,27 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
         // 409), so it must never be answered with the limit error.
         const repeat = await invitationsService.hasPendingInvitation(organizationId, body.email);
 
-        const result = await withLimitLock(organizationId, 'members.max', async () => {
-          await assertSeatAvailable(
-            organizationId,
-            (o) => invitationsService.countSeats(o),
-            repeat ? 0 : 1
-          );
-          return invitationsService.inviteUser({
-            organizationId,
-            email: body.email,
-            role: body.role as OrgRole,
-            invitedBy: request.user.id,
-          });
-        });
+        const input = {
+          organizationId,
+          email: body.email,
+          role: body.role as OrgRole,
+          invitedBy: request.user.id,
+        };
+
+        // The limit is only checked for callers who may invite. Anyone else goes
+        // straight to inviteUser and gets its permission error, so the member
+        // count of an organization is never revealed to them.
+        const mayInvite = await invitationsService.canInvite(request.user.id, organizationId);
+        const result = mayInvite
+          ? await withLimitLock(organizationId, 'members.max', async () => {
+              await assertSeatAvailable(
+                organizationId,
+                (o) => invitationsService.countSeats(o),
+                repeat ? 0 : 1
+              );
+              return invitationsService.inviteUser(input);
+            })
+          : await invitationsService.inviteUser(input);
 
         await auditLogService.record({
           action: 'user.invited',

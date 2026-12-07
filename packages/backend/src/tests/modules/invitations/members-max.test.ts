@@ -120,6 +120,37 @@ describe('members.max enforcement', () => {
     expect(JSON.parse(res.body).code).toBe(LIMIT_CODE);
   });
 
+  it('answers a plain member at the limit with the permission error, not the limit error', async () => {
+    const member = await createTestUser({ email: uniqueEmail() });
+    await db
+      .insertInto('organization_members')
+      .values({ organization_id: ctx.organization.id, user_id: member.id, role: 'member' })
+      .execute();
+    await setEntitlement(ctx.organization.id, 2);
+    const memberToken = (await createTestSession(member.id)).token;
+    const target = await createTestUser({ email: uniqueEmail() });
+    const res = await invite(ctx, memberToken, target.email);
+    expect(res.statusCode).toBe(403);
+    const body = JSON.parse(res.body);
+    expect(body.code).not.toBe(LIMIT_CODE);
+    expect(body.error).toContain('Only owners and admins');
+  });
+
+  it('gives a non-member the same answer whether or not the organization is at its limit', async () => {
+    const outsider = await createTestUser({ email: uniqueEmail() });
+    const outsiderToken = (await createTestSession(outsider.id)).token;
+    const target = await createTestUser({ email: uniqueEmail() });
+
+    const under = await invite(ctx, outsiderToken, target.email);
+    await setEntitlement(ctx.organization.id, 1);
+    const atLimit = await invite(ctx, outsiderToken, target.email);
+
+    expect(under.statusCode).toBe(403);
+    expect(atLimit.statusCode).toBe(under.statusCode);
+    expect(atLimit.body).toBe(under.body);
+    expect(JSON.parse(atLimit.body).code).not.toBe(LIMIT_CODE);
+  });
+
   it('allows an invitation under the limit', async () => {
     await setEntitlement(ctx.organization.id, 2);
     const target = await createTestUser({ email: uniqueEmail() });
