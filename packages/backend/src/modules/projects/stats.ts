@@ -25,6 +25,7 @@ import {
 import { getSettingsForProjects } from '../project-health/settings.js';
 import { tracesService } from '../traces/service.js';
 import { ExceptionService } from '../exceptions/service.js';
+import { assertCapabilityForOrg } from '../../capabilities/index.js';
 import { getUptimeSummary } from '../monitoring/uptime-stats.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -321,11 +322,12 @@ export async function getProjectSummary(
 
   const [logs24h, openErrorGroups, tracesP95Ms, uptime30dPct, openIncidents] = await Promise.all([
     settle(async () => (await reservoir.aggregate({ projectId, from, to: now, interval: '1h' })).total),
-    settle(
-      async () =>
-        (await exceptionService.getErrorGroups({ organizationId, projectId, status: 'open', limit: 1 }))
-          .total
-    ),
+    // Null (the tile is hidden) while the error area is switched off.
+    settle(async () => {
+      await assertCapabilityForOrg(organizationId, 'errors.enabled');
+      return (await exceptionService.getErrorGroups({ organizationId, projectId, status: 'open', limit: 1 }))
+        .total;
+    }),
     settle(async () => {
       const stats = await tracesService.getStats(projectId, from, now);
       return stats.total_traces > 0 ? stats.p95_duration_ms : null;

@@ -2,6 +2,9 @@ import { ACCESS_TOKEN_PREFIX, type AccessTokenScope } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { apiKeysService } from '../api-keys/service.js';
 import { accessTokensService, type ReachableProject } from '../access-tokens/service.js';
+import { assertCapabilityForOrg } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
+import type { CapabilityName } from '../../capabilities/registry.js';
 import { isAllowedByAllowlist, normalizeIp } from '../auth/origin-allowlist.js';
 
 export type McpScope = AccessTokenScope;
@@ -209,5 +212,19 @@ export function assertItemReachable(
     if (!ctx.projects.some((p) => p.id === item.projectId && p.organizationId === item.organizationId)) throw notFound;
   } else if (!ctx.fullOrganizations.has(item.organizationId)) {
     throw notFound;
+  }
+}
+
+/**
+ * Feature switch gate for a tool. A switched-off feature is reported to the
+ * agent as a normal tool failure that says the feature is not enabled, and the
+ * tool returns no data.
+ */
+export async function requireCapability(organizationId: string, capability: CapabilityName): Promise<void> {
+  try {
+    await assertCapabilityForOrg(organizationId, capability);
+  } catch (err) {
+    if (err instanceof CapabilityError) throw new McpToolError(err.message);
+    throw err;
   }
 }

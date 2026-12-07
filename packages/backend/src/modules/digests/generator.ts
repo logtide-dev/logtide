@@ -19,6 +19,7 @@ import { hub } from '@logtide/core';
 import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS } from '@logtide/shared';
 import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
+import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
 import type { DigestJobPayload } from './scheduler.js';
 
@@ -249,7 +250,8 @@ export class DigestGeneratorService {
     const topErrorServices = sections.topErrorServices
       ? await this.calculateTopErrorServices(projectIds, period)
       : undefined;
-    const newErrorGroups = sections.newErrorGroups
+    // The digest is a way of serving error data, so it follows the switch.
+    const newErrorGroups = sections.newErrorGroups && (await capabilities.has(organizationId, 'errors.enabled'))
       ? await this.calculateNewErrorGroups(organizationId, period)
       : undefined;
     const security = sections.security

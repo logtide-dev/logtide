@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/connection.js';
+import { capabilities } from '../../../capabilities/index.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { truncateAllTables, createTestContext, createTestUser, createTestProject, createTestLog } from '../../helpers/index.js';
 import { MAX_MESSAGE_CHARS, MAX_METADATA_JSON_CHARS } from '../../../modules/mcp/output.js';
@@ -335,5 +336,32 @@ describe('MCP error tools', () => {
     const seen = await call(full, 'get_error_group', { groupId: orphan.id });
     expect(seen.isError).toBe(false);
     expect(seen.data.group.exceptionMessage).toBe('orphan group');
+  });
+  it('reports the feature as not enabled and returns no data when errors.enabled is off', async () => {
+    const ctx = await createTestContext();
+    const group = await seedGroup(ctx, { message: 'secret-while-off' });
+    const h = await tokenFor(ctx);
+    await db
+      .insertInto('organization_entitlements')
+      .values({ organization_id: ctx.organization.id, capability: 'errors.enabled', enabled: false, limit_value: null })
+      .execute();
+    capabilities.invalidate(ctx.organization.id);
+
+    const calls = [
+      await call(h, 'list_error_groups', {}),
+      await call(h, 'get_error_group', { groupId: group.id }),
+      await call(h, 'get_error_group_logs', { groupId: group.id }),
+    ];
+    for (const r of calls) {
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('not enabled');
+      expect(r.text).not.toContain('secret-while-off');
+    }
+
+    await db.deleteFrom('organization_entitlements').execute();
+    capabilities.invalidate(ctx.organization.id);
+    const back = await call(h, 'list_error_groups', {});
+    expect(back.isError).toBe(false);
+    expect(back.data.groups.length).toBe(1);
   });
 });

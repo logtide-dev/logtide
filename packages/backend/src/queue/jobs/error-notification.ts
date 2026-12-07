@@ -24,6 +24,7 @@ import {
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { capabilities } from '../../capabilities/index.js';
 
 export interface ErrorNotificationJobData {
   exceptionId: string;
@@ -157,6 +158,14 @@ async function sendErrorWebhook(
 export async function processErrorNotification(job: IJob<ErrorNotificationJobData>): Promise<void> {
   const data = job.data;
   console.log(`[ErrorNotification] Processing notification for exception ${data.exceptionId}`);
+
+  // Errors are still collected while the switch is off, but nobody is told
+  // about them. Returning here (before the cooldown claim) means no retry and
+  // the group is not marked as notified.
+  if (!(await capabilities.has(data.organizationId, 'errors.enabled'))) {
+    console.log(`[ErrorNotification] errors.enabled is off for organization ${data.organizationId}, skipping`);
+    return;
+  }
 
   // Atomically claim the notification slot for this error group. Only one
   // occurrence per cooldown window gets to notify; the rest are throttled.

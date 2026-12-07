@@ -4,6 +4,7 @@ import type { Project, StatusPageVisibility } from '@logtide/shared';
 import bcrypt from 'bcrypt';
 import { validateSlug } from '../../utils/slug.js';
 import { CacheManager } from '../../utils/cache.js';
+import { capabilities } from '../../capabilities/index.js';
 import { resolveAllForProject } from '../project-health/repository.js';
 
 function generateProjectSlug(name: string): string {
@@ -558,13 +559,16 @@ export class ProjectsService {
       .executeTakeFirst();
     if (!flags) return null;
 
-    const exception = await db
-      .selectFrom('exceptions')
-      .select('id')
-      .where('organization_id', '=', project.organizationId)
-      .where('project_id', '=', projectId)
-      .limit(1)
-      .executeTakeFirst();
+    // A switched-off error area reports no errors (the data is still collected).
+    const exception = (await capabilities.has(project.organizationId, 'errors.enabled'))
+      ? await db
+          .selectFrom('exceptions')
+          .select('id')
+          .where('organization_id', '=', project.organizationId)
+          .where('project_id', '=', projectId)
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
 
     const times = [flags.has_logs_at, flags.has_traces_at, flags.has_metrics_at]
       .map(toTime)

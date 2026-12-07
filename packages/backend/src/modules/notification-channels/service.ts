@@ -4,6 +4,7 @@
  */
 
 import { db } from '../../database/connection.js';
+import { capabilities } from '../../capabilities/index.js';
 import type {
   NotificationChannelType,
   NotificationEventType,
@@ -182,6 +183,8 @@ export class NotificationChannelsService {
       return Array.from(byRule.values());
     };
 
+    const errorsEnabled = await capabilities.has(organizationId, 'errors.enabled');
+
     const [alertRows, sigmaRows, monitorRows, errorRows] = await Promise.all([
       db
         .selectFrom('alert_rule_channels as rc')
@@ -258,7 +261,7 @@ export class NotificationChannelsService {
         .where('nc.enabled', '=', true)
         .orderBy('r.exception_type', 'asc')
         .orderBy('r.id', 'asc')
-        .limit(OVERRIDES_LIMIT)
+        .limit(errorsEnabled ? OVERRIDES_LIMIT : 0) // no error groups listed while the switch is off
         .execute(),
     ]);
 

@@ -19,6 +19,8 @@ import { ExceptionService } from './service.js';
 import { db } from '../../database/index.js';
 import { authenticate, checkOrganizationMembership } from './route-helpers.js';
 import { triageRoutes } from './triage-routes.js';
+import { assertCapabilityForOrg } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 
 const exceptionService = new ExceptionService(db);
 
@@ -88,6 +90,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         const exception = await exceptionService.getExceptionByLogId(params.logId, query.organizationId);
 
         if (!exception) {
@@ -98,6 +102,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(exception);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -168,6 +173,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         const exception = await exceptionService.getExceptionById(params.id, query.organizationId);
 
         if (!exception) {
@@ -178,6 +185,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(exception);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -267,6 +275,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         const result = await exceptionService.getErrorGroups({
           organizationId: query.organizationId,
           projectIds: query.projectId,
@@ -284,6 +294,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(result);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -346,6 +357,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         const groups = await exceptionService.getTopErrorGroups({
           organizationId: query.organizationId,
           projectId: query.projectId,
@@ -354,6 +367,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send({ groups });
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -424,6 +438,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         const group = await exceptionService.getErrorGroupById(params.id);
 
         if (!group) {
@@ -441,6 +457,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(group);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -513,6 +530,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(body.organizationId, 'errors.enabled');
+
         // Check group exists and belongs to org
         const existingGroup = await exceptionService.getErrorGroupById(params.id);
         if (!existingGroup) {
@@ -541,6 +560,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(group);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -573,6 +593,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         if (!isMember) {
           return reply.status(403).send({ error: 'You are not a member of this organization' });
         }
+        await assertCapabilityForOrg(organizationId, 'errors.enabled');
 
         const group = await exceptionService.getErrorGroupById(id);
         if (!group || group.organizationId !== organizationId) {
@@ -582,6 +603,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         const duplicates = await exceptionService.findDuplicateErrorGroups(id, organizationId);
         return reply.send({ duplicates });
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({ error: 'Validation error', details: error.issues });
         }
@@ -614,6 +636,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         if (!isMember) {
           return reply.status(403).send({ error: 'You are not a member of this organization' });
         }
+        await assertCapabilityForOrg(body.organizationId, 'errors.enabled');
 
         const group = await exceptionService.getErrorGroupById(id);
         if (!group || group.organizationId !== body.organizationId) {
@@ -626,6 +649,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         }
         return reply.send(merged);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({ error: 'Validation error', details: error.issues });
         }
@@ -694,6 +718,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         // Verify group exists and belongs to org
         const group = await exceptionService.getErrorGroupById(params.id);
         if (!group) {
@@ -715,6 +741,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send({ trend });
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',
@@ -789,6 +816,8 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           });
         }
 
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
+
         // Verify group exists and belongs to org
         const group = await exceptionService.getErrorGroupById(params.id);
         if (!group) {
@@ -816,6 +845,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
 
         return reply.send(result);
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',

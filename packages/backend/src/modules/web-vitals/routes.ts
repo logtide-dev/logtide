@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '../auth/middleware.js';
-import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { assertProjectCapability, verifyProjectAccess } from '../auth/verify-project-access.js';
 import { webVitalsService } from './service.js';
 
 const MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
@@ -40,6 +40,7 @@ export async function webVitalsRoutes(fastify: FastifyInstance) {
       if (!await verifyProjectAccess(projectId, request.user.id)) {
         return reply.code(403).send({ error: 'Access denied' });
       }
+      await assertProjectCapability(projectId, 'web_vitals.enabled');
 
       return webVitalsService.getSummary({ projectId, from: fromDate, to: toDate });
     },

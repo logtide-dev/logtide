@@ -7,7 +7,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { metadataFilterSchema } from '@logtide/shared';
 import { sessionsService } from '../sessions/service.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock, CapabilityError } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLock, CapabilityError, capabilities as capabilityFacade } from '../../capabilities/index.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
@@ -290,8 +290,14 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       // Check cache first
       const cacheKey = CacheManager.statsKey(id, 'project-capabilities');
       const cached = await CacheManager.get<{ hasWebVitals: boolean; hasSessions: boolean }>(cacheKey);
+      // A switched-off area reports no data, so the UI does not offer its pages.
+      const maskDisabled = async (flags: { hasWebVitals: boolean; hasSessions: boolean }) => ({
+        hasWebVitals: flags.hasWebVitals && (await capabilityFacade.has(project.organizationId, 'web_vitals.enabled')),
+        hasSessions: flags.hasSessions && (await capabilityFacade.has(project.organizationId, 'sessions.enabled')),
+      });
+
       if (cached) {
-        return reply.send(cached);
+        return reply.send(await maskDisabled(cached));
       }
 
       // Both probes go through the storage engine (reservoir) so ClickHouse and
@@ -321,7 +327,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       // Cache for 30 minutes (capabilities don't change often)
       await CacheManager.set(cacheKey, capabilities, CACHE_TTL.STATS * 6);
 
-      return reply.send(capabilities);
+      return reply.send(await maskDisabled(capabilities));
     } catch (error) {
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'Invalid project ID' });

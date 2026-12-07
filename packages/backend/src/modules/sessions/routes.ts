@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '../auth/middleware.js';
 import { sessionsService } from './service.js';
-import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { assertProjectCapability, verifyProjectAccess } from '../auth/verify-project-access.js';
 import { auditLogService } from '../audit-log/service.js';
 
 const DEFAULT_RANGE_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +32,7 @@ export async function sessionsRoutes(fastify: FastifyInstance) {
       if (!await verifyProjectAccess(projectId, request.user.id)) {
         return reply.code(403).send({ error: 'Access denied' });
       }
+      await assertProjectCapability(projectId, 'sessions.enabled');
 
       const toDate = to ? new Date(to) : new Date();
       const fromDate = from ? new Date(from) : new Date(toDate.getTime() - DEFAULT_RANGE_MS);
@@ -94,6 +95,7 @@ export async function sessionsRoutes(fastify: FastifyInstance) {
       if (!await verifyProjectAccess(projectId, request.user.id)) {
         return reply.code(403).send({ error: 'Access denied' });
       }
+      await assertProjectCapability(projectId, 'sessions.enabled');
 
       const result = await sessionsService.getSessionEvents({
         projectId,
