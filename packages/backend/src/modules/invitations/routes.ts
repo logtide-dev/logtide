@@ -299,11 +299,24 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
       try {
         const { organizationId, invitationId } = invitationIdSchema.parse(request.params);
 
-        const result = await invitationsService.resendInvitation(
-          invitationId,
-          request.user.id,
-          organizationId
-        );
+        const resend = () =>
+          invitationsService.resendInvitation(invitationId, request.user.id, organizationId);
+
+        // An expired invitation holds no seat, so reviving it takes one. A
+        // pending one adds nothing. Permission first, as in the invite route.
+        const mayInvite = await invitationsService.canInvite(request.user.id, organizationId);
+        const revives =
+          mayInvite && (await invitationsService.isInvitationExpired(organizationId, invitationId));
+        const result = revives
+          ? await withLimitLock(organizationId, 'members.max', async () => {
+              await assertSeatAvailable(
+                organizationId,
+                (o) => invitationsService.countSeats(o),
+                1
+              );
+              return resend();
+            })
+          : await resend();
 
         await auditLogService.record({
           action: 'user.invite_resent',

@@ -91,6 +91,18 @@ export class InvitationsService {
     return !!row;
   }
 
+  /** True when the invitation exists, is not accepted and has expired. */
+  async isInvitationExpired(organizationId: string, invitationId: string): Promise<boolean> {
+    const row = await db
+      .selectFrom('organization_invitations')
+      .select(['expires_at'])
+      .where('id', '=', invitationId)
+      .where('organization_id', '=', organizationId)
+      .where('accepted_at', 'is', null)
+      .executeTakeFirst();
+    return !!row && row.expires_at.getTime() <= Date.now();
+  }
+
   /**
    * Invite a user to organization
    * - All users must accept the invitation (no direct add)

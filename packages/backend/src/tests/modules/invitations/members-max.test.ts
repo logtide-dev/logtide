@@ -7,6 +7,7 @@ import { invitationsService } from '../../../modules/invitations/service.js';
 import { organizationsRoutes } from '../../../modules/organizations/routes.js';
 import { contextPlugin } from '../../../context/index.js';
 import { capabilities } from '../../../capabilities/index.js';
+import { isSmtpConfigured } from '../../../config/index.js';
 import { createTestContext, createTestSession, createTestUser } from '../../helpers/index.js';
 
 vi.mock('../../../config/index.js', async (importOriginal) => {
@@ -230,6 +231,59 @@ describe('members.max enforcement', () => {
       payload: { role: 'admin' },
     });
     expect(res.statusCode).toBe(200);
+  });
+
+  describe('resending', () => {
+    async function invitationRow(inviteToken: string) {
+      return db
+        .selectFrom('organization_invitations')
+        .select(['id', 'expires_at'])
+        .where('token', '=', inviteToken)
+        .executeTakeFirstOrThrow();
+    }
+    function resend(t: string, id: string) {
+      return app.inject({
+        method: 'POST',
+        url: `/api/v1/invitations/${ctx.organization.id}/${id}/resend`,
+        headers: auth(t),
+      });
+    }
+
+    beforeEach(() => {
+      vi.mocked(isSmtpConfigured).mockReturnValue(true);
+    });
+    afterAll(() => {
+      vi.mocked(isSmtpConfigured).mockReturnValue(false);
+    });
+
+    it('blocks resending an expired invitation at the limit and leaves it untouched', async () => {
+      await setEntitlement(ctx.organization.id, 1);
+      const inviteToken = await insertInvitation(ctx, uniqueEmail(), { expired: true });
+      const before = await invitationRow(inviteToken);
+      const res = await resend(token, before.id);
+      expect(res.statusCode).toBe(403);
+      expect(JSON.parse(res.body).code).toBe(LIMIT_CODE);
+      const after = await invitationRow(inviteToken);
+      expect(after.expires_at.getTime()).toBe(before.expires_at.getTime());
+    });
+
+    it('resends an expired invitation when a seat is free', async () => {
+      await setEntitlement(ctx.organization.id, 2);
+      const inviteToken = await insertInvitation(ctx, uniqueEmail(), { expired: true });
+      const before = await invitationRow(inviteToken);
+      const res = await resend(token, before.id);
+      expect(res.statusCode).toBe(200);
+      const after = await invitationRow(inviteToken);
+      expect(after.expires_at.getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('still resends a pending invitation at the limit', async () => {
+      await setEntitlement(ctx.organization.id, 2);
+      const inviteToken = await insertInvitation(ctx, uniqueEmail());
+      const row = await invitationRow(inviteToken);
+      const res = await resend(token, row.id);
+      expect(res.statusCode).toBe(200);
+    });
   });
 
   it('is unlimited by default', async () => {
