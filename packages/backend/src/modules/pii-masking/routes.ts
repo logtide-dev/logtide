@@ -15,7 +15,7 @@ import { piiMaskingService } from './service.js';
 import { auditLogService } from '../audit-log/service.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
@@ -178,7 +178,7 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
         const rule =
           piiMaskingService.isBuiltinRule(input)
             ? await piiMaskingService.createRule(organizationId, input)
-            : await withLimitLock(organizationId, 'pii.max_custom_rules', async () => {
+            : await withLimitLockWhenCapped(organizationId, 'pii.max_custom_rules', async () => {
                 await context.runAsSystem('pii:create-limit-check', async () => {
                   await context.with({ organizationId }, async () => {
                     const count = await piiMaskingService.countCustomRules(organizationId);

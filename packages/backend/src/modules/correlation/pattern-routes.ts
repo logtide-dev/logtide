@@ -16,7 +16,7 @@ import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import isSafeRegex from 'safe-regex2';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
@@ -318,7 +318,7 @@ export default async function patternRoutes(fastify: FastifyInstance) {
         }
 
         // Insert new pattern
-        const newPattern = await withLimitLock(
+        const newPattern = await withLimitLockWhenCapped(
           organizationId,
           'correlation.max_custom_patterns',
           async () => {

@@ -7,7 +7,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { metadataFilterSchema } from '@logtide/shared';
 import { sessionsService } from '../sessions/service.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock, CapabilityError, capabilities as capabilityFacade } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLock, CapabilityError, capabilities as capabilityFacade, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
@@ -550,7 +550,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
         existing.statusPageVisibility === 'disabled';
 
       const project = turnsPageOn
-        ? await withLimitLock(existing.organizationId, 'status_pages.max', async () => {
+        ? await withLimitLockWhenCapped(existing.organizationId, 'status_pages.max', async () => {
             await context.runAsSystem('projects:status-page-limit-check', async () => {
               await context.with({ organizationId: existing.organizationId }, async () => {
                 const count = await projectsService.countStatusPagesForOrg(existing.organizationId);

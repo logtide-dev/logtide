@@ -5,7 +5,7 @@ import { authenticate } from '../auth/middleware.js';
 import type { OrgRole } from '@logtide/shared';
 import { auditLogService } from '../audit-log/index.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 async function assertSeatAvailable(
@@ -87,7 +87,7 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
 
       const result =
         organizationId && !expired
-          ? await withLimitLock(organizationId, 'members.max', async () => {
+          ? await withLimitLockWhenCapped(organizationId, 'members.max', async () => {
               await assertSeatAvailable(
                 organizationId,
                 (o) => invitationsService.countMembers(o),
@@ -171,7 +171,7 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
         // count of an organization is never revealed to them.
         const mayInvite = await invitationsService.canInvite(request.user.id, organizationId);
         const result = mayInvite
-          ? await withLimitLock(organizationId, 'members.max', async () => {
+          ? await withLimitLockWhenCapped(organizationId, 'members.max', async () => {
               await assertSeatAvailable(
                 organizationId,
                 (o) => invitationsService.countSeats(o),
@@ -308,7 +308,7 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
         const revives =
           mayInvite && (await invitationsService.isInvitationExpired(organizationId, invitationId));
         const result = revives
-          ? await withLimitLock(organizationId, 'members.max', async () => {
+          ? await withLimitLockWhenCapped(organizationId, 'members.max', async () => {
               await assertSeatAvailable(
                 organizationId,
                 (o) => invitationsService.countSeats(o),

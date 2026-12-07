@@ -14,8 +14,7 @@ import { assertHttpTargetAllowed, resolveAndValidateHost, SsrfBlockedError } fro
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { statusSubscribersService } from './subscribers.js';
 import { auditLogService } from '../audit-log/service.js';
-import { capabilities, assertWithinLimit, assertNotBelowFloor } from '../../capabilities/index.js';
-import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
 
 export const monitorService = new MonitorService(db);
@@ -261,7 +260,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const checkConfig = parseCheckConfig(input.type, input.checkConfig);
     if (!checkConfig.ok) return reply.status(400).send({ error: checkConfig.error });
 
-    const monitor = await withLimitLock(input.organizationId, 'monitors.max', async () => {
+    const monitor = await withLimitLockWhenCapped(input.organizationId, 'monitors.max', async () => {
       return context.runAsSystem('monitors:create-limit-check', async () => {
         return context.with({ organizationId: input.organizationId }, async () => {
           const count = await monitorService.countForOrg(input.organizationId);

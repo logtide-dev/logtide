@@ -4,7 +4,7 @@ import { auditLogService } from '../modules/audit-log/service.js';
 import { OrganizationsService } from '../modules/organizations/service.js';
 import { invitationsService } from '../modules/invitations/service.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../capabilities/index.js';
+import { assertWithinLimit, withLimitLockWhenCapped } from '../capabilities/index.js';
 import { UUID_RE } from './auth.js';
 import { OwnerProtectedError } from './types.js';
 import type { ExtensionMemberRole, ExtensionOrgs } from './types.js';
@@ -125,7 +125,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
           .returning('id')
           .executeTakeFirst();
 
-      const inserted = await withLimitLock(orgId, 'members.max', async () => {
+      const inserted = await withLimitLockWhenCapped(orgId, 'members.max', async () => {
         const existing = await organizationsService.getMemberRole(orgId, userId);
         if (!existing) {
           await context.runAsSystem('members:limit-check', async () => {

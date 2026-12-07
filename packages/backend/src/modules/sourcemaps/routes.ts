@@ -17,7 +17,7 @@ import { sourceMapsService } from './index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
 import { assertWithinLimit } from '../../capabilities/enforce.js';
-import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { withLimitLockWhenCapped } from '../../capabilities/limit-lock.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
@@ -108,7 +108,7 @@ export async function sourcemapsRoutes(fastify: FastifyInstance) {
         const content = await data.toBuffer();
 
         const organizationId = project.organization_id;
-        const record = await withLimitLock(organizationId, 'sourcemaps.max', async () => {
+        const record = await withLimitLockWhenCapped(organizationId, 'sourcemaps.max', async () => {
           // Re-uploading the same project, release and file name replaces the row (adds 0).
           if (!(await sourceMapsService.exists(request.projectId, release, fileName))) {
             await context.runAsSystem('sourcemaps:upload-limit-check', async () => {

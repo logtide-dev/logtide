@@ -7,7 +7,7 @@ import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
 import { assertWithinLimit } from '../../capabilities/enforce.js';
-import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { withLimitLockWhenCapped } from '../../capabilities/limit-lock.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
@@ -115,7 +115,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
       const scope = body.projectId ?? null;
-      const pipeline = await withLimitLock(body.organizationId, 'pipelines.max', async () => {
+      const pipeline = await withLimitLockWhenCapped(body.organizationId, 'pipelines.max', async () => {
         // A replacement of an existing scope adds 0, a new scope adds 1.
         if (!(await pipelineService.existsForScope(body.organizationId, scope))) {
           await assertPipelineSlot(body.organizationId);
@@ -144,7 +144,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = createSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
-      const pipeline = await withLimitLock(body.organizationId, 'pipelines.max', async () => {
+      const pipeline = await withLimitLockWhenCapped(body.organizationId, 'pipelines.max', async () => {
         await assertPipelineSlot(body.organizationId);
         return pipelineService.create(body as any);
       });
