@@ -16,6 +16,8 @@ import { db } from '../../database/index.js';
 import { MonitorService } from '../monitoring/service.js';
 import { statusSubscribersService } from '../monitoring/subscribers.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
+import { pipelineService } from '../log-pipeline/service.js';
+import { sourceMapsService } from '../sourcemaps/index.js';
 import { SigmaService } from '../sigma/service.js';
 import { readQuotaUsage } from '../../capabilities/quota-usage.js';
 
@@ -49,6 +51,8 @@ const LIMIT_COUNTERS: Partial<
   'saved_searches.max_per_org': (o) => savedSearchesService.countForOrg(o),
   'status_pages.max': (o) => projectsService.countStatusPagesForOrg(o),
   'monitors.max': (o) => monitorService.countForOrg(o),
+  'pipelines.max': (o) => pipelineService.countForOrg(o),
+  'sourcemaps.max': (o) => sourceMapsService.countForOrg(o),
   'members.max': (o) => invitationsService.countSeats(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };

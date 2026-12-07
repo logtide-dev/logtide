@@ -5,6 +5,10 @@ import { OrganizationsService } from '../organizations/service.js';
 import { pipelineService } from './service.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit } from '../../capabilities/enforce.js';
+import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -62,6 +66,15 @@ const importYamlSchema = z.object({
   yaml: z.string().min(1),
 });
 
+async function assertPipelineSlot(organizationId: string): Promise<void> {
+  await context.runAsSystem('pipelines:create-limit-check', async () => {
+    await context.with({ organizationId }, async () => {
+      const count = await pipelineService.countForOrg(organizationId);
+      await assertWithinLimit('pipelines.max', count);
+    });
+  });
+}
+
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
   const orgs = await organizationsService.getUserOrganizations(userId);
   return orgs.some((o) => o.id === orgId);
@@ -101,7 +114,14 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = importYamlSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
-      const pipeline = await pipelineService.importFromYaml(body.yaml, body.organizationId, body.projectId ?? null);
+      const scope = body.projectId ?? null;
+      const pipeline = await withLimitLock(body.organizationId, 'pipelines.max', async () => {
+        // A replacement of an existing scope adds 0, a new scope adds 1.
+        if (!(await pipelineService.existsForScope(body.organizationId, scope))) {
+          await assertPipelineSlot(body.organizationId);
+        }
+        return pipelineService.importFromYaml(body.yaml, body.organizationId, scope);
+      });
       await auditLogService.record({
         action: 'pipeline.imported',
         target: { type: 'log_pipeline', id: pipeline.id },
@@ -110,6 +130,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       });
       return reply.status(201).send({ pipeline });
     } catch (e) {
+      if (e instanceof CapabilityError) throw e;
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
       if (e instanceof Error) return reply.status(400).send({ error: e.message });
       throw e;
@@ -123,7 +144,10 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = createSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
-      const pipeline = await pipelineService.create(body as any);
+      const pipeline = await withLimitLock(body.organizationId, 'pipelines.max', async () => {
+        await assertPipelineSlot(body.organizationId);
+        return pipelineService.create(body as any);
+      });
       await auditLogService.record({
         action: 'pipeline.created',
         target: { type: 'log_pipeline', id: pipeline.id },
@@ -132,6 +156,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       });
       return reply.status(201).send({ pipeline });
     } catch (e) {
+      if (e instanceof CapabilityError) throw e;
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
       if (e instanceof Error && e.message.includes('unique')) return reply.status(409).send({ error: 'A pipeline already exists for this project/org scope.' });
       throw e;

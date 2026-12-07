@@ -77,6 +77,26 @@ export class PipelineService {
     return rows.map((r) => this.mapRow(r as unknown as Record<string, unknown>));
   }
 
+  async countForOrg(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('log_pipelines')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /** True when a pipeline already exists for this exact org/project scope. */
+  async existsForScope(organizationId: string, projectId: string | null): Promise<boolean> {
+    const row = await db
+      .selectFrom('log_pipelines')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where((eb) => (projectId ? eb('project_id', '=', projectId) : eb('project_id', 'is', null)))
+      .executeTakeFirst();
+    return !!row;
+  }
+
   async getById(id: string, organizationId: string): Promise<Pipeline | null> {
     const row = await db
       .selectFrom('log_pipelines')

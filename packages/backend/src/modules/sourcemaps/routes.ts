@@ -15,6 +15,10 @@ import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { sourceMapsService } from './index.js';
 import { db } from '../../database/index.js';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit } from '../../capabilities/enforce.js';
+import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -103,12 +107,24 @@ export async function sourcemapsRoutes(fastify: FastifyInstance) {
 
         const content = await data.toBuffer();
 
-        const record = await sourceMapsService.storeMap({
-          projectId: request.projectId,
-          organizationId: project.organization_id,
-          release,
-          fileName,
-          content,
+        const organizationId = project.organization_id;
+        const record = await withLimitLock(organizationId, 'sourcemaps.max', async () => {
+          // Re-uploading the same project, release and file name replaces the row (adds 0).
+          if (!(await sourceMapsService.exists(request.projectId, release, fileName))) {
+            await context.runAsSystem('sourcemaps:upload-limit-check', async () => {
+              await context.with({ organizationId }, async () => {
+                const count = await sourceMapsService.countForOrg(organizationId);
+                await assertWithinLimit('sourcemaps.max', count);
+              });
+            });
+          }
+          return sourceMapsService.storeMap({
+            projectId: request.projectId,
+            organizationId,
+            release,
+            fileName,
+            content,
+          });
         });
 
         return reply.status(201).send({
@@ -119,6 +135,7 @@ export async function sourcemapsRoutes(fastify: FastifyInstance) {
           uploadedAt: record.uploadedAt,
         });
       } catch (error: any) {
+        if (error instanceof CapabilityError) throw error;
         if (error.message?.includes('Invalid file name')) {
           return reply.status(400).send({ error: error.message });
         }
