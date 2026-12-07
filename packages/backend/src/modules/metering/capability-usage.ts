@@ -11,12 +11,15 @@ import { apiKeysService } from '../api-keys/service.js';
 import { customDashboardsService } from '../custom-dashboards/service.js';
 import { projectsService } from '../projects/service.js';
 import { savedSearchesService } from '../saved-searches/service.js';
+import { db } from '../../database/index.js';
+import { MonitorService } from '../monitoring/service.js';
 import { statusSubscribersService } from '../monitoring/subscribers.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
 import { SigmaService } from '../sigma/service.js';
 import { readQuotaUsage } from '../../capabilities/quota-usage.js';
 
 const sigmaService = new SigmaService();
+const monitorService = new MonitorService(db);
 
 export interface CapabilityUsage {
   capability: CapabilityName;
@@ -43,6 +46,7 @@ const LIMIT_COUNTERS: Partial<
   'sigma.max_active_rules': (o) => sigmaService.countActiveRules(o),
   'dashboards.max_custom': (o) => customDashboardsService.countForOrg(o),
   'saved_searches.max_per_org': (o) => savedSearchesService.countForOrg(o),
+  'monitors.max': (o) => monitorService.countForOrg(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };
 

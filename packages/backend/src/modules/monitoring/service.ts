@@ -38,6 +38,8 @@ import { StatusPageService } from './status-page.js';
 const PUBLIC_HISTORY_DAYS = 90;
 const PUBLIC_RECENT_INCIDENTS_CAP = 50;
 import { hub } from '@logtide/core';
+import { capabilities } from '../../capabilities/index.js';
+import { isDueWithFloor } from './interval-floor.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { incidentsService } from '../incidents/service.js';
 import {
@@ -156,6 +158,15 @@ export class MonitorService {
       .executeTakeFirst();
 
     return row ? this.mapMonitor(row as MonitorWithStatusRow) : null;
+  }
+
+  async countForOrg(organizationId: string): Promise<number> {
+    const row = await this.db
+      .selectFrom('monitors')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
   }
 
   async createMonitor(input: CreateMonitorInput): Promise<Monitor> {
@@ -673,8 +684,24 @@ export class MonitorService {
 
     if (due.length === 0) return;
 
+    // Organizations may carry a floor on the check interval: read it once per
+    // organization and drop monitors that are not yet due by the floor.
+    const floors = new Map<string, number | null>();
+    for (const orgId of new Set(due.map((row) => row.organization_id))) {
+      floors.set(orgId, await capabilities.getLimit(orgId, 'monitors.min_interval_seconds'));
+    }
+
     // Filter out monitors whose projects are under maintenance
-    const dueFiltered = due.filter((row) => !maintenanceProjects.has(row.project_id));
+    const dueFiltered = due.filter(
+      (row) =>
+        !maintenanceProjects.has(row.project_id) &&
+        isDueWithFloor(
+          row.last_checked_at ? new Date(row.last_checked_at) : null,
+          row.interval_seconds,
+          floors.get(row.organization_id) ?? null,
+          now
+        )
+    );
     if (dueFiltered.length === 0) return;
 
     // Process in batches of MAX_CONCURRENT_CHECKS

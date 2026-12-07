@@ -14,6 +14,9 @@ import { assertHttpTargetAllowed, resolveAndValidateHost, SsrfBlockedError } fro
 import { config, isSmtpConfigured } from '../../config/index.js';
 import { statusSubscribersService } from './subscribers.js';
 import { auditLogService } from '../audit-log/service.js';
+import { capabilities, assertWithinLimit, assertNotBelowFloor } from '../../capabilities/index.js';
+import { withLimitLock } from '../../capabilities/limit-lock.js';
+import { context } from '@logtide/shared/context';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
@@ -258,7 +261,21 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const checkConfig = parseCheckConfig(input.type, input.checkConfig);
     if (!checkConfig.ok) return reply.status(400).send({ error: checkConfig.error });
 
-    const monitor = await monitorService.createMonitor({ ...input, checkConfig: checkConfig.value });
+    const monitor = await withLimitLock(input.organizationId, 'monitors.max', async () => {
+      return context.runAsSystem('monitors:create-limit-check', async () => {
+        return context.with({ organizationId: input.organizationId }, async () => {
+          const count = await monitorService.countForOrg(input.organizationId);
+          await assertWithinLimit('monitors.max', count);
+
+          // An omitted interval defaults to 60 s, raised to the floor when one is set.
+          const floor = await capabilities.getLimit(input.organizationId, 'monitors.min_interval_seconds');
+          const intervalSeconds = input.intervalSeconds ?? Math.max(60, floor ?? 0);
+          await assertNotBelowFloor('monitors.min_interval_seconds', intervalSeconds);
+
+          return monitorService.createMonitor({ ...input, intervalSeconds, checkConfig: checkConfig.value });
+        });
+      });
+    });
 
     // Never the target or httpConfig: they can carry credentials.
     await auditLogService.record({
@@ -317,6 +334,17 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       // Reject SSRF targets (internal/private addresses) before storing.
       const targetError = await validateMonitorTarget(existing.type, parse.data.target);
       if (targetError) return reply.status(400).send({ error: targetError });
+    }
+
+    // Only a request that changes the interval is checked: a monitor stored
+    // under a floor applied later keeps working until its interval is edited.
+    if (update.intervalSeconds !== undefined) {
+      const intervalSeconds = update.intervalSeconds;
+      await context.runAsSystem('monitors:interval-floor-check', async () => {
+        await context.with({ organizationId }, async () => {
+          await assertNotBelowFloor('monitors.min_interval_seconds', intervalSeconds);
+        });
+      });
     }
 
     const monitor = await monitorService.updateMonitor(id, organizationId, update);
