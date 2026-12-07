@@ -75,6 +75,21 @@ export const CAPABILITIES = {
     defaultEnabled: true,
     description: 'Dedicated storage/reservoir routing eligibility',
   },
+  'errors.enabled': {
+    kind: 'boolean',
+    defaultEnabled: true,
+    description: 'Whether error tracking is available to the org',
+  },
+  'sessions.enabled': {
+    kind: 'boolean',
+    defaultEnabled: true,
+    description: 'Whether session tracking is available to the org',
+  },
+  'web_vitals.enabled': {
+    kind: 'boolean',
+    defaultEnabled: true,
+    description: 'Whether web vitals collection is available to the org',
+  },
 
   // Static numeric caps (OSS-permissive: null = unlimited).
   'alerts.max_rules': {
@@ -146,6 +161,46 @@ export const CAPABILITIES = {
     kind: 'limit',
     defaultLimit: null,
     description: 'Maximum hardware hosts per organization (hosts beyond it are not registered, ingestion is unaffected)',
+  },
+  'monitors.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum number of uptime monitors per organization',
+  },
+  'monitors.min_interval_seconds': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Minimum monitor check interval in seconds (a floor, not a count: intervals below it are rejected)',
+  },
+  'status_pages.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum number of public status pages per organization',
+  },
+  'members.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum organization members plus pending invitations',
+  },
+  'sourcemaps.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum uploaded source map files per organization',
+  },
+  'pipelines.max': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum number of log pipelines per organization',
+  },
+  'pii.max_custom_rules': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum custom PII masking rules per organization',
+  },
+  'correlation.max_custom_patterns': {
+    kind: 'limit',
+    defaultLimit: null,
+    description: 'Maximum custom correlation patterns per organization',
   },
   'quota.grace_percent': {
     kind: 'limit',

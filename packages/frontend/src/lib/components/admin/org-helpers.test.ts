@@ -5,6 +5,7 @@ import {
   entitlementMeta,
   entitlementUnitText,
   groupEntitlementRows,
+  hasEntitlementLabel,
   isBytesMetric,
   metricLabel,
 } from './admin-labels';
@@ -50,6 +51,17 @@ describe('labels', () => {
   it('knows capability labels and units', () => {
     expect(entitlementMeta('projects.max').label).toBe('Active projects');
     expect(entitlementUnitText(entitlementMeta('audit.retention_days').unit)).toBe('days');
+  });
+
+  it('labels every new plan limiter key', () => {
+    const keys = [
+      'monitors.max', 'monitors.min_interval_seconds', 'status_pages.max', 'members.max',
+      'sourcemaps.max', 'pipelines.max', 'pii.max_custom_rules', 'correlation.max_custom_patterns',
+      'errors.enabled', 'sessions.enabled', 'web_vitals.enabled',
+    ];
+    for (const key of keys) expect(hasEntitlementLabel(key)).toBe(true);
+    expect(entitlementUnitText(entitlementMeta('monitors.min_interval_seconds').unit)).toBe('s');
+    expect(entitlementMeta('errors.enabled').unit).toBe('');
   });
 
   it('falls back to the raw key', () => {

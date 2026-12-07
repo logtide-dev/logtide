@@ -2,7 +2,7 @@ import type { EntitlementValue } from '$lib/api/admin';
 
 export type EntitlementGroupId = 'access' | 'detection' | 'alerting' | 'workspace' | 'quotas';
 
-export type EntitlementUnit = 'count' | 'days' | 'percent' | 'bytes' | 'events' | 'spans' | 'datapoints' | '';
+export type EntitlementUnit = 'count' | 'days' | 'percent' | 'bytes' | 'events' | 'spans' | 'datapoints' | 'seconds' | '';
 
 export interface EntitlementMeta {
   label: string;
@@ -24,6 +24,9 @@ const META: Record<string, EntitlementMeta> = {
   'audit.enabled': { label: 'Audit log recording', group: 'access', unit: '' },
   'audit.retention_days': { label: 'Audit retention cap', group: 'access', unit: 'days' },
   'isolation.dedicated': { label: 'Dedicated storage routing', group: 'access', unit: '' },
+  'errors.enabled': { label: 'Error tracking', group: 'access', unit: '' },
+  'sessions.enabled': { label: 'Sessions', group: 'access', unit: '' },
+  'web_vitals.enabled': { label: 'Web vitals', group: 'access', unit: '' },
   'detection.advanced': { label: 'Advanced detection packs', group: 'detection', unit: '' },
   'sigma.max_active_rules': { label: 'Active Sigma rules', group: 'detection', unit: 'count' },
   'sigma.exceptions.max_per_rule': { label: 'Exceptions per detection rule', group: 'detection', unit: 'count' },
@@ -31,6 +34,14 @@ const META: Record<string, EntitlementMeta> = {
   'notifications.max_channels': { label: 'Notification channels', group: 'alerting', unit: 'count' },
   'digests.max_recipients': { label: 'Digest recipients', group: 'alerting', unit: 'count' },
   'status_page.subscribers.max': { label: 'Status page subscribers', group: 'alerting', unit: 'count' },
+  'monitors.max': { label: 'Uptime monitors', group: 'alerting', unit: 'count' },
+  'monitors.min_interval_seconds': { label: 'Minimum monitor check interval', group: 'alerting', unit: 'seconds' },
+  'status_pages.max': { label: 'Status pages', group: 'alerting', unit: 'count' },
+  'members.max': { label: 'Members and pending invitations', group: 'workspace', unit: 'count' },
+  'sourcemaps.max': { label: 'Source map files', group: 'workspace', unit: 'count' },
+  'pipelines.max': { label: 'Log pipelines', group: 'workspace', unit: 'count' },
+  'pii.max_custom_rules': { label: 'Custom PII masking rules', group: 'workspace', unit: 'count' },
+  'correlation.max_custom_patterns': { label: 'Custom correlation patterns', group: 'workspace', unit: 'count' },
   'projects.max': { label: 'Active projects', group: 'workspace', unit: 'count' },
   'apikeys.max': { label: 'API keys', group: 'workspace', unit: 'count' },
   'access_tokens.max': { label: 'Organization access tokens', group: 'workspace', unit: 'count' },
@@ -64,6 +75,7 @@ const UNIT_TEXT: Record<EntitlementUnit, string> = {
   events: 'events',
   spans: 'spans',
   datapoints: 'datapoints',
+  seconds: 's',
   '': '',
 };
 

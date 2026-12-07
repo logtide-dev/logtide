@@ -60,6 +60,29 @@ describe('capability registry', () => {
     expect(CAPABILITIES['telemetry.max_bytes_monthly'].kind).toBe('quota');
   });
 
+  it('declares the plan limiter keys, unlimited or enabled by default', () => {
+    const limits = [
+      'monitors.max',
+      'monitors.min_interval_seconds',
+      'status_pages.max',
+      'members.max',
+      'sourcemaps.max',
+      'pipelines.max',
+      'pii.max_custom_rules',
+      'correlation.max_custom_patterns',
+    ] as const;
+    for (const key of limits) {
+      const def = CAPABILITIES[key];
+      expect(def.kind).toBe('limit');
+      if (def.kind === 'limit') expect(def.defaultLimit).toBeNull();
+    }
+    for (const key of ['errors.enabled', 'sessions.enabled', 'web_vitals.enabled'] as const) {
+      const def = CAPABILITIES[key];
+      expect(def.kind).toBe('boolean');
+      if (def.kind === 'boolean') expect(def.defaultEnabled).toBe(true);
+    }
+  });
+
   it('sigma.exceptions.max_per_rule is a limit with unlimited default', () => {
     const def = CAPABILITIES['sigma.exceptions.max_per_rule'];
     expect(def.kind).toBe('limit');

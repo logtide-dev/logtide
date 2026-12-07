@@ -27,6 +27,8 @@ export { CapabilityError, QuotaExceededError } from './errors.js';
 export {
   assertCapability,
   assertWithinLimit,
+  assertNotBelowFloor,
+  assertCapabilityForOrg,
   assertWithinUsageQuota,
 } from './enforce.js';
 

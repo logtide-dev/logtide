@@ -60,6 +60,43 @@ export async function assertWithinLimit(
 }
 
 /**
+ * Minimum-value floor (for example a minimum check interval). No-op when the
+ * limit is null. Throws CapabilityError (403) when value < limit. Reads the org
+ * from context.current().
+ */
+export async function assertNotBelowFloor(
+  capability: CapabilityName,
+  value: number
+): Promise<void> {
+  const orgId = currentOrgId();
+  const limit = await capabilities.getLimit(orgId, capability);
+  if (limit === null) return;
+  if (value < limit) {
+    throw new CapabilityError(
+      `capability.${capability}.below_minimum`,
+      `Value ${value} is below the minimum of ${limit} for '${capability}'`,
+      capability
+    );
+  }
+}
+
+/**
+ * Boolean gate for code that has an organization id but no request context
+ * (workers, public routes). Runs assertCapability inside a system context
+ * scoped to that organization.
+ */
+export async function assertCapabilityForOrg(
+  organizationId: string,
+  capability: CapabilityName
+): Promise<void> {
+  await context.runAsSystem('capability:gate', async () => {
+    await context.with({ organizationId }, async () => {
+      await assertCapability(capability);
+    });
+  });
+}
+
+/**
  * Metered usage quota. Takes no count and does NOT read the DB: it consults the
  * in-memory over-quota flag maintained by the QuotaEvaluator (so the ingestion
  * hot path is a cheap map lookup). No-op when the configured limit is null
