@@ -4,6 +4,21 @@ import { invitationsService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import type { OrgRole } from '@logtide/shared';
 import { auditLogService } from '../audit-log/index.js';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
+
+async function assertSeatAvailable(
+  organizationId: string,
+  count: (organizationId: string) => Promise<number>,
+  adding: number
+): Promise<void> {
+  await context.runAsSystem('members:limit-check', async () => {
+    await context.with({ organizationId }, async () => {
+      await assertWithinLimit('members.max', await count(organizationId), adding);
+    });
+  });
+}
 
 const organizationIdSchema = z.object({
   organizationId: z.string().guid('Invalid organization ID format'),
@@ -61,10 +76,26 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
     try {
       const { token } = acceptInvitationSchema.parse(request.body);
 
-      const result = await invitationsService.acceptInvitation({
-        token,
-        userId: request.user.id,
-      });
+      // The organization is only known once the token is resolved. Unknown or
+      // expired tokens skip the limit and get their usual error from the service.
+      const found = await invitationsService.getInvitationByToken(token);
+      const organizationId = found?.invitation.organizationId;
+      const expired = !!found && found.invitation.expiresAt.getTime() < Date.now();
+
+      const accepted = () =>
+        invitationsService.acceptInvitation({ token, userId: request.user.id });
+
+      const result =
+        organizationId && !expired
+          ? await withLimitLock(organizationId, 'members.max', async () => {
+              await assertSeatAvailable(
+                organizationId,
+                (o) => invitationsService.countMembers(o),
+                1
+              );
+              return accepted();
+            })
+          : await accepted();
 
       await auditLogService.record({
         action: 'user.invite_accepted',
@@ -78,6 +109,8 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
         role: result.role,
       });
     } catch (error) {
+      if (error instanceof CapabilityError) throw error;
+
       if (error instanceof z.ZodError) {
         return reply.status(400).send({
           error: 'Validation error',
@@ -122,11 +155,22 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
         const { organizationId } = organizationIdSchema.parse(request.params);
         const body = inviteUserSchema.parse(request.body);
 
-        const result = await invitationsService.inviteUser({
-          organizationId,
-          email: body.email,
-          role: body.role as OrgRole,
-          invitedBy: request.user.id,
+        // A repeat invitation takes no new seat (inviteUser rejects it with a
+        // 409), so it must never be answered with the limit error.
+        const repeat = await invitationsService.hasPendingInvitation(organizationId, body.email);
+
+        const result = await withLimitLock(organizationId, 'members.max', async () => {
+          await assertSeatAvailable(
+            organizationId,
+            (o) => invitationsService.countSeats(o),
+            repeat ? 0 : 1
+          );
+          return invitationsService.inviteUser({
+            organizationId,
+            email: body.email,
+            role: body.role as OrgRole,
+            invitedBy: request.user.id,
+          });
         });
 
         await auditLogService.record({
@@ -138,6 +182,8 @@ export async function invitationsRoutes(fastify: FastifyInstance) {
 
         return reply.status(201).send(result);
       } catch (error) {
+        if (error instanceof CapabilityError) throw error;
+
         if (error instanceof z.ZodError) {
           return reply.status(400).send({
             error: 'Validation error',

@@ -30,6 +30,7 @@ describe('getCapabilityUsage', () => {
         'ingestion.max_bytes_monthly',
         'ingestion.max_events_monthly',
         'metrics.max_datapoints_monthly',
+        'members.max',
         'monitors.max',
         'notifications.max_channels',
         'projects.max',

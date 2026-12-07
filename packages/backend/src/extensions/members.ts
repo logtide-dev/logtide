@@ -2,6 +2,9 @@ import { sql } from 'kysely';
 import { db } from '../database/index.js';
 import { auditLogService } from '../modules/audit-log/service.js';
 import { OrganizationsService } from '../modules/organizations/service.js';
+import { invitationsService } from '../modules/invitations/service.js';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit, withLimitLock } from '../capabilities/index.js';
 import { UUID_RE } from './auth.js';
 import { OwnerProtectedError } from './types.js';
 import type { ExtensionMemberRole, ExtensionOrgs } from './types.js';
@@ -112,14 +115,27 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
       if (!isId(orgId) || !isId(userId)) {
         throw new Error('[Extensions] orgs.addMember(): unknown organization or user');
       }
-      // Unknown org or user fails on the foreign keys. No organization limit
-      // applies: it counts created orgs, not memberships.
-      const inserted = await db
-        .insertInto('organization_members')
-        .values({ organization_id: orgId, user_id: userId, role })
-        .onConflict((oc) => oc.columns(['organization_id', 'user_id']).doNothing())
-        .returning('id')
-        .executeTakeFirst();
+      // Unknown org or user fails on the foreign keys. A user who is already a
+      // member takes no seat; anyone else must fit under members.max.
+      const insertMember = () =>
+        db
+          .insertInto('organization_members')
+          .values({ organization_id: orgId, user_id: userId, role })
+          .onConflict((oc) => oc.columns(['organization_id', 'user_id']).doNothing())
+          .returning('id')
+          .executeTakeFirst();
+
+      const inserted = await withLimitLock(orgId, 'members.max', async () => {
+        const existing = await organizationsService.getMemberRole(orgId, userId);
+        if (!existing) {
+          await context.runAsSystem('members:limit-check', async () => {
+            await context.with({ organizationId: orgId }, async () => {
+              await assertWithinLimit('members.max', await invitationsService.countSeats(orgId));
+            });
+          });
+        }
+        return insertMember();
+      });
 
       if (!inserted) {
         const current = await organizationsService.getMemberRole(orgId, userId);

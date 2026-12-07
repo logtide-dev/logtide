@@ -9,6 +9,7 @@ import { meteringService } from './service.js';
 import { alertsService } from '../alerts/service.js';
 import { apiKeysService } from '../api-keys/service.js';
 import { customDashboardsService } from '../custom-dashboards/service.js';
+import { invitationsService } from '../invitations/service.js';
 import { projectsService } from '../projects/service.js';
 import { savedSearchesService } from '../saved-searches/service.js';
 import { db } from '../../database/index.js';
@@ -48,6 +49,7 @@ const LIMIT_COUNTERS: Partial<
   'saved_searches.max_per_org': (o) => savedSearchesService.countForOrg(o),
   'status_pages.max': (o) => projectsService.countStatusPagesForOrg(o),
   'monitors.max': (o) => monitorService.countForOrg(o),
+  'members.max': (o) => invitationsService.countSeats(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };
 

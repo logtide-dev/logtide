@@ -47,6 +47,50 @@ export class InvitationsService {
     return member?.role === 'owner' || member?.role === 'admin';
   }
 
+  /** Members of the organization. */
+  async countMembers(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('organization_members')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /** Pending invitations: neither accepted nor expired. */
+  async countPendingInvitations(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('organization_invitations')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .where('accepted_at', 'is', null)
+      .where('expires_at', '>', new Date())
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /** Seats in use: members plus pending invitations. */
+  async countSeats(organizationId: string): Promise<number> {
+    const [members, pending] = await Promise.all([
+      this.countMembers(organizationId),
+      this.countPendingInvitations(organizationId),
+    ]);
+    return members + pending;
+  }
+
+  /** True when the address already holds a pending invitation for the org. */
+  async hasPendingInvitation(organizationId: string, email: string): Promise<boolean> {
+    const row = await db
+      .selectFrom('organization_invitations')
+      .select(['id'])
+      .where('organization_id', '=', organizationId)
+      .where('email', '=', email.toLowerCase())
+      .where('accepted_at', 'is', null)
+      .where('expires_at', '>', new Date())
+      .executeTakeFirst();
+    return !!row;
+  }
+
   /**
    * Invite a user to organization
    * - All users must accept the invitation (no direct add)
