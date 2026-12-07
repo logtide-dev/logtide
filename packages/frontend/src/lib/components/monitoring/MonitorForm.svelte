@@ -154,7 +154,7 @@
     e.preventDefault();
     if (submitting) return;
     if (editing && channelsState === 'loading') return;
-    const found = validateMonitorForm(values, editing, intervalFloor);
+    const found = validateMonitorForm(values, editing, intervalFloor, monitor?.intervalSeconds);
     errors = found;
     if (Object.keys(found).length > 0) return;
 
@@ -164,6 +164,8 @@
       let saved: Monitor;
       if (editing && monitor) {
         const { organizationId: _o, projectId: _p, type: _t, ...patch } = payload;
+        // An unchanged interval is left out, so a monitor stored under a later floor can still be edited.
+        if (patch.intervalSeconds === monitor.intervalSeconds) delete patch.intervalSeconds;
         saved = await monitoringStore.update(monitor.id, orgId, patch as UpdateMonitorInput);
       } else {
         saved = await monitoringStore.create(payload);
@@ -244,6 +246,7 @@
           oninput={() => touch('intervalSeconds')}
           aria-invalid={errors.intervalSeconds ? 'true' : undefined}
         />
+        {#if intervalFloor !== null}
         <div class="flex flex-wrap gap-1">
           {#each presets as option (option.seconds)}
             <Button
@@ -261,6 +264,7 @@
             </Button>
           {/each}
         </div>
+        {/if}
         {#if errors.intervalSeconds}
           <p class="text-xs text-destructive-text">{errors.intervalSeconds}</p>
         {:else if intervalFloor !== null}

@@ -179,6 +179,8 @@ export function validateMonitorForm(
   v: MonitorFormValues,
   editing: boolean,
   floor?: number | null,
+  /** Interval of the monitor being edited: keeping it as it is never trips the floor. */
+  originalIntervalSeconds?: number | null,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const target = v.target.trim();
@@ -188,7 +190,11 @@ export function validateMonitorForm(
 
   if (!inRange(v.intervalSeconds, 30, 86400)) {
     errors.intervalSeconds = 'Enter a whole number between 30 and 86,400';
-  } else if (floor != null && parseIntField(v.intervalSeconds) < floor) {
+  } else if (
+    floor != null &&
+    parseIntField(v.intervalSeconds) < floor &&
+    !(editing && parseIntField(v.intervalSeconds) === originalIntervalSeconds)
+  ) {
     errors.intervalSeconds = intervalFloorMessage(floor);
   }
   if (hasProbeFields(v.type) && !inRange(v.timeoutSeconds, 1, 60)) {

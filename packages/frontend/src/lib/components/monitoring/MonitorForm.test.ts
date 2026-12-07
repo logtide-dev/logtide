@@ -278,7 +278,40 @@ describe('MonitorForm', () => {
   it('shows no floor hint without a floor', () => {
     renderForm();
     expect(screen.queryByText(/or slower on this organization/)).toBeNull();
-    expect(screen.getByRole('button', { name: '1 minute' })).not.toBeDisabled();
+    expect(screen.queryByRole('button', { name: '1 minute' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '5 minutes' })).toBeNull();
+  });
+
+  it('lets a monitor stored under a later floor be edited without touching its interval', async () => {
+    caps.floor = 300;
+    renderForm({ mode: 'edit', monitor: existing({ intervalSeconds: 60 }) });
+    await waitFor(() => expect(api.getMonitorChannels).toHaveBeenCalled());
+    await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Renamed' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledTimes(1));
+    const patch = store.update.mock.calls[0][2];
+    expect(patch.name).toBe('Renamed');
+    expect(patch).not.toHaveProperty('intervalSeconds');
+  });
+
+  it('still applies the floor when an edit changes the interval', async () => {
+    caps.floor = 300;
+    renderForm({ mode: 'edit', monitor: existing({ intervalSeconds: 60 }) });
+    await waitFor(() => expect(api.getMonitorChannels).toHaveBeenCalled());
+    await fireEvent.input(screen.getByLabelText('Check interval (seconds)'), { target: { value: '120' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(store.update).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Checks every 5 minutes or slower on this organization's plan.").length).toBeGreaterThan(0);
+  });
+
+  it('sends the interval when an edit changes it within the floor', async () => {
+    caps.floor = 300;
+    renderForm({ mode: 'edit', monitor: existing({ intervalSeconds: 60 }) });
+    await waitFor(() => expect(api.getMonitorChannels).toHaveBeenCalled());
+    await fireEvent.input(screen.getByLabelText('Check interval (seconds)'), { target: { value: '600' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledTimes(1));
+    expect(store.update.mock.calls[0][2].intervalSeconds).toBe(600);
   });
 
   it('refuses to submit an interval under the floor', async () => {

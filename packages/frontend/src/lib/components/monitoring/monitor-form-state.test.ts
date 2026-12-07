@@ -207,6 +207,15 @@ describe('interval floor', () => {
     expect(validateMonitorForm(v, false, null).intervalSeconds).toBeUndefined();
   });
 
+  it('applies the floor in edit mode only when the interval changed', () => {
+    const v = { ...defaultValues('http'), name: 'a', target: 'https://x.io', intervalSeconds: '60' };
+    expect(validateMonitorForm(v, true, 300, 60).intervalSeconds).toBeUndefined();
+    expect(validateMonitorForm({ ...v, intervalSeconds: '120' }, true, 300, 60).intervalSeconds).toBe(
+      "Checks every 5 minutes or slower on this organization's plan.",
+    );
+    expect(validateMonitorForm(v, true, 300).intervalSeconds).toBeDefined();
+  });
+
   it('formats the floor', () => {
     expect(formatInterval(30)).toBe('30 seconds');
     expect(formatInterval(60)).toBe('1 minute');
