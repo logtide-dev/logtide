@@ -187,7 +187,7 @@ Per-organization limits and switches (all default to unlimited or enabled, so an
 | `pii.max_custom_rules` | limit | Maximum number of `custom` and `field_name` PII rules. Settings for the built-in rules are not counted. Over the limit the request answers `403` |
 | `correlation.max_custom_patterns` | limit | Maximum number of custom correlation identifier patterns. The default patterns are not counted. Over the limit the request answers `403` |
 | `errors.enabled` | boolean | Switch for the error tracking area. When off, every REST route of the area answers `403 capability.errors.enabled.denied`, every MCP tool of the area fails with a "not enabled" tool error and returns no data (no HTTP 403 or code on MCP), the frontend shows a locked panel, and new-error notifications and the digest's new-error-groups section are not sent. Ingestion and storage continue, so the history is there when the switch goes back on |
-| `sessions.enabled` | boolean | Same behavior for session replay and session data; denied REST requests answer `403 capability.sessions.enabled.denied` |
+| `sessions.enabled` | boolean | Same behavior for session lists and session events; denied REST requests answer `403 capability.sessions.enabled.denied` |
 | `web_vitals.enabled` | boolean | Same behavior for web vitals; denied REST requests answer `403 capability.web_vitals.enabled.denied` |
 
 Outbound webhooks have no key of their own: they are notification channels, capped by the existing `notifications.max_channels`.
