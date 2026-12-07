@@ -3,6 +3,7 @@ import Fastify, { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 import piiMaskingRoutes from '../../../modules/pii-masking/routes.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
+import { BUILTIN_FIELD_RULES } from '../../../modules/pii-masking/built-in-rules.js';
 import { contextPlugin } from '../../../context/index.js';
 import { capabilities } from '../../../capabilities/index.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
@@ -112,6 +113,65 @@ describe('pii.max_custom_rules enforcement', () => {
       regexPattern: undefined,
     });
     expect(res.statusCode).toBe(201);
+  });
+
+  it('turns on the built-in sensitive_fields rule at limit 0 without using a slot', async () => {
+    await setEntitlement(ctx.organization.id, 'pii.max_custom_rules', 0);
+    const shipped = BUILTIN_FIELD_RULES.find((r) => r.name === 'sensitive_fields')!;
+    const res = await create(ctx, token, {
+      name: 'sensitive_fields',
+      displayName: shipped.displayName,
+      patternType: 'field_name',
+      regexPattern: undefined,
+      fieldNames: shipped.fieldNames,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(await piiMaskingService.countCustomRules(ctx.organization.id)).toBe(0);
+  });
+
+  it('counts a builtin-typed row that carries its own field names as custom', async () => {
+    await setEntitlement(ctx.organization.id, 'pii.max_custom_rules', 0);
+    const res = await create(ctx, token, {
+      name: 'sensitive_fields',
+      patternType: 'builtin',
+      regexPattern: undefined,
+      fieldNames: ['my_own_field'],
+    });
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.body).code).toBe('capability.pii.max_custom_rules.limit_reached');
+  });
+
+  it('counts a field_name row named like a built-in but with other field names as custom', async () => {
+    await setEntitlement(ctx.organization.id, 'pii.max_custom_rules', 0);
+    const res = await create(ctx, token, {
+      name: 'sensitive_fields',
+      patternType: 'field_name',
+      regexPattern: undefined,
+      fieldNames: ['my_own_field'],
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('counts a project-scoped custom rule toward the organization limit', async () => {
+    await setEntitlement(ctx.organization.id, 'pii.max_custom_rules', 1);
+    await db
+      .insertInto('pii_masking_rules')
+      .values({
+        organization_id: ctx.organization.id,
+        project_id: ctx.project.id,
+        name: 'scoped',
+        display_name: 'scoped',
+        pattern_type: 'custom',
+        regex_pattern: 'abc[0-9]+',
+        field_names: [],
+        action: 'mask',
+        enabled: true,
+        priority: 50,
+      })
+      .execute();
+    expect(await piiMaskingService.countCustomRules(ctx.organization.id)).toBe(1);
+    const res = await create(ctx, token);
+    expect(res.statusCode).toBe(403);
   });
 
   it('allows creation under the limit', async () => {

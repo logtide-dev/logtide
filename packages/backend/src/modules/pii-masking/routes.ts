@@ -173,10 +173,10 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
           projectId: request.body.projectId,
         };
 
-        // A builtin row is only the organization's setting for a shipped rule,
-        // it is not a custom rule and never counts against the limit.
+        // A built-in row (shipped rule turned on or off, with no field names of
+        // its own) is not a custom rule and never counts against the limit.
         const rule =
-          input.patternType === 'builtin'
+          piiMaskingService.isBuiltinRule(input)
             ? await piiMaskingService.createRule(organizationId, input)
             : await withLimitLock(organizationId, 'pii.max_custom_rules', async () => {
                 await context.runAsSystem('pii:create-limit-check', async () => {
