@@ -3,6 +3,8 @@ import type { Monitor } from '$lib/api/monitoring';
 import {
   buildPayload,
   defaultValues,
+  formatInterval,
+  intervalOptions,
   valuesFromMonitor,
   validateMonitorForm,
 } from './monitor-form-state';
@@ -175,5 +177,41 @@ describe('valuesFromMonitor', () => {
 
     const ssl = valuesFromMonitor(monitor({ type: 'ssl', checkConfig: { warnDays: 30 } }), 'edit');
     expect(ssl.warnDays).toBe('30');
+  });
+});
+
+describe('interval floor', () => {
+  it('raises the default interval to the floor', () => {
+    expect(defaultValues('http', 300).intervalSeconds).toBe('300');
+    expect(defaultValues('dns', 300).intervalSeconds).toBe('300');
+    expect(defaultValues('ssl', 300).intervalSeconds).toBe('3600');
+    expect(defaultValues('http', null).intervalSeconds).toBe('60');
+    expect(defaultValues('http').intervalSeconds).toBe('60');
+  });
+
+  it('flags the options under the floor as disabled', () => {
+    const options = intervalOptions(300);
+    expect(options.filter((o) => o.disabled).every((o) => o.seconds < 300)).toBe(true);
+    expect(options.filter((o) => !o.disabled).every((o) => o.seconds >= 300)).toBe(true);
+    expect(options.some((o) => o.disabled)).toBe(true);
+    expect(options.some((o) => !o.disabled)).toBe(true);
+    expect(intervalOptions(null).some((o) => o.disabled)).toBe(false);
+  });
+
+  it('rejects an interval under the floor', () => {
+    const v = { ...defaultValues('http'), name: 'a', target: 'https://x.io', intervalSeconds: '120' };
+    expect(validateMonitorForm(v, false, 300).intervalSeconds).toBe(
+      "Checks every 5 minutes or slower on this organization's plan.",
+    );
+    expect(validateMonitorForm({ ...v, intervalSeconds: '300' }, false, 300).intervalSeconds).toBeUndefined();
+    expect(validateMonitorForm(v, false, null).intervalSeconds).toBeUndefined();
+  });
+
+  it('formats the floor', () => {
+    expect(formatInterval(30)).toBe('30 seconds');
+    expect(formatInterval(60)).toBe('1 minute');
+    expect(formatInterval(300)).toBe('5 minutes');
+    expect(formatInterval(90)).toBe('90 seconds');
+    expect(formatInterval(3600)).toBe('60 minutes');
   });
 });

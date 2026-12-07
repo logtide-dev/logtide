@@ -42,7 +42,41 @@ export interface MonitorFormValues {
   groupName: string;
 }
 
-export function defaultValues(type: MonitorType): MonitorFormValues {
+const n = (value: number) => value.toLocaleString('en-US');
+
+/** "30 seconds", "5 minutes": whole minutes when divisible by 60, else seconds. */
+export function formatInterval(seconds: number): string {
+  if (seconds >= 60 && seconds % 60 === 0) {
+    const minutes = seconds / 60;
+    return `${n(minutes)} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  }
+  return `${n(seconds)} ${seconds === 1 ? 'second' : 'seconds'}`;
+}
+
+/** The sentence shown for an organization whose plan sets a minimum check interval. */
+export function intervalFloorMessage(floor: number): string {
+  return `Checks every ${formatInterval(floor)} or slower on this organization's plan.`;
+}
+
+const INTERVAL_PRESETS = [30, 60, 300, 900, 3600] as const;
+
+export interface IntervalOption {
+  seconds: number;
+  label: string;
+  disabled: boolean;
+}
+
+/** Quick-pick intervals; the ones under the plan floor are flagged disabled. */
+export function intervalOptions(floor: number | null | undefined): IntervalOption[] {
+  return INTERVAL_PRESETS.map((seconds) => ({
+    seconds,
+    label: formatInterval(seconds),
+    disabled: floor != null && seconds < floor,
+  }));
+}
+
+/** `floor` is the plan minimum interval in seconds (null = none). */
+export function defaultValues(type: MonitorType, floor?: number | null): MonitorFormValues {
   const base: MonitorFormValues = {
     name: '',
     type,
@@ -65,9 +99,10 @@ export function defaultValues(type: MonitorType): MonitorFormValues {
     displayName: '',
     groupName: '',
   };
-  if (type === 'ssl') return { ...base, intervalSeconds: '3600', failureThreshold: '1' };
-  if (type === 'dns') return { ...base, intervalSeconds: '300' };
-  return base;
+  const raised = (seconds: number) => String(Math.max(seconds, floor ?? 0));
+  if (type === 'ssl') return { ...base, intervalSeconds: raised(3600), failureThreshold: '1' };
+  if (type === 'dns') return { ...base, intervalSeconds: raised(300) };
+  return { ...base, intervalSeconds: raised(60) };
 }
 
 export function valuesFromMonitor(m: Monitor, mode: 'edit' | 'duplicate'): MonitorFormValues {
@@ -140,7 +175,11 @@ export function hasProbeFields(type: MonitorType): boolean {
 }
 
 /** Returns an error message per invalid field, keyed by field name. Empty means valid. */
-export function validateMonitorForm(v: MonitorFormValues, editing: boolean): Record<string, string> {
+export function validateMonitorForm(
+  v: MonitorFormValues,
+  editing: boolean,
+  floor?: number | null,
+): Record<string, string> {
   const errors: Record<string, string> = {};
   const target = v.target.trim();
 
@@ -149,6 +188,8 @@ export function validateMonitorForm(v: MonitorFormValues, editing: boolean): Rec
 
   if (!inRange(v.intervalSeconds, 30, 86400)) {
     errors.intervalSeconds = 'Enter a whole number between 30 and 86,400';
+  } else if (floor != null && parseIntField(v.intervalSeconds) < floor) {
+    errors.intervalSeconds = intervalFloorMessage(floor);
   }
   if (hasProbeFields(v.type) && !inRange(v.timeoutSeconds, 1, 60)) {
     errors.timeoutSeconds = 'Enter a whole number between 1 and 60';

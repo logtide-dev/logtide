@@ -7,6 +7,11 @@
   import { layoutStore } from '$lib/stores/layout';
   import { monitoringStore, monitors, monitorsLoading, monitorsError } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
+  import { capabilitiesStore } from '$lib/stores/capabilities';
+  import { isAtLimit } from '$lib/utils/limits';
+  import { capabilityErrorMessage } from '$lib/utils/capability-error';
+  import { Alert, AlertDescription } from '$lib/components/ui/alert';
+  import Gauge from '@lucide/svelte/icons/gauge';
   import type { Monitor } from '$lib/api/monitoring';
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
@@ -34,6 +39,22 @@
   const monitorList = $derived($monitors);
   const loading = $derived($monitorsLoading);
   const error = $derived($monitorsError);
+
+  // The organization's monitors.max limit. Reading the store value keeps this reactive.
+  const monitorLimit = $derived.by(() => {
+    $capabilitiesStore;
+    return capabilitiesStore.limitOf('monitors.max');
+  });
+  const atMonitorLimit = $derived(isAtLimit(monitorList.length, monitorLimit));
+  const canManageOrg = $derived(org?.role === 'owner' || org?.role === 'admin');
+  const monitorLimitNotice = $derived(
+    capabilityErrorMessage({ code: 'capability.monitors.max.limit_reached' }, canManageOrg) ?? '',
+  );
+
+  $effect(() => {
+    const orgId = org?.id;
+    if (orgId) untrack(() => capabilitiesStore.load(orgId));
+  });
 
   let projects = $state<Project[]>([]);
   let projectsLoaded = $state(false);
@@ -74,6 +95,7 @@
   let formMonitor = $state<Monitor | null>(null);
 
   function openCreate() {
+    if (atMonitorLimit) return;
     formMode = 'create';
     formMonitor = null;
     formOpen = true;
@@ -86,6 +108,7 @@
   }
 
   function openDuplicate(monitor: Monitor) {
+    if (atMonitorLimit) return;
     formMode = 'duplicate';
     formMonitor = monitor;
     formOpen = true;
@@ -207,7 +230,7 @@
 
       <div class="flex items-center gap-2">
         {#if activeTab === 'monitors' && projectId}
-          <Button size="sm" onclick={openCreate}>
+          <Button size="sm" onclick={openCreate} disabled={atMonitorLimit}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
           </Button>
@@ -216,6 +239,24 @@
     </div>
 
     <Tabs.Content value="monitors" class="mt-4 space-y-4">
+      {#if atMonitorLimit}
+        <Alert data-testid="monitor-limit-reached" class="border-warning/40 bg-warning/10">
+          <Gauge class="size-4 text-warning-text" />
+          <AlertDescription>
+            <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+              <span>{monitorLimitNotice}</span>
+              {#if canManageOrg}
+                <a
+                  href="/dashboard/settings/usage"
+                  class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
+                >
+                  View plan and usage
+                </a>
+              {/if}
+            </div>
+          </AlertDescription>
+        </Alert>
+      {/if}
       {#if !projectId}
         {@render noProject()}
       {:else}

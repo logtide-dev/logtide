@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 const store = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn() }));
 const api = vi.hoisted(() => ({ getMonitorChannels: vi.fn(), setMonitorChannels: vi.fn() }));
 const logs = vi.hoisted(() => ({ getServices: vi.fn() }));
+const caps = vi.hoisted(() => ({ floor: null as number | null }));
 
 vi.mock('$lib/stores/monitoring', () => ({ monitoringStore: store }));
 vi.mock('$lib/stores/toast', () => ({
@@ -11,6 +12,9 @@ vi.mock('$lib/stores/toast', () => ({
 }));
 vi.mock('$lib/api/monitoring', () => api);
 vi.mock('$lib/api/logs', () => ({ logsAPI: logs }));
+vi.mock('$lib/stores/capabilities', () => ({
+  capabilitiesStore: { limitOf: (key: string) => (key === 'monitors.min_interval_seconds' ? caps.floor : null) },
+}));
 vi.mock('$lib/components/notification-channels/WillNotify.svelte', async () => ({
   default: (await import('../../../test-stubs/WillNotifyStub.svelte')).default,
 }));
@@ -77,6 +81,7 @@ async function chooseType(type: string) {
 }
 
 beforeEach(() => {
+  caps.floor = null;
   store.create.mockReset().mockImplementation(async (input) => ({ ...existing(), id: 'new-1', ...input }));
   store.update.mockReset().mockImplementation(async (id, _org, patch) => ({ ...existing(), id, ...patch }));
   api.getMonitorChannels.mockReset().mockResolvedValue({ channels: [] });
@@ -254,5 +259,36 @@ describe('MonitorForm', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
     await waitFor(() => expect(store.create).toHaveBeenCalledTimes(1));
     expect(store.update).not.toHaveBeenCalled();
+  });
+
+  it('shows the interval floor of the plan and starts at it', () => {
+    caps.floor = 300;
+    renderForm();
+    expect(screen.getByText("Checks every 5 minutes or slower on this organization's plan.")).toBeInTheDocument();
+    expect((screen.getByLabelText('Check interval (seconds)') as HTMLInputElement).value).toBe('300');
+  });
+
+  it('disables the interval presets under the floor', () => {
+    caps.floor = 300;
+    renderForm();
+    expect(screen.getByRole('button', { name: '1 minute' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '5 minutes' })).not.toBeDisabled();
+  });
+
+  it('shows no floor hint without a floor', () => {
+    renderForm();
+    expect(screen.queryByText(/or slower on this organization/)).toBeNull();
+    expect(screen.getByRole('button', { name: '1 minute' })).not.toBeDisabled();
+  });
+
+  it('refuses to submit an interval under the floor', async () => {
+    caps.floor = 300;
+    renderForm();
+    await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'API' } });
+    await fireEvent.input(screen.getByLabelText('URL'), { target: { value: 'https://example.com' } });
+    await fireEvent.input(screen.getByLabelText('Check interval (seconds)'), { target: { value: '60' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
+    expect(store.create).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Checks every 5 minutes or slower on this organization's plan.").length).toBeGreaterThan(0);
   });
 });

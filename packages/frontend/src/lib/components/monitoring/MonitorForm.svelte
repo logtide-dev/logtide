@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { monitoringStore } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
+  import { currentOrganization } from '$lib/stores/organization';
   import {
     getMonitorChannels,
     setMonitorChannels,
@@ -10,6 +11,8 @@
     type UpdateMonitorInput,
   } from '$lib/api/monitoring';
   import { logsAPI } from '$lib/api/logs';
+  import { capabilitiesStore } from '$lib/stores/capabilities';
+  import { describeApiError } from '$lib/utils/capability-error';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
@@ -24,6 +27,8 @@
     buildPayload,
     defaultValues,
     hasProbeFields,
+    intervalFloorMessage,
+    intervalOptions,
     validateMonitorForm,
     valuesFromMonitor,
     type MonitorFormValues,
@@ -59,6 +64,9 @@
   }));
 
   const editing = $derived(mode === 'edit');
+  const canManage = $derived(
+    $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+  );
 
   let values = $state<MonitorFormValues>(defaultValues('http'));
   let errors = $state<Record<string, string>>({});
@@ -68,6 +76,9 @@
   let selectedProjectId = $state('');
   let submitting = $state(false);
   let availableServices = $state<string[]>([]);
+  // Minimum check interval of the plan in seconds (null = none), read when the dialog opens.
+  let intervalFloor = $state<number | null>(null);
+  const presets = $derived(intervalOptions(intervalFloor));
   // Numeric fields the user has edited: a type change keeps those and swaps the rest.
   const touched = new Set<string>();
 
@@ -79,11 +90,12 @@
     untrack(() => {
       touched.clear();
       errors = {};
+      intervalFloor = capabilitiesStore.limitOf('monitors.min_interval_seconds');
       selectedProjectId = source && currentMode !== 'create' ? source.projectId : projectId;
       values =
         source && currentMode !== 'create'
           ? valuesFromMonitor(source, currentMode === 'edit' ? 'edit' : 'duplicate')
-          : defaultValues('http');
+          : defaultValues('http', intervalFloor);
       channelIds = [];
       channelsState = source && currentMode !== 'create' ? 'loading' : 'idle';
       if (source && currentMode !== 'create') {
@@ -121,7 +133,7 @@
   });
 
   function changeType(next: MonitorType) {
-    const d = defaultValues(next);
+    const d = defaultValues(next, intervalFloor);
     const merged: MonitorFormValues = { ...values, type: next, target: '' };
     for (const key of ['intervalSeconds', 'timeoutSeconds', 'failureThreshold'] as const) {
       if (!touched.has(key)) merged[key] = d[key];
@@ -142,7 +154,7 @@
     e.preventDefault();
     if (submitting) return;
     if (editing && channelsState === 'loading') return;
-    const found = validateMonitorForm(values, editing);
+    const found = validateMonitorForm(values, editing, intervalFloor);
     errors = found;
     if (Object.keys(found).length > 0) return;
 
@@ -173,7 +185,7 @@
       open = false;
       onSaved(saved);
     } catch (err) {
-      toastStore.error(err instanceof Error ? err.message : 'Could not save the monitor');
+      toastStore.error(describeApiError(err, canManage, 'Could not save the monitor'));
     } finally {
       submitting = false;
     }
@@ -232,8 +244,27 @@
           oninput={() => touch('intervalSeconds')}
           aria-invalid={errors.intervalSeconds ? 'true' : undefined}
         />
+        <div class="flex flex-wrap gap-1">
+          {#each presets as option (option.seconds)}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-6 px-2 text-xs"
+              disabled={option.disabled}
+              onclick={() => {
+                touch('intervalSeconds');
+                values.intervalSeconds = String(option.seconds);
+              }}
+            >
+              {option.label}
+            </Button>
+          {/each}
+        </div>
         {#if errors.intervalSeconds}
           <p class="text-xs text-destructive-text">{errors.intervalSeconds}</p>
+        {:else if intervalFloor !== null}
+          <p class="text-xs text-muted-foreground">{intervalFloorMessage(intervalFloor)}</p>
         {/if}
       </div>
 

@@ -3,6 +3,8 @@
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
+  import { describeApiError } from '$lib/utils/capability-error';
+  import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { toastStore } from '$lib/stores/toast';
   import { patternsAPI, type IdentifierPattern, type DefaultPattern } from '$lib/api/patterns';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -208,7 +210,7 @@
       editDialogOpen = false;
       await loadPatterns();
     } catch (e) {
-      const errorMsg = e instanceof Error ? e.message : 'Could not save pattern';
+      const errorMsg = describeApiError(e, viewerCanManageOrg(), 'Could not save pattern');
       toastStore.error(errorMsg);
     } finally {
       saving = false;

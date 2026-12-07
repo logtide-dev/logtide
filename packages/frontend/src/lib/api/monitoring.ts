@@ -1,5 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
 export type MonitorStatus = 'up' | 'down' | 'unknown';
@@ -183,9 +184,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({ error: 'Request failed' }));
-    throw Object.assign(new Error(error.error || `HTTP ${response.status}`), {
-      status: response.status,
-    });
+    throw apiErrorWithCode(error, `HTTP ${response.status}`, response.status);
   }
 
   if (response.status === 204) return null as T;
