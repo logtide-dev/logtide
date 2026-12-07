@@ -687,9 +687,18 @@ export class MonitorService {
     // Organizations may carry a floor on the check interval: read it once per
     // organization and drop monitors that are not yet due by the floor.
     const floors = new Map<string, number | null>();
-    for (const orgId of new Set(due.map((row) => row.organization_id))) {
-      floors.set(orgId, await capabilities.getLimit(orgId, 'monitors.min_interval_seconds'));
-    }
+    await Promise.all(
+      [...new Set(due.map((row) => row.organization_id))].map(async (orgId) => {
+        try {
+          floors.set(orgId, await capabilities.getLimit(orgId, 'monitors.min_interval_seconds'));
+        } catch (err) {
+          // A failing lookup must not stall every other organization: that one
+          // is checked by its own interval.
+          console.error(`[MonitorService] Floor lookup failed for organization ${orgId}:`, err);
+          floors.set(orgId, null);
+        }
+      })
+    );
 
     // Filter out monitors whose projects are under maintenance
     const dueFiltered = due.filter(

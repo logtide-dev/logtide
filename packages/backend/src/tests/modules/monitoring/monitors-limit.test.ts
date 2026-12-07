@@ -205,4 +205,23 @@ describe('monitors.min_interval_seconds enforcement', () => {
       .executeTakeFirstOrThrow();
     expect(new Date(status.last_checked_at as Date).getTime()).toBe(checkedAt.getTime());
   });
+  it('keeps checking when the floor lookup fails for one organization', async () => {
+    const ctxB = await createTestContext();
+    const failing = await insertMonitor(ctx, { interval: 30, name: 'Failing org' });
+    const healthy = await insertMonitor(ctxB, { interval: 30, name: 'Healthy org' });
+    const realGetLimit = capabilities.getLimit.bind(capabilities);
+    vi.spyOn(capabilities, 'getLimit').mockImplementation(async (orgId, key) => {
+      if (orgId === ctx.organization.id) throw new Error('resolver down');
+      return realGetLimit(orgId, key);
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const runCheck = vi.spyOn(monitorService, 'runCheck').mockResolvedValue(undefined);
+
+    await monitorService.runAllDueChecks();
+
+    const checked = runCheck.mock.calls.map(([m]) => m.id);
+    expect(checked).toContain(healthy.id);
+    expect(checked).toContain(failing.id);
+    vi.restoreAllMocks();
+  });
 });
