@@ -56,6 +56,11 @@ function importYaml(c: Ctx, t: string, projectId: string | null = null) {
   });
 }
 
+async function pipelineCount(orgId: string) {
+  const rows = await db.selectFrom('log_pipelines').select('id').where('organization_id', '=', orgId).execute();
+  return rows.length;
+}
+
 beforeAll(async () => {
   app = Fastify();
   await app.register(contextPlugin);
@@ -80,6 +85,7 @@ describe('pipelines.max enforcement', () => {
     const res = await create(ctx, token, ctx.project.id);
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body).code).toBe(CODE);
+    expect(await pipelineCount(ctx.organization.id)).toBe(1);
   });
 
   it('allows creation under the limit', async () => {
@@ -112,6 +118,7 @@ describe('pipelines.max enforcement', () => {
     const res = await importYaml(ctx, token, ctx.project.id);
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body).code).toBe(CODE);
+    expect(await pipelineCount(ctx.organization.id)).toBe(1);
   });
 
   it('lets a YAML import replace an existing scope at the limit', async () => {

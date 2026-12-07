@@ -55,6 +55,11 @@ async function insertMap(c: Ctx, release = '1.0.0', fileName = 'app.js.map') {
     .execute();
 }
 
+async function mapCount(orgId: string) {
+  const rows = await db.selectFrom('sourcemaps').select('id').where('organization_id', '=', orgId).execute();
+  return rows.length;
+}
+
 async function setLimit(orgId: string, limit: number) {
   await db
     .insertInto('organization_entitlements')
@@ -96,6 +101,7 @@ describe('sourcemaps.max enforcement', () => {
     const res = await upload(ctx, '1.0.0', 'other.js.map');
     expect(res.statusCode).toBe(403);
     expect(JSON.parse(res.body).code).toBe(CODE);
+    expect(await mapCount(ctx.organization.id)).toBe(1);
   });
 
   it('accepts a re-upload of the same release and file name at the limit', async () => {
