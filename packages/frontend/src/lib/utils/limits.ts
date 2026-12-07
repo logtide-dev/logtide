@@ -14,6 +14,8 @@ export interface UserOrganizationLimits {
   blockedBy: 'owned' | 'monthly' | null;
 }
 
+import { canShowUpgradeCta } from './upgrade-cta';
+
 const n = (value: number) => value.toLocaleString('en-US');
 const plural = (count: number, noun: string) => (count === 1 ? noun : `${noun}s`);
 
@@ -35,13 +37,33 @@ export function projectLimitMessage(limit: number, canManage: boolean): string {
     : `${reached} Ask an owner or admin of the organization to raise it.`;
 }
 
-/** Why a new uptime monitor cannot be created. Empty when there is no limit. */
-export function monitorLimitMessage(limit: number | null | undefined, canManage: boolean): string {
+/**
+ * Why a new uptime monitor cannot be created. Empty when there is no limit.
+ * Same wording rule as capabilityErrorMessage: upgrade only where there is an
+ * upgrade page and the viewer may use it.
+ */
+export function monitorLimitMessage(
+  limit: number | null | undefined,
+  canManage: boolean,
+  upgradeEnabled: boolean,
+): string {
   if (limit === null || limit === undefined) return '';
   const reached = `This organization has reached its limit of ${n(limit)} uptime ${plural(limit, 'monitor')}.`;
-  return canManage
-    ? `${reached} Delete a monitor or raise the limit to create another one.`
-    : `${reached} Ask an owner or admin of the organization to raise it.`;
+  if (!canManage) return `${reached} Ask an owner or admin of the organization.`;
+  return canShowUpgradeCta(upgradeEnabled, 'admin')
+    ? `${reached} Upgrade the plan or remove one to continue.`
+    : `${reached} Remove one or raise the limit to continue.`;
+}
+
+/** What the uptime page must fetch for an organization, given its monitors.max. */
+export function monitorUsagePlan(limit: number | null | undefined): {
+  loadUsage: boolean;
+  reloadOnChanged: boolean;
+} {
+  // Without a monitor limit the usage API (about 25 queries) tells the page
+  // nothing, and a change of the list needs no refresh of it either.
+  const capped = limit !== null && limit !== undefined;
+  return { loadUsage: capped, reloadOnChanged: capped };
 }
 
 /** Where the user stands against their organization limits. Empty when none applies. */

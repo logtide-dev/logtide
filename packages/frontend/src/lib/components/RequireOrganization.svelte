@@ -7,6 +7,7 @@
   import { currentOrganization, organizationStore } from '$lib/stores/organization';
   import { OrganizationsAPI } from '$lib/api/organizations';
   import { authAPI } from '$lib/api/auth';
+  import { rememberUpgradeAvailability } from '$lib/utils/upgrade-availability';
   import Button from '$lib/components/ui/button/button.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageSkeleton from '$lib/components/shell/PageSkeleton.svelte';
@@ -42,6 +43,7 @@
     // Check auth-free mode first
     try {
       const config = await authAPI.getAuthConfig();
+      rememberUpgradeAvailability(config);
 
       if (config.authMode === 'none') {
         // Auth-free mode: get user from backend without token

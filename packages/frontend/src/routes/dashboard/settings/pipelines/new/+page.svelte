@@ -2,6 +2,7 @@
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { toastStore } from '$lib/stores/toast';
@@ -83,7 +84,7 @@
       toastStore.success('Pipeline created');
       goto('/dashboard/settings/pipelines');
     } catch (e) {
-      toastStore.error(describeApiError(e, viewerCanManageOrg(), 'Could not create pipeline'));
+      toastStore.error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not create pipeline'));
     } finally {
       saving = false;
     }
@@ -98,7 +99,7 @@
       importDialogOpen = false;
       goto('/dashboard/settings/pipelines');
     } catch (e) {
-      toastStore.error(describeApiError(e, viewerCanManageOrg(), 'Could not import pipeline'));
+      toastStore.error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not import pipeline'));
     } finally {
       importing = false;
     }

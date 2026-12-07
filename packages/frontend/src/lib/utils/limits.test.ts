@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   monitorLimitMessage,
+  monitorUsagePlan,
   isAtLimit,
   organizationLimitLines,
   organizationLimitMessage,
@@ -69,20 +70,30 @@ describe('limits copy', () => {
     ).toContain('You already created 3 organizations this month');
   });
 
-  it('monitorLimitMessage tells owners and admins how to continue', () => {
-    expect(monitorLimitMessage(5, true)).toBe(
-      'This organization has reached its limit of 5 uptime monitors. Delete a monitor or raise the limit to create another one.',
+  it('monitorLimitMessage follows the upgrade rule', () => {
+    expect(monitorLimitMessage(5, true, true)).toBe(
+      'This organization has reached its limit of 5 uptime monitors. Upgrade the plan or remove one to continue.',
     );
-    expect(monitorLimitMessage(1000, false)).toBe(
-      'This organization has reached its limit of 1,000 uptime monitors. Ask an owner or admin of the organization to raise it.',
+    expect(monitorLimitMessage(5, true, false)).toBe(
+      'This organization has reached its limit of 5 uptime monitors. Remove one or raise the limit to continue.',
     );
-    expect(monitorLimitMessage(1, true)).toContain('limit of 1 uptime monitor.');
+    expect(monitorLimitMessage(1000, false, true)).toBe(
+      'This organization has reached its limit of 1,000 uptime monitors. Ask an owner or admin of the organization.',
+    );
+    expect(monitorLimitMessage(1, true, false)).toContain('limit of 1 uptime monitor.');
   });
 
   it('monitorLimitMessage handles a limit of 0 and no limit', () => {
-    expect(monitorLimitMessage(0, false)).toBe(
-      'This organization has reached its limit of 0 uptime monitors. Ask an owner or admin of the organization to raise it.',
+    expect(monitorLimitMessage(0, false, false)).toBe(
+      'This organization has reached its limit of 0 uptime monitors. Ask an owner or admin of the organization.',
     );
-    expect(monitorLimitMessage(null, true)).toBe('');
+    expect(monitorLimitMessage(null, true, true)).toBe('');
+  });
+
+  it('monitorUsagePlan fetches usage only when monitors.max is set', () => {
+    expect(monitorUsagePlan(null)).toEqual({ loadUsage: false, reloadOnChanged: false });
+    expect(monitorUsagePlan(undefined)).toEqual({ loadUsage: false, reloadOnChanged: false });
+    expect(monitorUsagePlan(0)).toEqual({ loadUsage: true, reloadOnChanged: true });
+    expect(monitorUsagePlan(5)).toEqual({ loadUsage: true, reloadOnChanged: true });
   });
 });

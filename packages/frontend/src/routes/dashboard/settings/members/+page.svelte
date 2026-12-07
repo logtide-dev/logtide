@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { toastStore } from '$lib/stores/toast';
@@ -137,7 +138,7 @@
     try {
       result = await api.inviteUser(currentOrg.id, data);
     } catch (e) {
-      throw new Error(describeApiError(e, viewerCanManageOrg(), 'Could not send the invitation'));
+      throw new Error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not send the invitation'));
     }
 
     await Promise.all([loadMembers(), loadInvitations()]);
@@ -168,7 +169,7 @@
       toastStore.success('Invitation email resent');
       await loadInvitations();
     } catch (e) {
-      const errorMsg = describeApiError(e, viewerCanManageOrg(), 'Failed to resend invitation');
+      const errorMsg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Failed to resend invitation');
       toastStore.error(errorMsg);
     }
   }

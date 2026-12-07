@@ -38,6 +38,7 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import { organizationStore } from '$lib/stores/organization';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { projectsAPI } from '$lib/api/projects';
@@ -326,7 +327,7 @@
       editDialogOpen = false;
       await loadRules();
     } catch (e) {
-      const msg = describeApiError(e, viewerCanManageOrg(), 'Could not save rule');
+      const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not save rule');
       toastStore.error(msg);
     } finally {
       saving = false;
@@ -364,7 +365,7 @@
       }
       toastStore.success(!rule.enabled ? `${rule.displayName} enabled` : `${rule.displayName} disabled`);
     } catch (e) {
-      const msg = describeApiError(e, viewerCanManageOrg(), 'Could not update rule');
+      const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update rule');
       toastStore.error(msg);
     }
   }
@@ -382,7 +383,7 @@
       }
       toastStore.success(`${rule.displayName} set to ${newAction}`);
     } catch (e) {
-      const msg = describeApiError(e, viewerCanManageOrg(), 'Could not update action');
+      const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update action');
       toastStore.error(msg);
     }
   }

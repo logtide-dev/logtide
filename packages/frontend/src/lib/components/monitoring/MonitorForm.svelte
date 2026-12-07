@@ -12,6 +12,7 @@
   } from '$lib/api/monitoring';
   import { logsAPI } from '$lib/api/logs';
   import { capabilitiesStore } from '$lib/stores/capabilities';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
@@ -187,7 +188,7 @@
       open = false;
       onSaved(saved);
     } catch (err) {
-      toastStore.error(describeApiError(err, canManage, 'Could not save the monitor'));
+      toastStore.error(describeApiError(err, canManage, instanceUpgradeEnabled(), 'Could not save the monitor'));
     } finally {
       submitting = false;
     }

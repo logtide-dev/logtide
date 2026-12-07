@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { toastStore } from '$lib/stores/toast';
@@ -210,7 +211,7 @@
       editDialogOpen = false;
       await loadPatterns();
     } catch (e) {
-      const errorMsg = describeApiError(e, viewerCanManageOrg(), 'Could not save pattern');
+      const errorMsg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not save pattern');
       toastStore.error(errorMsg);
     } finally {
       saving = false;

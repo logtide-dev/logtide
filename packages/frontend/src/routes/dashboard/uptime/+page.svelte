@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { currentOrganization } from '$lib/stores/organization';
@@ -8,7 +8,9 @@
   import { monitoringStore, monitors, monitorsLoading, monitorsError } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
   import { capabilitiesStore } from '$lib/stores/capabilities';
-  import { isAtLimit, monitorLimitMessage } from '$lib/utils/limits';
+  import { isAtLimit, monitorLimitMessage, monitorUsagePlan } from '$lib/utils/limits';
+  import { instanceUpgradeEnabled, loadUpgradeAvailability } from '$lib/utils/upgrade-availability';
+  import UpgradeButton from '$lib/components/UpgradeButton.svelte';
   import { getCapabilityUsage } from '$lib/api/usage';
   import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Gauge from '@lucide/svelte/icons/gauge';
@@ -45,7 +47,15 @@
   let monitorUsage = $state<{ current: number; limit: number | null }>({ current: 0, limit: null });
   const atMonitorLimit = $derived(isAtLimit(monitorUsage.current, monitorUsage.limit));
   const canManageOrg = $derived(org?.role === 'owner' || org?.role === 'admin');
-  const monitorLimitNotice = $derived(monitorLimitMessage(monitorUsage.limit, canManageOrg));
+  let upgradeAvailable = $state(false);
+  onMount(() => {
+    void loadUpgradeAvailability().then(() => (upgradeAvailable = instanceUpgradeEnabled()));
+  });
+  const monitorLimitNotice = $derived(
+    monitorLimitMessage(monitorUsage.limit, canManageOrg, upgradeAvailable)
+  );
+  // The usage API is only worth its cost for an organization with a monitor limit.
+  let usagePlan = $state(monitorUsagePlan(null));
 
   async function loadMonitorUsage(orgId: string) {
     try {
@@ -62,11 +72,16 @@
     const orgId = org?.id;
     if (!orgId) return;
     monitorUsage = { current: 0, limit: null };
-    untrack(() => {
-      capabilitiesStore.load(orgId);
-      void loadMonitorUsage(orgId);
-    });
+    usagePlan = monitorUsagePlan(null);
+    untrack(() => void loadCapabilities(orgId));
   });
+
+  async function loadCapabilities(orgId: string) {
+    await capabilitiesStore.load(orgId);
+    if (untrack(() => org?.id) !== orgId) return;
+    usagePlan = monitorUsagePlan(capabilitiesStore.limitOf('monitors.max', orgId));
+    if (usagePlan.loadUsage) await loadMonitorUsage(orgId);
+  }
 
   let projects = $state<Project[]>([]);
   let projectsLoaded = $state(false);
@@ -167,7 +182,7 @@
 
   function reloadMonitors() {
     if (org && projectId) monitoringStore.load(org.id, projectId);
-    if (org) void loadMonitorUsage(org.id);
+    if (org && usagePlan.loadUsage) void loadMonitorUsage(org.id);
   }
 
 
@@ -259,12 +274,15 @@
             <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
               <span>{monitorLimitNotice}</span>
               {#if canManageOrg}
-                <a
-                  href="/dashboard/settings/usage"
-                  class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
-                >
-                  View plan and usage
-                </a>
+                <span class="flex items-center gap-3">
+                  <UpgradeButton canManage={canManageOrg} />
+                  <a
+                    href="/dashboard/settings/usage"
+                    class="text-sm font-medium underline underline-offset-4 hover:text-foreground"
+                  >
+                    View plan and usage
+                  </a>
+                </span>
               {/if}
             </div>
           </AlertDescription>
@@ -281,7 +299,9 @@
           bind:q={() => urlState.q, (v) => navigate(writeUptimeUrl(page.url, { q: v }), true)}
           onEdit={openEdit}
           onDuplicate={openDuplicate}
-          onChanged={reloadMonitors}
+          onChanged={() => {
+            if (usagePlan.reloadOnChanged) reloadMonitors();
+          }}
           onCreate={openCreate}
         />
       {/if}

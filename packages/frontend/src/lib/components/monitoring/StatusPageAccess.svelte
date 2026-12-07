@@ -3,6 +3,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
   import { toastStore } from '$lib/stores/toast';
+  import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
   import { describeApiError } from '$lib/utils/capability-error';
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -53,7 +54,7 @@
       toastStore.success(`Status page set to ${label.toLowerCase()}`);
       if (visibility !== 'password') password = '';
     } catch (err) {
-      toastStore.error(describeApiError(err, viewerCanManageOrg(), 'Could not update the status page'));
+      toastStore.error(describeApiError(err, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update the status page'));
     } finally {
       saving = false;
     }
@@ -70,7 +71,7 @@
       toastStore.success('Password updated');
       password = '';
     } catch (err) {
-      toastStore.error(describeApiError(err, viewerCanManageOrg(), 'Could not update the password'));
+      toastStore.error(describeApiError(err, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update the password'));
     } finally {
       saving = false;
     }

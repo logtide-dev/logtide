@@ -3,6 +3,8 @@
  * `code: "capability.<key>.<reason>"`) into a sentence the user can act on.
  */
 
+import { canShowUpgradeCta } from './upgrade-cta';
+
 const LABELS: Record<string, string> = {
   'monitors.max': 'uptime monitors',
   'status_pages.max': 'status pages',
@@ -20,28 +22,34 @@ const CODE = /^capability\.(.+)\.(limit_reached|denied|below_minimum)$/;
 
 const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** Null unless the body carries a capability denial code. */
+/**
+ * Null unless the body carries a capability denial code. `upgradeEnabled` says
+ * whether the instance has an upgrade page; the hint to upgrade is only given
+ * to owners and admins of an instance that has one.
+ */
 export function capabilityErrorMessage(
   body: { code?: string } | null | undefined,
   canManage: boolean,
+  upgradeEnabled: boolean,
 ): string | null {
   const match = typeof body?.code === 'string' ? CODE.exec(body.code) : null;
   if (!match) return null;
   const [, key, reason] = match;
+  const withUpgrade = canShowUpgradeCta(upgradeEnabled, canManage ? 'admin' : null);
+  const ask = ' Ask an owner or admin of the organization.';
 
-  let sentence: string;
   if (reason === 'limit_reached') {
-    sentence = `This organization has reached its limit for ${LABELS[key] ?? 'this resource'}.`;
-  } else if (reason === 'denied') {
-    sentence = `${upperFirst(LABELS[key] ?? 'this feature')} is not included in this organization's plan.`;
-  } else {
-    sentence = "This check interval is shorter than this organization's plan allows.";
+    const sentence = `This organization has reached its limit for ${LABELS[key] ?? 'this resource'}.`;
+    if (!canManage) return sentence + ask;
+    return sentence + (withUpgrade ? ' Upgrade the plan or remove one to continue.' : ' Remove one or raise the limit to continue.');
   }
-
-  if (!canManage) return `${sentence} Ask an owner or admin of the organization.`;
-  return reason === 'limit_reached'
-    ? `${sentence} Upgrade the plan or remove one to continue.`
-    : `${sentence} Upgrade the plan to use it.`;
+  if (reason === 'denied') {
+    const sentence = `${upperFirst(LABELS[key] ?? 'this feature')} is not included in this organization's plan.`;
+    if (!canManage) return sentence + ask;
+    return sentence + (withUpgrade ? ' Upgrade the plan to use it.' : ' Ask the administrator of this LogTide instance to enable it.');
+  }
+  const sentence = "This check interval is shorter than this organization's plan allows.";
+  return sentence + (withUpgrade ? ' Choose a longer interval or upgrade the plan.' : ' Choose a longer interval.');
 }
 
 export type CodedError = Error & { code?: string; status?: number };
@@ -60,7 +68,12 @@ export function apiErrorWithCode(
 }
 
 /** What to show for a caught error: the capability sentence when it is a denial, else its message. */
-export function describeApiError(err: unknown, canManage: boolean, fallback: string): string {
+export function describeApiError(
+  err: unknown,
+  canManage: boolean,
+  upgradeEnabled: boolean,
+  fallback: string,
+): string {
   if (!(err instanceof Error)) return fallback;
-  return capabilityErrorMessage(err as CodedError, canManage) ?? err.message;
+  return capabilityErrorMessage(err as CodedError, canManage, upgradeEnabled) ?? err.message;
 }
