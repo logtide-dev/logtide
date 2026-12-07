@@ -2,15 +2,26 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
+  listCapabilities: vi.fn(),
+  getAuthConfig: vi.fn(),
   getSessionEvents: vi.fn(),
 }));
 
+vi.mock('$lib/api/capabilities', () => ({ listCapabilities: h.listCapabilities }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getAuthConfig: h.getAuthConfig } }));
+vi.mock('$lib/api/organizations', () => ({ organizationsAPI: { createUpgradeHandoff: vi.fn() } }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/stores/organization', async () => {
+  const { writable } = await import('svelte/store');
+  return { currentOrganization: writable({ id: 'org1', name: 'Org' }) };
+});
 vi.mock('$app/environment', () => ({ browser: true, dev: false, building: false }));
 vi.mock('$lib/api/sessions', () => ({
   sessionsAPI: { getSessionEvents: h.getSessionEvents },
 }));
 
 import { page } from '$app/state';
+import { capabilitiesStore } from '$lib/stores/capabilities';
 import SessionPage from './+page.svelte';
 
 function visit(sessionId: string, search = '?project=p1') {
@@ -34,6 +45,9 @@ const WINDOW = { from: '2026-01-01T10:00:00.000Z', to: '2026-01-01T10:05:00.000Z
 
 beforeEach(() => {
   vi.clearAllMocks();
+  capabilitiesStore.reset();
+  h.listCapabilities.mockResolvedValue({});
+  h.getAuthConfig.mockResolvedValue({});
   visit('sess-1');
   h.getSessionEvents.mockResolvedValue({
     events: [ev('e1', { traceId: 'trace-abc' })],
@@ -134,5 +148,12 @@ describe('session detail page', () => {
       'href',
       '/dashboard/sessions?project=p1',
     );
+  });
+
+  it('renders the locked panel and skips its request when sessions.enabled is off', async () => {
+    h.listCapabilities.mockResolvedValue({ 'sessions.enabled': { kind: 'boolean', enabled: false } });
+    render(SessionPage);
+    expect(await screen.findByTestId('feature-locked')).toBeInTheDocument();
+    expect(h.getSessionEvents).not.toHaveBeenCalled();
   });
 });

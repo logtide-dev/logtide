@@ -72,3 +72,33 @@ describe('capabilitiesStore', () => {
     expect(listCapabilities).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('capabilitiesStore settled flag', () => {
+  beforeEach(() => {
+    listCapabilities.mockReset();
+    capabilitiesStore.reset();
+  });
+
+  it('is false before load, true after success and after failure', async () => {
+    let seen: boolean[] = [];
+    const unsub = capabilitiesStore.subscribe((s) => seen.push(s.settled));
+    expect(seen.at(-1)).toBe(false);
+    listCapabilities.mockResolvedValueOnce({});
+    await capabilitiesStore.load('org-1');
+    expect(seen.at(-1)).toBe(true);
+    listCapabilities.mockRejectedValueOnce(new Error('boom'));
+    const p = capabilitiesStore.load('org-2');
+    expect(seen.at(-1)).toBe(false);
+    await p;
+    expect(seen.at(-1)).toBe(true);
+    unsub();
+  });
+
+  it('survives a synchronous throw from the api', async () => {
+    listCapabilities.mockImplementationOnce(() => {
+      throw new Error('sync');
+    });
+    await capabilitiesStore.load('org-1');
+    expect(capabilitiesStore.isEnabled('errors.enabled')).toBe(true);
+  });
+});

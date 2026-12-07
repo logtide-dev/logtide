@@ -10,10 +10,12 @@ interface CapabilitiesState {
   orgId: string | null;
   capabilities: CapabilityMap;
   loaded: boolean;
+  /** True once the load for this organization finished, successfully or not. */
+  settled: boolean;
 }
 
 function initial(): CapabilitiesState {
-  return { orgId: null, capabilities: {}, loaded: false };
+  return { orgId: null, capabilities: {}, loaded: false, settled: false };
 }
 
 function createCapabilitiesStore() {
@@ -28,19 +30,22 @@ function createCapabilitiesStore() {
     if (inflight && inflight.orgId === organizationId) return inflight.promise;
 
     const myId = ++loadId;
-    state.set({ orgId: organizationId, capabilities: {}, loaded: false });
+    state.set({ orgId: organizationId, capabilities: {}, loaded: false, settled: false });
 
-    const promise = (async () => {
+    const promise: Promise<void> = (async () => {
       try {
         const capabilities = await listCapabilities(organizationId);
         if (myId !== loadId) return;
-        state.set({ orgId: organizationId, capabilities, loaded: true });
+        state.set({ orgId: organizationId, capabilities, loaded: true, settled: true });
       } catch {
         // Not loaded: the UI stays unrestricted and a later load retries.
-      } finally {
-        if (inflight?.promise === promise) inflight = null;
+        if (myId === loadId) {
+          state.set({ orgId: organizationId, capabilities: {}, loaded: false, settled: true });
+        }
       }
-    })();
+    })().finally(() => {
+      if (inflight?.promise === promise) inflight = null;
+    });
     inflight = { orgId: organizationId, promise };
     return promise;
   }
