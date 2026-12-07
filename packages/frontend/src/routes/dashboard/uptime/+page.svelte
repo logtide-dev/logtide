@@ -8,8 +8,8 @@
   import { monitoringStore, monitors, monitorsLoading, monitorsError } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
   import { capabilitiesStore } from '$lib/stores/capabilities';
-  import { isAtLimit } from '$lib/utils/limits';
-  import { capabilityErrorMessage } from '$lib/utils/capability-error';
+  import { isAtLimit, monitorLimitMessage } from '$lib/utils/limits';
+  import { getCapabilityUsage } from '$lib/api/usage';
   import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Gauge from '@lucide/svelte/icons/gauge';
   import type { Monitor } from '$lib/api/monitoring';
@@ -40,20 +40,32 @@
   const loading = $derived($monitorsLoading);
   const error = $derived($monitorsError);
 
-  // The organization's monitors.max limit. Reading the store value keeps this reactive.
-  const monitorLimit = $derived.by(() => {
-    $capabilitiesStore;
-    return capabilitiesStore.limitOf('monitors.max');
-  });
-  const atMonitorLimit = $derived(isAtLimit(monitorList.length, monitorLimit));
+  // monitors.max counts the whole organization, not the project in view, so both
+  // numbers come from the usage API (like projects.max on the projects page).
+  let monitorUsage = $state<{ current: number; limit: number | null }>({ current: 0, limit: null });
+  const atMonitorLimit = $derived(isAtLimit(monitorUsage.current, monitorUsage.limit));
   const canManageOrg = $derived(org?.role === 'owner' || org?.role === 'admin');
-  const monitorLimitNotice = $derived(
-    capabilityErrorMessage({ code: 'capability.monitors.max.limit_reached' }, canManageOrg) ?? '',
-  );
+  const monitorLimitNotice = $derived(monitorLimitMessage(monitorUsage.limit, canManageOrg));
+
+  async function loadMonitorUsage(orgId: string) {
+    try {
+      const res = await getCapabilityUsage(orgId);
+      if (untrack(() => org?.id) !== orgId) return;
+      const cap = res?.capabilities?.find((c) => c.capability === 'monitors.max');
+      monitorUsage = { current: cap?.current ?? 0, limit: cap?.limit ?? null };
+    } catch {
+      if (untrack(() => org?.id) === orgId) monitorUsage = { current: 0, limit: null };
+    }
+  }
 
   $effect(() => {
     const orgId = org?.id;
-    if (orgId) untrack(() => capabilitiesStore.load(orgId));
+    if (!orgId) return;
+    monitorUsage = { current: 0, limit: null };
+    untrack(() => {
+      capabilitiesStore.load(orgId);
+      void loadMonitorUsage(orgId);
+    });
   });
 
   let projects = $state<Project[]>([]);
@@ -155,6 +167,7 @@
 
   function reloadMonitors() {
     if (org && projectId) monitoringStore.load(org.id, projectId);
+    if (org) void loadMonitorUsage(org.id);
   }
 
 
@@ -268,7 +281,7 @@
           bind:q={() => urlState.q, (v) => navigate(writeUptimeUrl(page.url, { q: v }), true)}
           onEdit={openEdit}
           onDuplicate={openDuplicate}
-          onChanged={() => {}}
+          onChanged={reloadMonitors}
           onCreate={openCreate}
         />
       {/if}

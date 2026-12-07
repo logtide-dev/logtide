@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  monitorLimitMessage,
   isAtLimit,
   organizationLimitLines,
   organizationLimitMessage,
@@ -66,5 +67,22 @@ describe('limits copy', () => {
     expect(
       organizationLimitMessage(limits({ createdThisMonth: 3, canCreate: false, blockedBy: 'monthly' })),
     ).toContain('You already created 3 organizations this month');
+  });
+
+  it('monitorLimitMessage tells owners and admins how to continue', () => {
+    expect(monitorLimitMessage(5, true)).toBe(
+      'This organization has reached its limit of 5 uptime monitors. Delete a monitor or raise the limit to create another one.',
+    );
+    expect(monitorLimitMessage(1000, false)).toBe(
+      'This organization has reached its limit of 1,000 uptime monitors. Ask an owner or admin of the organization to raise it.',
+    );
+    expect(monitorLimitMessage(1, true)).toContain('limit of 1 uptime monitor.');
+  });
+
+  it('monitorLimitMessage handles a limit of 0 and no limit', () => {
+    expect(monitorLimitMessage(0, false)).toBe(
+      'This organization has reached its limit of 0 uptime monitors. Ask an owner or admin of the organization to raise it.',
+    );
+    expect(monitorLimitMessage(null, true)).toBe('');
   });
 });

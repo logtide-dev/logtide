@@ -35,6 +35,15 @@ export function projectLimitMessage(limit: number, canManage: boolean): string {
     : `${reached} Ask an owner or admin of the organization to raise it.`;
 }
 
+/** Why a new uptime monitor cannot be created. Empty when there is no limit. */
+export function monitorLimitMessage(limit: number | null | undefined, canManage: boolean): string {
+  if (limit === null || limit === undefined) return '';
+  const reached = `This organization has reached its limit of ${n(limit)} uptime ${plural(limit, 'monitor')}.`;
+  return canManage
+    ? `${reached} Delete a monitor or raise the limit to create another one.`
+    : `${reached} Ask an owner or admin of the organization to raise it.`;
+}
+
 /** Where the user stands against their organization limits. Empty when none applies. */
 export function organizationLimitLines(limits: UserOrganizationLimits | null): string[] {
   if (!limits) return [];
