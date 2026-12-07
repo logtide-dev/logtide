@@ -225,6 +225,20 @@ export class PiiMaskingService {
     return results;
   }
 
+  /**
+   * Custom rules of an organization: every row that is not a `builtin` row
+   * (a `builtin` row is only the organization's setting for a shipped rule).
+   */
+  async countCustomRules(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('pii_masking_rules')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .where('pattern_type', '!=', 'builtin')
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
   async createRule(
     organizationId: string,
     input: PiiRuleInput

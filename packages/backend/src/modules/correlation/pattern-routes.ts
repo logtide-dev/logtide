@@ -15,6 +15,9 @@ import { patternRegistry } from './pattern-registry.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import isSafeRegex from 'safe-regex2';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -315,20 +318,33 @@ export default async function patternRoutes(fastify: FastifyInstance) {
         }
 
         // Insert new pattern
-        const newPattern = await db
-          .insertInto('identifier_patterns')
-          .values({
-            organization_id: organizationId,
-            name,
-            display_name: displayName,
-            description: description || null,
-            pattern,
-            field_names: fieldNames || [],
-            enabled: enabled ?? true,
-            priority: priority ?? 50,
-          })
-          .returningAll()
-          .executeTakeFirstOrThrow();
+        const newPattern = await withLimitLock(
+          organizationId,
+          'correlation.max_custom_patterns',
+          async () => {
+            await context.runAsSystem('patterns:create-limit-check', async () => {
+              await context.with({ organizationId }, async () => {
+                const count = await patternRegistry.countCustomPatterns(organizationId);
+                await assertWithinLimit('correlation.max_custom_patterns', count);
+              });
+            });
+
+            return db
+              .insertInto('identifier_patterns')
+              .values({
+                organization_id: organizationId,
+                name,
+                display_name: displayName,
+                description: description || null,
+                pattern,
+                field_names: fieldNames || [],
+                enabled: enabled ?? true,
+                priority: priority ?? 50,
+              })
+              .returningAll()
+              .executeTakeFirstOrThrow();
+          }
+        );
 
         // Invalidate cache for this organization
         patternRegistry.invalidateCache(organizationId);
@@ -350,6 +366,7 @@ export default async function patternRoutes(fastify: FastifyInstance) {
           },
         });
       } catch (error) {
+        if (error instanceof CapabilityError) throw error;
         console.error('[Patterns] Error creating pattern:', error);
         return reply.status(500).send({
           success: false,

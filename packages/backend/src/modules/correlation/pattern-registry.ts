@@ -200,6 +200,19 @@ export class IdentifierPatternRegistry {
   }
 
   /**
+   * Number of custom patterns of an organization, enabled or not. The default
+   * patterns shipped with the product are not stored and not counted.
+   */
+  async countCustomPatterns(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('identifier_patterns')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /**
    * Load custom patterns from database for an organization
    */
   private async loadCustomPatterns(organizationId: string): Promise<CustomPattern[]> {

@@ -26,6 +26,7 @@ describe('getCapabilityUsage', () => {
       [
         'alerts.max_rules',
         'apikeys.max',
+        'correlation.max_custom_patterns',
         'dashboards.max_custom',
         'ingestion.max_bytes_monthly',
         'ingestion.max_events_monthly',
@@ -33,6 +34,7 @@ describe('getCapabilityUsage', () => {
         'members.max',
         'monitors.max',
         'notifications.max_channels',
+        'pii.max_custom_rules',
         'pipelines.max',
         'projects.max',
         'saved_searches.max_per_org',

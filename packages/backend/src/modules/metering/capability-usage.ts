@@ -19,6 +19,8 @@ import { notificationChannelsService } from '../notification-channels/service.js
 import { pipelineService } from '../log-pipeline/service.js';
 import { sourceMapsService } from '../sourcemaps/index.js';
 import { SigmaService } from '../sigma/service.js';
+import { piiMaskingService } from '../pii-masking/service.js';
+import { patternRegistry } from '../correlation/pattern-registry.js';
 import { readQuotaUsage } from '../../capabilities/quota-usage.js';
 
 const sigmaService = new SigmaService();
@@ -54,6 +56,8 @@ const LIMIT_COUNTERS: Partial<
   'pipelines.max': (o) => pipelineService.countForOrg(o),
   'sourcemaps.max': (o) => sourceMapsService.countForOrg(o),
   'members.max': (o) => invitationsService.countSeats(o),
+  'pii.max_custom_rules': (o) => piiMaskingService.countCustomRules(o),
+  'correlation.max_custom_patterns': (o) => patternRegistry.countCustomPatterns(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };
 
