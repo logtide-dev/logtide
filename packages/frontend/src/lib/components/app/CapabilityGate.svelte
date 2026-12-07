@@ -28,7 +28,7 @@
   // known, so a locked area never fires its data requests.
   const ready = $derived(!!org && caps.orgId === org.id && caps.settled);
   const locked = $derived(
-    ready && !capabilitiesStore.isEnabled(capability)
+    ready && !!org && !capabilitiesStore.isEnabled(capability, org.id)
   );
 </script>
 

@@ -90,7 +90,7 @@
     untrack(() => {
       touched.clear();
       errors = {};
-      intervalFloor = capabilitiesStore.limitOf('monitors.min_interval_seconds');
+      intervalFloor = capabilitiesStore.limitOf('monitors.min_interval_seconds', orgId);
       selectedProjectId = source && currentMode !== 'create' ? source.projectId : projectId;
       values =
         source && currentMode !== 'create'

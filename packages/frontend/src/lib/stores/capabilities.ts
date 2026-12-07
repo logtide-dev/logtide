@@ -50,16 +50,26 @@ function createCapabilitiesStore() {
     return promise;
   }
 
-  /** The limit of a capability, or null when unlimited, unknown or not loaded. */
-  function limitOf(key: string): number | null {
-    const entry = get(state).capabilities[key];
+  /** The loaded capability entry, only when the settled state belongs to this organization. */
+  function entryOf(key: string, organizationId: string) {
+    const s = get(state);
+    if (s.orgId !== organizationId || !s.settled) return undefined;
+    return s.capabilities[key];
+  }
+
+  /**
+   * The limit of a capability, or null when unlimited, unknown, not loaded, or
+   * loaded for another organization.
+   */
+  function limitOf(key: string, organizationId: string): number | null {
+    const entry = entryOf(key, organizationId);
     if (!entry || entry.kind === 'boolean') return null;
     return entry.limit;
   }
 
   /** False only when a loaded boolean capability is switched off. */
-  function isEnabled(key: string): boolean {
-    const entry = get(state).capabilities[key];
+  function isEnabled(key: string, organizationId: string): boolean {
+    const entry = entryOf(key, organizationId);
     return !entry || entry.kind !== 'boolean' || entry.enabled;
   }
 

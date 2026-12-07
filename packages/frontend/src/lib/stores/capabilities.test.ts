@@ -12,8 +12,8 @@ describe('capabilitiesStore', () => {
   });
 
   it('treats everything as enabled before load', () => {
-    expect(capabilitiesStore.isEnabled('errors.enabled')).toBe(true);
-    expect(capabilitiesStore.limitOf('monitors.max')).toBeNull();
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-1')).toBe(true);
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-1')).toBeNull();
   });
 
   it('reads booleans and limits after load', async () => {
@@ -24,12 +24,12 @@ describe('capabilitiesStore', () => {
       'members.max': { kind: 'limit', limit: null },
     });
     await capabilitiesStore.load('org-1');
-    expect(capabilitiesStore.isEnabled('errors.enabled')).toBe(false);
-    expect(capabilitiesStore.isEnabled('sessions.enabled')).toBe(true);
-    expect(capabilitiesStore.isEnabled('web_vitals.enabled')).toBe(true);
-    expect(capabilitiesStore.limitOf('monitors.max')).toBe(5);
-    expect(capabilitiesStore.limitOf('members.max')).toBeNull();
-    expect(capabilitiesStore.limitOf('unknown.key')).toBeNull();
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-1')).toBe(false);
+    expect(capabilitiesStore.isEnabled('sessions.enabled', 'org-1')).toBe(true);
+    expect(capabilitiesStore.isEnabled('web_vitals.enabled', 'org-1')).toBe(true);
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-1')).toBe(5);
+    expect(capabilitiesStore.limitOf('members.max', 'org-1')).toBeNull();
+    expect(capabilitiesStore.limitOf('unknown.key', 'org-1')).toBeNull();
   });
 
   it('fetches once per organization', async () => {
@@ -47,10 +47,10 @@ describe('capabilitiesStore', () => {
     let resolveB!: (v: unknown) => void;
     listCapabilities.mockImplementationOnce(() => new Promise((r) => (resolveB = r)));
     const b = capabilitiesStore.load('org-2');
-    expect(capabilitiesStore.limitOf('monitors.max')).toBeNull();
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-2')).toBeNull();
     resolveB({ 'monitors.max': { kind: 'limit', limit: 9 } });
     await b;
-    expect(capabilitiesStore.limitOf('monitors.max')).toBe(9);
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-2')).toBe(9);
   });
 
   it('ignores a stale response and retries after a failure', async () => {
@@ -61,12 +61,12 @@ describe('capabilitiesStore', () => {
     await capabilitiesStore.load('org-b');
     resolveA({ 'monitors.max': { kind: 'limit', limit: 99 } });
     await a;
-    expect(capabilitiesStore.limitOf('monitors.max')).toBe(2);
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-b')).toBe(2);
 
     capabilitiesStore.reset();
     listCapabilities.mockRejectedValueOnce(new Error('boom'));
     await capabilitiesStore.load('org-c');
-    expect(capabilitiesStore.isEnabled('errors.enabled')).toBe(true);
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-c')).toBe(true);
     listCapabilities.mockResolvedValueOnce({});
     await capabilitiesStore.load('org-c');
     expect(listCapabilities).toHaveBeenCalledTimes(4);
@@ -99,6 +99,18 @@ describe('capabilitiesStore settled flag', () => {
       throw new Error('sync');
     });
     await capabilitiesStore.load('org-1');
-    expect(capabilitiesStore.isEnabled('errors.enabled')).toBe(true);
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-1')).toBe(true);
+  });
+
+  it('answers unrestricted for an organization other than the loaded one', async () => {
+    listCapabilities.mockResolvedValue({
+      'errors.enabled': { kind: 'boolean', enabled: false },
+      'monitors.max': { kind: 'limit', limit: 5 },
+    });
+    await capabilitiesStore.load('org-1');
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-1')).toBe(5);
+    expect(capabilitiesStore.limitOf('monitors.max', 'org-2')).toBeNull();
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-1')).toBe(false);
+    expect(capabilitiesStore.isEnabled('errors.enabled', 'org-2')).toBe(true);
   });
 });
