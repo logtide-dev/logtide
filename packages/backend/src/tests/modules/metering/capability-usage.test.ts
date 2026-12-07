@@ -36,6 +36,7 @@ describe('getCapabilityUsage', () => {
         'saved_searches.max_per_org',
         'sigma.max_active_rules',
         'status_page.subscribers.max',
+        'status_pages.max',
         'storage.max_bytes',
         'telemetry.max_bytes_monthly',
         'tracing.max_spans_monthly',

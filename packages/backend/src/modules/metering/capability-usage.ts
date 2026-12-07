@@ -46,6 +46,7 @@ const LIMIT_COUNTERS: Partial<
   'sigma.max_active_rules': (o) => sigmaService.countActiveRules(o),
   'dashboards.max_custom': (o) => customDashboardsService.countForOrg(o),
   'saved_searches.max_per_org': (o) => savedSearchesService.countForOrg(o),
+  'status_pages.max': (o) => projectsService.countStatusPagesForOrg(o),
   'monitors.max': (o) => monitorService.countForOrg(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };

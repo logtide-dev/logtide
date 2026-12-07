@@ -7,7 +7,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { metadataFilterSchema } from '@logtide/shared';
 import { sessionsService } from '../sessions/service.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { assertWithinLimit, withLimitLock, CapabilityError } from '../../capabilities/index.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
@@ -372,6 +372,11 @@ export async function projectsRoutes(fastify: FastifyInstance) {
           await context.with({ organizationId: project.organizationId }, async () => {
             const count = await projectsService.countActiveForOrg(project.organizationId);
             await assertWithinLimit('projects.max', count);
+            // A restored project whose status page is on also takes a page slot.
+            if (project.statusPageVisibility !== 'disabled') {
+              const pages = await projectsService.countStatusPagesForOrg(project.organizationId);
+              await assertWithinLimit('status_pages.max', pages);
+            }
           });
         });
         return projectsService.restoreProject(id, request.user.id);
@@ -389,6 +394,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       const updated = await projectsService.getProjectById(id, request.user.id);
       return reply.send({ project: updated });
     } catch (error) {
+      if (error instanceof CapabilityError) throw error;
       if (error instanceof z.ZodError) {
         return reply.status(400).send({ error: 'Invalid project ID format' });
       }
@@ -505,12 +511,14 @@ export async function projectsRoutes(fastify: FastifyInstance) {
 
       // The status page access settings (visibility, password, public slug) are
       // admin-only; plain members can still edit the project name and description.
-      if (
+      const touchesStatusPage =
         body.statusPageVisibility !== undefined ||
         body.statusPagePassword !== undefined ||
-        body.slug !== undefined
-      ) {
-        const existing = await projectsService.getProjectById(id, request.user.id);
+        body.slug !== undefined;
+      const existing = touchesStatusPage
+        ? await projectsService.getProjectById(id, request.user.id)
+        : null;
+      if (touchesStatusPage) {
         if (existing) {
           const member = await db
             .selectFrom('organization_members')
@@ -526,7 +534,26 @@ export async function projectsRoutes(fastify: FastifyInstance) {
         }
       }
 
-      const project = await projectsService.updateProject(id, request.user.id, body);
+      // Turning a status page on (stored value 'disabled' to anything else)
+      // takes a page slot; changing or turning off an existing page never does.
+      const turnsPageOn =
+        existing !== null &&
+        !existing.deletedAt &&
+        body.statusPageVisibility !== undefined &&
+        body.statusPageVisibility !== 'disabled' &&
+        existing.statusPageVisibility === 'disabled';
+
+      const project = turnsPageOn
+        ? await withLimitLock(existing.organizationId, 'status_pages.max', async () => {
+            await context.runAsSystem('projects:status-page-limit-check', async () => {
+              await context.with({ organizationId: existing.organizationId }, async () => {
+                const count = await projectsService.countStatusPagesForOrg(existing.organizationId);
+                await assertWithinLimit('status_pages.max', count);
+              });
+            });
+            return projectsService.updateProject(id, request.user.id, body);
+          })
+        : await projectsService.updateProject(id, request.user.id, body);
 
       if (!project) {
         return reply.status(404).send({
@@ -543,6 +570,7 @@ export async function projectsRoutes(fastify: FastifyInstance) {
 
       return reply.send({ project });
     } catch (error) {
+      if (error instanceof CapabilityError) throw error;
       if (error instanceof z.ZodError) {
         // Check if it's a params validation error (UUID) or body validation error
         const firstError = error.issues[0];

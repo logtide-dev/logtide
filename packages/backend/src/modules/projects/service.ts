@@ -152,6 +152,18 @@ export class ProjectsService {
     return Number(row?.count ?? 0);
   }
 
+  /** Count active projects whose status page is on (capability limit input). */
+  async countStatusPagesForOrg(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('projects')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .where('status_page_visibility', '<>', 'disabled')
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
   /**
    * Create a new project
    */
