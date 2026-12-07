@@ -174,6 +174,24 @@ All of them default to unlimited and can be set per organization through entitle
 | `metrics.max_datapoints_monthly` | quota | Month-to-date ingested OTLP metric datapoints. Over the limit `POST /v1/otlp/metrics` answers `429` while logs and spans keep flowing |
 | `telemetry.max_bytes_monthly` | quota | Month-to-date ingested bytes across logs, traces and metrics combined. Over the limit log ingestion (`POST /api/v1/ingest` and every other log path, including `POST /v1/otlp/logs`), `POST /v1/otlp/traces` and `POST /v1/otlp/metrics` all answer `429` |
 
+Per-organization limits and switches (all default to unlimited or enabled, so an instance with no entitlements changes nothing). An organization already over a limit keeps what it has and cannot add more. Count limits show current against limit on the Usage page:
+
+| Capability | Kind | Meaning |
+|---|---|---|
+| `monitors.max` | limit | Maximum number of uptime monitors, disabled ones included. `POST /api/v1/monitors` answers `403 capability.monitors.max.limit_reached` at the limit |
+| `monitors.min_interval_seconds` | limit | Lowest allowed check interval in seconds. Creating or updating a monitor with a lower `intervalSeconds` answers `403 capability.monitors.min_interval_seconds.below_minimum`. When a create body omits the interval the default is the larger of 60 and the floor. The scheduler also waits at least the floor between checks of existing monitors, without rewriting the stored interval |
+| `status_pages.max` | limit | Maximum number of active projects whose status page visibility is not `disabled`. Checked when a page is turned on and when a deleted project with its page on is restored; both answer `403` at the limit |
+| `members.max` | limit | Maximum number of members plus pending invitations. Checked when inviting, when accepting an invitation and in the extension API `addMember`; each answers `403` at the limit |
+| `sourcemaps.max` | limit | Maximum number of stored source map files. Uploading the same project, release and file name again does not count. Over the limit the upload answers `403` |
+| `pipelines.max` | limit | Maximum number of log pipelines. A YAML import that replaces the pipeline of the same scope does not count. Over the limit the request answers `403` |
+| `pii.max_custom_rules` | limit | Maximum number of `custom` and `field_name` PII rules. Settings for the built-in rules are not counted. Over the limit the request answers `403` |
+| `correlation.max_custom_patterns` | limit | Maximum number of custom correlation identifier patterns. The default patterns are not counted. Over the limit the request answers `403` |
+| `errors.enabled` | boolean | Switch for the error tracking area. When off, every REST route and MCP tool of the area answers `403 capability.errors.enabled.denied`, the frontend shows a locked panel, and new-error notifications and the digest's new-error-groups section are not sent. Ingestion and storage continue, so the history is there when the switch goes back on |
+| `sessions.enabled` | boolean | Same behavior for session replay and session data; denied requests answer `403 capability.sessions.enabled.denied` |
+| `web_vitals.enabled` | boolean | Same behavior for web vitals; denied requests answer `403 capability.web_vitals.enabled.denied` |
+
+Outbound webhooks have no key of their own: they are notification channels, capped by the existing `notifications.max_channels`.
+
 Metric datapoints are now metered as the `metrics.ingested.datapoints` usage type (only datapoints that were actually stored). Like spans, this follows `METERING_ENABLED`.
 
 ### Combined telemetry quota (recommended for hosted plans)
