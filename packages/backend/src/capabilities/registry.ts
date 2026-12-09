@@ -90,6 +90,12 @@ export const CAPABILITIES = {
     defaultEnabled: true,
     description: 'Whether web vitals collection is available to the org',
   },
+  'organization.active': {
+    kind: 'boolean',
+    defaultEnabled: true,
+    description:
+      'Whether the organization is active (when off, ingestion is rejected and uptime checks are skipped)',
+  },
 
   // Static numeric caps (OSS-permissive: null = unlimited).
   'alerts.max_rules': {

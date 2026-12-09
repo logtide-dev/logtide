@@ -29,6 +29,7 @@ export {
   assertWithinLimit,
   assertNotBelowFloor,
   assertCapabilityForOrg,
+  assertOrganizationActive,
   assertWithinUsageQuota,
 } from './enforce.js';
 

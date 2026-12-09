@@ -17,7 +17,7 @@ import { metricsService } from '../metrics/service.js';
 import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinUsageQuota } from '../../capabilities/index.js';
+import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
 const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =>
@@ -203,6 +203,7 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         // combined telemetry byte quota (shared by logs, traces and metrics).
         await context.runAsSystem('otlp:metric-ingest', async () => {
           await context.with({ organizationId: project.organization_id }, async () => {
+            await assertOrganizationActive(project.organization_id);
             await assertWithinUsageQuota('metrics.max_datapoints_monthly');
             await assertWithinUsageQuota('telemetry.max_bytes_monthly');
             await metricsService.ingestMetrics(records, projectId, project.organization_id);
@@ -224,6 +225,18 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
               rejectedDataPoints: -1,
               errorMessage,
             },
+            ...upgradeHintFor(error),
+          });
+        }
+
+        // A paused organization: keep the partialSuccess shape, carry the code.
+        if (error instanceof CapabilityError) {
+          return (reply as any).code(error.statusCode).send({
+            partialSuccess: {
+              rejectedDataPoints: -1,
+              errorMessage,
+            },
+            code: error.code,
             ...upgradeHintFor(error),
           });
         }

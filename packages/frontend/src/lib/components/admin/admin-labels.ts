@@ -27,6 +27,7 @@ const META: Record<string, EntitlementMeta> = {
   'errors.enabled': { label: 'Error tracking', group: 'access', unit: '' },
   'sessions.enabled': { label: 'Sessions', group: 'access', unit: '' },
   'web_vitals.enabled': { label: 'Web vitals', group: 'access', unit: '' },
+  'organization.active': { label: 'Organization active', group: 'access', unit: '' },
   'detection.advanced': { label: 'Advanced detection packs', group: 'detection', unit: '' },
   'sigma.max_active_rules': { label: 'Active Sigma rules', group: 'detection', unit: 'count' },
   'sigma.exceptions.max_per_rule': { label: 'Exceptions per detection rule', group: 'detection', unit: 'count' },

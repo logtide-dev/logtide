@@ -38,7 +38,7 @@ import { StatusPageService } from './status-page.js';
 const PUBLIC_HISTORY_DAYS = 90;
 const PUBLIC_RECENT_INCIDENTS_CAP = 50;
 import { hub } from '@logtide/core';
-import { capabilities } from '../../capabilities/index.js';
+import { assertOrganizationActive, capabilities } from '../../capabilities/index.js';
 import { isDueWithFloor } from './interval-floor.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { incidentsService } from '../incidents/service.js';
@@ -284,6 +284,9 @@ export class MonitorService {
   // ============================================================================
 
   async recordHeartbeat(monitorId: string, organizationId: string, projectId?: string): Promise<void> {
+    // A paused organization records no uptime results, pings included.
+    await assertOrganizationActive(organizationId);
+
     let query = this.db
       .selectFrom('monitors')
       .select(['id', 'type', 'project_id'])
@@ -700,9 +703,24 @@ export class MonitorService {
       })
     );
 
+    // A paused organization (organization.active off) gets no checks at all: no
+    // result rows, no status change, no notifications. Read once per organization
+    // next to the floor; a failed lookup means "active".
+    const inactiveOrgs = new Set<string>();
+    await Promise.all(
+      [...new Set(due.map((row) => row.organization_id))].map(async (orgId) => {
+        try {
+          if (!(await capabilities.has(orgId, 'organization.active'))) inactiveOrgs.add(orgId);
+        } catch (err) {
+          console.error(`[MonitorService] Active lookup failed for organization ${orgId}:`, err);
+        }
+      })
+    );
+
     // Filter out monitors whose projects are under maintenance
     const dueFiltered = due.filter(
       (row) =>
+        !inactiveOrgs.has(row.organization_id) &&
         !maintenanceProjects.has(row.project_id) &&
         isDueWithFloor(
           row.last_checked_at ? new Date(row.last_checked_at) : null,

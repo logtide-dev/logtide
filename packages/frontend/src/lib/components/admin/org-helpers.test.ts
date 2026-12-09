@@ -57,7 +57,7 @@ describe('labels', () => {
     const keys = [
       'monitors.max', 'monitors.min_interval_seconds', 'status_pages.max', 'members.max',
       'sourcemaps.max', 'pipelines.max', 'pii.max_custom_rules', 'correlation.max_custom_patterns',
-      'errors.enabled', 'sessions.enabled', 'web_vitals.enabled',
+      'errors.enabled', 'sessions.enabled', 'web_vitals.enabled', 'organization.active',
     ];
     for (const key of keys) expect(hasEntitlementLabel(key)).toBe(true);
     expect(entitlementUnitText(entitlementMeta('monitors.min_interval_seconds').unit)).toBe('s');

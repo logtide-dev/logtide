@@ -97,6 +97,24 @@ export async function assertCapabilityForOrg(
 }
 
 /**
+ * Ingestion gate for a paused organization. Takes the organization id directly
+ * (every ingestion path already has it from the project) and reads it through the
+ * capability facade, which serves a cached value: no database query per request
+ * except one per organization every few minutes. Throws CapabilityError (403,
+ * code `capability.organization.active.denied`) when the organization is paused.
+ */
+export async function assertOrganizationActive(organizationId: string): Promise<void> {
+  const active = await capabilities.has(organizationId, 'organization.active');
+  if (!active) {
+    throw new CapabilityError(
+      'capability.organization.active.denied',
+      'This organization is paused: data ingestion is stopped',
+      'organization.active'
+    );
+  }
+}
+
+/**
  * Metered usage quota. Takes no count and does NOT read the DB: it consults the
  * in-memory over-quota flag maintained by the QuotaEvaluator (so the ingestion
  * hot path is a cheap map lookup). No-op when the configured limit is null

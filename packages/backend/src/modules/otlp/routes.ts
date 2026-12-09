@@ -18,6 +18,7 @@ import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
+import { CapabilityError } from '../../capabilities/index.js';
 
 /**
  * Helper to collect chunks from a stream into a buffer.
@@ -264,6 +265,7 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
               rejectedLogRecords: -1,
               errorMessage,
             },
+            ...(error instanceof CapabilityError ? { code: error.code } : {}),
             ...upgradeHintFor(error),
           });
         }

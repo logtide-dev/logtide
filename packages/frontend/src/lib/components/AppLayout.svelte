@@ -41,6 +41,7 @@
   import Footer from "$lib/components/Footer.svelte";
   import EmailVerificationBanner from "$lib/components/EmailVerificationBanner.svelte";
   import QuotaBanner from "$lib/components/QuotaBanner.svelte";
+  import OrganizationPausedBanner from "$lib/components/OrganizationPausedBanner.svelte";
   import ProjectHealthBanner from "$lib/components/projects/ProjectHealthBanner.svelte";
   import TermsAcceptanceModal from "$lib/components/TermsAcceptanceModal.svelte";
   import OnboardingChecklist from "$lib/components/OnboardingChecklist.svelte";
@@ -629,6 +630,7 @@
     <main class="flex-1 min-w-0 overflow-x-clip bg-background">
       <EmailVerificationBanner />
       {#if $currentOrganization}
+        <OrganizationPausedBanner organizationId={$currentOrganization.id} />
         <QuotaBanner organizationId={$currentOrganization.id} role={$currentOrganization.role} />
         <ProjectHealthBanner organizationId={$currentOrganization.id} />
       {/if}

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { receiversService } from './service.js';
+import { assertOrganizationActive } from '../../capabilities/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { RECEIVER_EVENTS_QUEUE, type ReceiverEventJobData } from '../../queue/jobs/receiver-event.js';
 
@@ -37,6 +38,9 @@ export async function receiversIngestRoutes(fastify: FastifyInstance) {
     if (!receiver.enabled) {
       return reply.status(403).send({ error: 'Receiver is disabled' });
     }
+
+    // A paused organization records no event (CapabilityError reaches the global handler).
+    await assertOrganizationActive(receiver.organizationId);
 
     const payload = request.body;
     if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {

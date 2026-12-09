@@ -76,7 +76,7 @@ describe('capability registry', () => {
       expect(def.kind).toBe('limit');
       if (def.kind === 'limit') expect(def.defaultLimit).toBeNull();
     }
-    for (const key of ['errors.enabled', 'sessions.enabled', 'web_vitals.enabled'] as const) {
+    for (const key of ['errors.enabled', 'sessions.enabled', 'web_vitals.enabled', 'organization.active'] as const) {
       const def = CAPABILITIES[key];
       expect(def.kind).toBe('boolean');
       if (def.kind === 'boolean') expect(def.defaultEnabled).toBe(true);
