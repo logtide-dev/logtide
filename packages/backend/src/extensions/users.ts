@@ -182,8 +182,9 @@ export function createExtensionSessions(name: string): ExtensionSessions {
         throw new UserNotAllowedError('[Extensions] sessions.create(): user is unknown or disabled');
       }
 
-      const session = await authenticationService.createSessionForUser(user.id, ttlSeconds);
+      // last_login first: onLoginSucceeded listeners fire as the session is created.
       await db.updateTable('users').set({ last_login: new Date() }).where('id', '=', user.id).execute();
+      const session = await authenticationService.createSessionForUser(user.id, ttlSeconds, 'extension');
 
       const userAgent = request?.headers['user-agent'];
       await auditLogService.record({

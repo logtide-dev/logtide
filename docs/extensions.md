@@ -55,7 +55,7 @@ An extension must not import anything from the backend source tree (`packages/ba
 | `migrate` | `migrate(dir: string): void` | Register a folder of `.sql` migrations |
 | `entitlements` | `{ get, set, reset }` | Organization entitlements |
 | `retention` | `{ get, set }` | Organization retention policy |
-| `orgs` | `{ get, getMany, listOwnersAndAdmins, getBySlug, listMembers, addMember, setMemberRole, removeMember }` | Organization lookups and membership |
+| `orgs` | `{ get, getMany, listOwnersAndAdmins, listInactive, listForUser, getBySlug, listMembers, addMember, setMemberRole, removeMember }` | Organization lookups and membership |
 | `queue` | `{ registerJob, enqueue, schedule }` | Background jobs and crons |
 | `mail` | `{ send }` | Outbound mail |
 | `admin` | `{ audit }` | Audit log entries for instance admin actions |
@@ -89,6 +89,7 @@ interface ExtensionAuth {
   requireOrgRole(roles: OrgRole[]): preHandlerHookHandler[];
   requireInstanceAdmin: preHandlerHookHandler[];
   onLogin(guard: LoginGuard): void;
+  onLoginSucceeded(listener: (event: { userId: string; flow: 'login' | 'register' | 'provider' | 'extension' }) => void | Promise<void>): void;
 }
 ```
 
@@ -106,6 +107,8 @@ interface ExtensionAuth {
   A denial answers `401 { "error": "Sign in with single sign-on to continue", "code": "sso_required", "redirectUrl"? }` and creates no session; the OIDC callback redirects to `redirectUrl` instead. A denied `POST /auth/login` writes an `auth.login_failed` audit row with `metadata.reason = "sso_required"`. Guards run in registration order and the first denial wins. A guard that throws, returns anything else, or does not answer within 3000 ms counts as `{ allow: true }` and is logged with an `[ext:<name>]` prefix. Several guards that hang add up, 3 seconds each. A `redirectUrl` that is not an absolute `http:` or `https:` URL is dropped. Guards also apply to instance administrators, so a guard that denies every email also blocks administrator sign-in; the only way out is disabling the extension.
 
   The guard runs before the password check, so its answer is observable by anyone who knows an email address. Decide on policy (for example the email domain) and do not reveal whether an account exists.
+
+- `onLoginSucceeded(listener)`: observe successful sign-ins, inside `register()` only (otherwise it throws with an `[Extensions]` prefix). Unlike `onLogin` it can be called several times, and it cannot veto anything. The listener receives `{ userId, flow }` once per session the core creates for a user, after the session exists and after `users.last_login` was updated. `flow` is `'login'` (password login), `'register'` (the auto-login after registration), `'provider'` (instance OIDC and LDAP sign-ins) or `'extension'` (`sessions.create`). It is not called for a wrong password, a denied guard, a session refresh or the validation of an existing session, and a password reset confirmation does not sign anyone in, so it does not fire either. The listener is detached from the request: the response never waits for it, a slow or never-resolving listener changes nothing, and a listener that throws or rejects is logged with an `[ext:<name>]` prefix and ignored. Delivery is in-process and best effort: an event is lost if the process stops right after the sign-in, so do not rely on it as the only trigger of something that must happen.
 
 `OrgRole` is `'owner' | 'admin' | 'member'`.
 
@@ -158,6 +161,10 @@ getMany(orgIds: string[]): Promise<Array<{
   owner: { userId: string; email: string };
 }>>
 listOwnersAndAdmins(orgId: string): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>
+listInactive(input: { before: Date; limit?: number; afterId?: string }): Promise<Array<{
+  id: string; name: string; createdAt: Date; lastMemberLoginAt: Date | null;
+}>>
+listForUser(userId: string): Promise<Array<{ id: string; role: OrgRole }>>
 getBySlug(slug: string): Promise<{ id: string; name: string; slug: string } | null>
 listMembers(orgId: string): Promise<Array<{ userId: string; email: string; name: string; role: OrgRole }>>
 addMember(orgId: string, userId: string, role: 'admin' | 'member'): Promise<{ added: boolean; role: OrgRole }>
@@ -168,6 +175,8 @@ removeMember(orgId: string, userId: string): Promise<{ removed: boolean }>
 - `getBySlug` matches the slug exactly and gives `null` for an unknown one. `listMembers` returns every member with email and name, owner first, and `[]` for a malformed id.
 - `getMany` returns the organizations in the order of their first occurrence in `orgIds`; unknown and malformed ids are skipped and duplicates collapsed. It accepts at most 500 distinct ids and throws a `RangeError` above that, so page larger lists.
 
+- `listInactive` returns organizations created before `before` where no member signed in at or after `before` (`users.last_login`); an organization without members counts as inactive. `lastMemberLoginAt` is the latest sign-in of any member, `null` when none ever signed in. Rows come ordered by id ascending, `afterId` is an exclusive cursor (pass the last id of the previous page), `limit` defaults to 200 and a value above 500 throws a `RangeError`. It runs as the system and sees every organization, like the other `orgs` methods.
+- `listForUser` returns the organizations a user belongs to with their role, ordered by organization id, and `[]` for an unknown or malformed user id.
 - `addMember` never changes an existing membership: an existing member gives `{ added: false, role }` with the current role. It ignores the user's organization limit, which counts created orgs, not memberships. Unknown or malformed org or user throws; a role other than `admin` or `member` throws a `TypeError`.
 - `setMemberRole` returns `{ changed: false }` for a non-member or an unchanged role, and `removeMember` returns `{ removed: false }` for a non-member. For the owner both throw `OwnerProtectedError`, exported from the extension types module.
 - Member writes are audited with the core actions `user.added`, `user.role_changed` and `user.removed`, recorded with a system actor labelled `ext:<name>`.

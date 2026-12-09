@@ -26,6 +26,8 @@ import {
   type UserIdentity,
 } from './providers/index.js';
 import { assertLoginAllowed, hasLoginGuards } from '../../extensions/login-guard.js';
+import { emitLoginSucceeded } from '../../extensions/login-listeners.js';
+import type { LoginSucceededFlow } from '../../extensions/types.js';
 
 const OIDC_STATE_TTL = 300; // 5 minutes
 
@@ -52,7 +54,8 @@ export class AuthenticationService {
    */
   async authenticateWithProvider(
     providerSlug: string,
-    credentials: unknown
+    credentials: unknown,
+    opts?: { flow?: 'register' }
   ): Promise<AuthenticateResult> {
     // Get provider
     const provider = await providerRegistry.getProvider(providerSlug);
@@ -86,7 +89,9 @@ export class AuthenticationService {
     );
 
     // Create session
-    const session = await this.createSessionForUser(user.id);
+    const flow: LoginSucceededFlow =
+      provider.config.type === 'local' ? (opts?.flow ?? 'login') : 'provider';
+    const session = await this.createSessionForUser(user.id, undefined, flow);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
@@ -241,7 +246,7 @@ export class AuthenticationService {
     const { user, isNewUser } = await this.findOrCreateUser(provider, result);
 
     // Create session
-    const session = await this.createSessionForUser(user.id);
+    const session = await this.createSessionForUser(user.id, undefined, 'provider');
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
@@ -483,9 +488,16 @@ export class AuthenticationService {
 
   /**
    * Create a session for the user (30 days unless ttlSeconds says otherwise).
-   * No eligibility checks: callers decide who may get a session.
+   * No eligibility checks: callers decide who may get a session. Every
+   * sign-in goes through here, so this is where extension `onLoginSucceeded`
+   * listeners are told (detached, after the row exists). Callers update
+   * `users.last_login` before calling so a listener reads a fresh value.
    */
-  async createSessionForUser(userId: string, ttlSeconds: number = 2592000): Promise<SessionInfo> {
+  async createSessionForUser(
+    userId: string,
+    ttlSeconds: number = 2592000,
+    flow: LoginSucceededFlow = 'login'
+  ): Promise<SessionInfo> {
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
 
@@ -498,6 +510,8 @@ export class AuthenticationService {
       })
       .returning(['id', 'token', 'expires_at'])
       .executeTakeFirstOrThrow();
+
+    emitLoginSucceeded({ userId, flow });
 
     return {
       sessionId: session.id,

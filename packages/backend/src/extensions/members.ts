@@ -8,9 +8,12 @@ import { assertWithinLimit, withLimitLockWhenCapped } from '../capabilities/inde
 import { UUID_RE } from './auth.js';
 import { OwnerProtectedError } from './types.js';
 import type { ExtensionMemberRole, ExtensionOrgs } from './types.js';
+import type { OrgRole } from '@logtide/shared';
 
 // Malformed ids are answered like missing ones (never a Postgres cast error).
 const ORGS_GET_MANY_MAX = 500;
+const ORGS_LIST_INACTIVE_DEFAULT = 200;
+const ORGS_LIST_INACTIVE_MAX = 500;
 
 function assertRole(method: string, role: unknown): asserts role is ExtensionMemberRole {
   if (role !== 'admin' && role !== 'member') {
@@ -82,6 +85,60 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
         .orderBy('users.email')
         .execute();
       return rows.map((r) => ({ userId: r.userId, email: r.email, role: r.role as 'owner' | 'admin' }));
+    },
+
+    async listInactive(input) {
+      const before = input?.before;
+      if (!(before instanceof Date) || Number.isNaN(before.getTime())) {
+        throw new TypeError('[Extensions] orgs.listInactive(): before must be a valid Date');
+      }
+      const limit = input.limit ?? ORGS_LIST_INACTIVE_DEFAULT;
+      if (!Number.isInteger(limit) || limit < 1) {
+        throw new RangeError('[Extensions] orgs.listInactive(): limit must be a positive integer');
+      }
+      if (limit > ORGS_LIST_INACTIVE_MAX) {
+        throw new RangeError(`[Extensions] orgs.listInactive accepts a limit of at most ${ORGS_LIST_INACTIVE_MAX}`);
+      }
+      if (input.afterId !== undefined && !isId(input.afterId)) {
+        throw new TypeError('[Extensions] orgs.listInactive(): afterId must be an organization id');
+      }
+
+      let query = db
+        .selectFrom('organizations')
+        .leftJoin('organization_members', 'organization_members.organization_id', 'organizations.id')
+        .leftJoin('users', 'users.id', 'organization_members.user_id')
+        .select([
+          'organizations.id',
+          'organizations.name',
+          'organizations.created_at',
+          sql<Date | null>`MAX(users.last_login)`.as('last_member_login_at'),
+        ])
+        .where('organizations.created_at', '<', before)
+        .groupBy('organizations.id')
+        .having(sql<boolean>`(MAX(users.last_login) IS NULL OR MAX(users.last_login) < ${before})`)
+        .orderBy('organizations.id')
+        .limit(limit);
+      if (input.afterId !== undefined) {
+        query = query.where('organizations.id', '>', input.afterId);
+      }
+      const rows = await query.execute();
+      return rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        createdAt: new Date(r.created_at as unknown as string | Date),
+        lastMemberLoginAt: r.last_member_login_at ? new Date(r.last_member_login_at) : null,
+      }));
+    },
+
+    async listForUser(userId) {
+      if (!isId(userId)) return [];
+      const rows = await db
+        .selectFrom('organization_members')
+        .select(['organization_id', 'role'])
+        .where('user_id', '=', userId)
+        .orderBy('organization_id')
+        .execute();
+      return rows.map((r) => ({ id: r.organization_id, role: r.role as OrgRole }));
     },
 
     async getBySlug(slug) {
