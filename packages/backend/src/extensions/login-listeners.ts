@@ -1,3 +1,4 @@
+import { context } from '@logtide/shared/context';
 import type { LoginSucceededEvent, LoginSucceededListener } from './types.js';
 
 /** In registration order. Module state, like the login guards. */
@@ -25,8 +26,10 @@ export function resetLoginListeners(): void {
 export function emitLoginSucceeded(event: LoginSucceededEvent): void {
   if (listeners.length === 0) return;
   for (const { extension, listener } of [...listeners]) {
+    // Fresh system context: the listener must not inherit the user, the
+    // organization or the request id of the sign-in request that triggered it.
     void Promise.resolve()
-      .then(() => listener({ ...event }))
+      .then(() => context.runAsSystem(`ext:${extension}:login-succeeded`, () => listener({ ...event })))
       .catch((err) => {
         console.error(`[ext:${extension}] onLoginSucceeded listener failed:`, err);
       });

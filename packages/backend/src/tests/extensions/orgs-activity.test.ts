@@ -109,18 +109,53 @@ describe('api.orgs listInactive and listForUser', () => {
       expect(row).toMatchObject({ id: org.id, lastMemberLoginAt: null });
     });
 
-    it('orders by id and pages with an exclusive afterId cursor', async () => {
-      const before = new Date(Date.now() + DAY);
-      for (const tag of ['p1', 'p2', 'p3']) await makeOrg(tag);
-      const all = (await api.orgs.listInactive({ before, limit: 500 })).map((r) => r.id);
-      expect(all.length).toBeGreaterThanOrEqual(3);
-      expect(all).toEqual([...all].sort());
+    it('a member whose last login equals the cutoff exactly keeps the org active', async () => {
+      const before = new Date(Date.now() - 10 * DAY);
+      const old = new Date(Date.now() - 100 * DAY);
+      const { org } = await makeOrg('exact', { ownerLogin: old, createdAt: old });
+      const edge = await makeUser('exact-edge', before);
+      await db
+        .insertInto('organization_members')
+        .values({ organization_id: org.id, user_id: edge.id, role: 'member' })
+        .execute();
+      expect((await api.orgs.listInactive({ before, limit: 500 })).map((r) => r.id)).not.toContain(org.id);
+      // One millisecond later the same login is before the cutoff: inactive.
+      const later = new Date(before.getTime() + 1);
+      expect((await api.orgs.listInactive({ before: later, limit: 500 })).map((r) => r.id)).toContain(org.id);
+    });
 
-      const first = await api.orgs.listInactive({ before, limit: 2 });
-      expect(first.map((r) => r.id)).toEqual(all.slice(0, 2));
-      const second = await api.orgs.listInactive({ before, limit: 2, afterId: first[1].id });
-      expect(second.map((r) => r.id)).toEqual(all.slice(2, 4));
-      expect(second.map((r) => r.id)).not.toContain(first[1].id);
+    it('walks a cursor over active and inactive orgs interleaved by id, scoped to its own orgs', async () => {
+      const before = new Date(Date.now() + DAY);
+      const old = new Date(Date.now() - 100 * DAY);
+      const mine: Array<{ id: string; active: boolean }> = [];
+      for (let i = 0; i < 8; i++) {
+        // Active: the owner signed in after the cutoff.
+        const active = i % 2 === 0;
+        const { org } = await makeOrg(`walk${i}`, {
+          ownerLogin: active ? new Date(before.getTime() + DAY) : old,
+          createdAt: old,
+        });
+        mine.push({ id: org.id, active });
+      }
+      const expected = mine.filter((o) => !o.active).map((o) => o.id).sort();
+      const inactiveOthers = mine.filter((o) => o.active).map((o) => o.id);
+
+      // Page through the whole result two rows at a time, keep only our own.
+      const seen: string[] = [];
+      let afterId: string | undefined;
+      for (;;) {
+        const page = await api.orgs.listInactive({ before, limit: 2, afterId });
+        for (const r of page) {
+          if (afterId) expect(r.id > afterId).toBe(true);
+          seen.push(r.id);
+        }
+        if (page.length < 2) break;
+        afterId = page[page.length - 1].id;
+      }
+      const ours = new Set(mine.map((o) => o.id));
+      expect(seen.filter((id) => ours.has(id))).toEqual(expected);
+      for (const id of inactiveOthers) expect(seen).not.toContain(id);
+      expect(new Set(seen).size).toBe(seen.length);
     });
 
     it('defaults to 200 rows and rejects a limit above 500', async () => {

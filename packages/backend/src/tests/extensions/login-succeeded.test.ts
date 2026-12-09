@@ -11,6 +11,8 @@ import { initExtensions } from '../../extensions/runtime.js';
 import { resetLoginListeners } from '../../extensions/login-listeners.js';
 import type { ExtensionApi, LoginSucceededEvent } from '../../extensions/types.js';
 import { providerRegistry } from '../../modules/auth/providers/registry.js';
+import { authenticationService } from '../../modules/auth/authentication-service.js';
+import { context } from '@logtide/shared/context';
 import { createTestSession } from '../helpers/auth.js';
 import { createTestUser, STRONG_TEST_PASSWORD } from '../helpers/factories.js';
 
@@ -18,6 +20,7 @@ type Mode = 'normal' | 'throw' | 'reject' | 'hang';
 
 const events: LoginSucceededEvent[] = [];
 const second: LoginSucceededEvent[] = [];
+const seenContexts: Array<ReturnType<typeof context.currentOrNull>> = [];
 let mode: Mode = 'normal';
 let captured: ExtensionApi | undefined;
 
@@ -33,6 +36,7 @@ const fixture = {
       if (mode === 'hang') return new Promise<void>(() => {});
     });
     api.auth.onLoginSucceeded((event) => {
+      seenContexts.push(context.currentOrNull());
       second.push(event);
     });
   },
@@ -58,6 +62,7 @@ describe('api.auth.onLoginSucceeded', () => {
   beforeEach(() => {
     events.length = 0;
     second.length = 0;
+    seenContexts.length = 0;
     mode = 'normal';
   });
 
@@ -222,6 +227,38 @@ describe('api.auth.onLoginSucceeded', () => {
     expect(res.statusCode).toBe(200);
     expect(Date.now() - started).toBeLessThan(2500);
     await vi.waitFor(() => expect(events).toHaveLength(1));
+  });
+
+  it('runs listeners in a fresh system context, not the login request context', async () => {
+    const email = uniqueEmail('ctx');
+    const user = await createTestUser({ email });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { 'x-request-id': 'req-from-login' },
+      payload: { email, password: 'password123' },
+    });
+    expect(res.statusCode).toBe(200);
+    await vi.waitFor(() => expect(seenContexts).toHaveLength(1));
+    const ctx = seenContexts[0]!;
+    expect(ctx.origin).toBe('system');
+    expect(ctx.actor).toEqual({ type: 'system', id: null });
+    expect(ctx.actor.id).not.toBe(user.id);
+    expect(ctx.organizationId).toBeNull();
+    expect(ctx.projectId).toBeNull();
+    expect(ctx.requestId).not.toBe('req-from-login');
+    expect(ctx.systemReason).toBe('ext:loginevt:login-succeeded');
+  });
+
+  it('does not fire when a later step of the sign-in fails', async () => {
+    const email = uniqueEmail('late');
+    await createTestUser({ email });
+    vi.spyOn(authenticationService as any, 'updateIdentityLastLogin').mockRejectedValue(new Error('late failure'));
+    const res = await login(email);
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(events).toEqual([]);
+    expect(second).toEqual([]);
   });
 
   it('onLoginSucceeded outside register() throws', () => {
