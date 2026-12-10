@@ -141,6 +141,8 @@ reset(orgId: string, capability: string): Promise<{ removed: boolean }>
 
 `reset` removes the explicit override so the organization inherits the default again.
 
+Capability cache invalidation after `set` and `reset` is per process: the API process sees the change at once, but the worker process (uptime scheduler, background jobs) keeps its cached value until the capability cache TTL (5 minutes) expires. For `organization.active` this means ingestion resumes immediately while uptime checks of a just-resumed organization can lag by up to 5 minutes.
+
 ### `retention`
 
 Delegates to the core retention service, recorded with actor `ext:<name>`.
