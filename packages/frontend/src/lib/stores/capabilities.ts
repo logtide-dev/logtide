@@ -73,13 +73,30 @@ function createCapabilitiesStore() {
     return !entry || entry.kind !== 'boolean' || entry.enabled;
   }
 
+  /**
+   * Re-fetch the capabilities of an organization without clearing what is
+   * shown: the state only changes when the new answer arrives, and a failed
+   * fetch keeps the previous state.
+   */
+  async function refresh(organizationId: string): Promise<void> {
+    const myId = ++loadId;
+    inflight = null;
+    try {
+      const capabilities = await listCapabilities(organizationId);
+      if (myId !== loadId) return;
+      state.set({ orgId: organizationId, capabilities, loaded: true, settled: true });
+    } catch {
+      // Keep the previous state; the caller may try again later.
+    }
+  }
+
   function reset() {
     loadId++;
     inflight = null;
     state.set(initial());
   }
 
-  return { subscribe: state.subscribe, load, limitOf, isEnabled, reset };
+  return { subscribe: state.subscribe, load, limitOf, isEnabled, refresh, reset };
 }
 
 export const capabilitiesStore = createCapabilitiesStore();

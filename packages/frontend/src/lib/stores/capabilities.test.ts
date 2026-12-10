@@ -113,4 +113,16 @@ describe('capabilitiesStore settled flag', () => {
     expect(capabilitiesStore.isEnabled('errors.enabled', 'org-1')).toBe(false);
     expect(capabilitiesStore.isEnabled('errors.enabled', 'org-2')).toBe(true);
   });
+
+  it('refresh replaces the state without clearing it first, and keeps it on failure', async () => {
+    listCapabilities.mockResolvedValueOnce({ 'organization.active': { kind: 'boolean', enabled: false } });
+    await capabilitiesStore.load('org-1');
+    expect(capabilitiesStore.isEnabled('organization.active', 'org-1')).toBe(false);
+    listCapabilities.mockRejectedValueOnce(new Error('boom'));
+    await capabilitiesStore.refresh('org-1');
+    expect(capabilitiesStore.isEnabled('organization.active', 'org-1')).toBe(false);
+    listCapabilities.mockResolvedValueOnce({ 'organization.active': { kind: 'boolean', enabled: true } });
+    await capabilitiesStore.refresh('org-1');
+    expect(capabilitiesStore.isEnabled('organization.active', 'org-1')).toBe(true);
+  });
 });
