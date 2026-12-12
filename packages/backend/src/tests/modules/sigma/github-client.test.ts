@@ -157,21 +157,40 @@ describe('SigmaHQClient', () => {
 
             expect(content).toBe(yamlContent);
             expect(mockFetch).toHaveBeenCalledWith(
-                'https://raw.githubusercontent.com/SigmaHQ/sigma/master/rules/windows/test.yml'
+                'https://raw.githubusercontent.com/SigmaHQ/sigma/master/rules/windows/test.yml',
+                { redirect: 'error' }
             );
         });
 
-        it('should handle full URL path', async () => {
+        it('should handle a full download URL of the rules repository', async () => {
             const yamlContent = 'title: Test Rule\n';
             mockFetch.mockResolvedValueOnce({
                 ok: true,
                 text: () => Promise.resolve(yamlContent),
             });
+            const url = 'https://raw.githubusercontent.com/SigmaHQ/sigma/master/rules/linux/a.yml';
 
-            const content = await client.fetchRule('https://example.com/rule.yml');
+            const content = await client.fetchRule(url);
 
             expect(content).toBe(yamlContent);
-            expect(mockFetch).toHaveBeenCalledWith('https://example.com/rule.yml');
+            expect(mockFetch).toHaveBeenCalledWith(url, { redirect: 'error' });
+        });
+
+        it.each([
+            'https://example.com/rule.yml',
+            'http://raw.githubusercontent.com/SigmaHQ/sigma/master/rules/a.yml',
+            'https://raw.githubusercontent.com/other/repo/master/rules/a.yml',
+            'https://raw.githubusercontent.com.evil.test/SigmaHQ/sigma/master/rules/a.yml',
+            'https://user@raw.githubusercontent.com/SigmaHQ/sigma/master/rules/a.yml',
+            'http://169.254.169.254/latest/meta-data/a.yml',
+            'rules/../../../../other/repo/master/rules/a.yml',
+            '../../../other/repo/master/rules/a.yml',
+            'rules/%2e%2e/%2e%2e/%2e%2e/%2e%2e/other/repo/master/rules/a.yml',
+            'README.md',
+            'rules/windows/not-a-rule.txt',
+        ])('refuses %s without any request', async (path) => {
+            await expect(client.fetchRule(path)).rejects.toThrow('Invalid rule path');
+            expect(mockFetch).not.toHaveBeenCalled();
         });
 
         it('should throw error on fetch failure', async () => {
@@ -181,7 +200,7 @@ describe('SigmaHQClient', () => {
                 statusText: 'Not Found',
             });
 
-            await expect(client.fetchRule('nonexistent.yml')).rejects.toThrow(
+            await expect(client.fetchRule('rules/nonexistent.yml')).rejects.toThrow(
                 'Failed to fetch rule: 404 Not Found'
             );
         });
