@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { sql } from 'kysely';
-import { db, getPoolStats } from '../../../database/index.js';
+import { db } from '../../../database/index.js';
 import { AdminService } from '../../../modules/admin/service.js';
-import { createTestContext, createTestUser, createTestOrganization, createTestProject, createTestLog, createTestAlertRule } from '../../helpers/factories.js';
+import { createTestContext, createTestUser, createTestOrganization, createTestLog, createTestAlertRule } from '../../helpers/factories.js';
 
 /**
  * Edge case tests for AdminService to improve coverage
@@ -34,7 +34,7 @@ describe('AdminService - Edge Cases', () => {
 
     describe('getSystemStats - edge cases', () => {
         it('should handle users with null last_login', async () => {
-            const user = await createTestUser();
+            await createTestUser();
             // User created without last_login set
 
             const stats = await adminService.getSystemStats();
@@ -47,7 +47,6 @@ describe('AdminService - Edge Cases', () => {
         it('should count users created at different time periods', async () => {
             const now = new Date();
             const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            const lastWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
             // Create user today
             await createTestUser();
@@ -82,7 +81,6 @@ describe('AdminService - Edge Cases', () => {
 
             const stats = await adminService.getDatabaseStats();
 
-            const logsTable = stats.tables.find(t => t.name === 'public.logs');
             // The logs table might not appear if the query filters it out
             // but we should get some tables back
             expect(stats.tables.length).toBeGreaterThan(0);
@@ -100,8 +98,8 @@ describe('AdminService - Edge Cases', () => {
         });
 
         it('should aggregate logs per organization correctly', async () => {
-            const { project: project1, organization: org1 } = await createTestContext();
-            const { project: project2, organization: org2 } = await createTestContext();
+            const { project: project1 } = await createTestContext();
+            const { project: project2 } = await createTestContext();
 
             // Add more logs to org1
             for (let i = 0; i < 5; i++) {
@@ -167,7 +165,6 @@ describe('AdminService - Edge Cases', () => {
             const alertRule = await createTestAlertRule({ organizationId: organization.id });
 
             const now = new Date();
-            const yesterday = new Date(now.getTime() - 23 * 60 * 60 * 1000);
             const lastWeek = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
 
             // Create alert history entries
@@ -275,7 +272,7 @@ describe('AdminService - Edge Cases', () => {
 
     describe('getOrganizations - batch query optimization', () => {
         it('should return member and project counts efficiently', async () => {
-            const { organization, user } = await createTestContext();
+            const { organization } = await createTestContext();
 
             // Add another member
             const user2 = await createTestUser();

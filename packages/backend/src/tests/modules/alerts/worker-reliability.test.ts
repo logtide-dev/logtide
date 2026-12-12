@@ -6,7 +6,7 @@ import {
     createTestLog,
 } from '../../helpers/factories.js';
 import { alertsService } from '../../../modules/alerts/service.js';
-import { processAlertNotification, AlertNotificationData } from '../../../queue/jobs/alert-notification.js';
+import { processAlertNotification } from '../../../queue/jobs/alert-notification.js';
 
 // Mock webhookDispatcher so webhook enqueues don't hit real HTTP
 const { enqueueMock } = vi.hoisted(() => ({ enqueueMock: vi.fn() }));
@@ -69,7 +69,7 @@ describe('Alert Worker Reliability', () => {
             }) as typeof fetch;
 
             // Create rule with webhook
-            const rule = await db
+            await db
                 .insertInto('alert_rules')
                 .values({
                     organization_id: organization.id,
@@ -201,7 +201,7 @@ describe('Alert Worker Reliability', () => {
             const recipientEmail = `test-${Date.now()}@example.com`;
 
             // Create rule with email recipient
-            const rule = await db
+            await db
                 .insertInto('alert_rules')
                 .values({
                     organization_id: organization.id,
@@ -269,7 +269,7 @@ describe('Alert Worker Reliability', () => {
             ];
 
             // Create rule with multiple recipients
-            const rule = await db
+            await db
                 .insertInto('alert_rules')
                 .values({
                     organization_id: organization.id,
@@ -390,7 +390,7 @@ describe('Alert Worker Reliability', () => {
             const { organization, project, user } = await createTestContext();
 
             // Create rule
-            const rule = await createTestAlertRule({
+            await createTestAlertRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 name: 'In-App Notification Rule',

@@ -12,7 +12,7 @@ describe('SIEM Service - Detection Events', () => {
     });
 
     it('should create a detection event', async () => {
-        const { organization, project, user } = await createTestContext();
+        const { organization, project } = await createTestContext();
 
         // Create Sigma rule first
         const sigmaRule = await db
@@ -327,7 +327,7 @@ describe('SIEM Service - Incidents', () => {
     });
 
     it('should update an incident', async () => {
-        const { organization, project, user } = await createTestContext();
+        const { organization, project } = await createTestContext();
 
         const incident = await siemService.createIncident({
             organizationId: organization.id,
@@ -648,7 +648,7 @@ describe('SIEM Service - History', () => {
     });
 
     it('should track incident status changes', async () => {
-        const { organization, project, user } = await createTestContext();
+        const { organization, project } = await createTestContext();
 
         const incident = await siemService.createIncident({
             organizationId: organization.id,

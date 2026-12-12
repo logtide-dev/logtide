@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getClickHouseConfig, getMongoDBConfig, validateStorageConfig, STORAGE_ENGINE } from '../../database/storage-config.js';
 
 describe('storage-config', () => {

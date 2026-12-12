@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../database/index.js';
 import { createTestUser, createTestOrganization } from '../../helpers/factories.js';
 import { InvitationsService } from '../../../modules/invitations/service.js';
@@ -195,7 +195,7 @@ describe('InvitationsService', () => {
 
     it('should create invitation for existing user (internal)', async () => {
       const owner = await createTestUser();
-      const existingUser = await createTestUser({ email: 'internal@test.com', name: 'Internal User' });
+      await createTestUser({ email: 'internal@test.com', name: 'Internal User' });
       const org = await createTestOrganization({ ownerId: owner.id });
 
       const result = await service.inviteUser({
@@ -334,14 +334,13 @@ describe('InvitationsService', () => {
       const owner = await createTestUser({ name: 'Test Owner' });
       const org = await createTestOrganization({ ownerId: owner.id, name: 'Test Org' });
 
-      const invitation = await service.inviteUser({
+      await service.inviteUser({
         organizationId: org.id,
         email: 'invited@test.com',
         role: 'admin',
         invitedBy: owner.id,
       });
 
-      const token = invitation.invitation?.id; // Get token from invitation
       // We need to get the token from the DB since the service doesn't expose it directly
       const dbInvitation = await db
         .selectFrom('organization_invitations')

@@ -4,7 +4,7 @@
  * and enrichIncidentIpData are scoped by organization_id
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { db } from '../../../database/index.js';
 import { SiemService } from '../../../modules/siem/service.js';
 import { createTestContext, createTestLog } from '../../helpers/factories.js';
@@ -46,7 +46,7 @@ describe('SiemService - tenant isolation', () => {
       severity: 'high',
     });
 
-    const incidentB = await siemService.createIncident({
+    await siemService.createIncident({
       organizationId: ctxB.organization.id,
       projectId: ctxB.project.id,
       title: 'Incident Org B',
@@ -195,7 +195,7 @@ describe('SiemService - tenant isolation', () => {
     // The incident detection_count update is scoped: WHERE id=incidentA.id AND org_id=ctxA.organization.id
     // This is a valid query (incidentA belongs to ctxA), so detection_count increments
     // But eventB is not actually linked (detection_events update filtered it out)
-    const incidentRow = await db
+    await db
       .selectFrom('incidents')
       .select('detection_count')
       .where('id', '=', incidentA.id)

@@ -47,7 +47,6 @@ describe('Tenant isolation - traces API', () => {
 
     it('api key for A1 cannot read A2 traces (same org, different project)', async () => {
       const t = await createIsolatedTenants();
-      const a1Id = t.orgA.projects[0].id;
       const a2Id = t.orgA.projects[1].id;
       const a1Key = t.orgA.projects[0].apiKey.key;
 

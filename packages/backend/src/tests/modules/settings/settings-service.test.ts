@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { settingsService, SettingsService, SETTING_KEYS } from '../../../modules/settings/service.js';
 import { CacheManager } from '../../../utils/cache.js';

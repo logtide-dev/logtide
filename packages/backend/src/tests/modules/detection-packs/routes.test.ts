@@ -3,8 +3,8 @@ import Fastify, { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 import { detectionPacksRoutes } from '../../../modules/detection-packs/routes.js';
 import { DetectionPacksService } from '../../../modules/detection-packs/service.js';
-import { DETECTION_PACKS, getPackById } from '../../../modules/detection-packs/pack-definitions.js';
-import { createTestContext, createTestUser, createTestOrganization } from '../../helpers/factories.js';
+import { DETECTION_PACKS } from '../../../modules/detection-packs/pack-definitions.js';
+import { createTestContext, createTestUser } from '../../helpers/factories.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import crypto from 'crypto';
 

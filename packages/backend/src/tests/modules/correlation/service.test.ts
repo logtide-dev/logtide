@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { CorrelationService } from '../../../modules/correlation/service.js';
-import { createTestContext, createTestLog, createTestProject } from '../../helpers/factories.js';
+import { createTestContext, createTestLog } from '../../helpers/factories.js';
 
 describe('CorrelationService', () => {
     let service: CorrelationService;

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterAll, beforeAll } from 'vitest';
 import Fastify, { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 import { adminRoutes } from '../../../modules/admin/routes.js';
-import { createTestContext, createTestUser, createTestProject, createTestOrganization, STRONG_TEST_PASSWORD } from '../../helpers/factories.js';
+import { createTestUser, createTestProject, createTestOrganization, STRONG_TEST_PASSWORD } from '../../helpers/factories.js';
 import crypto from 'crypto';
 
 // Helper to create a session for a user

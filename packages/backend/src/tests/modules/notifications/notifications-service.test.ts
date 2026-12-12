@@ -164,7 +164,7 @@ describe('NotificationsService', () => {
         it('should filter unread only notifications', async () => {
             const user = await createTestUser();
 
-            const n1 = await notificationsService.createNotification({
+            await notificationsService.createNotification({
                 userId: user.id,
                 type: 'alert',
                 title: 'Unread',
