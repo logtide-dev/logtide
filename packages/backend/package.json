@@ -45,7 +45,7 @@
     "@fastify/helmet": "^13.0.1",
     "@fastify/multipart": "^9.4.0",
     "@fastify/rate-limit": "^10.2.1",
-    "@fastify/websocket": "^11.0.2",
+    "@fastify/websocket": "^11.3.8",
     "@logtide/core": "0.7.0",
     "@logtide/fastify": "0.7.0",
     "@logtide/reservoir": "workspace:*",
