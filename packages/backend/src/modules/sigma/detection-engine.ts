@@ -107,7 +107,9 @@ export class SigmaDetectionEngine {
     } catch (error) {
       // Log evaluation error but let callers continue with other rules
       console.error(
-        `[SigmaDetectionEngine] Error evaluating rule ${rule.id} (${rule.title}):`,
+        '[SigmaDetectionEngine] Error evaluating rule %s (%s):',
+        rule.id,
+        rule.title,
         error
       );
       return null;

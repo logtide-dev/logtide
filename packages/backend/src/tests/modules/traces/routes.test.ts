@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import request from 'supertest';
 import { build } from '../../../server.js';
-import { createTestContext, createTestTrace, createTestSpan, createTestApiKey } from '../../helpers/index.js';
+import { createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
 import { db } from '../../../database/index.js';
 import crypto from 'crypto';
 

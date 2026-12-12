@@ -1,5 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export type {
   ExceptionLanguage,
@@ -52,7 +53,7 @@ function toIso(value: Date | string): string {
 
 async function failure(response: Response, what: string): Promise<Error> {
   const error = await response.json().catch(() => ({}));
-  return new Error(error.error || `Failed to ${what} (HTTP ${response.status})`);
+  return apiErrorWithCode(error, `Failed to ${what} (HTTP ${response.status})`, response.status);
 }
 
 export async function getExceptionByLogId(
@@ -77,7 +78,7 @@ export async function getExceptionByLogId(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get exception (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get exception (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -102,7 +103,7 @@ export async function getExceptionById(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get exception (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get exception (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -160,7 +161,7 @@ export async function getErrorGroups(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get error groups (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get error groups (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -191,7 +192,7 @@ export async function getTopErrorGroups(params: {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get top error groups (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get top error groups (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -216,7 +217,7 @@ export async function getErrorGroupById(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get error group (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get error group (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -240,7 +241,7 @@ export async function updateErrorGroupStatus(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to update error group status (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to update error group status (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -267,7 +268,7 @@ export async function getDuplicateErrorGroups(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to load duplicate groups (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to load duplicate groups (HTTP ${response.status})`, response.status);
   }
 
   const data = await response.json();
@@ -292,7 +293,7 @@ export async function mergeErrorGroups(
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to merge error groups (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to merge error groups (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -327,7 +328,7 @@ export async function getErrorGroupTrend(params: {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get error group trend (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get error group trend (HTTP ${response.status})`, response.status);
   }
 
   return response.json();
@@ -362,7 +363,7 @@ export async function getErrorGroupLogs(params: {
 
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error || `Failed to get error group logs (HTTP ${response.status})`);
+    throw apiErrorWithCode(error, `Failed to get error group logs (HTTP ${response.status})`, response.status);
   }
 
   return response.json();

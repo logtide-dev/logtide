@@ -166,7 +166,6 @@ describe('AdminService - ClickHouse code paths', () => {
             const project2 = await createTestProject({ organizationId: organization.id });
 
             // First calls are for total/hourly/daily, then per-project counts
-            let callIdx = 0;
             vi.mocked(reservoir.count).mockImplementation(async (params: any) => {
                 if (params.projectId === project.id) return { count: 50 };
                 if (params.projectId === project2.id) return { count: 30 };

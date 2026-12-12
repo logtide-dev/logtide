@@ -1,11 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ExceptionService } from '../../../modules/exceptions/service.js';
 import { db } from '../../../database/index.js';
 import {
   createTestContext,
   createTestLog,
-  createTestOrganization,
   createTestProject,
 } from '../../helpers/factories.js';
 import type { CreateExceptionParams } from '../../../modules/exceptions/types.js';

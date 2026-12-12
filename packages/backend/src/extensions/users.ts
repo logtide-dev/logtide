@@ -3,6 +3,7 @@ import { CacheManager } from '../utils/cache.js';
 import { auditLogService } from '../modules/audit-log/service.js';
 import { authenticationService } from '../modules/auth/authentication-service.js';
 import { usersService } from '../modules/users/service.js';
+import { emitLoginSucceeded } from './login-listeners.js';
 import { UUID_RE } from './auth.js';
 import { EmailExistsError, UserNotAllowedError } from './types.js';
 import type { ExtensionSessions, ExtensionUser, ExtensionUsers } from './types.js';
@@ -182,8 +183,9 @@ export function createExtensionSessions(name: string): ExtensionSessions {
         throw new UserNotAllowedError('[Extensions] sessions.create(): user is unknown or disabled');
       }
 
-      const session = await authenticationService.createSessionForUser(user.id, ttlSeconds);
+      // last_login first: onLoginSucceeded listeners fire as the session is created.
       await db.updateTable('users').set({ last_login: new Date() }).where('id', '=', user.id).execute();
+      const session = await authenticationService.createSessionForUser(user.id, ttlSeconds);
 
       const userAgent = request?.headers['user-agent'];
       await auditLogService.record({
@@ -195,6 +197,7 @@ export function createExtensionSessions(name: string): ExtensionSessions {
         metadata: { method: 'extension', extension: name },
       });
 
+      emitLoginSucceeded({ userId: user.id, flow: 'extension' });
       return { sessionId: session.sessionId, token: session.token, expiresAt: session.expiresAt };
     },
 

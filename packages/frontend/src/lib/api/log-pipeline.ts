@@ -1,5 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export interface PipelineStep {
   type: 'parser' | 'grok' | 'geoip';
@@ -115,7 +116,7 @@ export const logPipelineAPI = {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Failed to create pipeline' }));
-      throw new Error(extractErrorMessage(error, 'Failed to create pipeline'));
+      throw apiErrorWithCode({ ...error, error: extractErrorMessage(error, 'Failed to create pipeline') }, 'Failed to create pipeline', response.status);
     }
 
     const data = await response.json();
@@ -198,7 +199,7 @@ export const logPipelineAPI = {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Failed to import pipeline' }));
-      throw new Error(extractErrorMessage(error, 'Failed to import pipeline'));
+      throw apiErrorWithCode({ ...error, error: extractErrorMessage(error, 'Failed to import pipeline') }, 'Failed to import pipeline', response.status);
     }
 
     const data = await response.json();

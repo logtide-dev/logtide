@@ -150,6 +150,47 @@ describe('FilesystemStorage', () => {
             ).resolves.not.toThrow();
         });
     });
+
+    // =========================================================================
+    // dot-segment releases (basename('../') is '..')
+    // =========================================================================
+
+    describe('release that resolves outside the project directory', () => {
+        // No backslash cases here: on POSIX a backslash is an ordinary file name character.
+        const escaping = ['../', '..', 'a/..', './', '.', ''];
+
+        it.each(escaping)('store() rejects release %j and writes nothing', async (release) => {
+            await expect(
+                storage.store('proj-t1', release, 'x.map', Buffer.from('{}'))
+            ).rejects.toThrow('Invalid release');
+
+            await expect(fs.access(path.join(TMP_BASE, 'x.map'))).rejects.toThrow();
+            await expect(fs.access(path.join(TMP_BASE, 'proj-t1', 'x.map'))).rejects.toThrow();
+        });
+
+        it.each(escaping)('delete() rejects release %j and leaves other projects alone', async (release) => {
+            const victim = await storage.store('proj-victim', '1.0.0', 'main.js.map', Buffer.from('v'));
+            const own = await storage.store('proj-t2', '1.0.0', 'main.js.map', Buffer.from('o'));
+
+            await expect(storage.delete('proj-t2', release)).rejects.toThrow('Invalid release');
+
+            await expect(fs.access(victim)).resolves.toBeUndefined();
+            await expect(fs.access(own)).resolves.toBeUndefined();
+        });
+
+        it('retrieve() returns null instead of reading from the base directory', async () => {
+            await fs.writeFile(path.join(TMP_BASE, 'stray.map'), 'stray');
+
+            const result = await storage.retrieve('proj-t3', '../', 'stray.map');
+            expect(result).toBeNull();
+        });
+
+        it('rejects a dot-segment project id', async () => {
+            await storage.store('proj-victim', '1.0.0', 'main.js.map', Buffer.from('v'));
+
+            await expect(storage.delete('..', '1.0.0')).rejects.toThrow('Invalid project id');
+        });
+    });
 });
 
 // =========================================================================

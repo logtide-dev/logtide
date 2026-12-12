@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { chooseSelectOption, openSelect } from '$lib/test-utils/select-field';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({

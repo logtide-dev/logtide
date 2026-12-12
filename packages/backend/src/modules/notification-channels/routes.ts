@@ -388,7 +388,7 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
         if (error instanceof Error && error.message === 'Channel not found') {
           return reply.status(404).send({ error: 'Channel not found' });
         }
-        console.error(error, 'Failed to test unsaved notification channel');
+        console.error('Failed to test unsaved notification channel:', error);
         return reply.status(500).send({ error: 'Failed to test channel' });
       }
     }

@@ -134,7 +134,7 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
     }
 
     // 3. Check if API key exists
-    let apiKey = await db
+    const apiKey = await db
       .selectFrom('api_keys')
       .selectAll()
       .where('project_id', '=', project.id)
@@ -149,7 +149,7 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
       const keyWithPrefix = `lp_${rawKey}`;
       const keyHash = createHash('sha256').update(keyWithPrefix).digest('hex');
 
-      apiKey = await db
+      await db
         .insertInto('api_keys')
         .values({
           project_id: project.id,

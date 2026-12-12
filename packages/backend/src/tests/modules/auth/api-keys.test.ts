@@ -114,7 +114,7 @@ describe('API Key Management', () => {
     });
 
     it('should prevent unauthorized access to other projects', async () => {
-        const { user, project } = await createTestContext();
+        const { user } = await createTestContext();
         const { project: otherProject } = await createTestContext(); // Different user/org
 
         // Login as User 1

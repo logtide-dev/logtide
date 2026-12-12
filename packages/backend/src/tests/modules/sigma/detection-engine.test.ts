@@ -73,7 +73,7 @@ describe('Sigma Detection Engine', () => {
             const { organization, project } = await createTestContext();
 
             // Create rule with specific service requirement
-            const rule = await createTestSigmaRule({
+            await createTestSigmaRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 title: 'Service Specific Rule',

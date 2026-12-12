@@ -1,5 +1,6 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export type PiiAction = 'mask' | 'redact' | 'hash';
 export type PiiPatternType = 'builtin' | 'field_name' | 'custom';
@@ -67,7 +68,7 @@ class PiiMaskingAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || `HTTP ${response.status}`);
+      throw apiErrorWithCode(error, `HTTP ${response.status}`, response.status);
     }
 
     return response.json();

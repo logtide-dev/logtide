@@ -38,6 +38,8 @@ import { StatusPageService } from './status-page.js';
 const PUBLIC_HISTORY_DAYS = 90;
 const PUBLIC_RECENT_INCIDENTS_CAP = 50;
 import { hub } from '@logtide/core';
+import { assertOrganizationActive, capabilities } from '../../capabilities/index.js';
+import { isDueWithFloor } from './interval-floor.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { incidentsService } from '../incidents/service.js';
 import {
@@ -158,6 +160,15 @@ export class MonitorService {
     return row ? this.mapMonitor(row as MonitorWithStatusRow) : null;
   }
 
+  async countForOrg(organizationId: string): Promise<number> {
+    const row = await this.db
+      .selectFrom('monitors')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirstOrThrow();
+    return Number(row.count);
+  }
+
   async createMonitor(input: CreateMonitorInput): Promise<Monitor> {
     return this.db.transaction().execute(async (trx) => {
       const row = await trx
@@ -273,6 +284,9 @@ export class MonitorService {
   // ============================================================================
 
   async recordHeartbeat(monitorId: string, organizationId: string, projectId?: string): Promise<void> {
+    // A paused organization records no uptime results, pings included.
+    await assertOrganizationActive(organizationId);
+
     let query = this.db
       .selectFrom('monitors')
       .select(['id', 'type', 'project_id'])
@@ -673,8 +687,48 @@ export class MonitorService {
 
     if (due.length === 0) return;
 
+    // Organizations may carry a floor on the check interval: read it once per
+    // organization and drop monitors that are not yet due by the floor.
+    const floors = new Map<string, number | null>();
+    await Promise.all(
+      [...new Set(due.map((row) => row.organization_id))].map(async (orgId) => {
+        try {
+          floors.set(orgId, await capabilities.getLimit(orgId, 'monitors.min_interval_seconds'));
+        } catch (err) {
+          // A failing lookup must not stall every other organization: that one
+          // is checked by its own interval.
+          console.error(`[MonitorService] Floor lookup failed for organization ${orgId}:`, err);
+          floors.set(orgId, null);
+        }
+      })
+    );
+
+    // A paused organization (organization.active off) gets no checks at all: no
+    // result rows, no status change, no notifications. Read once per organization
+    // next to the floor; a failed lookup means "active".
+    const inactiveOrgs = new Set<string>();
+    await Promise.all(
+      [...new Set(due.map((row) => row.organization_id))].map(async (orgId) => {
+        try {
+          if (!(await capabilities.has(orgId, 'organization.active'))) inactiveOrgs.add(orgId);
+        } catch (err) {
+          console.error(`[MonitorService] Active lookup failed for organization ${orgId}:`, err);
+        }
+      })
+    );
+
     // Filter out monitors whose projects are under maintenance
-    const dueFiltered = due.filter((row) => !maintenanceProjects.has(row.project_id));
+    const dueFiltered = due.filter(
+      (row) =>
+        !inactiveOrgs.has(row.organization_id) &&
+        !maintenanceProjects.has(row.project_id) &&
+        isDueWithFloor(
+          row.last_checked_at ? new Date(row.last_checked_at) : null,
+          row.interval_seconds,
+          floors.get(row.organization_id) ?? null,
+          now
+        )
+    );
     if (dueFiltered.length === 0) return;
 
     // Process in batches of MAX_CONCURRENT_CHECKS
@@ -969,7 +1023,7 @@ export class MonitorService {
   }
 
   private logIncidentFailure(action: string, err: unknown): void {
-    console.error(`[MonitorService] Failed to ${action}:`, err);
+    console.error('[MonitorService] Failed to %s:', action, err);
     if (isInternalLoggingEnabled()) {
       hub.captureLog('error', `Failed to ${action}`, {
         error: err instanceof Error ? err.message : String(err),
@@ -1027,7 +1081,7 @@ export class MonitorService {
         channelIds: channels.length > 0 ? channels.map((c) => c.id) : undefined,
       });
     } catch (err) {
-      console.error(`[MonitorService] Failed to queue recovery for ${reason} monitor ${monitorId}:`, err);
+      console.error('[MonitorService] Failed to queue recovery for %s monitor %s:', reason, monitorId, err);
     }
   }
 

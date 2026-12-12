@@ -47,3 +47,27 @@ describe('matchGrok', () => {
     expect(result?.status).toBe(200);
   });
 });
+
+describe('matchGrok with a backtracking pattern', () => {
+  it('gives up within the time budget instead of blocking', () => {
+    const pattern = '^(a+)+%{STATUS_CODE:code}$';
+    const input = 'a'.repeat(60) + '!';
+
+    const started = Date.now();
+    expect(matchGrok(pattern, input)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    // The pattern is blacklisted afterwards: the next call returns at once.
+    const again = Date.now();
+    expect(matchGrok(pattern, input)).toBeNull();
+    expect(Date.now() - again).toBeLessThan(50);
+  });
+
+  it('keeps matching other patterns after a timeout', () => {
+    expect(matchGrok('%{WORD:method} %{URIPATH:path}', 'GET /api')).toEqual({ method: 'GET', path: '/api' });
+  });
+
+  it('still throws for an invalid regex', () => {
+    expect(() => matchGrok('(%{WORD:w}', 'x')).toThrow();
+  });
+});

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { db } from '../../database/index.js';
 import { processErrorNotification, type ErrorNotificationJobData } from '../../queue/jobs/error-notification.js';
-import { createTestContext, createTestUser, createTestProject } from '../helpers/factories.js';
+import { createTestContext, createTestUser } from '../helpers/factories.js';
 import type { IJob } from '../../queue/abstractions/types.js';
 import crypto from 'crypto';
 

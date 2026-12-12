@@ -5,7 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { db } from '../../../database/connection.js';
 import { ExceptionService } from '../../exceptions/service.js';
 import { ErrorGroupTriageService, ErrorGroupValidationError } from '../../exceptions/triage-service.js';
-import { McpToolError, assertItemReachable, pickProject, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
+import { McpToolError, assertItemReachable, pickProject, requireCapability, requireScope, requireWrite, type McpAccessContext } from '../access-context.js';
 import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
 import { MAX_RANGE_MS, inOrganization, inProject, isoDate, runTool, truncateLog } from '../output.js';
 import { MAX_DETAIL_MESSAGE_CHARS, viewErrorEvent, viewErrorGroup, viewTrend } from '../views/errors.js';
@@ -25,6 +25,7 @@ export async function loadReachableErrorGroup(ctx: McpAccessContext, groupId: st
   const group = await exceptionService.getErrorGroupById(groupId);
   if (!group) throw new McpToolError('Error group not found or not accessible');
   assertItemReachable(ctx, { organizationId: group.organizationId, projectId: group.projectId }, 'Error group');
+  await requireCapability(group.organizationId, 'errors.enabled');
   return group;
 }
 
@@ -61,6 +62,7 @@ export function registerErrorTools(server: McpServer, ctx: McpAccessContext, bas
       runTool('list_error_groups', async () => {
         requireScope(ctx, 'errors');
         const project = pickProject(ctx, args.projectId);
+        await requireCapability(project.organizationId, 'errors.enabled');
         // No default window: open errors of any age are listed. A range given in full is bounded like everywhere else.
         if (args.from && args.to) {
           const span = new Date(args.to).getTime() - new Date(args.from).getTime();

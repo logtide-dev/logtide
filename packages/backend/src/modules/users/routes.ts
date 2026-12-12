@@ -177,10 +177,11 @@ export async function usersRoutes(fastify: FastifyInstance) {
         // account is fully recoverable via a subsequent /login.
         let session: { token: string; expiresAt: Date } | null = null;
         try {
-          const result = await authenticationService.authenticateWithProvider('local', {
-            email: body.email,
-            password: body.password,
-          });
+          const result = await authenticationService.authenticateWithProvider(
+            'local',
+            { email: body.email, password: body.password },
+            { flow: 'register' }
+          );
           session = result.session;
         } catch (autoLoginError) {
           // The user row is already committed, so this stays a 201 without a

@@ -306,14 +306,43 @@ export class SigmaHQClient {
   }
 
   /**
+   * Turn a rule path (or a download URL built by this client) into the URL to
+   * fetch. The path can come from a request, so the result is pinned to the
+   * rules of this repository on raw.githubusercontent.com: any other host,
+   * scheme, repository or a path that walks out with dot segments is refused.
+   */
+  private resolveRuleUrl(path: string): URL {
+    const prefix = `https://raw.githubusercontent.com/${this.repo}/master/`;
+    let url: URL;
+    try {
+      url = /^https?:\/\//i.test(path) ? new URL(path) : new URL(path.replace(/^\/+/, ''), prefix);
+    } catch {
+      throw new Error('Invalid rule path');
+    }
+    const allowedPath = `/${this.repo}/master/${this.rulesPath}/`;
+    if (
+      url.protocol !== 'https:' ||
+      url.hostname !== 'raw.githubusercontent.com' ||
+      url.port !== '' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      !url.pathname.startsWith(allowedPath) ||
+      !/\.ya?ml$/i.test(url.pathname)
+    ) {
+      throw new Error('Invalid rule path');
+    }
+    url.search = '';
+    url.hash = '';
+    return url;
+  }
+
+  /**
    * Fetch a single rule's YAML content
    */
   async fetchRule(path: string): Promise<string> {
-    const downloadUrl = path.startsWith('http')
-      ? path
-      : `https://raw.githubusercontent.com/${this.repo}/master/${path}`;
+    const downloadUrl = this.resolveRuleUrl(path);
 
-    const response = await fetch(downloadUrl);
+    const response = await fetch(downloadUrl.toString(), { redirect: 'error' });
 
     if (!response.ok) {
       throw new Error(`Failed to fetch rule: ${response.status} ${response.statusText}`);

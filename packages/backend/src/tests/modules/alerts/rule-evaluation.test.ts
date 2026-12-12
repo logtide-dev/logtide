@@ -19,7 +19,7 @@ describe('Alert Rule Evaluation', () => {
         it('should trigger alert when log count meets threshold', async () => {
             const { organization, project } = await createTestContext();
 
-            const rule = await createTestAlertRule({
+            await createTestAlertRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 name: 'Threshold Test',
@@ -71,7 +71,7 @@ describe('Alert Rule Evaluation', () => {
         it('should trigger alert when log count exceeds threshold', async () => {
             const { organization, project } = await createTestContext();
 
-            const rule = await createTestAlertRule({
+            await createTestAlertRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 name: 'Exceed Threshold Test',
@@ -136,7 +136,7 @@ describe('Alert Rule Evaluation', () => {
         it('should trigger when enough logs are within time window', async () => {
             const { organization, project } = await createTestContext();
 
-            const rule = await createTestAlertRule({
+            await createTestAlertRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 name: 'Time Window Trigger Test',
@@ -164,7 +164,7 @@ describe('Alert Rule Evaluation', () => {
         it('should NOT re-trigger on the same logs', async () => {
             const { organization, project } = await createTestContext();
 
-            const rule = await createTestAlertRule({
+            await createTestAlertRule({
                 organizationId: organization.id,
                 projectId: project.id,
                 name: 'Duplicate Prevention Test',
@@ -338,7 +338,7 @@ describe('Alert Rule Evaluation', () => {
             const { organization, project } = await createTestContext();
 
             // Create rule with multiple levels
-            const rule = await db
+            await db
                 .insertInto('alert_rules')
                 .values({
                     organization_id: organization.id,

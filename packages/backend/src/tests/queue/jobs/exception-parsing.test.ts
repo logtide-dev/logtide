@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../database/index.js';
 import { createTestUser, createTestOrganization, createTestProject, createTestLog } from '../../helpers/factories.js';
 

@@ -26,6 +26,8 @@ import {
   type UserIdentity,
 } from './providers/index.js';
 import { assertLoginAllowed, hasLoginGuards } from '../../extensions/login-guard.js';
+import { emitLoginSucceeded } from '../../extensions/login-listeners.js';
+import type { LoginSucceededFlow } from '../../extensions/types.js';
 
 const OIDC_STATE_TTL = 300; // 5 minutes
 
@@ -52,7 +54,8 @@ export class AuthenticationService {
    */
   async authenticateWithProvider(
     providerSlug: string,
-    credentials: unknown
+    credentials: unknown,
+    opts?: { flow?: 'register' }
   ): Promise<AuthenticateResult> {
     // Get provider
     const provider = await providerRegistry.getProvider(providerSlug);
@@ -86,10 +89,15 @@ export class AuthenticationService {
     );
 
     // Create session
+    const flow: LoginSucceededFlow =
+      provider.config.type === 'local' ? (opts?.flow ?? 'login') : 'provider';
     const session = await this.createSessionForUser(user.id);
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
+
+    // Last step of the sign-in: only now is it a success.
+    emitLoginSucceeded({ userId: user.id, flow });
 
     return { user, session, isNewUser };
   }
@@ -245,6 +253,9 @@ export class AuthenticationService {
 
     // Update last login for identity
     await this.updateIdentityLastLogin(provider.config.id, result.providerUserId!);
+
+    // Last step of the sign-in: only now is it a success.
+    emitLoginSucceeded({ userId: user.id, flow: 'provider' });
 
     return { user, session, isNewUser };
   }
@@ -483,7 +494,10 @@ export class AuthenticationService {
 
   /**
    * Create a session for the user (30 days unless ttlSeconds says otherwise).
-   * No eligibility checks: callers decide who may get a session.
+   * No eligibility checks: callers decide who may get a session. It does not
+   * tell extension `onLoginSucceeded` listeners: each sign-in path does that
+   * itself as its very last step (emitLoginSucceeded), so a later failure in
+   * the path never reports a sign-in that answered with an error.
    */
   async createSessionForUser(userId: string, ttlSeconds: number = 2592000): Promise<SessionInfo> {
     const token = crypto.randomBytes(32).toString('hex');

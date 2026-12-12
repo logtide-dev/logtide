@@ -4,6 +4,8 @@ import { context } from '@logtide/shared/context';
 import {
   assertCapability,
   assertWithinLimit,
+  assertNotBelowFloor,
+  assertCapabilityForOrg,
 } from '../../capabilities/enforce.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { capabilities } from '../../capabilities/facade.js';
@@ -104,6 +106,80 @@ describe('enforcement helpers (boolean + static limit)', () => {
 
     // Without a context org, helpers must throw a clear developer error.
     await expect(assertWithinLimit('alerts.max_rules', 1)).rejects.toThrow();
+  });
+});
+
+describe('assertNotBelowFloor', () => {
+  let orgId: string;
+
+  beforeEach(async () => {
+    await db.deleteFrom('organization_entitlements').execute();
+    const ctx = await createTestContext();
+    orgId = ctx.organization.id;
+    capabilities.invalidate(orgId);
+  });
+
+  async function setFloor(value: number) {
+    await db
+      .insertInto('organization_entitlements')
+      .values({ organization_id: orgId, capability: 'monitors.min_interval_seconds', enabled: null, limit_value: value })
+      .execute();
+    capabilities.invalidate(orgId);
+  }
+
+  it('never throws when the limit is null', async () => {
+    await asOrg(orgId, async () => {
+      await expect(assertNotBelowFloor('monitors.min_interval_seconds', 1)).resolves.toBeUndefined();
+    });
+  });
+
+  it('passes when the value equals the floor', async () => {
+    await setFloor(300);
+    await asOrg(orgId, async () => {
+      await expect(assertNotBelowFloor('monitors.min_interval_seconds', 300)).resolves.toBeUndefined();
+    });
+  });
+
+  it('throws CapabilityError (403) when the value is below the floor', async () => {
+    await setFloor(300);
+    await asOrg(orgId, async () => {
+      await expect(assertNotBelowFloor('monitors.min_interval_seconds', 60)).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'capability.monitors.min_interval_seconds.below_minimum',
+        message: "Value 60 is below the minimum of 300 for 'monitors.min_interval_seconds'",
+      });
+    });
+  });
+});
+
+describe('assertCapabilityForOrg', () => {
+  let orgId: string;
+  let otherOrgId: string;
+
+  beforeEach(async () => {
+    await db.deleteFrom('organization_entitlements').execute();
+    orgId = (await createTestContext()).organization.id;
+    otherOrgId = (await createTestContext()).organization.id;
+    capabilities.invalidate(orgId);
+    capabilities.invalidate(otherOrgId);
+  });
+
+  it('passes by default without any request context', async () => {
+    await expect(assertCapabilityForOrg(orgId, 'errors.enabled')).resolves.toBeUndefined();
+  });
+
+  it('rejects when the org has the capability disabled, other orgs still pass', async () => {
+    await db
+      .insertInto('organization_entitlements')
+      .values({ organization_id: orgId, capability: 'errors.enabled', enabled: false, limit_value: null })
+      .execute();
+    capabilities.invalidate(orgId);
+
+    await expect(assertCapabilityForOrg(orgId, 'errors.enabled')).rejects.toMatchObject({
+      statusCode: 403,
+      code: 'capability.errors.enabled.denied',
+    });
+    await expect(assertCapabilityForOrg(otherOrgId, 'errors.enabled')).resolves.toBeUndefined();
   });
 });
 

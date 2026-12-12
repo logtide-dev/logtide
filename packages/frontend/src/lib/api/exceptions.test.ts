@@ -10,6 +10,7 @@ vi.mock('$lib/utils/auth', () => ({
 
 import {
   getErrorGroups,
+  getExceptionByLogId,
   getErrorGroupTrends,
   getErrorGroupEvents,
   updateErrorGroup,
@@ -134,6 +135,19 @@ describe('exceptions api client', () => {
   it('server error messages are surfaced', async () => {
     respond = () => ({ ok: false, status: 400, json: async () => ({ error: 'Assignee is not a member' }) });
     await expect(updateErrorGroup('g1', 'org-1', { assignedTo: 'u1' })).rejects.toThrow('Assignee is not a member');
+  });
+
+  it('keeps the capability code of a denied request', async () => {
+    respond = () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: "Feature 'errors.enabled' is not enabled", code: 'capability.errors.enabled.denied' }),
+    });
+    const err = await getErrorGroups({ organizationId: 'o' }).catch((e) => e);
+    expect(err.code).toBe('capability.errors.enabled.denied');
+    expect(err.status).toBe(403);
+    const byLog = await getExceptionByLogId('l1', 'o').catch((e) => e);
+    expect(byLog.code).toBe('capability.errors.enabled.denied');
   });
 
   it('error bodies that are not JSON fall back to the HTTP status', async () => {

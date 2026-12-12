@@ -13,7 +13,7 @@
  * matching (worker process).
  */
 
-import { Worker } from 'node:worker_threads';
+import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
 
 export const REGEX_TIME_BUDGET_MS = 100;
 const WORKER_START_BUDGET_MS = 5_000;
@@ -33,9 +33,17 @@ parentPort.on('message', (m) => {
       if (cache.size >= 1000) cache.clear();
       cache.set(key, re);
     }
-    result = re.test(m.value) ? 1 : 0;
+    if (m.groups) {
+      const r = re.exec(m.value);
+      result = r ? 1 : 0;
+      // Posted before the notify below, so the caller can read it synchronously.
+      workerData.port.postMessage(r ? Object.assign({}, r.groups) : null);
+    } else {
+      result = re.test(m.value) ? 1 : 0;
+    }
   } catch (e) {
     result = 2;
+    if (m.groups) workerData.port.postMessage(null);
   }
   Atomics.store(ctl, 1, result);
   Atomics.store(ctl, 0, 1);
@@ -47,14 +55,21 @@ Atomics.notify(ctl, 0);
 
 let worker: Worker | null = null;
 let ctl: Int32Array | null = null;
+let groupsPort: MessagePort | null = null;
 const poisoned = new Set<string>();
 
 function startWorker(): boolean {
   try {
     const sab = new SharedArrayBuffer(8);
     const view = new Int32Array(sab);
-    const w = new Worker(WORKER_SOURCE, { eval: true, workerData: { sab } });
+    const channel = new MessageChannel();
+    const w = new Worker(WORKER_SOURCE, {
+      eval: true,
+      workerData: { sab, port: channel.port2 },
+      transferList: [channel.port2],
+    });
     w.unref();
+    channel.port1.unref();
     w.on('error', () => {
       if (worker === w) {
         worker = null;
@@ -75,6 +90,7 @@ function startWorker(): boolean {
     Atomics.store(view, 0, 0);
     worker = w;
     ctl = view;
+    groupsPort = channel.port1;
     return true;
   } catch {
     return false;
@@ -85,6 +101,8 @@ function killWorker(): void {
   const w = worker;
   worker = null;
   ctl = null;
+  if (groupsPort) groupsPort.close();
+  groupsPort = null;
   if (w) void w.terminate();
 }
 
@@ -115,6 +133,39 @@ export function boundedRegexTest(
     return false;
   }
   return Atomics.load(view, 1) === 1;
+}
+
+/**
+ * Run `/pattern/flags` once against `value` within the time budget and return
+ * its named groups (an empty object when it matches without any).
+ * Returns null when there is no match, the pattern is invalid, previously
+ * timed out, or times out now (in which case it is blacklisted).
+ */
+export function boundedRegexGroups(
+  pattern: string,
+  flags: string,
+  value: string,
+  budgetMs: number = REGEX_TIME_BUDGET_MS
+): Record<string, string | undefined> | null {
+  const key = `${flags}/${pattern}`;
+  if (poisoned.has(key)) return null;
+  if (!worker || !ctl || !groupsPort) {
+    if (!startWorker() || !worker || !ctl || !groupsPort) return null;
+  }
+  const w = worker;
+  const view = ctl;
+  const port = groupsPort;
+  Atomics.store(view, 0, 0);
+  w.postMessage({ pattern, flags, value, groups: true });
+  if (Atomics.wait(view, 0, 0, budgetMs) === 'timed-out') {
+    if (poisoned.size >= MAX_POISONED) poisoned.clear();
+    poisoned.add(key);
+    killWorker();
+    return null;
+  }
+  const received = receiveMessageOnPort(port);
+  if (Atomics.load(view, 1) !== 1 || !received) return null;
+  return (received.message as Record<string, string | undefined> | null) ?? null;
 }
 
 /** Test hook: drop the worker and the blacklist. */

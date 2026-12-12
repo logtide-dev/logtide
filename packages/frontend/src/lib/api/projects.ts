@@ -2,6 +2,7 @@ import type { Project } from '@logtide/shared';
 import { apiErrorMessage } from '$lib/utils/email-verification';
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export interface CreateProjectInput {
   organizationId: string;
@@ -182,7 +183,7 @@ export class ProjectsAPI {
 
     if (!response.ok) {
       const error = await response.json();
-      throw new Error(error.error || 'Failed to update project');
+      throw apiErrorWithCode(error, 'Failed to update project');
     }
 
     return response.json();

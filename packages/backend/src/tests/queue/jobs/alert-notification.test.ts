@@ -929,7 +929,7 @@ describe('Alert Notification Job', () => {
         });
 
         it('resolved copy for rate-of-change rules and short episodes', async () => {
-            const { organization, project } = await createTestContext();
+            const { organization } = await createTestContext();
             mockGetAlertRuleChannels.mockResolvedValue([webhookChannel]);
 
             await processAlertNotification({

@@ -4,7 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { sessionsService } from '../../sessions/service.js';
 import { webVitalsService } from '../../web-vitals/service.js';
 import { auditLogService } from '../../audit-log/service.js';
-import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
+import { McpToolError, pickProject, requireCapability, requireScope, type McpAccessContext } from '../access-context.js';
 import { inProject, isoDate, MAX_RANGE_MS, runTool } from '../output.js';
 import { projectIdArg } from './logs.js';
 import { viewSession, viewSessionEvent, viewWebVitals } from '../views/sessions.js';
@@ -72,6 +72,7 @@ export function registerSessionTools(server: McpServer, ctx: McpAccessContext, b
       runTool('list_sessions', async () => {
         requireScope(ctx, 'sessions');
         const project = pickProject(ctx, args.projectId);
+        await requireCapability(project.organizationId, 'sessions.enabled');
         const range = resolveRange(args.from, args.to);
         let result;
         try {
@@ -117,6 +118,7 @@ export function registerSessionTools(server: McpServer, ctx: McpAccessContext, b
       runTool('get_session_events', async () => {
         requireScope(ctx, 'sessions');
         const project = pickProject(ctx, args.projectId);
+        await requireCapability(project.organizationId, 'sessions.enabled');
         const result = await inProject(base, project, () =>
           sessionsService.getSessionEvents({ projectId: project.id, sessionId: args.sessionId, limit: args.limit }),
         );
@@ -146,6 +148,7 @@ export function registerSessionTools(server: McpServer, ctx: McpAccessContext, b
       runTool('web_vitals_summary', async () => {
         requireScope(ctx, 'sessions');
         const project = pickProject(ctx, args.projectId);
+        await requireCapability(project.organizationId, 'web_vitals.enabled');
         const range = resolveRange(args.from, args.to);
         const result = await inProject(base, project, () =>
           webVitalsService.getSummary({ projectId: project.id, from: range.from, to: range.to }),

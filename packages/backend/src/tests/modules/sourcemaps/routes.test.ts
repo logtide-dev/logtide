@@ -205,6 +205,51 @@ describe('Sourcemaps Routes', () => {
             expect(body2.fileName).toBe('app.js.map');
             expect(body2.fileSize).toBe(mapContent.length);
         });
+
+        it('accepts a release with a path separator', async () => {
+            const boundary = 'boundaryslash';
+            const body = buildMultipart(
+                boundary,
+                { release: 'frontend/1.2.3', fileName: 'app.js.map' },
+                { name: 'app.js.map', content: Buffer.from('{}') }
+            );
+
+            const res = await app.inject({
+                method: 'POST',
+                url: '/api/v1/sourcemaps',
+                headers: {
+                    'x-api-key': testApiKey.plainKey,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                payload: body,
+            });
+
+            expect(res.statusCode).toBe(201);
+            expect(JSON.parse(res.payload).release).toBe('frontend/1.2.3');
+        });
+
+        it.each(['../', '..', 'a/..'])('returns 400 for release %j and stores no row', async (release) => {
+            const boundary = 'boundaryrel';
+            const body = buildMultipart(
+                boundary,
+                { release, fileName: 'x.map' },
+                { name: 'x.map', content: Buffer.from('{}') }
+            );
+
+            const res = await app.inject({
+                method: 'POST',
+                url: '/api/v1/sourcemaps',
+                headers: {
+                    'x-api-key': testApiKey.plainKey,
+                    'content-type': `multipart/form-data; boundary=${boundary}`,
+                },
+                payload: body,
+            });
+
+            expect(res.statusCode).toBe(400);
+            const rows = await (db as any).selectFrom('sourcemaps').selectAll().execute();
+            expect(rows.length).toBe(0);
+        });
     });
 
     // =========================================================================

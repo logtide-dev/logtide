@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store';
 import { browser } from '$app/environment';
+import { capabilitiesStore } from './capabilities';
 
 export interface User {
   id: string;
@@ -78,6 +79,8 @@ function createAuthStore() {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       }
 
+      // A new session may have resumed a paused organization: drop cached capabilities.
+      capabilitiesStore.reset();
       set(state);
     },
     updateUser: (user: User) => {
@@ -96,6 +99,7 @@ function createAuthStore() {
         localStorage.removeItem(STORAGE_KEY);
       }
 
+      capabilitiesStore.reset();
       set({ user: null, token: null, loading: false });
     },
     setLoading: (loading: boolean) => {

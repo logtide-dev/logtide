@@ -25,7 +25,7 @@ vi.mock('../../../../database/reservoir.js', () => ({
 vi.mock('../../../../database/index.js', () => ({ db: {} }));
 vi.mock('../../../../modules/custom-dashboards/service.js', () => ({ customDashboardsService: {} }));
 
-import { histogramPercentile, mixturePercentile, msFactor, redFromSeries, sliceWindow } from '../../../../modules/metrics/sources/red.js';
+import { histogramPercentile, msFactor, redFromSeries } from '../../../../modules/metrics/sources/red.js';
 import { listServices } from '../../../../modules/metrics/sources/service.js';
 
 const from = new Date(Date.now() - 3_600_000);

@@ -1,6 +1,6 @@
 // Ingestion load test - sustained and burst ingestion
 import http from 'k6/http';
-import { check, sleep } from 'k6';
+import { check } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 import { BASE_URL, apiKeyHeaders, generateBatch, generateTraceId } from './config.js';
 

@@ -10,7 +10,7 @@ vi.mock('$lib/stores/toast', () => ({
 }));
 
 import AddExceptionDialog from './AddExceptionDialog.svelte';
-import { chooseSelectOption, openSelect } from '$lib/test-utils/select-field';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const base = { open: true, organizationId: 'org-1', ruleId: 'rule-1', ruleTitle: 'Suspicious login' };
 

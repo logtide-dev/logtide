@@ -112,7 +112,7 @@ class SessionsService {
       let resumeCursor: string | undefined;
       let reachedLimit = false;
       let moreAfterLimit = false;
-      for (let pagesRead = 0; pagesRead < MAX_FILTER_PAGES && !reachedLimit; pagesRead++) {
+      for (let pagesRead = 0; pagesRead < MAX_FILTER_PAGES; pagesRead++) {
         const page = await reservoir.listSessions({
           projectId, from, to, limit: ENGINE_PAGE_SIZE, cursor: pageCursor, service,
         });
