@@ -204,7 +204,7 @@ export class ErrorGroupTriageService {
       .execute();
     if (owned.length === 0) return result;
     for (const g of owned) {
-      result.trends[g.id] = new Array<number>(buckets).fill(0);
+      result.trends[g.id] = Array.from({ length: Math.min(buckets, MAX_TREND_BUCKETS) }, () => 0);
     }
 
     const bucketSecs = bucketMs / 1000;

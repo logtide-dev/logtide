@@ -1023,7 +1023,7 @@ export class MonitorService {
   }
 
   private logIncidentFailure(action: string, err: unknown): void {
-    console.error(`[MonitorService] Failed to ${action}:`, err);
+    console.error('[MonitorService] Failed to %s:', action, err);
     if (isInternalLoggingEnabled()) {
       hub.captureLog('error', `Failed to ${action}`, {
         error: err instanceof Error ? err.message : String(err),
@@ -1081,7 +1081,7 @@ export class MonitorService {
         channelIds: channels.length > 0 ? channels.map((c) => c.id) : undefined,
       });
     } catch (err) {
-      console.error(`[MonitorService] Failed to queue recovery for ${reason} monitor ${monitorId}:`, err);
+      console.error('[MonitorService] Failed to queue recovery for %s monitor %s:', reason, monitorId, err);
     }
   }
 

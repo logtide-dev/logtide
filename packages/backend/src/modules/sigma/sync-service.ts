@@ -372,7 +372,7 @@ export class SigmaSyncService {
 
           result.imported++;
         } catch (error) {
-          console.error(`[SigmaSync] Error processing ${ruleFile.name}:`, error);
+          console.error('[SigmaSync] Error processing %s:', ruleFile.name, error);
           result.failed++;
           result.errors.push({
             rule: ruleFile.name,
