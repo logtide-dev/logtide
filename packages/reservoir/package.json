@@ -42,7 +42,7 @@
   "dependencies": {
     "@clickhouse/client": "^1.17.0",
     "@logtide/shared": "workspace:*",
-    "mongodb": "^6.21.0"
+    "mongodb": "^7.8.0"
   },
   "peerDependencies": {
     "pg": "^8.11.0",
@@ -75,6 +75,6 @@
   ],
   "license": "AGPL-3.0",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=20.19.0"
   }
 }
