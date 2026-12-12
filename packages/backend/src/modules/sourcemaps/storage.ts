@@ -43,17 +43,24 @@ function safePathSegment(value: string, what: string): string {
 }
 
 /**
- * True when a release name is safe to accept on upload: a single path
- * segment with no separators and no dot segments.
+ * True when a release name can be accepted on upload.
+ *
+ * A release may contain path separators (`frontend/1.2.3`): the database keeps
+ * it as sent, and on disk it is normalized to its last path segment (`1.2.3`),
+ * the same way maps uploaded by earlier versions were stored. Two releases of
+ * one project that share the last segment therefore share a directory.
+ *
+ * What is refused is a release whose last segment is empty or a dot segment
+ * (`../`, `..`, `a/..`, `.`), because that would point at a parent directory.
  */
 export function isValidReleaseName(release: string): boolean {
-  return (
-    release.length > 0 &&
-    release.length <= 255 &&
-    !/[\\/\0]/.test(release) &&
-    !release.includes('..') &&
-    release !== '.'
-  );
+  if (release.length === 0 || release.length > 255) return false;
+  try {
+    safePathSegment(release, 'release');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class FilesystemStorage implements SourceMapStorage {

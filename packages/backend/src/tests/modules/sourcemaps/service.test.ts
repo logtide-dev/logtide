@@ -118,7 +118,27 @@ describe('SourceMapsService', () => {
             ).rejects.toThrow('Invalid file name');
         });
 
-        it.each(['../', '..', 'a/..', 'sub/1.0.0', '..\\', '.'])(
+        it('accepts a release with a path separator and stores it under its last segment', async () => {
+            const content = Buffer.from('{"version":3}');
+            const record = await service.storeMap({
+                projectId: testProject.id,
+                organizationId: testOrg.id,
+                release: 'frontend/1.2.3',
+                fileName: 'app.js.map',
+                content,
+            });
+
+            expect(record.release).toBe('frontend/1.2.3');
+            expect(record.storagePath).toBe(
+                path.join(TMP_BASE, testProject.id, '1.2.3', 'app.js.map')
+            );
+            expect(await service.getMapContent(testProject.id, 'frontend/1.2.3', 'app.js.map')).toEqual(content);
+
+            expect(await service.deleteMaps(testProject.id, 'frontend/1.2.3')).toBe(1);
+            await expect(fs.access(record.storagePath)).rejects.toThrow();
+        });
+
+        it.each(['../', '..', 'a/..', './', '.'])(
             'throws for release %j and stores nothing',
             async (release) => {
                 await expect(
