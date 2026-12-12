@@ -30,3 +30,15 @@ describe('parseLogfmt', () => {
     expect(parseLogfmt('id=123')).toBeNull();
   });
 });
+
+describe('parseLogfmt on a long run of word characters', () => {
+  it('stays linear when there is no "=" at all', () => {
+    const started = Date.now();
+    expect(parseLogfmt('0'.repeat(200_000))).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('still reads keys that follow punctuation', () => {
+    expect(parseLogfmt('x.level=info [svc=api] msg="a b"')).toEqual({ level: 'info', svc: 'api]', msg: 'a b' });
+  });
+});

@@ -8,7 +8,18 @@ import { capabilities } from '../../capabilities/index.js';
 import { resolveAllForProject } from '../project-health/repository.js';
 
 function generateProjectSlug(name: string): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  // Built char by char: no regex runs over the caller-supplied name.
+  let base = '';
+  let pendingDash = false;
+  for (const ch of name.toLowerCase()) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      if (pendingDash && base) base += '-';
+      pendingDash = false;
+      base += ch;
+    } else {
+      pendingDash = true;
+    }
+  }
   return base || 'project';
 }
 
