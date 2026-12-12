@@ -22,18 +22,61 @@ export interface SourceMapStorage {
   delete(projectId: string, release: string, fileName?: string): Promise<void>;
 }
 
+export class InvalidStoragePathError extends Error {
+  constructor(what: string) {
+    super(`Invalid ${what}: not usable as a storage path segment`);
+    this.name = 'InvalidStoragePathError';
+  }
+}
+
+/**
+ * Reduce a caller-supplied value to a single path segment. Throws when what
+ * is left is empty or a dot segment ('.' / '..'), which would escape or
+ * collapse the directory it is joined onto.
+ */
+function safePathSegment(value: string, what: string): string {
+  const segment = path.basename(value);
+  if (!segment || segment === '.' || segment === '..' || segment.includes('\0')) {
+    throw new InvalidStoragePathError(what);
+  }
+  return segment;
+}
+
+/**
+ * True when a release name is safe to accept on upload: a single path
+ * segment with no separators and no dot segments.
+ */
+export function isValidReleaseName(release: string): boolean {
+  return (
+    release.length > 0 &&
+    release.length <= 255 &&
+    !/[\\/\0]/.test(release) &&
+    !release.includes('..') &&
+    release !== '.'
+  );
+}
+
 export class FilesystemStorage implements SourceMapStorage {
   constructor(private basePath: string) {}
 
   private getDir(projectId: string, release: string): string {
-    // Sanitize release to prevent path traversal (../ etc)
-    const safeRelease = path.basename(release);
-    return path.join(this.basePath, projectId, safeRelease);
+    // basename alone is not enough: basename('../') is '..', which would
+    // resolve back to the project dir's parent (the storage base).
+    const safeProject = safePathSegment(projectId, 'project id');
+    const safeRelease = safePathSegment(release, 'release');
+    const dir = path.join(this.basePath, safeProject, safeRelease);
+
+    // Belt and braces: the result must sit strictly below the project dir.
+    const projectDir = path.resolve(this.basePath, safeProject);
+    if (!path.resolve(dir).startsWith(projectDir + path.sep)) {
+      throw new InvalidStoragePathError('release');
+    }
+    return dir;
   }
 
   private getFilePath(projectId: string, release: string, fileName: string): string {
     // Sanitize: only use basename to prevent path traversal
-    const safeName = path.basename(fileName);
+    const safeName = safePathSegment(fileName, 'file name');
     return path.join(this.getDir(projectId, release), safeName);
   }
 
@@ -45,8 +88,8 @@ export class FilesystemStorage implements SourceMapStorage {
   }
 
   async retrieve(projectId: string, release: string, fileName: string): Promise<Buffer | null> {
-    const filePath = this.getFilePath(projectId, release, fileName);
     try {
+      const filePath = this.getFilePath(projectId, release, fileName);
       return await fs.readFile(filePath);
     } catch {
       return null;

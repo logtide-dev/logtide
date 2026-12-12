@@ -136,7 +136,7 @@ export async function sourcemapsRoutes(fastify: FastifyInstance) {
         });
       } catch (error: any) {
         if (error instanceof CapabilityError) throw error;
-        if (error.message?.includes('Invalid file name')) {
+        if (error.message?.includes('Invalid file name') || error.message?.includes('Invalid release')) {
           return reply.status(400).send({ error: error.message });
         }
         console.error('Error uploading source map:', error);

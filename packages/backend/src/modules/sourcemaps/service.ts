@@ -6,7 +6,7 @@
 
 import type { Kysely } from 'kysely';
 import type { Database } from '../../database/types.js';
-import type { SourceMapStorage } from './storage.js';
+import { isValidReleaseName, type SourceMapStorage } from './storage.js';
 import path from 'node:path';
 
 export interface SourceMapRecord {
@@ -42,6 +42,12 @@ export class SourceMapsService {
     const safeName = path.basename(fileName);
     if (safeName !== fileName || fileName.includes('..')) {
       throw new Error('Invalid file name: must not contain path separators');
+    }
+
+    // The release becomes a directory name: same rule as the file name.
+    // path.basename is not a sanitizer here, basename('../') is '..'.
+    if (!isValidReleaseName(release)) {
+      throw new Error('Invalid release: must not contain path separators or ".."');
     }
 
     // Store file on disk
