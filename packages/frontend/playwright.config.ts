@@ -2,7 +2,6 @@ import { defineConfig, devices } from '@playwright/test';
 
 // E2E test environment URLs
 const TEST_FRONTEND_URL = process.env.TEST_FRONTEND_URL || 'http://localhost:3002';
-const TEST_API_URL = process.env.TEST_API_URL || 'http://localhost:3001';
 
 // Check if running in E2E mode (using docker-compose test environment)
 const isE2E = process.env.E2E === 'true' || process.env.CI === 'true';

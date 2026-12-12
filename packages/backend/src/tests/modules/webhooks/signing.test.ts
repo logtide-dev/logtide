@@ -6,7 +6,7 @@ describe('webhook signing', () => {
   const body = JSON.stringify({ hello: 'world' });
   const ts = 1700000000;
 
-  it('produces a stable HMAC over `${ts}.${body}`', () => {
+  it('produces a stable HMAC over timestamp.body', () => {
     const a = signBody(secret, ts, body);
     const b = signBody(secret, ts, body);
     expect(a).toBe(b);

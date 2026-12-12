@@ -1,7 +1,7 @@
 // Smoke test - quick validation that all endpoints respond correctly
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { BASE_URL, apiKeyHeaders, sessionHeaders, ORG_ID, PROJECT_ID, randomLog, generateBatch, generateTraceId } from './config.js';
+import { BASE_URL, apiKeyHeaders, sessionHeaders, ORG_ID, generateBatch, generateTraceId } from './config.js';
 
 export const options = {
   vus: 1,
