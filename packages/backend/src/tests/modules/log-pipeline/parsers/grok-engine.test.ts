@@ -3,8 +3,13 @@ import { compileGrok, matchGrok } from '../../../../modules/log-pipeline/parsers
 
 describe('compileGrok', () => {
   it('compiles a pattern with built-in WORD', () => {
-    const { regex } = compileGrok('%{WORD:method} %{URIPATH:path}');
-    expect(regex).toBeInstanceOf(RegExp);
+    const { source, fields } = compileGrok('%{WORD:method} %{URIPATH:path}');
+    expect(new RegExp(source).test('GET /api')).toBe(true);
+    expect(fields.map((f) => f.name)).toEqual(['method', 'path']);
+  });
+
+  it('throws for an invalid regular expression', () => {
+    expect(() => compileGrok('(%{WORD:w}')).toThrow('Invalid grok pattern');
   });
 
   it('throws for unknown pattern name', () => {

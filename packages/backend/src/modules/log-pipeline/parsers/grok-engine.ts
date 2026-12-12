@@ -1,4 +1,4 @@
-import { boundedRegexGroups } from '../../sigma/regex-guard.js';
+import { boundedRegexCompiles, boundedRegexGroups } from '../../sigma/regex-guard.js';
 
 const IPV4 = '(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)';
 const IPV6 = '(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|::1|::';
@@ -61,16 +61,28 @@ function expandGrok(
   return { source: re, fields };
 }
 
+const MAX_VALIDATED = 500;
+const validated = new Set<string>();
+
 /**
- * Compile a grok-like pattern string into a RegExp. Meant for validating a
- * pattern and for tests: matching goes through matchGrok, which is time-boxed.
+ * Compile a grok-like pattern string into regex source and its fields.
+ * Throws for an unknown %{NAME} or a source that is not a valid regular
+ * expression. The source is the pipeline author's own regex, so it is only
+ * ever compiled and run inside the regex guard worker (see matchGrok).
  */
 export function compileGrok(
   pattern: string,
   customPatterns: Record<string, string> = {}
-): { regex: RegExp; fields: FieldMeta[] } {
+): { source: string; fields: FieldMeta[] } {
   const { source, fields } = expandGrok(pattern, customPatterns);
-  return { regex: new RegExp(source), fields };
+  if (!validated.has(source)) {
+    if (!boundedRegexCompiles(source, '')) {
+      throw new Error('Invalid grok pattern: not a valid regular expression');
+    }
+    if (validated.size >= MAX_VALIDATED) validated.clear();
+    validated.add(source);
+  }
+  return { source, fields };
 }
 
 /**
@@ -85,9 +97,9 @@ export function matchGrok(
   // in the regex guard: a pattern that backtracks past the time budget is
   // dropped (no extraction) instead of stalling ingestion for everyone.
   // compileGrok first: an unknown %{NAME} or invalid regex still throws here.
-  const { regex, fields } = compileGrok(pattern, customPatterns);
+  const { source, fields } = compileGrok(pattern, customPatterns);
   if (fields.length === 0) return null;
-  const groups = boundedRegexGroups(regex.source, '', input);
+  const groups = boundedRegexGroups(source, '', input);
   if (!groups) return null;
 
   const result: Record<string, unknown> = {};

@@ -33,7 +33,9 @@ parentPort.on('message', (m) => {
       if (cache.size >= 1000) cache.clear();
       cache.set(key, re);
     }
-    if (m.groups) {
+    if (m.compileOnly) {
+      result = 1;
+    } else if (m.groups) {
       const r = re.exec(m.value);
       result = r ? 1 : 0;
       // Posted before the notify below, so the caller can read it synchronously.
@@ -166,6 +168,25 @@ export function boundedRegexGroups(
   const received = receiveMessageOnPort(port);
   if (Atomics.load(view, 1) !== 1 || !received) return null;
   return (received.message as Record<string, string | undefined> | null) ?? null;
+}
+
+/**
+ * True when `/pattern/flags` is a valid regular expression. The pattern is
+ * compiled in the guard worker, never on the calling thread.
+ */
+export function boundedRegexCompiles(pattern: string, flags: string): boolean {
+  if (!worker || !ctl) {
+    if (!startWorker() || !worker || !ctl) return false;
+  }
+  const w = worker;
+  const view = ctl;
+  Atomics.store(view, 0, 0);
+  w.postMessage({ pattern, flags, value: '', compileOnly: true });
+  if (Atomics.wait(view, 0, 0, WORKER_START_BUDGET_MS) === 'timed-out') {
+    killWorker();
+    return false;
+  }
+  return Atomics.load(view, 1) === 1;
 }
 
 /** Test hook: drop the worker and the blacklist. */
