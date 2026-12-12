@@ -13,6 +13,7 @@ import { retentionService } from '../modules/retention/service.js';
 import { auditLogService } from '../modules/audit-log/service.js';
 import { createExtensionAuth, UUID_RE } from './auth.js';
 import { resetLoginGuards } from './login-guard.js';
+import { resetLoginListeners } from './login-listeners.js';
 import { runExtensionMigrations } from './migrate.js';
 import type {
   ExtensionAdmin,
@@ -219,6 +220,7 @@ export async function initExtensions(
 ): Promise<ExtensionRuntime> {
   // Guards live in module state: start clean so only these extensions count.
   resetLoginGuards();
+  resetLoginListeners();
   const state: RuntimeState = {
     routes: [],
     publicConfigFns: new Map(),

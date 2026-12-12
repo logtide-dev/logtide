@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { db } from '../../../database/index.js';
-import { createTestContext, createTestApiKey, createTestLog } from '../../helpers/factories.js';
+import { createTestContext, createTestApiKey } from '../../helpers/factories.js';
 import { build } from '../../../server.js';
 import supertest from 'supertest';
 

@@ -8,9 +8,10 @@ describe('global error handler with a ZodError', () => {
 
   beforeAll(async () => {
     app = await build();
-    app.post('/api/v1/ext/__test-zod', async (request) =>
-      z.object({ name: z.string() }).strict().parse(request.body)
-    );
+    app.post('/api/v1/ext/__test-zod', async (request) => {
+      z.object({ name: z.string() }).strict().parse(request.body);
+      return { ok: true };
+    });
     await app.ready();
   });
 

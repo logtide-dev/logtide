@@ -3,7 +3,9 @@ export function parseLogfmt(message: string): Record<string, unknown> | null {
 
   const result: Record<string, string> = {};
   // Match key=value or key="quoted value"
-  const regex = /(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S+))/g;
+  // The lookbehind anchors a key at the start of a word, so a long run of word
+  // characters with no "=" is scanned once and not once per start position.
+  const regex = /(?<!\w)(\w+)=(?:"((?:[^"\\]|\\.)*)"|(\S+))/g;
   let match: RegExpExecArray | null;
   let count = 0;
 

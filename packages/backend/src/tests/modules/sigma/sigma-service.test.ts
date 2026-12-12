@@ -404,7 +404,7 @@ logsource:
                 organizationId: organization.id,
             });
 
-            const rule2 = await sigmaService.importSigmaRule({
+            await sigmaService.importSigmaRule({
                 yaml: validSigmaYaml.replace('Test Sigma Rule', 'Rule 2'),
                 organizationId: organization.id,
             });

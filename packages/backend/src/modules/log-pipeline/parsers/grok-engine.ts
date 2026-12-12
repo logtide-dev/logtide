@@ -1,3 +1,5 @@
+import { boundedRegexCompiles, boundedRegexGroups } from '../../sigma/regex-guard.js';
+
 const IPV4 = '(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)';
 const IPV6 = '(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|::1|::';
 
@@ -32,13 +34,13 @@ interface FieldMeta {
 }
 
 /**
- * Compile a grok-like pattern string into a RegExp.
+ * Expand a grok-like pattern string into regex source.
  * Syntax: %{PATTERN_NAME:field_name} or %{PATTERN_NAME:field_name:type}
  */
-export function compileGrok(
+function expandGrok(
   pattern: string,
   customPatterns: Record<string, string> = {}
-): { regex: RegExp; fields: FieldMeta[] } {
+): { source: string; fields: FieldMeta[] } {
   const all = { ...BUILTIN_PATTERNS, ...customPatterns };
   const fields: FieldMeta[] = [];
 
@@ -56,7 +58,31 @@ export function compileGrok(
     }
   );
 
-  return { regex: new RegExp(re), fields };
+  return { source: re, fields };
+}
+
+const MAX_VALIDATED = 500;
+const validated = new Set<string>();
+
+/**
+ * Compile a grok-like pattern string into regex source and its fields.
+ * Throws for an unknown %{NAME} or a source that is not a valid regular
+ * expression. The source is the pipeline author's own regex, so it is only
+ * ever compiled and run inside the regex guard worker (see matchGrok).
+ */
+export function compileGrok(
+  pattern: string,
+  customPatterns: Record<string, string> = {}
+): { source: string; fields: FieldMeta[] } {
+  const { source, fields } = expandGrok(pattern, customPatterns);
+  if (!validated.has(source)) {
+    if (!boundedRegexCompiles(source, '')) {
+      throw new Error('Invalid grok pattern: not a valid regular expression');
+    }
+    if (validated.size >= MAX_VALIDATED) validated.clear();
+    validated.add(source);
+  }
+  return { source, fields };
 }
 
 /**
@@ -67,13 +93,18 @@ export function matchGrok(
   input: string,
   customPatterns: Record<string, string> = {}
 ): Record<string, unknown> | null {
-  const { regex, fields } = compileGrok(pattern, customPatterns);
-  const m = regex.exec(input);
-  if (!m || !m.groups) return null;
+  // Text outside %{...} is the pipeline author's own regex, so the match runs
+  // in the regex guard: a pattern that backtracks past the time budget is
+  // dropped (no extraction) instead of stalling ingestion for everyone.
+  // compileGrok first: an unknown %{NAME} or invalid regex still throws here.
+  const { source, fields } = compileGrok(pattern, customPatterns);
+  if (fields.length === 0) return null;
+  const groups = boundedRegexGroups(source, '', input);
+  if (!groups) return null;
 
   const result: Record<string, unknown> = {};
   for (const field of fields) {
-    const raw = m.groups[field.name];
+    const raw = groups[field.name];
     if (raw === undefined) continue;
 
     if (field.type === 'int') {

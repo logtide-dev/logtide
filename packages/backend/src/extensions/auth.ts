@@ -4,6 +4,7 @@ import { authenticate } from '../modules/auth/middleware.js';
 import { OrganizationsService } from '../modules/organizations/service.js';
 import { db } from '../database/index.js';
 import { registerLoginGuard } from './login-guard.js';
+import { registerLoginListener } from './login-listeners.js';
 import type { ExtensionAuth } from './types.js';
 
 declare module 'fastify' {
@@ -74,6 +75,12 @@ export function createExtensionAuth(name: string, state: { readonly registering:
         throw new Error('[Extensions] auth.onLogin() must be called inside register()');
       }
       registerLoginGuard(name, guard);
+    },
+    onLoginSucceeded(listener) {
+      if (!state.registering) {
+        throw new Error('[Extensions] auth.onLoginSucceeded() must be called inside register()');
+      }
+      registerLoginListener(name, listener);
     },
   };
 }

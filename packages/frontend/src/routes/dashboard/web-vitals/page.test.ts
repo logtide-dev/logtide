@@ -2,10 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
+  listCapabilities: vi.fn(),
+  getAuthConfig: vi.fn(),
   getProjects: vi.fn(),
   getSummary: vi.fn(),
 }));
 
+vi.mock('$lib/api/capabilities', () => ({ listCapabilities: h.listCapabilities }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getAuthConfig: h.getAuthConfig } }));
+vi.mock('$lib/api/organizations', () => ({ organizationsAPI: { createUpgradeHandoff: vi.fn() } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
@@ -22,6 +27,7 @@ vi.mock('$lib/stores/organization', async () => {
 
 import { page } from '$app/state';
 import { scopeStore } from '$lib/stores/scope';
+import { capabilitiesStore } from '$lib/stores/capabilities';
 import WebVitalsPage from './+page.svelte';
 
 const NAMES = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'] as const;
@@ -54,6 +60,9 @@ function summary(extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  capabilitiesStore.reset();
+  h.listCapabilities.mockResolvedValue({});
+  h.getAuthConfig.mockResolvedValue({});
   (page as { url: URL }).url = new URL('http://localhost/dashboard/web-vitals');
   scopeStore.set({ projectIds: ['p1'], range: { kind: 'preset', preset: '24h' } });
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
@@ -117,5 +126,20 @@ describe('web vitals page', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(h.getSummary).toHaveBeenCalledTimes(2));
     expect(await screen.findAllByTestId('vital-card')).toHaveLength(5);
+  });
+
+  it('renders the locked panel and skips its requests when web_vitals.enabled is off', async () => {
+    h.listCapabilities.mockResolvedValue({ 'web_vitals.enabled': { kind: 'boolean', enabled: false } });
+    render(WebVitalsPage);
+    expect(await screen.findByTestId('feature-locked')).toBeInTheDocument();
+    expect(screen.getByText('Web vitals is not included in this plan')).toBeInTheDocument();
+    expect(h.getSummary).not.toHaveBeenCalled();
+  });
+
+  it('renders normally when web_vitals.enabled is on', async () => {
+    h.listCapabilities.mockResolvedValue({ 'web_vitals.enabled': { kind: 'boolean', enabled: true } });
+    render(WebVitalsPage);
+    await waitFor(() => expect(h.getSummary).toHaveBeenCalled());
+    expect(screen.queryByTestId('feature-locked')).toBeNull();
   });
 });

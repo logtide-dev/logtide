@@ -1,5 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SigmaSyncService } from '../../../modules/sigma/sync-service.js';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { createTestContext } from '../../helpers/factories.js';
 

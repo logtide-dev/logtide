@@ -11,7 +11,7 @@ import { piiMaskingService } from '../pii-masking/service.js';
 import { projectsService } from '../projects/service.js';
 import { extractHostname } from './routes.js';
 import { recordLogIngestion, metering } from '../metering/index.js';
-import { assertWithinUsageQuota } from '../../capabilities/index.js';
+import { assertOrganizationActive, assertWithinUsageQuota } from '../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
 import { hooks, HookExecutionError } from '../../hooks/index.js';
 import type { BeforeIngestContext } from '../../hooks/index.js';
@@ -68,6 +68,12 @@ export class IngestionService {
       .executeTakeFirst();
 
     const organizationId = project?.organization_id;
+
+    // A paused organization stores nothing. Same organization the quota block
+    // below uses (the project's), served from the capability cache.
+    if (organizationId) {
+      await assertOrganizationActive(organizationId);
+    }
 
     // Extract identifiers from logs before insertion (using org-specific patterns)
     // Note: org_id and project_id are excluded from extraction to avoid storing useless data

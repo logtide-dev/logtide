@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterAll, beforeAll, vi } from 'vitest';
 import { db } from '../../../database/index.js';
-import { createTestUser, createTestContext } from '../../helpers/factories.js';
+import { createTestUser } from '../../helpers/factories.js';
 import { AuthenticationService } from '../../../modules/auth/authentication-service.js';
 import { CacheManager } from '../../../utils/cache.js';
 import { settingsService } from '../../../modules/settings/service.js';

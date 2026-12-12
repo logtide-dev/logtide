@@ -13,32 +13,6 @@ import {
 // Helper: build a minimal OTLP metrics request
 // ============================================================================
 
-function makeRequest(
-  overrides: Partial<{
-    serviceName: string;
-    resourceAttrs: Array<{ key: string; value?: Record<string, unknown> }>;
-    metrics: Array<Record<string, unknown>>;
-    scopeMetrics: unknown[];
-  }> = {}
-): OtlpExportMetricsRequest {
-  const resourceAttributes = overrides.resourceAttrs ?? (overrides.serviceName
-    ? [{ key: 'service.name', value: { stringValue: overrides.serviceName } }]
-    : []);
-
-  return {
-    resourceMetrics: [
-      {
-        resource: { attributes: resourceAttributes },
-        scopeMetrics: overrides.scopeMetrics as OtlpExportMetricsRequest['resourceMetrics'] extends (infer U)[] ? U extends { scopeMetrics?: infer S } ? S : never : never ?? [
-          {
-            metrics: overrides.metrics ?? [],
-          },
-        ],
-      },
-    ],
-  };
-}
-
 /**
  * Shorthand to build a well-formed request with a single metric and avoid the
  * type gymnastics of makeRequest for most tests.

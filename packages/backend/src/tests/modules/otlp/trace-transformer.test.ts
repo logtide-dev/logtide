@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { gzipSync } from 'zlib';
 import {
   transformOtlpToSpans,
@@ -1058,7 +1058,6 @@ describe('OTLP Trace Transformer', () => {
     });
 
     it('should mark trace as error if any span has ERROR status', () => {
-      const now = BigInt(Date.now() * 1000000);
 
       const result = transformOtlpToSpans({
         resourceSpans: [{
@@ -1078,7 +1077,6 @@ describe('OTLP Trace Transformer', () => {
     });
 
     it('should not mark trace as error if all spans are OK', () => {
-      const now = BigInt(Date.now() * 1000000);
 
       const result = transformOtlpToSpans({
         resourceSpans: [{

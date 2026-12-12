@@ -306,14 +306,36 @@ export class SigmaHQClient {
   }
 
   /**
+   * Turn a rule path (or a download URL built by this client) into the URL to
+   * fetch. The path can come from a request, so only a plain relative path
+   * under the rules folder is accepted and it is appended to a fixed prefix:
+   * the host, scheme and repository never come from the caller, and dot
+   * segments, encoded characters and anything that is not a YAML file are
+   * refused.
+   */
+  private resolveRuleUrl(path: string): string {
+    const prefix = `https://raw.githubusercontent.com/${this.repo}/master/`;
+    const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path;
+    const segments = relative.split('/');
+    const valid =
+      relative.length <= 512 &&
+      segments.length >= 2 &&
+      segments[0] === this.rulesPath &&
+      segments.every((s) => /^[A-Za-z0-9._-]+$/.test(s) && s !== '.' && s !== '..') &&
+      /\.ya?ml$/i.test(segments[segments.length - 1]);
+    if (!valid) {
+      throw new Error('Invalid rule path');
+    }
+    return `${prefix}${segments.join('/')}`;
+  }
+
+  /**
    * Fetch a single rule's YAML content
    */
   async fetchRule(path: string): Promise<string> {
-    const downloadUrl = path.startsWith('http')
-      ? path
-      : `https://raw.githubusercontent.com/${this.repo}/master/${path}`;
+    const downloadUrl = this.resolveRuleUrl(path);
 
-    const response = await fetch(downloadUrl);
+    const response = await fetch(downloadUrl, { redirect: 'error' });
 
     if (!response.ok) {
       throw new Error(`Failed to fetch rule: ${response.status} ${response.statusText}`);

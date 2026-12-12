@@ -1,5 +1,7 @@
 import { sql } from 'kysely';
 import { db } from '../database/connection.js';
+import { capabilities } from './facade.js';
+import type { CapabilityName } from './registry.js';
 
 // Namespace for the (int4, int4) Postgres advisory lock keyspace used by
 // capability limit enforcement, kept distinct from other advisory locks.
@@ -70,4 +72,22 @@ export async function withLimitLock<T>(
       return fn();
     }),
   );
+}
+
+/**
+ * Like withLimitLock, but only takes the lock when a finite limit is set for
+ * the capability. With no limit (the default) there is nothing to race past,
+ * so `fn` runs directly and callers stay parallel and transaction free.
+ *
+ * `fn` must keep its non-limit checks (for example an interval floor): it
+ * always runs exactly once either way.
+ */
+export async function withLimitLockWhenCapped<T>(
+  organizationId: string,
+  capabilityKey: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const limit = await capabilities.getLimit(organizationId, capabilityKey as CapabilityName);
+  if (limit === null) return fn();
+  return withLimitLock(organizationId, capabilityKey, fn);
 }

@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { db } from '../../database/index.js';
 import { reservoirReady } from '../../database/reservoir.js';
 import { build } from '../../server.js';
+import { capabilities } from '../../capabilities/index.js';
 import { initExtensions } from '../../extensions/runtime.js';
 import { OwnerProtectedError } from '../../extensions/types.js';
 import type { ExtensionApi } from '../../extensions/types.js';
@@ -115,6 +116,21 @@ describe('api.orgs members and slug', () => {
 
       expect(await api.orgs.addMember(org.id, user.id, 'admin')).toEqual({ added: false, role: 'member' });
       expect(await roleOf(org.id, user.id)).toBe('member');
+    });
+
+    it('refuses a new member over members.max but keeps an existing one idempotent', async () => {
+      const org = await makeOrg('add-limit');
+      await db
+        .insertInto('organization_entitlements')
+        .values({ organization_id: org.id, capability: 'members.max', enabled: null, limit_value: 1 })
+        .execute();
+      capabilities.invalidate(org.id);
+      const user = await makeUser('add-limit');
+      await expect(api.orgs.addMember(org.id, user.id, 'member')).rejects.toMatchObject({
+        code: 'capability.members.max.limit_reached',
+      });
+      expect(await roleOf(org.id, user.id)).toBeUndefined();
+      expect(await api.orgs.addMember(org.id, org.owner_id, 'member')).toEqual({ added: false, role: 'owner' });
     });
 
     it('reports the existing owner role without touching it', async () => {

@@ -96,7 +96,7 @@ describe('AdminService', () => {
         });
 
         it('should include organization memberships', async () => {
-            const { user, organization } = await createTestContext();
+            const { user } = await createTestContext();
 
             const result = await adminService.getUserDetails(user.id);
 
@@ -152,7 +152,7 @@ describe('AdminService', () => {
         });
 
         it('should include members list', async () => {
-            const { organization, user } = await createTestContext();
+            const { organization } = await createTestContext();
 
             const result = await adminService.getOrganizationDetails(organization.id);
 
@@ -566,7 +566,7 @@ describe('AdminService', () => {
 
     describe('getOrganizations with member/project counts', () => {
         it('should return organizations with memberCount and projectCount', async () => {
-            const { organization, user } = await createTestContext();
+            const { organization } = await createTestContext();
 
             const result = await adminService.getOrganizations(1, 10);
 

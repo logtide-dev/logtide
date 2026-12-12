@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../database/index.js';
 import { DetectionPacksService } from '../../../modules/detection-packs/service.js';
 import { DETECTION_PACKS, getPackById } from '../../../modules/detection-packs/pack-definitions.js';
-import { createTestContext, createTestOrganization, createTestLog } from '../../helpers/factories.js';
+import { createTestContext, createTestLog } from '../../helpers/factories.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { capabilities } from '../../../capabilities/facade.js';

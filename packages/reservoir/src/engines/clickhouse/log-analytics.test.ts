@@ -101,7 +101,7 @@ describe('clickhouse histogram', () => {
   });
 
   it('the engine maps grouped rows to zero-filled buckets', async () => {
-    const { engine, query } = stubEngine([
+    const { engine } = stubEngine([
       { bucket_ms: ms('2026-01-01T10:05:00.000Z'), level: 'error', n: '7' },
     ]);
     const result = await engine.histogram(base);

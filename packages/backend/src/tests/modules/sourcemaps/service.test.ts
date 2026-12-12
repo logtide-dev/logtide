@@ -117,6 +117,75 @@ describe('SourceMapsService', () => {
                 })
             ).rejects.toThrow('Invalid file name');
         });
+
+        it('accepts a release with a path separator and stores it under its last segment', async () => {
+            const content = Buffer.from('{"version":3}');
+            const record = await service.storeMap({
+                projectId: testProject.id,
+                organizationId: testOrg.id,
+                release: 'frontend/1.2.3',
+                fileName: 'app.js.map',
+                content,
+            });
+
+            expect(record.release).toBe('frontend/1.2.3');
+            expect(record.storagePath).toBe(
+                path.join(TMP_BASE, testProject.id, '1.2.3', 'app.js.map')
+            );
+            expect(await service.getMapContent(testProject.id, 'frontend/1.2.3', 'app.js.map')).toEqual(content);
+
+            expect(await service.deleteMaps(testProject.id, 'frontend/1.2.3')).toBe(1);
+            await expect(fs.access(record.storagePath)).rejects.toThrow();
+        });
+
+        it.each(['../', '..', 'a/..', './', '.'])(
+            'throws for release %j and stores nothing',
+            async (release) => {
+                await expect(
+                    service.storeMap({
+                        projectId: testProject.id,
+                        organizationId: testOrg.id,
+                        release,
+                        fileName: 'x.map',
+                        content: Buffer.from('{}'),
+                    })
+                ).rejects.toThrow('Invalid release');
+
+                const rows = await (db as any).selectFrom('sourcemaps').selectAll().execute();
+                expect(rows.length).toBe(0);
+                await expect(fs.access(path.join(TMP_BASE, 'x.map'))).rejects.toThrow();
+            }
+        );
+    });
+
+    describe('deleteMaps() with a pre-existing traversal release row', () => {
+        it('removes the row but never touches the storage base', async () => {
+            // A second tenant's map on disk
+            const other = await createTestContext();
+            const victim = await service.storeMap({
+                projectId: other.project.id,
+                organizationId: other.organization.id,
+                release: '1.0.0',
+                fileName: 'main.js.map',
+                content: Buffer.from('victim'),
+            });
+
+            // Row as an older, unpatched version would have written it
+            await (db as any).insertInto('sourcemaps').values({
+                project_id: testProject.id,
+                organization_id: testOrg.id,
+                release: '../',
+                file_name: 'x.map',
+                file_size: 2,
+                storage_path: path.join(TMP_BASE, 'x.map'),
+            }).execute();
+
+            const deleted = await service.deleteMaps(testProject.id, '../');
+
+            expect(deleted).toBe(1);
+            await expect(fs.access(victim.storagePath)).resolves.toBeUndefined();
+            await expect(fs.access(TMP_BASE)).resolves.toBeUndefined();
+        });
     });
 
     // =========================================================================

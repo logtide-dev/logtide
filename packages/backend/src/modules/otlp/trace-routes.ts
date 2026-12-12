@@ -17,7 +17,7 @@ import { tracesService } from '../traces/service.js';
 import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
-import { assertWithinUsageQuota } from '../../capabilities/index.js';
+import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
 /**
@@ -227,6 +227,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         // Establish the org context so assertWithinUsageQuota can read it, then ingest.
         await context.runAsSystem('otlp:trace-ingest', async () => {
           await context.with({ organizationId: project.organization_id }, async () => {
+            await assertOrganizationActive(project.organization_id);
             await assertWithinUsageQuota('tracing.max_spans_monthly');
             await assertWithinUsageQuota('telemetry.max_bytes_monthly');
             await tracesService.ingestSpans(spans, traces, projectId, project.organization_id);
@@ -249,6 +250,18 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
               rejectedSpans: -1,
               errorMessage,
             },
+            ...upgradeHintFor(error),
+          });
+        }
+
+        // A paused organization: keep the partialSuccess shape, carry the code.
+        if (error instanceof CapabilityError) {
+          return (reply as any).code(error.statusCode).send({
+            partialSuccess: {
+              rejectedSpans: -1,
+              errorMessage,
+            },
+            code: error.code,
             ...upgradeHintFor(error),
           });
         }

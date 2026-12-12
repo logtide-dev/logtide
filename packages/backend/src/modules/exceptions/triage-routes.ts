@@ -15,6 +15,8 @@ import {
 } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { checkOrganizationMembership } from './route-helpers.js';
+import { assertCapabilityForOrg } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 import {
   ErrorGroupTriageService,
   ErrorGroupValidationError,
@@ -33,6 +35,7 @@ const isoDate = z.string().datetime({ offset: true });
 const NOT_MEMBER = { error: 'You are not a member of this organization' };
 
 function handleError(error: any, reply: FastifyReply, label: string) {
+  if (error instanceof CapabilityError) throw error;
   if (error instanceof z.ZodError) {
     return reply.status(400).send({ error: 'Validation error', details: error.issues });
   }
@@ -110,6 +113,7 @@ export async function triageRoutes(fastify: FastifyInstance) {
         if (!(await checkOrganizationMembership(request.user.id, organizationId))) {
           return reply.status(403).send(NOT_MEMBER);
         }
+        await assertCapabilityForOrg(organizationId, 'errors.enabled');
 
         const group = await triageService.updateErrorGroup(id, organizationId, patch, request.user.id);
         if (!group) {
@@ -136,6 +140,7 @@ export async function triageRoutes(fastify: FastifyInstance) {
         if (!(await checkOrganizationMembership(request.user.id, body.organizationId))) {
           return reply.status(403).send(NOT_MEMBER);
         }
+        await assertCapabilityForOrg(body.organizationId, 'errors.enabled');
 
         const result = await triageService.bulkUpdateErrorGroups({
           organizationId: body.organizationId,
@@ -175,6 +180,7 @@ export async function triageRoutes(fastify: FastifyInstance) {
         if (!(await checkOrganizationMembership(request.user.id, query.organizationId))) {
           return reply.status(403).send(NOT_MEMBER);
         }
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
 
         const result = await triageService.getTrends({
           organizationId: query.organizationId,
@@ -207,6 +213,7 @@ export async function triageRoutes(fastify: FastifyInstance) {
         if (!(await checkOrganizationMembership(request.user.id, query.organizationId))) {
           return reply.status(403).send(NOT_MEMBER);
         }
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
 
         const groups = await triageService.getErrorGroupsByTrace({
           organizationId: query.organizationId,
@@ -238,6 +245,7 @@ export async function triageRoutes(fastify: FastifyInstance) {
         if (!(await checkOrganizationMembership(request.user.id, query.organizationId))) {
           return reply.status(403).send(NOT_MEMBER);
         }
+        await assertCapabilityForOrg(query.organizationId, 'errors.enabled');
 
         const result = await triageService.getEvents({
           groupId: id,

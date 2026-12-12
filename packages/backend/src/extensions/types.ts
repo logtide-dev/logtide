@@ -43,7 +43,29 @@ export interface ExtensionAuth {
    * per extension. See `LoginGuard`.
    */
   onLogin(guard: LoginGuard): void;
+  /**
+   * Observe successful sign-ins. Inside register() only; several listeners
+   * (and several calls) are allowed. See `LoginSucceededListener`.
+   */
+  onLoginSucceeded(listener: LoginSucceededListener): void;
 }
+
+/** How the session was created. */
+export type LoginSucceededFlow = 'login' | 'register' | 'provider' | 'extension';
+
+export interface LoginSucceededEvent {
+  userId: string;
+  flow: LoginSucceededFlow;
+}
+
+/**
+ * Called once per session created for a user (password login, registration
+ * auto-login, instance provider sign-in, `sessions.create`), after the session
+ * exists. Never awaited by the sign-in: a slow listener does not delay the
+ * response, a listener that throws or rejects is logged and ignored. Not called
+ * for session refreshes or session validation.
+ */
+export type LoginSucceededListener = (event: LoginSucceededEvent) => void | Promise<void>;
 
 /** Flow a login guard is consulted for. */
 export type LoginFlow = 'login' | 'register' | 'password_reset' | 'provider';
@@ -219,6 +241,24 @@ export interface ExtensionOrgs {
   listOwnersAndAdmins(
     orgId: string
   ): Promise<Array<{ userId: string; email: string; role: 'owner' | 'admin' }>>;
+  /**
+   * Organizations created before `before` where no member has signed in at or
+   * after `before` (an organization without members counts as inactive).
+   * `lastMemberLoginAt` is the latest sign-in of any member, null when none ever
+   * signed in. Ordered by id ascending; `afterId` is an exclusive cursor (pass
+   * the last id of the previous page). `limit` defaults to 200; above 500 throws
+   * a RangeError. A malformed `afterId` or an invalid `before` throws.
+   */
+  listInactive(input: {
+    before: Date;
+    limit?: number;
+    afterId?: string;
+  }): Promise<Array<{ id: string; name: string; createdAt: Date; lastMemberLoginAt: Date | null }>>;
+  /**
+   * Organizations a user belongs to with their role, ordered by organization
+   * id. Unknown or malformed user id: [].
+   */
+  listForUser(userId: string): Promise<Array<{ id: string; role: OrgRole }>>;
   /** Exact slug match. Unknown slug: null. */
   getBySlug(slug: string): Promise<{ id: string; name: string; slug: string } | null>;
   /** Every member with email and name, owner first. Malformed id: []. */

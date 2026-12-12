@@ -2,7 +2,9 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { getApiUrl } from '$lib/config';
+  import { untrack } from 'svelte';
   import { currentOrganization } from '$lib/stores/organization';
+  import { capabilitiesStore } from '$lib/stores/capabilities';
   import {
     monitoringStore,
     selectedMonitor,
@@ -61,6 +63,12 @@
   let editOpen = $state(false);
   let deleteOpen = $state(false);
   let toggling = $state(false);
+
+  // The edit dialog reads the interval floor of the plan.
+  $effect(() => {
+    const orgId = org?.id;
+    if (orgId) untrack(() => void capabilitiesStore.load(orgId));
+  });
 
   // The store drops answers for a monitor that is no longer current, so
   // navigating quickly between monitors never shows stale data.

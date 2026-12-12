@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MaintenanceService } from '../../../modules/maintenances/service.js';
 import { createTestContext } from '../../helpers/index.js';
-import { db } from '../../../database/index.js';
 
 let service: MaintenanceService;
 let ctx: Awaited<ReturnType<typeof createTestContext>>;

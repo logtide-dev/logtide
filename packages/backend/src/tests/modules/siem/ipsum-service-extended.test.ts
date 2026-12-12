@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import fs from 'fs';
-import path from 'path';
 
 // Mock fs and fetch before importing the service
 vi.mock('fs', () => ({

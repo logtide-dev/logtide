@@ -8,7 +8,7 @@ import Fastify, { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { db } from '../../../database/index.js';
 import { projectsRoutes } from '../../../modules/projects/routes.js';
-import { createTestContext, createTestUser } from '../../helpers/factories.js';
+import { createTestContext } from '../../helpers/factories.js';
 
 async function createTestSession(userId: string) {
     const token = crypto.randomBytes(32).toString('hex');

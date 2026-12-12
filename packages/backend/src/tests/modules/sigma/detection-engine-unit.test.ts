@@ -280,7 +280,7 @@ describe('SigmaDetectionEngine (unit)', () => {
             const result = await SigmaDetectionEngine.evaluateLog({ message: 'attack' }, ORG);
             expect(result.matchedRules.map((r) => r.sigmaRuleId)).toEqual(['ok']);
             expect(errSpy).toHaveBeenCalledTimes(1);
-            expect(String(errSpy.mock.calls[0][0])).toContain('broken');
+            expect(errSpy.mock.calls[0].slice(0, 3).map(String).join(' ')).toContain('broken');
         });
     });
 

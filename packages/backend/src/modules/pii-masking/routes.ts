@@ -14,6 +14,9 @@ import { OrganizationsService } from '../organizations/service.js';
 import { piiMaskingService } from './service.js';
 import { auditLogService } from '../audit-log/service.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
+import { context } from '@logtide/shared/context';
+import { assertWithinLimit, withLimitLockWhenCapped } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/errors.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -157,7 +160,7 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const rule = await piiMaskingService.createRule(organizationId, {
+        const input = {
           name: request.body.name,
           displayName: request.body.displayName,
           description: request.body.description,
@@ -168,7 +171,22 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
           enabled: request.body.enabled,
           priority: request.body.priority,
           projectId: request.body.projectId,
-        });
+        };
+
+        // A built-in row (shipped rule turned on or off, with no field names of
+        // its own) is not a custom rule and never counts against the limit.
+        const rule =
+          piiMaskingService.isBuiltinRule(input)
+            ? await piiMaskingService.createRule(organizationId, input)
+            : await withLimitLockWhenCapped(organizationId, 'pii.max_custom_rules', async () => {
+                await context.runAsSystem('pii:create-limit-check', async () => {
+                  await context.with({ organizationId }, async () => {
+                    const count = await piiMaskingService.countCustomRules(organizationId);
+                    await assertWithinLimit('pii.max_custom_rules', count);
+                  });
+                });
+                return piiMaskingService.createRule(organizationId, input);
+              });
 
         await auditLogService.record({
           action: 'rule.created',
@@ -179,6 +197,7 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
 
         return reply.status(201).send({ success: true, data: rule });
       } catch (error) {
+        if (error instanceof CapabilityError) throw error;
         const msg = error instanceof Error ? error.message : 'Failed to create rule';
         if (msg === 'Project not found in this organization') {
           return reply.status(400).send({ success: false, error: msg });

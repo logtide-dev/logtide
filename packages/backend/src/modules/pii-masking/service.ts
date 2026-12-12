@@ -225,6 +225,52 @@ export class PiiMaskingService {
     return results;
   }
 
+  /**
+   * True when a rule row is only the organization's setting for a shipped rule.
+   * A row typed `builtin`, or a `field_name` row named like a shipped field
+   * rule, is built in as long as it carries no field names of its own that
+   * differ from the shipped list. Anything else is a custom rule.
+   */
+  isBuiltinRule(row: {
+    patternType: string;
+    name: string;
+    fieldNames?: string[] | null;
+  }): boolean {
+    const shipped = BUILTIN_FIELD_RULES.find((r) => r.name === row.name);
+    const own = row.fieldNames ?? [];
+    const sameAsShipped =
+      !!shipped &&
+      own.length === shipped.fieldNames.length &&
+      own.every((f) => shipped.fieldNames.includes(f));
+    if (row.patternType === 'builtin') {
+      return own.length === 0 || sameAsShipped;
+    }
+    if (row.patternType === 'field_name' && shipped) {
+      return own.length === 0 || sameAsShipped;
+    }
+    return false;
+  }
+
+  /**
+   * Custom rules of an organization, project-scoped ones included: every row
+   * that is not a built-in setting (see isBuiltinRule).
+   */
+  async countCustomRules(organizationId: string): Promise<number> {
+    const rows = await db
+      .selectFrom('pii_masking_rules')
+      .select(['name', 'pattern_type', 'field_names'])
+      .where('organization_id', '=', organizationId)
+      .execute();
+    return rows.filter(
+      (r) =>
+        !this.isBuiltinRule({
+          patternType: r.pattern_type,
+          name: r.name,
+          fieldNames: r.field_names,
+        })
+    ).length;
+  }
+
   async createRule(
     organizationId: string,
     input: PiiRuleInput

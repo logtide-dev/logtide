@@ -1,8 +1,7 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { build } from '../../../server.js';
-import { db } from '../../../database/index.js';
-import { createTestApiKey, createTestUser } from '../../helpers/factories.js';
+import { createTestApiKey } from '../../helpers/factories.js';
 import { config } from '../../../config/index.js';
 
 describe('Rate Limiting', () => {

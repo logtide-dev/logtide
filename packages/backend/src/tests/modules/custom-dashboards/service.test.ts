@@ -82,7 +82,6 @@ describe('CustomDashboardsService.list', () => {
 
   it('hides other users personal dashboards', async () => {
     const { createTestUser } = await import('../../helpers/factories.js');
-    const { createTestSession } = await import('../../helpers/auth.js');
     const otherUser = await createTestUser();
     await import('../../../database/index.js').then(({ db }) =>
       db.insertInto('organization_members').values({

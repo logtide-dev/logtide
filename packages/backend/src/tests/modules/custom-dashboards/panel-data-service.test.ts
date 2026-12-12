@@ -13,7 +13,6 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../database/index.js';
-import { reservoir } from '../../../database/reservoir.js';
 import { fetchPanelData } from '../../../modules/custom-dashboards/panel-data-service.js';
 import { MonitorService } from '../../../modules/monitoring/service.js';
 import { SiemService } from '../../../modules/siem/service.js';

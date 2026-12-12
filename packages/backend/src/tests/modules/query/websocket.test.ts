@@ -1,6 +1,5 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import Fastify, { FastifyInstance } from 'fastify';
-import fp from 'fastify-plugin';
 import websocket from '@fastify/websocket';
 import crypto from 'node:crypto';
 import { db } from '../../../database/index.js';

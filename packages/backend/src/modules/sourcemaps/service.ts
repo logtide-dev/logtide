@@ -6,7 +6,7 @@
 
 import type { Kysely } from 'kysely';
 import type { Database } from '../../database/types.js';
-import type { SourceMapStorage } from './storage.js';
+import { isValidReleaseName, type SourceMapStorage } from './storage.js';
 import path from 'node:path';
 
 export interface SourceMapRecord {
@@ -44,6 +44,13 @@ export class SourceMapsService {
       throw new Error('Invalid file name: must not contain path separators');
     }
 
+    // The release becomes a directory name, normalized to its last path
+    // segment (`frontend/1.2.3` is stored under `1.2.3`). path.basename alone
+    // is not a sanitizer: basename('../') is '..', so those are refused.
+    if (!isValidReleaseName(release)) {
+      throw new Error('Invalid release: must not be empty or end in a "." or ".." path segment');
+    }
+
     // Store file on disk
     const storagePath = await this.storage.store(projectId, release, safeName, content);
 
@@ -69,6 +76,27 @@ export class SourceMapsService {
       .executeTakeFirstOrThrow();
 
     return this.mapRow(result);
+  }
+
+  async countForOrg(organizationId: string): Promise<number> {
+    const row = await this.db
+      .selectFrom('sourcemaps')
+      .select((eb) => eb.fn.countAll<string>().as('count'))
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /** True when a map for this project, release and file name exists (an upload would replace it). */
+  async exists(projectId: string, release: string, fileName: string): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('sourcemaps')
+      .select('id')
+      .where('project_id', '=', projectId)
+      .where('release', '=', release)
+      .where('file_name', '=', fileName)
+      .executeTakeFirst();
+    return !!row;
   }
 
   /**

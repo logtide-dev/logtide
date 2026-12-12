@@ -2,8 +2,8 @@
 // Multiple user personas acting concurrently
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Counter, Rate, Trend } from 'k6/metrics';
-import { BASE_URL, apiKeyHeaders, sessionHeaders, ORG_ID, PROJECT_ID, generateBatch, generateTraceId, SERVICES, LEVELS } from './config.js';
+import { Counter, Rate } from 'k6/metrics';
+import { BASE_URL, apiKeyHeaders, sessionHeaders, ORG_ID, generateBatch, generateTraceId, SERVICES } from './config.js';
 
 const totalOps = new Counter('total_operations');
 const errorRate = new Rate('operation_errors');

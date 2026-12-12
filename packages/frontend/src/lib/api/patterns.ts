@@ -1,5 +1,6 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
 export interface IdentifierPattern {
   id?: string;
@@ -69,7 +70,7 @@ class PatternsAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || `HTTP ${response.status}`);
+      throw apiErrorWithCode(error, `HTTP ${response.status}`, response.status);
     }
 
     return response.json();

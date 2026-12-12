@@ -10,6 +10,9 @@
 	import Check from '@lucide/svelte/icons/check';
 	import { goto } from '$app/navigation';
 	import { copyToClipboard } from '$lib/utils/clipboard';
+	import { describeApiError } from '$lib/utils/capability-error';
+	import { viewerCanManageOrg } from '$lib/utils/viewer-role';
+	import { instanceUpgradeEnabled } from '$lib/utils/upgrade-availability';
 
 	interface Props {
 		open: boolean;
@@ -85,7 +88,7 @@
 			}
 		} catch (e) {
 			console.error('Failed to load exception:', e);
-			error = e instanceof Error ? e.message : 'Failed to load exception details';
+			error = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Failed to load exception details');
 		} finally {
 			loading = false;
 		}

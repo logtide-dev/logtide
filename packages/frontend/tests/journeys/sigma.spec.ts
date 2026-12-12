@@ -1,4 +1,4 @@
-import { test, expect, TestApiClient, registerUser, setAuthState, generateTestEmail, generateTestName, TEST_FRONTEND_URL } from '../fixtures/auth';
+import { test, expect, TestApiClient, registerUser, generateTestEmail, generateTestName, TEST_FRONTEND_URL } from '../fixtures/auth';
 import { createTestLog, createDetectionSigmaRule } from '../helpers/factories';
 import { openAsUser, matchAnyLogSigmaYaml, waitForDetection, listDetections } from '../helpers/siem';
 

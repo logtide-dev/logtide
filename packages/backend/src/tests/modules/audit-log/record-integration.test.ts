@@ -289,11 +289,6 @@ describe('org project apikey audit records', () => {
   });
 });
 
-const VALID_DASHBOARD_YAML = `
-name: Imported Audit Dashboard
-panels: []
-`;
-
 describe('coverage audit records', () => {
   let app: FastifyInstance;
 

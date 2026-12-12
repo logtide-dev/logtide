@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { authService, AuthService } from '../../../modules/auth/service.js';
 import { createTestContext } from '../../helpers/factories.js';

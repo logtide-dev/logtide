@@ -9,14 +9,22 @@ import { meteringService } from './service.js';
 import { alertsService } from '../alerts/service.js';
 import { apiKeysService } from '../api-keys/service.js';
 import { customDashboardsService } from '../custom-dashboards/service.js';
+import { invitationsService } from '../invitations/service.js';
 import { projectsService } from '../projects/service.js';
 import { savedSearchesService } from '../saved-searches/service.js';
+import { db } from '../../database/index.js';
+import { MonitorService } from '../monitoring/service.js';
 import { statusSubscribersService } from '../monitoring/subscribers.js';
 import { notificationChannelsService } from '../notification-channels/service.js';
+import { pipelineService } from '../log-pipeline/service.js';
+import { sourceMapsService } from '../sourcemaps/index.js';
 import { SigmaService } from '../sigma/service.js';
+import { piiMaskingService } from '../pii-masking/service.js';
+import { patternRegistry } from '../correlation/pattern-registry.js';
 import { readQuotaUsage } from '../../capabilities/quota-usage.js';
 
 const sigmaService = new SigmaService();
+const monitorService = new MonitorService(db);
 
 export interface CapabilityUsage {
   capability: CapabilityName;
@@ -43,6 +51,13 @@ const LIMIT_COUNTERS: Partial<
   'sigma.max_active_rules': (o) => sigmaService.countActiveRules(o),
   'dashboards.max_custom': (o) => customDashboardsService.countForOrg(o),
   'saved_searches.max_per_org': (o) => savedSearchesService.countForOrg(o),
+  'status_pages.max': (o) => projectsService.countStatusPagesForOrg(o),
+  'monitors.max': (o) => monitorService.countForOrg(o),
+  'pipelines.max': (o) => pipelineService.countForOrg(o),
+  'sourcemaps.max': (o) => sourceMapsService.countForOrg(o),
+  'members.max': (o) => invitationsService.countSeats(o),
+  'pii.max_custom_rules': (o) => piiMaskingService.countCustomRules(o),
+  'correlation.max_custom_patterns': (o) => patternRegistry.countCustomPatterns(o),
   'status_page.subscribers.max': (o) => statusSubscribersService.countConfirmedForOrg(o),
 };
 

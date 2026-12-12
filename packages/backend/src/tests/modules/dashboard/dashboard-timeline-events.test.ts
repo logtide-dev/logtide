@@ -7,7 +7,6 @@ import {
     createTestSigmaRule,
     createTestLog,
 } from '../../helpers/factories.js';
-import crypto from 'crypto';
 
 describe('DashboardService - getTimelineEvents', () => {
     beforeEach(async () => {

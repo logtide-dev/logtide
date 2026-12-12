@@ -3,8 +3,13 @@ import { compileGrok, matchGrok } from '../../../../modules/log-pipeline/parsers
 
 describe('compileGrok', () => {
   it('compiles a pattern with built-in WORD', () => {
-    const { regex } = compileGrok('%{WORD:method} %{URIPATH:path}');
-    expect(regex).toBeInstanceOf(RegExp);
+    const { source, fields } = compileGrok('%{WORD:method} %{URIPATH:path}');
+    expect(new RegExp(source).test('GET /api')).toBe(true);
+    expect(fields.map((f) => f.name)).toEqual(['method', 'path']);
+  });
+
+  it('throws for an invalid regular expression', () => {
+    expect(() => compileGrok('(%{WORD:w}')).toThrow('Invalid grok pattern');
   });
 
   it('throws for unknown pattern name', () => {
@@ -45,5 +50,29 @@ describe('matchGrok', () => {
     expect(result?.client_ip).toBe('192.168.0.1');
     expect(result?.method).toBe('GET');
     expect(result?.status).toBe(200);
+  });
+});
+
+describe('matchGrok with a backtracking pattern', () => {
+  it('gives up within the time budget instead of blocking', () => {
+    const pattern = '^(a+)+%{STATUS_CODE:code}$';
+    const input = 'a'.repeat(60) + '!';
+
+    const started = Date.now();
+    expect(matchGrok(pattern, input)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    // The pattern is blacklisted afterwards: the next call returns at once.
+    const again = Date.now();
+    expect(matchGrok(pattern, input)).toBeNull();
+    expect(Date.now() - again).toBeLessThan(50);
+  });
+
+  it('keeps matching other patterns after a timeout', () => {
+    expect(matchGrok('%{WORD:method} %{URIPATH:path}', 'GET /api')).toEqual({ method: 'GET', path: '/api' });
+  });
+
+  it('still throws for an invalid regex', () => {
+    expect(() => matchGrok('(%{WORD:w}', 'x')).toThrow();
   });
 });

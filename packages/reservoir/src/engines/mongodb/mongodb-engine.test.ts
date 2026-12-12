@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { StorageConfig } from '../../core/types.js';
 import { MongoDBEngine, addMetricLabelFilters, metricLabelExpr } from './mongodb-engine.js';
 import { MongoDBQueryTranslator } from './query-translator.js';

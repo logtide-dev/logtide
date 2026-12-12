@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
+import { capabilities } from '../../../capabilities/index.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { auditLogService } from '../../../modules/audit-log/service.js';
 import { truncateAllTables, createTestContext } from '../../helpers/index.js';
@@ -195,5 +196,35 @@ describe('MCP session tools', () => {
       expect(r.isError).toBe(true);
       expect(r.text).toContain('31 days');
     }
+  });
+  it('reports the feature as not enabled when sessions.enabled or web_vitals.enabled is off', async () => {
+    const ctx = await createTestContext();
+    await sessionLog(ctx, 'sess-hidden');
+    const { headers } = await tokenFor(ctx, ['sessions']);
+    const setSwitch = async (key: string, enabled: boolean) => {
+      await db.deleteFrom('organization_entitlements').where('capability', '=', key).execute();
+      await db
+        .insertInto('organization_entitlements')
+        .values({ organization_id: ctx.organization.id, capability: key, enabled, limit_value: null } as never)
+        .execute();
+      capabilities.invalidate(ctx.organization.id);
+    };
+
+    await setSwitch('sessions.enabled', false);
+    for (const [name, args] of [['list_sessions', {}], ['get_session_events', { sessionId: 'sess-hidden' }]] as const) {
+      const r = await call(headers, name, args);
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('not enabled');
+      expect(r.text).not.toContain('sess-hidden');
+    }
+    // the other switch is independent
+    expect((await call(headers, 'web_vitals_summary', {})).isError).toBe(false);
+
+    await setSwitch('sessions.enabled', true);
+    await setSwitch('web_vitals.enabled', false);
+    const vitals = await call(headers, 'web_vitals_summary', {});
+    expect(vitals.isError).toBe(true);
+    expect(vitals.text).toContain('not enabled');
+    expect((await call(headers, 'list_sessions', {})).data.sessions.length).toBe(1);
   });
 });

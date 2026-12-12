@@ -54,7 +54,7 @@ import TracesExplorer from './TracesExplorer.svelte';
 import TraceListTable from './TraceListTable.svelte';
 import OperationsTable from './OperationsTable.svelte';
 import TraceView from './TraceView.svelte';
-import { chooseSelectOption, openSelect } from '$lib/test-utils/select-field';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const api = vi.mocked(tracesAPI, true) as any;
 const realMatchMedia = window.matchMedia;

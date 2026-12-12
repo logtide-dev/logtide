@@ -4,10 +4,22 @@ import type { Project, StatusPageVisibility } from '@logtide/shared';
 import bcrypt from 'bcrypt';
 import { validateSlug } from '../../utils/slug.js';
 import { CacheManager } from '../../utils/cache.js';
+import { capabilities } from '../../capabilities/index.js';
 import { resolveAllForProject } from '../project-health/repository.js';
 
 function generateProjectSlug(name: string): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  // Built char by char: no regex runs over the caller-supplied name.
+  let base = '';
+  let pendingDash = false;
+  for (const ch of name.toLowerCase()) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      if (pendingDash && base) base += '-';
+      pendingDash = false;
+      base += ch;
+    } else {
+      pendingDash = true;
+    }
+  }
   return base || 'project';
 }
 
@@ -148,6 +160,18 @@ export class ProjectsService {
       .select((eb) => eb.fn.countAll().as('count'))
       .where('organization_id', '=', organizationId)
       .where('deleted_at', 'is', null)
+      .executeTakeFirst();
+    return Number(row?.count ?? 0);
+  }
+
+  /** Count active projects whose status page is on (capability limit input). */
+  async countStatusPagesForOrg(organizationId: string): Promise<number> {
+    const row = await db
+      .selectFrom('projects')
+      .select((eb) => eb.fn.countAll().as('count'))
+      .where('organization_id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .where('status_page_visibility', '<>', 'disabled')
       .executeTakeFirst();
     return Number(row?.count ?? 0);
   }
@@ -546,13 +570,16 @@ export class ProjectsService {
       .executeTakeFirst();
     if (!flags) return null;
 
-    const exception = await db
-      .selectFrom('exceptions')
-      .select('id')
-      .where('organization_id', '=', project.organizationId)
-      .where('project_id', '=', projectId)
-      .limit(1)
-      .executeTakeFirst();
+    // A switched-off error area reports no errors (the data is still collected).
+    const exception = (await capabilities.has(project.organizationId, 'errors.enabled'))
+      ? await db
+          .selectFrom('exceptions')
+          .select('id')
+          .where('organization_id', '=', project.organizationId)
+          .where('project_id', '=', projectId)
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
 
     const times = [flags.has_logs_at, flags.has_traces_at, flags.has_metrics_at]
       .map(toTime)

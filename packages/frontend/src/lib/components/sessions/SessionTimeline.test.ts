@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen } from '@testing-library/svelte';
 import SessionTimeline from './SessionTimeline.svelte';
-import { chooseSelectOption, openSelect } from '$lib/test-utils/select-field';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const crumb = {
   type: 'ui',

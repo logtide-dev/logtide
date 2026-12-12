@@ -23,12 +23,6 @@ function pick<T>(arr: readonly T[]): T {
   return arr[Math.floor(xorshift() * arr.length)];
 }
 
-function pickN<T>(arr: readonly T[], n: number): T[] {
-  const result: T[] = [];
-  for (let i = 0; i < n; i++) result.push(pick(arr));
-  return result;
-}
-
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -84,8 +78,6 @@ const METRIC_NAMES = [
   'queue_depth', 'active_connections',
   'error_rate', 'gc_pause_seconds',
 ] as const;
-
-const METRIC_TYPES: MetricType[] = ['gauge', 'sum', 'histogram'];
 
 // ---------------------------------------------------------------------------
 // Weighted level selection

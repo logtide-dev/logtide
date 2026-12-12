@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { NotificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { createTestContext, createTestOrganization, createTestAlertRule, createTestSigmaRule } from '../../helpers/factories.js';
@@ -136,7 +136,7 @@ describe('NotificationChannelsService', () => {
     });
 
     it('should filter by enabledOnly', async () => {
-      const ch1 = await service.createChannel(testOrganization.id, {
+      await service.createChannel(testOrganization.id, {
         name: 'Enabled Channel',
         type: 'email',
         config: { recipients: ['test1@example.com'] },

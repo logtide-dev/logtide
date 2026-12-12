@@ -3,11 +3,16 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const h = vi.hoisted(() => ({
+  listCapabilities: vi.fn(),
+  getAuthConfig: vi.fn(),
   goto: vi.fn(),
   getProjects: vi.fn(),
   listSessions: vi.fn(),
 }));
 
+vi.mock('$lib/api/capabilities', () => ({ listCapabilities: h.listCapabilities }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getAuthConfig: h.getAuthConfig } }));
+vi.mock('$lib/api/organizations', () => ({ organizationsAPI: { createUpgradeHandoff: vi.fn() } }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
@@ -24,6 +29,7 @@ vi.mock('$lib/stores/organization', async () => {
 
 import { page } from '$app/state';
 import { scopeStore } from '$lib/stores/scope';
+import { capabilitiesStore } from '$lib/stores/capabilities';
 import SessionsPage from './+page.svelte';
 
 function visit(search = '') {
@@ -45,6 +51,9 @@ function session(id: string, extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  capabilitiesStore.reset();
+  h.listCapabilities.mockResolvedValue({});
+  h.getAuthConfig.mockResolvedValue({});
   visit();
   scopeStore.set({ projectIds: ['p1'], range: { kind: 'preset', preset: '24h' } });
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
@@ -174,5 +183,20 @@ describe('sessions page', () => {
     const call = h.listSessions.mock.calls[0][0];
     expect(call.hasErrors).toBe(false);
     expect(call.service).toBe('api');
+  });
+
+  it('renders the locked panel and skips its requests when sessions.enabled is off', async () => {
+    h.listCapabilities.mockResolvedValue({ 'sessions.enabled': { kind: 'boolean', enabled: false } });
+    render(SessionsPage);
+    expect(await screen.findByTestId('feature-locked')).toBeInTheDocument();
+    expect(screen.getByText('Sessions is not included in this plan')).toBeInTheDocument();
+    expect(h.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('renders normally when sessions.enabled is on', async () => {
+    h.listCapabilities.mockResolvedValue({ 'sessions.enabled': { kind: 'boolean', enabled: true } });
+    render(SessionsPage);
+    await waitFor(() => expect(h.listSessions).toHaveBeenCalled());
+    expect(screen.queryByTestId('feature-locked')).toBeNull();
   });
 });

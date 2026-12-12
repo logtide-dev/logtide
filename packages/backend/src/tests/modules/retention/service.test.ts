@@ -1,12 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { RetentionService } from '../../../modules/retention/service.js';
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import {
   createTestContext,
   createTestLog,
-  createTestProject,
-  createTestOrganization,
 } from '../../helpers/factories.js';
 
 describe('RetentionService', () => {
