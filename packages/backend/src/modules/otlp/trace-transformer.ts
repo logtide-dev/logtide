@@ -7,7 +7,7 @@
  */
 
 import type { SpanKind, SpanStatusCode } from '../../database/types.js';
-import { attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
+import { toNanos, attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
 import { isGzipCompressed, decompressGzip } from './parser.js';
 import { createRequire } from 'module';
 
@@ -341,13 +341,13 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
 /**
  * Convert nanoseconds to ISO 8601 string.
  */
-export function nanosToIso(nanos?: string | bigint): string {
+export function nanosToIso(nanos?: string | bigint | number): string {
   if (!nanos) {
     return new Date().toISOString();
   }
 
   try {
-    const ns = typeof nanos === 'string' ? BigInt(nanos) : nanos;
+    const ns = toNanos(nanos);
     const ms = Number(ns / 1000000n);
     return new Date(ms).toISOString();
   } catch {

@@ -263,18 +263,37 @@ export function extractServiceName(attributes?: OtlpKeyValue[]): string {
 }
 
 /**
+ * Nanoseconds as a bigint. The OTLP/JSON mapping writes 64-bit integers as
+ * strings, but some senders write a JSON number (Proxmox VE does) or a number
+ * in exponent form, so both are accepted. Throws when it is not a number.
+ */
+export function toNanos(nanos: string | bigint | number): bigint {
+  if (typeof nanos === 'bigint') return nanos;
+  if (typeof nanos === 'string') {
+    try {
+      return BigInt(nanos);
+    } catch {
+      // Not a plain integer string ("1.7e+18"): read it as a number below.
+    }
+  }
+  const value = Number(nanos);
+  if (!Number.isFinite(value)) throw new Error('not a timestamp');
+  return BigInt(Math.trunc(value));
+}
+
+/**
  * Convert nanoseconds timestamp to ISO 8601 string.
  *
- * @param nanos - Timestamp in nanoseconds (string or bigint)
+ * @param nanos - Timestamp in nanoseconds (string, bigint or number)
  * @returns ISO 8601 string
  */
-export function nanosToIso(nanos?: string | bigint): string {
+export function nanosToIso(nanos?: string | bigint | number): string {
   if (!nanos) {
     return new Date().toISOString();
   }
 
   try {
-    const ns = typeof nanos === 'string' ? BigInt(nanos) : nanos;
+    const ns = toNanos(nanos);
     const ms = Number(ns / 1000000n);
     return new Date(ms).toISOString();
   } catch {

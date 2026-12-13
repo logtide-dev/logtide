@@ -45,6 +45,7 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
           buffer = await decompressGzip(buffer);
         } catch (error) {
           const errMsg = error instanceof Error ? error.message : 'Unknown error';
+          console.error('[OTLP Metrics] Gzip JSON decompression failed:', errMsg);
           const decompressError = new Error(`Failed to decompress gzip JSON data: ${errMsg}`) as Error & { statusCode: number };
           decompressError.statusCode = 400;
           throw decompressError;
@@ -55,6 +56,7 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         return JSON.parse(buffer.toString('utf-8'));
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : 'Invalid JSON';
+        console.error('[OTLP Metrics] Request body is not valid JSON:', errMsg);
         const parseError = new Error(`Invalid JSON: ${errMsg}`) as Error & { statusCode: number };
         parseError.statusCode = 400;
         throw parseError;

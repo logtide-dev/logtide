@@ -65,6 +65,7 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
         return JSON.parse(buffer.toString('utf-8'));
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : 'Invalid JSON';
+        console.error('[OTLP] Request body is not valid JSON:', errMsg);
         // Create an error that Fastify will recognize as a 400 error
         const parseError = new Error(`Invalid JSON: ${errMsg}`) as Error & { statusCode: number };
         parseError.statusCode = 400;

@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Encrypted ID tokens (JWE) for OIDC**: sign-in failed with "unsupported operation" when the identity provider encrypted the ID token, which Authentik does as soon as an encryption key is selected on the provider. An OIDC provider now has an optional "ID token decryption key": paste the PEM private key that matches the encryption certificate set on the identity provider (RSA, EC P-256 or X25519; PKCS#8 or PKCS#1, without a passphrase). The key is stored like the client secret, never returned by the API, and can be replaced or removed from the edit dialog. Without a key, the sign-in error now says that the provider sent an encrypted token instead of a generic failure.
 - **Trust emails from an OIDC provider**: an OIDC provider has a new switch "Trust emails from this provider" (`trustEmail` in the provider config, off by default). Sign-in was refused with "Please verify your email address with your identity provider" when the provider sent `email_verified: false`, which Authentik does by default because it does not verify emails itself. With the switch on, emails from that provider count as verified: the sign-in goes through and the identity can be linked to an existing account with the same email. Turn it on only when users cannot set their own email in the provider, otherwise someone could claim the email of an existing account.
 
+### Fixed
+
+- **OTLP timestamps written as JSON numbers**: `timeUnixNano` sent as a JSON number instead of a string (the Proxmox VE OpenTelemetry exporter does this) was ignored, so those logs, spans and metric points were stored with the time they were received. Numbers, and numbers in exponent form, are now read as the timestamp.
+- **OTLP requests refused without a reason in the log**: a request body that could not be decompressed or was not valid JSON got a `400` with the reason only in the response, and for metrics nothing was logged. The backend log now has a line with the cause for logs, traces and metrics.
+
 
 ## [1.8.1] - 2026-12-12
 
