@@ -351,6 +351,20 @@ describe('OTLP Trace Transformer', () => {
       expect(result).toBe('2021-01-01T00:00:00.000Z');
     });
 
+    it('should convert a JSON number, as Proxmox VE sends it', () => {
+      expect(nanosToIso(1609459200000000000)).toBe('2021-01-01T00:00:00.000Z');
+    });
+
+    it('should convert a number written in exponent form', () => {
+      expect(nanosToIso('1.6094592e+18')).toBe('2021-01-01T00:00:00.000Z');
+    });
+
+    it('should fall back to the current time for text that is not a number', () => {
+      const before = new Date().toISOString();
+      const result = nanosToIso('yesterday');
+      expect(result >= before).toBe(true);
+    });
+
     it('should handle invalid string gracefully', () => {
       const before = new Date().toISOString();
       const result = nanosToIso('not-a-number');

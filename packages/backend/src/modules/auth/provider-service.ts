@@ -6,6 +6,7 @@
  */
 
 import { db } from '../../database/connection.js';
+import { parseDecryptionKey } from './providers/oidc-decryption.js';
 import { providerRegistry, type AuthProviderConfig, type OidcProviderConfig, type LdapProviderConfig } from './providers/index.js';
 
 export interface CreateProviderInput {
@@ -66,7 +67,7 @@ export const MASKED_SECRET = '\u2022'.repeat(8);
 
 /** Config keys holding secrets, per provider type. */
 const SECRET_CONFIG_KEYS: Record<string, string[]> = {
-  oidc: ['clientSecret'],
+  oidc: ['clientSecret', 'decryptionKey'],
   ldap: ['bindPassword'],
 };
 
@@ -101,6 +102,10 @@ export function mergeProviderConfig(
       else delete merged[key];
     }
   }
+  // An empty secret means "keep", so removing the optional OIDC decryption
+  // key needs its own flag. The flag itself is never stored.
+  if (merged.removeDecryptionKey === true) delete merged.decryptionKey;
+  delete merged.removeDecryptionKey;
   return merged;
 }
 
@@ -123,6 +128,15 @@ function validateOidcConfig(config: OidcProviderConfig): string | null {
     new URL(config.issuerUrl);
   } catch {
     return 'Invalid Issuer URL format';
+  }
+
+  if (config.decryptionKey !== undefined && config.decryptionKey !== '') {
+    if (typeof config.decryptionKey !== 'string') return 'Decryption key must be a PEM private key';
+    try {
+      parseDecryptionKey(config.decryptionKey);
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Invalid decryption key';
+    }
   }
 
   return null;
@@ -291,11 +305,9 @@ export class ProviderService {
       throw new Error('Provider not found');
     }
 
-    // Cannot modify local provider type
-    if (existing.slug === 'local') {
-      if (input.enabled === false) {
-        throw new Error('Cannot disable the local authentication provider');
-      }
+    // Turning a provider off must never leave the instance without a way in.
+    if (input.enabled === false && existing.enabled) {
+      await this.assertSignInRemains(existing);
     }
 
     // Merge the submitted config over the stored one (keeping masked or
@@ -353,6 +365,72 @@ export class ProviderService {
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
     };
+  }
+
+  /**
+   * Refuse to disable `target` when no admin could sign in afterwards.
+   *
+   * While email and password sign-in stays on, any provider can be turned
+   * off. Once it is off (or is the one being turned off), at least one active
+   * admin must already have an identity on a provider that stays enabled.
+   */
+  private async assertSignInRemains(target: AuthProviderConfig): Promise<void> {
+    const remaining = await db
+      .selectFrom('auth_providers')
+      .select(['id', 'type'])
+      .where('enabled', '=', true)
+      .where('id', '!=', target.id)
+      .execute();
+
+    if (remaining.some((p) => p.type === 'local')) return;
+
+    const isLocal = target.type === 'local';
+    if (remaining.length === 0) {
+      throw new Error(
+        isLocal
+          ? 'Cannot disable email and password sign-in: enable another sign-in provider first'
+          : 'Cannot disable the last enabled sign-in provider'
+      );
+    }
+
+    const admin = await db
+      .selectFrom('user_identities')
+      .innerJoin('users', 'users.id', 'user_identities.user_id')
+      .select('users.id')
+      .where('users.is_admin', '=', true)
+      .where('users.disabled', '=', false)
+      .where(
+        'user_identities.provider_id',
+        'in',
+        remaining.map((p) => p.id)
+      )
+      .limit(1)
+      .executeTakeFirst();
+
+    if (!admin) {
+      throw new Error(
+        isLocal
+          ? 'Cannot disable email and password sign-in: no active admin has signed in with another enabled provider yet. Sign in with that provider as an admin first.'
+          : 'Cannot disable this provider: no active admin could sign in with the providers that stay enabled'
+      );
+    }
+  }
+
+  /**
+   * Break-glass for AUTH_FORCE_LOCAL_LOGIN: turn email and password sign-in
+   * back on. Returns true when it was off.
+   */
+  async forceEnableLocalProvider(): Promise<boolean> {
+    const result = await db
+      .updateTable('auth_providers')
+      .set({ enabled: true, updated_at: new Date() })
+      .where('slug', '=', 'local')
+      .where('enabled', '=', false)
+      .executeTakeFirst();
+
+    const changed = Number(result.numUpdatedRows) > 0;
+    if (changed) await providerRegistry.invalidateCache();
+    return changed;
   }
 
   /**

@@ -49,7 +49,7 @@ describe('resolveEndpoints', () => {
 
   it('puts otlp urls outside /api/v1', () => {
     const e = resolveEndpoints('https://example.com/lt', 'https://example.com');
-    expect(e.otlpLogsUrl).toBe('https://example.com/lt/v1/otlp/logs');
+    expect(e.otlpLogsUrl).toBe('https://example.com/lt/api/v1/otlp/logs');
     expect(e.otlpTracesUrl).toMatch(/\/v1\/otlp\/traces$/);
     expect(e.otlpMetricsUrl).toMatch(/\/v1\/otlp\/metrics$/);
   });

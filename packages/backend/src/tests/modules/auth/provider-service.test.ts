@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import crypto from 'crypto';
 import { db } from '../../../database/index.js';
 import { providerService, ProviderService } from '../../../modules/auth/provider-service.js';
 import { providerRegistry } from '../../../modules/auth/providers/index.js';
@@ -413,17 +414,123 @@ describe('ProviderService', () => {
       ).rejects.toThrow('Provider not found');
     });
 
-    it('should not allow disabling local provider', async () => {
-      const providers = await providerService.getAllProviders();
-      const localProvider = providers.find((p) => p.slug === 'local');
-
-      if (localProvider) {
-        await expect(
-          providerService.updateProvider(localProvider.id, {
-            enabled: false,
-          })
-        ).rejects.toThrow('Cannot disable the local authentication provider');
+    describe('disabling email and password sign-in', () => {
+      // invalidateCache is stubbed in this file, so the registry stays stale:
+      // these tests read the row instead.
+      async function localEnabled(): Promise<boolean> {
+        const row = await db
+          .selectFrom('auth_providers')
+          .select('enabled')
+          .where('slug', '=', 'local')
+          .executeTakeFirstOrThrow();
+        return row.enabled;
       }
+
+      async function localProviderId(): Promise<string> {
+        const row = await db
+          .selectFrom('auth_providers')
+          .select('id')
+          .where('slug', '=', 'local')
+          .executeTakeFirstOrThrow();
+        return row.id;
+      }
+
+      async function createAdminWithIdentity(providerId: string, overrides: { disabled?: boolean } = {}) {
+        const user = await createTestUser({ email: `admin-${Date.now()}-${Math.random()}@example.com`, ...overrides });
+        await db.updateTable('users').set({ is_admin: true }).where('id', '=', user.id).execute();
+        await db
+          .insertInto('user_identities')
+          .values({ user_id: user.id, provider_id: providerId, provider_user_id: `sub-${user.id}`, metadata: {} })
+          .execute();
+        return user;
+      }
+
+      afterEach(async () => {
+        // Later test files sign in with a password: never leave it off.
+        await db.updateTable('auth_providers').set({ enabled: true }).where('slug', '=', 'local').execute();
+      });
+
+      it('refuses when no other provider is enabled', async () => {
+        await providerService.updateProvider(testProviderId, { enabled: false });
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('enable another sign-in provider first');
+      });
+
+      it('refuses when no admin has an identity on another enabled provider', async () => {
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('does not count a disabled admin', async () => {
+        await createAdminWithIdentity(testProviderId, { disabled: true });
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('does not count a non-admin user', async () => {
+        const user = await createTestUser({ email: 'member-sso@example.com' });
+        await db
+          .insertInto('user_identities')
+          .values({ user_id: user.id, provider_id: testProviderId, provider_user_id: 'sub-member', metadata: {} })
+          .execute();
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('disables it once an active admin can sign in with another provider', async () => {
+        await createAdminWithIdentity(testProviderId);
+
+        const result = await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        expect(result.enabled).toBe(false);
+        expect(await localEnabled()).toBe(false);
+        expect(invalidateCacheSpy).toHaveBeenCalled();
+      });
+
+      it('then refuses to disable the provider the admins rely on', async () => {
+        await createAdminWithIdentity(testProviderId);
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        await expect(
+          providerService.updateProvider(testProviderId, { enabled: false })
+        ).rejects.toThrow('Cannot disable the last enabled sign-in provider');
+      });
+
+      it('lets another provider be disabled while the admins keep theirs', async () => {
+        await createAdminWithIdentity(testProviderId);
+        const other = await providerService.createProvider({
+          type: 'oidc',
+          name: 'Other',
+          slug: 'other-idp',
+          config: { issuerUrl: 'https://other.example.com', clientId: 'test', clientSecret: 'test' },
+        });
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        const result = await providerService.updateProvider(other.id, { enabled: false });
+        expect(result.enabled).toBe(false);
+
+        // The reverse is refused: nobody with admin rights signs in through "other".
+        await providerService.updateProvider(other.id, { enabled: true });
+        await expect(
+          providerService.updateProvider(testProviderId, { enabled: false })
+        ).rejects.toThrow('no active admin could sign in');
+      });
+
+      it('forceEnableLocalProvider turns it back on', async () => {
+        await createAdminWithIdentity(testProviderId);
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        expect(await providerService.forceEnableLocalProvider()).toBe(true);
+        expect(await localEnabled()).toBe(true);
+        expect(await providerService.forceEnableLocalProvider()).toBe(false);
+      });
     });
 
     it('should validate config on update', async () => {
@@ -436,6 +543,60 @@ describe('ProviderService', () => {
           },
         })
       ).rejects.toThrow('Invalid Issuer URL format');
+    });
+
+    describe('ID token decryption key', () => {
+      const base = { issuerUrl: 'https://auth.example.com', clientId: 'test' };
+      const pem = () =>
+        crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+
+      it('stores a valid key and keeps it when later updates leave it blank or masked', async () => {
+        const key = pem();
+        let result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: key } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: '' } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: '••••••••' } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base } });
+        expect(result.config.decryptionKey).toBe(key);
+      });
+
+      it('removes the key on request and never stores the flag', async () => {
+        await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: pem() } });
+
+        const result = await providerService.updateProvider(testProviderId, {
+          config: { ...base, removeDecryptionKey: true },
+        });
+
+        expect(result.config).not.toHaveProperty('decryptionKey');
+        expect(result.config).not.toHaveProperty('removeDecryptionKey');
+        expect(result.config.clientSecret).toBe('test');
+      });
+
+      it('rejects text that is not a usable private key', async () => {
+        await expect(
+          providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: 'not a key' } })
+        ).rejects.toThrow('not a valid PEM private key');
+
+        const ed25519 = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+        await expect(
+          providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: ed25519 } })
+        ).rejects.toThrow('must be an RSA, EC P-256 or X25519');
+      });
+
+      it('accepts a provider created with an empty key field', async () => {
+        const created = await providerService.createProvider({
+          type: 'oidc',
+          name: 'Blank Key',
+          slug: 'blank-key',
+          config: { ...base, clientSecret: 'test', decryptionKey: '' },
+        });
+        expect(created.slug).toBe('blank-key');
+      });
     });
 
     it('keeps the stored OIDC secret when the masked value is sent back', async () => {

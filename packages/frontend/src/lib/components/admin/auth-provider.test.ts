@@ -42,6 +42,9 @@ describe('auth provider helpers', () => {
     expect(disableImpact([local, a], a)).toBe('last-external');
     expect(disableImpact([{ ...local, enabled: false }, a], a)).toBe('last-any');
     expect(disableImpact([local, { ...a, enabled: false }], { ...a, enabled: false })).toBeNull();
-    expect(disableImpact([local], local)).toBeNull();
+    expect(disableImpact([local], local)).toBe('last-any');
+    expect(disableImpact([local, a], local)).toBe('password');
+    expect(disableImpact([local, { ...a, enabled: false }], local)).toBe('last-any');
+    expect(disableImpact([{ ...local, enabled: false }, a], { ...local, enabled: false })).toBeNull();
   });
 });

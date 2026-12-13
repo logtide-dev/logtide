@@ -136,6 +136,43 @@ describe('/login page', () => {
       expect(await screen.findByLabelText('Password')).toBeTruthy();
     });
 
+    describe('with email and password sign-in turned off', () => {
+      beforeEach(() => {
+        getProviders.mockResolvedValue({ providers: [OIDC] });
+      });
+
+      it('keeps the email step for the single sign-on lookup', async () => {
+        render(LoginPage);
+        await screen.findByLabelText('Email');
+        expect(screen.queryByLabelText('Password')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Continue' })).toBeTruthy();
+      });
+
+      it('a redirect result offers single sign-on and no password fallback', async () => {
+        discover.mockResolvedValue({ redirectUrl: 'https://idp.example/start' });
+        render(LoginPage);
+        await enterEmail();
+        await screen.findByRole('button', { name: 'Continue with single sign-on' });
+        expect(screen.queryByRole('button', { name: 'Sign in with a password instead' })).toBeNull();
+      });
+
+      it('a null result says so instead of asking for a password', async () => {
+        discover.mockResolvedValue(null);
+        render(LoginPage);
+        await enterEmail();
+        expect(await screen.findByText('No single sign-on is set up for this email address.')).toBeTruthy();
+        expect(screen.queryByLabelText('Password')).toBeNull();
+      });
+
+      it('without an extension there is no email form at all', async () => {
+        discoveryFactory.mockReturnValue(null);
+        render(LoginPage);
+        await waitFor(() => expect(getProviders).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryByLabelText('Email')).toBeNull());
+        expect(screen.queryByLabelText('Password')).toBeNull();
+      });
+    });
+
     it('rejects an invalid email without calling discovery', async () => {
       render(LoginPage);
       const input = await screen.findByLabelText('Email');

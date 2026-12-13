@@ -590,6 +590,49 @@ describe('OTLP Metric Transformer', () => {
   // Sum data points
   // ==========================================================================
 
+  describe('payload shaped like the Proxmox VE OpenTelemetry exporter', () => {
+    // It writes timeUnixNano, asInt and aggregationTemporality as JSON numbers.
+    it('keeps the sender timestamp and reads gauges and cumulative sums', () => {
+      const body = JSON.parse(
+        JSON.stringify({
+          resourceMetrics: [
+            {
+              resource: { attributes: [{ key: 'service.name', value: { stringValue: 'proxmox-ve' } }] },
+              scopeMetrics: [
+                {
+                  scope: {},
+                  metrics: [
+                    {
+                      name: 'proxmox_node_memory_used',
+                      unit: 'By',
+                      gauge: { dataPoints: [{ timeUnixNano: 1609459200000000000, attributes: [], asInt: 8589934592 }] },
+                    },
+                    {
+                      name: 'proxmox_node_netin_total',
+                      unit: 'By',
+                      sum: {
+                        dataPoints: [{ timeUnixNano: 1609459200000000000, attributes: [], asInt: 123456789012 }],
+                        aggregationTemporality: 2,
+                        isMonotonic: true,
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        })
+      );
+
+      const records = transformOtlpToMetrics(parseOtlpMetricsJson(body));
+
+      expect(records).toHaveLength(2);
+      expect(records.map((r) => r.time.toISOString())).toEqual(['2021-01-01T00:00:00.000Z', '2021-01-01T00:00:00.000Z']);
+      expect(records[0]).toMatchObject({ metricName: 'proxmox_node_memory_used', metricType: 'gauge', value: 8589934592 });
+      expect(records[1]).toMatchObject({ metricType: 'sum', value: 123456789012, isMonotonic: true, temporality: 'cumulative' });
+    });
+  });
+
   describe('sum data points', () => {
     it('should include isMonotonic field from sum', () => {
       const request = singleMetricRequest({

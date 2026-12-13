@@ -57,20 +57,23 @@
       </div>
     </div>
 
-    {#if external}
-      <div class="flex items-center gap-2">
-        <Switch
-          id={switchId}
-          checked={provider.enabled}
-          disabled={busy}
-          onCheckedChange={(v) => onToggle(v)}
-        />
-        <Label for={switchId} class="text-sm">{provider.enabled ? 'Enabled' : 'Disabled'}</Label>
-      </div>
-    {:else}
-      <span class="text-sm text-muted-foreground">{provider.enabled ? 'Enabled' : 'Disabled'}</span>
-    {/if}
+    <div class="flex items-center gap-2">
+      <Switch
+        id={switchId}
+        bind:checked={() => provider.enabled, (v) => onToggle(v)}
+        disabled={busy}
+      />
+      <Label for={switchId} class="text-sm">{provider.enabled ? 'Enabled' : 'Disabled'}</Label>
+    </div>
   </div>
+
+  {#if !external && !provider.enabled}
+    <p class="mt-4 text-sm text-muted-foreground">
+      Email and password sign-in is off: users sign in with the other providers only, and nobody can register or
+      reset a password. If the other providers stop working, start the backend with
+      <span class="font-mono text-xs">AUTH_FORCE_LOCAL_LOGIN=true</span> to turn it back on.
+    </p>
+  {/if}
 
   {#if endpoint || redirectUri}
     <dl class="mt-4 space-y-2 text-sm">
