@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Getting started panel squeezing the sidebar in a short window** (#346): with the panel expanded and the browser window around 600 px tall, the sidebar navigation shrank to a sliver. The checklist items now scroll inside the panel once the window gets short, so the navigation keeps its room and the panel header with the collapse and dismiss buttons stays in view.
+
 - **OTLP endpoints unreachable behind a proxy that forwards only `/api`**: the OTLP routes lived only at `/v1/otlp/{logs,traces,metrics}`, so with one domain and a reverse proxy sending `/api` to the backend (nginx set up by hand, or the bundled Traefik compose file) no exporter could reach them. The same routes now also answer at `/api/v1/otlp/{logs,traces,metrics}`, and the Traefik compose file forwards `/v1/otlp` to the backend. The connect page and the setup snippets now show the `/api/v1/otlp` URLs, which work in every setup; the old paths keep working. Found with the Proxmox VE OpenTelemetry metric server.
 - **Wrong path with a gzip body answered 400 instead of 404**: a request to a route that does not exist had its body parsed before the 404 was sent, so a compressed payload came back as `Body is not valid JSON` and looked like a payload problem. Unknown routes are now answered with 404 before the body is read.
 

@@ -96,7 +96,13 @@
     {#if !checklistState.collapsed}
       <div transition:slide={{ duration: 200 }}>
         <CardContent class="pt-2">
-          <ul class="space-y-1">
+          <!-- The list scrolls on its own in a short window, so the panel never
+               takes the sidebar navigation's room (about 26rem stay free for it,
+               the logo and this panel's header). -->
+          <ul
+            data-checklist-items
+            class="space-y-1 overflow-y-auto max-h-[max(5.5rem,calc(100dvh-26rem))]"
+          >
           {#each checklistState.items as item}
             <li>
               <button

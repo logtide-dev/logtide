@@ -66,6 +66,14 @@ describe('OnboardingChecklist', () => {
     expect(screen.getByText('Getting started')).toBeTruthy();
   });
 
+  it('bounds the item list to the window height and lets it scroll (#346)', () => {
+    const { container } = render(OnboardingChecklist);
+    const list = container.querySelector('[data-checklist-items]');
+    expect(list).toBeTruthy();
+    expect(list!.className).toContain('overflow-y-auto');
+    expect(list!.className).toMatch(/max-h-\[max\(.*100dvh/);
+  });
+
   it('uses no raw green utility colours', () => {
     const { container } = render(OnboardingChecklist);
     expect(container.innerHTML).not.toMatch(/(text|bg|border)-green-/);
