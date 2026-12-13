@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import crypto from 'crypto';
 import { db } from '../../../database/index.js';
 import { providerService, ProviderService } from '../../../modules/auth/provider-service.js';
 import { providerRegistry } from '../../../modules/auth/providers/index.js';
@@ -542,6 +543,60 @@ describe('ProviderService', () => {
           },
         })
       ).rejects.toThrow('Invalid Issuer URL format');
+    });
+
+    describe('ID token decryption key', () => {
+      const base = { issuerUrl: 'https://auth.example.com', clientId: 'test' };
+      const pem = () =>
+        crypto.generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+
+      it('stores a valid key and keeps it when later updates leave it blank or masked', async () => {
+        const key = pem();
+        let result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: key } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: '' } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: '••••••••' } });
+        expect(result.config.decryptionKey).toBe(key);
+
+        result = await providerService.updateProvider(testProviderId, { config: { ...base } });
+        expect(result.config.decryptionKey).toBe(key);
+      });
+
+      it('removes the key on request and never stores the flag', async () => {
+        await providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: pem() } });
+
+        const result = await providerService.updateProvider(testProviderId, {
+          config: { ...base, removeDecryptionKey: true },
+        });
+
+        expect(result.config).not.toHaveProperty('decryptionKey');
+        expect(result.config).not.toHaveProperty('removeDecryptionKey');
+        expect(result.config.clientSecret).toBe('test');
+      });
+
+      it('rejects text that is not a usable private key', async () => {
+        await expect(
+          providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: 'not a key' } })
+        ).rejects.toThrow('not a valid PEM private key');
+
+        const ed25519 = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+        await expect(
+          providerService.updateProvider(testProviderId, { config: { ...base, decryptionKey: ed25519 } })
+        ).rejects.toThrow('must be an RSA, EC P-256 or X25519');
+      });
+
+      it('accepts a provider created with an empty key field', async () => {
+        const created = await providerService.createProvider({
+          type: 'oidc',
+          name: 'Blank Key',
+          slug: 'blank-key',
+          config: { ...base, clientSecret: 'test', decryptionKey: '' },
+        });
+        expect(created.slug).toBe('blank-key');
+      });
     });
 
     it('keeps the stored OIDC secret when the masked value is sent back', async () => {

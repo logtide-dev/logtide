@@ -13,6 +13,7 @@ vi.mock('openid-client', () => {
     const mockClientSecretPost = vi.fn();
 
     return {
+
         discovery: mockDiscovery,
         buildAuthorizationUrl: mockBuildAuthorizationUrl,
         authorizationCodeGrant: mockAuthorizationCodeGrant,
@@ -431,6 +432,35 @@ describe('OidcProvider', () => {
 
             expect(result.success).toBe(false);
             expect(result.errorCode).toBe(AuthErrorCode.EMAIL_NOT_VERIFIED);
+        });
+
+        describe('encrypted ID tokens', () => {
+            const callback = {
+                code: 'auth-code',
+                state: 'test-state',
+                redirectUri: 'http://localhost/callback',
+                codeVerifier: 'test-code-verifier',
+            };
+
+            // Decryption itself runs against the real openid-client in
+            // oidc-encrypted-id-token.test.ts.
+            it('uses the shared discovered configuration without a key', async () => {
+                await oidcProvider.handleCallback(callback, 'expected-nonce');
+
+                expect(mocks.mockAuthorizationCodeGrant.mock.calls[0][0]).toBe(mockIssuerConfig);
+            });
+
+            it('explains an encrypted token when no key is configured', async () => {
+                const error = new Error('unsupported operation');
+                (error as { cause?: unknown }).cause = new Error('JWE decryption is not configured');
+                mocks.mockAuthorizationCodeGrant.mockRejectedValueOnce(error);
+
+                const result = await oidcProvider.handleCallback(callback, 'expected-nonce');
+
+                expect(result.success).toBe(false);
+                expect(result.error).toContain('encrypted ID token');
+                expect(result.error).toContain('decryption key');
+            });
         });
 
         it('should use preferred_username as name if name is not available', async () => {

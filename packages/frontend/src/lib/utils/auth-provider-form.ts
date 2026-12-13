@@ -13,6 +13,10 @@ export interface OidcFormFields {
   redirectUri: string;
   allowAutoRegister: boolean;
   trustEmail: boolean;
+  /** PEM private key for encrypted ID tokens; blank keeps the stored one. */
+  decryptionKey: string;
+  /** Edit only: drop the stored decryption key. */
+  removeDecryptionKey: boolean;
 }
 
 export interface LdapFormFields {
@@ -51,6 +55,13 @@ export function buildProviderConfig(
       trustEmail: f.trustEmail,
     };
     if (shouldSendSecret(f.clientSecret, mode)) config.clientSecret = f.clientSecret;
+    // Optional secret: only sent when a key was pasted. A pasted key wins over
+    // the remove flag.
+    if (f.decryptionKey.trim() !== '' && !isMaskedSecret(f.decryptionKey)) {
+      config.decryptionKey = f.decryptionKey.trim();
+    } else if (mode === 'edit' && f.removeDecryptionKey) {
+      config.removeDecryptionKey = true;
+    }
     return config;
   }
   const f = fields.ldap;

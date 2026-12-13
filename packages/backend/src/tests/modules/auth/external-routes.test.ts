@@ -639,7 +639,7 @@ describe('External Auth Routes', () => {
                     isDefault: false,
                     displayOrder: 1,
                     icon: null,
-                    config: { clientSecret: 'secret123' },
+                    config: { clientSecret: 'secret123', decryptionKey: 'pem-private-456' },
                     createdAt: new Date(),
                     updatedAt: new Date(),
                 };
@@ -663,6 +663,8 @@ describe('External Auth Routes', () => {
                 // The stored secret must never come back in the update response
                 expect(body.provider.config.clientSecret).toBe('••••••••');
                 expect(response.payload).not.toContain('secret123');
+                expect(body.provider.config.decryptionKey).toBe('••••••••');
+                expect(response.payload).not.toContain('pem-private-456');
 
                 updateProviderSpy.mockRestore();
             });

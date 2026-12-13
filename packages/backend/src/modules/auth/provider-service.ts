@@ -6,6 +6,7 @@
  */
 
 import { db } from '../../database/connection.js';
+import { parseDecryptionKey } from './providers/oidc-decryption.js';
 import { providerRegistry, type AuthProviderConfig, type OidcProviderConfig, type LdapProviderConfig } from './providers/index.js';
 
 export interface CreateProviderInput {
@@ -66,7 +67,7 @@ export const MASKED_SECRET = '\u2022'.repeat(8);
 
 /** Config keys holding secrets, per provider type. */
 const SECRET_CONFIG_KEYS: Record<string, string[]> = {
-  oidc: ['clientSecret'],
+  oidc: ['clientSecret', 'decryptionKey'],
   ldap: ['bindPassword'],
 };
 
@@ -101,6 +102,10 @@ export function mergeProviderConfig(
       else delete merged[key];
     }
   }
+  // An empty secret means "keep", so removing the optional OIDC decryption
+  // key needs its own flag. The flag itself is never stored.
+  if (merged.removeDecryptionKey === true) delete merged.decryptionKey;
+  delete merged.removeDecryptionKey;
   return merged;
 }
 
@@ -123,6 +128,15 @@ function validateOidcConfig(config: OidcProviderConfig): string | null {
     new URL(config.issuerUrl);
   } catch {
     return 'Invalid Issuer URL format';
+  }
+
+  if (config.decryptionKey !== undefined && config.decryptionKey !== '') {
+    if (typeof config.decryptionKey !== 'string') return 'Decryption key must be a PEM private key';
+    try {
+      parseDecryptionKey(config.decryptionKey);
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Invalid decryption key';
+    }
   }
 
   return null;

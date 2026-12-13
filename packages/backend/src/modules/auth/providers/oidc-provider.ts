@@ -22,6 +22,7 @@ import type {
   AuthorizationUrlResult,
 } from './types.js';
 import { AuthErrorCode } from './types.js';
+import { IdTokenDecryptionError, parseDecryptionKey, withDecryptedIdToken } from './oidc-decryption.js';
 
 // Dynamic import for openid-client (ESM only)
 let oidcClient: typeof import('openid-client') | null = null;
@@ -99,6 +100,33 @@ export class OidcProvider implements AuthProvider {
   }
 
   /**
+   * A configuration for one sign-in that unwraps an encrypted ID token (JWE)
+   * before openid-client validates it. It is a copy because the discovered
+   * configuration is cached and shared, and the fetch hook is per provider.
+   */
+  private async decryptingConfiguration(decryptionKey: string): Promise<any> {
+    const oidc = await getOidcClient();
+    const discovered = await this.discoverIssuer();
+    const { issuerUrl, clientId, clientSecret } = this.getOidcConfig();
+    const key = parseDecryptionKey(decryptionKey);
+
+    const config = new oidc.Configuration(
+      discovered.serverMetadata(),
+      clientId,
+      clientSecret,
+      oidc.ClientSecretPost()
+    );
+    if (issuerUrl.includes('localhost') || issuerUrl.includes('127.0.0.1')) {
+      oidc.allowInsecureRequests(config);
+    }
+
+    config[oidc.customFetch] = async (url, options) =>
+      withDecryptedIdToken(await fetch(url, options as RequestInit), key);
+
+    return config;
+  }
+
+  /**
    * Generate authorization URL for OIDC redirect flow
    */
   async getAuthorizationUrl(redirectUri: string): Promise<AuthorizationUrlResult> {
@@ -142,8 +170,10 @@ export class OidcProvider implements AuthProvider {
   ): Promise<AuthenticationResult> {
     try {
       const oidc = await getOidcClient();
-      const config = await this.discoverIssuer();
       const oidcConfig = this.getOidcConfig();
+      const config = oidcConfig.decryptionKey
+        ? await this.decryptingConfiguration(oidcConfig.decryptionKey)
+        : await this.discoverIssuer();
 
       // Build callback URL from the original redirect URI and provider response params.
       // OIDC authorization response params are single-valued (RFC 6749 / RFC 9207),
@@ -233,8 +263,20 @@ export class OidcProvider implements AuthProvider {
     } catch (error) {
       console.error('OIDC callback error:', error);
 
-      const errorMessage =
-        error instanceof Error ? error.message : 'Authentication failed';
+      const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+      const encryptedWithoutKey =
+        cause instanceof Error && cause.message.includes('JWE decryption is not configured');
+
+      // openid-client wraps an error thrown while fetching the token.
+      const decryptionFailed = [error, cause].find((e) => e instanceof IdTokenDecryptionError) as Error | undefined;
+
+      const errorMessage = encryptedWithoutKey
+        ? 'the identity provider sent an encrypted ID token. An admin has to add the matching decryption key to this provider, or turn off token encryption on the identity provider'
+        : decryptionFailed
+          ? decryptionFailed.message
+          : error instanceof Error
+          ? error.message
+          : 'Authentication failed';
 
       return {
         success: false,
