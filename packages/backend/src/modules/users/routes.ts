@@ -132,18 +132,19 @@ export async function usersRoutes(fastify: FastifyInstance) {
           });
         }
 
+        const body = registerSchema.parse(request.body);
+
+        // Extension login guards: a denied email never gets an account.
+        await assertLoginAllowed(body.email, 'register');
+
         // An admin turned email and password sign-in off: no password accounts.
+        // After the guards, so an extension can still send the email to its SSO.
         if (!(await providerRegistry.getLocalProvider())) {
           return reply.status(403).send({
             error: 'Email and password sign-in is disabled on this instance',
             code: 'PASSWORD_AUTH_DISABLED',
           });
         }
-
-        const body = registerSchema.parse(request.body);
-
-        // Extension login guards: a denied email never gets an account.
-        await assertLoginAllowed(body.email, 'register');
 
         try {
           assertStrongPassword(body.password, { email: body.email, name: body.name });
@@ -264,15 +265,16 @@ export async function usersRoutes(fastify: FastifyInstance) {
       try {
         parsedBody = loginSchema.parse(request.body);
 
+        // Extension login guards, before the password is even checked.
+        await assertLoginAllowed(parsedBody.email, 'login');
+
+        // After the guards, so an extension can still answer with its SSO redirect.
         if (!(await providerRegistry.getLocalProvider())) {
           return reply.status(403).send({
             error: 'Email and password sign-in is disabled on this instance',
             code: 'PASSWORD_AUTH_DISABLED',
           });
         }
-
-        // Extension login guards, before the password is even checked.
-        await assertLoginAllowed(parsedBody.email, 'login');
 
         const { user, session } = await authenticationService.authenticateWithProvider('local', parsedBody);
 
