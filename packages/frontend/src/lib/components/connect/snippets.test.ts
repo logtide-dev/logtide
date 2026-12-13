@@ -62,11 +62,11 @@ describe('buildSnippets', () => {
     expect(code).not.toContain('from logtide import');
   });
 
-  it('otlp snippet targets the /v1/otlp endpoints with the key header', () => {
+  it('otlp snippet targets the /api/v1/otlp endpoints with the key header', () => {
     const code = all('otlp', { endpoints: https, apiKey: 'lp_k', service: 'svc' });
-    expect(code).toContain('OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://logs.example.com/v1/otlp/logs');
-    expect(code).toContain('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://logs.example.com/v1/otlp/traces');
-    expect(code).toContain('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://logs.example.com/v1/otlp/metrics');
+    expect(code).toContain('OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://logs.example.com/api/v1/otlp/logs');
+    expect(code).toContain('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://logs.example.com/api/v1/otlp/traces');
+    expect(code).toContain('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=https://logs.example.com/api/v1/otlp/metrics');
     expect(code).toContain('OTEL_EXPORTER_OTLP_HEADERS=X-API-Key=lp_k');
     expect(code).toContain('OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf');
   });

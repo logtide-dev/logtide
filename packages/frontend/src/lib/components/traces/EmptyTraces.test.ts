@@ -12,7 +12,7 @@ describe('EmptyTraces', () => {
     const { container } = render(EmptyTraces);
     expect(screen.getByText('No traces yet')).toBeInTheDocument();
     expect(screen.getByRole('radiogroup', { name: 'Platform' })).toBeInTheDocument();
-    expect(container.textContent).toContain('https://logs.example.com/v1/otlp/traces');
+    expect(container.textContent).toContain('https://logs.example.com/api/v1/otlp/traces');
   });
 
   it('defaults to the OpenTelemetry platform', () => {
@@ -24,7 +24,7 @@ describe('EmptyTraces', () => {
     render(EmptyTraces);
     await fireEvent.click(screen.getAllByRole('button', { name: /^Copy / })[0]);
     expect(copy).toHaveBeenCalledTimes(1);
-    expect(copy.mock.calls[0][0]).toContain('https://logs.example.com/v1/otlp/traces');
+    expect(copy.mock.calls[0][0]).toContain('https://logs.example.com/api/v1/otlp/traces');
   });
 
   it('has no icon-only button without an aria-label', () => {

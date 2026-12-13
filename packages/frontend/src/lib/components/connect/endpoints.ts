@@ -46,9 +46,11 @@ export function resolveEndpoints(apiUrl: string, origin: string): ConnectEndpoin
     tls,
     basePath,
     ingestUrl: `${base}/api/v1/ingest`,
-    otlpLogsUrl: `${base}/v1/otlp/logs`,
-    otlpTracesUrl: `${base}/v1/otlp/traces`,
-    otlpMetricsUrl: `${base}/v1/otlp/metrics`,
+    // Under /api like every other endpoint: a reverse proxy that forwards only
+    // /api to the backend cannot reach the bare /v1/otlp routes.
+    otlpLogsUrl: `${base}/api/v1/otlp/logs`,
+    otlpTracesUrl: `${base}/api/v1/otlp/traces`,
+    otlpMetricsUrl: `${base}/api/v1/otlp/metrics`,
   };
 }
 
