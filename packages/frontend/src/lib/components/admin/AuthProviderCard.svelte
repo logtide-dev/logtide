@@ -60,9 +60,8 @@
     <div class="flex items-center gap-2">
       <Switch
         id={switchId}
-        checked={provider.enabled}
+        bind:checked={() => provider.enabled, (v) => onToggle(v)}
         disabled={busy}
-        onCheckedChange={(v) => onToggle(v)}
       />
       <Label for={switchId} class="text-sm">{provider.enabled ? 'Enabled' : 'Disabled'}</Label>
     </div>

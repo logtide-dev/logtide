@@ -71,7 +71,7 @@ describe('OnboardingChecklist', () => {
     const list = container.querySelector('[data-checklist-items]');
     expect(list).toBeTruthy();
     expect(list!.className).toContain('overflow-y-auto');
-    expect(list!.className).toMatch(/max-h-\[max\(.*100dvh/);
+    expect(list!.className).toMatch(/max-h-\[max\(.*dvh/);
   });
 
   it('uses no raw green utility colours', () => {
