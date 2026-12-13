@@ -270,6 +270,13 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
         // After the guards, so an extension can still answer with its SSO redirect.
         if (!(await providerRegistry.getLocalProvider())) {
+          await auditLogService.record({
+            action: 'auth.login_failed',
+            outcome: 'failure',
+            organizationId: null,
+            actor: { type: 'user', id: null, label: parsedBody.email },
+            metadata: { method: 'local', reason: 'password_auth_disabled' },
+          });
           return reply.status(403).send({
             error: 'Email and password sign-in is disabled on this instance',
             code: 'PASSWORD_AUTH_DISABLED',
