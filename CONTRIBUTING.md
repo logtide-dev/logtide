@@ -42,6 +42,17 @@ For larger changes (new storage engine methods, schema changes, changes to the i
 
 Keep each pull request focused on one problem: no unrelated refactors, dependency upgrades or formatting churn in the same PR.
 
+#### AI-assisted contributions
+
+You can use AI tools to write code, tests or docs for LogTide. We use them too, so there is no ban. The rules are the same as for any other contribution, and you are the one responsible for what you submit:
+
+- **Understand your change.** You must be able to explain what every part of the pull request does and why it is there.
+- **Test it yourself.** Run the code and the tests before you open the pull request; do not rely on the tool telling you it works.
+- **Answer the review yourself.** Review questions are for you, not for a model. Pasting generated answers back is not a review.
+- **Check issues before you file them.** Reproduce the bug first. Reports that were generated and never verified will be closed.
+
+Pull requests and issues that nobody can explain or defend are closed without a detailed review, whether or not AI was involved.
+
 #### Contributor License Agreement
 
 Before your first pull request can be merged you need to sign the Contributor License Agreement (CLA). A bot posts a comment on your first PR with a link; read the agreement text it shows, then sign by commenting as the bot asks. You sign once, for all your future contributions. You can also sign ahead of time at <https://cla-assistant.io/logtide-dev/logtide>.

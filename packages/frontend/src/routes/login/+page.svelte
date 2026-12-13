@@ -145,11 +145,14 @@
       const url = result ? safeExternalUrl(result.redirectUrl) : null;
       if (url) {
         ssoUrl = url;
-      } else {
+      } else if (hasLocalProvider) {
         showPassword = true;
+      } else {
+        error = 'No single sign-on is set up for this email address.';
       }
     } catch {
-      showPassword = true;
+      if (hasLocalProvider) showPassword = true;
+      else error = 'Could not check this email address. Try again.';
     } finally {
       loading = false;
     }
@@ -317,7 +320,8 @@
           />
 
           <!-- Local login form shown after provider selector when local is available -->
-          {#if hasLocalProvider}
+          <!-- With password sign-in off the form stays only as the email step of an extension's SSO lookup -->
+          {#if hasLocalProvider || discover !== null}
           <form onsubmit={(e: SubmitEvent) => { e.preventDefault(); handleLocalSubmit(); }}>
             <div class="space-y-4">
               <div class="space-y-2">
@@ -342,7 +346,7 @@
 
               {#if ssoUrl}
                 <Button type="button" class="w-full" onclick={handleSsoContinue}>Continue with single sign-on</Button>
-                {#if !showPassword}
+                {#if !showPassword && hasLocalProvider}
                   <button type="button" class="block w-full text-center text-sm text-primary-text hover:underline" onclick={handleShowPassword}>Sign in with a password instead</button>
                 {/if}
               {/if}

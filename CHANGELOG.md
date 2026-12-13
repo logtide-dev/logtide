@@ -6,7 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [1.8.2] - 2026-12-13
+
+### Added
+
+- **Private CA certificates for outbound connections**: the compose files now pass `NODE_EXTRA_CA_CERTS` to the backend and the worker, and `.env.example` explains how to mount a PEM file with your own CA. Use it when the OIDC identity provider, the LDAP server, the SMTP server or a webhook target has a certificate signed by a private CA; without it the connection is refused, and for OIDC the sign-in fails at discovery.
+
+- **Turn off email and password sign-in**: the built-in "Email & Password" provider in Admin > Auth providers now has a switch, so an instance can be SSO only. With it off, `/login` and `/register` answer `403` with code `PASSWORD_AUTH_DISABLED` (a refused login is audited as `auth.login_failed` with reason `password_auth_disabled`), password reset is not offered, the sign-in page shows only the other providers and Account > Security no longer shows the change password form. To avoid locking the instance, the switch is refused unless another provider is enabled and at least one active admin has already signed in with it, and from then on the provider those admins rely on cannot be disabled either. If the external provider breaks, start the backend with `AUTH_FORCE_LOCAL_LOGIN=true` to turn email and password sign-in back on at startup. Admins can still create users and set passwords from the admin pages; those passwords work again once the switch is back on.
+- **Encrypted ID tokens (JWE) for OIDC**: sign-in failed with "unsupported operation" when the identity provider encrypted the ID token, which Authentik does as soon as an encryption key is selected on the provider. An OIDC provider now has an optional "ID token decryption key": paste the PEM private key that matches the encryption certificate set on the identity provider (RSA, EC P-256 or X25519; PKCS#8 or PKCS#1, without a passphrase). The key is stored like the client secret, never returned by the API, and can be replaced or removed from the edit dialog. Without a key, the sign-in error now says that the provider sent an encrypted token instead of a generic failure.
+- **Trust emails from an OIDC provider**: an OIDC provider has a new switch "Trust emails from this provider" (`trustEmail` in the provider config, off by default). Sign-in was refused with "Please verify your email address with your identity provider" when the provider sent `email_verified: false`, which Authentik does by default because it does not verify emails itself. With the switch on, emails from that provider count as verified: the sign-in goes through and the identity can be linked to an existing account with the same email. Turn it on only when users cannot set their own email in the provider, otherwise someone could claim the email of an existing account.
+
+### Fixed
+
+- **Auth provider switch showing the wrong state**: after a disable that was cancelled or refused by the server, the switch on the provider card stayed off while the provider was still enabled. It now always follows the real state.
+
+- **Getting started panel squeezing the sidebar in a short window** (#346): with the panel expanded and the browser window around 600 px tall, the sidebar navigation shrank to a sliver. The checklist items now scroll inside the panel once the window gets short, so the navigation keeps about half the window and the panel header with the collapse and dismiss buttons stays in view.
+
+- **OTLP endpoints unreachable behind a proxy that forwards only `/api`**: the OTLP routes lived only at `/v1/otlp/{logs,traces,metrics}`, so with one domain and a reverse proxy sending `/api` to the backend (nginx set up by hand, or the bundled Traefik compose file) no exporter could reach them. The same routes now also answer at `/api/v1/otlp/{logs,traces,metrics}`, and the Traefik compose file forwards `/v1/otlp` to the backend. The connect page and the setup snippets now show the `/api/v1/otlp` URLs, which work in every setup; the old paths keep working. Found with the Proxmox VE OpenTelemetry metric server.
+- **Wrong path with a gzip body answered 400 instead of 404**: a request to a route that does not exist had its body parsed before the 404 was sent, so a compressed payload came back as `Body is not valid JSON` and looked like a payload problem. Unknown routes are now answered with 404 before the body is read.
+
+- **OTLP timestamps written as JSON numbers**: `timeUnixNano` sent as a JSON number instead of a string (the Proxmox VE OpenTelemetry exporter does this) was ignored, so those logs, spans and metric points were stored with the time they were received. Numbers, and numbers in exponent form, are now read as the timestamp.
+- **OTLP requests refused without a reason in the log**: a request body that could not be decompressed or was not valid JSON got a `400` with the reason only in the response, and for metrics nothing was logged. The backend log now has a line with the cause for logs, traces and metrics.
 
 
 ## [1.8.1] - 2026-12-12

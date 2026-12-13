@@ -5,6 +5,7 @@ import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { AuthError, AuthErrorCode } from '../auth/providers/types.js';
 import { usersService } from './service.js';
 import { authenticationService } from '../auth/authentication-service.js';
+import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
@@ -136,6 +137,15 @@ export async function usersRoutes(fastify: FastifyInstance) {
         // Extension login guards: a denied email never gets an account.
         await assertLoginAllowed(body.email, 'register');
 
+        // An admin turned email and password sign-in off: no password accounts.
+        // After the guards, so an extension can still send the email to its SSO.
+        if (!(await providerRegistry.getLocalProvider())) {
+          return reply.status(403).send({
+            error: 'Email and password sign-in is disabled on this instance',
+            code: 'PASSWORD_AUTH_DISABLED',
+          });
+        }
+
         try {
           assertStrongPassword(body.password, { email: body.email, name: body.name });
         } catch (weak) {
@@ -257,6 +267,21 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
         // Extension login guards, before the password is even checked.
         await assertLoginAllowed(parsedBody.email, 'login');
+
+        // After the guards, so an extension can still answer with its SSO redirect.
+        if (!(await providerRegistry.getLocalProvider())) {
+          await auditLogService.record({
+            action: 'auth.login_failed',
+            outcome: 'failure',
+            organizationId: null,
+            actor: { type: 'user', id: null, label: parsedBody.email },
+            metadata: { method: 'local', reason: 'password_auth_disabled' },
+          });
+          return reply.status(403).send({
+            error: 'Email and password sign-in is disabled on this instance',
+            code: 'PASSWORD_AUTH_DISABLED',
+          });
+        }
 
         const { user, session } = await authenticationService.authenticateWithProvider('local', parsedBody);
 

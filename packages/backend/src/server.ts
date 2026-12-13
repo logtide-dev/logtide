@@ -56,6 +56,7 @@ import { webVitalsRoutes } from './modules/web-vitals/routes.js';
 import { sourcemapsRoutes } from './modules/sourcemaps/index.js';
 import { auditLogRoutes, auditLogService } from './modules/audit-log/index.js';
 import { bootstrapService } from './modules/bootstrap/index.js';
+import { providerService } from './modules/auth/provider-service.js';
 import { assertTermsCompatibleWithAuthMode } from './modules/users/terms.js';
 import { runDataAvailabilityBackfill } from './modules/projects/data-availability-backfill.js';
 import { notificationChannelsRoutes } from './modules/notification-channels/index.js';
@@ -238,6 +239,19 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(adminEntitlementsRoutes, { prefix: '/api/v1/admin' });
 
   await fastify.register(authPlugin);
+
+  // An unknown route is answered before its body is read. Otherwise the default
+  // JSON parser runs first and a compressed body sent to a wrong path comes back
+  // as a 400 "not valid JSON" instead of a 404.
+  fastify.addHook('onRequest', async (request, reply) => {
+    if (request.is404) {
+      return reply.code(404).send({
+        message: `Route ${request.method}:${request.url.split('?')[0]} not found`,
+        error: 'Not Found',
+        statusCode: 404,
+      });
+    }
+  });
   await fastify.register(accessTokensRoutes, { prefix: '/api/v1/access-tokens' });
   await fastify.register(mcpRoutes);
   await fastify.register(contextPlugin);
@@ -254,6 +268,11 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(otlpRoutes);
   await fastify.register(otlpTraceRoutes);
   await fastify.register(otlpMetricRoutes);
+  // Same routes under /api: a reverse proxy that forwards only /api to the
+  // backend cannot reach /v1/otlp.
+  await fastify.register(otlpRoutes, { prefix: '/api' });
+  await fastify.register(otlpTraceRoutes, { prefix: '/api' });
+  await fastify.register(otlpMetricRoutes, { prefix: '/api' });
   await fastify.register(tracesRoutes);
   await fastify.register(metricsRoutes, { prefix: '/api/v1/metrics' });
   await fastify.register(sessionsRoutes, { prefix: '/api/v1/sessions' });
@@ -292,6 +311,9 @@ async function start() {
   await loadExternalHooks();
   const extensions = await initExtensions(await loadExtensionModules(), 'server');
   await bootstrapService.runInitialBootstrap();
+  if (config.AUTH_FORCE_LOCAL_LOGIN && (await providerService.forceEnableLocalProvider())) {
+    console.warn('[Auth] AUTH_FORCE_LOCAL_LOGIN is set: email and password sign-in was disabled and is now enabled again. Unset the variable once access is restored.');
+  }
   await initializeInternalLogging();
   auditLogService.start();
   await enrichmentService.initialize();

@@ -621,7 +621,7 @@ function toNumber(v: string | number | undefined): number {
 /**
  * Convert nanoseconds timestamp to Date object.
  */
-function nanosToDate(nanos?: string | bigint): Date {
+function nanosToDate(nanos?: string | bigint | number): Date {
   const iso = nanosToIso(nanos);
   return new Date(iso);
 }

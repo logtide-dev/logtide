@@ -521,6 +521,9 @@ function maskSensitiveConfig(type: string, config: Record<string, unknown>): Rec
     if (masked.clientSecret) {
       masked.clientSecret = MASKED_SECRET;
     }
+    if (masked.decryptionKey) {
+      masked.decryptionKey = MASKED_SECRET;
+    }
   } else if (type === 'ldap') {
     if (masked.bindPassword) {
       masked.bindPassword = MASKED_SECRET;

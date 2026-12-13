@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { toastStore } from '$lib/stores/toast';
   import { UsersAPI } from '$lib/api/users';
+  import { authAPI } from '$lib/api/auth';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
@@ -27,6 +28,17 @@
   let userName = $state('');
   let confirmPassword = $state('');
   let deletePassword = $state('');
+  // Off when an admin disabled email and password sign-in for the instance.
+  let passwordSignIn = $state(true);
+
+  onMount(async () => {
+    try {
+      const { providers } = await authAPI.getProviders();
+      passwordSignIn = providers.some((p) => p.type === 'local');
+    } catch {
+      // Keep the form: the backend still decides.
+    }
+  });
 
   const unsubAuthStore = authStore.subscribe((state) => {
     token = state.token;
@@ -108,6 +120,11 @@
     description="Change your password or delete your account."
   />
 
+  {#if !passwordSignIn}
+  <SettingsSection title="Password" description="Email and password sign-in is turned off on this instance. You sign in with your identity provider.">
+    <p class="text-sm text-muted-foreground">There is no password to change here.</p>
+  </SettingsSection>
+  {:else}
   <SettingsSection title="Change password" description="Use at least 12 characters, and nothing built from your name or email.">
     <form
       class="space-y-4"
@@ -152,6 +169,7 @@
       </Button>
     </form>
   </SettingsSection>
+  {/if}
 
   <DangerZone>
     <div class="space-y-1">

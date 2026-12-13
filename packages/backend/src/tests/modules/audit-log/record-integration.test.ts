@@ -137,16 +137,16 @@ describe('auth audit records', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('login with the local provider unavailable produces 503 and a provider_unavailable row', async () => {
+  it('login with email and password sign-in turned off produces 403 and a password_auth_disabled row', async () => {
     await createTestUser({ email: 'provider-down@example.com', password: 'password123' });
 
-    // Simulate the local provider being disabled/removed
+    // The local provider is disabled (an admin made the instance SSO only)
     const getProviderSpy = vi.spyOn(providerRegistry, 'getProvider').mockResolvedValueOnce(null);
 
     await request(app.server)
       .post('/api/v1/auth/login')
       .send({ email: 'provider-down@example.com', password: 'password123' })
-      .expect(503);
+      .expect(403);
 
     const rows = await db
       .selectFrom('audit_log')
@@ -160,7 +160,7 @@ describe('auth audit records', () => {
     expect(row.actor_id).toBeNull();
     expect(row.user_email).toBe('provider-down@example.com');
     expect((row.metadata as any)?.method).toBe('local');
-    expect((row.metadata as any)?.reason).toBe('provider_unavailable');
+    expect((row.metadata as any)?.reason).toBe('password_auth_disabled');
 
     getProviderSpy.mockRestore();
   });

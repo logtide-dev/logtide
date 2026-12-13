@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { updateCurrentUser, deleteCurrentUser, goto, toast } = vi.hoisted(() => ({
+const { updateCurrentUser, deleteCurrentUser, goto, toast, getProviders } = vi.hoisted(() => ({
+  getProviders: vi.fn(),
   updateCurrentUser: vi.fn(),
   deleteCurrentUser: vi.fn(),
   goto: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock('$lib/api/users', () => ({
   },
 }));
 vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getProviders } }));
 
 import Page from './+page.svelte';
 import { authStore } from '$lib/stores/auth';
@@ -28,7 +30,23 @@ describe('security page', () => {
     goto.mockReset();
     toast.success.mockReset();
     toast.error.mockReset();
+    getProviders.mockReset();
+    getProviders.mockResolvedValue({ providers: [{ type: 'local' }, { type: 'oidc' }] });
     authStore.setAuth({ id: 'u1', email: 'me@example.com', name: 'Me' } as never, 'tok');
+  });
+
+  it('hides the password form when email and password sign-in is off', async () => {
+    getProviders.mockResolvedValue({ providers: [{ type: 'oidc' }] });
+    render(Page);
+    await waitFor(() => expect(screen.getByText(/Email and password sign-in is turned off/)).toBeTruthy());
+    expect(screen.queryByLabelText('Current password')).toBeNull();
+  });
+
+  it('keeps the password form when the provider list cannot be loaded', async () => {
+    getProviders.mockRejectedValue(new Error('offline'));
+    render(Page);
+    await waitFor(() => expect(getProviders).toHaveBeenCalled());
+    expect(screen.getByLabelText('Current password')).toBeTruthy();
   });
 
   it('describes the 12 character rule, not the old 8', () => {

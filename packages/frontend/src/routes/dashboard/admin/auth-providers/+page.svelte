@@ -18,6 +18,7 @@
   import ConfirmDialog from "$lib/components/app/ConfirmDialog.svelte";
   import { Plus } from '@lucide/svelte';
   import { Switch } from '$lib/components/ui/switch';
+  import Textarea from '$lib/components/ui/textarea/textarea.svelte';
   import { buildProviderConfig } from '$lib/utils/auth-provider-form';
 
   let adminAuthAPI = $derived(new AdminAuthAPI(() => $authStore.token));
@@ -53,6 +54,10 @@
   let oidcClientId = $state('');
   let oidcClientSecret = $state('');
   let oidcRedirectUri = $state('');
+  let oidcTrustEmail = $state(false);
+  let oidcDecryptionKey = $state('');
+  let oidcHasDecryptionKey = $state(false);
+  let oidcRemoveDecryptionKey = $state(false);
 
   // LDAP config fields
   let ldapUrl = $state('');
@@ -72,6 +77,9 @@
         clientSecret: oidcClientSecret,
         redirectUri: oidcRedirectUri,
         allowAutoRegister,
+        trustEmail: oidcTrustEmail,
+        decryptionKey: oidcDecryptionKey,
+        removeDecryptionKey: oidcRemoveDecryptionKey,
       },
       ldap: {
         url: ldapUrl,
@@ -110,6 +118,10 @@
     oidcClientId = '';
     oidcClientSecret = '';
     oidcRedirectUri = '';
+    oidcTrustEmail = false;
+    oidcDecryptionKey = '';
+    oidcHasDecryptionKey = false;
+    oidcRemoveDecryptionKey = false;
     ldapUrl = '';
     ldapBindDn = '';
     ldapBindPassword = '';
@@ -233,12 +245,17 @@
 
     // Populate type-specific fields
     if (provider.type === 'oidc') {
-      const config = provider.config as { issuerUrl?: string; clientId?: string; clientSecret?: string; redirectUri?: string };
+      const config = provider.config as { issuerUrl?: string; clientId?: string; clientSecret?: string; redirectUri?: string; trustEmail?: boolean; decryptionKey?: string };
       oidcIssuerUrl = config.issuerUrl || '';
       oidcClientId = config.clientId || '';
       // Never load the masked secret into the field: blank means "keep current"
       oidcClientSecret = '';
       oidcRedirectUri = config.redirectUri || '';
+      oidcTrustEmail = config.trustEmail === true;
+      // The stored key comes back masked: the field starts blank ("keep current").
+      oidcDecryptionKey = '';
+      oidcHasDecryptionKey = Boolean(config.decryptionKey);
+      oidcRemoveDecryptionKey = false;
     } else if (provider.type === 'ldap') {
       const config = provider.config as { url?: string; bindDn?: string; bindPassword?: string; searchBase?: string; searchFilter?: string };
       ldapUrl = config.url || '';
@@ -418,6 +435,32 @@
             />
             <p class="text-xs text-muted-foreground">Leave empty to auto-generate. Must match the URI configured in your IdP.</p>
           </div>
+
+          <div class="space-y-2">
+            <Label for="decryptionKey">ID token decryption key (optional)</Label>
+            <Textarea
+              id="decryptionKey"
+              rows={4}
+              class="font-mono text-xs"
+              placeholder="-----BEGIN PRIVATE KEY-----"
+              autocomplete="off"
+              spellcheck={false}
+              bind:value={oidcDecryptionKey}
+            />
+            <p class="text-xs text-muted-foreground">Only needed when the identity provider encrypts the ID token (an encryption key is set on its side). Paste the PEM private key of that encryption certificate.</p>
+          </div>
+
+          <div class="flex items-center justify-between gap-4">
+            <div class="space-y-0.5">
+              <Label for="trustEmail">Trust emails from this provider</Label>
+              <p class="text-xs text-muted-foreground">Accept sign-ins when the provider does not mark the email as verified (Authentik does this by default). Only turn this on if users cannot set their own email in the provider.</p>
+            </div>
+            <Switch
+              id="trustEmail"
+              checked={oidcTrustEmail}
+              onCheckedChange={(checked) => (oidcTrustEmail = checked)}
+            />
+          </div>
         </div>
       {:else if createForm.type === 'ldap'}
         <div class="space-y-4 pt-4 border-t">
@@ -568,6 +611,47 @@
             />
             <p class="text-xs text-muted-foreground">Leave empty to auto-generate. Must match the URI configured in your IdP.</p>
           </div>
+
+          <div class="space-y-2">
+            <Label for="edit-decryptionKey">ID token decryption key (optional)</Label>
+            <Textarea
+              id="edit-decryptionKey"
+              rows={4}
+              class="font-mono text-xs"
+              placeholder="-----BEGIN PRIVATE KEY-----"
+              autocomplete="off"
+              spellcheck={false}
+              bind:value={oidcDecryptionKey}
+            />
+            <p class="text-xs text-muted-foreground">{oidcHasDecryptionKey ? 'A key is stored. Leave blank to keep it, or paste a new one to replace it.' : 'Only needed when the identity provider encrypts the ID token (an encryption key is set on its side). Paste the PEM private key of that encryption certificate.'}</p>
+          </div>
+
+          {#if oidcHasDecryptionKey}
+          <div class="flex items-center justify-between gap-4">
+            <div class="space-y-0.5">
+              <Label for="edit-removeDecryptionKey">Remove the stored decryption key</Label>
+              <p class="text-xs text-muted-foreground">Use this after turning token encryption off on the identity provider.</p>
+            </div>
+            <Switch
+              id="edit-removeDecryptionKey"
+              checked={oidcRemoveDecryptionKey}
+              disabled={oidcDecryptionKey.trim() !== ''}
+              onCheckedChange={(checked) => (oidcRemoveDecryptionKey = checked)}
+            />
+          </div>
+          {/if}
+
+          <div class="flex items-center justify-between gap-4">
+            <div class="space-y-0.5">
+              <Label for="edit-trustEmail">Trust emails from this provider</Label>
+              <p class="text-xs text-muted-foreground">Accept sign-ins when the provider does not mark the email as verified (Authentik does this by default). Only turn this on if users cannot set their own email in the provider.</p>
+            </div>
+            <Switch
+              id="edit-trustEmail"
+              checked={oidcTrustEmail}
+              onCheckedChange={(checked) => (oidcTrustEmail = checked)}
+            />
+          </div>
         </div>
       {:else if editingProvider?.type === 'ldap'}
         <div class="space-y-4 pt-4 border-t">
@@ -668,8 +752,10 @@
   title={`Disable ${disableTarget?.name ?? 'provider'}?`}
   description={impact === 'last-any'
     ? 'This is the last enabled sign-in method. Nobody will be able to sign in until you enable a provider again.'
-    : 'This is the last enabled external provider. Users will only be able to sign in with email and password.'}
-  confirmLabel="Disable provider"
+    : impact === 'password'
+      ? 'Users will only be able to sign in with the other enabled providers. Registration with a password and password reset stop working, and accounts that only have a password are locked out until they sign in with a provider that reports the same email. This is refused unless an admin has already signed in with another provider.'
+      : 'This is the last enabled external provider. Users will only be able to sign in with email and password.'}
+  confirmLabel={impact === 'password' ? 'Disable password sign-in' : 'Disable provider'}
   onConfirm={async () => {
     if (disableTarget) await setEnabled(disableTarget, false);
   }}
