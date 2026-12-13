@@ -124,6 +124,9 @@ const configSchema = z.object({
 
   // Auth rate limiting (separate from general rate limiting for security)
   AUTH_RATE_LIMIT_REGISTER: z.string().default('10').transform(Number), // Registrations per window
+  // Break-glass: turns email and password sign-in back on at startup when an
+  // admin disabled it and the external provider is no longer usable.
+  AUTH_FORCE_LOCAL_LOGIN: z.string().default('false').transform((val) => val === 'true'),
   AUTH_RATE_LIMIT_LOGIN: z.string().default('20').transform(Number), // Login attempts per window
   AUTH_RATE_LIMIT_WINDOW: z.string().default('900000').transform(Number), // 15 minutes in ms
 

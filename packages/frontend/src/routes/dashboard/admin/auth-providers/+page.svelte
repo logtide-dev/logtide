@@ -696,8 +696,10 @@
   title={`Disable ${disableTarget?.name ?? 'provider'}?`}
   description={impact === 'last-any'
     ? 'This is the last enabled sign-in method. Nobody will be able to sign in until you enable a provider again.'
-    : 'This is the last enabled external provider. Users will only be able to sign in with email and password.'}
-  confirmLabel="Disable provider"
+    : impact === 'password'
+      ? 'Users will only be able to sign in with the other enabled providers. Registration with a password and password reset stop working, and accounts that only have a password are locked out until they sign in with a provider that reports the same email. This is refused unless an admin has already signed in with another provider.'
+      : 'This is the last enabled external provider. Users will only be able to sign in with email and password.'}
+  confirmLabel={impact === 'password' ? 'Disable password sign-in' : 'Disable provider'}
   onConfirm={async () => {
     if (disableTarget) await setEnabled(disableTarget, false);
   }}

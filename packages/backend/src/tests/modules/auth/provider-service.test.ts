@@ -413,17 +413,123 @@ describe('ProviderService', () => {
       ).rejects.toThrow('Provider not found');
     });
 
-    it('should not allow disabling local provider', async () => {
-      const providers = await providerService.getAllProviders();
-      const localProvider = providers.find((p) => p.slug === 'local');
-
-      if (localProvider) {
-        await expect(
-          providerService.updateProvider(localProvider.id, {
-            enabled: false,
-          })
-        ).rejects.toThrow('Cannot disable the local authentication provider');
+    describe('disabling email and password sign-in', () => {
+      // invalidateCache is stubbed in this file, so the registry stays stale:
+      // these tests read the row instead.
+      async function localEnabled(): Promise<boolean> {
+        const row = await db
+          .selectFrom('auth_providers')
+          .select('enabled')
+          .where('slug', '=', 'local')
+          .executeTakeFirstOrThrow();
+        return row.enabled;
       }
+
+      async function localProviderId(): Promise<string> {
+        const row = await db
+          .selectFrom('auth_providers')
+          .select('id')
+          .where('slug', '=', 'local')
+          .executeTakeFirstOrThrow();
+        return row.id;
+      }
+
+      async function createAdminWithIdentity(providerId: string, overrides: { disabled?: boolean } = {}) {
+        const user = await createTestUser({ email: `admin-${Date.now()}-${Math.random()}@example.com`, ...overrides });
+        await db.updateTable('users').set({ is_admin: true }).where('id', '=', user.id).execute();
+        await db
+          .insertInto('user_identities')
+          .values({ user_id: user.id, provider_id: providerId, provider_user_id: `sub-${user.id}`, metadata: {} })
+          .execute();
+        return user;
+      }
+
+      afterEach(async () => {
+        // Later test files sign in with a password: never leave it off.
+        await db.updateTable('auth_providers').set({ enabled: true }).where('slug', '=', 'local').execute();
+      });
+
+      it('refuses when no other provider is enabled', async () => {
+        await providerService.updateProvider(testProviderId, { enabled: false });
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('enable another sign-in provider first');
+      });
+
+      it('refuses when no admin has an identity on another enabled provider', async () => {
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('does not count a disabled admin', async () => {
+        await createAdminWithIdentity(testProviderId, { disabled: true });
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('does not count a non-admin user', async () => {
+        const user = await createTestUser({ email: 'member-sso@example.com' });
+        await db
+          .insertInto('user_identities')
+          .values({ user_id: user.id, provider_id: testProviderId, provider_user_id: 'sub-member', metadata: {} })
+          .execute();
+
+        await expect(
+          providerService.updateProvider(await localProviderId(), { enabled: false })
+        ).rejects.toThrow('no active admin has signed in with another enabled provider');
+      });
+
+      it('disables it once an active admin can sign in with another provider', async () => {
+        await createAdminWithIdentity(testProviderId);
+
+        const result = await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        expect(result.enabled).toBe(false);
+        expect(await localEnabled()).toBe(false);
+        expect(invalidateCacheSpy).toHaveBeenCalled();
+      });
+
+      it('then refuses to disable the provider the admins rely on', async () => {
+        await createAdminWithIdentity(testProviderId);
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        await expect(
+          providerService.updateProvider(testProviderId, { enabled: false })
+        ).rejects.toThrow('Cannot disable the last enabled sign-in provider');
+      });
+
+      it('lets another provider be disabled while the admins keep theirs', async () => {
+        await createAdminWithIdentity(testProviderId);
+        const other = await providerService.createProvider({
+          type: 'oidc',
+          name: 'Other',
+          slug: 'other-idp',
+          config: { issuerUrl: 'https://other.example.com', clientId: 'test', clientSecret: 'test' },
+        });
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        const result = await providerService.updateProvider(other.id, { enabled: false });
+        expect(result.enabled).toBe(false);
+
+        // The reverse is refused: nobody with admin rights signs in through "other".
+        await providerService.updateProvider(other.id, { enabled: true });
+        await expect(
+          providerService.updateProvider(testProviderId, { enabled: false })
+        ).rejects.toThrow('no active admin could sign in');
+      });
+
+      it('forceEnableLocalProvider turns it back on', async () => {
+        await createAdminWithIdentity(testProviderId);
+        await providerService.updateProvider(await localProviderId(), { enabled: false });
+
+        expect(await providerService.forceEnableLocalProvider()).toBe(true);
+        expect(await localEnabled()).toBe(true);
+        expect(await providerService.forceEnableLocalProvider()).toBe(false);
+      });
     });
 
     it('should validate config on update', async () => {

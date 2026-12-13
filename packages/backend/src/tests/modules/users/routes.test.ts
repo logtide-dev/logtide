@@ -7,6 +7,7 @@ import { usersService } from '../../../modules/users/service.js';
 import { settingsService } from '../../../modules/settings/service.js';
 import { authenticationService } from '../../../modules/auth/authentication-service.js';
 import { AuthError, AuthErrorCode } from '../../../modules/auth/providers/types.js';
+import { providerRegistry } from '../../../modules/auth/providers/index.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { STRONG_TEST_PASSWORD } from '../../helpers/factories.js';
 
@@ -291,6 +292,37 @@ describe('Users Routes', () => {
 
       expect(response.statusCode).toBe(503);
       authSpy.mockRestore();
+    });
+  });
+
+  describe('email and password sign-in disabled', () => {
+    it('refuses /login with 403 before checking the password', async () => {
+      await usersService.createUser({ email: 'off@example.com', password: STRONG_TEST_PASSWORD, name: 'Off' });
+      vi.spyOn(providerRegistry, 'getLocalProvider').mockResolvedValueOnce(null);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/login',
+        payload: { email: 'off@example.com', password: STRONG_TEST_PASSWORD },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(JSON.parse(response.body).code).toBe('PASSWORD_AUTH_DISABLED');
+    });
+
+    it('refuses /register with 403 and creates no account', async () => {
+      vi.spyOn(providerRegistry, 'getLocalProvider').mockResolvedValueOnce(null);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/register',
+        payload: { email: 'new-off@example.com', password: STRONG_TEST_PASSWORD, name: 'New' },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(JSON.parse(response.body).code).toBe('PASSWORD_AUTH_DISABLED');
+      const row = await db.selectFrom('users').select('id').where('email', '=', 'new-off@example.com').executeTakeFirst();
+      expect(row).toBeUndefined();
     });
   });
 

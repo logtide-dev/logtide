@@ -5,6 +5,7 @@ import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { AuthError, AuthErrorCode } from '../auth/providers/types.js';
 import { usersService } from './service.js';
 import { authenticationService } from '../auth/authentication-service.js';
+import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { emailVerificationService } from './email-verification.js';
@@ -131,6 +132,14 @@ export async function usersRoutes(fastify: FastifyInstance) {
           });
         }
 
+        // An admin turned email and password sign-in off: no password accounts.
+        if (!(await providerRegistry.getLocalProvider())) {
+          return reply.status(403).send({
+            error: 'Email and password sign-in is disabled on this instance',
+            code: 'PASSWORD_AUTH_DISABLED',
+          });
+        }
+
         const body = registerSchema.parse(request.body);
 
         // Extension login guards: a denied email never gets an account.
@@ -254,6 +263,13 @@ export async function usersRoutes(fastify: FastifyInstance) {
       let parsedBody: { email: string; password: string } | undefined;
       try {
         parsedBody = loginSchema.parse(request.body);
+
+        if (!(await providerRegistry.getLocalProvider())) {
+          return reply.status(403).send({
+            error: 'Email and password sign-in is disabled on this instance',
+            code: 'PASSWORD_AUTH_DISABLED',
+          });
+        }
 
         // Extension login guards, before the password is even checked.
         await assertLoginAllowed(parsedBody.email, 'login');
