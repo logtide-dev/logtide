@@ -196,8 +196,13 @@ export class OidcProvider implements AuthProvider {
         };
       }
 
+      // Some IdPs never assert a verified email (Authentik sends
+      // email_verified: false by default). An admin who trusts the directory
+      // behind the provider can opt in to treating its emails as verified.
+      const trustEmail = oidcConfig.trustEmail === true;
+
       // Check email verification (if available)
-      if (claims.email_verified === false) {
+      if (!trustEmail && claims.email_verified === false) {
         return {
           success: false,
           error: 'Please verify your email address with your identity provider',
@@ -209,10 +214,11 @@ export class OidcProvider implements AuthProvider {
         success: true,
         providerUserId: sub, // Use OIDC 'sub' claim as unique identifier
         email: email.toLowerCase().trim(),
-        // Only treat the email as verified when the IdP explicitly asserts it.
-        // A missing claim is treated as unverified so it cannot auto-link to an
-        // existing local account (account-takeover guard).
-        emailVerified: claims.email_verified === true,
+        // Only treat the email as verified when the IdP explicitly asserts it
+        // or the admin opted in with trustEmail. A missing claim is otherwise
+        // treated as unverified so it cannot auto-link to an existing local
+        // account (account-takeover guard).
+        emailVerified: trustEmail || claims.email_verified === true,
         name: name || 'Unknown',
         metadata: {
           sub,

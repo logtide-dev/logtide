@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trust emails from an OIDC provider**: an OIDC provider has a new switch "Trust emails from this provider" (`trustEmail` in the provider config, off by default). Sign-in was refused with "Please verify your email address with your identity provider" when the provider sent `email_verified: false`, which Authentik does by default because it does not verify emails itself. With the switch on, emails from that provider count as verified: the sign-in goes through and the identity can be linked to an existing account with the same email. Turn it on only when users cannot set their own email in the provider, otherwise someone could claim the email of an existing account.
+
 
 ## [1.8.1] - 2026-12-12
 

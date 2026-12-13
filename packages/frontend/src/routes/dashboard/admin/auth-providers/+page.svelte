@@ -53,6 +53,7 @@
   let oidcClientId = $state('');
   let oidcClientSecret = $state('');
   let oidcRedirectUri = $state('');
+  let oidcTrustEmail = $state(false);
 
   // LDAP config fields
   let ldapUrl = $state('');
@@ -72,6 +73,7 @@
         clientSecret: oidcClientSecret,
         redirectUri: oidcRedirectUri,
         allowAutoRegister,
+        trustEmail: oidcTrustEmail,
       },
       ldap: {
         url: ldapUrl,
@@ -110,6 +112,7 @@
     oidcClientId = '';
     oidcClientSecret = '';
     oidcRedirectUri = '';
+    oidcTrustEmail = false;
     ldapUrl = '';
     ldapBindDn = '';
     ldapBindPassword = '';
@@ -233,12 +236,13 @@
 
     // Populate type-specific fields
     if (provider.type === 'oidc') {
-      const config = provider.config as { issuerUrl?: string; clientId?: string; clientSecret?: string; redirectUri?: string };
+      const config = provider.config as { issuerUrl?: string; clientId?: string; clientSecret?: string; redirectUri?: string; trustEmail?: boolean };
       oidcIssuerUrl = config.issuerUrl || '';
       oidcClientId = config.clientId || '';
       // Never load the masked secret into the field: blank means "keep current"
       oidcClientSecret = '';
       oidcRedirectUri = config.redirectUri || '';
+      oidcTrustEmail = config.trustEmail === true;
     } else if (provider.type === 'ldap') {
       const config = provider.config as { url?: string; bindDn?: string; bindPassword?: string; searchBase?: string; searchFilter?: string };
       ldapUrl = config.url || '';
@@ -418,6 +422,18 @@
             />
             <p class="text-xs text-muted-foreground">Leave empty to auto-generate. Must match the URI configured in your IdP.</p>
           </div>
+
+          <div class="flex items-center justify-between gap-4">
+            <div class="space-y-0.5">
+              <Label for="trustEmail">Trust emails from this provider</Label>
+              <p class="text-xs text-muted-foreground">Accept sign-ins when the provider does not mark the email as verified (Authentik does this by default). Only turn this on if users cannot set their own email in the provider.</p>
+            </div>
+            <Switch
+              id="trustEmail"
+              checked={oidcTrustEmail}
+              onCheckedChange={(checked) => (oidcTrustEmail = checked)}
+            />
+          </div>
         </div>
       {:else if createForm.type === 'ldap'}
         <div class="space-y-4 pt-4 border-t">
@@ -567,6 +583,18 @@
               bind:value={oidcRedirectUri}
             />
             <p class="text-xs text-muted-foreground">Leave empty to auto-generate. Must match the URI configured in your IdP.</p>
+          </div>
+
+          <div class="flex items-center justify-between gap-4">
+            <div class="space-y-0.5">
+              <Label for="edit-trustEmail">Trust emails from this provider</Label>
+              <p class="text-xs text-muted-foreground">Accept sign-ins when the provider does not mark the email as verified (Authentik does this by default). Only turn this on if users cannot set their own email in the provider.</p>
+            </div>
+            <Switch
+              id="edit-trustEmail"
+              checked={oidcTrustEmail}
+              onCheckedChange={(checked) => (oidcTrustEmail = checked)}
+            />
           </div>
         </div>
       {:else if editingProvider?.type === 'ldap'}

@@ -12,6 +12,7 @@ export interface OidcFormFields {
   clientSecret: string;
   redirectUri: string;
   allowAutoRegister: boolean;
+  trustEmail: boolean;
 }
 
 export interface LdapFormFields {
@@ -47,6 +48,7 @@ export function buildProviderConfig(
       // null on edit clears a previously stored value; omitted on create
       redirectUri: f.redirectUri || (mode === 'edit' ? null : undefined),
       allowAutoRegister: f.allowAutoRegister,
+      trustEmail: f.trustEmail,
     };
     if (shouldSendSecret(f.clientSecret, mode)) config.clientSecret = f.clientSecret;
     return config;

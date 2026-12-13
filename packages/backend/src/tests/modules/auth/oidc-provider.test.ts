@@ -350,6 +350,89 @@ describe('OidcProvider', () => {
             expect(result.errorCode).toBe(AuthErrorCode.EMAIL_NOT_VERIFIED);
         });
 
+        it('should accept an unverified email when the provider trusts email', async () => {
+            mocks.mockAuthorizationCodeGrant.mockResolvedValueOnce({
+                claims: vi.fn().mockReturnValue({
+                    sub: 'user-123',
+                    email: 'user@example.com',
+                    name: 'Test User',
+                    email_verified: false,
+                }),
+            });
+            const provider = new OidcProvider({
+                ...validConfig,
+                config: { ...validConfig.config, trustEmail: true },
+            });
+
+            const result = await provider.handleCallback(
+                {
+                    code: 'auth-code',
+                    state: 'test-state',
+                    redirectUri: 'http://localhost/callback',
+                    codeVerifier: 'test-code-verifier',
+                },
+                'expected-nonce'
+            );
+
+            expect(result.success).toBe(true);
+            expect(result.emailVerified).toBe(true);
+        });
+
+        it('should treat a missing email_verified claim as verified when the provider trusts email', async () => {
+            mocks.mockAuthorizationCodeGrant.mockResolvedValueOnce({
+                claims: vi.fn().mockReturnValue({
+                    sub: 'user-123',
+                    email: 'user@example.com',
+                    name: 'Test User',
+                }),
+            });
+            const provider = new OidcProvider({
+                ...validConfig,
+                config: { ...validConfig.config, trustEmail: true },
+            });
+
+            const result = await provider.handleCallback(
+                {
+                    code: 'auth-code',
+                    state: 'test-state',
+                    redirectUri: 'http://localhost/callback',
+                    codeVerifier: 'test-code-verifier',
+                },
+                'expected-nonce'
+            );
+
+            expect(result.success).toBe(true);
+            expect(result.emailVerified).toBe(true);
+        });
+
+        it('should only trust email when trustEmail is exactly true', async () => {
+            mocks.mockAuthorizationCodeGrant.mockResolvedValueOnce({
+                claims: vi.fn().mockReturnValue({
+                    sub: 'user-123',
+                    email: 'user@example.com',
+                    name: 'Test User',
+                    email_verified: false,
+                }),
+            });
+            const provider = new OidcProvider({
+                ...validConfig,
+                config: { ...validConfig.config, trustEmail: 'true' as unknown as boolean },
+            });
+
+            const result = await provider.handleCallback(
+                {
+                    code: 'auth-code',
+                    state: 'test-state',
+                    redirectUri: 'http://localhost/callback',
+                    codeVerifier: 'test-code-verifier',
+                },
+                'expected-nonce'
+            );
+
+            expect(result.success).toBe(false);
+            expect(result.errorCode).toBe(AuthErrorCode.EMAIL_NOT_VERIFIED);
+        });
+
         it('should use preferred_username as name if name is not available', async () => {
             mocks.mockAuthorizationCodeGrant.mockResolvedValueOnce({
                 claims: vi.fn().mockReturnValue({

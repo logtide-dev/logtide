@@ -7,6 +7,7 @@ const oidc = {
   clientSecret: '',
   redirectUri: '',
   allowAutoRegister: false,
+  trustEmail: false,
 };
 
 const ldap = {
@@ -52,6 +53,14 @@ describe('buildProviderConfig', () => {
     const config = buildProviderConfig('oidc', { oidc: { ...oidc, clientSecret: 's' }, ldap }, 'create');
     expect(config.clientSecret).toBe('s');
     expect(config.redirectUri).toBeUndefined();
+  });
+
+  it('sends trustEmail for OIDC and never for LDAP', () => {
+    const on = buildProviderConfig('oidc', { oidc: { ...oidc, trustEmail: true }, ldap }, 'edit');
+    expect(on.trustEmail).toBe(true);
+    const off = buildProviderConfig('oidc', { oidc, ldap }, 'edit');
+    expect(off.trustEmail).toBe(false);
+    expect(buildProviderConfig('ldap', { oidc, ldap }, 'edit')).not.toHaveProperty('trustEmail');
   });
 
   it('omits an empty LDAP bind password on edit and keeps the auto-register value', () => {

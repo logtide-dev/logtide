@@ -39,6 +39,7 @@ export interface OidcProviderConfig {
   allowAutoRegister?: boolean; // Allow new users to be created on first login
   emailClaim?: string; // Claim to use for email (default: 'email')
   nameClaim?: string; // Claim to use for name (default: 'name')
+  trustEmail?: boolean; // Treat emails from this provider as verified, whatever email_verified says (default: false)
 }
 
 /**
