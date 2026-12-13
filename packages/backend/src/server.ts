@@ -239,6 +239,19 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(adminEntitlementsRoutes, { prefix: '/api/v1/admin' });
 
   await fastify.register(authPlugin);
+
+  // An unknown route is answered before its body is read. Otherwise the default
+  // JSON parser runs first and a compressed body sent to a wrong path comes back
+  // as a 400 "not valid JSON" instead of a 404.
+  fastify.addHook('onRequest', async (request, reply) => {
+    if (request.is404) {
+      return reply.code(404).send({
+        message: `Route ${request.method}:${request.url.split('?')[0]} not found`,
+        error: 'Not Found',
+        statusCode: 404,
+      });
+    }
+  });
   await fastify.register(accessTokensRoutes, { prefix: '/api/v1/access-tokens' });
   await fastify.register(mcpRoutes);
   await fastify.register(contextPlugin);
@@ -255,6 +268,11 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(otlpRoutes);
   await fastify.register(otlpTraceRoutes);
   await fastify.register(otlpMetricRoutes);
+  // Same routes under /api: a reverse proxy that forwards only /api to the
+  // backend cannot reach /v1/otlp.
+  await fastify.register(otlpRoutes, { prefix: '/api' });
+  await fastify.register(otlpTraceRoutes, { prefix: '/api' });
+  await fastify.register(otlpMetricRoutes, { prefix: '/api' });
   await fastify.register(tracesRoutes);
   await fastify.register(metricsRoutes, { prefix: '/api/v1/metrics' });
   await fastify.register(sessionsRoutes, { prefix: '/api/v1/sessions' });

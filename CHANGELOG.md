@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **OTLP endpoints unreachable behind a proxy that forwards only `/api`**: the OTLP routes lived only at `/v1/otlp/{logs,traces,metrics}`, so with one domain and a reverse proxy sending `/api` to the backend (nginx set up by hand, or the bundled Traefik compose file) no exporter could reach them. The same routes now also answer at `/api/v1/otlp/{logs,traces,metrics}`, and the Traefik compose file forwards `/v1/otlp` to the backend. Found with the Proxmox VE OpenTelemetry metric server.
+- **Wrong path with a gzip body answered 400 instead of 404**: a request to a route that does not exist had its body parsed before the 404 was sent, so a compressed payload came back as `Body is not valid JSON` and looked like a payload problem. Unknown routes are now answered with 404 before the body is read.
+
 - **OTLP timestamps written as JSON numbers**: `timeUnixNano` sent as a JSON number instead of a string (the Proxmox VE OpenTelemetry exporter does this) was ignored, so those logs, spans and metric points were stored with the time they were received. Numbers, and numbers in exponent form, are now read as the timestamp.
 - **OTLP requests refused without a reason in the log**: a request body that could not be decompressed or was not valid JSON got a `400` with the reason only in the response, and for metrics nothing was logged. The backend log now has a line with the cause for logs, traces and metrics.
 
