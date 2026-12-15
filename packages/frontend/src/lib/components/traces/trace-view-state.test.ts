@@ -264,6 +264,37 @@ describe('services', () => {
   });
 });
 
+describe('serviceOrder', () => {
+  const spans = [
+    sp('r', null, 0, 100, { service_name: 'web' }),
+    sp('a', 'r', 10, 50, { service_name: 'zeta' }),
+  ];
+
+  function withProject(list: string[]) {
+    return createTraceViewState({
+      spans: () => spans,
+      trace: () => null,
+      total: () => spans.length,
+      projectId: () => 'p1',
+      projectServices: () => list,
+    });
+  }
+
+  it('is the sorted trace services without a project list', () => {
+    expect(make(spans).serviceOrder).toEqual(['web', 'zeta']);
+  });
+
+  it('follows projectServices first', () => {
+    const s = withProject(['api', 'zeta', 'web']);
+    expect(s.serviceOrder).toEqual(['api', 'zeta', 'web']);
+    expect(s.services).toEqual(s.serviceOrder);
+  });
+
+  it('appends trace services missing from the project list', () => {
+    expect(withProject(['zeta']).serviceOrder).toEqual(['zeta', 'web']);
+  });
+});
+
 describe('errors', () => {
   const spans = [
     sp('r', null, 0, 100),

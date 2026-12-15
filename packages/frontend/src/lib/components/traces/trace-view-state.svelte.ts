@@ -11,6 +11,7 @@ import {
   type ServiceShare,
   type SpanTiming,
 } from '$lib/utils/trace-analysis';
+import { mergeServiceOrder } from '$lib/stores/service-colors';
 import { attrText } from './span-semantics';
 
 /** Spans the API returns for one trace. Above this the view says it is truncated. */
@@ -34,6 +35,8 @@ export interface TraceViewStateInput {
   total: () => number;
   /** Scopes the persisted pins. Read once, create the state per project. */
   projectId: () => string;
+  /** Sorted services of the whole project, so a service keeps its colour across traces. Default none. */
+  projectServices?: () => string[];
 }
 
 function readStorage(key: string): string | null {
@@ -137,8 +140,16 @@ export function createTraceViewState(input: TraceViewStateInput) {
   const traceStart = $derived(bounds.start);
   const traceDuration = $derived(bounds.duration);
 
-  /** Every service of the trace once, sorted: the order every view colours services by. */
-  const services = $derived<string[]>([...new Set(input.spans().map((s) => s.service_name))].sort());
+  /**
+   * The order every view colours services by: the project's services first, then the trace's own
+   * services the project list does not know yet (sorted). Without a project list it is the sorted trace services.
+   */
+  const services = $derived<string[]>(
+    mergeServiceOrder(
+      input.projectServices?.() ?? [],
+      [...new Set(input.spans().map((s) => s.service_name))].sort()
+    )
+  );
 
   const allRows = $derived<DisplayRow[]>(displayRows(roots, collapsed, expandedMerges, timings));
 
@@ -421,6 +432,7 @@ export function createTraceViewState(input: TraceViewStateInput) {
     get critical() { return critical; },
     get shares() { return shares; },
     get services() { return services; },
+    get serviceOrder() { return services; },
     get rows() { return rows; },
     get traceStart() { return traceStart; },
     get traceDuration() { return traceDuration; },

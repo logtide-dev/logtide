@@ -5,6 +5,7 @@
   import { addFieldClause } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { layoutStore } from '$lib/stores/layout';
+  import { serviceColors } from '$lib/stores/service-colors';
   import {
     tracesAPI,
     type TraceRecord,
@@ -65,9 +66,20 @@
           trace: () => trace,
           total: () => total,
           projectId: () => projectId,
+          projectServices: () => $serviceColors[projectId] ?? [],
         })
       : null,
   );
+
+  // Colours are per project: load the project's service list once, the state picks it up when it lands.
+  $effect(() => {
+    if (projectId) void serviceColors.ensure(projectId);
+  });
+
+  // Colours are per project: load the project's service list once, the state picks it up when it lands.
+  $effect(() => {
+    if (projectId) void serviceColors.ensure(projectId);
+  });
 
   // The "vs same operation" cache is keyed by service and operation only, so a new trace gets a new helper.
   const buckets = $derived.by(() => {

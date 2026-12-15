@@ -82,3 +82,30 @@ describe('ServiceStrip', () => {
     expect(state.serviceFilter).toBe('db');
   });
 });
+
+describe('project-wide colors', () => {
+  function colorOf(spans: SpanRecord[], service: string): string {
+    const state = createTraceViewState({
+      spans: () => spans,
+      trace: () => null,
+      total: () => spans.length,
+      projectId: () => 'p1',
+      projectServices: () => ['api', 'cache', 'db'],
+    });
+    const { container, unmount } = render(ServiceStrip, { state });
+    const dot = Array.from(container.querySelectorAll<HTMLElement>('i[style]')).find((el) =>
+      (el.parentElement?.textContent ?? '').includes(service)
+    );
+    const color = dot?.style.background ?? '';
+    unmount();
+    return color;
+  }
+
+  it('colors a service the same in two traces with different service sets', () => {
+    const one = [span('a', null, 0, 1000, 'api'), span('b', 'a', 100, 750, 'db')];
+    const two = [span('a', null, 0, 1000, 'cache'), span('b', 'a', 100, 750, 'db')];
+    const first = colorOf(one, 'db');
+    expect(first).toContain('--trace-3');
+    expect(colorOf(two, 'db')).toBe(first);
+  });
+});
