@@ -833,6 +833,7 @@ export class TimescaleEngine extends StorageEngine {
   private async runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     const client = await this.getPool().connect();
+    let broken: Error | undefined;
     try {
       await client.query('BEGIN');
       if (ms > 0) await client.query("SELECT set_config('statement_timeout', $1, true)", [String(Math.ceil(ms))]);
@@ -842,12 +843,14 @@ export class TimescaleEngine extends StorageEngine {
     } catch (err) {
       try {
         await client.query('ROLLBACK');
-      } catch {
-        // the original error is the one worth reporting
+      } catch (rollbackErr) {
+        // The original error is the one worth reporting; this one tells the
+        // pool to drop the connection instead of reusing it.
+        broken = rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
       }
       throw asQueryTimeout(err, ms, 'timescale') ?? err;
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 

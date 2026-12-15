@@ -1758,12 +1758,13 @@ describe('TimescaleQueryTranslator', () => {
 });
 
 describe('TimescaleEngine.runTimed', () => {
-  function timedEngine(options: { analyticsTimeoutMs?: number } = {}, failWith?: unknown) {
+  function timedEngine(options: { analyticsTimeoutMs?: number } = {}, failWith?: unknown, rollbackError?: Error) {
     const calls: { sql: string; params?: unknown[] }[] = [];
     const release = vi.fn();
     const client = {
       query: vi.fn(async (sql: string, params?: unknown[]) => {
         calls.push({ sql, params });
+        if (rollbackError && sql === 'ROLLBACK') throw rollbackError;
         if (failWith && !/^(BEGIN|ROLLBACK|COMMIT)$/.test(sql) && !sql.includes('set_config')) throw failWith;
         return { rows: [{ ok: 1 }], rowCount: 1 };
       }),
@@ -1823,6 +1824,17 @@ describe('TimescaleEngine.runTimed', () => {
     await expect(runTimed('SELECT 1', [])).rejects.toBe(other);
     expect(calls.map((c) => c.sql)).toContain('ROLLBACK');
     expect(release).toHaveBeenCalledTimes(1);
+    // A clean rollback keeps the connection in the pool.
+    expect(release).toHaveBeenCalledWith(undefined);
+  });
+
+  it('a failed ROLLBACK releases the client with the error, so the pool drops the connection', async () => {
+    const lost = new Error('Connection terminated unexpectedly');
+    const rollbackErr = new Error('Client has encountered a connection error and is not queryable');
+    const { runTimed, release } = timedEngine({}, lost, rollbackErr);
+    await expect(runTimed('SELECT 1', [])).rejects.toBe(lost);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(rollbackErr);
   });
 });
 
