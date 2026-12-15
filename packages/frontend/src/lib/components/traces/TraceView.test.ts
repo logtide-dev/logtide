@@ -265,6 +265,22 @@ describe('TraceView', () => {
     expect(await screen.findByTestId('waterfall-scroll')).toBeInTheDocument();
   });
 
+  it('bottom dock caps the view area so the panel stays on screen, right dock does not', async () => {
+    localStorage.setItem('logtide_trace_dock', 'bottom');
+    mockTrace('t1', 'checkout');
+    const { unmount } = render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const area = screen.getByTestId('trace-view-area');
+    expect(area.className).toContain('45dvh');
+    expect(area.className).toContain('[&>*]:overflow-auto');
+    unmount();
+    localStorage.setItem('logtide_trace_dock', 'right');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.getByTestId('trace-view-area').className).not.toContain('45dvh');
+  });
+
   it('docks the panel at the bottom when that preference is stored', async () => {
     localStorage.setItem('logtide_trace_dock', 'bottom');
     mockTrace('t1', 'checkout');

@@ -22,7 +22,13 @@ describe('KeyValueTable compact', () => {
     expect(actions.className).toContain('bg-card');
     expect(actions.className).toContain('group-hover:opacity-100');
     expect(actions.className).toContain('focus-within:opacity-100');
-    expect(actions.className).toContain('[@media(hover:none)]:opacity-100');
+    expect(actions.className).toContain('pointer-events-none');
+    // No hover (touch): static wrapped row under the value instead of an overlay.
+    for (const c of ['[@media(hover:none)]:static', '[@media(hover:none)]:flex-wrap', '[@media(hover:none)]:justify-start', '[@media(hover:none)]:opacity-100', '[@media(hover:none)]:pointer-events-auto']) {
+      expect(actions.className).toContain(c);
+    }
+    // The actions live inside the value cell, after the value text.
+    expect(actions.closest('td')!.firstElementChild!.textContent).toContain('INSERT');
   });
 
   it('gives the key a fixed column and lets the value wrap anywhere', () => {

@@ -101,9 +101,14 @@
   }
 
   const actionsInline = 'opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100';
-  // Overlaid at the row's right edge over the card background; always visible where there is no hover.
-  const actionsOverlay =
-    'absolute right-0 top-0 bg-card opacity-0 shadow-[-8px_0_8px_hsl(var(--card))] transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100';
+  // Hover-capable devices: overlaid at the row's right edge on a solid card background, inert while hidden.
+  // Devices without hover: a wrapped row on its own line below the value (buttons are 32px), never an overlay.
+  const actionsOverlay = [
+    'absolute right-0 top-0 bg-card opacity-0 pointer-events-none shadow-[-8px_0_8px_hsl(var(--card))] transition-opacity',
+    'focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100',
+    '[@media(hover:none)]:static [@media(hover:none)]:mt-1 [@media(hover:none)]:flex [@media(hover:none)]:flex-wrap',
+    '[@media(hover:none)]:justify-start [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none',
+  ].join(' ');
 
   const rows = $derived(entriesOf(data ?? {}));
 </script>

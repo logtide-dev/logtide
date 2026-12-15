@@ -97,7 +97,7 @@
     {#if !$isMobile}
       <SelectField
         size="sm"
-        class="h-7 w-28 text-xs"
+        class="h-7 w-36 text-xs"
         aria-label="Dock"
         value={view.dock}
         onValueChange={(v) => (view.dock = v as TraceDock)}

@@ -71,6 +71,11 @@ describe('TraceToolbar', () => {
     expect(screen.getByTestId('match-counter')).toHaveTextContent(/^1 match$/);
   });
 
+  it('dock select is wide enough for its longest label', () => {
+    setup();
+    expect(screen.getByRole('combobox', { name: 'Dock' }).className).toContain('w-36');
+  });
+
   it('shows No matches for a query without hits', async () => {
     setup();
     await fireEvent.input(search(), { target: { value: 'zzz' } });

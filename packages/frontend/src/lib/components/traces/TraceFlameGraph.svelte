@@ -204,7 +204,7 @@
 <div
   bind:this={scroller}
   data-testid="flame-scroll"
-  class="relative max-h-[calc(100dvh-14rem)] min-h-[200px] overflow-auto px-4 pb-3.5 pt-2.5 {drag ? 'select-none' : ''}"
+  class="relative max-h-[calc(100dvh-14rem)] min-h-[120px] overflow-auto px-4 pb-3.5 pt-2.5 {drag ? 'select-none' : ''}"
   onscroll={() => scroller && (scrollTop = scroller.scrollTop)}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->

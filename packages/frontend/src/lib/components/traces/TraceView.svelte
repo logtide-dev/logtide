@@ -331,14 +331,18 @@
     <div class="overflow-hidden rounded-lg border bg-card">
       <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} logsHref={traceLogsUrl(trace, projectId)} />
 
-      <div class="flex flex-col lg:min-h-[480px] lg:flex-row">
+      <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">
           <TraceToolbar state={vs} />
           {#if vs.view !== 'stats'}
             <TraceMinimap state={vs} />
           {/if}
 
-          <div class="min-w-0 flex-1">
+          <!-- Bottom dock: the view takes its content height up to about 45% of the viewport (less on short windows, so the 320px panel stays on screen) and scrolls inside. -->
+          <div
+            data-testid="trace-view-area"
+            class="min-w-0 flex-1 {vs.dock === 'bottom' ? '[&>*]:max-h-[max(160px,min(45dvh,calc(100dvh_-_36rem)))] [&>*]:min-h-[120px] [&>*]:overflow-auto' : ''}"
+          >
             {#if spans.length === 0}
               <EmptyState variant="no-data" title="No spans found for this trace" />
             {:else if vs.view === 'flame'}
