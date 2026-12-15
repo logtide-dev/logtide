@@ -13,6 +13,9 @@ import {
   routeAttributeFilters,
   spanSort,
   spanTimeseriesPipeline,
+  traceBaseCollection,
+  traceBaseStages,
+  traceFacetPipeline,
   traceMatchPipeline,
   traceSort,
 } from './apm-queries.js';
@@ -165,6 +168,60 @@ describe('buildTraceFilter', () => {
       service_name: { $in: ['api', 'web'] },
       duration_ms: { $lte: 99 },
     });
+  });
+
+  it('root service and root operation are literal values', () => {
+    const INJECTION = "x'; DROP TABLE traces; --";
+    const filter = buildTraceFilter({ ...traceBase, rootServiceName: ['a,b', '$where'], operationExact: INJECTION });
+    expect(filter.$or).toEqual([
+      { root_service_name: { $in: ['a,b', '$where'] } },
+      { root_service_name: { $in: [null, ''] }, service_name: { $in: ['a,b', '$where'] } },
+    ]);
+    expect(filter.root_operation_name).toEqual({ $eq: INJECTION });
+  });
+});
+
+describe('trace facet pipelines', () => {
+  it('without the span-match block the base is one $match on traces', () => {
+    expect(traceBaseStages(traceBase)).toEqual([{ $match: buildTraceFilter(traceBase) }]);
+    expect(traceBaseCollection(traceBase)).toBe('traces');
+  });
+
+  it('with the block the base starts on spans and ends with the trace filter', () => {
+    const params = { ...traceBase, operation: 'db.query', operationExact: 'GET /a' };
+    const stages = traceBaseStages(params);
+    expect(traceBaseCollection(params)).toBe('spans');
+    expect(stages[0].$match.operation_name).toBe('db.query');
+    expect(stages.at(-1)).toEqual({ $match: buildTraceFilter(params) });
+    expect(traceMatchPipeline(params, traceSort(params), 0, 5).slice(0, stages.length)).toEqual(stages);
+  });
+
+  it('value facets drop empty values, sort by count then value and limit', () => {
+    const pipeline = traceFacetPipeline(traceBase, 'operations', 7);
+    expect(pipeline.slice(1)).toEqual([
+      { $project: { _id: 0, v: '$root_operation_name' } },
+      { $match: { v: { $type: 'string', $ne: '' } } },
+      { $group: { _id: '$v', n: { $sum: 1 } } },
+      { $sort: { n: -1, _id: 1 } },
+      { $limit: 7 },
+    ]);
+  });
+
+  it('the engine drops each facet\'s own filter', async () => {
+    const { db, calls } = fakeDb([]);
+    const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
+    const result = await engine.getTraceFacets({ ...traceBase, error: true, rootServiceName: 'api', operationExact: 'GET /a' });
+    expect(result).toEqual({ status: { error: 0, ok: 0 }, services: [], operations: [] });
+    const matches = calls.filter((c) => c.op === 'aggregate').map((c) => (c.args[0] as Document[])[0].$match);
+    expect(matches).toHaveLength(3);
+    const [status, services, operations] = matches;
+    expect(status).not.toHaveProperty('error');
+    expect(status).toMatchObject({ root_operation_name: { $eq: 'GET /a' } });
+    expect(status.$or).toBeDefined();
+    expect(services).not.toHaveProperty('$or');
+    expect(services).toMatchObject({ error: true, root_operation_name: { $eq: 'GET /a' } });
+    expect(operations).not.toHaveProperty('root_operation_name');
+    expect(operations).toMatchObject({ error: true });
   });
 });
 

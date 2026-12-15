@@ -24,8 +24,12 @@ export const DISCOVER_MAX_KEYS = 500;
 
 export const OPERATION_STATS_DEFAULT_LIMIT = 100;
 export const OPERATION_STATS_MAX_LIMIT = 500;
-/** Longest accepted `operationExact` of getOperationStats. */
+/** Longest accepted `operationExact` of getOperationStats and of the trace filters. */
 export const OPERATION_EXACT_MAX_LENGTH = 500;
+
+/** Values per list returned by getTraceFacets when `limit` is omitted, and the most it may ask for. */
+export const TRACE_FACETS_DEFAULT_LIMIT = 20;
+export const TRACE_FACETS_MAX_LIMIT = 100;
 
 /** Entry span kinds used by getOperationStats and getLatencyHistogram when `kinds` is omitted. */
 export const DEFAULT_OPERATION_KINDS: readonly SpanKind[] = Object.freeze(['SERVER', 'CONSUMER'] as SpanKind[]);

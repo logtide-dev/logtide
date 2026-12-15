@@ -19,7 +19,9 @@ import {
   FACETS_SCAN_LIMIT,
   LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
+  TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
+import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
   compareByteOrder,
@@ -93,6 +95,9 @@ import {
   type SpanTimeseriesParams,
   type StoredLogRecord,
   type TextQuery,
+  type TraceFacetParams,
+  type TraceFacetValue,
+  type TraceFacets,
   type TraceQueryParams,
   type TraceQueryResult,
   type TraceRecord,
@@ -107,6 +112,24 @@ function inRange(t: number, p: { from: Date; to: Date; fromExclusive?: boolean; 
   const from = p.from.getTime();
   const to = p.to.getTime();
   return (p.fromExclusive ? t > from : t >= from) && (p.toExclusive ? t < to : t <= to);
+}
+
+/** Root service of a trace summary, or its own service while the root is unknown. */
+function rootServiceOf(t: TraceRecord): string {
+  return t.rootServiceName ? t.rootServiceName : t.serviceName;
+}
+
+/** Non-empty values counted, count desc then byte order, cut to `limit`. */
+function topFacetValues(values: (string | undefined)[], limit: number): TraceFacetValue[] {
+  const counts = new Map<string, number>();
+  for (const value of values) {
+    if (value === undefined || value === '') continue;
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || compareByteOrder(a.value, b.value))
+    .slice(0, limit);
 }
 
 function toClause(f: MetadataFilter): FieldClause {
@@ -668,19 +691,27 @@ export class ReferenceEngine {
     return { spans: structuredClone(spans), ...rest };
   }
 
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  /**
+   * The traces matching every trace filter (sort and paging aside), shared
+   * by queryTraces and getTraceFacets. The root service is the summary's
+   * root service, or the trace's own service while the root is unknown.
+   */
+  private matchTraces(params: TraceQueryParams): TraceRecord[] {
     const projects = asList(params.projectId);
     const orgs = asList(params.organizationId);
     const services = asList(params.serviceName);
+    const rootServices = asList(params.rootServiceName);
     const from = params.from.getTime();
     const to = params.to.getTime();
     const needsSpan = params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
-    const rows = [...this.traces.values()].filter((t) => {
+    return [...this.traces.values()].filter((t) => {
       const start = t.startTime.getTime();
       if (projects && !projects.includes(t.projectId)) return false;
       if (orgs && (t.organizationId === undefined || !orgs.includes(t.organizationId))) return false;
       if (start < from || start > to) return false;
       if (services && !services.includes(t.serviceName)) return false;
+      if (rootServices && !rootServices.includes(rootServiceOf(t))) return false;
+      if (params.operationExact !== undefined && t.rootOperationName !== params.operationExact) return false;
       if (params.error !== undefined && t.error !== params.error) return false;
       if (params.minDurationMs !== undefined && t.durationMs < params.minDurationMs) return false;
       if (params.maxDurationMs !== undefined && t.durationMs > params.maxDurationMs) return false;
@@ -694,11 +725,30 @@ export class ReferenceEngine {
         && (params.operation === undefined || s.operationName === params.operation)
         && spanFiltersMatch(s, params.attributeFilters));
     });
+  }
+
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+    const rows = this.matchTraces(params);
     const key = params.sortBy === 'duration' ? (t: TraceRecord) => t.durationMs : (t: TraceRecord) => t.startTime.getTime();
     const dir = params.sortOrder === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (key(a) - key(b)) || compareByteOrder(a.traceId, b.traceId));
     const { rows: traces, ...rest } = page(rows, params.limit, params.offset);
     return { traces: structuredClone(traces), ...rest };
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
+    const scopes = traceFacetScopes(params);
+    const status = { error: 0, ok: 0 };
+    for (const t of this.matchTraces(scopes.status)) {
+      if (t.error) status.error++;
+      else status.ok++;
+    }
+    return {
+      status,
+      services: topFacetValues(this.matchTraces(scopes.services).map(rootServiceOf), limit),
+      operations: topFacetValues(this.matchTraces(scopes.operations).map((t) => t.rootOperationName), limit),
+    };
   }
 
   /**

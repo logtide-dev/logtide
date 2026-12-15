@@ -25,6 +25,8 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -75,6 +77,7 @@ import {
   normalizeOperationStatsParams,
   normalizeSpanQueryParams,
   normalizeSpanTimeseriesParams,
+  normalizeTraceFacetParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
 } from './core/normalize.js';
@@ -319,6 +322,11 @@ export class Reservoir implements IReservoir {
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
     this.ensureInitialized();
     return this.engine.queryTraces(normalizeTraceQueryParams(params));
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    this.ensureInitialized();
+    return this.engine.getTraceFacets(normalizeTraceFacetParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

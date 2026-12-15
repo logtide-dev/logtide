@@ -31,6 +31,7 @@ import { describeTopValuesConformance } from './suites/top-values.js';
 import { describeMetricsConformance } from './suites/metrics.js';
 import { describeTraceUpsertConformance } from './suites/trace-upserts.js';
 import { describeSpanScopeConformance } from './suites/span-scope.js';
+import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -58,6 +59,7 @@ export type ConformanceSubject = Pick<
   | 'getSpansByTraceId'
   | 'querySpans'
   | 'queryTraces'
+  | 'getTraceFacets'
   | 'getOperationStats'
   | 'getLatencyHistogram'
   | 'getSpanTimeseries'
@@ -273,5 +275,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeMetricsConformance(ctx);
     describeTraceUpsertConformance(ctx);
     describeSpanScopeConformance(ctx);
+    describeTraceFacetsConformance(ctx);
   });
 }

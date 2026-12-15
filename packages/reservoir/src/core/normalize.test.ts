@@ -9,6 +9,8 @@ import {
   normalizeSpanQueryParams,
   normalizeSpanTimeseriesParams,
   normalizeTraceQueryParams,
+  normalizeTraceFacetParams,
+  traceFacetScopes,
   normalizeListSessionsParams,
 } from './normalize.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
@@ -221,6 +223,56 @@ describe('discover, operation stats, spans, traces, sessions', () => {
     expect(normalizeTraceQueryParams({ ...base, sortBy: 'duration', sortOrder: 'asc' })).toMatchObject({ sortBy: 'duration', sortOrder: 'asc' });
     expect(normalizeTraceQueryParams({ ...base })).toEqual(base);
     expect(() => normalizeTraceQueryParams({ ...base, sortOrder: 'up' as any })).toThrow(RangeError);
+  });
+
+  it('trace root filters', () => {
+    expect(normalizeTraceQueryParams({ ...base, operationExact: 'GET /a' }).operationExact).toBe('GET /a');
+    expect(normalizeTraceQueryParams({ ...base, operationExact: 'x'.repeat(500) }).operationExact).toHaveLength(500);
+    expect(() => normalizeTraceQueryParams({ ...base, operationExact: 'x'.repeat(501) })).toThrow(RangeError);
+    expect(() => normalizeTraceQueryParams({ ...base, operationExact: '' })).toThrow(RangeError);
+    expect(() => normalizeTraceQueryParams({ ...base, operationExact: 7 as any })).toThrow(RangeError);
+    expect(normalizeTraceQueryParams({ ...base, rootServiceName: '' })).toEqual(base);
+    expect(normalizeTraceQueryParams({ ...base, rootServiceName: [] })).toEqual(base);
+    expect(normalizeTraceQueryParams({ ...base, rootServiceName: 'a,b' }).rootServiceName).toBe('a,b');
+    const list = ['web', 'worker'];
+    const out = normalizeTraceQueryParams({ ...base, rootServiceName: list });
+    expect(out.rootServiceName).toEqual(list);
+    expect(out.rootServiceName).not.toBe(list);
+    expect(() => normalizeTraceQueryParams({ ...base, rootServiceName: [1] as any })).toThrow(RangeError);
+  });
+
+  it('trace facets limit, range and root filters', () => {
+    expect(normalizeTraceFacetParams({ ...base }).limit).toBe(20);
+    expect(normalizeTraceFacetParams({ ...base, limit: 100_000 }).limit).toBe(100);
+    expect(normalizeTraceFacetParams({ ...base, limit: 0 }).limit).toBe(1);
+    expect(normalizeTraceFacetParams({ ...base, limit: 7.9 }).limit).toBe(7);
+    expect(() => normalizeTraceFacetParams({ ...base, limit: Number.NaN })).toThrow(RangeError);
+    expect(() => normalizeTraceFacetParams({ ...base, from: new Date(9), to: new Date(1) })).toThrow(RangeError);
+    expect(() => normalizeTraceFacetParams({ ...base, operationExact: 'x'.repeat(501) })).toThrow(RangeError);
+    expect(normalizeTraceFacetParams({ ...base, rootServiceName: '' })).not.toHaveProperty('rootServiceName');
+    const input = { ...base, rootServiceName: ['a'], limit: 5 };
+    const copy = structuredClone(input);
+    normalizeTraceFacetParams(input);
+    expect(input).toEqual(copy);
+  });
+
+  it('trace facet scopes drop only the facet\'s own filter', () => {
+    const params = {
+      ...base,
+      limit: 5,
+      error: true,
+      serviceName: 'api',
+      rootServiceName: ['api'],
+      operationExact: 'GET /a',
+      operation: 'db.query',
+      minDurationMs: 10,
+    };
+    const scopes = traceFacetScopes(params);
+    const { limit: _limit, ...all } = params;
+    const { error: _e, ...status } = all;
+    const { serviceName: _s, rootServiceName: _r, ...services } = all;
+    const { operationExact: _o, ...operations } = all;
+    expect(scopes).toEqual({ status, services, operations });
   });
 
   it('sessions limit, cursor and range', () => {

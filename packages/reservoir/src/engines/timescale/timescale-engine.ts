@@ -36,6 +36,8 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -83,7 +85,7 @@ import type {
   MetricSource,
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
-import { FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -92,6 +94,7 @@ import {
   normalizeListSessionsParams,
   normalizeOperationStatsParams,
   normalizeSpanTimeseriesParams,
+  traceFacetScopes,
 } from '../../core/normalize.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
@@ -105,6 +108,7 @@ import {
 import { assembleFacets, histogramRowsToResult, type FacetRow, type HistogramRow } from './log-analytics.js';
 import {
   buildSpanConditions,
+  buildTraceConditions,
   entryProbeSql,
   latencyCounts,
   latencyHistogramSql,
@@ -112,9 +116,10 @@ import {
   operationStatsSql,
   spanOrderSql,
   spanTimeseriesSql,
+  traceFacetSql,
   traceOrderSql,
-  traceSpanMatchSql,
   type EntryMode,
+  type TraceFacetKind,
   type OperationStatRow,
 } from './apm-queries.js';
 
@@ -1020,45 +1025,9 @@ export class TimescaleEngine extends StorageEngine {
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
-    const conditions: string[] = [];
-    const values: unknown[] = [];
-    let idx = 1;
-
-    conditions.push(`start_time >= $${idx++}`);
-    values.push(params.from);
-    conditions.push(`start_time <= $${idx++}`);
-    values.push(params.to);
-
-    if (params.projectId) {
-      const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
-      conditions.push(`project_id = ANY($${idx++})`);
-      values.push(pids);
-    }
-    if (params.serviceName) {
-      const svc = Array.isArray(params.serviceName) ? params.serviceName : [params.serviceName];
-      conditions.push(`service_name = ANY($${idx++})`);
-      values.push(svc);
-    }
-    if (params.error !== undefined) {
-      conditions.push(`error = $${idx++}`);
-      values.push(params.error);
-    }
-    if (params.minDurationMs !== undefined) {
-      conditions.push(`duration_ms >= $${idx++}`);
-      values.push(params.minDurationMs);
-    }
-    if (params.maxDurationMs !== undefined) {
-      conditions.push(`duration_ms <= $${idx++}`);
-      values.push(params.maxDurationMs);
-    }
-    const spanMatch = traceSpanMatchSql(params, idx, s);
-    if (spanMatch.condition) {
-      conditions.push(spanMatch.condition);
-      values.push(...spanMatch.values);
-      idx = spanMatch.nextIdx;
-    }
-
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const { conditions, values, nextIdx } = buildTraceConditions(params, 1, s);
+    let idx = nextIdx;
+    const where = `WHERE ${conditions.join(' AND ')}`;
 
     const countResult = await this.runQuery(
       `SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`,
@@ -1080,6 +1049,24 @@ export class TimescaleEngine extends StorageEngine {
       limit,
       offset,
       executionTimeMs: Date.now() - start,
+    };
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
+    const scopes = traceFacetScopes(params);
+    const run = async (facet: TraceFacetKind) => {
+      const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
+      return (await this.runQuery(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
+    };
+    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    return {
+      status: {
+        error: status.filter((r) => r.value === true).reduce((sum, r) => sum + Number(r.n), 0),
+        ok: status.filter((r) => r.value !== true).reduce((sum, r) => sum + Number(r.n), 0),
+      },
+      services: services.map((r) => ({ value: String(r.value), count: Number(r.n) })),
+      operations: operations.map((r) => ({ value: String(r.value), count: Number(r.n) })),
     };
   }
 

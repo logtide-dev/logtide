@@ -148,15 +148,25 @@ export function traceSpanMatchSql(params: TraceQueryParams, queryParams: Record<
   return `(project_id, trace_id) IN (SELECT project_id, trace_id FROM spans WHERE ${conditions.join(' AND ')})`;
 }
 
+/** Root service of a trace summary: the root span's service, or the trace's own service while the root is unknown. */
+export const TRACE_ROOT_SERVICE_SQL = "ifNull(nullIf(root_service_name, ''), toString(service_name))";
+
 /**
- * WHERE predicates of queryTraces (ANDed). `serviceName` is always the
- * trace's own `service_name`, also while the span-match block is active.
+ * WHERE predicates of queryTraces and getTraceFacets over `traces FINAL`
+ * (ANDed). `serviceName` is always the trace's own `service_name`, also
+ * while the span-match block is active; `rootServiceName` is the root
+ * service (own service while the root is unknown) and `operationExact` the
+ * root operation of the summary.
  */
 export function buildTraceConditions(params: TraceQueryParams, queryParams: Record<string, unknown>): string[] {
   const conditions: string[] = ['start_time >= {p_from:DateTime64(3)}', 'start_time <= {p_to:DateTime64(3)}'];
   queryParams.p_from = toDateTime64(params.from);
   queryParams.p_to = toDateTime64(params.to);
 
+  if (params.organizationId) {
+    conditions.push('organization_id IN {p_oids:Array(String)}');
+    queryParams.p_oids = asList(params.organizationId);
+  }
   if (params.projectId) {
     conditions.push('project_id IN {p_pids:Array(String)}');
     queryParams.p_pids = asList(params.projectId);
@@ -165,6 +175,14 @@ export function buildTraceConditions(params: TraceQueryParams, queryParams: Reco
   if (params.serviceName) {
     conditions.push('service_name IN {p_svc:Array(String)}');
     queryParams.p_svc = asList(params.serviceName);
+  }
+  if (params.rootServiceName) {
+    conditions.push(`${TRACE_ROOT_SERVICE_SQL} IN {p_rsvc:Array(String)}`);
+    queryParams.p_rsvc = asList(params.rootServiceName);
+  }
+  if (params.operationExact !== undefined) {
+    conditions.push('root_operation_name = {p_rootop:String}');
+    queryParams.p_rootop = params.operationExact;
   }
   if (params.error !== undefined) {
     conditions.push('error = {p_error:UInt8}');
@@ -180,6 +198,31 @@ export function buildTraceConditions(params: TraceQueryParams, queryParams: Reco
   }
   if (spanMatch) conditions.push(spanMatch);
   return conditions;
+}
+
+export type TraceFacetKind = 'status' | 'services' | 'operations';
+
+/**
+ * One grouped read of getTraceFacets over `traces FINAL` matching `params`
+ * (the caller drops the facet's own filter first). Status groups by
+ * `error`; services by the root service and operations by the root
+ * operation, empty and null values left out, count desc then value (String
+ * compares bytes), cut to `limit`.
+ */
+export function traceFacetSql(params: TraceQueryParams, facet: TraceFacetKind, limit: number): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildTraceConditions(params, queryParams).join(' AND ');
+  if (facet === 'status') {
+    return { query: `SELECT error AS value, count() AS n FROM traces FINAL WHERE ${where} GROUP BY value`, parameters: [queryParams] };
+  }
+  const expr = facet === 'services' ? TRACE_ROOT_SERVICE_SQL : "ifNull(root_operation_name, '')";
+  queryParams.p_flimit = limit;
+  return {
+    query:
+      `SELECT ${expr} AS value, count() AS n FROM traces FINAL WHERE ${where} AND value != '' ` +
+      'GROUP BY value ORDER BY n DESC, value ASC LIMIT {p_flimit:UInt32}',
+    parameters: [queryParams],
+  };
 }
 
 /** Trace ORDER BY: start_time (default) or duration, default descending, trace_id tie-break. */

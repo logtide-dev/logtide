@@ -23,6 +23,7 @@ const NEW = [
   'getLatencyHistogram',
   'listSessions',
   'hasSessions',
+  'getTraceFacets',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {
@@ -104,6 +105,8 @@ it('exports the contract values from the package index', async () => {
   expect(r.DISCOVER_MAX_KEYS).toBe(500);
   expect(r.OPERATION_STATS_DEFAULT_LIMIT).toBe(100);
   expect(r.OPERATION_STATS_MAX_LIMIT).toBe(500);
+  expect(r.TRACE_FACETS_DEFAULT_LIMIT).toBe(20);
+  expect(r.TRACE_FACETS_MAX_LIMIT).toBe(100);
   expect(typeof r.NotImplementedError).toBe('function');
 });
 

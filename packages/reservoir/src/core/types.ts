@@ -418,11 +418,38 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
+  rootServiceName?: string | string[];
+  /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */
+  operationExact?: string;
   /** Default `start_time` descending. */
   sortBy?: TraceSortBy;
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+}
+
+/**
+ * Parameters of getTraceFacets: the trace filters without paging and sort,
+ * plus the most values returned per list (default TRACE_FACETS_DEFAULT_LIMIT,
+ * clamped to 1..TRACE_FACETS_MAX_LIMIT). Each facet is computed over the
+ * traces matching every filter except its own: status ignores `error`,
+ * services ignore `rootServiceName` and `serviceName`, operations ignore
+ * `operationExact`.
+ */
+export type TraceFacetParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit?: number };
+
+export interface TraceFacetValue {
+  value: string;
+  count: number;
+}
+
+export interface TraceFacets {
+  status: { error: number; ok: number };
+  /** Root service (own service when the root is unknown), count desc then byte order, empty names left out. */
+  services: TraceFacetValue[];
+  /** Root operation, same ordering, null and empty left out. */
+  operations: TraceFacetValue[];
 }
 
 /** Result of a trace query */

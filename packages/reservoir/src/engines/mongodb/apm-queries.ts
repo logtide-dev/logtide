@@ -107,13 +107,25 @@ export function traceSort(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrder'>
   return { [column]: params.sortOrder === 'asc' ? 1 : -1, trace_id: 1 };
 }
 
-/** Trace-level filter on `traces`; `serviceName` is the trace's own service. */
+/**
+ * Trace-level filter on `traces`; `serviceName` is the trace's own service,
+ * `rootServiceName` the root service (own service while the root is
+ * unknown), `operationExact` the root operation of the summary.
+ */
 export function buildTraceFilter(params: TraceQueryParams): Document {
   const filter: Document = {};
   if (params.projectId) filter.project_id = eqOrIn(list(params.projectId));
   filter.start_time = { $gte: params.from, $lte: params.to };
   if (params.organizationId) filter.organization_id = eqOrIn(list(params.organizationId));
   if (params.serviceName) filter.service_name = eqOrIn(list(params.serviceName));
+  if (params.rootServiceName) {
+    const names = [...list(params.rootServiceName)];
+    filter.$or = [
+      { root_service_name: { $in: names } },
+      { root_service_name: { $in: [null, ''] }, service_name: { $in: names } },
+    ];
+  }
+  if (params.operationExact !== undefined) filter.root_operation_name = { $eq: params.operationExact };
   if (params.error !== undefined) filter.error = params.error;
   if (params.minDurationMs !== undefined) filter.duration_ms = { ...filter.duration_ms, $gte: params.minDurationMs };
   if (params.maxDurationMs !== undefined) filter.duration_ms = { ...filter.duration_ms, $lte: params.maxDurationMs };
@@ -137,11 +149,13 @@ function traceSpanMatch(params: TraceQueryParams): Document {
 }
 
 /**
- * Traces with at least one matching span (block active): matching spans,
- * grouped by (project, trace), joined to their trace document, filtered by
- * the trace-level filters, then counted and paged in one `$facet`.
+ * The stages that leave exactly the matching trace documents. Block
+ * active: matching spans, grouped by (project, trace), joined to their trace
+ * document, filtered by the trace-level filters (run on `spans`). Block
+ * inactive: one `$match` of the trace filter (run on `traces`).
  */
-export function traceMatchPipeline(params: TraceQueryParams, sort: Document, offset: number, limit: number): Document[] {
+export function traceBaseStages(params: TraceQueryParams): Document[] {
+  if (!isTraceSpanMatchActive(params)) return [{ $match: buildTraceFilter(params) }];
   return [
     { $match: traceSpanMatch(params) },
     { $group: { _id: { p: '$project_id', t: '$trace_id' } } },
@@ -158,12 +172,55 @@ export function traceMatchPipeline(params: TraceQueryParams, sort: Document, off
     { $unwind: '$trace' },
     { $replaceRoot: { newRoot: '$trace' } },
     { $match: buildTraceFilter(params) },
+  ];
+}
+
+/** The collection traceBaseStages runs on. */
+export function traceBaseCollection(params: TraceQueryParams): 'spans' | 'traces' {
+  return isTraceSpanMatchActive(params) ? 'spans' : 'traces';
+}
+
+/**
+ * Traces with at least one matching span (block active): the base stages,
+ * then counted and paged in one `$facet`.
+ */
+export function traceMatchPipeline(params: TraceQueryParams, sort: Document, offset: number, limit: number): Document[] {
+  return [
+    ...traceBaseStages(params),
     {
       $facet: {
         total: [{ $count: 'n' }],
         page: [{ $sort: sort }, { $skip: offset }, { $limit: Math.max(1, limit) }, { $project: { _id: 0 } }],
       },
     },
+  ];
+}
+
+export type TraceFacetKind = 'status' | 'services' | 'operations';
+
+/** Root service of a trace document: the root service, or its own service while the root is unknown. */
+const ROOT_SERVICE_EXPR: Document = {
+  $cond: [{ $in: [{ $ifNull: ['$root_service_name', ''] }, ['']] }, '$service_name', '$root_service_name'],
+};
+
+/**
+ * One grouped read of getTraceFacets over the traces matching `params` (the
+ * caller drops the facet's own filter first), on traceBaseCollection.
+ * Status groups by `error`; services by the root service and operations by
+ * the root operation, empty and null values left out, count desc then value
+ * (MongoDB compares strings by their bytes), cut to `limit`.
+ */
+export function traceFacetPipeline(params: TraceQueryParams, facet: TraceFacetKind, limit: number): Document[] {
+  const base = traceBaseStages(params);
+  if (facet === 'status') return [...base, { $group: { _id: { $eq: ['$error', true] }, n: { $sum: 1 } } }];
+  const value = facet === 'services' ? ROOT_SERVICE_EXPR : '$root_operation_name';
+  return [
+    ...base,
+    { $project: { _id: 0, v: value } },
+    { $match: { v: { $type: 'string', $ne: '' } } },
+    { $group: { _id: '$v', n: { $sum: 1 } } },
+    { $sort: { n: -1, _id: 1 } },
+    { $limit: Math.max(1, limit) },
   ];
 }
 

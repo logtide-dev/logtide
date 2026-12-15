@@ -33,6 +33,8 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -96,6 +98,7 @@ import {
   normalizeListSessionsParams,
   normalizeOperationStatsParams,
   normalizeSpanTimeseriesParams,
+  traceFacetScopes,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -106,6 +109,7 @@ import {
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
   OPERATION_STATS_DEFAULT_LIMIT,
+  TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
@@ -132,9 +136,12 @@ import {
   operationStatsPipeline,
   spanSort,
   spanTimeseriesPipeline,
+  traceBaseCollection,
+  traceFacetPipeline,
   traceMatchPipeline,
   traceSort,
   type EntryMode,
+  type TraceFacetKind,
   type PercentileStrategy,
 } from './apm-queries.js';
 
@@ -1023,6 +1030,26 @@ export class MongoDBEngine extends StorageEngine {
       limit,
       offset,
       executionTimeMs: Date.now() - start,
+    };
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
+    const scopes = traceFacetScopes(params);
+    const run = (facet: TraceFacetKind) => {
+      const scope = scopes[facet];
+      const col = traceBaseCollection(scope) === 'spans' ? this.spansCol() : this.tracesCol();
+      return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), allowDiskUse: true }).toArray();
+    };
+    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    const values = (rows: Document[]) => rows.map((r) => ({ value: String(r._id), count: toNumber(r.n) }));
+    return {
+      status: {
+        error: status.filter((r) => r._id === true).reduce((sum, r) => sum + toNumber(r.n), 0),
+        ok: status.filter((r) => r._id !== true).reduce((sum, r) => sum + toNumber(r.n), 0),
+      },
+      services: values(services),
+      operations: values(operations),
     };
   }
 

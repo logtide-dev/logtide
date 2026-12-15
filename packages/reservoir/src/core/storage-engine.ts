@@ -25,6 +25,8 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -251,6 +253,11 @@ export abstract class StorageEngine {
   /** Latency distribution of entry spans over LATENCY_HISTOGRAM_BOUNDS_MS (1.6) */
   async getLatencyHistogram(_params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     throw new NotImplementedError('getLatencyHistogram', this.constructor.name);
+  }
+
+  /** Status, root service and root operation counts of the matching traces (1.9) */
+  async getTraceFacets(_params: TraceFacetParams): Promise<TraceFacets> {
+    throw new NotImplementedError('getTraceFacets', this.constructor.name);
   }
 
   // =========================================================================

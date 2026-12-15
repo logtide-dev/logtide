@@ -21,6 +21,8 @@ import {
   SESSIONS_MAX_LIMIT,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
+  TRACE_FACETS_DEFAULT_LIMIT,
+  TRACE_FACETS_MAX_LIMIT,
 } from './constants.js';
 import { decodeSessionCursor, facetFieldName } from './aggregation-helpers.js';
 import { isEmptyTextQuery, legacySearchToTextQuery } from './text-query.js';
@@ -35,6 +37,7 @@ import type {
   SpanQueryParams,
   SpanSortBy,
   SpanTimeseriesParams,
+  TraceFacetParams,
   TraceQueryParams,
   TraceSortBy,
   ListSessionsParams,
@@ -201,16 +204,14 @@ export function normalizeOperationStatsParams<T extends OperationStatsParams>(pa
     }
     out.kinds = [...params.kinds];
   }
-  if (params.operationExact !== undefined) {
-    if (
-      typeof params.operationExact !== 'string'
-      || params.operationExact.length === 0
-      || params.operationExact.length > OPERATION_EXACT_MAX_LENGTH
-    ) {
-      throw new RangeError(`operationExact must be 1 to ${OPERATION_EXACT_MAX_LENGTH} characters`);
-    }
-  }
+  if (params.operationExact !== undefined) checkOperationExact(params.operationExact);
   return out;
+}
+
+function checkOperationExact(value: unknown): void {
+  if (typeof value !== 'string' || value.length === 0 || value.length > OPERATION_EXACT_MAX_LENGTH) {
+    throw new RangeError(`operationExact must be 1 to ${OPERATION_EXACT_MAX_LENGTH} characters`);
+  }
 }
 
 /** Non-empty list of known span kinds (`what` names the param in the error). */
@@ -279,7 +280,29 @@ export function normalizeSpanQueryParams<T extends SpanQueryParams>(params: T): 
   return out as T;
 }
 
-/** Traces: `sortBy` is `'start_time' | 'duration'`, `sortOrder` is `'asc' | 'desc'`. */
+/**
+ * The root filters shared by traces and trace facets: an empty
+ * `rootServiceName` (string or list) means no filter and is dropped, a list
+ * is copied; `operationExact` is 1 to OPERATION_EXACT_MAX_LENGTH characters.
+ */
+function normalizeTraceRootFilters<T extends TraceFacetParams>(out: T): T {
+  const root = out.rootServiceName;
+  if (root !== undefined) {
+    if (Array.isArray(root)) {
+      if (root.some((name) => typeof name !== 'string')) throw new RangeError('rootServiceName must be a string or a list of strings');
+      if (root.length === 0) delete out.rootServiceName;
+      else out.rootServiceName = [...root];
+    } else if (typeof root !== 'string') {
+      throw new RangeError('rootServiceName must be a string or a list of strings');
+    } else if (root === '') {
+      delete out.rootServiceName;
+    }
+  }
+  if (out.operationExact !== undefined) checkOperationExact(out.operationExact);
+  return out;
+}
+
+/** Traces: `sortBy` is `'start_time' | 'duration'`, `sortOrder` is `'asc' | 'desc'`, plus the root filters. */
 export function normalizeTraceQueryParams<T extends TraceQueryParams>(params: T): T {
   if (params.sortBy !== undefined && !TRACE_SORTS.has(params.sortBy)) {
     throw new RangeError(`Unknown trace sortBy ${String(params.sortBy)} (use start_time or duration)`);
@@ -287,7 +310,33 @@ export function normalizeTraceQueryParams<T extends TraceQueryParams>(params: T)
   if (params.sortOrder !== undefined && !SORT_ORDERS.has(params.sortOrder)) {
     throw new RangeError(`Unknown sortOrder ${String(params.sortOrder)} (use asc or desc)`);
   }
-  return { ...params };
+  return normalizeTraceRootFilters({ ...params });
+}
+
+/** Trace facets: `from <= to`, the root filters, `limit` defaulted to TRACE_FACETS_DEFAULT_LIMIT and clamped to 1..TRACE_FACETS_MAX_LIMIT. */
+export function normalizeTraceFacetParams<T extends TraceFacetParams>(params: T): T {
+  assertTimeRange(params.from, params.to);
+  const out = normalizeTraceRootFilters({ ...params });
+  out.limit = clampLimit(params.limit, TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT, 'limit');
+  return out;
+}
+
+/**
+ * The trace filters of each facet: every param except the facet's own
+ * filter (status drops `error`, services drop `rootServiceName` and
+ * `serviceName`, operations drop `operationExact`). Engines hand each copy to
+ * their one trace condition builder.
+ */
+export function traceFacetScopes(params: TraceFacetParams): {
+  status: TraceQueryParams;
+  services: TraceQueryParams;
+  operations: TraceQueryParams;
+} {
+  const { limit: _limit, ...base } = params;
+  const { error: _error, ...status } = base;
+  const { rootServiceName: _root, serviceName: _service, ...services } = base;
+  const { operationExact: _op, ...operations } = base;
+  return { status, services, operations };
 }
 
 /** Sessions: positive integer `limit` clamped to SESSIONS_MAX_LIMIT, a valid cursor, `from <= to`. */

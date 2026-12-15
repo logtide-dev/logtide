@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildSpanConditions,
+  buildTraceConditions,
   entryKinds,
   entryProbeSql,
   latencyCounts,
@@ -10,6 +11,7 @@ import {
   routeAttributeFilters,
   spanOrderSql,
   spanTimeseriesSql,
+  traceFacetSql,
   traceOrderSql,
   traceSpanMatchSql,
 } from './apm-queries.js';
@@ -105,6 +107,43 @@ describe('traceSpanMatchSql', () => {
     expect(r.condition).toContain('COALESCE(s.attributes -> (');
     expect(r.condition).toContain('jsonb_typeof(s.resource_attributes->$');
     expect(r.condition?.match(/EXISTS/g)).toHaveLength(1);
+  });
+});
+
+describe('trace root filters and facets', () => {
+  const INJECTION = "x'; DROP TABLE traces; --";
+  const SERVICE = "a,b' OR '1'='1";
+
+  it('root service and root operation are bound parameters, never SQL text', () => {
+    const r = buildTraceConditions({ from, to, projectId: 'p1', rootServiceName: SERVICE, operationExact: INJECTION }, 1, 'public');
+    const sql = r.conditions.join(' AND ');
+    expect(sql).not.toContain(INJECTION);
+    expect(sql).not.toContain('DROP');
+    expect(sql).not.toContain('a,b');
+    expect(sql).toContain("COALESCE(NULLIF(root_service_name, ''), service_name) = ANY($4)");
+    expect(sql).toContain('root_operation_name = $5');
+    expect(r.values).toEqual([from, to, ['p1'], [SERVICE], INJECTION]);
+    expect(r.nextIdx).toBe(6);
+  });
+
+  it('organization, project and the span-match block share the numbering', () => {
+    const r = buildTraceConditions({ from, to, organizationId: 'o1', projectId: ['p1', 'p2'], operation: 'db.query' }, 1, 's1');
+    expect(r.conditions).toContain('organization_id = ANY($3)');
+    expect(r.conditions).toContain('project_id = ANY($4)');
+    expect(r.conditions.at(-1)).toContain('EXISTS (SELECT 1 FROM s1.spans s');
+    expect(r.values).toEqual([from, to, ['o1'], ['p1', 'p2'], from, to, 'db.query']);
+  });
+
+  it('facet reads group, order by count then byte order and bind the limit', () => {
+    const params = { from, to, projectId: 'p1', operationExact: INJECTION };
+    const status = traceFacetSql('public', params, 'status', 20);
+    expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::int AS n FROM public\.traces WHERE .* GROUP BY error$/);
+    const services = traceFacetSql('public', params, 'services', 7);
+    expect(services.query).toContain(`ORDER BY n DESC, COALESCE(NULLIF(root_service_name, ''), service_name) COLLATE "C" ASC LIMIT $5`);
+    expect(services.parameters).toEqual([from, to, ['p1'], INJECTION, 7]);
+    const operations = traceFacetSql('public', params, 'operations', 7);
+    expect(operations.query).toContain("root_operation_name <> ''");
+    for (const q of [status.query, services.query, operations.query]) expect(q).not.toContain(INJECTION);
   });
 });
 

@@ -24,6 +24,8 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -111,6 +113,8 @@ export interface IReservoir {
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
   getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
   queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
+  /** Status, root service and root operation counts, each over the traces matching every filter except its own. */
+  getTraceFacets(params: TraceFacetParams): Promise<TraceFacets>;
   getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
   getServiceDependencies(
     projectId: string,

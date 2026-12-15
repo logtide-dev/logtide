@@ -61,6 +61,8 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceFacetParams,
+  TraceFacets,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -103,7 +105,7 @@ import type {
   ListSessionsResult,
   HasSessionsParams,
 } from '../../core/types.js';
-import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -111,6 +113,7 @@ import {
   normalizeHistogramParams,
   normalizeListSessionsParams,
   normalizeSpanTimeseriesParams,
+  traceFacetScopes,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -134,8 +137,10 @@ import {
   operationStatsSql,
   spanOrderSql,
   spanTimeseriesSql,
+  traceFacetSql,
   traceOrderSql,
   type EntryMode,
+  type TraceFacetKind,
 } from './apm-queries.js';
 import { ensureAggregatingTracesTable } from './traces-table.js';
 import {
@@ -1403,6 +1408,22 @@ export class ClickHouseEngine extends StorageEngine {
       limit,
       offset,
       executionTimeMs: Date.now() - start,
+    };
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
+    const scopes = traceFacetScopes(params);
+    const run = (facet: TraceFacetKind) => this.runNative(traceFacetSql(scopes[facet], facet, limit), `trace-facets-${facet}`);
+    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    const values = (rows: Record<string, unknown>[]) => rows.map((r) => ({ value: String(r.value), count: Number(r.n) }));
+    return {
+      status: {
+        error: status.filter((r) => Number(r.value) === 1).reduce((sum, r) => sum + Number(r.n), 0),
+        ok: status.filter((r) => Number(r.value) !== 1).reduce((sum, r) => sum + Number(r.n), 0),
+      },
+      services: values(services),
+      operations: values(operations),
     };
   }
 

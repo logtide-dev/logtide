@@ -182,6 +182,67 @@ export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams):
   return { query, parameters: out.values };
 }
 
+/** Root service of a trace summary: the root span's service, or the trace's own service while the root is unknown. */
+export const TRACE_ROOT_SERVICE_SQL = "COALESCE(NULLIF(root_service_name, ''), service_name)";
+
+/**
+ * WHERE conditions of queryTraces and getTraceFacets over `${schema}.traces`
+ * (count, page and every facet share them), bound from `startIdx`: time
+ * range, organization, project, trace-level service, root service, root
+ * operation, error, durations and the span-match block. Every value is a
+ * bound parameter.
+ */
+export function buildTraceConditions(params: TraceQueryParams, startIdx: number, schema: string): SqlConditions {
+  const out: SqlConditions = { conditions: [], values: [], nextIdx: startIdx };
+  const bind = (value: unknown): string => {
+    out.values.push(value);
+    return `$${out.nextIdx++}`;
+  };
+  out.conditions.push(`start_time >= ${bind(params.from)}`, `start_time <= ${bind(params.to)}`);
+  if (params.organizationId) out.conditions.push(`organization_id = ANY(${bind(asList(params.organizationId))})`);
+  if (params.projectId) out.conditions.push(`project_id = ANY(${bind(asList(params.projectId))})`);
+  if (params.serviceName) out.conditions.push(`service_name = ANY(${bind(asList(params.serviceName))})`);
+  if (params.rootServiceName) out.conditions.push(`${TRACE_ROOT_SERVICE_SQL} = ANY(${bind(asList(params.rootServiceName))})`);
+  if (params.operationExact !== undefined) out.conditions.push(`root_operation_name = ${bind(params.operationExact)}`);
+  if (params.error !== undefined) out.conditions.push(`error = ${bind(params.error)}`);
+  if (params.minDurationMs !== undefined) out.conditions.push(`duration_ms >= ${bind(params.minDurationMs)}`);
+  if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}`);
+  const spanMatch = traceSpanMatchSql(params, out.nextIdx, schema);
+  if (spanMatch.condition) {
+    out.conditions.push(spanMatch.condition);
+    out.values.push(...spanMatch.values);
+    out.nextIdx = spanMatch.nextIdx;
+  }
+  return out;
+}
+
+export type TraceFacetKind = 'status' | 'services' | 'operations';
+
+/**
+ * One grouped read of getTraceFacets over the traces matching `params`
+ * (the caller drops the facet's own filter first). Status groups by
+ * `error`; services by the root service and operations by the root
+ * operation, empty and null values left out, count desc then byte order
+ * (`COLLATE "C"`), cut to `limit`.
+ */
+export function traceFacetSql(schema: string, params: TraceQueryParams, facet: TraceFacetKind, limit: number): NativeQuery {
+  const { conditions, values, nextIdx } = buildTraceConditions(params, 1, schema);
+  const where = conditions.join(' AND ');
+  if (facet === 'status') {
+    return {
+      query: `SELECT error AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} GROUP BY error`,
+      parameters: values,
+    };
+  }
+  const expr = facet === 'services' ? TRACE_ROOT_SERVICE_SQL : 'root_operation_name';
+  return {
+    query:
+      `SELECT ${expr} AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} AND ${expr} <> '' ` +
+      `GROUP BY ${expr} ORDER BY n DESC, ${expr} COLLATE "C" ASC LIMIT $${nextIdx}`,
+    parameters: [...values, limit],
+  };
+}
+
 /** `ORDER BY` of queryTraces: `start_time` (default) or `duration`, default `DESC`, tie-break `trace_id ASC`. */
 export function traceOrderSql(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrder'>): string {
   const key = params.sortBy === 'duration' ? 'duration_ms' : 'start_time';
