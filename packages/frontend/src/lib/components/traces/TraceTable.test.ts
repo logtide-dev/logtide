@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { tick } from 'svelte';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 import TraceTable from './TraceTable.svelte';
@@ -220,6 +221,19 @@ describe('TraceTable', () => {
     expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
   });
 
+  it('dims existing rows while reloading, without a spinner', () => {
+    render(TraceTable, props({ loading: true }));
+    expect(rows().length).toBe(2);
+    expect(document.querySelector('[role="rowgroup"]')!.className).toContain('opacity-60');
+    expect(document.querySelector('.animate-spin')).toBeNull();
+  });
+
+  it('keeps the empty state outside the table rowgroup', () => {
+    render(TraceTable, props({ traces: [], total: 0 }));
+    expect(screen.getByText('No traces in this range').closest('[role="rowgroup"]')).toBeNull();
+    expect(screen.getByText('No traces in this range').closest('[role="table"]')).toBeNull();
+  });
+
   it('pagination calls onPageChange', async () => {
     const p = props({ total: 120 });
     render(TraceTable, p);
@@ -261,5 +275,42 @@ describe('TraceTable on phones', () => {
     await click(card);
     expect(p.onOpen).toHaveBeenCalledWith('t1');
     expect(p.onPeek).not.toHaveBeenCalled();
+  });
+});
+
+describe('TraceTable scroller observation', () => {
+  const realMatchMedia = window.matchMedia;
+  const realRO = (globalThis as any).ResizeObserver;
+
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+    (globalThis as any).ResizeObserver = realRO;
+  });
+
+  it('observes the scroller when a phone grows to desktop', async () => {
+    const observed: Element[] = [];
+    (globalThis as any).ResizeObserver = class {
+      observe(el: Element) {
+        observed.push(el);
+      }
+      disconnect() {}
+    };
+    let listener: (() => void) | null = null;
+    const list = {
+      matches: true,
+      media: '',
+      addEventListener: (_: string, fn: () => void) => {
+        listener = fn;
+      },
+      removeEventListener: () => {},
+    };
+    window.matchMedia = (() => list) as unknown as typeof window.matchMedia;
+    render(TraceTable, props());
+    expect(observed.length).toBe(0);
+    list.matches = false;
+    listener!();
+    await tick();
+    await tick();
+    expect(observed).toContain(screen.getByTestId('trace-scroller'));
   });
 });

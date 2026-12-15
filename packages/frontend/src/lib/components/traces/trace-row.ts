@@ -4,9 +4,6 @@ import { methodTone, type SpanBadgeInfo } from './span-semantics';
 /** Fixed row height of the trace table (Tailwind `h-8`); windowing relies on it. */
 export const TRACE_ROW_HEIGHT = 32;
 
-export type PageSize = 50 | 100 | 200;
-export const PAGE_SIZES: readonly PageSize[] = [50, 100, 200];
-
 const HTTP_METHOD = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (.+)$/;
 
 /** Splits "POST /api/checkout" into method and path; null for any other operation name. */

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import Copy from '@lucide/svelte/icons/copy';
@@ -12,6 +12,7 @@
   import { Button } from '$lib/components/ui/button';
   import { computeWindow, revealScrollTop } from '$lib/components/search/virtual-window';
   import type { TraceRecord } from '$lib/api/traces';
+  import { PAGE_SIZES, type PageSize } from '$lib/utils/trace-filters';
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import { serviceColorVar } from '$lib/utils/trace-tree';
   import { isMobile } from '$lib/stores/media-query';
@@ -20,12 +21,10 @@
   import SpanBadge from './SpanBadge.svelte';
   import {
     TRACE_ROW_HEIGHT,
-    PAGE_SIZES,
     parseHttpMethod,
     methodBadgeFor,
     durationBarPercent,
     startLabel,
-    type PageSize,
   } from './trace-row';
 
   interface Props {
@@ -92,7 +91,7 @@
   const PAGE_SIZE_OPTIONS = PAGE_SIZES.map((n) => ({ value: String(n), label: String(n) }));
 
   // A new column starts descending (newest and slowest first); the active column toggles.
-  function sortBy_(column: 'start_time' | 'duration') {
+  function onSortColumn(column: 'start_time' | 'duration') {
     onSort(column, column === sortBy ? (sortOrder === 'desc' ? 'asc' : 'desc') : 'desc');
   }
 
@@ -133,13 +132,16 @@
     if (scroller) scrollTop = scroller.scrollTop;
   }
 
-  onMount(() => {
+  // The scroller only exists on desktop; a phone that grows to desktop mounts it later.
+  $effect(() => {
+    const el = scroller;
+    if (!el) return;
     measure();
     window.addEventListener('resize', measure);
     let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && scroller) {
+    if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(measure);
-      observer.observe(scroller);
+      observer.observe(el);
     }
     return () => {
       window.removeEventListener('resize', measure);
@@ -197,7 +199,7 @@
     <button
       type="button"
       class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onclick={() => sortBy_(column)}
+      onclick={() => onSortColumn(column)}
     >
       {label}
       {#if column === sortBy}
@@ -285,7 +287,7 @@
             <div role="columnheader" class="text-right text-xs font-medium text-muted-foreground">Spans</div>
             <div role="columnheader" class="text-xs font-medium text-muted-foreground">Status</div>
           </div>
-          <div role="rowgroup">
+          <div role="rowgroup" class={loading && traces.length > 0 ? 'opacity-60 transition-opacity' : ''}>
             {#if loading && traces.length === 0}
               {#each Array.from({ length: SKELETON_ROWS }, (_, i) => i) as i (i)}
                 <div data-skeleton-row class="grid h-8 {COLUMNS} items-center gap-3 border-b px-3 last:border-b-0">
@@ -296,8 +298,6 @@
                   <div class="h-3 w-10 animate-pulse rounded bg-muted"></div>
                 </div>
               {/each}
-            {:else if traces.length === 0}
-              {@render emptyRows()}
             {:else}
               {#if win.padTop > 0}<div aria-hidden="true" style="height: {win.padTop}px"></div>{/if}
               {#each visible as t (t.trace_id)}
@@ -389,6 +389,9 @@
             {/if}
           </div>
         </div>
+        {#if !loading && traces.length === 0}
+          {@render emptyRows()}
+        {/if}
       </div>
     {/if}
     <div class="flex flex-wrap items-center justify-between gap-3">
