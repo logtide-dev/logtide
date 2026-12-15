@@ -7,7 +7,7 @@
   import { authStore } from '$lib/stores/auth';
   import { scopeStore, resolveRange } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
-  import { shortcutsStore, type ShortcutScope } from '$lib/stores/shortcuts';
+  import { shortcutsStore } from '$lib/stores/shortcuts';
   import { ProjectsAPI } from '$lib/api/projects';
   import {
     tracesAPI,
@@ -58,8 +58,7 @@
 
   const PAGE_SIZE = 25;
   const LIVE_LIMIT_KEY = 'logtide_traces_livetail_limit';
-  // 'traces' is not in the ShortcutScope union yet (pre-existing type gap).
-  const SHORTCUT_SCOPE = 'traces' as unknown as ShortcutScope;
+  const SHORTCUT_SCOPE = 'traces' as const;
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
@@ -21,6 +21,9 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import { tracesAPI } from '$lib/api/traces';
 import { page } from '$app/state';
 import { goto } from '$app/navigation';
+import { get } from 'svelte/store';
+import { shortcutsStore } from '$lib/stores/shortcuts';
+import { formatKey } from '$lib/utils/keyboard';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 import TraceView from './TraceView.svelte';
 
@@ -315,5 +318,148 @@ describe('TraceView', () => {
     expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
     await waitFor(() => expect(api.getErrorGroupsByTrace).toHaveBeenCalledWith('t1', 'p1', 'o1'));
     expect(screen.queryByText('Trace not found')).toBeNull();
+  });
+});
+
+describe('TraceView keyboard shortcuts', () => {
+  const T0 = Date.parse('2026-10-22T10:00:00.000Z');
+
+  function tree() {
+    const root = makeSpan('root', 't1', 'checkout');
+    const failing = {
+      ...makeSpan('bad', 't1', 'charge'),
+      parent_span_id: 'root',
+      start_time: new Date(T0 + 200).toISOString(),
+      end_time: new Date(T0 + 600).toISOString(),
+      duration_ms: 400,
+      status_code: 'ERROR',
+    };
+    api.getTrace.mockResolvedValueOnce(makeTrace('t1', 'checkout'));
+    api.getTraceSpans.mockResolvedValueOnce({ spans: [root, failing], total: 2 });
+  }
+
+  const press = (key: string, init: KeyboardEventInit = {}, target: Element = document.body) =>
+    fireEvent.keyDown(target, { key, ...init });
+
+  beforeEach(() => {
+    shortcutsStore.install();
+  });
+
+  afterEach(() => {
+    shortcutsStore.uninstall();
+  });
+
+  function tracesShortcuts() {
+    return get(shortcutsStore.shortcuts).filter((s) => s.scope === 'traces');
+  }
+
+  it('registers the page keys in scope traces with labels and categories, and removes them on destroy', async () => {
+    tree();
+    const { unmount } = render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const mine = tracesShortcuts();
+    expect(mine.map((s) => s.combo).sort()).toEqual(
+      ['/', 'a', 'c', 'd', 'e', 'f', 'n', 's', 'shift+e', 'shift+n', 'w'].sort(),
+    );
+    for (const s of mine) {
+      expect(s.label.length).toBeGreaterThan(3);
+      expect(['navigation', 'actions', 'search', 'time']).toContain(s.category);
+    }
+    expect(get(shortcutsStore).activeScope).toBe('traces');
+    unmount();
+    expect(tracesShortcuts()).toEqual([]);
+  });
+
+  it('collides with no global shortcut', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const globals = get(shortcutsStore.shortcuts).filter((s) => s.scope === 'global');
+    expect(globals.length).toBeGreaterThan(0);
+    const taken = new Set(globals.map((s) => s.combo));
+    for (const s of tracesShortcuts()) expect(taken.has(s.combo)).toBe(false);
+  });
+
+  it('the footer lists exactly the registered keys', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const footer = screen.getByTestId('trace-footer');
+    const shown = [...footer.querySelectorAll('kbd')].map((k) => k.textContent?.trim());
+    const registered = tracesShortcuts().map((s) => formatKey(s.combo));
+    expect(shown.filter((k) => k !== '?').sort()).toEqual([...registered].sort());
+    expect(shown).toContain('?');
+  });
+
+  it('c toggles the critical path, but typing c in the search box does not', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const chip = screen.getByRole('button', { name: 'Critical path' });
+    expect(chip.getAttribute('aria-pressed')).toBe('false');
+    await press('c');
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    const input = screen.getByRole('searchbox', { name: 'Search spans' });
+    await press('c', {}, input);
+    expect(chip.getAttribute('aria-pressed')).toBe('true');
+    await press('c');
+    expect(chip.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('/ focuses the search box', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await press('/');
+    expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: 'Search spans' }));
+  });
+
+  it('n and shift+n walk the failing spans', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await press('n');
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'charge', level: 2 })).toBeInTheDocument();
+    await press('n', { shiftKey: true });
+    expect(screen.getByRole('heading', { name: 'charge', level: 2 })).toBeInTheDocument();
+  });
+
+  it('w and s zoom, a and d pan, f fits', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const slider = () => screen.getByRole('slider', { name: 'Visible time window' });
+    await press('w');
+    const zoomedFrom = Number(slider().getAttribute('aria-valuenow'));
+    expect(zoomedFrom).toBeGreaterThan(0);
+    await press('d');
+    expect(Number(slider().getAttribute('aria-valuenow'))).toBeGreaterThan(zoomedFrom);
+    await press('a');
+    expect(Number(slider().getAttribute('aria-valuenow'))).toBe(zoomedFrom);
+    await press('s');
+    await press('f');
+    expect(Number(slider().getAttribute('aria-valuenow'))).toBe(0);
+  });
+
+  it('e and shift+e open and close one level', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.getAllByText('charge').length).toBeGreaterThan(0);
+    await press('e', { shiftKey: true });
+    await waitFor(() => expect(screen.queryByText('charge')).toBeNull());
+    await press('e');
+    await waitFor(() => expect(screen.getAllByText('charge').length).toBeGreaterThan(0));
+  });
+
+  it('Escape closes the span panel', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    await press('Escape');
+    await waitFor(() => expect(screen.queryByLabelText('Span details')).toBeNull());
   });
 });

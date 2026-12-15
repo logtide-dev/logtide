@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { addFieldClause } from '@logtide/shared';
@@ -28,6 +28,8 @@
   import { readTraceListState } from '$lib/utils/trace-filters';
   import { traceDetailUrl, traceLogsUrl } from '$lib/utils/trace-links';
   import { isMobile } from '$lib/stores/media-query';
+  import { shortcutsStore, type ShortcutCategory } from '$lib/stores/shortcuts';
+  import { formatKey } from '$lib/utils/keyboard';
   import * as Dialog from '$lib/components/ui/dialog';
 
   interface Props {
@@ -75,6 +77,89 @@
       () => projectId,
       () => trace?.start_time ?? '',
     );
+  });
+
+  // ---- keyboard shortcuts ----
+  // Registered in the 'traces' scope. The global `?` opens the shared help
+  // modal, which lists these by label and category; Escape is the global
+  // handler plus the span panel's own listener, so it is not registered here.
+  const ZOOM_STEP = 1.5;
+  const PAN_FRACTION = 0.2;
+  const SHORTCUT_PREFIX = 'trace-detail:';
+
+  interface Binding {
+    combo: string;
+    label: string;
+    category: ShortcutCategory;
+    /** Footer hint group: bindings of one group share a hint. */
+    group: string;
+    run: () => void;
+  }
+
+  const panBy = (direction: 1 | -1) => () => {
+    const vs = viewState;
+    if (!vs) return;
+    vs.pan(direction * PAN_FRACTION * (vs.window.to - vs.window.from));
+  };
+
+  const bindings: Binding[] = [
+    {
+      combo: '/',
+      label: 'Search spans',
+      category: 'search',
+      group: 'search',
+      run: () => document.querySelector<HTMLElement>('[data-trace-search]')?.focus(),
+    },
+    { combo: 'n', label: 'Next error span', category: 'navigation', group: 'error', run: () => viewState?.nextError() },
+    { combo: 'shift+n', label: 'Previous error span', category: 'navigation', group: 'error', run: () => viewState?.prevError() },
+    { combo: 'w', label: 'Zoom in on the timeline', category: 'time', group: 'zoom', run: () => viewState?.zoomBy(1 / ZOOM_STEP) },
+    { combo: 's', label: 'Zoom out on the timeline', category: 'time', group: 'zoom', run: () => viewState?.zoomBy(ZOOM_STEP) },
+    { combo: 'a', label: 'Pan the timeline left', category: 'time', group: 'pan', run: panBy(-1) },
+    { combo: 'd', label: 'Pan the timeline right', category: 'time', group: 'pan', run: panBy(1) },
+    { combo: 'f', label: 'Fit the timeline to the whole trace', category: 'time', group: 'fit', run: () => viewState?.fit() },
+    { combo: 'e', label: 'Expand one level of spans', category: 'navigation', group: 'level', run: () => viewState?.expandLevel() },
+    { combo: 'shift+e', label: 'Collapse one level of spans', category: 'navigation', group: 'level', run: () => viewState?.collapseLevel() },
+    {
+      combo: 'c',
+      label: 'Toggle the critical path',
+      category: 'actions',
+      group: 'critical',
+      run: () => {
+        if (viewState) viewState.criticalPathOn = !viewState.criticalPathOn;
+      },
+    },
+  ];
+
+  const HINT_ORDER: Array<[string, string]> = [
+    ['search', 'search'],
+    ['error', 'next / previous error'],
+    ['zoom', 'zoom'],
+    ['pan', 'pan'],
+    ['fit', 'fit'],
+    ['level', 'expand / collapse level'],
+    ['critical', 'critical path'],
+  ];
+  const hints = HINT_ORDER.map(([group, text]) => ({
+    text,
+    keys: bindings.filter((b) => b.group === group).map((b) => formatKey(b.combo)),
+  }));
+
+  onMount(() => {
+    shortcutsStore.setScope('traces');
+    shortcutsStore.register(
+      bindings.map((b) => ({
+        id: SHORTCUT_PREFIX + b.combo,
+        combo: b.combo,
+        label: b.label,
+        scope: 'traces' as const,
+        category: b.category,
+        action: b.run,
+      })),
+    );
+  });
+
+  onDestroy(() => {
+    shortcutsStore.unregister(bindings.map((b) => SHORTCUT_PREFIX + b.combo));
   });
 
   const guard = createLatest();
@@ -269,7 +354,15 @@
             data-testid="trace-footer"
             class="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t border-border px-4 py-2 text-[11px] text-muted-foreground"
           >
-            <span>
+            {#each hints as hint (hint.text)}
+              <span class="inline-flex items-center gap-1">
+                {#each hint.keys as key (key)}
+                  <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">{key}</kbd>
+                {/each}
+                {hint.text}
+              </span>
+            {/each}
+            <span class="inline-flex items-center gap-1">
               <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">?</kbd>
               all shortcuts
             </span>
