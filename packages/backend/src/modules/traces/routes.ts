@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
-import { parseListScope, parseServiceParam, parseRootServiceParam, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
+import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
@@ -215,48 +215,18 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
     schema: {
       description: 'Live tail traces via Server-Sent Events',
       tags: ['traces'],
+      // The same filters as the list, parsed by the same function, so the tail and the list agree.
       querystring: {
         type: 'object',
-        properties: {
-          projectId: { type: 'string' },
-          service: TRACE_FILTER_QUERY_PROPERTIES.service,
-          rootService: TRACE_FILTER_QUERY_PROPERTIES.rootService,
-          error: { type: 'boolean' },
-        },
+        properties: { ...TRACE_FILTER_QUERY_PROPERTIES },
       },
     },
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { projectId: queryProjectId, service, rootService, error } = request.query as {
-        projectId?: string;
-        service?: string | string[];
-        rootService?: string | string[];
-        error?: boolean;
-      };
-
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedStreamProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedStreamProjectId === null) return; // 403 already sent
-      const projectId = resolvedStreamProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
-
-      const services = parseServiceParam(service);
-      const rootServices = parseRootServiceParam(rootService);
+      // Project boundary, access check and filter parsing (400 / 403 already sent when null).
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
 
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
@@ -272,10 +242,15 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const intervalId = setInterval(async () => {
         try {
           const result = await tracesService.listTraces({
-            projectId,
-            service: services,
-            rootService: rootServices,
-            error,
+            projectId: scope.projectId,
+            service: scope.service,
+            rootService: scope.rootService,
+            error: scope.error,
+            minDurationMs: scope.minDurationMs,
+            maxDurationMs: scope.maxDurationMs,
+            operation: scope.operation,
+            operationExact: scope.operationExact,
+            attributeFilters: scope.attributeFilters,
             from: lastTimestamp,
             to: new Date(),
             limit: 100,

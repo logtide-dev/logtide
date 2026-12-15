@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { build } from '../../../server.js';
 import { createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
 import { db } from '../../../database/index.js';
+import { tracesService } from '../../../modules/traces/service.js';
 import crypto from 'crypto';
 
 async function createSession(userId: string) {
@@ -1385,21 +1386,82 @@ describe('Traces list, facets and volume routes', () => {
     });
   });
 
-  describe('GET /api/v1/traces/stream', () => {
+  describe('GET /api/v1/traces/stream filters', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** Opens the stream, runs `during` once connected and returns every frame received in `ms`. */
+    async function collect(query: string, ms: number, during?: () => Promise<void>): Promise<string> {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/traces/stream?projectId=${context.project.id}${query}`,
+        headers: { 'x-api-key': apiKey },
+        payloadAsStream: true,
+      });
+      expect(res.statusCode).toBe(200);
+      const stream = res.stream();
+      let text = '';
+      stream.on('data', (b: Buffer) => {
+        text += b.toString('utf8');
+      });
+      if (during) await during();
+      await new Promise((r) => setTimeout(r, ms));
+      stream.destroy();
+      return text;
+    }
+
     it('accepts rootService', async () => {
-      const res = await request(app.server)
+      const text = await collect('&rootService=api', 100);
+      expect(text).toContain('"type":"connected"');
+    });
+
+    it('passes every list filter on to the query, rootService verbatim', async () => {
+      const spy = vi.spyOn(tracesService, 'listTraces');
+      await collect(
+        '&rootService=a%2Cb&rootService=web&minDurationMs=200&maxDurationMs=900&operationExact=GET%20%2Fx&error=true',
+        1400,
+      );
+      // A stream of an earlier test can still be polling; look at the calls of this one.
+      const mine = spy.mock.calls.map((c) => c[0]).find((q) => q.projectId === context.project.id);
+      expect(mine).toEqual(
+        expect.objectContaining({
+          projectId: context.project.id,
+          rootService: ['a,b', 'web'],
+          minDurationMs: 200,
+          maxDurationMs: 900,
+          operationExact: 'GET /x',
+          error: true,
+        }),
+      );
+    });
+
+    it('streams only the traces the filters match', async () => {
+      const startTime = () => new Date(Date.now() + 50);
+      const text = await collect(
+        '&rootService=api&minDurationMs=200&operationExact=GET%20%2Fa&error=false',
+        1700,
+        async () => {
+          await seed({ traceId: '1'.repeat(32), rootServiceName: 'api', rootOperationName: 'GET /a', durationMs: 500, startTime: startTime() });
+          await seed({ traceId: '2'.repeat(32), rootServiceName: 'other', rootOperationName: 'GET /a', durationMs: 500, startTime: startTime() });
+          await seed({ traceId: '3'.repeat(32), rootServiceName: 'api', rootOperationName: 'GET /a', durationMs: 50, startTime: startTime() });
+          await seed({ traceId: '4'.repeat(32), rootServiceName: 'api', rootOperationName: 'GET /b', durationMs: 500, startTime: startTime() });
+        },
+      );
+      expect(text).toContain('1'.repeat(32));
+      expect(text).not.toContain('2'.repeat(32));
+      expect(text).not.toContain('3'.repeat(32));
+      expect(text).not.toContain('4'.repeat(32));
+    });
+
+    it('rejects a project the session user cannot reach with the same 403 as the list', async () => {
+      const other = await createTestContext();
+      const session = await createSession(context.user.id);
+      await request(app.server)
         .get('/api/v1/traces/stream')
-        .query({ rootService: 'api' })
-        .set('x-api-key', apiKey)
-        .timeout(500)
-        .buffer(false)
-        .parse((r: any, cb: any) => {
-          r.on('data', () => {
-            r.destroy();
-            cb(null, null);
-          });
-        });
-      expect(res.status).toBe(200);
+        .query({ projectId: other.project.id, rootService: 'api' })
+        .set('Authorization', `Bearer ${session.token}`)
+        .expect(403);
     });
   });
 
