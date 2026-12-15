@@ -30,6 +30,19 @@ describe('asQueryTimeout', () => {
     });
   }
 
+  it('with an engine, only that engine\'s codes are timeouts', () => {
+    // ClickHouse code 50 is UNKNOWN_TYPE.
+    const chUnknownType = { code: '50', type: 'UNKNOWN_TYPE' };
+    expect(asQueryTimeout(chUnknownType, 1, 'clickhouse')).toBeNull();
+    expect(asQueryTimeout(chUnknownType, 1)).toBeNull();
+    expect(asQueryTimeout({ code: 159 }, 1, 'mongodb')).toBeNull();
+    expect(asQueryTimeout({ code: 50 }, 1, 'timescale')).toBeNull();
+    expect(asQueryTimeout({ code: '57014' }, 1, 'clickhouse')).toBeNull();
+    expect(asQueryTimeout({ code: 50 }, 1, 'mongodb')).toBeInstanceOf(QueryTimeoutError);
+    expect(asQueryTimeout({ code: '159' }, 1, 'clickhouse')).toBeInstanceOf(QueryTimeoutError);
+    expect(asQueryTimeout({ code: '57014' }, 1, 'timescale')).toBeInstanceOf(QueryTimeoutError);
+  });
+
   it('follows cause up to three levels, not further', () => {
     expect(asQueryTimeout({ cause: { cause: { cause: { code: 50 } } } }, 1)).toBeInstanceOf(QueryTimeoutError);
     expect(asQueryTimeout({ cause: { cause: { cause: { cause: { code: 50 } } } } }, 1)).toBeNull();

@@ -706,7 +706,7 @@ export class MongoDBEngine extends StorageEngine {
     try {
       return await run();
     } catch (err) {
-      throw asQueryTimeout(err, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS) ?? err;
+      throw asQueryTimeout(err, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS, 'mongodb') ?? err;
     }
   }
 

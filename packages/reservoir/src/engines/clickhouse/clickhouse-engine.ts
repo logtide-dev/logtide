@@ -1407,7 +1407,7 @@ export class ClickHouseEngine extends StorageEngine {
       );
       return (await resultSet.json()) as Record<string, unknown>[];
     } catch (err) {
-      throw asQueryTimeout(err, ms) ?? err;
+      throw asQueryTimeout(err, ms, 'clickhouse') ?? err;
     }
   }
 

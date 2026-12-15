@@ -845,7 +845,7 @@ export class TimescaleEngine extends StorageEngine {
       } catch {
         // the original error is the one worth reporting
       }
-      throw asQueryTimeout(err, ms) ?? err;
+      throw asQueryTimeout(err, ms, 'timescale') ?? err;
     } finally {
       client.release();
     }

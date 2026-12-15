@@ -1,3 +1,5 @@
+import type { EngineType } from './types.js';
+
 /**
  * Thrown (as a rejection) by StorageEngine methods an engine has not
  * implemented yet. `method` names the contract method.
@@ -29,32 +31,37 @@ export class QueryTimeoutError extends Error {
 /** How many `cause` links asQueryTimeout follows below the error itself. */
 const MAX_CAUSE_DEPTH = 3;
 
-function isTimeoutShape(err: object): boolean {
-  const e = err as { code?: unknown; codeName?: unknown; type?: unknown };
-  const code = e.code == null ? '' : String(e.code);
-  // MongoDB: code 50 MaxTimeMSExpired. ClickHouse: code 159 TIMEOUT_EXCEEDED.
-  // Postgres: SQLSTATE 57014 query_canceled (statement_timeout).
-  return (
-    code === '50' ||
-    code === '159' ||
-    code === '57014' ||
-    e.codeName === 'MaxTimeMSExpired' ||
-    e.type === 'TIMEOUT_EXCEEDED'
-  );
+interface ErrorShape {
+  code?: unknown;
+  codeName?: unknown;
+  type?: unknown;
 }
+
+/** The server-side time limit errors of each engine. Codes overlap (ClickHouse 50 is UNKNOWN_TYPE), so each is read in its driver's own form. */
+const TIMEOUT_SHAPES: Record<EngineType, (e: ErrorShape) => boolean> = {
+  /** The driver reports numbers: 50 is MaxTimeMSExpired. */
+  mongodb: (e) => e.code === 50 || e.codeName === 'MaxTimeMSExpired',
+  /** The client reports strings: 159 is TIMEOUT_EXCEEDED. */
+  clickhouse: (e) => e.code === '159' || e.type === 'TIMEOUT_EXCEEDED',
+  /** SQLSTATE 57014 query_canceled (statement_timeout). */
+  timescale: (e) => e.code === '57014',
+};
 
 /**
  * Maps an engine error to a QueryTimeoutError when it is a server-side time
  * limit (MongoDB code 50 / MaxTimeMSExpired, ClickHouse code 159 /
  * TIMEOUT_EXCEEDED, Postgres 57014), following `cause` up to three levels.
- * Returns null for anything else.
+ * With `engine` only that engine's errors count. Returns null for anything
+ * else.
  */
-export function asQueryTimeout(err: unknown, timeoutMs: number): QueryTimeoutError | null {
+export function asQueryTimeout(err: unknown, timeoutMs: number, engine?: EngineType): QueryTimeoutError | null {
   if (err instanceof QueryTimeoutError) return err;
+  const shapes = engine ? [TIMEOUT_SHAPES[engine]] : Object.values(TIMEOUT_SHAPES);
   let current: unknown = err;
   for (let depth = 0; depth <= MAX_CAUSE_DEPTH; depth++) {
     if (current === null || typeof current !== 'object') return null;
-    if (isTimeoutShape(current)) return new QueryTimeoutError(timeoutMs, err);
+    const shape: ErrorShape = current;
+    if (shapes.some((matches) => matches(shape))) return new QueryTimeoutError(timeoutMs, err);
     current = (current as { cause?: unknown }).cause;
   }
   return null;
