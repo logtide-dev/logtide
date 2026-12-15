@@ -31,6 +31,7 @@ import type {
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
+  TraceFacetParams,
   TraceStatsParams,
   TraceVolumeParams,
   TraceQueryParams,
@@ -407,53 +408,72 @@ export function traceSpanMatchSql(params: TraceQueryParams, queryParams: Record<
 /** Root service of a trace summary: the root span's service, or the trace's own service while the root is unknown. */
 export const TRACE_ROOT_SERVICE_SQL = "ifNull(nullIf(root_service_name, ''), toString(service_name))";
 
+/** The filters a trace facet can own, as predicates (empty list: filter not set). */
+interface TraceOwnFilters {
+  /** Trace-level `serviceName` and `rootServiceName`, owned by the services facet. */
+  services: string[];
+  /** `operationExact`, owned by the operations facet. */
+  operations: string[];
+  /** `error`, owned by the status facet. */
+  status: string[];
+}
+
 /**
- * WHERE predicates of queryTraces and getTraceFacets over `traces FINAL`
- * (ANDed). `serviceName` is always the trace's own `service_name`, also
- * while the span-match block is active; `rootServiceName` is the root
- * service (own service while the root is unknown) and `operationExact` the
- * root operation of the summary.
+ * The trace predicates over `traces FINAL` in their two halves: `common`
+ * (time range, organization, project, durations, span match), which every
+ * facet applies, and `own`, the filters one facet leaves out. `serviceName`
+ * is always the trace's own `service_name`, also while the span-match block
+ * is active; `rootServiceName` is the root service (own service while the
+ * root is unknown) and `operationExact` the root operation of the summary.
  */
-export function buildTraceConditions(params: TraceQueryParams, queryParams: Record<string, unknown>): string[] {
-  const conditions: string[] = ['start_time >= {p_from:DateTime64(3)}', 'start_time <= {p_to:DateTime64(3)}'];
+function traceConditionParts(params: TraceQueryParams, queryParams: Record<string, unknown>): { common: string[]; own: TraceOwnFilters } {
+  const common: string[] = ['start_time >= {p_from:DateTime64(3)}', 'start_time <= {p_to:DateTime64(3)}'];
+  const own: TraceOwnFilters = { services: [], operations: [], status: [] };
   queryParams.p_from = toDateTime64(params.from);
   queryParams.p_to = toDateTime64(params.to);
 
   if (params.organizationId) {
-    conditions.push('organization_id IN {p_oids:Array(String)}');
+    common.push('organization_id IN {p_oids:Array(String)}');
     queryParams.p_oids = asList(params.organizationId);
   }
   if (params.projectId) {
-    conditions.push('project_id IN {p_pids:Array(String)}');
+    common.push('project_id IN {p_pids:Array(String)}');
     queryParams.p_pids = asList(params.projectId);
   }
-  const spanMatch = traceSpanMatchSql(params, queryParams);
-  if (params.serviceName) {
-    conditions.push('service_name IN {p_svc:Array(String)}');
-    queryParams.p_svc = asList(params.serviceName);
-  }
-  if (params.rootServiceName) {
-    conditions.push(`${TRACE_ROOT_SERVICE_SQL} IN {p_rsvc:Array(String)}`);
-    queryParams.p_rsvc = asList(params.rootServiceName);
-  }
-  if (params.operationExact !== undefined) {
-    conditions.push('root_operation_name = {p_rootop:String}');
-    queryParams.p_rootop = params.operationExact;
-  }
-  if (params.error !== undefined) {
-    conditions.push('error = {p_error:UInt8}');
-    queryParams.p_error = params.error ? 1 : 0;
-  }
   if (params.minDurationMs !== undefined) {
-    conditions.push('duration_ms >= {p_minDur:UInt32}');
+    common.push('duration_ms >= {p_minDur:UInt32}');
     queryParams.p_minDur = params.minDurationMs;
   }
   if (params.maxDurationMs !== undefined) {
-    conditions.push('duration_ms <= {p_maxDur:UInt32}');
+    common.push('duration_ms <= {p_maxDur:UInt32}');
     queryParams.p_maxDur = params.maxDurationMs;
   }
-  if (spanMatch) conditions.push(spanMatch);
-  return conditions;
+  const spanMatch = traceSpanMatchSql(params, queryParams);
+  if (spanMatch) common.push(spanMatch);
+
+  if (params.serviceName) {
+    own.services.push('service_name IN {p_svc:Array(String)}');
+    queryParams.p_svc = asList(params.serviceName);
+  }
+  if (params.rootServiceName) {
+    own.services.push(`${TRACE_ROOT_SERVICE_SQL} IN {p_rsvc:Array(String)}`);
+    queryParams.p_rsvc = asList(params.rootServiceName);
+  }
+  if (params.operationExact !== undefined) {
+    own.operations.push('root_operation_name = {p_rootop:String}');
+    queryParams.p_rootop = params.operationExact;
+  }
+  if (params.error !== undefined) {
+    own.status.push('error = {p_error:UInt8}');
+    queryParams.p_error = params.error ? 1 : 0;
+  }
+  return { common, own };
+}
+
+/** WHERE predicates (ANDed) of queryTraces, getTraceVolume and getTraceStats over `traces FINAL`: every half of traceConditionParts. */
+export function buildTraceConditions(params: TraceQueryParams, queryParams: Record<string, unknown>): string[] {
+  const { common, own } = traceConditionParts(params, queryParams);
+  return [...common, ...own.services, ...own.operations, ...own.status];
 }
 
 /**
@@ -486,27 +506,30 @@ export function traceStatsSql(params: TraceStatsParams): NativeQuery {
   };
 }
 
-export type TraceFacetKind = 'status' | 'services' | 'operations';
-
 /**
- * One grouped read of getTraceFacets over `traces FINAL` matching `params`
- * (the caller drops the facet's own filter first). Status groups by
- * `error`; services by the root service and operations by the root
- * operation, empty and null values left out, count desc then value (String
- * compares bytes), cut to `limit`.
+ * getTraceFacets in one read of `traces FINAL`: rows `(facet, value, n)`
+ * with facet `s` (status, value `1` or `0`), `v` (root services) and `o`
+ * (root operations). The WHERE holds the filters every facet applies; each
+ * trace is tagged once per facet and counted there only when it matches the
+ * filters that facet does not own (the scopes of traceFacetScopes). Empty
+ * names are left out; per facet count desc, then value (String compares
+ * bytes), at most `limit` rows. The limit applies to the status too, which
+ * has two rows, so at least 2 are asked for: the caller cuts the lists.
  */
-export function traceFacetSql(params: TraceQueryParams, facet: TraceFacetKind, limit: number): NativeQuery {
+export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number): NativeQuery {
   const queryParams: Record<string, unknown> = {};
-  const where = buildTraceConditions(params, queryParams).join(' AND ');
-  if (facet === 'status') {
-    return { query: `SELECT error AS value, count() AS n FROM traces FINAL WHERE ${where} GROUP BY value`, parameters: [queryParams] };
-  }
-  const expr = facet === 'services' ? TRACE_ROOT_SERVICE_SQL : "ifNull(root_operation_name, '')";
-  queryParams.p_flimit = limit;
+  const { common, own } = traceConditionParts(params, queryParams);
+  const all = (...predicates: string[]): string => (predicates.length > 0 ? predicates.join(' AND ') : '1');
+  const status = all(...own.services, ...own.operations);
+  const services = all(...own.operations, ...own.status);
+  const operations = all(...own.services, ...own.status);
+  queryParams.p_flimit = Math.max(2, limit);
   return {
     query:
-      `SELECT ${expr} AS value, count() AS n FROM traces FINAL WHERE ${where} AND value != '' ` +
-      'GROUP BY value ORDER BY n DESC, value ASC LIMIT {p_flimit:UInt32}',
+      `SELECT arrayJoin([('s', toString(error)), ('v', ${TRACE_ROOT_SERVICE_SQL}), ('o', ifNull(root_operation_name, ''))]) AS kv,` +
+      ` kv.1 AS facet, kv.2 AS value, countIf(multiIf(kv.1 = 's', ${status}, kv.1 = 'v', ${services}, ${operations})) AS n` +
+      ` FROM traces FINAL WHERE ${common.join(' AND ')} GROUP BY kv HAVING n > 0 AND value != ''` +
+      ' ORDER BY facet ASC, n DESC, value ASC LIMIT {p_flimit:UInt32} BY facet',
     parameters: [queryParams],
   };
 }

@@ -126,7 +126,6 @@ import {
   normalizeHistogramParams,
   normalizeListSessionsParams,
   normalizeSpanTimeseriesParams,
-  traceFacetScopes,
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
@@ -164,11 +163,10 @@ import {
   spanAttributeKeysSql,
   traceStatsSql,
   assembleSpanAggregate,
-  traceFacetSql,
+  traceFacetsOneReadSql,
   traceVolumeSql,
   traceOrderSql,
   type EntryMode,
-  type TraceFacetKind,
 } from './apm-queries.js';
 import { ensureAggregatingTracesTable } from './traces-table.js';
 import {
@@ -1463,17 +1461,14 @@ export class ClickHouseEngine extends StorageEngine {
 
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
-    const scopes = traceFacetScopes(params);
-    const run = (facet: TraceFacetKind) => this.runNative(traceFacetSql(scopes[facet], facet, limit), `trace-facets-${facet}`);
-    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
-    const values = (rows: Record<string, unknown>[]) => rows.map((r) => ({ value: String(r.value), count: Number(r.n) }));
+    const rows = await this.runNative(traceFacetsOneReadSql(params, limit), 'trace-facets');
+    const counts = (facet: string) =>
+      rows.filter((r) => r.facet === facet).map((r) => ({ value: String(r.value), count: Number(r.n) }));
+    const status = new Map(counts('s').map((r) => [r.value, r.count]));
     return {
-      status: {
-        error: status.filter((r) => Number(r.value) === 1).reduce((sum, r) => sum + Number(r.n), 0),
-        ok: status.filter((r) => Number(r.value) !== 1).reduce((sum, r) => sum + Number(r.n), 0),
-      },
-      services: values(services),
-      operations: values(operations),
+      status: { error: status.get('1') ?? 0, ok: status.get('0') ?? 0 },
+      services: counts('v').slice(0, limit),
+      operations: counts('o').slice(0, limit),
     };
   }
 

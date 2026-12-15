@@ -237,6 +237,10 @@ export function describeTraceFacetsConformance(ctx: ConformanceContext): void {
       expect(await facets({ projectId: '00000000-0000-4000-8000-0000000f01ff' })).toEqual(empty);
     });
 
+    it('TFA10 limit cuts the value lists, never the status counts', async () => {
+      expect(await facets({ limit: 1 })).toEqual({ status: { error: 2, ok: 6 }, services: [v('api', 5)], operations: [v('GET /users', 4)] });
+    });
+
     it('TFA09 equal counts are ordered by byte order, not locale order', async () => {
       const p5 = await facets({ projectId: P5 });
       expect(p5.services).toEqual([v('Zeta', 1), v('alpha', 1), v('école', 1)]);

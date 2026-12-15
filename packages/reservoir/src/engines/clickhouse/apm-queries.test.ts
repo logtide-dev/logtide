@@ -18,13 +18,14 @@ import {
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
-  traceFacetSql,
+  traceFacetsOneReadSql,
   traceOrderSql,
   traceSpanMatchSql,
 } from './apm-queries.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
-import type { MetadataFilter, SpanAggregateParams, SpanQueryParams, TraceQueryParams } from '../../core/types.js';
+import { traceFacetScopes } from '../../core/normalize.js';
+import type { MetadataFilter, SpanAggregateParams, SpanQueryParams, TraceFacetParams, TraceQueryParams } from '../../core/types.js';
 
 const from = new Date('2026-01-01T10:00:00.000Z');
 const to = new Date('2026-01-01T11:00:00.000Z');
@@ -294,24 +295,48 @@ describe('clickhouse trace conditions', () => {
     expect(qp).toMatchObject({ p_rsvc: [SERVICE], p_rootop: INJECTION, p_oids: ['o1'], p_pids: ['p1'] });
   });
 
-  it('trace facets read traces FINAL, group and bind the limit', async () => {
+  it('trace facets read traces FINAL once, each facet counting with the filters it does not own', () => {
     const INJECTION = "x'; DROP TABLE traces; --";
-    const services = traceFacetSql({ ...traceBase, operationExact: INJECTION }, 'services', 7);
-    expect(services.query).toMatch(/FROM traces FINAL WHERE .* AND value != '' GROUP BY value ORDER BY n DESC, value ASC LIMIT \{p_flimit:UInt32\}$/);
-    expect(services.query).not.toContain(INJECTION);
-    expect(services.parameters).toEqual([expect.objectContaining({ p_rootop: INJECTION, p_flimit: 7 })]);
-    expect(traceFacetSql(traceBase, 'status', 7).query).toMatch(/^SELECT error AS value, count\(\) AS n FROM traces FINAL WHERE .* GROUP BY value$/);
+    const params: TraceFacetParams = {
+      ...traceBase, serviceName: 'a,b', rootServiceName: 'api', operationExact: INJECTION, error: true, minDurationMs: 5, operation: 'db.query',
+    };
+    const q = traceFacetsOneReadSql(params, 7);
+    const sql = String(q.query);
+    expect(sql.match(/FROM traces FINAL/g)).toHaveLength(1);
+    expect(sql).not.toContain(INJECTION);
+    expect(sql).not.toContain('a,b');
+    expect(q.parameters).toEqual([expect.objectContaining({
+      p_rootop: INJECTION, p_svc: ['a,b'], p_rsvc: ['api'], p_error: 1, p_minDur: 5, p_op: 'db.query', p_flimit: 7,
+    })]);
 
-    const { engine, calls } = stubEngine([[{ value: 1, n: '2' }, { value: 0, n: '6' }], [{ value: 'api', n: '5' }], [{ value: 'GET /a', n: '4' }]]);
-    const result = await engine.getTraceFacets({ ...traceBase, error: true, rootServiceName: 'api', operationExact: 'GET /a', limit: 3 });
+    // The WHERE holds what the three scopes share; each predicate is the rest of its facet's traceFacetScopes scope.
+    const { serviceName: _s, rootServiceName: _r, operationExact: _o, error: _e, ...shared } = params;
+    const common = buildTraceConditions(shared, {});
+    const own = (scope: TraceQueryParams): string => buildTraceConditions(scope, {}).filter((c) => !common.includes(c)).join(' AND ');
+    const scopes = traceFacetScopes(params);
+    expect(sql).toContain(`FROM traces FINAL WHERE ${common.join(' AND ')} GROUP BY kv`);
+    expect(sql).toContain(
+      `countIf(multiIf(kv.1 = 's', ${own(scopes.status)}, kv.1 = 'v', ${own(scopes.services)}, ${own(scopes.operations)})) AS n`,
+    );
+  });
+
+  it('a facet without any own filter counts every row; the two status rows survive a limit of 1', () => {
+    const q = traceFacetsOneReadSql(traceBase, 1);
+    expect(q.query).toContain("countIf(multiIf(kv.1 = 's', 1, kv.1 = 'v', 1, 1)) AS n");
+    expect(q.parameters).toEqual([expect.objectContaining({ p_flimit: 2 })]);
+  });
+
+  it('getTraceFacets issues one query and splits its rows, cut to the limit', async () => {
+    const { engine, calls } = stubEngine([[
+      { facet: 'o', value: 'GET /a', n: '4' },
+      { facet: 's', value: '0', n: '6' },
+      { facet: 's', value: '1', n: '2' },
+      { facet: 'v', value: 'api', n: '5' },
+      { facet: 'v', value: 'web', n: '3' },
+    ]]);
+    const result = await engine.getTraceFacets({ ...traceBase, limit: 1 });
+    expect(calls()).toHaveLength(1);
     expect(result).toEqual({ status: { error: 2, ok: 6 }, services: [{ value: 'api', count: 5 }], operations: [{ value: 'GET /a', count: 4 }] });
-    const [status, svc, ops] = calls();
-    expect(status.query_params).not.toHaveProperty('p_error');
-    expect(status.query_params).toMatchObject({ p_rsvc: ['api'], p_rootop: 'GET /a' });
-    expect(svc.query_params).not.toHaveProperty('p_rsvc');
-    expect(svc.query_params).toMatchObject({ p_error: 1, p_rootop: 'GET /a', p_flimit: 3 });
-    expect(ops.query_params).not.toHaveProperty('p_rootop');
-    expect(ops.query_params).toMatchObject({ p_error: 1, p_rsvc: ['api'] });
   });
 
   it('trace sort defaults to start_time desc with a trace_id tie-break', () => {
