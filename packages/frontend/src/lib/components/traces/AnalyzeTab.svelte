@@ -1,0 +1,321 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import X from '@lucide/svelte/icons/x';
+  import { SelectField } from '$lib/components/ui/select';
+  import { Button } from '$lib/components/ui/button';
+  import { tracesAPI, type SpanAggregateGroup } from '$lib/api/traces';
+  import {
+    toAggregateQuery,
+    toHeatmapQuery,
+    toSpanListQuery,
+    type FilterChip,
+    type TraceUrlFilters,
+  } from '$lib/utils/trace-filters';
+  import { activeAnalyzeChips } from './analyze-chips';
+  import { createAnalyzeData, type AnalyzeData } from './analyze-data.svelte';
+  import { createAnalyzeState } from './analyze-state.svelte';
+  import { MEASURES, groupKey, isMeasureId, type VizId } from './analyze-model';
+  import type { HeatmapSelection } from './heatmap-model';
+  import AnalyzeError from './AnalyzeError.svelte';
+  import AnalyzeSeries from './AnalyzeSeries.svelte';
+  import AnalyzeTable from './AnalyzeTable.svelte';
+  import GroupByPicker from './GroupByPicker.svelte';
+  import SpanHeatmap from './SpanHeatmap.svelte';
+  import SpanList from './SpanList.svelte';
+  import TraceQueryBar from './TraceQueryBar.svelte';
+
+  const DAY_MS = 86_400_000;
+  const MAX_RANGE_DAYS = 31;
+  const MAX_ATTRIBUTE_RANGE_DAYS = 7;
+  const VIEWS: Array<{ id: VizId; label: string }> = [
+    { id: 'series', label: 'Series' },
+    { id: 'table', label: 'Table' },
+    { id: 'heatmap', label: 'Heatmap' },
+  ];
+
+  interface Props {
+    projectId: string | null;
+    range: { from: Date; to: Date };
+    filters: TraceUrlFilters;
+    list: { patch: (p: Partial<TraceUrlFilters>) => void };
+    serviceOrder: string[];
+    /** Answers kept by the page, so leaving the tab and coming back asks for nothing that has not changed. */
+    data?: AnalyzeData;
+    /** A heatmap drag or the "narrow the range" button: a custom range. */
+    onSetRange: (from: Date, to: Date) => void;
+    onPeek: (traceId: string, spanId: string) => void;
+  }
+
+  let { projectId, range, filters, list, serviceOrder, data: given, onSetRange, onPeek }: Props = $props();
+
+  const data = untrack(() => given ?? createAnalyzeData());
+  const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
+
+  const viz = $derived(analyze.viz);
+  const hasAttributeGroup = $derived(analyze.dims.some((d) => 'attribute' in d));
+  const spanMs = $derived(range.to.getTime() - range.from.getTime());
+  const aggregateLimitDays = $derived(hasAttributeGroup ? MAX_ATTRIBUTE_RANGE_DAYS : MAX_RANGE_DAYS);
+  const aggregateTooLong = $derived(spanMs > aggregateLimitDays * DAY_MS);
+  const wideTooLong = $derived(spanMs > MAX_RANGE_DAYS * DAY_MS);
+
+  // What each area asked for is its signature; peek, span and tab changes are not in any of them.
+  const asSeries = $derived(viz === 'series');
+  const aggregateQuery = $derived(projectId ? toAggregateQuery(filters, range, projectId, asSeries) : null);
+  const heatmapQuery = $derived(projectId ? toHeatmapQuery(filters, range, projectId) : null);
+  const listQuery = $derived(projectId ? toSpanListQuery(filters, range, projectId, filters.page) : null);
+  const aggregateSlot = $derived(asSeries ? data.series : data.table);
+
+  function loadAggregate(force = false) {
+    const q = aggregateQuery;
+    if (!q) return;
+    const run = () => tracesAPI.aggregateSpans(q);
+    if (force) aggregateSlot.reload(JSON.stringify(q), run);
+    else aggregateSlot.ensure(JSON.stringify(q), run);
+  }
+  function loadHeatmap(force = false) {
+    const q = heatmapQuery;
+    if (!q) return;
+    const run = () => tracesAPI.getSpanHeatmap(q);
+    if (force) data.heatmap.reload(JSON.stringify(q), run);
+    else data.heatmap.ensure(JSON.stringify(q), run);
+  }
+  function loadList(force = false) {
+    const q = listQuery;
+    if (!q) return;
+    const run = () => tracesAPI.searchSpans(q);
+    if (force) data.list.reload(JSON.stringify(q), run);
+    else data.list.ensure(JSON.stringify(q), run);
+  }
+
+  $effect(() => {
+    if (viz === 'heatmap' || aggregateTooLong || !aggregateQuery) return;
+    untrack(() => loadAggregate());
+  });
+  $effect(() => {
+    if (viz !== 'heatmap' || wideTooLong || !heatmapQuery) return;
+    untrack(() => loadHeatmap());
+  });
+  $effect(() => {
+    if (!filters.spansOpen || wideTooLong || !listQuery) return;
+    untrack(() => loadList());
+  });
+
+  // Attribute keys for the picker: the last 7 days at most, cached per project and window.
+  function loadKeys() {
+    const id = projectId;
+    if (!id) return Promise.resolve([]);
+    const end = range.to;
+    const start = new Date(Math.max(range.from.getTime(), end.getTime() - MAX_ATTRIBUTE_RANGE_DAYS * DAY_MS));
+    return data.loadKeys(`${id}|${start.getTime()}|${end.getTime()}`, {
+      projectId: id,
+      from: start.toISOString(),
+      to: end.toISOString(),
+    });
+  }
+
+  // The legend isolation belongs to the groups on screen.
+  let isolated = $state<string | null>(null);
+  $effect(() => {
+    void data.series.data;
+    isolated = null;
+  });
+
+  let showErrors = $state(false);
+  let focusedSpanId = $state<string | null>(null);
+
+  const chips = $derived(activeAnalyzeChips(filters));
+  const filtersActive = $derived(chips.length > 0 || !!filters.attr);
+
+  function clearAll() {
+    list.patch({
+      services: [],
+      operation: undefined,
+      status: undefined,
+      kinds: [],
+      minDuration: undefined,
+      maxDuration: undefined,
+      attr: undefined,
+    });
+  }
+
+  function onSelect(sel: HeatmapSelection) {
+    onSetRange(sel.from, sel.to);
+    analyze.applyHeatmap(sel);
+  }
+
+  function narrow(days: number) {
+    onSetRange(new Date(range.to.getTime() - days * DAY_MS), range.to);
+  }
+
+  const groups = $derived<SpanAggregateGroup[]>(aggregateSlot.data?.groups ?? []);
+  const emptyRange = $derived(
+    !!aggregateSlot.data && !aggregateSlot.loading && !aggregateSlot.error && groups.length === 0 && !filtersActive,
+  );
+  const approximate = $derived(
+    aggregateSlot.data?.percentiles === 'approximate' && ['p50', 'p95', 'p99'].includes(analyze.measure),
+  );
+  const listData = $derived(data.list.data);
+  const buttonClass =
+    'h-9 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11';
+</script>
+
+{#snippet tooLong(days: number)}
+  <div role="alert" class="flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-8 text-center">
+    <p class="text-sm font-medium">The range is too long for this view</p>
+    <p class="max-w-md text-xs text-muted-foreground">
+      This view reads at most {days} days{days === MAX_ATTRIBUTE_RANGE_DAYS ? ' when grouping by an attribute' : ''}.
+    </p>
+    <Button variant="outline" size="sm" onclick={() => narrow(days)}>Use the last {days} days</Button>
+  </div>
+{/snippet}
+
+<div class="space-y-1.5">
+  <div class="flex flex-wrap items-start gap-2">
+    <div class="min-w-0 flex-1 basis-[20rem]">
+      <TraceQueryBar
+        attr={filters.attr ?? ''}
+        {chips}
+        onAttr={(attr) => list.patch({ attr: attr || undefined })}
+        onClearChip={(chip: FilterChip) => list.patch(chip.clear)}
+        onClearAll={clearAll}
+        onJumpToTrace={() => {}}
+        showTraceJump={false}
+      />
+    </div>
+    <div class="flex flex-wrap items-center gap-2 max-md:w-full">
+      <GroupByPicker value={filters.groupBy} {loadKeys} onChange={analyze.setGroupBy} />
+      {#if viz !== 'heatmap'}
+        <SelectField
+          class="h-9 w-[7.5rem] max-md:h-11"
+          aria-label="Measure"
+          value={analyze.measure}
+          onValueChange={(v) => {
+            if (isMeasureId(v)) analyze.setMeasure(v);
+          }}
+          options={MEASURES.map((m) => ({ value: m.id, label: m.label }))}
+        />
+      {:else}
+        <Button
+          variant={showErrors ? 'secondary' : 'outline'}
+          size="sm"
+          class="max-md:h-11"
+          aria-pressed={showErrors}
+          onclick={() => (showErrors = !showErrors)}
+        >
+          Errors
+        </Button>
+      {/if}
+      <div role="group" aria-label="View" class="inline-flex rounded-md border border-border">
+        {#each VIEWS as v (v.id)}
+          <button
+            type="button"
+            class="{buttonClass} {viz === v.id ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}"
+            aria-pressed={viz === v.id}
+            onclick={() => analyze.setViz(v.id)}
+          >
+            {v.label}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+
+  {#if !projectId}
+    <p class="py-24 text-center text-muted-foreground">Select a project to analyze its spans</p>
+  {:else}
+    <section aria-label="Analysis" class="min-w-0">
+      {#if viz === 'heatmap'}
+        {#if wideTooLong}
+          {@render tooLong(MAX_RANGE_DAYS)}
+        {:else}
+          <SpanHeatmap
+            data={data.heatmap.data}
+            loading={data.heatmap.loading}
+            error={data.heatmap.error}
+            timedOut={data.heatmap.timedOut}
+            from={range.from}
+            to={range.to}
+            {showErrors}
+            {onSelect}
+            onRetry={() => loadHeatmap(true)}
+          />
+        {/if}
+      {:else if aggregateTooLong}
+        {@render tooLong(aggregateLimitDays)}
+      {:else if emptyRange}
+        <p class="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
+          No spans in this range
+        </p>
+      {:else if viz === 'series'}
+        <AnalyzeSeries
+          groups={aggregateSlot.data ? groups : []}
+          measure={analyze.measure}
+          bucketSeconds={aggregateSlot.data?.bucketSeconds ?? 3600}
+          dims={analyze.dims}
+          {serviceOrder}
+          loading={aggregateSlot.loading}
+          error={aggregateSlot.error}
+          timedOut={aggregateSlot.timedOut}
+          {isolated}
+          onIsolate={(key) => (isolated = key)}
+          onRetry={() => loadAggregate(true)}
+        />
+      {:else}
+        <AnalyzeTable
+          {groups}
+          totalGroups={aggregateSlot.data?.totalGroups ?? 0}
+          percentiles={aggregateSlot.data?.percentiles ?? 'exact'}
+          measure={analyze.measure}
+          dims={analyze.dims}
+          loading={aggregateSlot.loading}
+          error={aggregateSlot.error}
+          timedOut={aggregateSlot.timedOut}
+          {serviceOrder}
+          onRetry={() => loadAggregate(true)}
+          onFilter={(g) => analyze.applyGroup('filter', analyze.dims, g.values)}
+          onExclude={(g) => analyze.applyGroup('exclude', analyze.dims, g.values)}
+          onViewSpans={(g) => analyze.applyGroup('view', analyze.dims, g.values)}
+        />
+      {/if}
+      {#if viz === 'series' && approximate}
+        <p class="mt-1 text-xs text-muted-foreground">Percentiles are approximate on this storage engine.</p>
+      {/if}
+    </section>
+
+    {#if filters.spansOpen}
+      <section aria-label="Spans" class="min-w-0 space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-medium">
+            Spans
+            {#if listData}
+              <span class="font-mono text-xs tabular-nums text-muted-foreground">{listData.total.toLocaleString('en-US')}</span>
+            {/if}
+          </h2>
+          <Button variant="ghost" size="sm" class="gap-1" onclick={() => list.patch({ spansOpen: false })}>
+            <X class="size-3.5" aria-hidden="true" />
+            Hide spans
+          </Button>
+        </div>
+        {#if wideTooLong}
+          {@render tooLong(MAX_RANGE_DAYS)}
+        {:else}
+          <SpanList
+            spans={listData?.spans ?? []}
+            total={listData?.total ?? 0}
+            page={filters.page}
+            loading={data.list.loading}
+            error={data.list.error}
+            timedOut={data.list.timedOut}
+            {serviceOrder}
+            focusedId={focusedSpanId}
+            {projectId}
+            onPageChange={(p) => list.patch({ page: p })}
+            onOpen={(span) => onPeek(span.trace_id, span.span_id)}
+            onFocus={(id) => (focusedSpanId = id)}
+            onRetry={() => loadList(true)}
+          />
+        {/if}
+      </section>
+    {/if}
+  {/if}
+</div>

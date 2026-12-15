@@ -14,9 +14,11 @@
     onClearChip: (chip: FilterChip) => void;
     onClearAll: () => void;
     onJumpToTrace: (traceId: string) => void;
+    /** The trace id box; the Analyze tab leaves it out to keep its controls on one row. */
+    showTraceJump?: boolean;
   }
 
-  let { attr, chips, onAttr, onClearChip, onClearAll, onJumpToTrace }: Props = $props();
+  let { attr, chips, onAttr, onClearChip, onClearAll, onJumpToTrace, showTraceJump = true }: Props = $props();
 
   let draft = $state('');
   let traceIdDraft = $state('');
@@ -90,6 +92,7 @@
       {/if}
     </div>
 
+    {#if showTraceJump}
     <div class="flex items-center gap-2 max-md:w-full">
       <Input
         id="trace-id-input"
@@ -102,6 +105,7 @@
       />
       <Button variant="outline" size="sm" class="max-md:h-11" onclick={jump}>Go</Button>
     </div>
+    {/if}
   </div>
 
   {#if hasChips}

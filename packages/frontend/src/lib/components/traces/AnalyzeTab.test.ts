@@ -1,0 +1,363 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+
+const handlers: Record<string, (p: unknown) => void> = {};
+vi.mock('echarts', () => ({
+  init: () => ({
+    setOption: vi.fn(),
+    dispose: vi.fn(),
+    dispatchAction: vi.fn(),
+    resize: vi.fn(),
+    off: vi.fn(),
+    on: (name: string, fn: (p: unknown) => void) => {
+      handlers[name] = fn;
+    },
+  }),
+}));
+
+vi.mock('$lib/api/traces', () => ({
+  tracesAPI: {
+    aggregateSpans: vi.fn(),
+    getSpanHeatmap: vi.fn(),
+    searchSpans: vi.fn(),
+    getSpanAttributeKeys: vi.fn(),
+  },
+}));
+
+import { tracesAPI } from '$lib/api/traces';
+import { parseTraceFilters, type TraceUrlFilters } from '$lib/utils/trace-filters';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
+import AnalyzeTab from './AnalyzeTab.svelte';
+import { createAnalyzeData } from './analyze-data.svelte';
+
+const api = vi.mocked(tracesAPI, true) as any;
+
+const to = new Date('2026-12-15T12:00:00.000Z');
+const DAY = 86_400_000;
+const range = (days: number) => ({ from: new Date(to.getTime() - days * DAY), to });
+
+function aggregate(over: Record<string, unknown> = {}) {
+  return {
+    groups: [
+      {
+        values: ['api'],
+        count: 120,
+        errorCount: 3,
+        errorRate: 0.025,
+        avgMs: 12,
+        p50Ms: 8,
+        p95Ms: 40,
+        p99Ms: 90,
+        sumMs: 1440,
+        series: [{ time: '2026-12-15T10:00:00.000Z', count: 60, errorCount: 1, errorRate: 0.01, p50Ms: 8, p95Ms: 40, p99Ms: 90 }],
+      },
+    ],
+    totalGroups: 1,
+    percentiles: 'exact',
+    bucketSeconds: 3600,
+    ...over,
+  };
+}
+const BOUNDS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 60000];
+const heatmap = {
+  bounds: BOUNDS,
+  bucketSeconds: 3600,
+  cells: [{ time: '2026-12-14T12:00:00.000Z', bucket: 3, count: 10, errorCount: 1 }],
+};
+function span(id: string) {
+  return {
+    span_id: id,
+    trace_id: `trace-${id}`,
+    parent_span_id: null,
+    service_name: 'api',
+    operation_name: `GET /${id}`,
+    start_time: '2026-12-15T10:00:00.000Z',
+    end_time: '2026-12-15T10:00:01.000Z',
+    duration_ms: 1000,
+    kind: 'SERVER',
+    status_code: 'OK',
+    status_message: null,
+    attributes: null,
+    resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
+  let filters: TraceUrlFilters = parseTraceFilters(new URL(`http://localhost/dashboard/traces?tab=analyze${search}`));
+  let currentRange = range(days);
+  const data = createAnalyzeData();
+  const onSetRange = vi.fn();
+  const onPeek = vi.fn();
+  const list = { patch: vi.fn() };
+  const props = () => ({
+    projectId: 'p1',
+    range: currentRange,
+    filters,
+    list,
+    serviceOrder: ['api'],
+    data,
+    onSetRange,
+    onPeek,
+    ...over,
+  });
+  const view = render(AnalyzeTab, props() as never);
+  // The URL is the state: a patch lands in the filters and the page renders again.
+  list.patch.mockImplementation(async (p: Partial<TraceUrlFilters>) => {
+    filters = { ...filters, page: 'page' in p ? (p.page as number) : 1, ...p };
+    await view.rerender(props() as never);
+  });
+  return {
+    list,
+    onSetRange,
+    onPeek,
+    change: (p: Partial<TraceUrlFilters>) => list.patch(p),
+    setRange: async (days: number) => {
+      currentRange = range(days);
+      await view.rerender(props() as never);
+    },
+  };
+}
+
+const calls = () => ({
+  aggregate: api.aggregateSpans.mock.calls.length,
+  heatmap: api.getSpanHeatmap.mock.calls.length,
+  list: api.searchSpans.mock.calls.length,
+});
+const settle = () => new Promise((r) => setTimeout(r, 30));
+
+describe('AnalyzeTab', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api) as any[]) fn.mockReset();
+    for (const k of Object.keys(handlers)) delete handlers[k];
+    api.aggregateSpans.mockResolvedValue(aggregate());
+    api.getSpanHeatmap.mockResolvedValue(heatmap);
+    api.searchSpans.mockResolvedValue({ spans: [span('a'), span('b')], total: 2 });
+    api.getSpanAttributeKeys.mockResolvedValue([]);
+  });
+
+  describe('request budget', () => {
+    it('asks for the series with limit 8 and nothing else on the default view', async () => {
+      mount();
+      await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+      const q = api.aggregateSpans.mock.calls[0][0];
+      expect(q.series).toBe(true);
+      expect(q.limit).toBe(8);
+      expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 0 });
+    });
+
+    it('asks for the table with limit 20 and no series', async () => {
+      mount('&viz=table');
+      await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+      const q = api.aggregateSpans.mock.calls[0][0];
+      expect(q.series).toBeUndefined();
+      expect(q.limit).toBe(20);
+    });
+
+    it('a change of view table to series refetches the aggregate only, and back again is free', async () => {
+      const m = mount('&viz=table&gb=service');
+      await waitFor(() => expect(screen.getByText('api')).toBeInTheDocument());
+      await m.change({ viz: 'series' });
+      await waitFor(() => expect(calls().aggregate).toBe(2));
+      expect(api.aggregateSpans.mock.calls[1][0].series).toBe(true);
+      await m.change({ viz: 'table' });
+      await settle();
+      expect(calls()).toEqual({ aggregate: 2, heatmap: 0, list: 0 });
+    });
+
+    it('a change of measure refetches the aggregate and not the heatmap or the list', async () => {
+      const m = mount('&viz=table&spans=1');
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 }));
+      await m.change({ measure: 'p95' });
+      await waitFor(() => expect(calls().aggregate).toBe(2));
+      await settle();
+      expect(calls()).toEqual({ aggregate: 2, heatmap: 0, list: 1 });
+      expect(api.aggregateSpans.mock.calls[1][0].orderBy).toBe('p95Ms');
+    });
+
+    it('a change of group by refetches the aggregate', async () => {
+      const m = mount('&viz=table');
+      await waitFor(() => expect(calls().aggregate).toBe(1));
+      await m.change({ groupBy: ['service'] });
+      await waitFor(() => expect(calls().aggregate).toBe(2));
+      expect(api.aggregateSpans.mock.calls[1][0].groupBy).toEqual(['service']);
+    });
+
+    it('a duration filter refetches the aggregate and the list', async () => {
+      const m = mount('&viz=table&spans=1');
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 }));
+      await m.change({ minDuration: 50 });
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 2, heatmap: 0, list: 2 }));
+    });
+
+    it('a duration filter refetches the heatmap and the list', async () => {
+      const m = mount('&viz=heatmap&spans=1');
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 0, heatmap: 1, list: 1 }));
+      await m.change({ minDuration: 50 });
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 0, heatmap: 2, list: 2 }));
+    });
+
+    it('opening or changing the peek refetches nothing', async () => {
+      const m = mount('&viz=table&spans=1');
+      await waitFor(() => expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 }));
+      await m.list.patch({ peek: 'trace-a', spanId: 'a', page: 1 });
+      await m.list.patch({ peek: 'trace-b', spanId: 'b', page: 1 });
+      await settle();
+      expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 });
+    });
+
+    it('does not carry the Operations scope into the requests', async () => {
+      mount('&viz=table&opService=billing');
+      await waitFor(() => expect(calls().aggregate).toBe(1));
+      expect(JSON.stringify(api.aggregateSpans.mock.calls[0][0])).not.toContain('billing');
+    });
+  });
+
+  describe('stale and failing requests', () => {
+    it('a slow answer never overwrites a newer one', async () => {
+      const first = deferred<any>();
+      api.aggregateSpans.mockReturnValueOnce(first.promise);
+      const m = mount('&viz=table&gb=service');
+      await waitFor(() => expect(calls().aggregate).toBe(1));
+      api.aggregateSpans.mockResolvedValueOnce(aggregate({ groups: [{ ...aggregate().groups[0], values: ['newer'] }] }));
+      await m.change({ minDuration: 5 });
+      await waitFor(() => expect(screen.getByText('newer')).toBeInTheDocument());
+      first.resolve(aggregate({ groups: [{ ...aggregate().groups[0], values: ['older'] }] }));
+      await settle();
+      expect(screen.queryByText('older')).toBeNull();
+      expect(screen.getByText('newer')).toBeInTheDocument();
+    });
+
+    it('a timeout shows the API message with a retry in that area only', async () => {
+      const err = Object.assign(new Error('This query took too long. Narrow the time range or remove the group-by.'), {
+        timedOut: true,
+      });
+      api.searchSpans.mockRejectedValue(err);
+      mount('&viz=table&gb=service&spans=1');
+      await waitFor(() => expect(screen.getByText(/took too long/)).toBeInTheDocument());
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByText('api')).toBeInTheDocument();
+      api.searchSpans.mockResolvedValue({ spans: [span('a')], total: 1 });
+      await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(screen.getByText('GET /a')).toBeInTheDocument());
+      expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 2 });
+    });
+  });
+
+  describe('range limits', () => {
+    it('does not ask for an attribute group by over 7 days and offers a narrower range', async () => {
+      const m = mount('&viz=table&gb=attr:http.route', 8);
+      await waitFor(() => expect(screen.getByText(/at most 7 days/i)).toBeInTheDocument());
+      expect(calls().aggregate).toBe(0);
+      await fireEvent.click(screen.getByRole('button', { name: /last 7 days/i }));
+      expect(m.onSetRange).toHaveBeenCalledTimes(1);
+      const [from, end] = m.onSetRange.mock.calls[0];
+      expect(end.getTime()).toBe(to.getTime());
+      expect(from.getTime()).toBe(to.getTime() - 7 * DAY);
+    });
+
+    it('allows 8 days without an attribute group by', async () => {
+      mount('&viz=table&gb=service', 8);
+      await waitFor(() => expect(calls().aggregate).toBe(1));
+    });
+
+    it('asks for nothing over 31 days, for any area', async () => {
+      mount('&viz=heatmap&spans=1', 32);
+      await waitFor(() => expect(screen.getAllByText(/at most 31 days/i).length).toBeGreaterThan(0));
+      expect(calls()).toEqual({ aggregate: 0, heatmap: 0, list: 0 });
+      expect(screen.getAllByRole('button', { name: /last 31 days/i }).length).toBeGreaterThan(0);
+    });
+
+    it('sends the request once the range is narrowed', async () => {
+      const m = mount('&viz=table&gb=attr:http.route', 8);
+      await waitFor(() => expect(screen.getByText(/at most 7 days/i)).toBeInTheDocument());
+      await m.setRange(7);
+      await waitFor(() => expect(calls().aggregate).toBe(1));
+    });
+  });
+
+  describe('heatmap and spans', () => {
+    it('a drag sets the range once, patches the durations and opens the list', async () => {
+      const m = mount('&viz=heatmap');
+      await waitFor(() => expect(handlers.brushSelected).toBeTypeOf('function'));
+      handlers.brushSelected({ batch: [{ areas: [{ coordRange: [[2, 4], [3, 5]] }] }] });
+      await waitFor(() => expect(m.onSetRange).toHaveBeenCalledTimes(1));
+      expect(m.list.patch).toHaveBeenCalledWith({ minDuration: 6, maxDuration: 50, spansOpen: true });
+      await waitFor(() => expect(calls().list).toBe(1));
+    });
+
+    it('a click on a span row opens the peek on that span', async () => {
+      const m = mount('&viz=table&spans=1');
+      const row = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('[data-span-id="b"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      await fireEvent.click(row);
+      expect(m.onPeek).toHaveBeenCalledWith('trace-b', 'b');
+    });
+
+    it('view spans of a group filters to it and opens the list', async () => {
+      const m = mount('&viz=table&gb=service');
+      const view = await screen.findByRole('button', { name: /view spans/i });
+      await fireEvent.click(view);
+      expect(m.list.patch).toHaveBeenCalledWith({ services: ['api'], spansOpen: true });
+    });
+
+    it('the Hide spans button closes the list', async () => {
+      const m = mount('&viz=table&spans=1');
+      await fireEvent.click(await screen.findByRole('button', { name: /hide spans/i }));
+      expect(m.list.patch).toHaveBeenCalledWith({ spansOpen: false });
+    });
+  });
+
+  describe('copy', () => {
+    it('hints at approximate percentiles', async () => {
+      api.aggregateSpans.mockResolvedValue(aggregate({ percentiles: 'approximate' }));
+      mount('&measure=p95');
+      expect(await screen.findByText(/percentiles are approximate/i)).toBeInTheDocument();
+    });
+
+    it('says so when the project has no spans', async () => {
+      api.aggregateSpans.mockResolvedValue(aggregate({ groups: [], totalGroups: 0 }));
+      mount('&viz=table');
+      expect(await screen.findByText('No spans in this range')).toBeInTheDocument();
+    });
+
+    it('labels a service filter as a span service with a chip that removes it', async () => {
+      const m = mount('&viz=table&service=api');
+      const chip = await screen.findByText('Span service: api');
+      expect(chip).toBeInTheDocument();
+      await fireEvent.click(screen.getByRole('button', { name: 'Remove Span service: api' }));
+      expect(m.list.patch).toHaveBeenCalledWith({ services: [] });
+    });
+
+    it('keeps the controls to the point: no trace id box, a Span service chip, three views', async () => {
+      mount('&viz=table');
+      expect(screen.queryByLabelText('Trace id')).toBeNull();
+      const group = screen.getByRole('group', { name: 'View' });
+      expect(within(group).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([
+        'Series',
+        'Table',
+        'Heatmap',
+      ]);
+    });
+
+    it('changes the measure from the select', async () => {
+      const m = mount('&viz=table');
+      await chooseSelectOption(screen.getByRole('combobox', { name: 'Measure' }), 'p99');
+      expect(m.list.patch).toHaveBeenCalledWith({ measure: 'p99' });
+    });
+  });
+});
