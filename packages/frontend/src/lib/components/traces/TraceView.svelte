@@ -79,7 +79,7 @@
     spans = [];
     errorGroups = [];
     total = 0;
-    viewState.select(null);
+    viewState.reset();
     try {
       const [traceData, spanData] = await Promise.all([
         tracesAPI.getTrace(id, pid),

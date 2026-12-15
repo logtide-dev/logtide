@@ -354,6 +354,17 @@ export function createTraceViewState(input: TraceViewStateInput) {
     jump(errorIds, errorIndexFrom(-1));
   }
 
+  /** Drop everything tied to one trace (zoom, selection, tree, search). Preferences and pins stay. */
+  function reset(): void {
+    requestedWindow = null;
+    selectedSpanId = null;
+    collapsed = new Set();
+    expandedMerges = new Set();
+    query = '';
+    matchIndex = -1;
+    serviceFilter = null;
+  }
+
   // ---- persistence ----
   function setDock(value: TraceDock): void {
     dock = value;
@@ -410,7 +421,7 @@ export function createTraceViewState(input: TraceViewStateInput) {
     zoomTo, zoomBy, pan, fit,
     select, toggle, expandAll, collapseAll, expandLevel, collapseLevel,
     setQuery, nextMatch, prevMatch, nextError, prevError, reveal,
-    togglePin,
+    togglePin, reset,
   };
 }
 

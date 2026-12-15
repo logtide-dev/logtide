@@ -23,6 +23,8 @@
   const ROW_HEIGHT = 26;
   const FALLBACK_VIEWPORT = 600;
   const DRAG_MIN_PX = 4;
+  /** The `py-1` above the first row. */
+  const ROWS_PAD_TOP = 4;
   const KINDS = ['INTERNAL', 'SERVER', 'CLIENT', 'PRODUCER', 'CONSUMER'];
 
   let scroller = $state<HTMLElement | null>(null);
@@ -33,6 +35,7 @@
   let focusedIndex = $state(-1);
   let drag = $state<{ a: number; b: number } | null>(null);
   let suppressClick = false;
+  let cancelDrag: (() => void) | null = null;
 
   const rows = $derived(view.rows);
   const win = $derived(view.window);
@@ -126,7 +129,6 @@
   }
 
   function onScroll() {
-    measure();
     if (scroller) scrollTop = scroller.scrollTop;
   }
 
@@ -134,7 +136,8 @@
     if (!scroller) return;
     measure();
     const vh = viewportHeight > 0 ? viewportHeight : FALLBACK_VIEWPORT;
-    const top = revealScrollTop(index, ROW_HEIGHT, vh, scrollTop);
+    // Rows start ROWS_PAD_TOP below the content origin: shift into row coordinates and back.
+    const top = revealScrollTop(index, ROW_HEIGHT, vh, scrollTop - ROWS_PAD_TOP) + ROWS_PAD_TOP;
     if (top !== scrollTop) {
       scroller.scrollTop = top;
       scrollTop = top;
@@ -180,12 +183,15 @@
       window.removeEventListener('resize', onResize);
       observer?.disconnect();
       scroller?.removeEventListener('wheel', onWheel);
+      cancelDrag?.();
     };
   });
 
   // ---- pointer ----
   function onLanePointerDown(e: PointerEvent) {
-    if (e.button !== 0) return;
+    // Touch keeps native scrolling; zooming by drag is for mouse and pen.
+    if (e.button !== 0 || (e.pointerType !== 'mouse' && e.pointerType !== 'pen')) return;
+    cancelDrag?.();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     if (rect.width <= 0) return;
     const frac = (x: number) => Math.min(1, Math.max(0, (x - rect.left) / rect.width));
@@ -195,12 +201,17 @@
     const move = (ev: PointerEvent) => {
       if (drag) drag = { a: drag.a, b: frac(ev.clientX) };
     };
-    const up = (ev: PointerEvent) => {
+    const stop = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      drag = null;
+      cancelDrag = null;
+    };
+    const up = (ev: PointerEvent) => {
       const a = frac(startX);
       const b = frac(ev.clientX);
-      drag = null;
+      stop();
       if (Math.abs(b - a) * rect.width < DRAG_MIN_PX) return;
       const { from, to } = view.window;
       const width = to - from;
@@ -208,8 +219,11 @@
       suppressClick = true;
       setTimeout(() => (suppressClick = false), 0);
     };
+    const cancel = () => stop();
+    cancelDrag = stop;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
   }
 
   function zoomToRow(row: DisplayRow) {
@@ -223,7 +237,8 @@
       view.reveal(row.merged[0].span_id);
       return;
     }
-    view.select(view.selectedSpanId === row.node.span_id ? null : row.node.span_id);
+    // Always select: a double click fires two clicks and must not toggle. Escape deselects.
+    view.select(row.node.span_id);
   }
 
   function parentIndex(index: number): number {
@@ -243,6 +258,12 @@
       case ' ':
         e.preventDefault();
         activate(row);
+        break;
+      case 'Escape':
+        if (view.selectedSpanId !== null) {
+          e.preventDefault();
+          view.select(null);
+        }
         break;
       case 'ArrowDown':
         e.preventDefault();
@@ -272,13 +293,16 @@
   }
 
   const tabbableIndex = $derived.by(() => {
-    if (focusedIndex >= 0 && focusedIndex < rows.length) return focusedIndex;
-    const sel = view.selectedSpanId;
-    if (sel) {
-      const at = rows.findIndex((r) => r.node.span_id === sel);
-      if (at >= 0) return at;
+    let index = windowed.start;
+    if (focusedIndex >= 0 && focusedIndex < rows.length) {
+      index = focusedIndex;
+    } else {
+      const sel = view.selectedSpanId;
+      const at = sel ? rows.findIndex((r) => r.node.span_id === sel) : -1;
+      if (at >= 0) index = at;
     }
-    return windowed.start;
+    // Keep a rendered row tabbable so Tab always has an entry point.
+    return index >= windowed.start && index < windowed.end ? index : windowed.start;
   });
 </script>
 
@@ -286,7 +310,7 @@
 <div
   bind:this={scroller}
   data-testid="waterfall-scroll"
-  class="relative max-h-[calc(100dvh-14rem)] min-h-[320px] overflow-auto"
+  class="relative max-h-[calc(100dvh-14rem)] min-h-[320px] overflow-auto {drag ? 'select-none' : ''}"
   onscroll={onScroll}
 >
   <div class="text-xs max-md:min-w-[640px]">

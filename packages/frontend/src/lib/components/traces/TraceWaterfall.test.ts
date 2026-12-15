@@ -129,11 +129,15 @@ describe('TraceWaterfall', () => {
     expect(bar.getAttribute('style')).toContain('--destructive');
   });
 
-  it('Enter and Space select a row, a click toggles the selection', async () => {
+  it('Enter and Space select, a click keeps the selection and Escape clears it', async () => {
     const { state } = setup([span('a', null, 0, 500)]);
     await fireEvent.keyDown(rowFor('a'), { key: 'Enter' });
     expect(state.selectedSpanId).toBe('a');
     await fireEvent.click(rowFor('a'));
+    await fireEvent.click(rowFor('a'));
+    expect(state.selectedSpanId).toBe('a');
+    expect(rowFor('a')).toHaveAttribute('aria-pressed', 'true');
+    await fireEvent.keyDown(rowFor('a'), { key: 'Escape' });
     expect(state.selectedSpanId).toBeNull();
     await fireEvent.keyDown(rowFor('a'), { key: ' ' });
     expect(state.selectedSpanId).toBe('a');
@@ -210,5 +214,60 @@ describe('TraceWaterfall', () => {
     await fireEvent.dblClick(bars[1]);
     expect(state.window.from).toBeCloseTo(200);
     expect(state.window.to).toBeCloseTo(300);
+  });
+
+  describe('pointer drag', () => {
+    function lane() {
+      const el = document.querySelector('[data-span-row] .cursor-crosshair') as HTMLElement;
+      el.getBoundingClientRect = () => ({ left: 0, right: 400, width: 400, top: 0, bottom: 26, height: 26, x: 0, y: 0, toJSON() {} }) as DOMRect;
+      return el;
+    }
+    const ptr = (type: string, init: Record<string, unknown>) =>
+      new MouseEvent(type, { bubbles: true, button: 0, ...init }) as unknown as PointerEvent;
+
+    it('drops the selection overlay on pointercancel without zooming', async () => {
+      const { state } = setup([span('a', null, 0, 1000)]);
+      const el = lane();
+      const down = ptr('pointerdown', { clientX: 40 });
+      Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+      await fireEvent(el, down);
+      await fireEvent(window, ptr('pointermove', { clientX: 200 }));
+      expect(screen.queryByTestId('zoom-selection')).not.toBeNull();
+      await fireEvent(window, new Event('pointercancel'));
+      expect(screen.queryByTestId('zoom-selection')).toBeNull();
+      await fireEvent(window, ptr('pointerup', { clientX: 300 }));
+      expect(state.window).toEqual({ from: 0, to: 1000 });
+    });
+
+    it('does not start a drag for touch', async () => {
+      setup([span('a', null, 0, 1000)]);
+      const down = ptr('pointerdown', { clientX: 40 });
+      Object.defineProperty(down, 'pointerType', { value: 'touch' });
+      await fireEvent(lane(), down);
+      expect(screen.queryByTestId('zoom-selection')).toBeNull();
+    });
+
+    it('zooms on a mouse drag release', async () => {
+      const { state } = setup([span('a', null, 0, 1000)]);
+      const down = ptr('pointerdown', { clientX: 40 });
+      Object.defineProperty(down, 'pointerType', { value: 'mouse' });
+      await fireEvent(lane(), down);
+      await fireEvent(window, ptr('pointerup', { clientX: 200 }));
+      expect(state.window.from).toBeCloseTo(100);
+      expect(state.window.to).toBeCloseTo(500);
+    });
+  });
+
+  it('keeps a rendered row tabbable when the focused row scrolled out of the window', async () => {
+    const spans = [span('root', null, 0, 5000)];
+    for (let i = 0; i < 300; i++) spans.push(span(`c${i}`, 'root', i, 1, { operation_name: `op-${i}` }));
+    setup(spans);
+    rowEls()[2].focus();
+    const scroller = screen.getByTestId('waterfall-scroll');
+    scroller.scrollTop = 26 * 200;
+    await fireEvent.scroll(scroller);
+    await new Promise((r) => setTimeout(r, 0));
+    const tabbable = rowEls().filter((r) => r.tabIndex === 0);
+    expect(tabbable).toHaveLength(1);
   });
 });

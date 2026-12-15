@@ -310,3 +310,26 @@ describe('truncation', () => {
     expect(make(few, { total: 50 }).total).toBe(50);
   });
 });
+
+describe('reset', () => {
+  it('clears per trace state and keeps preferences and pins', () => {
+    const s = make([sp('r', null, 1000, 2000), sp('c', 'r', 1100, 1200)]);
+    s.zoomTo(100, 200);
+    s.select('c');
+    s.toggle('r');
+    s.setQuery('op');
+    s.serviceFilter = 'svc';
+    s.criticalPathOn = true;
+    s.togglePin('http.route');
+    s.reset();
+    expect(s.window).toEqual({ from: 0, to: 1000 });
+    expect(s.selectedSpanId).toBeNull();
+    expect(s.collapsed.size).toBe(0);
+    expect(s.expandedMerges.size).toBe(0);
+    expect(s.query).toBe('');
+    expect(s.matchIndex).toBe(-1);
+    expect(s.serviceFilter).toBeNull();
+    expect(s.criticalPathOn).toBe(true);
+    expect(s.pinned).toEqual(['http.route']);
+  });
+});
