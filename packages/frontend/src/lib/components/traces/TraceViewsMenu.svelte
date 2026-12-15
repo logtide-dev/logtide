@@ -352,6 +352,9 @@
   initialVisibility={dialogMode === 'rename' ? (renameTarget?.visibility ?? 'private') : 'private'}
   showVisibility={dialogMode === 'create' || (renameTarget !== null && isMine(renameTarget))}
   {busy}
+  createTitle="Save view"
+  renameTitle="Rename view"
+  createDescription="Saves the current filters, sort, tab and time range."
   onSubmit={submitDialog}
 />
 

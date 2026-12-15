@@ -15,7 +15,7 @@ import TraceViewsMenu from './TraceViewsMenu.svelte';
 import { toastStore } from '$lib/stores/toast';
 import type { SavedTraceView, TraceViewState } from '$lib/api/saved-searches';
 
-const CURRENT: TraceViewState = { service: 'checkout', status: 'errors', sortBy: 'duration', range: '24h' };
+const CURRENT: TraceViewState = { services: ['checkout'], status: 'errors', sortBy: 'duration', range: '24h' };
 
 function view(overrides: Partial<SavedTraceView>): SavedTraceView {
   return {
@@ -26,7 +26,7 @@ function view(overrides: Partial<SavedTraceView>): SavedTraceView {
     name: 'Slow checkout',
     visibility: 'organization',
     kind: 'traces',
-    state: { service: 'checkout', range: '24h' },
+    state: { services: ['checkout'], range: '24h' },
     canEdit: true,
     createdAt: '2026-12-10T10:00:00.000Z',
     updatedAt: '2026-12-10T10:00:00.000Z',
@@ -38,7 +38,8 @@ const MINE = view({});
 const MINE_PRIVATE = view({ id: 'v2', name: 'Errors only', visibility: 'private', state: { status: 'errors' } });
 const THEIRS = view({ id: 'v3', name: 'Payments', createdBy: 'u2', createdByName: 'Grace', canEdit: false });
 const SAME_AS_PAGE = view({ id: 'v4', name: 'Same as page', state: CURRENT });
-const ALL = [THEIRS, MINE, MINE_PRIVATE, SAME_AS_PAGE];
+const TWO = view({ id: 'v5', name: 'Two services', state: { services: ['checkout', 'cart'] } });
+const ALL = [THEIRS, MINE, MINE_PRIVATE, SAME_AS_PAGE, TWO];
 
 function setup(props: Partial<{ openViewId: string | null; currentState: TraceViewState }> = {}) {
   const onOpen = vi.fn();
@@ -109,6 +110,7 @@ describe('TraceViewsMenu', () => {
     await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'Save current view' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Save view' })).toBeInTheDocument();
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'Fresh' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(created));
@@ -170,6 +172,15 @@ describe('TraceViewsMenu', () => {
     expect(screen.queryByRole('button', { name: 'Save as new' })).toBeNull();
   });
 
+  it('is not edited with two services saved, edited once one is removed', async () => {
+    const utils = setup({ openViewId: 'v5', currentState: { services: ['cart', 'checkout'] } });
+    await waitFor(() => expect(api.listViews).toHaveBeenCalled());
+    await tick();
+    expect(screen.queryByText('Edited')).toBeNull();
+    await utils.rerender({ currentState: { services: ['cart'] } });
+    expect(await screen.findByText('Edited')).toBeInTheDocument();
+  });
+
   it('hides Update for a view the user cannot edit', async () => {
     setup({ openViewId: 'v3' });
     expect(await screen.findByText('Edited')).toBeInTheDocument();
@@ -212,6 +223,7 @@ describe('TraceViewsMenu', () => {
     await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'Rename Slow checkout' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Rename view' })).toBeInTheDocument();
     await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'Renamed' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Rename' }));
     await waitFor(() => expect(api.updateView).toHaveBeenCalledWith('v1', 'org-1', { name: 'Renamed', visibility: 'organization' }));
