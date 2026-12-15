@@ -77,7 +77,7 @@
       ]);
       if (!isCurrent()) return;
       trace = traceData;
-      spans = spanData ?? [];
+      spans = spanData?.spans ?? [];
     } catch (e) {
       if (!isCurrent()) return;
       loadError = e instanceof Error && e.message ? e.message : 'Failed to load trace';

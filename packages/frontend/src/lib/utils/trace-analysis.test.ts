@@ -34,6 +34,8 @@ function sp(
     events: null,
     links: null,
     resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
     ...extra,
   };
 }

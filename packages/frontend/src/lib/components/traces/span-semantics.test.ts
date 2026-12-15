@@ -19,6 +19,8 @@ function span(attributes: Record<string, unknown> | null): SpanRecord {
     events: null,
     links: null,
     resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
   };
 }
 

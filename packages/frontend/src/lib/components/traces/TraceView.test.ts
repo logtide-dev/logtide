@@ -53,6 +53,8 @@ function makeSpan(id: string, traceId: string, op: string) {
     events: null,
     links: null,
     resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
   };
 }
 
@@ -68,7 +70,7 @@ function deferred<T>() {
 
 function mockTrace(id: string, op: string) {
   api.getTrace.mockResolvedValueOnce(makeTrace(id, op));
-  api.getTraceSpans.mockResolvedValueOnce([makeSpan(`s-${id}`, id, op)]);
+  api.getTraceSpans.mockResolvedValueOnce({ spans: [makeSpan(`s-${id}`, id, op)], total: 1 });
 }
 
 beforeEach(() => {
@@ -109,7 +111,7 @@ describe('TraceView', () => {
     expect((await screen.findAllByText('new-op')).length).toBeGreaterThan(0);
 
     slowTrace.resolve(makeTrace('old', 'old-op'));
-    slowSpans.resolve([makeSpan('s-old', 'old', 'old-op')]);
+    slowSpans.resolve({ spans: [makeSpan('s-old', 'old', 'old-op')], total: 1 });
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('old-op')).toBeNull();
   });

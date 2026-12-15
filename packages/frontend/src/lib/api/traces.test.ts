@@ -65,6 +65,30 @@ describe('TracesAPI', () => {
     expect(params().get('sortOrder')).toBe('asc');
   });
 
+  it('getOperations sends operation and kinds=all only when given', async () => {
+    result = { ok: true, json: async () => ({ operations: [] }) };
+    await api.getOperations({ projectId: 'p1', operation: 'GET /a b', kinds: 'all' });
+    expect(params().get('operation')).toBe('GET /a b');
+    expect(params().get('kinds')).toBe('all');
+
+    await api.getOperations({ projectId: 'p1', operation: '' });
+    expect(params().has('operation')).toBe(false);
+    expect(params().has('kinds')).toBe(false);
+  });
+
+  it('getTraceSpans returns spans with the total', async () => {
+    result = { ok: true, json: async () => ({ spans: [{ span_id: 'a' }], total: 12000 }) };
+    const out = await api.getTraceSpans('t1', 'p1');
+    expect(out).toEqual({ spans: [{ span_id: 'a' }], total: 12000 });
+    expect(capturedUrl).toContain('/api/v1/traces/t1/spans?');
+    expect(params().get('projectId')).toBe('p1');
+  });
+
+  it('getTraceSpans falls back to the span count when the total is missing', async () => {
+    result = { ok: true, json: async () => ({ spans: [{ span_id: 'a' }, { span_id: 'b' }] }) };
+    expect((await api.getTraceSpans('t1', 'p1')).total).toBe(2);
+  });
+
   it('getOperations builds the query string and returns the operations array', async () => {
     const rows = [
       {

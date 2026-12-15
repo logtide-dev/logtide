@@ -27,6 +27,8 @@ function makeSpan(
     events: null,
     links: null,
     resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
     ...overrides,
   };
 }

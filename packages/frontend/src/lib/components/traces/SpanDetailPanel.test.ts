@@ -25,6 +25,8 @@ function span(over: Record<string, unknown> = {}): any {
     status_message: null,
     attributes: { 'http.method': 'GET' },
     resource_attributes: { 'service.version': '1.2' },
+    scope_name: null,
+    scope_version: null,
     events: [
       {
         name: 'exception',

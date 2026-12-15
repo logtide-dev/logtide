@@ -31,6 +31,8 @@ export interface SpanRecord {
   events: Array<Record<string, unknown>> | null;
   links: Array<Record<string, unknown>> | null;
   resource_attributes: Record<string, unknown> | null;
+  scope_name: string | null;
+  scope_version: string | null;
 }
 
 export interface TracesResponse {
@@ -214,7 +216,10 @@ export class TracesAPI {
     return response.json();
   }
 
-  async getTraceSpans(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getTraceSpans(
+    traceId: string,
+    projectId: string
+  ): Promise<{ spans: SpanRecord[]; total: number }> {
     const params = new URLSearchParams();
     params.append('projectId', projectId);
 
@@ -230,7 +235,8 @@ export class TracesAPI {
     }
 
     const data = await response.json();
-    return data.spans;
+    const spans: SpanRecord[] = data.spans ?? [];
+    return { spans, total: typeof data.total === 'number' ? data.total : spans.length };
   }
 
   async getServices(projectId: string): Promise<string[]> {
@@ -285,6 +291,10 @@ export class TracesAPI {
     from?: string;
     to?: string;
     limit?: number;
+    /** Exact operation name match. */
+    operation?: string;
+    /** `all` lists every span kind, not only entry spans. */
+    kinds?: 'all';
   }): Promise<OperationRow[]> {
     const query = new URLSearchParams();
     query.append('projectId', params.projectId);
@@ -292,6 +302,8 @@ export class TracesAPI {
     if (params.from) query.append('from', params.from);
     if (params.to) query.append('to', params.to);
     if (params.limit) query.append('limit', params.limit.toString());
+    if (params.operation) query.append('operation', params.operation);
+    if (params.kinds === 'all') query.append('kinds', 'all');
 
     const response = await fetch(`${getApiBaseUrl()}/traces/operations?${query.toString()}`, {
       method: 'GET',

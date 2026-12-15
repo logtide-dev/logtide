@@ -240,12 +240,14 @@ describe('TraceView on a phone', () => {
       events: null,
       links: null,
       resource_attributes: null,
+      scope_name: null,
+      scope_version: null,
     };
   }
 
   it('opens the span details as a full screen sheet', async () => {
     api.getTrace.mockResolvedValue(trace('t1'));
-    api.getTraceSpans.mockResolvedValue([span('s1', 'checkout')]);
+    api.getTraceSpans.mockResolvedValue({ spans: [span('s1', 'checkout')], total: 1 });
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     expect(await screen.findByTestId('waterfall-scroll')).toBeInTheDocument();
     expect(screen.getByTestId('trace-summary')).toBeInTheDocument();
@@ -257,7 +259,7 @@ describe('TraceView on a phone', () => {
   it('keeps the inline panel on desktop', async () => {
     phone(false);
     api.getTrace.mockResolvedValue(trace('t1'));
-    api.getTraceSpans.mockResolvedValue([span('s1', 'checkout')]);
+    api.getTraceSpans.mockResolvedValue({ spans: [span('s1', 'checkout')], total: 1 });
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     await fireEvent.click(await screen.findByRole('button', { name: /api: checkout/ }));
     expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
