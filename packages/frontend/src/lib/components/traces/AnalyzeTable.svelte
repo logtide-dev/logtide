@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Ban from '@lucide/svelte/icons/ban';
   import List from '@lucide/svelte/icons/list';
@@ -95,13 +94,16 @@
   const NUMBER_CLASS = 'w-px whitespace-nowrap text-right tabular-nums';
   const TEXT_CLASS = 'w-full max-w-0 min-w-[7rem]';
 
-  const measureCells: Record<MeasureId, Snippet<[SpanAggregateGroup]>> = {
-    count: cCount,
-    errorRate: cErrorRate,
-    avg: cAvg,
-    p50: cP50,
-    p95: cP95,
-    p99: cP99,
+  // Snippets declared in this template are typed by the compiler's own Snippet; the column type wants the public one.
+  const asCell = (snippet: unknown) => snippet as DataTableColumn<SpanAggregateGroup>['cell'];
+
+  const measureCells: Record<MeasureId, DataTableColumn<SpanAggregateGroup>['cell']> = {
+    count: asCell(cCount),
+    errorRate: asCell(cErrorRate),
+    avg: asCell(cAvg),
+    p50: asCell(cP50),
+    p95: asCell(cP95),
+    p99: asCell(cP99),
   };
 
   const columns = $derived<DataTableColumn<SpanAggregateGroup>[]>([
@@ -110,7 +112,7 @@
       header: groupLabel(dim),
       sortable: true,
       class: TEXT_CLASS,
-      cell: i === 0 ? dim0Cell : dim1Cell,
+      cell: asCell(i === 0 ? dim0Cell : dim1Cell),
     })),
     ...MEASURES.map((m) => ({
       key: m.id,
@@ -119,7 +121,7 @@
       class: NUMBER_CLASS,
       cell: measureCells[m.id],
     })),
-    { key: 'actions', header: 'Actions', class: 'w-px whitespace-nowrap text-right', cell: actionsCell },
+    { key: 'actions', header: 'Actions', class: 'w-px whitespace-nowrap text-right', cell: asCell(actionsCell) },
   ]);
 
   const footer = $derived.by(() => {
@@ -245,8 +247,8 @@
       rowKey={(g: SpanAggregateGroup) => groupKey(g.values)}
       {loading}
       bind:sort
-      empty={emptyRows}
-      {mobileRow}
+      empty={emptyRows as never}
+      mobileRow={mobileRow as never}
       rowLabel={(g: SpanAggregateGroup) => groupName(g.values)}
       onRowClick={onViewSpans}
     />

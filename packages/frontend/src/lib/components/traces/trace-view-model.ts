@@ -21,7 +21,8 @@ export function viewStateFromPage(filters: TraceUrlFilters, range: TimeRangeValu
   if (filters.attr !== undefined) state.attr = filters.attr;
   if (filters.sortBy !== DEFAULT_TRACE_SORT_BY) state.sortBy = filters.sortBy;
   if (filters.sortOrder !== DEFAULT_TRACE_SORT_ORDER) state.sortOrder = filters.sortOrder;
-  if (filters.tab !== 'traces') state.tab = filters.tab;
+  // Saved views carry the list tabs only; the Analyze tab has its own state.
+  if (filters.tab === 'operations' || filters.tab === 'map') state.tab = filters.tab;
   if (range.kind === 'preset') state.range = range.preset;
   else {
     state.from = range.from;
