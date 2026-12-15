@@ -1224,6 +1224,7 @@ export class TimescaleEngine extends StorageEngine {
       const result = await this.runQuery(native.query as string, native.parameters);
       return operationStatRows(result.rows as OperationStatRow[]);
     };
+    if (normalized.kinds === 'all') return run('all');
     const rows = await run('kinds');
     if (rows.length > 0 || normalized.kinds !== undefined) return rows;
     if (normalized.operationExact !== undefined) {

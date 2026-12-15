@@ -1105,6 +1105,28 @@ describe('Traces APM routes', () => {
       expect(entryOnly.body.operations).toEqual([]);
     });
 
+    it('kinds=all includes spans stored without a kind', async () => {
+      await seedEntrySpan({ service: 'api', operation: 'GET /a', durationMs: 50 });
+      const startTime = new Date(Date.now() - 60_000);
+      await createTestSpan({
+        projectId: context.project.id,
+        organizationId: context.organization.id,
+        parentSpanId: 'aaaaaaaaaaaaaaaa',
+        serviceName: 'api',
+        operationName: 'cache get',
+        startTime,
+        durationMs: 4,
+      });
+
+      const res = await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ operation: 'cache get', service: 'api', kinds: 'all' })
+        .set('x-api-key', apiKey)
+        .expect(200);
+      expect(res.body.operations.map((o: any) => o.operation)).toEqual(['cache get']);
+      expect(res.body.operations[0].count).toBe(1);
+    });
+
     it('returns 400 for an operation longer than 500 characters or an unknown kinds value', async () => {
       await request(app.server)
         .get('/api/v1/traces/operations')

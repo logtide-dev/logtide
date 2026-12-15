@@ -175,8 +175,8 @@ export function traceMatchPipeline(params: TraceQueryParams, sort: Document, off
 // empty, the root spans of the same scope. The latency histogram decides the
 // mode on the project and service scope, then filters by operation.
 
-/** `'kinds'` selects entry spans by kind, `'root'` the root spans (the fallback). */
-export type EntryMode = 'kinds' | 'root';
+/** `'kinds'` selects entry spans by kind, `'root'` the root spans (the fallback), `'all'` every span (`kinds: 'all'`). */
+export type EntryMode = 'kinds' | 'root' | 'all';
 
 /** `'native'` uses `$percentile` (MongoDB 7.0+); `'buckets'` derives percentiles from latency buckets. */
 export type PercentileStrategy = 'native' | 'buckets';
@@ -195,7 +195,7 @@ export function entrySpanMatch(scope: EntryScope, mode: EntryMode, kinds: readon
   const match: Document = { project_id: scope.projectId, time: { $gte: scope.from, $lte: scope.to } };
   if (scope.service !== undefined) match.service_name = scope.service;
   if (mode === 'kinds') match.kind = { $in: [...kinds] };
-  else match.parent_span_id = { $in: [null, ''] };
+  else if (mode === 'root') match.parent_span_id = { $in: [null, ''] };
   return match;
 }
 
@@ -221,7 +221,7 @@ export function operationStatsPipeline(
   mode: EntryMode,
   strategy: PercentileStrategy,
 ): Document[] {
-  const match = entrySpanMatch(params, mode, params.kinds ?? DEFAULT_OPERATION_KINDS);
+  const match = entrySpanMatch(params, mode, Array.isArray(params.kinds) ? params.kinds : DEFAULT_OPERATION_KINDS);
   if (params.operationExact !== undefined) match.operation_name = params.operationExact;
   if (strategy === 'native') {
     return [

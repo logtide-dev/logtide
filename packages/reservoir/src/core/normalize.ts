@@ -185,14 +185,14 @@ export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(pa
   };
 }
 
-/** Operation stats: `limit` defaulted and clamped; `kinds` stays undefined when omitted, must be non-empty otherwise. */
+/** Operation stats: `limit` defaulted and clamped; `kinds` stays undefined when omitted, is `'all'` or a non-empty list otherwise. */
 export function normalizeOperationStatsParams<T extends OperationStatsParams>(params: T): T {
   assertTimeRange(params.from, params.to);
   const out: T = {
     ...params,
     limit: clampLimit(params.limit, OPERATION_STATS_DEFAULT_LIMIT, OPERATION_STATS_MAX_LIMIT, 'limit'),
   };
-  if (params.kinds !== undefined) {
+  if (params.kinds !== undefined && params.kinds !== 'all') {
     if (!Array.isArray(params.kinds) || params.kinds.length === 0) {
       throw new RangeError('kinds must list at least one span kind (omit it for the default entry spans)');
     }

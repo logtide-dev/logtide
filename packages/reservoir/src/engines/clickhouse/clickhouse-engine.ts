@@ -1324,6 +1324,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const scope = normalizeEntryParams(params);
+    if (scope.allKinds) return assembleOperationStats(await this.runNative(operationStatsSql(scope, 'all'), 'operation-stats'));
     let rows = await this.runNative(operationStatsSql(scope, 'kinds'), 'operation-stats');
     // No row means no span of the entry kinds in scope: fall back to the
     // root spans unless the kinds were explicit (Wave D ruling C1).
@@ -1331,7 +1332,7 @@ export class ClickHouseEngine extends StorageEngine {
       // An operation filter does not change which spans are the entry spans:
       // entry spans in scope with none for this operation is an empty answer.
       if (scope.operationExact !== undefined && (await this.hasRows(entryProbeSql(scope)))) return [];
-      rows =await this.runNative(operationStatsSql(scope, 'root'), 'operation-stats');
+      rows = await this.runNative(operationStatsSql(scope, 'root'), 'operation-stats');
     }
     return assembleOperationStats(rows);
   }

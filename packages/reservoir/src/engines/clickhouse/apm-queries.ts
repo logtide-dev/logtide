@@ -251,8 +251,8 @@ export function spanTimeseriesSql(params: SpanTimeseriesParams): NativeQuery {
 // Entry spans: operation stats and latency histogram (plan S10, S11)
 // ----------------------------------------------------------------------------
 
-/** How entry spans are selected: by kind, or the root spans of the scope. */
-export type EntryMode = 'kinds' | 'root';
+/** How entry spans are selected: by kind, the root spans of the scope, or every span (`kinds: 'all'`). */
+export type EntryMode = 'kinds' | 'root' | 'all';
 
 /** Validated scope of getOperationStats and getLatencyHistogram. */
 export interface EntryScope {
@@ -267,6 +267,8 @@ export interface EntryScope {
   kinds: SpanKind[];
   /** Explicit kinds never fall back to root spans. */
   kindsExplicit: boolean;
+  /** `kinds: 'all'`: no kind predicate at all, no fallback. */
+  allKinds: boolean;
   limit: number;
 }
 
@@ -283,8 +285,9 @@ export function normalizeEntryParams(params: OperationStatsParams & { operation?
     ...(normalized.service !== undefined ? { service: normalized.service } : {}),
     ...(params.operation !== undefined ? { operation: params.operation } : {}),
     ...(normalized.operationExact !== undefined ? { operationExact: normalized.operationExact } : {}),
-    kinds: normalized.kinds ? [...normalized.kinds] : [...DEFAULT_OPERATION_KINDS],
+    kinds: Array.isArray(normalized.kinds) ? [...normalized.kinds] : [...DEFAULT_OPERATION_KINDS],
     kindsExplicit: normalized.kinds !== undefined,
+    allKinds: normalized.kinds === 'all',
     limit: normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT,
   };
 }
@@ -304,6 +307,7 @@ function entryScopeConditions(scope: EntryScope, queryParams: Record<string, unk
 
 function entryModeCondition(scope: EntryScope, mode: EntryMode, queryParams: Record<string, unknown>): string {
   if (mode === 'root') return "(parent_span_id IS NULL OR parent_span_id = '')";
+  if (mode === 'all') return '1';
   queryParams.p_kinds = [...scope.kinds];
   return 'kind IN {p_kinds:Array(String)}';
 }

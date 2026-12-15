@@ -1219,6 +1219,7 @@ export class MongoDBEngine extends StorageEngine {
         .toArray();
       return assembleOperationStats(rows, strategy, limit);
     };
+    if (normalized.kinds === 'all') return run('all');
     const stats = await run('kinds');
     // Explicit kinds never fall back; default kinds fall back to root spans.
     if (stats.length > 0 || normalized.kinds !== undefined) return stats;

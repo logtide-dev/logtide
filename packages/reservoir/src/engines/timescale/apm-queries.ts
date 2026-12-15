@@ -199,15 +199,15 @@ export function traceOrderSql(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrd
 // population on the project and service scope first and only then filters
 // by operation.
 
-/** `kinds` mode selects entry kinds, `root` mode selects root spans. */
-export type EntryMode = 'kinds' | 'root';
+/** `kinds` mode selects entry kinds, `root` mode selects root spans, `all` every span (`kinds: 'all'`). */
+export type EntryMode = 'kinds' | 'root' | 'all';
 
 interface EntryScope {
   projectId: string;
   service?: string;
   from: Date;
   to: Date;
-  kinds?: SpanKind[];
+  kinds?: SpanKind[] | 'all';
   operationExact?: string;
 }
 
@@ -217,8 +217,8 @@ const ROOT_SPAN_SQL = "(parent_span_id IS NULL OR parent_span_id = '')";
 const NEGATED_LATENCY_BOUNDS: readonly number[] = Object.freeze([...LATENCY_HISTOGRAM_BOUNDS_MS].reverse().map((b) => -b));
 
 /** The entry kinds of a call: `kinds` when given, else DEFAULT_OPERATION_KINDS. */
-export function entryKinds(kinds: SpanKind[] | undefined): SpanKind[] {
-  return kinds !== undefined ? [...kinds] : [...DEFAULT_OPERATION_KINDS];
+export function entryKinds(kinds: SpanKind[] | 'all' | undefined): SpanKind[] {
+  return Array.isArray(kinds) ? [...kinds] : [...DEFAULT_OPERATION_KINDS];
 }
 
 /** Scope plus selection conditions shared by the entry span queries, bound from $1. */
@@ -230,7 +230,8 @@ function entryConditions(p: EntryScope, mode: EntryMode, operation?: string): Sq
   };
   out.conditions.push(`project_id = ${bind(p.projectId)}`, `time >= ${bind(p.from)}`, `time <= ${bind(p.to)}`);
   if (p.service !== undefined) out.conditions.push(`service_name = ${bind(p.service)}`);
-  out.conditions.push(mode === 'kinds' ? `kind = ANY(${bind(entryKinds(p.kinds))})` : ROOT_SPAN_SQL);
+  if (mode === 'kinds') out.conditions.push(`kind = ANY(${bind(entryKinds(p.kinds))})`);
+  else if (mode === 'root') out.conditions.push(ROOT_SPAN_SQL);
   if (operation !== undefined) out.conditions.push(`operation_name = ${bind(operation)}`);
   return out;
 }

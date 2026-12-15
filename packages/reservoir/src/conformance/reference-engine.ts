@@ -704,13 +704,15 @@ export class ReferenceEngine {
   /**
    * Entry spans of the project (and service) in range: kinds in `kinds`
    * (default DEFAULT_OPERATION_KINDS); with `kinds` omitted and no such span
-   * in that scope, the root spans of the same scope (plan D6).
+   * in that scope, the root spans of the same scope (plan D6). `kinds: 'all'`
+   * keeps every span of the scope, kindless ones included, with no fallback.
    */
-  private entrySpans(params: { projectId: string; service?: string; from: Date; to: Date; kinds?: SpanKind[] }): SpanRecord[] {
+  private entrySpans(params: { projectId: string; service?: string; from: Date; to: Date; kinds?: SpanKind[] | 'all' }): SpanRecord[] {
     const scope = this.spans.filter((s) =>
       s.projectId === params.projectId
       && (params.service === undefined || s.serviceName === params.service)
       && inRange(s.time.getTime(), params));
+    if (params.kinds === 'all') return scope;
     const kinds: readonly SpanKind[] = params.kinds ?? DEFAULT_OPERATION_KINDS;
     const entries = scope.filter((s) => s.kind !== undefined && kinds.includes(s.kind));
     if (entries.length > 0 || params.kinds !== undefined) return entries;

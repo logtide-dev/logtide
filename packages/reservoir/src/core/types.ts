@@ -963,7 +963,12 @@ export interface OperationStatsParams {
   service?: string;
   from: Date;
   to: Date;
-  kinds?: SpanKind[];
+  /**
+   * Entry spans of these kinds (default SERVER and CONSUMER, falling back to
+   * the root spans when the scope has none). `'all'` selects every span of
+   * the scope, spans stored without a kind included, with no fallback.
+   */
+  kinds?: SpanKind[] | 'all';
   /** Exact operation name (1 to OPERATION_EXACT_MAX_LENGTH chars), applied after the entry selection. */
   operationExact?: string;
   /** Default OPERATION_STATS_DEFAULT_LIMIT, clamped to 1..OPERATION_STATS_MAX_LIMIT. */
