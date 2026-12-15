@@ -161,8 +161,12 @@ describe('genAiSummary', () => {
       { label: 'Response model', value: 'gpt-x-2' },
       { label: 'Input tokens', value: '1,234' },
       { label: 'Output tokens', value: '56' },
-      { label: 'Finish reason', value: '["stop"]' },
+      { label: 'Finish reason', value: 'stop' },
     ]);
+  });
+  it('joins several finish reasons with a comma', () => {
+    const s = genAiSummary({ 'gen_ai.response.finish_reasons': ['stop', 'length'] });
+    expect(s!.rows).toEqual([{ label: 'Finish reason', value: 'stop, length' }]);
   });
   it('prefers provider.name over system and omits absent rows', () => {
     const s = genAiSummary({ 'gen_ai.provider.name': 'anthropic', 'gen_ai.system': 'x' });

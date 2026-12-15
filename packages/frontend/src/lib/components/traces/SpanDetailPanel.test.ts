@@ -129,7 +129,7 @@ describe('SpanDetailPanel header', () => {
 
   it('compares the duration with the same operation', async () => {
     getOperations.mockResolvedValue([
-      { service: 'api', operation: 'GET /a', p50Ms: 100, p95Ms: 200, p99Ms: 300 },
+      { service: 'api', operation: 'GET /a', count: 50, p50Ms: 100, p95Ms: 200, p99Ms: 300 },
     ]);
     setup();
     await waitFor(() => expect(screen.getByTestId('fact-bucket').textContent).toContain('very slow'));

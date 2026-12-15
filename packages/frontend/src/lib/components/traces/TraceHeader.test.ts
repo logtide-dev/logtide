@@ -45,7 +45,7 @@ const trace: TraceRecord = {
   error: true,
 };
 
-function setup(spans: SpanRecord[], total = spans.length) {
+function setup(spans: SpanRecord[], total = spans.length, extra: Record<string, unknown> = {}) {
   const state = createTraceViewState({
     spans: () => spans,
     trace: () => trace,
@@ -59,6 +59,7 @@ function setup(spans: SpanRecord[], total = spans.length) {
     listHref: '/dashboard/traces?project=p1',
     shareLink: 'https://example.test/t',
     logsHref: '/dashboard/logs?x=1',
+    ...extra,
   });
   return state;
 }
@@ -125,12 +126,26 @@ describe('TraceHeader', () => {
 
   it('shows the bucket after the API resolves', async () => {
     getOperations.mockResolvedValue([
-      { service: 'api', operation: 'POST /api/checkout', p50Ms: 10, p95Ms: 100, p99Ms: 500 },
+      { service: 'api', operation: 'POST /api/checkout', count: 50, p50Ms: 10, p95Ms: 100, p99Ms: 500 },
     ]);
     setup(fixture());
     expect(screen.queryByText('very slow')).toBeNull();
     expect(await screen.findByText('very slow')).toBeInTheDocument();
     expect(screen.getByText('vs same operation')).toBeInTheDocument();
+  });
+
+  it('uses the bucket helper of the page when given one', () => {
+    const bucketFor = vi.fn(() => 'slow');
+    setup(fixture(), 3, { buckets: { bucketFor } });
+    expect(screen.getByText('slow')).toBeInTheDocument();
+    expect(bucketFor).toHaveBeenCalledWith('api', 'POST /api/checkout', 842);
+    expect(getOperations).not.toHaveBeenCalled();
+  });
+
+  it('counts the loaded spans unless the trace is truncated', () => {
+    // The summary says 5 (two dropped by masking, say): the fact shows the 3 rows that are there.
+    setup(fixture(), 5);
+    expect(screen.getByText('Spans').parentElement!).toHaveTextContent('3');
   });
 
   it('shows no bucket when the API returns no rows', async () => {
@@ -145,6 +160,7 @@ describe('TraceHeader', () => {
     spans.push(span('orphan', 'gone', 5, 5));
     const many = Array.from({ length: 10000 - spans.length },(_, i) => span(`s${i}`, 'a', 1, 1));
     setup([...spans, ...many], 23456);
+    expect(screen.getByText('Spans').parentElement!).toHaveTextContent('23,456');
     expect(
       screen.getByText(
         'Showing the first 10,000 of 23,456 spans. Critical path, self time, the service strip and stats cover the loaded spans only.'

@@ -129,7 +129,9 @@ export function genAiSummary(attrs: Record<string, unknown> | null): GenAiSummar
   const add = (label: string, ...keys: string[]) => {
     const v = pick(attrs, ...keys);
     if (v === undefined) return;
-    rows.push({ label, value: typeof v === 'number' ? v.toLocaleString('en-US') : attrText(v) });
+    const value =
+      typeof v === 'number' ? v.toLocaleString('en-US') : Array.isArray(v) ? v.map((x) => attrText(x)).join(', ') : attrText(v);
+    rows.push({ label, value });
   };
   add('Provider', 'gen_ai.provider.name', 'gen_ai.system');
   add('Operation', 'gen_ai.operation.name');

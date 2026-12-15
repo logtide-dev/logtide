@@ -6,7 +6,7 @@ vi.mock('$lib/api/traces', () => ({ tracesAPI: { getOperations } }));
 import { createOperationBuckets } from './operation-bucket.svelte';
 
 const START = '2026-10-22T10:00:00.000Z';
-const row = { service: 'api', operation: 'GET /x', p50Ms: 10, p95Ms: 100, p99Ms: 500 };
+const row = { service: 'api', operation: 'GET /x', count: 50, p50Ms: 10, p95Ms: 100, p99Ms: 500 };
 
 const flush = async () => {
   await Promise.resolve();
@@ -55,6 +55,20 @@ describe('createOperationBuckets', () => {
     expect(getOperations).toHaveBeenCalledTimes(1);
     buckets.bucketFor('api', 'GET /y', 3);
     expect(getOperations).toHaveBeenCalledTimes(2);
+  });
+
+  it('has no data when the hour before holds fewer than 10 spans of the operation', async () => {
+    getOperations.mockResolvedValue([{ ...row, count: 9 }]);
+    const buckets = createOperationBuckets(() => 'p1', () => START);
+    buckets.bucketFor('api', 'GET /x', 700);
+    await flush();
+    expect(buckets.bucketFor('api', 'GET /x', 700)).toBeNull();
+
+    getOperations.mockResolvedValue([{ ...row, count: 10 }]);
+    const enough = createOperationBuckets(() => 'p1', () => START);
+    enough.bucketFor('api', 'GET /x', 700);
+    await flush();
+    expect(enough.bucketFor('api', 'GET /x', 700)).toBe('very slow');
   });
 
   it('returns null when no row comes back', async () => {

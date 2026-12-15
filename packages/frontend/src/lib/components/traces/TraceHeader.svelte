@@ -22,14 +22,17 @@
     listHref: string;
     shareLink: string;
     logsHref: string;
+    /** The page's "vs same operation" helper, shared with the span panel; the header makes its own without it. */
+    buckets?: ReturnType<typeof createOperationBuckets>;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, buckets }: Props = $props();
 
-  const buckets = createOperationBuckets(
+  const ownBuckets = createOperationBuckets(
     () => projectId,
     () => trace.start_time,
   );
+  const bucketHelper = $derived(buckets ?? ownBuckets);
 
   // The root with the longest duration, the same one the critical path walks.
   const root = $derived.by(() => {
@@ -50,11 +53,12 @@
   const badges = $derived(root ? spanBadges(root) : []);
   const failed = $derived(root ? root.status_code === 'ERROR' : trace.error);
 
-  const bucket = $derived(operation ? buckets.bucketFor(service, operation, trace.duration_ms) : null);
+  const bucket = $derived(operation ? bucketHelper.bucketFor(service, operation, trace.duration_ms) : null);
   const bucketSlow = $derived(bucket === 'slow' || bucket === 'very slow');
 
   const loaded = $derived(view.timings.size);
-  const spanCount = $derived(view.total > 0 ? view.total : trace.span_count);
+  // The rows that are there; the summary total only when the trace was cut at the span cap.
+  const spanCount = $derived(view.truncated ? view.total : loaded);
   const errorCount = $derived(view.errorIds.length);
   const missingParents = $derived(missingParentIds(view.roots).size > 0);
 </script>

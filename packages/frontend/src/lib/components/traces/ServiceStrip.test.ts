@@ -61,6 +61,12 @@ describe('ServiceStrip', () => {
     expect(screen.getByRole('button', { name: /^api 250ms 25\.0%/ })).toBeInTheDocument();
   });
 
+  it('keeps the segments out of the tab order, the legend entries are the keyboard path', () => {
+    setup();
+    for (const seg of screen.getAllByTestId('strip-segment')) expect(seg).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('button', { name: /^api 250ms/ })).not.toHaveAttribute('tabindex', '-1');
+  });
+
   it('sets and clears the service filter from a segment or a legend entry', async () => {
     const state = setup();
     const seg = screen.getAllByTestId('strip-segment')[0];

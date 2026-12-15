@@ -5,6 +5,8 @@ import { operationBucket } from './span-semantics';
 type Percentiles = { p50: number; p95: number; p99: number };
 
 const HOUR_MS = 60 * 60 * 1000;
+/** Spans of the operation the hour before must hold for a comparison. */
+const MIN_SAMPLES = 10;
 
 /**
  * Looks up how a span's duration compares with the same operation in the hour
@@ -33,7 +35,9 @@ export function createOperationBuckets(projectId: () => string, traceStartIso: (
       })
       .then((rows) => {
         const row = rows?.find((r) => r.service === service && r.operation === operation);
-        results.set(key, row ? { p50: row.p50Ms, p95: row.p95Ms, p99: row.p99Ms } : null);
+        // A handful of samples makes any slower span read "very slow": below MIN_SAMPLES there is no data.
+        const enough = row !== undefined && row.count >= MIN_SAMPLES;
+        results.set(key, enough ? { p50: row.p50Ms, p95: row.p95Ms, p99: row.p99Ms } : null);
       })
       .catch(() => {
         results.set(key, null);

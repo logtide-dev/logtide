@@ -9,8 +9,6 @@
 
   let { state: view }: Props = $props();
 
-  // Same ordering as the waterfall so colors agree.
-
   function toggle(service: string) {
     view.serviceFilter = view.serviceFilter === service ? null : service;
   }
@@ -20,11 +18,13 @@
 
 {#if view.shares.length > 0}
   <div class="mt-3" data-testid="service-strip">
+    <!-- The legend below repeats each segment as a focusable button, so the segments stay out of the tab order. -->
     <div class="flex h-2.5 gap-px overflow-hidden rounded-[3px]">
       {#each view.shares as share (share.service)}
         <button
           type="button"
           data-testid="strip-segment"
+          tabindex="-1"
           class="block h-full min-w-px border-0 p-0 transition-opacity {dimmed(share.service) ? 'opacity-30' : ''}"
           style="width: {share.percent}%; background: {serviceColorVar(share.service, view.services)}"
           title="{share.service}: {formatDuration(share.selfMs)} ({share.percent.toFixed(1)}%)"
