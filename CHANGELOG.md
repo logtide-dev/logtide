@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **New trace detail page**: the page is rebuilt around a header with badges for the kind of trace (HTTP, database, messaging, Gen AI and so on), the duration compared with the same operation over the hour before the trace, span, service and error counts, and a service strip that shows where the time went and filters by service on click. A toolbar switches between three views (Waterfall, Flame graph and Stats), searches inside the trace (span names, services and attributes, with a match counter), highlights the critical path, shows only errors, jumps to the next error, expands or collapses everything and fits the view, and docks the span panel on the right or at the bottom.
+- **Zoom and minimap on traces**: a minimap above the waterfall shows the whole trace and the visible window. Drag on the timeline to zoom to a range, double click a span to zoom to it, or use Ctrl+wheel. The waterfall only renders the rows in view, so traces with thousands of spans stay smooth.
+- **Self time, events and merged spans in the waterfall**: each span shows its self time (its duration minus its children), span events are drawn as markers on the bar, and long runs of repeated sibling spans (five or more with the same service and operation) are merged into one row that expands on click.
+- **Flame graph and Stats views for a trace**: the flame graph colors blocks by service, status or kind and zooms with the same gestures as the waterfall; blocks under 2 px wide are skipped. The Stats view groups spans by service, operation or kind with count, total, self time and errors.
+- **Span panel with Details, Events, Links and Logs tabs**: Details has the span attributes, resource, instrumentation scope, identifiers and a Gen AI section (model, token usage, prompt and completion) when the span carries `gen_ai.*` attributes, plus an exception callout. Events lists span events with their attributes, Links lists linked traces and spans with a jump to each, and Logs shows the logs correlated with the span. Up to three attributes can be pinned as columns next to the waterfall.
+- **Instrumentation scope on spans**: the name and version of the instrumentation library that produced a span are now stored (migration 087, on TimescaleDB, ClickHouse and MongoDB) and shown in the span panel. Spans stored before this release have no scope.
+- **Service colors on traces**: services in the trace service strip, waterfall and flame graph use a new set of eight distinguishable colors that work in light and dark themes.
+- **Shareable trace links and shortcuts**: `?span=` selects a span and `?view=` picks the view, so a copied link reopens on the same span and view. The trace page has keyboard shortcuts (search, next error, fit and more), listed in the global shortcuts help.
+
+### Changed
+
+- **Trace spans API takes a limit**: `GET /api/v1/traces/:traceId/spans` accepts `limit` (1 to 10000, default 10000) and returns `total` next to the spans, so a trace larger than the limit is loaded up to the limit and the page says how many spans are shown out of the total.
+- **Operation stats can be narrowed**: `GET /api/v1/traces/operations` accepts `operation` to return a single operation by exact name, and `kinds=all` to include every span kind instead of only entry spans.
+- **Spans with an all zero span id are rejected**: OTLP spans whose span id is all zeros are no longer stored; they are counted in `rejectedSpans` in the response. They used to be stored.
+- **Cleaner OTLP trace responses**: a fully valid trace batch no longer returns an empty `errorMessage` key.
+- **Clicking the selected span keeps it selected**: in the trace waterfall a second click on the selected span no longer deselects it. Press Escape or use the close button of the span panel to deselect.
+
+### Fixed
+
+- **OTLP trace responses now report rejected spans**: when some spans of an OTLP trace request were rejected (for example because masking failed or the span id was invalid), the response said everything was accepted. It now returns `partialSuccess` with `rejectedSpans` and an `errorMessage` saying why.
+
 
 ## [1.8.2] - 2026-12-13
 

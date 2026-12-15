@@ -127,6 +127,12 @@ test.describe('Traces Journey', () => {
                 startTimeUnixNano: String(baseNs + 30n * ms),
                 endTimeUnixNano: String(baseNs + 100n * ms),
                 status: { code: 1 }, // OK
+                events: [
+                  { name: 'cache.miss', timeUnixNano: String(baseNs + 40n * ms), attributes: [] },
+                ],
+                links: [
+                  { traceId: inventoryTraceId, spanId: inventorySpanId, attributes: [] },
+                ],
               },
             ],
           },
@@ -224,9 +230,13 @@ test.describe('Traces Journey', () => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/${checkoutTraceId}?project=${projectId}`);
     await page.waitForLoadState('load');
 
-    await expect(page.getByRole('heading', { name: /^Trace / , level: 1 })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Trace timeline' })).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('3 spans across 2 services')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'POST /checkout', level: 1 })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('toolbar', { name: 'Trace view controls' })).toBeVisible();
+
+    // Header facts: 3 spans across 2 services
+    const header = page.getByTestId('trace-header');
+    await expect(header.locator('dt', { hasText: 'Spans' }).locator('xpath=following-sibling::dd')).toHaveText('3');
+    await expect(header.locator('dt', { hasText: 'Services' }).locator('xpath=following-sibling::dd')).toHaveText('2');
 
     // All spans expanded by default
     const chargeRow = page.getByRole('button', { name: /payment-service: charge-card/ });
@@ -243,6 +253,12 @@ test.describe('Traces Journey', () => {
     // Expand again: child row comes back
     await chargeRow.getByRole('button', { name: 'Expand children' }).click();
     await expect(dbRow).toBeVisible();
+
+    // Toolbar collapse all / expand all
+    await page.getByRole('button', { name: 'Collapse all' }).click();
+    await expect(chargeRow).toHaveCount(0);
+    await page.getByRole('button', { name: 'Expand all' }).click();
+    await expect(dbRow).toBeVisible();
   });
 
   test('4. Clicking a span opens the detail panel with kind, status, duration and attributes', async ({ page }) => {
@@ -254,30 +270,28 @@ test.describe('Traces Journey', () => {
     await chargeRow.click();
 
     const panel = page.getByRole('complementary', { name: 'Span details' });
-    await expect(panel.getByRole('heading', { name: 'charge-card' })).toBeVisible();
+    await expect(panel.getByRole('heading', { name: 'charge-card', level: 2 })).toBeVisible();
     await expect(panel).toContainText('payment-service');
-    // Status and a formatted duration sit in the panel header
-    await expect(panel).toContainText(/OK\s+\d+(\.\d+)?(ms|s|m)/);
+    await expect(panel).toContainText('client span');
+    await expect(panel.getByTestId('fact-duration')).toContainText(/\d+(\.\d+)?\s?(ms|s|m)/);
 
-    // Overview: span id and kind
+    // Details tab: span id and the seeded span attributes
     await expect(panel.getByText(chargeSpanId)).toBeVisible();
-    await expect(panel.getByText('CLIENT', { exact: true })).toBeVisible();
+    const attributes = panel.getByRole('region', { name: 'Span attributes' });
+    await expect(attributes.getByText('http.method')).toBeVisible();
+    await expect(attributes.getByText('payment.provider')).toBeVisible();
 
-    // Attributes tab shows the seeded span attributes
-    await panel.getByRole('tab', { name: 'Attributes' }).click();
-    await expect(panel.getByText('http.method')).toBeVisible();
-    await expect(panel.getByText('payment.provider')).toBeVisible();
+    // Escape or the close button deselects
+    await panel.getByRole('button', { name: 'Close span panel' }).click();
+    await expect(page.getByRole('complementary', { name: 'Span details' })).toHaveCount(0);
   });
 
-  test('5. "View trace logs" lands on logs filtered by the trace id', async ({ page }) => {
+  test('5. "View logs" lands on logs filtered by the trace id', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/${checkoutTraceId}?project=${projectId}`);
     await page.waitForLoadState('load');
 
-    const chargeRow = page.getByRole('button', { name: /payment-service: charge-card/ });
-    await expect(chargeRow).toBeVisible({ timeout: 15000 });
-    await chargeRow.click();
-
-    await page.getByRole('link', { name: 'View trace logs' }).click();
+    await expect(page.getByRole('heading', { name: 'POST /checkout', level: 1 })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('link', { name: 'View logs' }).click();
     await page.waitForURL(/\/dashboard\/logs\?.*q=trace%3A/);
 
     // The query bar holds the trace clause and the seeded correlated logs are shown
@@ -296,14 +310,71 @@ test.describe('Traces Journey', () => {
     await expect(results.getByRole('row').nth(1)).toBeVisible({ timeout: 20000 });
     await results.getByRole('row').nth(1).click();
 
-    // Follow the trace link (the trace id renders as a link to the trace timeline)
+    // Follow the trace link (the trace id renders as a link to the trace detail)
     const details = page.getByRole('complementary', { name: 'Log details' });
     const viewTraceLink = details.locator(`a[href*="/dashboard/traces/${checkoutTraceId}"]`).first();
     await expect(viewTraceLink).toBeVisible({ timeout: 15000 });
     await viewTraceLink.click();
 
     await page.waitForURL(new RegExp(`/dashboard/traces/${checkoutTraceId}`));
-    await expect(page.getByRole('heading', { name: /^Trace /, level: 1 })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Trace timeline' })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'POST /checkout', level: 1 })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('toolbar', { name: 'Trace view controls' })).toBeVisible();
+  });
+
+  test('7. Views, search, span links and a shared link that reopens on the same span', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/${checkoutTraceId}?project=${projectId}`);
+    await page.waitForLoadState('load');
+
+    const toolbar = page.getByRole('toolbar', { name: 'Trace view controls' });
+    await expect(toolbar).toBeVisible({ timeout: 15000 });
+
+    // Flame graph view is reflected in the URL and renders a block per span
+    await toolbar.getByRole('tab', { name: 'Flame graph' }).click();
+    await expect(page).toHaveURL(/view=flame/);
+    await expect(page.getByRole('button', { name: /payment-service: charge-card/ })).toBeVisible();
+
+    // Stats view shows the self time column
+    await toolbar.getByRole('tab', { name: 'Stats' }).click();
+    await expect(page).toHaveURL(/view=stats/);
+    await expect(page.getByRole('columnheader', { name: /Self time/ })).toBeVisible();
+
+    // Back to the waterfall, search narrows to the matching span
+    await toolbar.getByRole('tab', { name: 'Waterfall' }).click();
+    await expect(page).not.toHaveURL(/view=/);
+    await toolbar.getByRole('searchbox', { name: 'Search spans' }).fill('db-query');
+    await expect(page.getByTestId('match-counter')).toHaveText(/1/);
+
+    // Select the span that carries a link and an event
+    const dbRow = page.getByRole('button', { name: /payment-service: db-query/ });
+    await dbRow.click();
+    await expect(page).toHaveURL(new RegExp(`span=${dbSpanId}`));
+
+    // A second click on the selected span keeps it selected
+    await dbRow.click();
+    const panel = page.getByRole('complementary', { name: 'Span details' });
+    await expect(panel.getByRole('heading', { name: 'db-query', level: 2 })).toBeVisible();
+
+    // Events and Links tabs show the seeded data
+    await panel.getByRole('tab', { name: /^Events/ }).click();
+    await expect(panel.getByText('cache.miss')).toBeVisible();
+    await panel.getByRole('tab', { name: /^Links/ }).click();
+    await expect(panel.getByText(inventoryTraceId)).toBeVisible();
+    await expect(panel.getByRole('link', { name: `Open trace ${inventoryTraceId}` })).toBeVisible();
+
+    // Copy link carries ?span=, and opening it reselects the same span
+    await page.getByRole('button', { name: 'Copy link' }).click();
+    const shared = await page.evaluate(() => navigator.clipboard.readText());
+    expect(shared).toContain(`span=${dbSpanId}`);
+
+    await page.goto(shared);
+    await page.waitForLoadState('load');
+    const reopened = page.getByRole('complementary', { name: 'Span details' });
+    await expect(reopened.getByRole('heading', { name: 'db-query', level: 2 })).toBeVisible({ timeout: 15000 });
+    await expect(page).toHaveURL(new RegExp(`span=${dbSpanId}`));
+
+    // Escape deselects
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('complementary', { name: 'Span details' })).toHaveCount(0);
   });
 });

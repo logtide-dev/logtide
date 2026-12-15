@@ -58,7 +58,7 @@ function setup(spans: SpanRecord[], total = spans.length) {
     projectId: 'p1',
     listHref: '/dashboard/traces?project=p1',
     shareLink: 'https://example.test/t',
-    logsHref: '/dashboard/search?x=1',
+    logsHref: '/dashboard/logs?x=1',
   });
   return state;
 }
@@ -86,7 +86,7 @@ describe('TraceHeader', () => {
     expect(screen.getByText('POST /api/checkout')).toBeInTheDocument();
     expect(screen.getByText('POST')).toBeInTheDocument();
     expect(screen.getByText('500')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /View logs/ })).toHaveAttribute('href', '/dashboard/search?x=1');
+    expect(screen.getByRole('link', { name: /View logs/ })).toHaveAttribute('href', '/dashboard/logs?x=1');
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
     const fact = (label: string) => screen.getByText(label).parentElement!;
     expect(fact('Duration')).toHaveTextContent('842ms');
