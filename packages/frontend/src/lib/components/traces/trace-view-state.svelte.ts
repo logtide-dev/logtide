@@ -80,18 +80,18 @@ function compareTimed(timings: Map<string, SpanTiming>) {
   };
 }
 
-function matchesQuery(span: SpanRecord, needle: string): boolean {
-  if (span.operation_name.toLowerCase().includes(needle)) return true;
-  if (span.service_name.toLowerCase().includes(needle)) return true;
-  if (span.span_id.toLowerCase().includes(needle)) return true;
+/**
+ * Lowercased text search looks in: operation, service, span id, attribute and resource
+ * attribute keys and values. Parts are joined by a newline, which a search box cannot hold,
+ * so a query never matches across two parts.
+ */
+function searchHaystack(span: SpanRecord): string {
+  const parts = [span.operation_name, span.service_name, span.span_id];
   for (const bag of [span.attributes, span.resource_attributes]) {
     if (!bag) continue;
-    for (const [key, value] of Object.entries(bag)) {
-      if (key.toLowerCase().includes(needle)) return true;
-      if (attrText(value).toLowerCase().includes(needle)) return true;
-    }
+    for (const [key, value] of Object.entries(bag)) parts.push(key, attrText(value));
   }
-  return false;
+  return parts.join('\n').toLowerCase();
 }
 
 export function createTraceViewState(input: TraceViewStateInput) {
@@ -137,20 +137,29 @@ export function createTraceViewState(input: TraceViewStateInput) {
   const traceStart = $derived(bounds.start);
   const traceDuration = $derived(bounds.duration);
 
-  const allRows = $derived<DisplayRow[]>(displayRows(roots, collapsed, expandedMerges));
+  /** Every service of the trace once, sorted: the order every view colours services by. */
+  const services = $derived<string[]>([...new Set(input.spans().map((s) => s.service_name))].sort());
 
+  const allRows = $derived<DisplayRow[]>(displayRows(roots, collapsed, expandedMerges, timings));
+
+  /** Ids of the spans whose subtree holds an error. Iterative post-order, safe on deep traces. */
   const errorSubtree = $derived.by(() => {
     const has = new Set<string>();
     const seen = new Set<string>();
-    const visit = (node: SpanNode): boolean => {
-      if (seen.has(node.span_id)) return has.has(node.span_id);
+    const stack: Array<{ node: SpanNode; done: boolean }> = [];
+    for (let i = roots.length - 1; i >= 0; i--) stack.push({ node: roots[i], done: false });
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      const { node } = frame;
+      if (frame.done) {
+        if (node.status_code === 'ERROR' || node.children.some((c) => has.has(c.span_id))) has.add(node.span_id);
+        continue;
+      }
+      if (seen.has(node.span_id)) continue;
       seen.add(node.span_id);
-      let found = node.status_code === 'ERROR';
-      for (const child of node.children) if (visit(child)) found = true;
-      if (found) has.add(node.span_id);
-      return found;
-    };
-    for (const root of roots) visit(root);
+      stack.push({ node, done: true });
+      for (let i = node.children.length - 1; i >= 0; i--) stack.push({ node: node.children[i], done: false });
+    }
     return has;
   });
 
@@ -166,13 +175,13 @@ export function createTraceViewState(input: TraceViewStateInput) {
     return [...new Set(ids)].sort(compareTimed(timings));
   });
 
+  // Built once per span list, not per keystroke.
+  const haystacks = $derived(input.spans().map((s) => ({ id: s.span_id, text: searchHaystack(s) })));
+
   const matches = $derived.by(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return [] as string[];
-    const ids = input
-      .spans()
-      .filter((s) => matchesQuery(s, needle))
-      .map((s) => s.span_id);
+    const ids = haystacks.filter((h) => h.text.includes(needle)).map((h) => h.id);
     return [...new Set(ids)].sort(compareTimed(timings));
   });
 
@@ -245,15 +254,14 @@ export function createTraceViewState(input: TraceViewStateInput) {
   function collapseAll(): void {
     const next = new Set<string>();
     const seen = new Set<string>();
-    const go = (nodes: SpanNode[]) => {
-      for (const node of nodes) {
-        if (seen.has(node.span_id)) continue;
-        seen.add(node.span_id);
-        if (node.children.length > 0) next.add(node.span_id);
-        go(node.children);
-      }
-    };
-    go(roots);
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const node = stack.pop()!;
+      if (seen.has(node.span_id)) continue;
+      seen.add(node.span_id);
+      if (node.children.length > 0) next.add(node.span_id);
+      for (const child of node.children) stack.push(child);
+    }
     collapsed = next;
   }
 
@@ -263,15 +271,16 @@ export function createTraceViewState(input: TraceViewStateInput) {
     return deepest;
   }
 
-  /** Show one more level: open the collapsed rows sitting on the deepest visible level. */
+  /** Show one more level: open the visible collapsed rows on the shallowest level that has any. */
   function expandLevel(): void {
-    const deepest = deepestVisible();
+    const closed = allRows.filter(
+      (row) => row.merged === null && row.node.children.length > 0 && collapsed.has(row.node.span_id)
+    );
+    if (closed.length === 0) return;
+    const level = closed.reduce((min, row) => Math.min(min, row.depth), Infinity);
     const next = new Set(collapsed);
-    let changed = false;
-    for (const row of allRows) {
-      if (row.depth === deepest && row.merged === null && next.delete(row.node.span_id)) changed = true;
-    }
-    if (changed) collapsed = next;
+    for (const row of closed) if (row.depth === level) next.delete(row.node.span_id);
+    collapsed = next;
   }
 
   /** Hide the deepest visible level by collapsing the parents of its rows. */
@@ -291,7 +300,7 @@ export function createTraceViewState(input: TraceViewStateInput) {
     for (const ancestor of ancestorsOf(id, roots)) nextCollapsed.delete(ancestor);
     collapsed = nextCollapsed;
     // Rows are recomputed on read, so ask displayRows directly for the merged row hiding the id.
-    for (const row of displayRows(roots, nextCollapsed, expandedMerges)) {
+    for (const row of displayRows(roots, nextCollapsed, expandedMerges, timings)) {
       if (row.merged && row.merged.some((m) => m.span_id === id)) {
         const next = new Set(expandedMerges);
         next.add(row.key);
@@ -411,6 +420,7 @@ export function createTraceViewState(input: TraceViewStateInput) {
     get timings() { return timings; },
     get critical() { return critical; },
     get shares() { return shares; },
+    get services() { return services; },
     get rows() { return rows; },
     get traceStart() { return traceStart; },
     get traceDuration() { return traceDuration; },

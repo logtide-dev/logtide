@@ -1,13 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  buildSpanTree,
-  flattenTree,
-  serviceColorVar,
-  serviceColorToken,
-  getSpanLeft,
-  getSpanWidth,
-  type SpanNode,
-} from './trace-tree';
+import { buildSpanTree, serviceColorVar, serviceColorToken } from './trace-tree';
 import type { SpanRecord } from '$lib/api/traces';
 
 // Minimal SpanRecord factory
@@ -96,86 +88,6 @@ describe('buildSpanTree', () => {
   });
 });
 
-describe('flattenTree', () => {
-  function makeTree(): SpanNode[] {
-    const child: SpanNode = {
-      ...makeSpan({ span_id: 'child', parent_span_id: 'root', service_name: 'svc' }),
-      children: [],
-      depth: 1,
-    };
-    const root: SpanNode = {
-      ...makeSpan({ span_id: 'root', service_name: 'svc' }),
-      children: [child],
-      depth: 0,
-    };
-    return [root];
-  }
-
-  it('includes all nodes when all are expanded', () => {
-    const tree = makeTree();
-    const expanded = new Set(['root', 'child']);
-    const flat = flattenTree(tree, expanded);
-    expect(flat.map(n => n.span_id)).toEqual(['root', 'child']);
-  });
-
-  it('excludes children of collapsed spans', () => {
-    const tree = makeTree();
-    const expanded = new Set<string>(); // root is collapsed
-    const flat = flattenTree(tree, expanded);
-    expect(flat.map(n => n.span_id)).toEqual(['root']);
-  });
-
-  it('always includes root-level spans regardless of expanded set', () => {
-    const tree = makeTree();
-    const expanded = new Set<string>();
-    const flat = flattenTree(tree, expanded);
-    expect(flat[0].span_id).toBe('root');
-  });
-});
-
-describe('getSpanLeft', () => {
-  it('returns correct left percentage for span at 25% of window', () => {
-    const traceStart = 1000;
-    const traceDuration = 1000;
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', start_time: new Date(1250).toISOString() });
-    const left = getSpanLeft(span, traceStart, traceDuration);
-    expect(left).toBeCloseTo(25);
-  });
-
-  it('returns 0 when traceDuration is 0 (zero-duration safety)', () => {
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', start_time: new Date(1000).toISOString() });
-    expect(getSpanLeft(span, 1000, 0)).toBe(0);
-  });
-});
-
-describe('getSpanWidth', () => {
-  it('returns correct width percentage for span covering 50% of window', () => {
-    const traceDuration = 1000;
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', duration_ms: 500 });
-    const width = getSpanWidth(span, traceDuration);
-    expect(width).toBeCloseTo(50);
-  });
-
-  it('returns 100 when traceDuration is 0 (zero-duration safety)', () => {
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', duration_ms: 0 });
-    expect(getSpanWidth(span, 0)).toBe(100);
-  });
-
-  it('returns at least 0.5 for very short spans', () => {
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', duration_ms: 1 });
-    const width = getSpanWidth(span, 1000000);
-    expect(width).toBeGreaterThanOrEqual(0.5);
-  });
-
-  it('returns correct width for span at 25%-75% of window', () => {
-    // span starts at 25% and ends at 75%: duration = 50% of total
-    const traceDuration = 1000;
-    const span = makeSpan({ span_id: 'x', service_name: 'svc', duration_ms: 500 });
-    const width = getSpanWidth(span, traceDuration);
-    expect(width).toBeCloseTo(50);
-  });
-});
-
 describe('serviceColorVar', () => {
   const services = ['a', 'b', 'c'];
 
@@ -238,5 +150,33 @@ describe('buildSpanTree cyclic parents', () => {
       makeSpan({ span_id: 'r', service_name: 's' }),
     ]);
     expect(tree[0].children[0].children[0].depth).toBe(2);
+  });
+});
+
+describe('buildSpanTree on large traces', () => {
+  it('builds a chain of 10,000 nested spans quickly and without overflowing the stack', () => {
+    const n = 10_000;
+    const spans = Array.from({ length: n }, (_, i) =>
+      makeSpan({ span_id: `s${i}`, parent_span_id: i === 0 ? null : `s${i - 1}`, service_name: 'svc', start_time: new Date(1000 + i).toISOString() })
+    );
+    spans.reverse(); // children listed before their parents
+    const t0 = performance.now();
+    const tree = buildSpanTree(spans);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(tree).toHaveLength(1);
+    let node = tree[0];
+    while (node.children.length > 0) node = node.children[0];
+    expect(node.span_id).toBe(`s${n - 1}`);
+    expect(node.depth).toBe(n - 1);
+  });
+
+  it('still breaks a cycle at the end of a long chain', () => {
+    const n = 5_000;
+    const spans = Array.from({ length: n }, (_, i) =>
+      makeSpan({ span_id: `s${i}`, parent_span_id: `s${(i + n - 1) % n}`, service_name: 'svc' })
+    );
+    const tree = buildSpanTree(spans);
+    expect(tree).toHaveLength(n);
+    expect(tree.every((t) => t.children.length === 0)).toBe(true);
   });
 });

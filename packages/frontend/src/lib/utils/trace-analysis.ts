@@ -8,18 +8,21 @@ export interface SpanTiming {
   self: number;
 }
 
-/** Visit every node once, parents before children, without trusting the tree to be acyclic. */
+/**
+ * Visit every node once, parents before children (depth-first, children in order), without
+ * trusting the tree to be acyclic. Iterative, so a deep chain cannot overflow the stack.
+ */
 function walk(roots: SpanNode[], visit: (node: SpanNode) => void): void {
   const seen = new Set<string>();
-  const go = (nodes: SpanNode[]) => {
-    for (const node of nodes) {
-      if (seen.has(node.span_id)) continue;
-      seen.add(node.span_id);
-      visit(node);
-      go(node.children);
-    }
-  };
-  go(roots);
+  const stack: SpanNode[] = [];
+  for (let i = roots.length - 1; i >= 0; i--) stack.push(roots[i]);
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (seen.has(node.span_id)) continue;
+    seen.add(node.span_id);
+    visit(node);
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+  }
 }
 
 function nodeInterval(node: SpanRecord): { start: number; end: number } {
@@ -101,41 +104,54 @@ export function criticalPath(roots: SpanNode[], timings: Map<string, SpanTiming>
     time.set(id, (time.get(id) ?? 0) + ms);
   };
 
-  // Walk one span over the window [lo, hi]. Each child is used at most once and the
-  // cursor strictly decreases, so this ends for any input.
-  const visit = (node: SpanNode, lo: number, hi: number, visited: Set<string>) => {
-    visited.add(node.span_id);
+  // Each span is walked over a window [lo, hi]: from the cursor (starting at hi) back to lo,
+  // the child whose end, clipped to the cursor, is latest is picked (ties: the earliest
+  // clipped start, then child order), the gap before its end is the span's own time, and
+  // the cursor moves to the child's clipped start. Children sorted by end descending are
+  // swept once with a pointer: the ones ending at or after the cursor all clip to the
+  // cursor, so the earliest clipped start among them wins, and every other one of them
+  // starts at or after the new cursor and can never be picked. O(k log k) for k children,
+  // iterative over the picks.
+  const visited = new Set<string>();
+  const pending: Array<{ node: SpanNode; lo: number; hi: number }> = [];
+  const rootTiming = timings.get(root.span_id)!;
+  visited.add(root.span_id);
+  pending.push({ node: root, lo: rootTiming.start, hi: rootTiming.end });
+
+  while (pending.length > 0) {
+    const { node, lo, hi } = pending.pop()!;
     add(node.span_id, 0);
-    const unused = node.children.filter((c) => timings.has(c.span_id) && !visited.has(c.span_id));
+    const children: Array<{ node: SpanNode; end: number; clippedStart: number; index: number }> = [];
+    for (const child of node.children) {
+      const t = timings.get(child.span_id);
+      if (!t || visited.has(child.span_id)) continue;
+      children.push({ node: child, end: t.end, clippedStart: Math.max(t.start, lo), index: children.length });
+    }
+    children.sort((a, b) => b.end - a.end || a.index - b.index);
+
+    let next = 0;
     let cursor = hi;
     let own = 0;
     while (cursor > lo) {
-      let pick: SpanNode | null = null;
-      let pickStart = 0;
-      let pickEnd = 0;
-      for (const child of unused) {
-        const t = timings.get(child.span_id)!;
-        const cs = Math.max(t.start, lo);
-        const ce = Math.min(t.end, cursor);
-        if (ce <= cs) continue;
-        if (!pick || ce > pickEnd || (ce === pickEnd && cs < pickStart)) {
-          pick = child;
-          pickStart = cs;
-          pickEnd = ce;
-        }
+      let pick: (typeof children)[number] | null = null;
+      while (next < children.length && children[next].end >= cursor) {
+        const c = children[next++];
+        if (c.clippedStart < cursor && (!pick || c.clippedStart < pick.clippedStart)) pick = c;
       }
-      if (!pick) break;
-      own += cursor - pickEnd;
-      unused.splice(unused.indexOf(pick), 1);
-      visit(pick, pickStart, pickEnd, visited);
-      cursor = pickStart;
+      if (pick) {
+        visited.add(pick.node.span_id);
+        pending.push({ node: pick.node, lo: pick.clippedStart, hi: cursor });
+        cursor = pick.clippedStart;
+        continue;
+      }
+      if (next >= children.length || children[next].end <= lo) break;
+      // Nothing reaches the cursor: idle back to the latest remaining end.
+      own += cursor - children[next].end;
+      cursor = children[next].end;
     }
     own += Math.max(0, cursor - lo);
     add(node.span_id, own);
-  };
-
-  const rootTiming = timings.get(root.span_id)!;
-  visit(root, rootTiming.start, rootTiming.end, new Set());
+  }
   return { ids, time };
 }
 
@@ -170,9 +186,9 @@ export interface DisplayRow {
 
 const MERGE_THRESHOLD = 5;
 
-function sortedChildren(node: SpanNode): SpanNode[] {
+function sortedChildren(node: SpanNode, interval: (node: SpanNode) => { start: number; end: number }): SpanNode[] {
   return [...node.children].sort((a, b) => {
-    const diff = nodeInterval(a).start - nodeInterval(b).start;
+    const diff = interval(a).start - interval(b).start;
     if (diff !== 0) return diff;
     return a.span_id < b.span_id ? -1 : a.span_id > b.span_id ? 1 : 0;
   });
@@ -182,84 +198,92 @@ function mergeable(node: SpanNode): boolean {
   return node.children.length === 0 && node.status_code !== 'ERROR';
 }
 
+/** Rows of the waterfall: start and end come from `timings` (spans missing there fall back to their own times). */
 export function displayRows(
   roots: SpanNode[],
   collapsed: Set<string>,
-  expandedMerges: Set<string>
+  expandedMerges: Set<string>,
+  timings: Map<string, SpanTiming>
 ): DisplayRow[] {
   const rows: DisplayRow[] = [];
   const seen = new Set<string>();
+  const interval = (node: SpanNode) => timings.get(node.span_id) ?? nodeInterval(node);
 
   const pushSingle = (node: SpanNode, depth: number) => {
-    const { start, end } = nodeInterval(node);
+    const { start, end } = interval(node);
     rows.push({ key: node.span_id, node, depth, merged: null, start, end });
   };
 
-  const emit = (nodes: SpanNode[], depth: number) => {
-    let i = 0;
-    while (i < nodes.length) {
-      const node = nodes[i];
-      if (mergeable(node)) {
-        let j = i + 1;
-        while (
-          j < nodes.length &&
-          mergeable(nodes[j]) &&
-          nodes[j].service_name === node.service_name &&
-          nodes[j].operation_name === node.operation_name
-        ) {
-          j++;
-        }
-        const run = nodes.slice(i, j);
-        const key = `merge:${node.span_id}`;
-        if (run.length >= MERGE_THRESHOLD && !expandedMerges.has(key)) {
-          let start = Infinity;
-          let end = -Infinity;
-          for (const member of run) {
-            seen.add(member.span_id);
-            const t = nodeInterval(member);
-            start = Math.min(start, t.start);
-            end = Math.max(end, t.end);
-          }
-          rows.push({ key, node, depth, merged: run, start, end });
-        } else {
-          for (const member of run) {
-            if (seen.has(member.span_id)) continue;
-            seen.add(member.span_id);
-            pushSingle(member, depth);
-          }
-        }
-        i = j;
-        continue;
-      }
-      if (!seen.has(node.span_id)) {
-        seen.add(node.span_id);
-        pushSingle(node, depth);
-        if (!collapsed.has(node.span_id)) emit(sortedChildren(node), depth + 1);
-      }
-      i++;
+  // Iterative depth-first emit: one frame per open sibling list.
+  const stack: Array<{ nodes: SpanNode[]; depth: number; i: number }> = [{ nodes: roots, depth: 0, i: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    const { nodes, depth } = frame;
+    if (frame.i >= nodes.length) {
+      stack.pop();
+      continue;
     }
-  };
-
-  emit(roots, 0);
+    const node = nodes[frame.i];
+    if (mergeable(node)) {
+      let j = frame.i + 1;
+      while (
+        j < nodes.length &&
+        mergeable(nodes[j]) &&
+        nodes[j].service_name === node.service_name &&
+        nodes[j].operation_name === node.operation_name
+      ) {
+        j++;
+      }
+      const run = nodes.slice(frame.i, j);
+      const key = `merge:${node.span_id}`;
+      if (run.length >= MERGE_THRESHOLD && !expandedMerges.has(key)) {
+        let start = Infinity;
+        let end = -Infinity;
+        for (const member of run) {
+          seen.add(member.span_id);
+          const t = interval(member);
+          start = Math.min(start, t.start);
+          end = Math.max(end, t.end);
+        }
+        rows.push({ key, node, depth, merged: run, start, end });
+      } else {
+        for (const member of run) {
+          if (seen.has(member.span_id)) continue;
+          seen.add(member.span_id);
+          pushSingle(member, depth);
+        }
+      }
+      frame.i = j;
+      continue;
+    }
+    frame.i++;
+    if (!seen.has(node.span_id)) {
+      seen.add(node.span_id);
+      pushSingle(node, depth);
+      if (!collapsed.has(node.span_id)) stack.push({ nodes: sortedChildren(node, interval), depth: depth + 1, i: 0 });
+    }
+  }
   return rows;
 }
 
 /** Ids from the root down to the direct parent of the span. Empty for roots and unknown ids. */
 export function ancestorsOf(spanId: string, roots: SpanNode[]): string[] {
-  const path: string[] = [];
-  const seen = new Set<string>();
-  const find = (nodes: SpanNode[]): boolean => {
-    for (const node of nodes) {
-      if (seen.has(node.span_id)) continue;
-      seen.add(node.span_id);
-      if (node.span_id === spanId) return true;
-      path.push(node.span_id);
-      if (find(node.children)) return true;
-      path.pop();
+  // Same depth-first order as `walk`; the parent of each node is the one it was first reached from.
+  const parent = new Map<string, string | null>();
+  const stack: Array<{ node: SpanNode; parent: string | null }> = [];
+  for (let i = roots.length - 1; i >= 0; i--) stack.push({ node: roots[i], parent: null });
+  while (stack.length > 0) {
+    const { node, parent: from } = stack.pop()!;
+    if (parent.has(node.span_id)) continue;
+    parent.set(node.span_id, from);
+    if (node.span_id === spanId) {
+      const path: string[] = [];
+      for (let id = from; id !== null; id = parent.get(id) ?? null) path.push(id);
+      return path.reverse();
     }
-    return false;
-  };
-  return find(roots) ? path : [];
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push({ node: node.children[i], parent: node.span_id });
+  }
+  return [];
 }
 
 export function missingParentIds(spans: SpanRecord[]): Set<string> {

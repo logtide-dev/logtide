@@ -18,22 +18,30 @@ export function buildSpanTree(spans: SpanRecord[]): SpanNode[] {
     spanMap.set(span.span_id, { ...span, children: [], depth: 0 });
   }
 
-  // A span whose ancestor chain reaches itself is part of a cycle: make it a root.
-  const inCycle = (spanId: string): boolean => {
-    const seen = new Set<string>([spanId]);
-    let parentId = spanMap.get(spanId)!.parent_span_id;
-    while (parentId && spanMap.has(parentId)) {
-      if (parentId === spanId) return true;
-      if (seen.has(parentId)) return false;
-      seen.add(parentId);
-      parentId = spanMap.get(parentId)!.parent_span_id;
+  // A span whose ancestor chain reaches itself is part of a cycle: make it a root. Each
+  // chain is followed once (memoized), so this is linear even for deep or cyclic input.
+  const onCycle = new Map<string, boolean>();
+  for (const span of spans) {
+    if (onCycle.has(span.span_id)) continue;
+    const path: string[] = [];
+    const inPath = new Map<string, number>();
+    let id: string | null | undefined = span.span_id;
+    while (id && spanMap.has(id) && !onCycle.has(id)) {
+      if (inPath.has(id)) {
+        // The path from the first visit of `id` onwards is the cycle.
+        for (let i = inPath.get(id)!; i < path.length; i++) onCycle.set(path[i], true);
+        break;
+      }
+      inPath.set(id, path.length);
+      path.push(id);
+      id = spanMap.get(id)!.parent_span_id;
     }
-    return false;
-  };
+    for (const visited of path) if (!onCycle.has(visited)) onCycle.set(visited, false);
+  }
 
   for (const span of spans) {
     const node = spanMap.get(span.span_id)!;
-    if (span.parent_span_id && spanMap.has(span.parent_span_id) && !inCycle(span.span_id)) {
+    if (span.parent_span_id && spanMap.has(span.parent_span_id) && !onCycle.get(span.span_id)) {
       spanMap.get(span.parent_span_id)!.children.push(node);
     } else {
       rootSpans.push(node);
@@ -43,37 +51,19 @@ export function buildSpanTree(spans: SpanRecord[]): SpanNode[] {
   const sortByTime = (a: SpanNode, b: SpanNode) =>
     new Date(a.start_time).getTime() - new Date(b.start_time).getTime();
 
+  // Sort every level and set depths, iteratively so a deep chain cannot overflow the stack.
   rootSpans.sort(sortByTime);
-
-  function sortChildren(nodes: SpanNode[], depth: number) {
-    nodes.sort(sortByTime);
-    for (const node of nodes) {
-      node.depth = depth;
-      sortChildren(node.children, depth + 1);
+  const stack: SpanNode[] = [...rootSpans];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    node.children.sort(sortByTime);
+    for (const child of node.children) {
+      child.depth = node.depth + 1;
+      stack.push(child);
     }
   }
-
-  sortChildren(rootSpans, 0);
 
   return rootSpans;
-}
-
-/**
- * Flatten a span tree into a list, respecting the expandedSpans set.
- * Children of a collapsed span are excluded from the result.
- */
-export function flattenTree(
-  nodes: SpanNode[],
-  expandedSpans: Set<string>,
-  result: SpanNode[] = []
-): SpanNode[] {
-  for (const node of nodes) {
-    result.push(node);
-    if (expandedSpans.has(node.span_id)) {
-      flattenTree(node.children, expandedSpans, result);
-    }
-  }
-  return result;
 }
 
 // Service colours come from the dedicated categorical palette (`--trace-1` to `--trace-8`, see app.css):
@@ -103,28 +93,4 @@ export function serviceColorToken(service: string, services: string[]): string {
 /** CSS colour for a service, see `serviceColorToken`. */
 export function serviceColorVar(service: string, services: string[]): string {
   return `hsl(var(${serviceColorToken(service, services)}))`;
-}
-
-/**
- * Return the left offset (0-100%) of a span bar within the trace window.
- * Returns 0 when traceDuration is 0 to avoid division by zero.
- */
-export function getSpanLeft(
-  span: SpanRecord,
-  traceStartTime: number,
-  traceDuration: number
-): number {
-  if (traceDuration === 0) return 0;
-  const spanStart = new Date(span.start_time).getTime();
-  return ((spanStart - traceStartTime) / traceDuration) * 100;
-}
-
-/**
- * Return the width (0-100%) of a span bar within the trace window.
- * Returns 100 when traceDuration is 0 to avoid division by zero.
- * Enforces a minimum of 0.5% so sub-millisecond spans remain visible.
- */
-export function getSpanWidth(span: SpanRecord, traceDuration: number): number {
-  if (traceDuration === 0) return 100;
-  return Math.max((span.duration_ms / traceDuration) * 100, 0.5);
 }

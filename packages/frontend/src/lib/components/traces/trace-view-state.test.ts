@@ -162,6 +162,43 @@ describe('reveal and selection', () => {
     expect(s.rows.map((r) => r.key)).toEqual(['r', 'a', 'b', 'c']);
   });
 
+  it('expandLevel opens the shallowest collapsed level when deeper rows are already open', () => {
+    // r > a > a1 stays open while b (same depth as a) is collapsed: the deepest visible level is 2.
+    const s = make([
+      sp('r', null, 0, 100),
+      sp('a', 'r', 10, 40),
+      sp('a1', 'a', 15, 30),
+      sp('b', 'r', 50, 90),
+      sp('b1', 'b', 55, 80),
+      sp('b2', 'b1', 60, 70),
+    ]);
+    s.toggle('b');
+    s.toggle('b1');
+    expect(s.rows.map((r) => r.key)).toEqual(['r', 'a', 'a1', 'b']);
+    s.expandLevel();
+    expect(s.rows.map((r) => r.key)).toEqual(['r', 'a', 'a1', 'b', 'b1']);
+    s.expandLevel();
+    expect(s.rows.map((r) => r.key)).toEqual(['r', 'a', 'a1', 'b', 'b1', 'b2']);
+  });
+
+  it('handles a chain of 10,000 nested spans', () => {
+    const n = 10_000;
+    const chain = Array.from({ length: n }, (_, i) =>
+      sp(`s${i}`, i === 0 ? null : `s${i - 1}`, i, 2 * n - i, i === n - 1 ? { status_code: 'ERROR' } : {})
+    );
+    const s = make(chain);
+    const t0 = performance.now();
+    expect(s.rows).toHaveLength(n);
+    s.errorsOnly = true;
+    expect(s.rows).toHaveLength(n);
+    s.collapseAll();
+    expect(s.rows).toHaveLength(1);
+    s.reveal(`s${n - 1}`);
+    expect(s.rows).toHaveLength(n);
+    expect(s.critical.ids.size).toBe(n);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
   it('expandAll leaves merged rows merged', () => {
     const kids = [1, 2, 3, 4, 5].map((i) => sp(`c${i}`, 'r', i * 10, i * 10 + 5));
     const s = make([sp('r', null, 0, 100), ...kids]);
@@ -213,6 +250,17 @@ describe('search', () => {
     expect(s.selectedSpanId).toBe('r');
     s.prevMatch();
     expect(s.selectedSpanId).toBe('a');
+  });
+});
+
+describe('services', () => {
+  it('lists every service once, sorted', () => {
+    const s = make([
+      sp('r', null, 0, 100, { service_name: 'web' }),
+      sp('a', 'r', 10, 50, { service_name: 'api' }),
+      sp('b', 'r', 60, 90, { service_name: 'web' }),
+    ]);
+    expect(s.services).toEqual(['api', 'web']);
   });
 });
 
