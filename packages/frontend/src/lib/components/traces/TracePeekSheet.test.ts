@@ -128,6 +128,40 @@ describe('TracePeekSheet', () => {
     expect(p.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('moves focus into the sheet on open and gives it back to the opener when it closes', async () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'row';
+    document.body.appendChild(opener);
+    opener.focus();
+    const p = props({ traceId: null });
+    const { rerender } = render(TracePeekSheet, p);
+    mockTrace('trace-aaaa-1111', 'checkout');
+    await rerender({ ...p, traceId: 'trace-aaaa-1111' });
+    const sheet = await screen.findByTestId('trace-peek-sheet');
+    await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+    // Escape fired from inside the sheet, not from the body.
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Open full page' }), { key: 'Escape' });
+    expect(p.onClose).toHaveBeenCalledTimes(1);
+    await rerender({ ...p, traceId: null });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    opener.remove();
+  });
+
+  it('does not restore focus to an opener that is gone', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const p = props({ traceId: null });
+    const { rerender } = render(TracePeekSheet, p);
+    mockTrace('trace-aaaa-1111', 'checkout');
+    await rerender({ ...p, traceId: 'trace-aaaa-1111' });
+    await screen.findByTestId('trace-peek-sheet');
+    opener.remove();
+    await rerender({ ...p, traceId: null });
+    await waitFor(() => expect(screen.queryByTestId('trace-peek-sheet')).toBeNull());
+    expect(document.activeElement).not.toBe(opener);
+  });
+
   it('a plain Escape closes the sheet once', async () => {
     mockTrace('trace-aaaa-1111', 'checkout');
     const p = props();
@@ -167,17 +201,20 @@ describe('TracePeekSheet', () => {
   });
 
   it('loads the new trace when the trace id changes', async () => {
-    mockTrace('trace-aaaa-1111', 'first-op');
+    // Answers by id: a rerender re-proxies the props and may reload the same trace once.
+    const ops: Record<string, string> = { 'trace-aaaa-1111': 'first-op', 'trace-bbbb-2222': 'second-op' };
+    api.getTrace.mockImplementation(async (id: string) => makeTrace(id, ops[id]));
+    api.getTraceSpans.mockImplementation(async (id: string) => ({ spans: [makeSpan(`s-${id}`, id, ops[id])], total: 1 }));
     const { rerender } = render(TracePeekSheet, props());
     expect((await screen.findAllByText('first-op')).length).toBeGreaterThan(0);
-    mockTrace('trace-bbbb-2222', 'second-op');
     await rerender(props({ traceId: 'trace-bbbb-2222' }));
     expect((await screen.findAllByText('second-op')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('first-op')).toBeNull();
     expect(api.getTrace).toHaveBeenLastCalledWith('trace-bbbb-2222', 'p1');
   });
 
   it('a deleted trace shows the inline message and the header hints still step', async () => {
-    api.getTrace.mockRejectedValueOnce(new Error('Not Found'));
+    api.getTrace.mockRejectedValueOnce(Object.assign(new Error('Not Found'), { status: 404 }));
     api.getTraceSpans.mockRejectedValueOnce(new Error('Not Found'));
     const p = props();
     render(TracePeekSheet, p);

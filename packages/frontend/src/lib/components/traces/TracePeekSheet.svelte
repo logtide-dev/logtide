@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import X from '@lucide/svelte/icons/x';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -19,6 +20,34 @@
   let { traceId, projectId, onClose, onOpenFull, onStep }: Props = $props();
 
   let sheetEl = $state<HTMLElement | null>(null);
+  // Kept while the sheet slides out, so the animation does not run on an empty body.
+  let shownId = $state<string | null>(untrack(() => traceId));
+  $effect(() => {
+    if (traceId) shownId = traceId;
+  });
+
+  // Where focus was when the sheet opened; given back on close unless that element is gone.
+  let opener: HTMLElement | null = null;
+  let wasOpen = false;
+  $effect.pre(() => {
+    const open = traceId !== null;
+    if (open && !wasOpen) opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    wasOpen = open;
+  });
+
+  // A non-modal sheet has no focus scope (bits-ui skips it without a trap), so focus is handled here:
+  // into the sheet when it opens, back to the opener when it closes.
+  let focusedIn = false;
+  $effect(() => {
+    if (traceId && sheetEl && !focusedIn) {
+      focusedIn = true;
+      sheetEl.focus();
+    } else if (!traceId && focusedIn) {
+      focusedIn = false;
+      if (opener?.isConnected) opener.focus();
+      opener = null;
+    }
+  });
   // Fed by the embedded view; the span panel owns the first Escape while it is open.
   let spanId = $state<string | null>(null);
   // A new trace remounts the view with no span selected.
@@ -27,7 +56,7 @@
     spanId = null;
   });
 
-  const shortId = $derived(traceId && traceId.length > 8 ? traceId.slice(0, 8) : (traceId ?? ''));
+  const shortId = $derived(shownId && shownId.length > 8 ? shownId.slice(0, 8) : (shownId ?? ''));
 
   /** An open popup (select list, menu, dialog) that owns the focus; the sheet itself is a dialog and does not count. */
   function popupOpen(): boolean {
@@ -57,6 +86,7 @@
     bind:ref={sheetEl}
     side="right"
     modal={false}
+    tabindex={-1}
     data-testid="trace-peek-sheet"
     style="width: 72vw"
     class="max-w-none gap-0 p-0 sm:max-w-none"
@@ -94,11 +124,11 @@
     </header>
 
     <div class="min-h-0 flex-1">
-      {#if traceId}
-        {#key traceId}
+      {#if shownId}
+        {#key shownId}
           <TraceView
             embedded
-            {traceId}
+            traceId={shownId}
             {projectId}
             {onClose}
             onSpanChange={(id) => (spanId = id)}

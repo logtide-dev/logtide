@@ -540,6 +540,7 @@ describe('TraceView keyboard shortcuts', () => {
 });
 
 describe('TraceView embedded', () => {
+  const httpError = (status: number, message: string) => Object.assign(new Error(message), { status });
   const T0 = Date.parse('2026-10-22T10:00:00.000Z');
 
   function tree() {
@@ -598,14 +599,56 @@ describe('TraceView embedded', () => {
   });
 
   it('shows the inline not-available state for a 404, with no back button', async () => {
-    api.getTrace.mockRejectedValueOnce(new Error('Failed to fetch trace: Not Found'));
-    api.getTraceSpans.mockRejectedValueOnce(new Error('Failed to fetch trace spans: Not Found'));
+    api.getTrace.mockRejectedValueOnce(httpError(404, 'Failed to fetch trace: '));
+    api.getTraceSpans.mockRejectedValueOnce(httpError(404, 'Failed to fetch trace spans: '));
     render(TraceView, { traceId: 'gone', projectId: 'p1', embedded: true });
     expect(await screen.findByText('This trace is no longer available')).toBeInTheDocument();
     expect(screen.getByText('It may have been removed by retention.')).toBeInTheDocument();
     expect(screen.queryByText('Trace not found')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Back to traces' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Back to traces' })).toBeNull();
+  });
+
+  it('a 500 is not reported as a deleted trace: error text, Retry reloads, Close closes', async () => {
+    const onClose = vi.fn();
+    api.getTrace.mockRejectedValueOnce(httpError(500, 'Failed to fetch trace: Internal Server Error'));
+    api.getTraceSpans.mockRejectedValueOnce(httpError(500, 'Failed to fetch trace spans: Internal Server Error'));
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, onClose });
+    expect(await screen.findByText('Could not load this trace')).toBeInTheDocument();
+    expect(screen.getByText(/Internal Server Error/)).toBeInTheDocument();
+    expect(screen.queryByText('This trace is no longer available')).toBeNull();
+    mockTrace('t1', 'checkout');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
+    expect(api.getTrace).toHaveBeenCalledTimes(2);
+  });
+
+  it('a network failure shows the load error with Retry and Close', async () => {
+    const onClose = vi.fn();
+    api.getTrace.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    api.getTraceSpans.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, onClose });
+    expect(await screen.findByText('Could not load this trace')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the attribute filter controls without a handler and shows them with one', async () => {
+    mockTrace('t1', 'checkout');
+    const first = render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await screen.findByLabelText('Span details');
+    expect(screen.queryAllByLabelText('Filter by http.method')).toHaveLength(0);
+    expect(screen.queryAllByLabelText('Exclude http.method')).toHaveLength(0);
+    first.unmount();
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, onFilterTraces: vi.fn() });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await screen.findByLabelText('Span details');
+    expect(screen.queryAllByLabelText('Filter by http.method').length).toBeGreaterThan(0);
   });
 
   it('offers a Close action on the not-available state when onClose is given', async () => {

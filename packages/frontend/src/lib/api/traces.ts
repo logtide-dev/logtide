@@ -278,7 +278,7 @@ export class TracesAPI {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch trace: ${response.statusText}`);
+      throw Object.assign(new Error(`Failed to fetch trace: ${response.statusText}`), { status: response.status });
     }
 
     return response.json();
@@ -299,7 +299,7 @@ export class TracesAPI {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch trace spans: ${response.statusText}`);
+      throw Object.assign(new Error(`Failed to fetch trace spans: ${response.statusText}`), { status: response.status });
     }
 
     const data = await response.json();

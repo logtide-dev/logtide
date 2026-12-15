@@ -33,7 +33,8 @@ describe('Sheet', () => {
 
   it('modal=false leaves outside buttons clickable, shows no overlay and does not trap focus', async () => {
     const onOutside = vi.fn();
-    render(SheetHarness, { open: true, modal: false, onOutside });
+    const onOpenChange = vi.fn();
+    render(SheetHarness, { open: true, modal: false, onOutside, onOpenChange });
     expect(document.querySelector('[data-sheet-overlay]')).toBeNull();
     const outside = screen.getByTestId('outside');
     await fireEvent.pointerDown(outside);
@@ -42,6 +43,9 @@ describe('Sheet', () => {
     outside.focus();
     expect(document.activeElement).toBe(outside);
     expect(screen.getByTestId('sheet-content')).toBeTruthy();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
   it('the default modal sheet has an overlay and traps focus', async () => {
@@ -51,5 +55,6 @@ describe('Sheet', () => {
     outside.focus();
     await new Promise((r) => setTimeout(r, 20));
     expect(document.activeElement).not.toBe(outside);
+    expect(screen.getByTestId('sheet-content').contains(document.activeElement)).toBe(true);
   });
 });

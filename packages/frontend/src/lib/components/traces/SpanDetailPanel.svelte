@@ -28,7 +28,8 @@
     projectId: string;
     errorGroups: TraceErrorGroup[];
     onClose: () => void;
-    onFilterTraces: (path: string, value: unknown, negate: boolean) => void;
+    /** The attribute filter and exclude controls are hidden without it. */
+    onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
     /** Shared per trace by the page so reopening a span does not refetch. Own helper when omitted. */
     buckets?: ReturnType<typeof createOperationBuckets>;
     /** `sheet` is the phone dialog: no side border, the dialog scrolls. */

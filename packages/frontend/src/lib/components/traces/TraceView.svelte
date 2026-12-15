@@ -64,6 +64,8 @@
   let errorGroups = $state<TraceErrorGroup[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
+  // The trace is really gone (404 or an empty answer), as opposed to a load that failed.
+  let notFound = $state(false);
   let total = $state(0);
   // False until ?span= and ?view= were applied for the loaded trace, so the
   // url writer below never wipes them before they were read.
@@ -236,6 +238,7 @@
     const isCurrent = guard.begin();
     loading = true;
     loadError = null;
+    notFound = false;
     trace = null;
     spans = [];
     errorGroups = [];
@@ -251,12 +254,14 @@
         tracesAPI.getTraceSpans(id, pid),
       ]);
       if (!isCurrent()) return;
+      if (!traceData) notFound = true;
       trace = traceData;
       spans = spanData?.spans ?? [];
       total = spanData?.total ?? spans.length;
       applyUrl();
     } catch (e) {
       if (!isCurrent()) return;
+      notFound = (e as { status?: number } | null)?.status === 404;
       loadError = e instanceof Error && e.message ? e.message : 'Failed to load trace';
     } finally {
       if (isCurrent()) loading = false;
@@ -380,13 +385,22 @@
   {#if loading}
     <div class="flex items-center justify-center py-12"><Spinner size="lg" /></div>
   {:else if !trace || !viewState}
-    {#if embedded}
+    {#if embedded && (notFound || !loadError)}
       <EmptyState
         variant="error"
         title="This trace is no longer available"
         description="It may have been removed by retention."
       >
         {#snippet actions()}
+          {#if onClose}
+            <Button variant="outline" size="sm" onclick={onClose}>Close</Button>
+          {/if}
+        {/snippet}
+      </EmptyState>
+    {:else if embedded}
+      <EmptyState variant="error" title="Could not load this trace" description={loadError}>
+        {#snippet actions()}
+          <Button variant="outline" size="sm" onclick={() => load(traceId, projectId)}>Retry</Button>
           {#if onClose}
             <Button variant="outline" size="sm" onclick={onClose}>Close</Button>
           {/if}
@@ -418,13 +432,13 @@
           {dock}
           {buckets}
           onClose={() => vs.select(null)}
-          onFilterTraces={filterTraces}
+          onFilterTraces={embedded && !onFilterTraces ? undefined : filterTraces}
         />
       {/if}
     {/snippet}
 
     <div class={embedded ? 'overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
-      <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} {buckets} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {buckets} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
 
       <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">
