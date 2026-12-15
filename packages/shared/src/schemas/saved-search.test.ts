@@ -5,6 +5,10 @@ import {
   savedSearchUpdateSchema,
   SAVED_SEARCH_VISIBILITIES,
   SAVED_SEARCH_Q_MAX_LENGTH,
+  SAVED_SEARCH_KINDS,
+  TRACE_VIEW_TABS,
+  traceViewStateSchema,
+  parseSavedStateForKind,
 } from './saved-search.js';
 
 const UUID_A = '6f1c2f9e-3d4b-4a8e-9f10-2b3c4d5e6f70';
@@ -195,5 +199,120 @@ describe('savedSearchUpdateSchema', () => {
 
   it('validates the state like the create schema', () => {
     expect(savedSearchUpdateSchema.safeParse({ state: { q: '', projectIds: [], foo: 1 } }).success).toBe(false);
+  });
+});
+
+describe('saved search kind', () => {
+  it('lists the kinds and trace view tabs', () => {
+    expect(SAVED_SEARCH_KINDS).toEqual(['logs', 'traces']);
+    expect(TRACE_VIEW_TABS).toEqual(['traces', 'operations', 'map']);
+  });
+
+  it('parses a create without kind as logs', () => {
+    const result = savedSearchCreateSchema.safeParse({
+      organizationId: UUID_A,
+      name: 'x',
+      state: { q: '', projectIds: [] },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.kind).toBe('logs');
+  });
+
+  it('parses a traces create with a view state', () => {
+    const result = savedSearchCreateSchema.safeParse({
+      organizationId: UUID_A,
+      name: 'slow checkout',
+      kind: 'traces',
+      state: { service: 'checkout', status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'operations' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.kind).toBe('traces');
+  });
+
+  it('rejects a traces create with a logs shaped state', () => {
+    const result = savedSearchCreateSchema.safeParse({
+      organizationId: UUID_A,
+      name: 'x',
+      kind: 'traces',
+      state: { q: 'level:error', projectIds: [] },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects a logs create with a trace view state', () => {
+    const result = savedSearchCreateSchema.safeParse({
+      organizationId: UUID_A,
+      name: 'x',
+      kind: 'logs',
+      state: { service: 'checkout' },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an unknown kind', () => {
+    expect(
+      savedSearchCreateSchema.safeParse({ organizationId: UUID_A, name: 'x', kind: 'metrics', state: {} }).success,
+    ).toBe(false);
+  });
+});
+
+describe('traceViewStateSchema', () => {
+  it('accepts an empty state', () => {
+    expect(traceViewStateSchema.safeParse({}).success).toBe(true);
+  });
+
+  it('rejects unknown keys', () => {
+    expect(traceViewStateSchema.safeParse({ foo: 1 }).success).toBe(false);
+  });
+
+  it('rejects maxDuration below minDuration', () => {
+    expect(traceViewStateSchema.safeParse({ minDuration: 50, maxDuration: 10 }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ minDuration: 10, maxDuration: 10 }).success).toBe(true);
+  });
+
+  it('rejects negative durations, bad status, sort and tab', () => {
+    expect(traceViewStateSchema.safeParse({ minDuration: -1 }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ status: 'slow' }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ sortBy: 'name' }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ sortOrder: 'up' }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ tab: 'flame' }).success).toBe(false);
+  });
+
+  it('rejects range together with from', () => {
+    const result = traceViewStateSchema.safeParse({
+      range: '1h',
+      from: '2026-10-21T10:00:00.000Z',
+      to: '2026-10-21T11:00:00.000Z',
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('requires from and to together and ordered', () => {
+    expect(traceViewStateSchema.safeParse({ from: '2026-10-21T10:00:00.000Z' }).success).toBe(false);
+    expect(
+      traceViewStateSchema.safeParse({ from: '2026-10-21T12:00:00.000Z', to: '2026-10-21T11:00:00.000Z' }).success,
+    ).toBe(false);
+    expect(
+      traceViewStateSchema.safeParse({ from: '2026-10-21T10:00:00.000Z', to: '2026-10-21T11:00:00.000Z' }).success,
+    ).toBe(true);
+  });
+
+  it('limits string lengths', () => {
+    expect(traceViewStateSchema.safeParse({ service: '' }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ operation: 'o'.repeat(501) }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ attr: 'a'.repeat(4096) }).success).toBe(true);
+    expect(traceViewStateSchema.safeParse({ attr: 'a'.repeat(4097) }).success).toBe(false);
+  });
+});
+
+describe('parseSavedStateForKind', () => {
+  it('parses by kind', () => {
+    expect(parseSavedStateForKind('logs', { q: '', projectIds: [] })).toEqual({ q: '', projectIds: [] });
+    expect(parseSavedStateForKind('traces', { service: 'a' })).toEqual({ service: 'a' });
+  });
+
+  it('throws a ZodError on a mismatched state', () => {
+    expect(() => parseSavedStateForKind('traces', { q: '', projectIds: [] })).toThrow();
+    expect(() => parseSavedStateForKind('logs', { service: 'a' })).toThrow();
   });
 });

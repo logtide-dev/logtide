@@ -1381,7 +1381,9 @@ export interface SavedSearchesTable {
   created_by: string | null;
   name: string;
   visibility: Generated<'private' | 'organization'>;
-  state: ColumnType<import('@logtide/shared').SavedSearchState, string, string>;
+  // Migration 088: 'logs' (every earlier row) or 'traces' (saved trace views)
+  kind: Generated<'logs' | 'traces'>;
+  state: ColumnType<unknown, string, string>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

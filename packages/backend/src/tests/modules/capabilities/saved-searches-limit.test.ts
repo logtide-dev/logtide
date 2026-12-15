@@ -124,4 +124,24 @@ describe('saved_searches.max_per_org enforcement', () => {
     expect(list.status).toBe(200);
     expect(list.body.savedSearches).toHaveLength(3);
   });
+
+  it('counts trace views against the same limit as log searches', async () => {
+    await setLimit(orgId, 1);
+    await db
+      .insertInto('saved_searches')
+      .values({
+        organization_id: orgId,
+        created_by: userId,
+        name: 'A view',
+        visibility: 'private',
+        kind: 'traces',
+        state: JSON.stringify({ service: 'api' }),
+      })
+      .execute();
+
+    const res = await create(orgId, token);
+
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('capability.saved_searches.max_per_org.limit_reached');
+  });
 });

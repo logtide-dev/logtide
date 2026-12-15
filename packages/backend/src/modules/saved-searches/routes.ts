@@ -1,11 +1,16 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
-import { savedSearchCreateSchema, savedSearchUpdateSchema } from '@logtide/shared';
-import type { OrgRole, SavedSearchState } from '@logtide/shared';
+import {
+  parseSavedStateForKind,
+  savedSearchCreateSchema,
+  savedSearchKindSchema,
+  savedSearchUpdateSchema,
+} from '@logtide/shared';
+import type { OrgRole, SavedSearchKind, SavedSearchState, TraceViewState } from '@logtide/shared';
 import { authenticate } from '../auth/middleware.js';
 import { auditLogService } from '../audit-log/service.js';
 import { CapabilityError } from '../../capabilities/errors.js';
-import { assertSavedSearchState, createSavedSearchChecked, SavedSearchStateError } from './commands.js';
+import { assertSavedStateForKind, createSavedSearchChecked, SavedSearchStateError } from './commands.js';
 import {
   SavedSearchForbiddenError,
   SavedSearchNotFoundError,
@@ -40,9 +45,14 @@ async function requireMember(
 }
 
 /** Runs the shared state check and answers 400 when it fails. */
-async function checkState(reply: FastifyReply, organizationId: string, state: SavedSearchState): Promise<boolean> {
+async function checkState(
+  reply: FastifyReply,
+  kind: SavedSearchKind,
+  organizationId: string,
+  state: SavedSearchState | TraceViewState,
+): Promise<boolean> {
   try {
-    await assertSavedSearchState(organizationId, state);
+    await assertSavedStateForKind(kind, organizationId, state);
   } catch (err) {
     if (err instanceof SavedSearchStateError) {
       sendStateError(reply, err);
@@ -82,11 +92,18 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
 
   // List: own private searches plus every organization one.
   fastify.get('/', async (request: any, reply) => {
-    const { organizationId } = (request.query ?? {}) as { organizationId?: string };
+    const { organizationId, kind: rawKind } = (request.query ?? {}) as { organizationId?: string; kind?: unknown };
     const member = await requireMember(reply, request.user.id, organizationId);
     if (!member.ok) return reply;
+    const kind = savedSearchKindSchema.safeParse(rawKind ?? 'logs');
+    if (!kind.success) return reply.status(400).send({ error: 'kind must be logs or traces' });
 
-    const savedSearches = await savedSearchesService.list(organizationId as string, request.user.id, member.role);
+    const savedSearches = await savedSearchesService.list(
+      organizationId as string,
+      request.user.id,
+      member.role,
+      kind.data,
+    );
     return reply.send({ savedSearches });
   });
 
@@ -105,6 +122,7 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
         userId: request.user.id,
         name: body.name,
         visibility: body.visibility,
+        kind: body.kind,
         state: body.state,
       });
 
@@ -112,7 +130,7 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
         action: 'search.created',
         target: { type: 'saved_search', id: savedSearch.id },
         organizationId: body.organizationId,
-        metadata: { name: savedSearch.name, visibility: savedSearch.visibility },
+        metadata: { name: savedSearch.name, visibility: savedSearch.visibility, kind: savedSearch.kind },
       });
 
       return reply.status(201).send({ savedSearch });
@@ -134,7 +152,13 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
       if (!isUuid(id)) throw new SavedSearchNotFoundError();
 
       const patch = savedSearchUpdateSchema.parse(request.body);
-      if (patch.state !== undefined && !(await checkState(reply, orgId, patch.state))) return reply;
+      if (patch.state !== undefined) {
+        // The state must fit the kind stored on the row; a row the caller cannot see is a 404.
+        const kind = await savedSearchesService.findKind(id, orgId, request.user.id);
+        if (!kind) throw new SavedSearchNotFoundError();
+        const state = parseSavedStateForKind(kind, patch.state);
+        if (!(await checkState(reply, kind, orgId, state))) return reply;
+      }
 
       const savedSearch = await savedSearchesService.update(id, orgId, request.user.id, member.role, patch);
 
@@ -142,7 +166,7 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
         action: 'search.updated',
         target: { type: 'saved_search', id: savedSearch.id },
         organizationId: orgId,
-        metadata: { name: savedSearch.name, visibility: savedSearch.visibility },
+        metadata: { name: savedSearch.name, visibility: savedSearch.visibility, kind: savedSearch.kind },
       });
 
       return reply.send({ savedSearch });
@@ -168,7 +192,7 @@ export async function savedSearchesRoutes(fastify: FastifyInstance): Promise<voi
         action: 'search.deleted',
         target: { type: 'saved_search', id: deleted.id },
         organizationId: orgId,
-        metadata: { name: deleted.name, visibility: deleted.visibility },
+        metadata: { name: deleted.name, visibility: deleted.visibility, kind: deleted.kind },
       });
 
       return reply.status(204).send();
