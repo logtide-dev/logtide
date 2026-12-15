@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ClickHouseEngine } from './clickhouse-engine.js';
+import { ClickHouseEngine, analyticsRequestTimeoutMs } from './clickhouse-engine.js';
 import { ANALYTICS_TIMEOUT_MS } from '../../core/constants.js';
 import { QueryTimeoutError } from '../../core/errors.js';
 
@@ -90,11 +90,37 @@ describe('ClickHouseEngine.runNativeTimed', () => {
     expect((err as QueryTimeoutError).timeoutMs).toBe(ANALYTICS_TIMEOUT_MS);
   });
 
+  it('maps a timeout of the HTTP client to QueryTimeoutError', async () => {
+    const { engine } = engineWith();
+    const clientErr = new Error('Timeout error.');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (engine as any).client.query = vi.fn(async () => { throw clientErr; });
+    const err = await timed(engine).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(QueryTimeoutError);
+    expect((err as QueryTimeoutError).cause).toBe(clientErr);
+  });
+
   it('other errors propagate unchanged', async () => {
     const { engine } = engineWith();
     const other = new Error('syntax');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (engine as any).client.query = vi.fn(async () => { throw other; });
     await expect(timed(engine)).rejects.toBe(other);
+  });
+});
+
+describe('analyticsRequestTimeoutMs', () => {
+  it.each([
+    // [configured client timeout, analytics limit, request timeout of timed queries]
+    [undefined, 30_000, 40_000],
+    [undefined, 1500, 30_000],
+    [5000, 30_000, 40_000],
+    [120_000, 30_000, 120_000],
+    [undefined, 25_500, 36_000],
+    // No limit: the client must not add one (the longest delay of a timer).
+    [5000, 0, 2_147_483_647],
+    [undefined, 1e12, 2_147_483_647],
+  ])('client %j, limit %j gives %j', (connection, limit, expected) => {
+    expect(analyticsRequestTimeoutMs(connection, limit)).toBe(expected);
   });
 });

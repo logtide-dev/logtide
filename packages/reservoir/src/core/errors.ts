@@ -35,14 +35,15 @@ interface ErrorShape {
   code?: unknown;
   codeName?: unknown;
   type?: unknown;
+  message?: unknown;
 }
 
-/** The server-side time limit errors of each engine. Codes overlap (ClickHouse 50 is UNKNOWN_TYPE), so each is read in its driver's own form. */
+/** The time limit errors of each engine. Codes overlap (ClickHouse 50 is UNKNOWN_TYPE), so each is read in its driver's own form. */
 const TIMEOUT_SHAPES: Record<EngineType, (e: ErrorShape) => boolean> = {
   /** The driver reports numbers: 50 is MaxTimeMSExpired. */
   mongodb: (e) => e.code === 50 || e.codeName === 'MaxTimeMSExpired',
-  /** The client reports strings: 159 is TIMEOUT_EXCEEDED. */
-  clickhouse: (e) => e.code === '159' || e.type === 'TIMEOUT_EXCEEDED',
+  /** The client reports strings: 159 is TIMEOUT_EXCEEDED. Its own request timeout is a bare Error with this message. */
+  clickhouse: (e) => e.code === '159' || e.type === 'TIMEOUT_EXCEEDED' || e.message === 'Timeout error.',
   /** SQLSTATE 57014 query_canceled (statement_timeout). */
   timescale: (e) => e.code === '57014',
 };
@@ -50,7 +51,8 @@ const TIMEOUT_SHAPES: Record<EngineType, (e: ErrorShape) => boolean> = {
 /**
  * Maps an engine error to a QueryTimeoutError when it is a server-side time
  * limit (MongoDB code 50 / MaxTimeMSExpired, ClickHouse code 159 /
- * TIMEOUT_EXCEEDED, Postgres 57014), following `cause` up to three levels.
+ * TIMEOUT_EXCEEDED, Postgres 57014) or the ClickHouse client's own request
+ * timeout, following `cause` up to three levels.
  * With `engine` only that engine's errors count. Returns null for anything
  * else.
  */

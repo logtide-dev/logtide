@@ -229,11 +229,29 @@ export function projectionDeclared(createTableQuery: string, name: string): bool
   return new RegExp(`\\bPROJECTION\\s+\`?${name}\`?[\\s(]`).test(createTableQuery);
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** How much longer than the server limit the client of the timed reads waits for the answer. */
+const REQUEST_TIMEOUT_MARGIN_MS = 10_000;
+/** Longest delay a Node timer takes. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Request timeout of the client of the timed reads: above the server limit
+ * (`max_execution_time`, whole seconds) whatever it is, never below the
+ * configured client timeout; without a server limit (0) the client adds none.
+ */
+export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefined, analyticsTimeoutMs: number): number {
+  if (!(analyticsTimeoutMs > 0)) return MAX_TIMER_MS;
+  const server = Math.ceil(analyticsTimeoutMs / 1000) * 1000 + REQUEST_TIMEOUT_MARGIN_MS;
+  return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
+}
+
 export const DEFAULT_INSERT_FLUSH_MS = 2_000;
 export const DEFAULT_TRACE_SUMMARY_FLUSH_MS = 10_000;
 
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
+  private analyticsClient: ClickHouseClient | null = null;
   private ownsClient: boolean;
   private translator: ClickHouseQueryTranslator;
   private options: ClickHouseEngineOptions;
@@ -259,13 +277,17 @@ export class ClickHouseEngine extends StorageEngine {
 
   async connect(): Promise<void> {
     if (this.client) return;
-    this.client = createClient({
+    this.client = this.newClient(this.config.connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+  }
+
+  private newClient(requestTimeoutMs: number): ClickHouseClient {
+    return createClient({
       url: `http://${this.config.host}:${this.config.port}`,
       username: this.config.username,
       password: this.config.password,
       database: this.config.database,
       max_open_connections: this.config.poolSize ?? 50,
-      request_timeout: this.config.connectionTimeoutMs ?? 30_000,
+      request_timeout: requestTimeoutMs,
       compression: { request: true, response: true },
       keep_alive: { enabled: true },
       clickhouse_settings: {
@@ -276,7 +298,26 @@ export class ClickHouseEngine extends StorageEngine {
     });
   }
 
+  /**
+   * The client of the timed reads (runNativeTimed). The request timeout is a
+   * setting of the whole client, so these get their own, opened on first use,
+   * which outwaits max_execution_time: the server answers first, with a
+   * timeout error. An injected client is used as it is.
+   */
+  private getAnalyticsClient(): ClickHouseClient {
+    const client = this.getClient();
+    if (!this.ownsClient) return client;
+    this.analyticsClient ??= this.newClient(
+      analyticsRequestTimeoutMs(this.config.connectionTimeoutMs, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS),
+    );
+    return this.analyticsClient;
+  }
+
   async disconnect(): Promise<void> {
+    if (this.analyticsClient) {
+      await this.analyticsClient.close();
+      this.analyticsClient = null;
+    }
     if (this.client && this.ownsClient) {
       await this.client.close();
       this.client = null;
@@ -1188,8 +1229,8 @@ export class ClickHouseEngine extends StorageEngine {
   private async runQuery<Format extends DataFormat>(
     args: { query: string; format?: Format; [k: string]: unknown },
     op = 'query',
+    client = this.getClient(),
   ) {
-    const client = this.getClient();
     const final = { ...args, query: chCtxComment() + args.query, query_id: (args as any).query_id ?? chQueryId(op) };
     // The spread loses the format literal; cast via `any` to preserve the Format generic
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1390,8 +1431,9 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   /**
-   * runNative under the analytics time limit (max_execution_time); a server
-   * timeout rejects with QueryTimeoutError.
+   * runNative under the analytics time limit (max_execution_time), on the
+   * client that outwaits it; a timeout of either rejects with
+   * QueryTimeoutError.
    */
   private async runNativeTimed(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
@@ -1404,6 +1446,7 @@ export class ClickHouseEngine extends StorageEngine {
           ...this.analyticsSettings(),
         },
         op,
+        this.getAnalyticsClient(),
       );
       return (await resultSet.json()) as Record<string, unknown>[];
     } catch (err) {

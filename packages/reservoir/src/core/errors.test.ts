@@ -18,6 +18,7 @@ describe('asQueryTimeout', () => {
     ['mongo MaxTimeMSExpired', { codeName: 'MaxTimeMSExpired' }],
     ['clickhouse code 159', { code: '159' }],
     ['clickhouse TIMEOUT_EXCEEDED', { type: 'TIMEOUT_EXCEEDED' }],
+    ['clickhouse client timeout', new Error('Timeout error.')],
     ['postgres 57014', { code: '57014' }],
     ['postgres 57014 behind a cause', { cause: { code: '57014' } }],
   ];
