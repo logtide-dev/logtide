@@ -49,12 +49,34 @@ export interface TraceFilters {
   minDurationMs?: number;
   maxDurationMs?: number;
   operation?: string;
+  /** Root service of the trace. Arrays are sent as repeated keys, never joined. */
+  rootService?: string | string[];
+  /** Root operation name, exact match. */
+  operationExact?: string;
   /** Whitespace separated field clauses (log query grammar), metadata keys only. */
   attr?: string;
   sortBy?: 'start_time' | 'duration';
   sortOrder?: 'asc' | 'desc';
+  /** Maximum 200. */
   limit?: number;
   offset?: number;
+}
+
+export interface TraceFacetValue {
+  value: string;
+  count: number;
+}
+
+export interface TraceFacets {
+  status: { error: number; ok: number };
+  services: TraceFacetValue[];
+  operations: TraceFacetValue[];
+}
+
+export interface TraceVolumeBucket {
+  time: string;
+  total: number;
+  errors: number;
 }
 
 export interface TraceStats {
@@ -163,14 +185,15 @@ export class TracesAPI {
   }
 
 
-  async getTraces(filters: TraceFilters): Promise<TracesResponse> {
-    const params = new URLSearchParams();
-
-    const projectIds = Array.isArray(filters.projectId) ? filters.projectId : [filters.projectId];
-    params.append('projectId', projectIds.join(','));
-    if (filters.service) {
-      const services = Array.isArray(filters.service) ? filters.service : [filters.service];
-      if (services.length > 0) params.append('service', services.join(','));
+  private appendFilters(params: URLSearchParams, filters: Partial<TraceFilters>): void {
+    if (filters.projectId !== undefined) {
+      const projectIds = Array.isArray(filters.projectId) ? filters.projectId : [filters.projectId];
+      params.append('projectId', projectIds.join(','));
+    }
+    for (const key of ['service', 'rootService'] as const) {
+      const raw = filters[key];
+      if (!raw) continue;
+      for (const value of Array.isArray(raw) ? raw : [raw]) params.append(key, value);
     }
     if (filters.error !== undefined) params.append('error', String(filters.error));
     if (filters.from) params.append('from', filters.from);
@@ -178,11 +201,17 @@ export class TracesAPI {
     if (filters.minDurationMs != null) params.append('minDurationMs', filters.minDurationMs.toString());
     if (filters.maxDurationMs != null) params.append('maxDurationMs', filters.maxDurationMs.toString());
     if (filters.operation) params.append('operation', filters.operation);
+    if (filters.operationExact) params.append('operationExact', filters.operationExact);
     if (filters.attr) params.append('attr', filters.attr);
     if (filters.sortBy) params.append('sortBy', filters.sortBy);
     if (filters.sortOrder) params.append('sortOrder', filters.sortOrder);
     if (filters.limit) params.append('limit', filters.limit.toString());
     if (filters.offset != null) params.append('offset', filters.offset.toString());
+  }
+
+  async getTraces(filters: TraceFilters): Promise<TracesResponse> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
 
     const url = `${getApiBaseUrl()}/traces?${params.toString()}`;
 
@@ -193,6 +222,45 @@ export class TracesAPI {
 
     if (!response.ok) {
       throw new Error(`Failed to fetch traces: ${response.statusText}`);
+    }
+
+    return response.json();
+  }
+
+  async getTraceFacets(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit?: number }
+  ): Promise<TraceFacets> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+
+    const response = await fetch(`${getApiBaseUrl()}/traces/facets?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace facets: ${response.statusText}`);
+    }
+
+    return response.json();
+  }
+
+  async getTraceVolume(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'from' | 'to'> & {
+      from: string;
+      to: string;
+    }
+  ): Promise<TraceVolumeBucket[]> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+
+    const response = await fetch(`${getApiBaseUrl()}/traces/volume?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace volume: ${response.statusText}`);
     }
 
     return response.json();

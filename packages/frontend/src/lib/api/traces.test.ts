@@ -195,6 +195,87 @@ describe('TracesAPI', () => {
     expect((capturedInit?.headers as Record<string, string>).Authorization).toBe('Bearer tok');
   });
 
+  it('getTraces appends one service key per value, never joined', async () => {
+    result = { ok: true, json: async () => ({ traces: [], total: 0 }) };
+    await api.getTraces({ projectId: 'p1', service: ['a', 'b,c'] });
+    expect(capturedUrl).toContain('service=a&service=b%2Cc');
+    expect(params().getAll('service')).toEqual(['a', 'b,c']);
+  });
+
+  it('getTraces sends rootService as a single key when a string', async () => {
+    result = { ok: true, json: async () => ({ traces: [], total: 0 }) };
+    await api.getTraces({ projectId: 'p1', rootService: 'a,b' });
+    expect(capturedUrl).toContain('rootService=a%2Cb');
+    expect(params().getAll('rootService')).toEqual(['a,b']);
+  });
+
+  it('getTraces repeats rootService for arrays', async () => {
+    result = { ok: true, json: async () => ({ traces: [], total: 0 }) };
+    await api.getTraces({ projectId: 'p1', rootService: ['a', 'b'] });
+    expect(params().getAll('rootService')).toEqual(['a', 'b']);
+  });
+
+  it('getTraces round-trips operationExact with special characters', async () => {
+    result = { ok: true, json: async () => ({ traces: [], total: 0 }) };
+    const op = 'GET /a?b=c&d#e,f "q" 100%_';
+    await api.getTraces({ projectId: 'p1', operationExact: op });
+    expect(params().get('operationExact')).toBe(op);
+  });
+
+  it('getTraces sends limit 200', async () => {
+    result = { ok: true, json: async () => ({ traces: [], total: 0 }) };
+    await api.getTraces({ projectId: 'p1', limit: 200 });
+    expect(params().get('limit')).toBe('200');
+  });
+
+  it('getTraceFacets calls /traces/facets with the same encoding and limit', async () => {
+    const facets = {
+      status: { error: 1, ok: 2 },
+      services: [{ value: 'a', count: 3 }],
+      operations: [],
+    };
+    result = { ok: true, json: async () => facets };
+    const out = await api.getTraceFacets({
+      projectId: 'p1',
+      service: ['a', 'b,c'],
+      rootService: 'x,y',
+      operationExact: 'GET /a?b=c&d',
+      limit: 20,
+    });
+    expect(out).toEqual(facets);
+    expect(capturedUrl).toContain('/api/v1/traces/facets?');
+    expect(capturedUrl).toContain('service=a&service=b%2Cc');
+    expect(params().getAll('rootService')).toEqual(['x,y']);
+    expect(params().get('operationExact')).toBe('GET /a?b=c&d');
+    expect(params().get('limit')).toBe('20');
+  });
+
+  it('getTraceVolume calls /traces/volume and returns the array', async () => {
+    const buckets = [{ time: '2026-10-22T10:00:00.000Z', total: 5, errors: 1 }];
+    result = { ok: true, json: async () => buckets };
+    const out = await api.getTraceVolume({
+      projectId: 'p1',
+      from: '2026-10-22T09:00:00.000Z',
+      to: '2026-10-22T10:00:00.000Z',
+      error: true,
+    });
+    expect(out).toEqual(buckets);
+    expect(capturedUrl).toContain('/api/v1/traces/volume?');
+    expect(params().get('from')).toBe('2026-10-22T09:00:00.000Z');
+    expect(params().get('to')).toBe('2026-10-22T10:00:00.000Z');
+    expect(params().get('error')).toBe('true');
+  });
+
+  it('facets and volume throw with the status text on a non-ok response', async () => {
+    result = { ok: false, status: 500, statusText: 'Boom', json: async () => ({}) };
+    await expect(api.getTraceFacets({ projectId: 'p1' })).rejects.toThrow(
+      'Failed to fetch trace facets: Boom'
+    );
+    await expect(
+      api.getTraceVolume({ projectId: 'p1', from: 'a', to: 'b' })
+    ).rejects.toThrow('Failed to fetch trace volume: Boom');
+  });
+
   it('a non-ok response throws with the status text', async () => {
     result = { ok: false, status: 500, statusText: 'Internal Server Error', json: async () => ({}) };
     await expect(api.getOperations({ projectId: 'p1' })).rejects.toThrow('Internal Server Error');
