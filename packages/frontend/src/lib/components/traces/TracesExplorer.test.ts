@@ -960,3 +960,81 @@ describe('TracesExplorer export', () => {
     }
   });
 });
+
+describe('TracesExplorer clearing filters', () => {
+  const noParams = (url: URL) => {
+    for (const key of ['service', 'status', 'attr', 'view', 'operation', 'rootOperation', 'minDuration', 'maxDuration']) {
+      expect(url.searchParams.has(key), key).toBe(false);
+    }
+  };
+
+  it('Clear all in the query bar clears the filters, the attribute filter and the active view', async () => {
+    views.listViews.mockResolvedValue([
+      { id: 'v1', name: 'Mine', visibility: 'private', createdBy: 'u1', state: { services: ['api'], status: 'errors', attr: 'a:b' } },
+    ]);
+    setPageUrl('?project=p1&range=24h&view=v1');
+    render(TracesExplorer);
+    await screen.findByText('Errors only');
+    await waitFor(() => expect(lastGotoUrl().searchParams.get('attr')).toBe('a:b'));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Clear all' }));
+    await waitFor(() => noParams(lastGotoUrl()));
+  });
+
+  it('Clear filters in the empty table state clears the filters too', async () => {
+    api.getTraces.mockResolvedValue({ traces: [], total: 0 });
+    setPageUrl('?project=p1&range=24h&service=api&status=errors&attr=a%3Ab&operation=slow');
+    render(TracesExplorer);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => noParams(lastGotoUrl()));
+  });
+});
+
+describe('TracesExplorer counts and tabs', () => {
+  it('marks the stats line and the operations count as covering all services when several are selected', async () => {
+    setPageUrl('?project=p1&range=24h&service=api&service=web');
+    render(TracesExplorer);
+    const line = await screen.findByTestId('traces-stats');
+    await waitFor(() => expect(line).toHaveTextContent('all services'));
+    expect(line.querySelector('[title]')?.getAttribute('title')).toMatch(/all services/i);
+    const tab = await screen.findByRole('tab', { name: /^Operations/ });
+    expect(tab).toHaveAttribute('title', expect.stringMatching(/all services/i));
+  });
+
+  it('shows no such hint with one service', async () => {
+    setPageUrl('?project=p1&range=24h&service=api');
+    render(TracesExplorer);
+    const line = await screen.findByTestId('traces-stats');
+    expect(line).not.toHaveTextContent('all services');
+  });
+
+  it('shows no operations count when its request failed', async () => {
+    api.getOperations.mockRejectedValue(new Error('ops down'));
+    render(TracesExplorer);
+    await loaded();
+    await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
+    await settle();
+    expect(screen.getByRole('tab', { name: 'Operations' })).toBeInTheDocument();
+  });
+
+  it('e and o do nothing on the Operations tab', async () => {
+    setPageUrl('?project=p1&range=24h&tab=operations&peek=t1');
+    render(TracesExplorer);
+    await screen.findByRole('button', { name: 'slow' });
+    vi.mocked(goto).mockClear();
+    action('traces:errors');
+    action('traces:open');
+    action('traces:next');
+    action('traces:facets');
+    expect(goto).not.toHaveBeenCalled();
+  });
+
+  it('a pasted trace id remembers the list state before it navigates', async () => {
+    setPageUrl('?project=p1&range=24h&status=errors');
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.input(screen.getByLabelText('Trace id'), { target: { value: 'abc123' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+    await waitFor(() => expect(lastGotoUrl().pathname).toBe('/dashboard/traces/abc123'));
+    expect(readTraceListState()).toContain('status=errors');
+  });
+});

@@ -41,7 +41,6 @@
 
   let { kind, name, organizationId, projectIds, services, from, to }: Props = $props();
 
-
   let service = $state<string | null>(null);
   let errorsOnly = $state(false);
   let sortBy = $state<'start_time' | 'duration'>('start_time');

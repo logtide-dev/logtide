@@ -119,9 +119,9 @@ describe('LatencyHistogram compact', () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
   });
 
-  it('renders at 72px', () => {
+  it('renders at 48px', () => {
     render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {}, compact: true });
-    expect(screen.getByTestId('latency-histogram').className).toContain('h-[72px]');
+    expect(screen.getByTestId('latency-histogram').className).toContain('h-[48px]');
   });
 
   it('keeps the default height without compact', () => {
@@ -143,7 +143,7 @@ describe('LatencyHistogram compact', () => {
     expect(onBrush).toHaveBeenCalledWith({ minMs: 100, maxMs: 500 });
   });
 
-  it('shows a 72px skeleton while loading', () => {
+  it('shows a 48px skeleton while loading', () => {
     const { container } = render(LatencyHistogram, {
       data: null,
       loading: true,
@@ -151,6 +151,6 @@ describe('LatencyHistogram compact', () => {
       onBrush: () => {},
       compact: true,
     });
-    expect((container.querySelector('.skeleton') as HTMLElement).style.height).toBe('72px');
+    expect((container.querySelector('.skeleton') as HTMLElement).style.height).toBe('48px');
   });
 });

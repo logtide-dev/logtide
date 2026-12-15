@@ -165,6 +165,14 @@
   });
 
   // ---- row interaction ----
+  // A plain click on the row, outside its links and buttons, focuses it and opens the peek.
+  function onRowClick(e: MouseEvent, id: string) {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (e.target instanceof Element && e.target.closest('a, button')) return;
+    onFocus(id);
+    onPeek(id);
+  }
+
   function onRootClick(e: MouseEvent, id: string) {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -279,7 +287,7 @@
           <div
             bind:this={header}
             role="row"
-            class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-1.5"
+            class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-0.5"
           >
             {@render sortHeader('start_time', 'Start', '')}
             <div role="columnheader" class="text-xs font-medium text-muted-foreground">Root</div>
@@ -315,7 +323,7 @@
                   class="group grid h-8 {COLUMNS} cursor-default items-center gap-3 border-b px-3 text-sm last:border-b-0 hover:bg-muted/50 data-[focused]:bg-muted/60 data-[focused]:ring-1 data-[focused]:ring-inset data-[focused]:ring-ring data-[peeked]:bg-accent {freshIds?.has(t.trace_id)
                     ? 'animate-in slide-in-from-top-1 fade-in duration-300 motion-reduce:animate-none'
                     : ''}"
-                  onclick={() => onFocus(t.trace_id)}
+                  onclick={(e) => onRowClick(e, t.trace_id)}
                 >
                   <div role="cell" class="truncate font-mono text-xs tabular-nums text-muted-foreground" title={start.title}>
                     {start.text}
@@ -325,7 +333,7 @@
                       href={traceDetailUrl(t.trace_id, projectId)}
                       data-trace-link
                       title={t.root_operation_name ?? t.trace_id}
-                      class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      class="flex min-w-0 flex-1 items-center gap-2 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onclick={(e) => onRootClick(e, t.trace_id)}
                     >
                       {@render operation(t)}
@@ -339,7 +347,7 @@
                       <span class="max-w-[10rem] truncate">{rootService(t)}</span>
                     </span>
                     <span
-                      class="ml-auto flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100"
+                      class="pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 items-center rounded bg-card opacity-0 shadow-sm transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
                     >
                       <Button
                         variant="ghost"

@@ -13,6 +13,13 @@ describe('PageHeader', () => {
     expect(h1[0].textContent).toBe('Alert rules');
   });
 
+  it('compact tightens the gap below the header', () => {
+    const { container, rerender } = render(PageHeader, { title: 'T' });
+    expect(container.querySelector('header')?.className).toContain('mb-6');
+    rerender({ title: 'T', compact: true });
+    expect(container.querySelector('header')?.className).toContain('mb-2');
+  });
+
   it('shows the applies-to chip', () => {
     render(PageHeader, { title: 'T', appliesTo: 'organization' });
     expect(screen.getByText('Applies to: Organization')).toBeInTheDocument();

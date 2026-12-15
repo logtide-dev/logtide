@@ -36,6 +36,7 @@
   import Download from '@lucide/svelte/icons/download';
   import Radio from '@lucide/svelte/icons/radio';
   import ListFilter from '@lucide/svelte/icons/list-filter';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import PanelLeft from '@lucide/svelte/icons/panel-left';
   import OperationsTab from './OperationsTab.svelte';
   import ServiceMapPanel from './ServiceMapPanel.svelte';
@@ -150,6 +151,8 @@
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');
+  // Stats, histogram and operations take one service; with several selected they cover all of them.
+  const multiService = $derived(filters.services.length > 1);
   // The stats, histogram and operations endpoints take one service; with several selected they stay project wide.
   const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
   const liveBlocked = $derived(
@@ -776,6 +779,7 @@
 
   function jumpToTrace(traceId: string) {
     if (!projectId) return;
+    rememberTraceListState(page.url.search);
     goto(traceDetailUrl(traceId, projectId));
   }
 
@@ -929,6 +933,7 @@
   const peekId = $derived(!$isMobile && isTracesTab ? list.peekId : null);
   let railCollapsed = $state(readRailCollapsed());
   let filtersSheetOpen = $state(false);
+  let chartsOpen = $state(false);
 
   function toggleRail() {
     railCollapsed = !railCollapsed;
@@ -984,7 +989,9 @@
       label: 'Next trace',
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
-      action: () => moveFocus(1),
+      action: () => {
+        if (isTracesTab) moveFocus(1);
+      },
     },
     {
       id: 'traces:prev',
@@ -992,7 +999,9 @@
       label: 'Previous trace',
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
-      action: () => moveFocus(-1),
+      action: () => {
+        if (isTracesTab) moveFocus(-1);
+      },
     },
     {
       id: 'traces:peek',
@@ -1002,7 +1011,7 @@
       category: 'actions',
       action: () => {
         const id = list.focusedId;
-        if (id) list.peek(id);
+        if (isTracesTab && id) list.peek(id);
       },
     },
     {
@@ -1013,7 +1022,7 @@
       category: 'actions',
       action: () => {
         const id = list.peekId ?? list.focusedId;
-        if (id) openTrace(id);
+        if (isTracesTab && id) openTrace(id);
       },
     },
     {
@@ -1022,7 +1031,9 @@
       label: 'Show or hide the filters',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
-      action: () => toggleRail(),
+      action: () => {
+        if (isTracesTab) toggleRail();
+      },
     },
     {
       id: 'traces:errors',
@@ -1030,7 +1041,9 @@
       label: 'Show errors only',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
-      action: () => list.toggleStatus('errors'),
+      action: () => {
+        if (isTracesTab) list.toggleStatus('errors');
+      },
     },
     {
       id: 'traces:refresh',
@@ -1072,7 +1085,7 @@
 
   const tabs = $derived([
     { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
-    { id: 'operations' as const, label: 'Operations', count: operationsLoading && operations.length === 0 ? null : operations.length },
+    { id: 'operations' as const, label: 'Operations', count: operationsError || (operationsLoading && operations.length === 0) ? null : operations.length },
     { id: 'map' as const, label: 'Map', count: null },
   ]);
 </script>
@@ -1108,12 +1121,12 @@
 {/snippet}
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  <PageHeader title="Traces" description="Find slow operations and open an example trace">
+  <PageHeader title="Traces" compact>
     {#snippet actions()}
       <ScopeBar mode="single" {projects} timeDisabled={liveTail} hideZoneOnMobile />
       <div
         data-testid="traces-toolbar"
-        class="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-2 md:contents"
+        class="flex w-full flex-wrap items-center gap-2 md:contents"
       >
         {#if $currentOrganization}
           <TraceViewsMenu
@@ -1140,7 +1153,7 @@
                   {...props}
                   variant="outline"
                   size="sm"
-                  class="gap-2 max-md:h-11 max-md:w-full"
+                  class="gap-2 max-md:h-11"
                   disabled={liveTail || traces.length === 0}
                 >
                   <Download class="size-4" aria-hidden="true" />
@@ -1168,7 +1181,7 @@
             </Popover.Content>
           </Popover.Root>
           <div
-            class="flex items-center gap-2 max-md:h-11 max-md:w-full max-md:justify-between max-md:rounded-md max-md:border max-md:bg-background max-md:px-3 min-[480px]:max-md:col-span-full"
+            class="flex items-center gap-2 max-md:h-11 max-md:rounded-md max-md:border max-md:bg-background max-md:px-3"
             title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
           >
             <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
@@ -1208,24 +1221,28 @@
     </EmptyState>
   {:else}
     <!-- Tab row and stats -->
-    <div class="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b">
+    <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b">
       <div role="tablist" aria-label="Trace views" class="flex">
         {#each tabs as t (t.id)}
           <button
             type="button"
             role="tab"
             aria-selected={filters.tab === t.id}
-            class="-mb-px border-b-2 px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 {filters.tab === t.id
+            class="-mb-px border-b-2 px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 {filters.tab === t.id
               ? 'border-primary text-foreground'
               : 'border-transparent text-muted-foreground hover:text-foreground'}"
+            title={t.id === 'operations' && multiService ? 'Operations of all services, the service filter does not apply here' : undefined}
             onclick={() => setTab(t.id)}
           >
-            {t.label}{#if t.count !== null}{' '}<span class="font-mono text-xs tabular-nums text-muted-foreground">{fmt(t.count)}</span>{/if}
+            {t.label}{#if t.count !== null}{' '}<span class="font-mono text-xs tabular-nums text-muted-foreground">{fmt(t.count)}</span>{#if t.id === 'operations' && multiService}{' '}<span class="text-[10px] text-muted-foreground">all services</span>{/if}{/if}
           </button>
         {/each}
       </div>
       {#if stats}
         <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
+          {#if multiService}
+            <span title="Covers all services, the service filter does not apply to these numbers">all services</span>
+          {/if}
           <span>{fmt(stats.total_traces)} traces</span>
           <span>{fmt(stats.total_spans)} spans</span>
           <span title="Approximate, from latency buckets">p95 {formatDuration(stats.p95_duration_ms)}</span>
@@ -1272,7 +1289,7 @@
           {#if !$isMobile && !railCollapsed}
             {@render rail()}
           {/if}
-          <div class="min-w-0 flex-1 space-y-3">
+          <div class="min-w-0 flex-1 space-y-1.5">
             <div class="flex items-start gap-2">
               {#if !$isMobile}
                 <Button
@@ -1311,6 +1328,18 @@
                 <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={loadHistogram}>Retry</Button>
               </div>
             {/if}
+            {#if $isMobile}
+              <Button
+                variant="outline"
+                class="h-11 w-full justify-between"
+                aria-expanded={chartsOpen}
+                onclick={() => (chartsOpen = !chartsOpen)}
+              >
+                <span>Charts</span>
+                <ChevronDown class="size-4 transition-transform {chartsOpen ? 'rotate-180' : ''}" aria-hidden="true" />
+              </Button>
+            {/if}
+            {#if !$isMobile || chartsOpen}
             <TraceChartsStrip
               volume={{ buckets: volume, loading: volumeLoading, bucketSeconds }}
               histogram={{ data: histogram, loading: histogramLoading }}
@@ -1318,6 +1347,7 @@
               {onBrushTime}
               {onBrushDuration}
             />
+            {/if}
 
             <TraceTable
               {traces}

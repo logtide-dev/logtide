@@ -211,6 +211,13 @@ describe('FacetRail show more', () => {
 });
 
 describe('FacetRail duration', () => {
+  it('right-aligns the status counts like the other facets', () => {
+    setup();
+    const button = screen.getByRole('button', { name: /^Error/ });
+    expect(button.parentElement?.className).toContain('flex');
+    expect(button.className).toContain('flex-1');
+  });
+
   it('renders the four presets and calls onDuration with min only', async () => {
     const { h } = setup();
     for (const p of PRESETS) expect(screen.getByRole('button', { name: p.label })).toBeTruthy();

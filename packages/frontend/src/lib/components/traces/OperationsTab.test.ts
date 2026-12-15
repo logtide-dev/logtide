@@ -54,6 +54,28 @@ describe('OperationsTab', () => {
     expect(r.getByText('12ms')).toBeInTheDocument();
   });
 
+  it('shows a tiny but non-zero throughput as non-zero and a true zero as zero', () => {
+    render(
+      OperationsTab,
+      props({
+        rows: [
+          row({ operation: 'rare', throughputPerMin: 26 / 1440 }),
+          row({ operation: 'never', throughputPerMin: 0 }),
+          row({ operation: 'edge', throughputPerMin: 0.06 }),
+        ],
+      }),
+    );
+    expect(within(dataRows().find((x) => x.textContent?.includes('rare'))!).getByText('<0.1/min')).toBeInTheDocument();
+    expect(within(dataRows().find((x) => x.textContent?.includes('never'))!).getByText('0/min')).toBeInTheDocument();
+    expect(within(dataRows().find((x) => x.textContent?.includes('edge'))!).getByText('0.1/min')).toBeInTheDocument();
+  });
+
+  it('uses dense rows', () => {
+    render(OperationsTab, props());
+    const cell = dataRows()[0].querySelector('td') as HTMLElement;
+    expect(cell.className).toContain('py-1');
+  });
+
   it('sorts by p95 descending by default', () => {
     render(OperationsTab, props());
     expect(dataRows().map((x) => x.textContent)).toEqual([

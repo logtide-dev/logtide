@@ -124,8 +124,8 @@ describe('list layout', () => {
     expect(source('/FacetRail.svelte')).toContain('w-[240px]');
   });
 
-  it('keeps the charts strip 72px high', () => {
-    expect(source('/TraceVolumeChart.svelte')).toContain('h-[72px]');
+  it('keeps the charts strip 48px high', () => {
+    expect(source('/TraceVolumeChart.svelte')).toContain('h-[48px]');
     expect(source('/TraceChartsStrip.svelte')).toContain('trace-charts-strip');
   });
 

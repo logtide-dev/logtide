@@ -192,7 +192,7 @@
       {:else}
         <ul class="space-y-px">
           {#each [{ key: 'errors', label: 'Error', count: facets?.status.error ?? 0 }, { key: 'ok', label: 'OK', count: facets?.status.ok ?? 0 }] as const as s (s.key)}
-            <li>
+            <li class="flex">
               <button type="button" class={rowClass(selected.status === s.key)} aria-pressed={selected.status === s.key} onclick={() => onToggleStatus(s.key)}>
                 <span class="min-w-0 flex-1 truncate">{s.label}</span>
                 <span class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">{fmt(s.count)}</span>

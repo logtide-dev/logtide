@@ -82,15 +82,15 @@
   });
 </script>
 
-<div class="space-y-1">
+<div class="space-y-0.5">
   <h3 class="text-xs font-medium text-muted-foreground">Traces over time</h3>
   {#if loading && buckets.length === 0}
-    <Skeleton height="72px" width="100%" />
+    <Skeleton height="48px" width="100%" />
   {:else if !hasData}
-    <div class="flex h-[72px] items-center justify-center text-xs text-muted-foreground">
+    <div class="flex h-[48px] items-center justify-center text-xs text-muted-foreground">
       No traces in this range
     </div>
   {:else}
-    <div bind:this={container} class="h-[72px] w-full" data-testid="trace-volume-chart"></div>
+    <div bind:this={container} class="h-[48px] w-full" data-testid="trace-volume-chart"></div>
   {/if}
 </div>

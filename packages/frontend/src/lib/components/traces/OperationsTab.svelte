@@ -36,6 +36,8 @@
 
   function perMin(v: number): string {
     const n = num(v);
+    // A real but tiny rate must not read as zero.
+    if (n > 0 && n < 0.05) return '<0.1/min';
     return `${(n >= 10 ? Math.round(n) : Math.round(n * 10) / 10).toLocaleString('en-US')}/min`;
   }
 
@@ -181,6 +183,7 @@
     rowKey={(r: OperationRow) => `${r.service}::${r.operation}`}
     onRowClick={onOpen}
     mobileRow={mobileSnippet}
+    dense
     {loading}
     bind:sort
     empty={emptySnippet}

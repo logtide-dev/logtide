@@ -15,7 +15,7 @@
     loading: boolean;
     selection: { minMs: number | null; maxMs: number | null };
     onBrush: (range: { minMs: number; maxMs: number | null } | null) => void;
-    /** 72px tall strip variant: tight grid, no y axis, smaller header. */
+    /** 48px tall strip variant: tight grid, no y axis, smaller header. */
     compact?: boolean;
   }
 
@@ -147,7 +147,7 @@
   }
 </script>
 
-<div class={compact ? 'space-y-1' : 'space-y-2'}>
+<div class={compact ? 'space-y-0.5' : 'space-y-2'}>
   <div class="flex items-center justify-between gap-2">
     {#if compact}
       <h3 class="text-xs font-medium text-muted-foreground">Latency distribution</h3>
@@ -155,16 +155,16 @@
       <h3 class="text-sm font-medium">Latency distribution</h3>
     {/if}
     {#if hasSelection}
-      <Button variant="ghost" size="sm" onclick={clearSelection}>Clear selection</Button>
+      <Button variant="ghost" size="sm" class={compact ? 'h-4 px-1.5 text-xs' : ''} onclick={clearSelection}>Clear selection</Button>
     {:else if total > 0 && !compact}
       <span class="text-xs text-muted-foreground">Drag across the bars to filter by duration</span>
     {/if}
   </div>
   {#if loading && !data}
-    <Skeleton height={compact ? '72px' : '12rem'} width="100%" />
+    <Skeleton height={compact ? '48px' : '12rem'} width="100%" />
   {:else if !data || total === 0}
     {#if compact}
-      <div class="flex h-[72px] items-center justify-center text-xs text-muted-foreground">
+      <div class="flex h-[48px] items-center justify-center text-xs text-muted-foreground">
         No requests in this range
       </div>
     {:else}
@@ -173,7 +173,7 @@
   {:else}
     <div
       bind:this={container}
-      class="{compact ? 'h-[72px]' : 'h-48'} w-full"
+      class="{compact ? 'h-[48px]' : 'h-48'} w-full"
       data-testid="latency-histogram"
     ></div>
   {/if}

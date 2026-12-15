@@ -34,7 +34,7 @@ const bounds = [1, 10, 100];
 const histogram = { data: { bounds, counts: [1, 2, 3, 0] }, loading: false };
 
 describe('TraceChartsStrip', () => {
-  it('renders both charts at 72px, side by side on desktop and stacked on phones', () => {
+  it('renders both charts at 48px, side by side on desktop and stacked on phones', () => {
     const { container } = render(TraceChartsStrip, {
       volume: { buckets, loading: false, bucketSeconds: 300 },
       histogram,
@@ -42,8 +42,8 @@ describe('TraceChartsStrip', () => {
       onBrushTime: () => {},
       onBrushDuration: () => {},
     });
-    expect(screen.getByTestId('trace-volume-chart').className).toContain('h-[72px]');
-    expect(screen.getByTestId('latency-histogram').className).toContain('h-[72px]');
+    expect(screen.getByTestId('trace-volume-chart').className).toContain('h-[48px]');
+    expect(screen.getByTestId('latency-histogram').className).toContain('h-[48px]');
     const grid = container.firstElementChild as HTMLElement;
     expect(grid.className).toContain('grid-cols-1');
     expect(grid.className).toContain('md:grid-cols-2');

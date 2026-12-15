@@ -167,11 +167,31 @@ describe('TraceTable', () => {
     expect(p.onPeek).not.toHaveBeenCalled();
   });
 
-  it('clicking elsewhere on a row focuses it', async () => {
+  it('clicking elsewhere on a row focuses it and opens the peek', async () => {
     const p = props();
     render(TraceTable, p);
     await fireEvent.click(screen.getAllByText('1,500')[0]);
     expect(p.onFocus).toHaveBeenCalledWith('t1');
+    expect(p.onPeek).toHaveBeenCalledTimes(1);
+    expect(p.onPeek).toHaveBeenCalledWith('t1');
+  });
+
+  it('a click on the root link peeks once, not twice, and a modified click on the row does not peek', async () => {
+    const p = props();
+    render(TraceTable, p);
+    await click(screen.getByRole('link', { name: /GET \/t1/ }));
+    expect(p.onPeek).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getAllByText('1,500')[0], { ctrlKey: true });
+    expect(p.onPeek).toHaveBeenCalledTimes(1);
+  });
+
+  it('the root operation takes the free space and the hover actions do not reserve any', () => {
+    render(TraceTable, props());
+    const link = screen.getByRole('link', { name: /GET \/t1/ });
+    expect(link.className).toContain('flex-1');
+    const actions = screen.getAllByRole('button', { name: 'Copy trace id' })[0].parentElement as HTMLElement;
+    expect(actions.className).toContain('absolute');
+    expect(actions.className).not.toContain('ml-auto');
   });
 
   it('open and copy buttons call their handlers', async () => {

@@ -32,6 +32,8 @@
     onRowClick?: (row: T) => void;
     /** Highlights a row as the active one. */
     rowActive?: (row: T) => boolean;
+    /** Tight rows and headers (36px or less per row) for dense lists. */
+    dense?: boolean;
   }
 
   let {
@@ -49,6 +51,7 @@
     onRowOpen,
     onRowClick,
     rowActive,
+    dense = false,
   }: Props = $props();
 
   const rowClickable = $derived(!!rowHref || !!onRowClick);
@@ -219,7 +222,7 @@
         </Table.Head>
       {/if}
       {#each columns as col (col.key)}
-        <Table.Head class={col.class} aria-sort={ariaSort(col)}>
+        <Table.Head class="{dense ? 'h-8 px-3' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
               type="button"
@@ -282,7 +285,7 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            <Table.Cell class={col.class}>
+            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {col.class ?? ''}">
               {@render col.cell(row)}
             </Table.Cell>
           {/each}

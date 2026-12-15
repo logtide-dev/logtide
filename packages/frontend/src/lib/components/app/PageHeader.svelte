@@ -13,9 +13,11 @@
     breadcrumbs?: Crumb[];
     actions?: Snippet;
     meta?: Snippet;
+    /** Tighter gap below the header, for list pages that want content high on the screen. */
+    compact?: boolean;
   }
 
-  let { title, description, appliesTo, breadcrumbs, actions, meta }: Props = $props();
+  let { title, description, appliesTo, breadcrumbs, actions, meta, compact = false }: Props = $props();
 
   const APPLIES_LABELS = {
     you: 'Applies to: You',
@@ -25,7 +27,7 @@
   } as const;
 </script>
 
-<header class="mb-6 space-y-2 {actions ? 'max-md:mb-2' : ''}">
+<header class="{compact ? 'mb-2' : 'mb-6'} space-y-2 {actions ? 'max-md:mb-2' : ''}">
   {#if breadcrumbs && breadcrumbs.length > 0}
     <nav aria-label="Breadcrumb">
       <ol class="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">

@@ -275,3 +275,23 @@ describe('TraceView on a phone', () => {
     expect(screen.queryByTestId('span-sheet')).toBeNull();
   });
 });
+
+describe('TracesExplorer on a phone, charts', () => {
+  it('keeps the charts behind a Charts toggle, closed by default', async () => {
+    render(TracesExplorer);
+    await waitFor(() => expect(document.querySelector('[data-trace-link]')).not.toBeNull());
+    expect(screen.queryByTestId('trace-charts-strip')).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'Charts' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.click(toggle);
+    expect(screen.getByTestId('trace-charts-strip')).toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('puts saved views, export and live tail on one wrapping row', async () => {
+    render(TracesExplorer);
+    const toolbar = await screen.findByTestId('traces-toolbar');
+    expect(toolbar.className).toContain('flex-wrap');
+    expect(toolbar.className).not.toContain('grid-cols-1');
+  });
+});
