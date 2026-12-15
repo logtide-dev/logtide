@@ -1,4 +1,3 @@
-import { db } from '../../database/index.js';
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
@@ -654,87 +653,22 @@ export class TracesService {
       from: from ?? new Date((to ?? new Date()).getTime() - 30 * DAY_MS),
     };
     const p95_duration_ms = await this.getP95(projectId, p95Window.from, p95Window.to, filter);
-    // Same window as p95 so the four cards describe one population.
-    const base = await this.getBaseStats(projectId, p95Window.from, p95Window.to, filter);
-    return { ...base, p95_duration_ms };
-  }
-
-  private async getBaseStats(
-    projectId: string,
-    from?: Date,
-    to?: Date,
-    filter: { service?: string; operation?: string } = {}
-  ) {
-    // Stats require aggregation (count, sum, avg, max) - use Kysely for timescale.
-    // An operation filter is a span match, which only queryTraces can express, so
-    // it takes the generic path on every engine.
-    if (reservoir.getEngineType() === 'timescale' && !filter.operation) {
-      let query = db
-        .selectFrom('traces')
-        .where('project_id', '=', projectId);
-
-      if (filter.service) query = query.where('service_name', '=', filter.service);
-
-      if (from) query = query.where('start_time', '>=', from);
-      if (to) query = query.where('start_time', '<=', to);
-
-      const stats = await query
-        .select([
-          db.fn.count<number>('trace_id').as('total_traces'),
-          db.fn.sum<number>('span_count').as('total_spans'),
-          db.fn.avg<number>('duration_ms').as('avg_duration'),
-          db.fn.max<number>('duration_ms').as('max_duration'),
-        ])
-        .executeTakeFirst();
-
-      const errorCount = await query
-        .select(db.fn.count<number>('trace_id').as('count'))
-        .where('error', '=', true)
-        .executeTakeFirst();
-
-      return {
-        total_traces: Number(stats?.total_traces || 0),
-        total_spans: Number(stats?.total_spans || 0),
-        avg_duration_ms: Math.round(Number(stats?.avg_duration || 0)),
-        max_duration_ms: Number(stats?.max_duration || 0),
-        error_count: Number(errorCount?.count || 0),
-        error_rate: stats?.total_traces
-          ? Number(errorCount?.count || 0) / Number(stats.total_traces)
-          : 0,
-      };
-    }
-
-    // ClickHouse: query all traces and compute stats in app layer
-    const result = await reservoir.queryTraces({
+    // Same window as p95 so the four cards describe one population. Totals are
+    // computed by the engine over every matching trace.
+    const stats = await reservoir.getTraceStats({
       projectId,
-      from: from || new Date(0),
-      to: to || new Date(),
+      ...p95Window,
       serviceName: filter.service || undefined,
       operation: filter.operation || undefined,
-      limit: 100000,
     });
-
-    const traces = result.traces;
-    const totalTraces = result.total;
-    const totalSpans = traces.reduce((sum: number, t: { spanCount: number }) => sum + t.spanCount, 0);
-    const avgDuration = traces.length > 0
-      ? traces.reduce((sum: number, t: { durationMs: number }) => sum + t.durationMs, 0) / traces.length
-      : 0;
-    const maxDuration = traces.length > 0
-      ? Math.max(...traces.map((t: { durationMs: number }) => t.durationMs))
-      : 0;
-    const errorCount = traces.filter((t: { error: boolean }) => t.error).length;
-
     return {
-      total_traces: totalTraces,
-      total_spans: totalSpans,
-      avg_duration_ms: Math.round(avgDuration),
-      max_duration_ms: maxDuration,
-      error_count: errorCount,
-      // errorCount/avg/spans are computed over the analyzed page, so the rate must
-      // use the same denominator (traces.length), not the full total_traces, which
-      // would deflate the rate whenever the result set exceeds the query cap.
-      error_rate: traces.length > 0 ? errorCount / traces.length : 0,
+      total_traces: stats.total,
+      total_spans: stats.spanCount,
+      avg_duration_ms: Math.round(stats.avgDurationMs),
+      max_duration_ms: stats.maxDurationMs,
+      error_count: stats.errorCount,
+      error_rate: stats.total > 0 ? stats.errorCount / stats.total : 0,
+      p95_duration_ms,
     };
   }
 }

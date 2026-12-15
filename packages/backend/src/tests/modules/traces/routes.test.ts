@@ -698,6 +698,48 @@ describe('Traces Routes', () => {
 
       expect(response.body.total_traces).toBe(0);
     });
+
+    it('keeps its numbers and its shape with no filter, a service and an operation', async () => {
+      const startTime = new Date(Date.now() - 60_000);
+      const seed = (over: Parameters<typeof createTestTrace>[0]) =>
+        createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, startTime, ...over });
+      await seed({ serviceName: 'api', durationMs: 100, spanCount: 3 });
+      const t2 = await seed({ serviceName: 'api', durationMs: 301, spanCount: 5, error: true });
+      // Root service `api`, own service `worker`: `service` filters by the own service.
+      await seed({ serviceName: 'worker', rootServiceName: 'api', durationMs: 2000, spanCount: 10, error: true });
+      await seed({ serviceName: 'web', durationMs: 10, spanCount: 1 });
+      await createTestSpan({
+        projectId: context.project.id,
+        organizationId: context.organization.id,
+        traceId: t2.trace_id,
+        serviceName: 'api',
+        operationName: 'db.query',
+        kind: 'CLIENT',
+        startTime,
+        durationMs: 10,
+      });
+      const stats = async (query: Record<string, string>) => {
+        const res = await request(app.server).get('/api/v1/traces/stats').query(query).set('x-api-key', apiKey).expect(200);
+        expect(Object.keys(res.body).sort()).toEqual([
+          'avg_duration_ms', 'error_count', 'error_rate', 'max_duration_ms', 'p95_duration_ms', 'total_spans', 'total_traces',
+        ]);
+        const { p95_duration_ms: _p95, ...base } = res.body;
+        return base;
+      };
+
+      expect(await stats({})).toEqual({
+        total_traces: 4, total_spans: 19, avg_duration_ms: 603, max_duration_ms: 2000, error_count: 2, error_rate: 0.5,
+      });
+      expect(await stats({ service: 'api' })).toEqual({
+        total_traces: 2, total_spans: 8, avg_duration_ms: 201, max_duration_ms: 301, error_count: 1, error_rate: 0.5,
+      });
+      expect(await stats({ operation: 'db.query' })).toEqual({
+        total_traces: 1, total_spans: 5, avg_duration_ms: 301, max_duration_ms: 301, error_count: 1, error_rate: 1,
+      });
+      expect(await stats({ operation: 'db.query', service: 'web' })).toEqual({
+        total_traces: 0, total_spans: 0, avg_duration_ms: 0, max_duration_ms: 0, error_count: 0, error_rate: 0,
+      });
+    });
   });
 
   // ==========================================================================

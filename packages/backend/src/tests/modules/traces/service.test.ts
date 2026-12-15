@@ -911,6 +911,10 @@ describe('TracesService', () => {
   // getStats
   // ==========================================================================
   describe('getStats', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     it('should return zeros when no traces exist', async () => {
       const result = await service.getStats(context.project.id);
 
@@ -1007,12 +1011,44 @@ describe('TracesService', () => {
     });
 
     it('applies the operation filter to the base stats through the span match', async () => {
-      const spy = vi.spyOn(reservoir, 'queryTraces');
+      const spy = vi.spyOn(reservoir, 'getTraceStats');
       await service.getStats(context.project.id, undefined, undefined, { service: 'checkout', operation: 'GET /x' });
       expect(spy).toHaveBeenCalledWith(
-        expect.objectContaining({ serviceName: 'checkout', operation: 'GET /x' })
+        expect.objectContaining({ projectId: context.project.id, serviceName: 'checkout', operation: 'GET /x' })
       );
     });
+
+    it.each(['timescale', 'clickhouse', 'mongodb'] as const)(
+      'on %s maps the engine totals and never loads trace records',
+      async (engine) => {
+        vi.spyOn(reservoir, 'getEngineType').mockReturnValue(engine);
+        vi.spyOn(reservoir, 'getOperationStats').mockResolvedValue([]);
+        const traceSpy = vi.spyOn(reservoir, 'queryTraces');
+        const statsSpy = vi.spyOn(reservoir, 'getTraceStats').mockResolvedValue({
+          total: 250_000, errorCount: 25_000, spanCount: 1_000_000, avgDurationMs: 602.5, maxDurationMs: 2000,
+        });
+        const from = new Date('2026-01-01T00:00:00Z');
+        const to = new Date('2026-01-02T00:00:00Z');
+
+        for (const filter of [{}, { operation: 'GET /x' }]) {
+          statsSpy.mockClear();
+          const result = await service.getStats(context.project.id, from, to, filter);
+          expect(statsSpy).toHaveBeenCalledOnce();
+          expect(statsSpy).toHaveBeenCalledWith(expect.objectContaining({ projectId: context.project.id, from, to }));
+          // The rate is over every matching trace, not over an analyzed page.
+          expect(result).toEqual({
+            total_traces: 250_000,
+            total_spans: 1_000_000,
+            avg_duration_ms: 603,
+            max_duration_ms: 2000,
+            error_count: 25_000,
+            error_rate: 0.1,
+            p95_duration_ms: 0,
+          });
+        }
+        expect(traceSpy).not.toHaveBeenCalled();
+      },
+    );
 
     it('should handle from-only filter', async () => {
       await createTestTrace({
