@@ -691,6 +691,19 @@ describe('TraceView embedded', () => {
       expect(tracesShortcuts()).toEqual([]);
     });
 
+    it.each([false, true])('leaves Enter and Space to the focused control (embedded: %s)', async (embedded) => {
+      tree();
+      render(TraceView, { traceId: 't1', projectId: 'p1', embedded });
+      await screen.findAllByText('checkout');
+      expect(tracesShortcuts().map((s) => s.combo).filter((c) => /^(enter|space)$/.test(c))).toEqual([]);
+      const button = document.querySelector<HTMLElement>('button')!;
+      for (const key of ['Enter', ' ']) {
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        button.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+    });
+
     it('the footer lists only the registered keys', async () => {
       tree();
       render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
