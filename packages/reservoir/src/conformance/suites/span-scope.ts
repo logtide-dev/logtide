@@ -63,5 +63,30 @@ export function describeSpanScopeConformance(ctx: ConformanceContext): void {
         { spanId: 'sc03-b', scopeName: undefined, scopeVersion: undefined },
       ]);
     });
+
+    it('SC04 limit returns the earliest spans by start time', async () => {
+      const p = project(4);
+      const batch = [6, 2, 5, 0, 3, 1, 4].map((i) => span(p, 'sc04', `a${i}`, { startTime: at(i * 10), endTime: at(i * 10 + 5), time: at(i * 10) }));
+      expect((await ctx.subject().ingestSpans(batch)).failed).toBe(0);
+      const limited = await ctx.subject().getSpansByTraceId('sc04', p, { limit: 3 });
+      expect(limited.map((s) => s.spanId)).toEqual(['a0', 'a1', 'a2']);
+    });
+
+    it('SC05 no options returns every span', async () => {
+      const p = project(5);
+      const batch = [0, 1, 2, 3, 4, 5, 6].map((i) => span(p, 'sc05', `b${i}`, { startTime: at(i * 10), endTime: at(i * 10 + 5), time: at(i * 10) }));
+      expect((await ctx.subject().ingestSpans(batch)).failed).toBe(0);
+      expect(await ctx.subject().getSpansByTraceId('sc05', p)).toHaveLength(7);
+    });
+
+    it('SC06 equal start times come back ordered by span id', async () => {
+      const p = project(6);
+      const batch = ['c3', 'c1', 'c2'].map((id) => span(p, 'sc06', id));
+      expect((await ctx.subject().ingestSpans(batch)).failed).toBe(0);
+      const spans = await ctx.subject().getSpansByTraceId('sc06', p);
+      expect(spans.map((s) => s.spanId)).toEqual(['c1', 'c2', 'c3']);
+      const limited = await ctx.subject().getSpansByTraceId('sc06', p, { limit: 2 });
+      expect(limited.map((s) => s.spanId)).toEqual(['c1', 'c2']);
+    });
   });
 }

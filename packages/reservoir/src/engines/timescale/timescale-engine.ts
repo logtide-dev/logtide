@@ -999,11 +999,17 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     const s = this.schema;
+    const values: unknown[] = [traceId, projectId];
+    let limitSql = '';
+    if (opts?.limit !== undefined) {
+      values.push(opts.limit);
+      limitSql = ' LIMIT $3';
+    }
     const result = await this.runQuery(
-      `SELECT * FROM ${s}.spans WHERE trace_id = $1 AND project_id = $2 ORDER BY start_time ASC`,
-      [traceId, projectId],
+      `SELECT * FROM ${s}.spans WHERE trace_id = $1 AND project_id = $2 ORDER BY start_time ASC, span_id COLLATE "C" ASC${limitSql}`,
+      values,
     );
     return result.rows.map(mapRowToSpanRecord);
   }

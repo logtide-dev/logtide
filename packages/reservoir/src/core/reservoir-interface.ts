@@ -109,7 +109,7 @@ export interface IReservoir {
   /** See StorageEngine.refreshLogVolume. */
   refreshLogVolume(): Promise<void>;
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
-  getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]>;
+  getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
   queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
   getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
   getServiceDependencies(

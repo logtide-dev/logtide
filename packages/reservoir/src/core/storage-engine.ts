@@ -210,7 +210,7 @@ export abstract class StorageEngine {
   abstract querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
 
   /** Get a single span by ID */
-  abstract getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]>;
+  abstract getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
 
   /** Query traces with filters and pagination */
   abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;

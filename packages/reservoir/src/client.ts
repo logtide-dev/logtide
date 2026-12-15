@@ -299,9 +299,9 @@ export class Reservoir implements IReservoir {
     return this.engine.querySpans(normalizeSpanQueryParams(params));
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     this.ensureInitialized();
-    return this.engine.getSpansByTraceId(traceId, projectId);
+    return this.engine.getSpansByTraceId(traceId, projectId, opts);
   }
 
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {

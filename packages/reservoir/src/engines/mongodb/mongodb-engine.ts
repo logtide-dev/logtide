@@ -970,12 +970,13 @@ export class MongoDBEngine extends StorageEngine {
     };
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     const col = this.spansCol();
-    const docs = await col
+    let cursor = col
       .find({ trace_id: traceId, project_id: projectId }, { ...ctxOpts(), projection: { _id: 0 } })
-      .sort({ start_time: 1 })
-      .toArray();
+      .sort({ start_time: 1, span_id: 1 });
+    if (opts?.limit !== undefined) cursor = cursor.limit(opts.limit);
+    const docs = await cursor.toArray();
     return docs.map(mapDocToSpanRecord);
   }
 

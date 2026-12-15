@@ -1360,10 +1360,10 @@ export class ClickHouseEngine extends StorageEngine {
     return (await this.runNative(native, 'probe')).length > 0;
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     const resultSet = await this.runQuery({
-      query: `SELECT * FROM spans WHERE trace_id = {traceId:String} AND project_id = {projectId:String} ORDER BY start_time ASC`,
-      query_params: { traceId, projectId },
+      query: `SELECT * FROM spans WHERE trace_id = {traceId:String} AND project_id = {projectId:String} ORDER BY start_time ASC, span_id ASC${opts?.limit !== undefined ? ' LIMIT {limit:UInt32}' : ''}`,
+      query_params: opts?.limit !== undefined ? { traceId, projectId, limit: opts.limit } : { traceId, projectId },
       format: 'JSONEachRow',
     });
     const rows = await resultSet.json<Record<string, unknown>>();

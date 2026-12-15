@@ -636,10 +636,10 @@ export class ReferenceEngine {
     return trace ? structuredClone(trace) : null;
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     const rows = this.spans.filter((s) => s.traceId === traceId && s.projectId === projectId);
     rows.sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || compareByteOrder(a.spanId, b.spanId));
-    return structuredClone(rows);
+    return structuredClone(opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows);
   }
 
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
