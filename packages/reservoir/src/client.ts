@@ -67,6 +67,8 @@ import type {
   HasSessionsParams,
   SpanAggregateParams,
   SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
 } from './core/types.js';
 import type { StorageEngine } from './core/storage-engine.js';
 import type { IReservoir } from './core/reservoir-interface.js';
@@ -86,6 +88,7 @@ import {
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
   normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
 
@@ -343,6 +346,11 @@ export class Reservoir implements IReservoir {
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     this.ensureInitialized();
     return this.engine.aggregateSpans(normalizeSpanAggregateParams(params));
+  }
+
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    this.ensureInitialized();
+    return this.engine.getSpanHeatmap(normalizeSpanHeatmapParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

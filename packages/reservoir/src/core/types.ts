@@ -468,6 +468,31 @@ export interface SpanAggregateResult {
   percentiles: 'exact' | 'approximate';
 }
 
+/** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */
+export interface SpanHeatmapParams extends SpanFilterParams {
+  /** Integer from 60 to 86,400; buckets start at multiples of it since the Unix epoch, at most SPAN_ANALYTICS_MAX_BUCKETS of them. */
+  bucketSeconds: number;
+}
+
+/**
+ * One non-empty heatmap cell: `time` is the bucket start of the span `time`,
+ * `bucket` the upper-inclusive latency bucket index over
+ * LATENCY_HISTOGRAM_BOUNDS_MS (the number of bounds below the duration, the
+ * last index is the overflow).
+ */
+export interface SpanHeatmapCell {
+  time: Date;
+  bucket: number;
+  count: number;
+  errorCount: number;
+}
+
+/** Result of getSpanHeatmap: the latency bounds and the non-empty cells by time, then bucket. */
+export interface SpanHeatmap {
+  bounds: number[];
+  cells: SpanHeatmapCell[];
+}
+
 /** Result of a span query */
 export interface SpanQueryResult {
   spans: SpanRecord[];

@@ -15,6 +15,7 @@ import {
   normalizeListSessionsParams,
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
 } from './normalize.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
@@ -458,6 +459,27 @@ describe('normalizeSpanAggregateParams', () => {
     for (const orderBy of ['count', 'errorCount', 'errorRate', 'avgMs', 'p50Ms', 'p95Ms', 'p99Ms', 'sumMs'] as const) {
       expect(normalizeSpanAggregateParams({ ...sa, orderBy }).orderBy).toBe(orderBy);
     }
+  });
+});
+
+describe('normalizeSpanHeatmapParams', () => {
+  const DAY = 86_400_000;
+  const sh = { projectId: 'p', from: new Date(0), to: new Date(3_600_000), bucketSeconds: 60 };
+
+  it('keeps valid params and applies the span filter rules', () => {
+    expect(normalizeSpanHeatmapParams(sh)).toMatchObject({ bucketSeconds: 60, projectId: 'p' });
+    expect(normalizeSpanHeatmapParams({ ...sh, serviceName: [] })).not.toHaveProperty('serviceName');
+    expect(() => normalizeSpanHeatmapParams({ ...sh, minDurationMs: -1 })).toThrow(RangeError);
+    expect(() => normalizeSpanHeatmapParams({ ...sh, to: new Date(32 * DAY), bucketSeconds: 86_400 })).toThrow(/31 days/);
+  });
+
+  it.each([undefined, 59, 86_401, 90.5])('bucketSeconds %j throws RangeError', (bucketSeconds) => {
+    expect(() => normalizeSpanHeatmapParams({ ...sh, bucketSeconds } as never)).toThrow(RangeError);
+  });
+
+  it('at most 1,000 buckets', () => {
+    expect(() => normalizeSpanHeatmapParams({ ...sh, to: new Date(999 * 60_000), bucketSeconds: 60 })).not.toThrow();
+    expect(() => normalizeSpanHeatmapParams({ ...sh, to: new Date(1000 * 60_000), bucketSeconds: 60 })).toThrow(/1,000/);
   });
 });
 

@@ -11,6 +11,7 @@ import {
   operationStatsSql,
   routeAttributeFilters,
   spanAggregateSeriesSql,
+  spanHeatmapSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -118,6 +119,21 @@ describe('clickhouse spanAggregateSeriesSql', () => {
     const q = spanAggregateSeriesSql(scope([]), [[]]);
     expect(q.query).not.toContain(' OR ');
     expect(q.query).toContain('GROUP BY bucket_ms');
+  });
+});
+
+describe('clickhouse spanHeatmapSql', () => {
+  it('groups by the epoch bucket of time and the upper-inclusive latency index, every value bound', () => {
+    const q = spanHeatmapSql({ projectId: 'p1', from, to, bucketSeconds: 300, attributeFilters: [eq('route', "/x'; --")], minDurationMs: 5 });
+    const qp = (q.parameters as Record<string, unknown>[])[0];
+    expect(q.query).toContain('time >= {p_from:DateTime64(3)}');
+    expect(q.query).toContain('intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms');
+    expect(q.query).toContain('arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx');
+    expect(q.query).toContain('ORDER BY bucket_ms ASC, idx ASC');
+    expect(q.query).not.toContain("/x'");
+    expect(Object.values(qp)).toContain("/x'; --");
+    expect(qp).toMatchObject({ p_bms: 300_000, p_bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], p_smin: 5 });
+    expect(q.query).not.toContain('start_time');
   });
 });
 

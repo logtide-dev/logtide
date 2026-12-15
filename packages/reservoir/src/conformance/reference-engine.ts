@@ -95,6 +95,9 @@ import {
   type SpanAggregateParams,
   type SpanAggregateResult,
   type SpanAggregateSeriesPoint,
+  type SpanHeatmap,
+  type SpanHeatmapCell,
+  type SpanHeatmapParams,
   type SpanGroupDimension,
   type SpanKind,
   type SpanQueryParams,
@@ -762,6 +765,28 @@ export class ReferenceEngine {
       groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
       totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
       percentiles: 'exact',
+    };
+  }
+
+  /** Cells per (epoch multiple of `bucketSeconds` the span `time` falls in, upper-inclusive latency bucket). */
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    const size = params.bucketSeconds * 1000;
+    const cells = new Map<string, SpanHeatmapCell>();
+    for (const span of this.matchSpans(params)) {
+      const time = Math.floor(span.time.getTime() / size) * size;
+      const bucket = latencyBucketIndex(span.durationMs);
+      const key = `${time}|${bucket}`;
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { time: new Date(time), bucket, count: 0, errorCount: 0 };
+        cells.set(key, cell);
+      }
+      cell.count++;
+      if (span.statusCode === 'ERROR') cell.errorCount++;
+    }
+    return {
+      bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+      cells: [...cells.values()].sort((a, b) => a.time.getTime() - b.time.getTime() || a.bucket - b.bucket),
     };
   }
 

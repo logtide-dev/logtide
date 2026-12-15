@@ -44,6 +44,7 @@ import type {
   SpanFilterParams,
   SpanGroupDimension,
   SpanGroupField,
+  SpanHeatmapParams,
   SpanKind,
   SpanQueryParams,
   SpanSortBy,
@@ -416,6 +417,13 @@ export function checkSpanBuckets(from: Date, to: Date, bucketSeconds: unknown): 
       `A series can have at most ${fmt(SPAN_ANALYTICS_MAX_BUCKETS)} buckets (this range needs ${fmt(buckets)} buckets of ${fmt(b)} s)`,
     );
   }
+}
+
+/** getSpanHeatmap: the span filter rules and a required bucketSeconds (checkSpanBuckets). */
+export function normalizeSpanHeatmapParams<T extends SpanHeatmapParams>(params: T): T {
+  const out = normalizeSpanFilterParams({ ...params });
+  checkSpanBuckets(params.from, params.to, params.bucketSeconds);
+  return out;
 }
 
 /** The fields normalizeSpanAggregateParams always sets. */

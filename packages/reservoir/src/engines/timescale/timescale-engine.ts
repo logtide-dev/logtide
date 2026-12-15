@@ -42,6 +42,8 @@ import type {
   TraceVolumeBucket,
   SpanAggregateParams,
   SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -102,6 +104,7 @@ import {
   traceFacetScopes,
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
@@ -124,6 +127,7 @@ import {
   spanAggregateSql,
   spanAggregateSeriesSql,
   spanSeriesPoints,
+  spanHeatmapSql,
   assembleSpanAggregate,
   spanOrderSql,
   spanTimeseriesSql,
@@ -1141,6 +1145,21 @@ export class TimescaleEngine extends StorageEngine {
     );
     const seriesRows = await this.runTimed(series.query as string, series.parameters ?? []);
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows.rows, normalized.groupBy.length)) };
+  }
+
+  /** Heatmap cells under the analytics time limit (runTimed); filters on `time`. */
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    const native = spanHeatmapSql(this.schema, normalizeSpanHeatmapParams(params));
+    const result = await this.runTimed(native.query as string, native.parameters ?? []);
+    return {
+      bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+      cells: result.rows.map((r) => ({
+        time: new Date(Number(r.bucket_s) * 1000),
+        bucket: Number(r.idx),
+        count: Number(r.n),
+        errorCount: Number(r.e),
+      })),
+    };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

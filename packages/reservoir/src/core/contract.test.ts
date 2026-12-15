@@ -26,6 +26,7 @@ const NEW = [
   'getTraceFacets',
   'getTraceVolume',
   'aggregateSpans',
+  'getSpanHeatmap',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {
@@ -76,7 +77,7 @@ describe('Reservoir 1.6 methods', () => {
     const engineMethod = vi.fn().mockResolvedValue('ok');
     r.initialized = true;
     r.engine = { [method]: engineMethod };
-    const params = method === 'getTraceVolume'
+    const params = method === 'getTraceVolume' || method === 'getSpanHeatmap'
       ? { projectId: 'p', from: new Date(0), to: new Date(1), bucketSeconds: 60 }
       : method === 'histogram'
       ? { projectId: 'p', from: new Date(0), to: new Date(60_000), bucketSeconds: 60 }

@@ -16,6 +16,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanFilterParams,
   SpanGroupField,
   SpanKind,
   SpanQueryParams,
@@ -253,6 +254,27 @@ export function spanSeriesPoints(
       },
     };
   });
+}
+
+/**
+ * getSpanHeatmap: span counts and errors per (`bucket_s`, the epoch-aligned
+ * bucket start of `time` in seconds; `idx`, the upper-inclusive latency
+ * bucket index computed as in latencyHistogramSql) over buildSpanConditions,
+ * ordered by time then bucket. Expects normalizeSpanHeatmapParams; every
+ * value is bound.
+ */
+export function spanHeatmapSql(schema: string, params: SpanFilterParams & { bucketSeconds: number }): NativeQuery {
+  const { conditions, values, nextIdx } = buildSpanConditions(params, 1);
+  const size = `$${nextIdx}`;
+  const bounds = `$${nextIdx + 1}`;
+  return {
+    query:
+      `SELECT (floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
+      ` ${LATENCY_HISTOGRAM_BOUNDS_MS.length} - width_bucket((-duration_ms)::float8, ${bounds}::float8[]) AS idx,` +
+      ` COUNT(*)::bigint AS n, (${ERROR_COUNT_SQL})::bigint AS e` +
+      ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
+    parameters: [...values, params.bucketSeconds, [...NEGATED_LATENCY_BOUNDS]],
+  };
 }
 
 export interface SpanAggregateRow {

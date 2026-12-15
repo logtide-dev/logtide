@@ -67,6 +67,8 @@ import type {
   TraceVolumeBucket,
   SpanAggregateParams,
   SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -109,7 +111,7 @@ import type {
   ListSessionsResult,
   HasSessionsParams,
 } from '../../core/types.js';
-import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
 import {
   assertTimeRange,
@@ -121,6 +123,7 @@ import {
   traceFacetScopes,
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -147,6 +150,7 @@ import {
   spanAggregateSql,
   spanAggregateSeriesSql,
   spanSeriesPoints,
+  spanHeatmapSql,
   assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
@@ -1475,6 +1479,20 @@ export class ClickHouseEngine extends StorageEngine {
     const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values));
     const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series');
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length)) };
+  }
+
+  /** Heatmap cells under the analytics time limit (runNativeTimed); filters on `time`. */
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    const rows = await this.runNativeTimed(spanHeatmapSql(normalizeSpanHeatmapParams(params)), 'span-heatmap');
+    return {
+      bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+      cells: rows.map((r) => ({
+        time: new Date(Number(r.bucket_ms)),
+        bucket: Number(r.idx),
+        count: Number(r.n),
+        errorCount: Number(r.e),
+      })),
+    };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

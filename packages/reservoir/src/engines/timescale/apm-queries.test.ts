@@ -10,6 +10,7 @@ import {
   operationStatsSql,
   routeAttributeFilters,
   spanAggregateSeriesSql,
+  spanHeatmapSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -78,6 +79,21 @@ describe('spanAggregateSeriesSql', () => {
     const q = spanAggregateSeriesSql('public', scope([]), [[]]);
     expect(q.query).not.toContain(' OR ');
     expect(q.query).toContain('GROUP BY bucket_s');
+  });
+});
+
+describe('spanHeatmapSql', () => {
+  it('groups by the epoch bucket of time and the upper-inclusive latency index, every value bound', () => {
+    const q = spanHeatmapSql('public', {
+      projectId: 'p1', from, to, bucketSeconds: 300, attributeFilters: [eq('route', "/x'; --")], minDurationMs: 5,
+    });
+    expect(q.query).toContain('time >= $1');
+    expect(q.query).toContain('floor(extract(epoch FROM time) / $');
+    expect(q.query).toContain('16 - width_bucket((-duration_ms)::float8, $');
+    expect(q.query).toContain('GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC');
+    expect(q.query).not.toContain("/x'");
+    expect(q.parameters).toEqual(expect.arrayContaining(["/x'; --", 300, 5]));
+    expect(q.query).not.toContain('start_time');
   });
 });
 

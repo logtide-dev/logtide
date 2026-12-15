@@ -14,6 +14,7 @@ import {
   routeAttributeFilters,
   spanAggregatePipeline,
   spanAggregateSeriesPipeline,
+  spanHeatmapPipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -124,6 +125,18 @@ describe('spanAggregateSeriesPipeline', () => {
   it('zero dimensions: no group predicate', () => {
     const p = spanAggregateSeriesPipeline(scope([]), [[]], 'native');
     expect(JSON.stringify(p)).not.toContain('$or');
+  });
+});
+
+describe('spanHeatmapPipeline', () => {
+  it('groups by the epoch bucket of time and the latency bucket index, sorted by time then bucket', () => {
+    const params = { projectId: PROJECT, from: FROM, to: TO, bucketSeconds: 300, minDurationMs: 5 };
+    const p = spanHeatmapPipeline(params);
+    expect(p[0]).toEqual({ $match: buildSpanFilter(params) });
+    expect(p[1].$group._id.b).toEqual(bucketIndexExpr());
+    expect(JSON.stringify(p[1].$group._id.t)).toContain('"$time"');
+    expect(JSON.stringify(p[1].$group._id.t)).toContain('300000');
+    expect(p[2]).toEqual({ $sort: { '_id.t': 1, '_id.b': 1 } });
   });
 });
 

@@ -39,6 +39,8 @@ import type {
   TraceVolumeBucket,
   SpanAggregateParams,
   SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -105,6 +107,7 @@ import {
   traceFacetScopes,
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -114,6 +117,7 @@ import {
   FACETS_DEFAULT_LIMIT,
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
+  LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
@@ -146,6 +150,7 @@ import {
   spanAggregatePipeline,
   spanAggregateSeriesPipeline,
   spanSeriesPoints,
+  spanHeatmapPipeline,
   assembleSpanAggregate,
   traceBaseCollection,
   traceFacetPipeline,
@@ -1103,6 +1108,22 @@ export class MongoDBEngine extends StorageEngine {
     );
     const seriesRows = await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length, strategy)) };
+  }
+
+  /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    const pipeline = spanHeatmapPipeline(normalizeSpanHeatmapParams(params));
+    const rows = await this.runTimed(() =>
+      this.spansCol().aggregate(pipeline, { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray());
+    return {
+      bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+      cells: rows.map((r) => ({
+        time: new Date((r._id as Document).t as Date),
+        bucket: toNumber((r._id as Document).b),
+        count: toNumber(r.n),
+        errorCount: toNumber(r.e),
+      })),
+    };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

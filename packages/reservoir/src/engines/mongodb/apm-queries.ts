@@ -22,6 +22,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanFilterParams,
   SpanGroupDimension,
   SpanGroupField,
   SpanKind,
@@ -799,4 +800,25 @@ export function spanSeriesPoints(
       point: { time: c.time, count: c.counts.reduce((sum, n) => sum + n, 0), errorCount: c.errors, p50Ms, p95Ms, p99Ms },
     };
   });
+}
+
+/**
+ * getSpanHeatmap over `spans` (buildSpanFilter, `time` range): span counts
+ * and errors per (`t`, the epoch-aligned bucket start of `time`; `b`, the
+ * upper-inclusive latency bucket index of bucketIndexExpr), sorted by time
+ * then bucket. Expects normalizeSpanHeatmapParams.
+ */
+export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: number }): Document[] {
+  const ms = { $toLong: '$time' };
+  return [
+    { $match: buildSpanFilter(params) },
+    {
+      $group: {
+        _id: { t: { $toDate: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] } }, b: bucketIndexExpr() },
+        n: { $sum: 1 },
+        e: ERROR_COUNT,
+      },
+    },
+    { $sort: { '_id.t': 1, '_id.b': 1 } },
+  ];
 }

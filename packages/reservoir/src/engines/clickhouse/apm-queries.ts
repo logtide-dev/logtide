@@ -23,6 +23,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanFilterParams,
   SpanGroupField,
   SpanKind,
   SpanQueryParams,
@@ -250,6 +251,28 @@ export function spanSeriesPoints(
       },
     };
   });
+}
+
+/**
+ * getSpanHeatmap: span counts and errors per (`bucket_ms`, the epoch-aligned
+ * bucket start of `time` in milliseconds; `idx`, the number of latency
+ * bounds below the duration as in latencyHistogramSql) over
+ * buildSpanConditions, ordered by time then bucket. Expects
+ * normalizeSpanHeatmapParams.
+ */
+export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: number }): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  queryParams.p_bms = params.bucketSeconds * 1000;
+  queryParams.p_bounds = [...LATENCY_HISTOGRAM_BOUNDS_MS];
+  return {
+    query:
+      'SELECT intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms,' +
+      ' arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx,' +
+      " count() AS n, countIf(status_code = 'ERROR') AS e" +
+      ` FROM spans WHERE ${where} GROUP BY bucket_ms, idx ORDER BY bucket_ms ASC, idx ASC`,
+    parameters: [queryParams],
+  };
 }
 
 /**

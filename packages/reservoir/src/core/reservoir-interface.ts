@@ -30,6 +30,8 @@ import type {
   TraceVolumeBucket,
   SpanAggregateParams,
   SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -140,6 +142,8 @@ export interface IReservoir {
   getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult>;
   /** Span counts, errors and latency per group (zero, one or two dimensions), top groups by `orderBy`. */
   aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
+  /** Span counts per (epoch-aligned time bucket, latency bucket over LATENCY_HISTOGRAM_BOUNDS_MS), non-empty cells only. */
+  getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;
