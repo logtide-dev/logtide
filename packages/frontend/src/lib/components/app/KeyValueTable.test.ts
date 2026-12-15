@@ -183,4 +183,24 @@ describe('KeyValueTable', () => {
       expect((b.getAttribute('aria-label') || b.textContent || '').trim()).not.toBe('');
     }
   });
+
+  it('offers a pin toggle on top level rows only and reports the key', async () => {
+    const onPin = vi.fn();
+    render(KeyValueTable, { data: { 'db.system': 'pg', nested: { inner: 1 } }, onPin });
+    await fireEvent.click(screen.getByRole('button', { name: 'Pin db.system' }));
+    expect(onPin).toHaveBeenCalledWith('db.system');
+    expect(screen.queryByRole('button', { name: 'Pin nested.inner' })).toBeNull();
+  });
+
+  it('marks pinned keys as pressed and names the action Unpin', () => {
+    render(KeyValueTable, { data: { a: 1, b: 2 }, onPin: vi.fn(), pinned: ['a'] });
+    const on = screen.getByRole('button', { name: 'Unpin a' });
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Pin b' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('has no pin button without onPin', () => {
+    render(KeyValueTable, { data: { a: 1 } });
+    expect(screen.queryByRole('button', { name: /^(Un)?[Pp]in / })).toBeNull();
+  });
 });

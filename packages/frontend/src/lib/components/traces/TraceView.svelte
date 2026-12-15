@@ -286,6 +286,7 @@
             <Dialog.Description class="sr-only">Details of the selected span.</Dialog.Description>
             <div class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
               <SpanDetailPanel
+                state={viewState}
                 span={selectedSpan}
                 {trace}
                 {projectId}
@@ -299,6 +300,7 @@
       {:else if selectedSpan}
         <div class="w-full lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:w-[420px] lg:shrink-0 lg:overflow-y-auto">
           <SpanDetailPanel
+            state={viewState}
             span={selectedSpan}
             {trace}
             {projectId}

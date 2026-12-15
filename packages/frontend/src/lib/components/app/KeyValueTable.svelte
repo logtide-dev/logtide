@@ -4,6 +4,7 @@
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Ban from '@lucide/svelte/icons/ban';
   import Columns3 from '@lucide/svelte/icons/columns-3';
+  import Pin from '@lucide/svelte/icons/pin';
   import { Button } from '$lib/components/ui/button';
   import CopyButton from './CopyButton.svelte';
   import IconTip from './IconTip.svelte';
@@ -16,7 +17,7 @@
     showCopy?: boolean;
   }
 
-  let { data, onFilter, onAddColumn, showCopy = true }: Props = $props();
+  let { data, onFilter, onAddColumn, onPin, pinned = [], showCopy = true }: Props = $props();
 
   /** Objects nested deeper than this render as a JSON string leaf. */
   const MAX_DEPTH = 8;
@@ -160,6 +161,24 @@
                   onclick={() => onFilter(path, value, true)}
                 >
                   <Ban />
+                </Button>
+              {/snippet}
+            </IconTip>
+          {/if}
+          {#if onPin && depth === 0 && !underArray}
+            {@const isPinned = pinned.includes(path)}
+            <IconTip label={isPinned ? 'Unpin from the waterfall' : 'Pin as a column in the waterfall'}>
+              {#snippet trigger({ props })}
+                <Button
+                  {...props}
+                  variant="ghost"
+                  size="icon"
+                  class="size-8 {isPinned ? 'text-primary-text' : ''}"
+                  aria-label={isPinned ? `Unpin ${path}` : `Pin ${path}`}
+                  aria-pressed={isPinned}
+                  onclick={() => onPin(path)}
+                >
+                  <Pin />
                 </Button>
               {/snippet}
             </IconTip>

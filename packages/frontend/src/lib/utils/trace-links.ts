@@ -45,9 +45,10 @@ function applyScopeRange(params: URLSearchParams, range: RangeInput): void {
   params.set('to', range.to.toISOString());
 }
 
-export function traceDetailUrl(traceId: string, projectId?: string | null): string {
+export function traceDetailUrl(traceId: string, projectId?: string | null, spanId?: string | null): string {
   const params = new URLSearchParams();
   if (projectId) params.set('project', projectId);
+  if (spanId) params.set('span', spanId);
   return withQuery(`/dashboard/traces/${encodeURIComponent(traceId)}`, params);
 }
 

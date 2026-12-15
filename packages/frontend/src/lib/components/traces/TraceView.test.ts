@@ -13,6 +13,7 @@ vi.mock('$lib/api/traces', () => ({
     getTraceSpans: vi.fn(),
     getErrorGroupsByTrace: vi.fn(),
     getSpanLogs: vi.fn(),
+    getOperations: vi.fn(),
   },
 }));
 
@@ -79,6 +80,8 @@ beforeEach(() => {
   api.getTraceSpans.mockReset();
   api.getErrorGroupsByTrace.mockReset();
   api.getErrorGroupsByTrace.mockResolvedValue([]);
+  api.getOperations.mockReset();
+  api.getOperations.mockResolvedValue([]);
   try {
     sessionStorage.clear();
   } catch {

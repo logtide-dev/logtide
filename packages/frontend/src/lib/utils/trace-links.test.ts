@@ -104,6 +104,13 @@ describe('trace links', () => {
     expect(traceDetailUrl('abc', 'p1')).toBe('/dashboard/traces/abc?project=p1');
   });
 
+  it('traceDetailUrl writes span after project and skips an empty one', () => {
+    expect(traceDetailUrl('abc', 'p1', 's1')).toBe('/dashboard/traces/abc?project=p1&span=s1');
+    expect(traceDetailUrl('abc', null, 's1')).toBe('/dashboard/traces/abc?span=s1');
+    expect(traceDetailUrl('abc', 'p1', '')).toBe('/dashboard/traces/abc?project=p1');
+    expect(traceDetailUrl('abc', 'p1', null)).toBe('/dashboard/traces/abc?project=p1');
+  });
+
   it('traceDetailUrl encodes the trace id', () => {
     expect(traceDetailUrl('a/b c', 'p1')).toBe('/dashboard/traces/a%2Fb%20c?project=p1');
   });
