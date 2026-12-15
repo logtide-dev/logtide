@@ -1,19 +1,20 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
+import type { SpanRecord } from '$lib/api/traces';
 import TraceWaterfall from './TraceWaterfall.svelte';
+import { createTraceViewState } from './trace-view-state.svelte';
 
-const T0 = '2026-10-22T10:00:00.000Z';
+const T0 = Date.parse('2026-10-22T10:00:00.000Z');
 
-function span(id: string, parent: string | null, offsetMs: number, durMs: number, extra: Record<string, unknown> = {}) {
-  const start = new Date(new Date(T0).getTime() + offsetMs);
+function span(id: string, parent: string | null, offsetMs: number, durMs: number, extra: Partial<SpanRecord> = {}): SpanRecord {
   return {
     span_id: id,
     trace_id: 't1',
     parent_span_id: parent,
     service_name: 'api',
     operation_name: `op-${id}`,
-    start_time: start.toISOString(),
-    end_time: new Date(start.getTime() + durMs).toISOString(),
+    start_time: new Date(T0 + offsetMs).toISOString(),
+    end_time: new Date(T0 + offsetMs + durMs).toISOString(),
     duration_ms: durMs,
     kind: 'SERVER',
     status_code: 'OK',
@@ -25,54 +26,189 @@ function span(id: string, parent: string | null, offsetMs: number, durMs: number
     scope_name: null,
     scope_version: null,
     ...extra,
-  } as any;
+  };
 }
 
-const trace = {
-  trace_id: 't1',
-  service_name: 'api',
-  root_service_name: 'api',
-  root_operation_name: 'root',
-  start_time: T0,
-  end_time: new Date(new Date(T0).getTime() + 1000).toISOString(),
-  duration_ms: 1000,
-  span_count: 3,
-  error: false,
-} as any;
+function setup(spans: SpanRecord[], props: { showMissingParents?: boolean } = {}) {
+  const state = createTraceViewState({
+    spans: () => spans,
+    trace: () => null,
+    total: () => spans.length,
+    projectId: () => 'p1',
+  });
+  const result = render(TraceWaterfall, { state, ...props });
+  return { state, ...result };
+}
+
+const rowEls = () => Array.from(document.querySelectorAll<HTMLElement>('[data-span-row]'));
+const rowFor = (id: string) => screen.getByRole('button', { name: new RegExp(`op-${id},`) });
+
+beforeEach(() => {
+  localStorage.clear();
+});
 
 describe('TraceWaterfall', () => {
   it('renders one row per span and collapses children', async () => {
-    const spans = [span('a', null, 0, 1000), span('b', 'a', 100, 200), span('c', 'a', 400, 200)];
-    render(TraceWaterfall, { spans, trace, selectedSpanId: null, onSelect: vi.fn() });
-    expect(screen.getAllByRole('button', { pressed: false }).filter((el) => el.hasAttribute('data-span-row'))).toHaveLength(3);
+    setup([span('a', null, 0, 1000), span('b', 'a', 100, 200), span('c', 'a', 400, 200)]);
+    expect(rowEls()).toHaveLength(3);
     await fireEvent.click(screen.getByRole('button', { name: 'Collapse children' }));
-    expect(document.querySelectorAll('[data-span-row]')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: 'Expand children' })).toBeInTheDocument();
+    expect(rowEls()).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'Expand children' })).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('clamps a bar that starts before the trace', () => {
-    const spans = [span('a', null, -500, 800)];
-    const { container } = render(TraceWaterfall, { spans, trace, selectedSpanId: null, onSelect: vi.fn() });
-    const bar = container.querySelector('[data-span-bar]') as HTMLElement;
-    const left = parseFloat(bar.style.left);
-    const width = parseFloat(bar.style.width);
-    expect(left).toBeGreaterThanOrEqual(0);
-    expect(left + width).toBeLessThanOrEqual(100.0001);
+  it('renders only a window of rows for 5000 spans', () => {
+    const spans = [span('root', null, 0, 5000)];
+    for (let i = 0; i < 4999; i++) spans.push(span(`c${i}`, 'root', i, 1, { service_name: `svc-${i % 3}`, operation_name: `op-${i}` }));
+    // distinct operations so nothing merges
+    setup(spans);
+    const count = rowEls().length;
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThan(120);
   });
 
-  it('Enter on a row selects it', async () => {
-    const onSelect = vi.fn();
-    render(TraceWaterfall, { spans: [span('a', null, 0, 500)], trace, selectedSpanId: null, onSelect });
-    const row = document.querySelector('[data-span-row]') as HTMLElement;
-    await fireEvent.keyDown(row, { key: 'Enter' });
-    expect(onSelect).toHaveBeenCalledWith('a');
+  it('shows a merged row with its count and expands it on click', async () => {
+    const spans = [span('p', null, 0, 1000)];
+    for (let i = 0; i < 12; i++) spans.push(span(`q${i}`, 'p', i * 10, 5, { operation_name: 'SELECT 1' }));
+    setup(spans);
+    expect(rowEls()).toHaveLength(2);
+    expect(screen.getByText('x12')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: /12 spans/ }));
+    expect(rowEls()).toHaveLength(13);
+    expect(screen.queryByText('x12')).toBeNull();
   });
 
-  it('error spans use the failed tone', () => {
-    const spans = [span('a', null, 0, 500, { status_code: 'ERROR' })];
-    const { container } = render(TraceWaterfall, { spans, trace, selectedSpanId: null, onSelect: vi.fn() });
-    const bar = container.querySelector('[data-span-bar]') as HTMLElement;
-    expect(bar.className).toContain('bg-');
-    expect(bar.className).not.toContain('bg-red-');
+  it('draws one marker per event inside the window and marks exceptions', () => {
+    const events = [
+      { name: 'exception', time: new Date(T0 + 100).toISOString() },
+      { name: 'retry', time: new Date(T0 + 200).toISOString() },
+    ];
+    const { container, state } = setup([span('a', null, 0, 1000, { events })]);
+    expect(container.querySelectorAll('[data-span-event]')).toHaveLength(2);
+    expect(container.querySelector('[data-span-event].border-destructive')).not.toBeNull();
+    state.zoomTo(0, 150);
+    return Promise.resolve().then(() => {
+      expect(container.querySelectorAll('[data-span-event]')).toHaveLength(1);
+    });
+  });
+
+  it('marks critical spans only while the toggle is on', async () => {
+    const { state } = setup([span('a', null, 0, 1000), span('b', 'a', 100, 800)]);
+    expect(document.querySelectorAll('[data-critical]')).toHaveLength(0);
+    state.criticalPathOn = true;
+    await Promise.resolve();
+    await screen.findByRole('button', { name: /op-a,/ });
+    expect(document.querySelectorAll('[data-critical]').length).toBeGreaterThan(0);
+    state.criticalPathOn = false;
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.querySelectorAll('[data-critical]')).toHaveLength(0);
+  });
+
+  it('keeps a child that overflows its parent inside 0..100 percent', () => {
+    const { container } = setup([span('a', null, 0, 1000), span('b', 'a', 800, 900), span('c', 'a', -300, 500)]);
+    const bars = container.querySelectorAll<HTMLElement>('[data-span-bar]');
+    expect(bars.length).toBe(3);
+    for (const bar of bars) {
+      const left = parseFloat(bar.style.left);
+      const width = parseFloat(bar.style.width);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + width).toBeLessThanOrEqual(100.0001);
+    }
+  });
+
+  it('renders bars at minimum width for a zero duration trace', () => {
+    const { container } = setup([span('a', null, 0, 0)]);
+    const bar = container.querySelector<HTMLElement>('[data-span-bar]')!;
+    expect(bar).not.toBeNull();
+    expect(parseFloat(bar.style.width)).toBeGreaterThanOrEqual(0.5);
+  });
+
+  it('error spans use the destructive token', () => {
+    const { container } = setup([span('a', null, 0, 500, { status_code: 'ERROR' })]);
+    const bar = container.querySelector<HTMLElement>('[data-span-bar]')!;
+    expect(bar.getAttribute('style')).toContain('--destructive');
+  });
+
+  it('Enter and Space select a row, a click toggles the selection', async () => {
+    const { state } = setup([span('a', null, 0, 500)]);
+    await fireEvent.keyDown(rowFor('a'), { key: 'Enter' });
+    expect(state.selectedSpanId).toBe('a');
+    await fireEvent.click(rowFor('a'));
+    expect(state.selectedSpanId).toBeNull();
+    await fireEvent.keyDown(rowFor('a'), { key: ' ' });
+    expect(state.selectedSpanId).toBe('a');
+  });
+
+  it('arrow keys move focus and left on a leaf focuses the parent', async () => {
+    setup([span('a', null, 0, 1000), span('b', 'a', 100, 200), span('c', 'a', 400, 200)]);
+    rowFor('a').focus();
+    await fireEvent.keyDown(rowFor('a'), { key: 'ArrowDown' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(rowFor('b'));
+    await fireEvent.keyDown(rowFor('b'), { key: 'ArrowDown' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(rowFor('c'));
+    await fireEvent.keyDown(rowFor('c'), { key: 'ArrowUp' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(rowFor('b'));
+    await fireEvent.keyDown(rowFor('b'), { key: 'ArrowLeft' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(rowFor('a'));
+  });
+
+  it('left collapses an expanded parent and right expands it again', async () => {
+    const { state } = setup([span('a', null, 0, 1000), span('b', 'a', 100, 200)]);
+    await fireEvent.keyDown(rowFor('a'), { key: 'ArrowLeft' });
+    expect(state.collapsed.has('a')).toBe(true);
+    expect(rowEls()).toHaveLength(1);
+    await fireEvent.keyDown(rowFor('a'), { key: 'ArrowRight' });
+    expect(state.collapsed.has('a')).toBe(false);
+    expect(rowEls()).toHaveLength(2);
+  });
+
+  it('renders a pinned column with the attrText of an object value and falls back to resource attributes', () => {
+    const { state } = setup([
+      span('a', null, 0, 1000, { attributes: { 'http.route': { path: '/x' } } }),
+      span('b', 'a', 100, 200, { resource_attributes: { 'http.route': 'from-resource' } }),
+    ]);
+    expect(state.togglePin('http.route')).toBe(true);
+    return Promise.resolve().then(async () => {
+      expect(await screen.findByText('{"path":"/x"}')).toBeInTheDocument();
+      expect(screen.getByText('from-resource')).toBeInTheDocument();
+    });
+  });
+
+  it('dims rows that do not match the query and rows of other services', async () => {
+    const { state } = setup([
+      span('a', null, 0, 1000, { operation_name: 'checkout' }),
+      span('b', 'a', 100, 200, { operation_name: 'other', service_name: 'db' }),
+    ]);
+    expect(document.querySelectorAll('[data-dim]')).toHaveLength(0);
+    state.setQuery('checkout');
+    await new Promise((r) => setTimeout(r, 0));
+    const dimmed = document.querySelectorAll('[data-dim]');
+    expect(dimmed).toHaveLength(1);
+    expect(dimmed[0]).toBe(rowEls()[1]);
+    state.setQuery('');
+    state.serviceFilter = 'api';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.querySelectorAll('[data-dim]')).toHaveLength(1);
+  });
+
+  it('marks a root whose parent is missing, unless told not to', () => {
+    const spans = [span('a', 'ghost', 0, 1000)];
+    const first = setup(spans);
+    expect(screen.getByText('parent missing')).toBeInTheDocument();
+    first.unmount();
+    setup(spans, { showMissingParents: false });
+    expect(screen.queryByText('parent missing')).toBeNull();
+  });
+
+  it('double click on a bar zooms to that span', async () => {
+    const { state, container } = setup([span('a', null, 0, 1000), span('b', 'a', 200, 100)]);
+    const bars = container.querySelectorAll<HTMLElement>('[data-span-bar]');
+    await fireEvent.dblClick(bars[1]);
+    expect(state.window.from).toBeCloseTo(200);
+    expect(state.window.to).toBeCloseTo(300);
   });
 });

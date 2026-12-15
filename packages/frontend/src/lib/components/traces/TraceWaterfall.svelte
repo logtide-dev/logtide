@@ -1,157 +1,438 @@
 <script lang="ts">
+  import { onMount, tick, untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import type { SpanRecord, TraceRecord } from '$lib/api/traces';
-  import { buildSpanTree, flattenTree } from '$lib/utils/trace-tree';
-  import { barGeometry, spanBarClass } from './waterfall';
+  import { computeWindow, revealScrollTop } from '$lib/components/search/virtual-window';
+  import { serviceColorVar } from '$lib/utils/trace-tree';
+  import { missingParentIds, type DisplayRow } from '$lib/utils/trace-analysis';
+  import type { SpanRecord } from '$lib/api/traces';
+  import SpanBadge from './SpanBadge.svelte';
+  import { attrText, spanBadges } from './span-semantics';
+  import { barGeometry } from './waterfall';
   import { formatDuration } from './format';
+  import type { TraceViewState } from './trace-view-state.svelte';
 
   interface Props {
-    spans: SpanRecord[];
-    trace: TraceRecord;
-    selectedSpanId: string | null;
-    onSelect: (spanId: string | null) => void;
+    state: TraceViewState;
+    /** Mark roots whose parent is not in the loaded spans. Off for truncated traces. */
+    showMissingParents?: boolean;
   }
 
-  let { spans, trace, selectedSpanId, onSelect }: Props = $props();
+  let { state: view, showMissingParents = true }: Props = $props();
 
-  const tree = $derived(buildSpanTree(spans));
-  let collapsed = $state<Set<string>>(new Set());
+  const ROW_HEIGHT = 26;
+  const FALLBACK_VIEWPORT = 600;
+  const DRAG_MIN_PX = 4;
+  const KINDS = ['INTERNAL', 'SERVER', 'CLIENT', 'PRODUCER', 'CONSUMER'];
 
-  // Expanded set = every span with children that the user has not collapsed.
-  const expanded = $derived.by(() => {
-    const set = new Set<string>();
-    const walk = (nodes: typeof tree) => {
-      for (const node of nodes) {
-        if (!collapsed.has(node.span_id)) set.add(node.span_id);
-        walk(node.children);
+  let scroller = $state<HTMLElement | null>(null);
+  let header = $state<HTMLElement | null>(null);
+  let axis = $state<HTMLElement | null>(null);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+  let focusedIndex = $state(-1);
+  let drag = $state<{ a: number; b: number } | null>(null);
+  let suppressClick = false;
+
+  const rows = $derived(view.rows);
+  const win = $derived(view.window);
+  const traceStart = $derived(view.traceStart);
+  const windowed = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight: ROW_HEIGHT, count: rows.length }));
+  const visibleRows = $derived(rows.slice(windowed.start, windowed.end));
+
+  const services = $derived(view.shares.map((s) => s.service).sort());
+  const missing = $derived(showMissingParents ? missingParentIds(flatSpans()) : new Set<string>());
+  const matchSet = $derived(new Set(view.matches));
+  const hasQuery = $derived(view.query.trim().length > 0);
+
+  function flatSpans(): SpanRecord[] {
+    const out: SpanRecord[] = [];
+    const seen = new Set<string>();
+    const go = (nodes: typeof view.roots) => {
+      for (const n of nodes) {
+        if (seen.has(n.span_id)) continue;
+        seen.add(n.span_id);
+        out.push(n);
+        go(n.children);
       }
     };
-    walk(tree);
-    return set;
-  });
-  const rows = $derived(flattenTree(tree, expanded));
-
-  const traceStart = $derived(new Date(trace.start_time).getTime());
-  const traceDuration = $derived.by(() => {
-    const end = new Date(trace.end_time).getTime();
-    const fromTimes = end - traceStart;
-    if (Number.isFinite(fromTimes) && fromTimes > 0) return fromTimes;
-    return Number.isFinite(trace.duration_ms) && trace.duration_ms > 0 ? trace.duration_ms : 0;
-  });
-
-  const ticks = $derived([0, 0.25, 0.5, 0.75, 1].map((f) => (f === 0 ? '0ms' : formatDuration(traceDuration * f))));
-
-  function toggle(spanId: string) {
-    const next = new Set(collapsed);
-    if (next.has(spanId)) next.delete(spanId);
-    else next.add(spanId);
-    collapsed = next;
+    go(view.roots);
+    return out;
   }
 
-  function select(spanId: string) {
-    onSelect(selectedSpanId === spanId ? null : spanId);
+  const ticks = $derived(
+    [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const at = win.from + (win.to - win.from) * f;
+      return at <= 0 ? '0ms' : formatDuration(at);
+    })
+  );
+
+  function colorFor(span: SpanRecord): string {
+    if (span.status_code === 'ERROR') return 'hsl(var(--destructive))';
+    if (view.colorBy === 'status') {
+      return span.status_code === 'OK' ? 'hsl(var(--success))' : 'hsl(var(--muted-foreground))';
+    }
+    if (view.colorBy === 'kind') return serviceColorVar(span.kind ?? '', KINDS);
+    return serviceColorVar(span.service_name, services);
   }
 
-  function focusRow(el: HTMLElement | null) {
-    el?.focus();
+  function pinnedValue(span: SpanRecord, key: string): string {
+    const own = span.attributes?.[key];
+    const value = own !== undefined && own !== null ? own : span.resource_attributes?.[key];
+    return attrText(value);
   }
 
-  function onRowKeydown(e: KeyboardEvent, spanId: string, index: number) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      select(spanId);
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const delta = e.key === 'ArrowDown' ? 1 : -1;
-      const container = (e.currentTarget as HTMLElement).parentElement;
-      const siblings = container?.querySelectorAll<HTMLElement>('[data-span-row]');
-      focusRow(siblings?.[index + delta] ?? null);
+  function isCritical(row: DisplayRow): boolean {
+    if (!view.criticalPathOn) return false;
+    if (row.merged) return row.merged.some((m) => view.critical.ids.has(m.span_id));
+    return view.critical.ids.has(row.node.span_id);
+  }
+
+  function isDim(row: DisplayRow): boolean {
+    if (hasQuery) {
+      const hit = matchSet.has(row.node.span_id) || (row.merged?.some((m) => matchSet.has(m.span_id)) ?? false);
+      if (!hit) return true;
+    }
+    return view.serviceFilter !== null && row.node.service_name !== view.serviceFilter;
+  }
+
+  function eventMarks(row: DisplayRow): Array<{ pct: number; exception: boolean; name: string }> {
+    if (row.merged || !Array.isArray(row.node.events)) return [];
+    const span = win.to - win.from;
+    if (span <= 0) return [];
+    const out: Array<{ pct: number; exception: boolean; name: string }> = [];
+    for (const event of row.node.events) {
+      const at = typeof event?.time === 'string' ? Date.parse(event.time) : NaN;
+      if (!Number.isFinite(at)) continue;
+      const offset = at - traceStart;
+      if (offset < win.from || offset > win.to) continue;
+      const name = typeof event.name === 'string' ? event.name : 'event';
+      out.push({ pct: ((offset - win.from) / span) * 100, exception: name === 'exception', name });
+    }
+    return out;
+  }
+
+  function selfFraction(row: DisplayRow): number {
+    if (row.merged) return 0;
+    const timing = view.timings.get(row.node.span_id);
+    if (!timing || timing.duration <= 0) return 1;
+    return Math.min(1, timing.self / timing.duration);
+  }
+
+  // ---- scrolling ----
+  function measure() {
+    if (!scroller) return;
+    viewportHeight = Math.max(0, scroller.clientHeight - (header?.offsetHeight ?? 0));
+  }
+
+  function onScroll() {
+    measure();
+    if (scroller) scrollTop = scroller.scrollTop;
+  }
+
+  function scrollToIndex(index: number) {
+    if (!scroller) return;
+    measure();
+    const vh = viewportHeight > 0 ? viewportHeight : FALLBACK_VIEWPORT;
+    const top = revealScrollTop(index, ROW_HEIGHT, vh, scrollTop);
+    if (top !== scrollTop) {
+      scroller.scrollTop = top;
+      scrollTop = top;
     }
   }
+
+  async function focusIndex(index: number) {
+    if (index < 0 || index >= rows.length) return;
+    focusedIndex = index;
+    scrollToIndex(index);
+    await tick();
+    scroller?.querySelector<HTMLElement>(`[data-row-index="${index}"]`)?.focus();
+  }
+
+  // Selecting from elsewhere (search, error jump) brings the row into view.
+  $effect(() => {
+    const id = view.selectedSpanId;
+    if (!id) return;
+    untrack(() => {
+      const index = rows.findIndex((r) => r.node.span_id === id || (r.merged?.some((m) => m.span_id === id) ?? false));
+      if (index >= 0) scrollToIndex(index);
+    });
+  });
+
+  onMount(() => {
+    measure();
+    const onResize = () => measure();
+    window.addEventListener('resize', onResize);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && scroller) {
+      observer = new ResizeObserver(onResize);
+      observer.observe(scroller);
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || !axis) return;
+      e.preventDefault();
+      const rect = axis.getBoundingClientRect();
+      const frac = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0.5;
+      view.zoomBy(e.deltaY < 0 ? 0.8 : 1.25, view.window.from + frac * (view.window.to - view.window.from));
+    };
+    scroller?.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+      scroller?.removeEventListener('wheel', onWheel);
+    };
+  });
+
+  // ---- pointer ----
+  function onLanePointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const frac = (x: number) => Math.min(1, Math.max(0, (x - rect.left) / rect.width));
+    const startX = e.clientX;
+    drag = { a: frac(startX), b: frac(startX) };
+
+    const move = (ev: PointerEvent) => {
+      if (drag) drag = { a: drag.a, b: frac(ev.clientX) };
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      const a = frac(startX);
+      const b = frac(ev.clientX);
+      drag = null;
+      if (Math.abs(b - a) * rect.width < DRAG_MIN_PX) return;
+      const { from, to } = view.window;
+      const width = to - from;
+      view.zoomTo(from + Math.min(a, b) * width, from + Math.max(a, b) * width);
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false), 0);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  function zoomToRow(row: DisplayRow) {
+    view.zoomTo(row.start - traceStart, row.end - traceStart);
+  }
+
+  // ---- selection and keyboard ----
+  function activate(row: DisplayRow) {
+    if (suppressClick) return;
+    if (row.merged) {
+      view.reveal(row.merged[0].span_id);
+      return;
+    }
+    view.select(view.selectedSpanId === row.node.span_id ? null : row.node.span_id);
+  }
+
+  function parentIndex(index: number): number {
+    const depth = rows[index].depth;
+    for (let k = index - 1; k >= 0; k--) if (rows[k].depth < depth) return k;
+    return -1;
+  }
+
+  function isExpandable(row: DisplayRow): boolean {
+    return row.merged === null && row.node.children.length > 0;
+  }
+
+  function onRowKeydown(e: KeyboardEvent, row: DisplayRow, index: number) {
+    if (e.target !== e.currentTarget) return;
+    switch (e.key) {
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        activate(row);
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        focusIndex(index + 1);
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        focusIndex(index - 1);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        if (row.merged) view.reveal(row.merged[0].span_id);
+        else if (isExpandable(row) && view.collapsed.has(row.node.span_id)) view.toggle(row.node.span_id);
+        else focusIndex(index + 1);
+        break;
+      case 'ArrowLeft': {
+        e.preventDefault();
+        if (isExpandable(row) && !view.collapsed.has(row.node.span_id)) {
+          view.toggle(row.node.span_id);
+        } else {
+          const parent = parentIndex(index);
+          if (parent >= 0) focusIndex(parent);
+        }
+        break;
+      }
+    }
+  }
+
+  const tabbableIndex = $derived.by(() => {
+    if (focusedIndex >= 0 && focusedIndex < rows.length) return focusedIndex;
+    const sel = view.selectedSpanId;
+    if (sel) {
+      const at = rows.findIndex((r) => r.node.span_id === sel);
+      if (at >= 0) return at;
+    }
+    return windowed.start;
+  });
 </script>
 
 <!-- Phones: the timeline scrolls sideways inside this box; the name column stays put. -->
-<div class="max-md:overflow-x-auto" data-testid="waterfall-scroll">
-<div class="text-sm max-md:min-w-[640px]">
-  <div class="mb-2 flex border-b pb-2">
-    <div class="w-[220px] shrink-0 pr-4 text-sm font-medium text-muted-foreground sm:w-[280px] max-md:sticky max-md:left-0 max-md:z-10 max-md:w-[170px] max-md:bg-card max-md:pr-2">
-      Service and operation
-    </div>
-    <div class="relative flex-1">
-      <div class="flex justify-between text-xs text-muted-foreground">
-        {#each ticks as tick, i (i)}
-          <span>{tick}</span>
-        {/each}
+<div
+  bind:this={scroller}
+  data-testid="waterfall-scroll"
+  class="relative max-h-[calc(100dvh-14rem)] min-h-[320px] overflow-auto"
+  onscroll={onScroll}
+>
+  <div class="text-xs max-md:min-w-[640px]">
+    <div bind:this={header} class="sticky top-0 z-20 flex border-b bg-card py-1.5 pl-4 pr-4">
+      <div class="w-[280px] shrink-0 pr-2 font-medium text-muted-foreground max-md:sticky max-md:left-0 max-md:z-10 max-md:w-[170px] max-md:bg-card">
+        Service and operation
       </div>
-    </div>
-  </div>
-
-  <div class="space-y-1">
-    {#each rows as span, index (span.span_id)}
-      {@const geometry = barGeometry(span, traceStart, traceDuration)}
-      {@const selected = selectedSpanId === span.span_id}
-      <div
-        data-span-row
-        class="flex cursor-pointer items-center rounded py-1 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {selected
-          ? 'bg-muted'
-          : ''}"
-        role="button"
-        tabindex="0"
-        aria-pressed={selected}
-        aria-label="{span.service_name}: {span.operation_name}, {formatDuration(span.duration_ms)}"
-        onclick={() => select(span.span_id)}
-        onkeydown={(e) => onRowKeydown(e, span.span_id, index)}
-      >
-        <div
-          class="flex w-[220px] shrink-0 items-center gap-1 pr-4 sm:w-[280px] max-md:sticky max-md:left-0 max-md:z-10 max-md:w-[170px] max-md:pr-2 {selected ? 'max-md:bg-muted' : 'max-md:bg-card'}"
-          style="padding-left: {span.depth * 16}px"
-        >
-          {#if span.children.length > 0}
-            <button
-              type="button"
-              class="rounded p-0.5 hover:bg-muted"
-              aria-label={expanded.has(span.span_id) ? 'Collapse children' : 'Expand children'}
-              aria-expanded={expanded.has(span.span_id)}
-              onclick={(e) => {
-                e.stopPropagation();
-                toggle(span.span_id);
-              }}
-              onkeydown={(e) => e.stopPropagation()}
-            >
-              {#if expanded.has(span.span_id)}
-                <ChevronDown class="size-4" aria-hidden="true" />
-              {:else}
-                <ChevronRight class="size-4" aria-hidden="true" />
-              {/if}
-            </button>
-          {:else}
-            <div class="w-5"></div>
-          {/if}
-          <div class="min-w-0 flex-1 md:truncate max-md:break-words max-md:leading-tight" title="{span.service_name}: {span.operation_name}">
-            <span class="text-xs text-muted-foreground">{span.service_name}</span>
-            <span class="mx-1 text-xs">:</span>
-            <span class="text-sm font-medium">{span.operation_name}</span>
-          </div>
+      {#each view.pinned as key (key)}
+        <div class="w-28 shrink-0 truncate pr-2 font-mono text-[11px] text-muted-foreground" title={key}>{key}</div>
+      {/each}
+      <div bind:this={axis} class="relative flex-1">
+        <div class="flex justify-between text-muted-foreground">
+          {#each ticks as tick, i (i)}
+            <span>{tick}</span>
+          {/each}
         </div>
-
-        <div class="relative h-6 flex-1">
-          <div class="absolute inset-0 rounded bg-muted/30"></div>
+        {#if drag}
           <div
-            data-span-bar
-            class="absolute h-full rounded opacity-80 {spanBarClass(span)}"
-            style="left: {geometry.left}%; width: {geometry.width}%"
-            title="{span.operation_name}: {formatDuration(span.duration_ms)}"
+            data-testid="zoom-selection"
+            class="pointer-events-none absolute inset-y-0 bg-primary/20"
+            style="left: {Math.min(drag.a, drag.b) * 100}%; width: {Math.abs(drag.b - drag.a) * 100}%"
           ></div>
+        {/if}
+      </div>
+    </div>
+
+    <div class="py-1">
+      {#if windowed.padTop > 0}
+        <div aria-hidden="true" style="height: {windowed.padTop}px"></div>
+      {/if}
+      {#each visibleRows as row, j (row.key)}
+        {@const index = windowed.start + j}
+        {@const span = row.node}
+        {@const selected = view.selectedSpanId === span.span_id}
+        {@const expanded = !view.collapsed.has(span.span_id)}
+        {@const color = colorFor(span)}
+        {@const geometry = barGeometry(row.start, row.end, win, traceStart)}
+        {@const critical = isCritical(row)}
+        {@const dim = isDim(row)}
+        {@const duration = row.end - row.start}
+        {@const label = row.merged
+          ? `${span.service_name}: ${span.operation_name}, ${row.merged.length} spans, ${formatDuration(duration)}`
+          : `${span.service_name}: ${span.operation_name}, ${formatDuration(span.duration_ms)}`}
+        <div
+          data-span-row
+          data-row-index={index}
+          data-critical={critical ? '' : undefined}
+          data-dim={dim ? '' : undefined}
+          class="flex h-[26px] cursor-pointer items-center px-4 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring {selected
+            ? 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]'
+            : ''} {dim ? 'opacity-40' : ''}"
+          role="button"
+          tabindex={index === tabbableIndex ? 0 : -1}
+          aria-pressed={row.merged ? undefined : selected}
+          aria-label={label}
+          onclick={() => activate(row)}
+          onfocus={() => (focusedIndex = index)}
+          onkeydown={(e) => onRowKeydown(e, row, index)}
+        >
           <div
-            class="absolute top-1/2 -translate-y-1/2 whitespace-nowrap font-mono text-xs"
-            style="left: calc({geometry.left + geometry.width}% + 8px)"
+            class="flex w-[280px] shrink-0 items-center gap-1.5 overflow-hidden whitespace-nowrap pr-2 max-md:sticky max-md:left-0 max-md:z-10 max-md:w-[170px] {selected
+              ? 'max-md:bg-muted'
+              : 'max-md:bg-card'}"
+            style="padding-left: {row.depth * 14}px"
           >
-            {formatDuration(span.duration_ms)}
+            {#if isExpandable(row)}
+              <button
+                type="button"
+                class="flex size-3 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted"
+                aria-label={expanded ? 'Collapse children' : 'Expand children'}
+                aria-expanded={expanded}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  view.toggle(span.span_id);
+                }}
+                onkeydown={(e) => e.stopPropagation()}
+              >
+                {#if expanded}
+                  <ChevronDown class="size-3" aria-hidden="true" />
+                {:else}
+                  <ChevronRight class="size-3" aria-hidden="true" />
+                {/if}
+              </button>
+            {:else}
+              <span class="w-3 shrink-0"></span>
+            {/if}
+            <i class="size-2 shrink-0 rounded-[2px]" style="background: {serviceColorVar(span.service_name, services)}" aria-hidden="true"></i>
+            {#if !row.merged}
+              {#each spanBadges(span) as badge (badge.title)}
+                <SpanBadge {badge} />
+              {/each}
+            {/if}
+            <span class="min-w-0 truncate font-medium" title="{span.service_name}: {span.operation_name}">{span.operation_name}</span>
+            {#if row.merged}
+              <span class="shrink-0 rounded-lg border px-1.5 text-[10px] text-muted-foreground">x{row.merged.length.toLocaleString('en-US')}</span>
+            {/if}
+            {#if showMissingParents && missing.has(span.span_id) && row.depth === 0}
+              <span class="shrink-0 rounded-lg border border-warning/40 px-1.5 text-[10px] text-warning-text" title="The parent span of this span is not in the trace">parent missing</span>
+            {/if}
+          </div>
+
+          {#each view.pinned as key (key)}
+            <div class="w-28 shrink-0 truncate pr-2 font-mono text-[11px] text-muted-foreground" title={row.merged ? '' : pinnedValue(span, key)}>
+              {row.merged ? '' : pinnedValue(span, key)}
+            </div>
+          {/each}
+
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="relative h-full flex-1 cursor-crosshair" onpointerdown={onLanePointerDown}>
+            {#if geometry.visible}
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                data-span-bar
+                class="absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px] {critical ? 'shadow-[0_0_0_1.5px_hsl(var(--foreground)/0.75)]' : ''}"
+                style="left: {geometry.leftPct}%; width: {geometry.widthPct}%; background: {color}; opacity: 0.45"
+                title="{span.operation_name}: {formatDuration(duration)}"
+                ondblclick={() => zoomToRow(row)}
+              ></div>
+              {#if !row.merged}
+                <div
+                  data-span-self
+                  class="pointer-events-none absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px]"
+                  style="left: {geometry.leftPct}%; width: {geometry.widthPct * selfFraction(row)}%; background: {color}"
+                ></div>
+              {/if}
+              {#each eventMarks(row) as mark, k (k)}
+                <i
+                  data-span-event
+                  class="pointer-events-none absolute top-[3px] size-[7px] rotate-45 border-[1.5px] bg-card {mark.exception ? 'border-destructive' : 'border-muted-foreground'}"
+                  style="left: calc({mark.pct}% - 4px)"
+                  title={mark.name}
+                ></i>
+              {/each}
+              <span
+                class="pointer-events-none absolute top-[5px] whitespace-nowrap font-mono text-[10px] text-muted-foreground"
+                style={geometry.leftPct + geometry.widthPct > 85
+                  ? `right: calc(${100 - geometry.leftPct}% + 5px)`
+                  : `left: calc(${geometry.leftPct + geometry.widthPct}% + 5px)`}
+              >{formatDuration(duration)}</span>
+            {/if}
           </div>
         </div>
-      </div>
-    {/each}
+      {/each}
+      {#if windowed.padBottom > 0}
+        <div aria-hidden="true" style="height: {windowed.padBottom}px"></div>
+      {/if}
+    </div>
   </div>
-</div>
 </div>

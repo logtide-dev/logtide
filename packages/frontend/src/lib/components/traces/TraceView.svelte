@@ -25,6 +25,7 @@
   import Timer from '@lucide/svelte/icons/timer';
   import Layers from '@lucide/svelte/icons/layers';
   import TraceWaterfall from './TraceWaterfall.svelte';
+  import { createTraceViewState } from './trace-view-state.svelte';
   import SpanDetailPanel from './SpanDetailPanel.svelte';
   import { formatDuration } from './format';
   import { createLatest } from '$lib/utils/latest';
@@ -48,7 +49,15 @@
   let errorGroups = $state<TraceErrorGroup[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
-  let selectedSpanId = $state<string | null>(null);
+  let total = $state(0);
+
+  // The waterfall reads everything (selection, zoom, collapse) from this state.
+  const viewState = createTraceViewState({
+    spans: () => spans,
+    trace: () => trace,
+    total: () => total,
+    projectId: () => untrack(() => projectId),
+  });
 
   const guard = createLatest();
   const groupsGuard = createLatest();
@@ -69,7 +78,8 @@
     trace = null;
     spans = [];
     errorGroups = [];
-    selectedSpanId = null;
+    total = 0;
+    viewState.select(null);
     try {
       const [traceData, spanData] = await Promise.all([
         tracesAPI.getTrace(id, pid),
@@ -78,6 +88,7 @@
       if (!isCurrent()) return;
       trace = traceData;
       spans = spanData?.spans ?? [];
+      total = spanData?.total ?? spans.length;
     } catch (e) {
       if (!isCurrent()) return;
       loadError = e instanceof Error && e.message ? e.message : 'Failed to load trace';
@@ -100,7 +111,7 @@
     }
   }
 
-  const selectedSpan = $derived(spans.find((s) => s.span_id === selectedSpanId) ?? null);
+  const selectedSpan = $derived(spans.find((s) => s.span_id === viewState.selectedSpanId) ?? null);
   const serviceCount = $derived(new Set(spans.map((s) => s.service_name)).size);
 
   const listHref = $derived.by(() => {
@@ -254,12 +265,7 @@
             {#if spans.length === 0}
               <EmptyState variant="no-data" title="No spans found for this trace" />
             {:else}
-              <TraceWaterfall
-                {spans}
-                {trace}
-                {selectedSpanId}
-                onSelect={(id) => (selectedSpanId = id)}
-              />
+              <TraceWaterfall state={viewState} showMissingParents={!viewState.truncated} />
             {/if}
           </CardContent>
         </Card>
@@ -269,7 +275,7 @@
         <Dialog.Root
           open
           onOpenChange={(o) => {
-            if (!o) selectedSpanId = null;
+            if (!o) viewState.select(null);
           }}
         >
           <Dialog.Content
@@ -284,7 +290,7 @@
                 {trace}
                 {projectId}
                 {errorGroups}
-                onClose={() => (selectedSpanId = null)}
+                onClose={() => viewState.select(null)}
                 onFilterTraces={filterTraces}
               />
             </div>
@@ -297,7 +303,7 @@
             {trace}
             {projectId}
             {errorGroups}
-            onClose={() => (selectedSpanId = null)}
+            onClose={() => viewState.select(null)}
             onFilterTraces={filterTraces}
           />
         </div>

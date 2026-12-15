@@ -76,32 +76,27 @@ export function flattenTree(
   return result;
 }
 
-const SPAN_COLORS = [
-  'bg-blue-500',
-  'bg-green-500',
-  'bg-purple-500',
-  'bg-orange-500',
-  'bg-cyan-500',
-  'bg-pink-500',
-  'bg-yellow-500',
-  'bg-indigo-500',
-];
+// Service colours come from app tokens (tone colours; destructive stays reserved for errors).
+const SERVICE_COLOR_TOKENS = ['--info', '--primary', '--critical', '--success', '--warning'] as const;
+
+function hashText(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
 /**
- * Return a Tailwind color class for a span bar.
- * ERROR spans always get red; otherwise a stable color derived from the service name.
+ * CSS colour for a service: its position in the trace's service list picks a token,
+ * cycling when there are more services than tokens. A service missing from the list
+ * falls back to a stable hash. Stable within one trace as long as `services` is.
  */
-export function getSpanColor(span: SpanRecord): string {
-  if (span.status_code === 'ERROR') {
-    return 'bg-destructive';
-  }
-
-  const hash = span.service_name.split('').reduce((a, b) => {
-    a = ((a << 5) - a) + b.charCodeAt(0);
-    return a & a;
-  }, 0);
-
-  return SPAN_COLORS[Math.abs(hash) % SPAN_COLORS.length];
+export function serviceColorVar(service: string, services: string[]): string {
+  const index = services.indexOf(service);
+  const slot = index >= 0 ? index : hashText(service);
+  return `hsl(var(${SERVICE_COLOR_TOKENS[slot % SERVICE_COLOR_TOKENS.length]}))`;
 }
 
 /**

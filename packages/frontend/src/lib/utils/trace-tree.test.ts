@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildSpanTree,
   flattenTree,
-  getSpanColor,
+  serviceColorVar,
   getSpanLeft,
   getSpanWidth,
   type SpanNode,
@@ -175,35 +175,23 @@ describe('getSpanWidth', () => {
   });
 });
 
-describe('getSpanColor', () => {
-  it('returns error color for ERROR status', () => {
-    const span = makeSpan({ span_id: 'x', service_name: 'any-service', status_code: 'ERROR' });
-    expect(getSpanColor(span)).toBe('bg-destructive');
+describe('serviceColorVar', () => {
+  const services = ['a', 'b', 'c'];
+
+  it('returns a token based hsl colour', () => {
+    expect(serviceColorVar('a', services)).toMatch(/^hsl\(var\(--[a-z-]+\)\)$/);
   });
 
-  it('returns the same color for the same service name', () => {
-    const span1 = makeSpan({ span_id: 'x', service_name: 'my-service', status_code: 'OK' });
-    const span2 = makeSpan({ span_id: 'y', service_name: 'my-service', status_code: 'OK' });
-    expect(getSpanColor(span1)).toBe(getSpanColor(span2));
+  it('is stable per service and distinct for the first services', () => {
+    expect(serviceColorVar('b', services)).toBe(serviceColorVar('b', services));
+    expect(new Set(services.map((s) => serviceColorVar(s, services))).size).toBe(3);
   });
 
-  it('may return different colors for different services', () => {
-    // At minimum, we verify valid palette colors are returned
-    const services = ['svc-alpha', 'svc-beta', 'svc-gamma', 'svc-delta'];
-    const validColors = [
-      'bg-blue-500', 'bg-green-500', 'bg-purple-500', 'bg-orange-500',
-      'bg-cyan-500', 'bg-pink-500', 'bg-yellow-500', 'bg-indigo-500',
-    ];
-    for (const svc of services) {
-      const color = getSpanColor(makeSpan({ span_id: svc, service_name: svc, status_code: 'OK' }));
-      expect(validColors).toContain(color);
-    }
-  });
-
-  it('error color takes precedence over service color', () => {
-    // Even a service that would otherwise get a non-red palette color returns red on error
-    const span = makeSpan({ span_id: 'x', service_name: 'stable-service', status_code: 'ERROR' });
-    expect(getSpanColor(span)).toBe('bg-destructive');
+  it('cycles when there are more services than tokens', () => {
+    const many = Array.from({ length: 12 }, (_, i) => `svc-${i}`);
+    const colors = many.map((s) => serviceColorVar(s, many));
+    expect(colors[0]).toBe(colors[5]);
+    expect(serviceColorVar('unknown', many)).toMatch(/^hsl\(var\(--/);
   });
 });
 
