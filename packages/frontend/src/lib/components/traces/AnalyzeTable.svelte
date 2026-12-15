@@ -1,0 +1,257 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import ListFilter from '@lucide/svelte/icons/list-filter';
+  import Ban from '@lucide/svelte/icons/ban';
+  import List from '@lucide/svelte/icons/list';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
+  import type { SpanAggregateGroup } from '$lib/api/traces';
+  import { serviceColorVar } from '$lib/utils/trace-tree';
+  import AnalyzeError from './AnalyzeError.svelte';
+  import {
+    MEASURES,
+    canExpressGroup,
+    formatMeasure,
+    groupKey,
+    groupLabel,
+    groupName,
+    measureValue,
+    valueText,
+    type GroupDim,
+    type MeasureId,
+  } from './analyze-model';
+
+  interface Props {
+    groups: SpanAggregateGroup[];
+    totalGroups: number;
+    percentiles: 'exact' | 'approximate';
+    measure: MeasureId;
+    dims: GroupDim[];
+    loading: boolean;
+    error?: string | null;
+    /** The error is a query timeout. */
+    timedOut?: boolean;
+    serviceOrder: string[];
+    onRetry?: () => void;
+    onFilter: (group: SpanAggregateGroup) => void;
+    onExclude: (group: SpanAggregateGroup) => void;
+    onViewSpans: (group: SpanAggregateGroup) => void;
+  }
+
+  let {
+    groups,
+    totalGroups,
+    percentiles,
+    measure,
+    dims,
+    loading,
+    error = null,
+    timedOut = false,
+    serviceOrder,
+    onRetry,
+    onFilter,
+    onExclude,
+    onViewSpans,
+  }: Props = $props();
+
+  const API_CAP_HINT_AT = 10_000;
+  const PERCENTILES: MeasureId[] = ['p50', 'p95', 'p99'];
+
+  let sort = $state<DataTableSort | undefined>(undefined);
+
+  const rows = $derived.by(() => {
+    if (!sort) return groups;
+    const { key, dir } = sort;
+    const sign = dir === 'asc' ? 1 : -1;
+    const dimIndex = key.startsWith('dim') ? Number(key.slice(3)) : -1;
+    const value = (g: SpanAggregateGroup): number | string =>
+      dimIndex >= 0 ? (g.values[dimIndex] ?? '') : measureValue(g, key as MeasureId);
+    return [...groups].sort((a, b) => {
+      const x = value(a);
+      const y = value(b);
+      const order = typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number);
+      return order * sign;
+    });
+  });
+
+  const maxMeasure = $derived(groups.reduce((max, g) => Math.max(max, measureValue(g, measure)), 0));
+
+  function barPercent(group: SpanAggregateGroup): number {
+    const value = measureValue(group, measure);
+    if (value <= 0 || maxMeasure <= 0) return 0;
+    // never invisible for a small non-zero value
+    return Math.max(2, Math.round((value / maxMeasure) * 1000) / 10);
+  }
+
+  const canFilter = (g: SpanAggregateGroup) => canExpressGroup(dims, g.values, 'filter');
+  // Excluding the group that lacks the attribute would need the exists clause, which the table does not offer.
+  const canExclude = (g: SpanAggregateGroup) =>
+    !g.values.includes(null) && canExpressGroup(dims, g.values, 'exclude');
+
+  const measureLabel = (id: MeasureId) => MEASURES.find((m) => m.id === id)?.label ?? id;
+  const headerFor = (id: MeasureId) =>
+    percentiles === 'approximate' && PERCENTILES.includes(id) ? `${measureLabel(id)} (approximate)` : measureLabel(id);
+
+  const NUMBER_CLASS = 'w-px whitespace-nowrap text-right tabular-nums';
+  const TEXT_CLASS = 'w-full max-w-0 min-w-[7rem]';
+
+  const measureCells: Record<MeasureId, Snippet<[SpanAggregateGroup]>> = {
+    count: cCount,
+    errorRate: cErrorRate,
+    avg: cAvg,
+    p50: cP50,
+    p95: cP95,
+    p99: cP99,
+  };
+
+  const columns = $derived<DataTableColumn<SpanAggregateGroup>[]>([
+    ...dims.map((dim, i) => ({
+      key: `dim${i}`,
+      header: groupLabel(dim),
+      sortable: true,
+      class: TEXT_CLASS,
+      cell: i === 0 ? dim0Cell : dim1Cell,
+    })),
+    ...MEASURES.map((m) => ({
+      key: m.id,
+      header: headerFor(m.id),
+      sortable: true,
+      class: NUMBER_CLASS,
+      cell: measureCells[m.id],
+    })),
+    { key: 'actions', header: 'Actions', class: 'w-px whitespace-nowrap text-right', cell: actionsCell },
+  ]);
+
+  const footer = $derived.by(() => {
+    if (groups.length === 0) return null;
+    if (totalGroups >= API_CAP_HINT_AT) {
+      return `Showing the top ${groups.length.toLocaleString('en-US')} of at least ${totalGroups.toLocaleString('en-US')} groups`;
+    }
+    if (totalGroups > groups.length) {
+      return `Showing ${groups.length.toLocaleString('en-US')} of ${totalGroups.toLocaleString('en-US')} groups`;
+    }
+    return null;
+  });
+</script>
+
+{#snippet dimValue(group: SpanAggregateGroup, index: number)}
+  {@const value = group.values[index] ?? null}
+  <span class="flex min-w-0 items-center gap-2">
+    {#if index === 0 && dims[0] && 'field' in dims[0] && dims[0].field === 'service' && value !== null}
+      <span
+        class="size-2.5 shrink-0 rounded-full"
+        style="background-color: {serviceColorVar(value, serviceOrder)}"
+        aria-hidden="true"
+      ></span>
+    {/if}
+    <span class="min-w-0 truncate {value === null || value === '' ? 'italic text-muted-foreground' : ''}" title={valueText(value)}>
+      {valueText(value)}
+    </span>
+  </span>
+{/snippet}
+
+{#snippet dim0Cell(group: SpanAggregateGroup)}{@render dimValue(group, 0)}{/snippet}
+{#snippet dim1Cell(group: SpanAggregateGroup)}{@render dimValue(group, 1)}{/snippet}
+
+{#snippet measureValueCell(group: SpanAggregateGroup, id: MeasureId)}
+  <span class="inline-flex items-center justify-end gap-2">
+    {#if id === measure}
+      <span class="hidden h-1.5 w-14 overflow-hidden rounded-full bg-muted sm:inline-block" aria-hidden="true">
+        <span data-testid="measure-bar" class="block h-full rounded-full bg-primary" style="width: {barPercent(group)}%"></span>
+      </span>
+    {/if}
+    <span>{formatMeasure(measureValue(group, id), id)}</span>
+  </span>
+{/snippet}
+
+{#snippet cCount(group: SpanAggregateGroup)}{@render measureValueCell(group, 'count')}{/snippet}
+{#snippet cErrorRate(group: SpanAggregateGroup)}{@render measureValueCell(group, 'errorRate')}{/snippet}
+{#snippet cAvg(group: SpanAggregateGroup)}{@render measureValueCell(group, 'avg')}{/snippet}
+{#snippet cP50(group: SpanAggregateGroup)}{@render measureValueCell(group, 'p50')}{/snippet}
+{#snippet cP95(group: SpanAggregateGroup)}{@render measureValueCell(group, 'p95')}{/snippet}
+{#snippet cP99(group: SpanAggregateGroup)}{@render measureValueCell(group, 'p99')}{/snippet}
+
+{#snippet actionsCell(group: SpanAggregateGroup)}
+  {@const name = groupName(group.values)}
+  <span class="-my-0.5 inline-flex items-center gap-0.5">
+    {#if canFilter(group)}
+      <button
+        type="button"
+        class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label="Filter to {name}"
+        title="Filter to this"
+        onclick={() => onFilter(group)}
+      >
+        <ListFilter class="size-3.5" aria-hidden="true" />
+      </button>
+    {/if}
+    {#if canExclude(group)}
+      <button
+        type="button"
+        class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label="Exclude {name}"
+        title="Exclude"
+        onclick={() => onExclude(group)}
+      >
+        <Ban class="size-3.5" aria-hidden="true" />
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label="View spans of {name}"
+      title="View spans"
+      onclick={() => onViewSpans(group)}
+    >
+      <List class="size-3.5" aria-hidden="true" />
+    </button>
+  </span>
+{/snippet}
+
+{#snippet mobileRow(group: SpanAggregateGroup)}
+  {@const name = groupName(group.values)}
+  <div class="min-w-0 space-y-1.5">
+    <p class="truncate text-sm font-medium" title={name}>{name}</p>
+    <dl class="grid grid-cols-3 gap-x-3 gap-y-1 text-xs">
+      {#each MEASURES as m (m.id)}
+        <div class="min-w-0">
+          <dt class="text-muted-foreground">{headerFor(m.id)}</dt>
+          <dd class="tabular-nums {m.id === measure ? 'font-medium' : ''}">{formatMeasure(measureValue(group, m.id), m.id)}</dd>
+        </div>
+      {/each}
+    </dl>
+    <div class="flex flex-wrap gap-2 pt-1">
+      {#if canFilter(group)}
+        <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onFilter(group)}>Filter to this</button>
+      {/if}
+      {#if canExclude(group)}
+        <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onExclude(group)}>Exclude</button>
+      {/if}
+      <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onViewSpans(group)}>View spans</button>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet emptyRows()}No spans match{/snippet}
+
+{#if error}
+  <AnalyzeError message={error} {timedOut} {onRetry} />
+{:else}
+  <div class="min-w-0 space-y-1.5">
+    <DataTable
+      dense
+      {columns}
+      {rows}
+      rowKey={(g: SpanAggregateGroup) => groupKey(g.values)}
+      {loading}
+      bind:sort
+      empty={emptyRows}
+      {mobileRow}
+      rowLabel={(g: SpanAggregateGroup) => groupName(g.values)}
+      onRowClick={onViewSpans}
+    />
+    {#if footer && !loading}
+      <p class="px-1 text-xs text-muted-foreground">{footer}</p>
+    {/if}
+  </div>
+{/if}

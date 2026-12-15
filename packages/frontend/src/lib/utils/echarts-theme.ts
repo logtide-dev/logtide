@@ -53,7 +53,7 @@ export const chartColors = {
 } as const;
 
 /** Read a CSS variable (HSL triplet) from the root and wrap it as hsl(...). */
-function cssColor(name: string, fallback: string): string {
+export function cssColor(name: string, fallback: string): string {
   try {
     const raw = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     return raw ? `hsl(${raw})` : fallback;

@@ -1,4 +1,6 @@
+import { addFieldClause, resolveFieldKey } from '@logtide/shared';
 import type { SpanGroupBy, SpanOrderBy } from '$lib/api/traces';
+import type { TraceUrlFilters } from '$lib/utils/trace-filters';
 import { formatDuration } from './format';
 
 export type MeasureId = 'count' | 'errorRate' | 'avg' | 'p50' | 'p95' | 'p99';
@@ -101,4 +103,69 @@ export function formatMeasure(value: number, id: MeasureId): string {
   if (id === 'count') return Math.round(Number.isFinite(value) ? value : 0).toLocaleString('en-US');
   if (id === 'errorRate') return formatRate(value);
   return formatDuration(value);
+}
+
+/** Stable identity of a group, safe for `null` versus a string and for any separator inside a value. */
+export function groupKey(values: Array<string | null>): string {
+  return JSON.stringify(values);
+}
+
+/** One value as shown: `null` (attribute not set) and an empty string read differently. */
+export function valueText(value: string | null): string {
+  if (value === null) return '(not set)';
+  return value === '' ? '(empty)' : value;
+}
+
+export function groupName(values: Array<string | null>): string {
+  return values.map(valueText).join(' / ');
+}
+
+/** Appends a clause to a whitespace separated attr query. */
+export function appendClause(attr: string | undefined, clause: string): string {
+  const base = (attr ?? '').trim();
+  return base === '' ? clause : `${base} ${clause}`;
+}
+
+/**
+ * Patch that narrows (mode 'filter') or excludes (mode 'exclude') one group; null when the
+ * grammar cannot express it. Built-in dimensions only filter (their URL filters have no
+ * negation), attribute dimensions go through the query grammar.
+ */
+export function groupFilterPatch(
+  filters: Pick<TraceUrlFilters, 'attr'>,
+  dims: GroupDim[],
+  values: Array<string | null>,
+  mode: 'filter' | 'exclude'
+): Partial<TraceUrlFilters> | null {
+  const patch: Partial<TraceUrlFilters> = {};
+  let attr = filters.attr ?? '';
+  let attrTouched = false;
+  for (let i = 0; i < dims.length; i++) {
+    const dim = dims[i];
+    const value = values[i] ?? null;
+    if ('field' in dim) {
+      if (mode === 'exclude' || value === null) return null;
+      if (dim.field === 'service') patch.services = [value];
+      else if (dim.field === 'operation') patch.operation = value;
+      else if (dim.field === 'kind') patch.kinds = [value];
+      else if (value === 'ERROR') patch.status = 'errors';
+      else if (value === 'OK') patch.status = 'ok';
+      else return null;
+      continue;
+    }
+    const key = dim.attribute;
+    if (resolveFieldKey(key) === null) return null;
+    attr =
+      value === null
+        ? appendClause(attr, mode === 'filter' ? `-${key}:*` : `${key}:*`)
+        : addFieldClause(attr, key, value, mode === 'exclude');
+    attrTouched = true;
+  }
+  if (attrTouched) patch.attr = attr;
+  return patch;
+}
+
+/** Whether a group can be narrowed or excluded at all (used to hide row actions). */
+export function canExpressGroup(dims: GroupDim[], values: Array<string | null>, mode: 'filter' | 'exclude'): boolean {
+  return groupFilterPatch({}, dims, values, mode) !== null;
 }
