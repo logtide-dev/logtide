@@ -37,6 +37,7 @@ import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
 import { describeSpanRankConformance } from './suites/span-rank.js';
+import { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -72,6 +73,7 @@ export type ConformanceSubject = Pick<
   | 'aggregateSpans'
   | 'getSpanHeatmap'
   | 'getSpanDurationRank'
+  | 'getSpanAttributeKeys'
   | 'listSessions'
   | 'hasSessions'
   | 'close'
@@ -290,5 +292,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanAggregateConformance(ctx);
     describeSpanHeatmapConformance(ctx);
     describeSpanRankConformance(ctx);
+    describeSpanAttributeKeysConformance(ctx);
   });
 }

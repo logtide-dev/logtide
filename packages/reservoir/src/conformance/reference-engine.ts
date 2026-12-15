@@ -19,6 +19,8 @@ import {
   FACETS_SCAN_LIMIT,
   LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
+  SPAN_ATTRIBUTE_KEYS_MAX,
+  SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_AGGREGATE_DEFAULT_LIMIT,
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
   TRACE_FACETS_DEFAULT_LIMIT,
@@ -98,6 +100,8 @@ import {
   type SpanHeatmap,
   type SpanHeatmapCell,
   type SpanHeatmapParams,
+  type SpanAttributeKey,
+  type SpanAttributeKeysParams,
   type SpanDurationRank,
   type SpanDurationRankParams,
   type SpanGroupDimension,
@@ -799,6 +803,19 @@ export class ReferenceEngine {
       equal: spans.filter((s) => s.durationMs === durationMs).length,
       total: spans.length,
     };
+  }
+
+  /** Keys of the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching spans, counted like log metadata keys per source. */
+  async getSpanAttributeKeys({ limit, ...scope }: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    const sample = this.matchSpans(scope)
+      .sort((a, b) => b.time.getTime() - a.time.getTime())
+      .slice(0, SPAN_ATTRIBUTE_KEYS_SAMPLE);
+    const count = (source: SpanAttributeKey['source'], docs: (Record<string, unknown> | undefined)[]): SpanAttributeKey[] =>
+      countMetadataKeys(docs).map(({ key, occurrences }) => ({ key, source, count: occurrences }));
+    // The sort is stable: equal counts and keys keep `span` before `resource`.
+    return [...count('span', sample.map((s) => s.attributes)), ...count('resource', sample.map((s) => s.resourceAttributes))]
+      .sort((a, b) => b.count - a.count || compareByteOrder(a.key, b.key))
+      .slice(0, limit ?? SPAN_ATTRIBUTE_KEYS_MAX);
   }
 
   /** One point per (group values, epoch multiple of `bucketSeconds` the span `time` falls in). */

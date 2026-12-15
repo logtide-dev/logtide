@@ -68,6 +68,7 @@ export { describeSpanFiltersConformance } from './suites/span-filters.js';
 export { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 export { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
 export { describeSpanRankConformance } from './suites/span-rank.js';
+export { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
 export { describeSessionsConformance } from './suites/sessions.js';
 export { describeMetadataPathConformance, METADATA_PATH_CASES } from './suites/metadata-paths.js';
 export { describeTopValuesConformance } from './suites/top-values.js';

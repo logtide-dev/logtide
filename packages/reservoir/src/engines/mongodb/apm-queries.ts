@@ -9,7 +9,7 @@
 // joins `traces` through `idx_trace_key`.
 
 import type { Document } from 'mongodb';
-import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP } from '../../core/constants.js';
+import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP, SPAN_ATTRIBUTE_KEYS_SAMPLE } from '../../core/constants.js';
 import type { SpanAggregateScope } from '../../core/normalize.js';
 import { compareByteOrder, compareSpanGroupValues } from '../../core/aggregation-helpers.js';
 import type {
@@ -22,6 +22,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanAttributeKeysParams,
   SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupDimension,
@@ -33,6 +34,7 @@ import type {
   TraceVolumeParams,
 } from '../../core/types.js';
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
+import { jsonKeysExpr } from './log-analytics.js';
 import { toNumber } from './bson-number.js';
 
 const RESOURCE_PREFIX = 'resource.';
@@ -840,5 +842,38 @@ export function spanDurationRankPipeline({ durationMs, ...scope }: SpanDurationR
         total: { $sum: 1 },
       },
     },
+  ];
+}
+
+/**
+ * getSpanAttributeKeys over the newest SPAN_ATTRIBUTE_KEYS_SAMPLE spans
+ * matching buildSpanFilter: one row per (`k` key, `s` source) with `n` the
+ * sampled spans with the key, in contract order (strings compare by bytes,
+ * `span` sorts after `resource`). One branch per project sorted on time
+ * alone, so the project/time index serves it and stops at the sample size.
+ */
+export function spanAttributeKeysPipeline(
+  { projectId, limit, ...scope }: SpanAttributeKeysParams & { limit: number },
+  collection = 'spans',
+): Document[] {
+  const tagged = (field: 'attributes' | 'resource_attributes', source: 'span' | 'resource'): Document => ({
+    $map: { input: jsonKeysExpr(field), as: 'key', in: { k: '$$key', s: source } },
+  });
+  const newest: Document[] = [{ $sort: { time: -1 } }, { $limit: SPAN_ATTRIBUTE_KEYS_SAMPLE }];
+  const branch = (project: string): Document[] => [
+    { $match: buildSpanFilter({ ...scope, projectId: project }) },
+    ...newest,
+    { $project: { _id: 0, time: 1, attributes: 1, resource_attributes: 1 } },
+  ];
+  const [first, ...others] = [...new Set(list(projectId))];
+  return [
+    ...branch(first),
+    ...others.map((project) => ({ $unionWith: { coll: collection, pipeline: branch(project) } })),
+    ...(others.length > 0 ? newest : []),
+    { $project: { kv: { $concatArrays: [tagged('attributes', 'span'), tagged('resource_attributes', 'resource')] } } },
+    { $unwind: '$kv' },
+    { $group: { _id: '$kv', n: { $sum: 1 } } },
+    { $sort: { n: -1, '_id.k': 1, '_id.s': -1 } },
+    { $limit: limit },
   ];
 }

@@ -28,6 +28,7 @@ const NEW = [
   'aggregateSpans',
   'getSpanHeatmap',
   'getSpanDurationRank',
+  'getSpanAttributeKeys',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {

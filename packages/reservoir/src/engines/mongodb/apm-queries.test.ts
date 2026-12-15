@@ -16,6 +16,7 @@ import {
   spanAggregateSeriesPipeline,
   spanHeatmapPipeline,
   spanDurationRankPipeline,
+  spanAttributeKeysPipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -155,6 +156,25 @@ describe('spanDurationRankPipeline', () => {
       equal: { $sum: { $cond: [{ $eq: ['$duration_ms', 20] }, 1, 0] } },
       total: { $sum: 1 },
     });
+  });
+});
+
+describe('spanAttributeKeysPipeline', () => {
+  it('samples the newest spans per project on time alone (index order), then the newest of those', () => {
+    const p = spanAttributeKeysPipeline({ projectId: ['p1', 'p2', 'p1'], from: FROM, to: TO, serviceName: 'api', limit: 7 });
+    const branch = (project_id: string) => [
+      { $match: { project_id, time: { $gte: FROM, $lte: TO }, service_name: 'api' } },
+      { $sort: { time: -1 } },
+      { $limit: 2000 },
+    ];
+    expect(p.slice(0, 3)).toEqual(branch('p1'));
+    expect(p[4].$unionWith.coll).toBe('spans');
+    expect(p[4].$unionWith.pipeline.slice(0, 3)).toEqual(branch('p2'));
+    expect(p.filter((s) => s.$unionWith)).toHaveLength(1);
+    expect(p.slice(5, 7)).toEqual([{ $sort: { time: -1 } }, { $limit: 2000 }]);
+    expect(p[p.length - 1]).toEqual({ $limit: 7 });
+    const one = spanAttributeKeysPipeline({ projectId: 'p1', from: FROM, to: TO, limit: 7 });
+    expect(one.some((s) => s.$unionWith)).toBe(false);
   });
 });
 

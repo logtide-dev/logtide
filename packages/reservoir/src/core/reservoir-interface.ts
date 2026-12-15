@@ -34,6 +34,8 @@ import type {
   SpanHeatmap,
   SpanDurationRankParams,
   SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -148,6 +150,8 @@ export interface IReservoir {
   getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap>;
   /** Exact counts of the spans of one service and operation below and at a duration. */
   getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank>;
+  /** Attribute and resource keys of the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching spans, most frequent first. */
+  getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;

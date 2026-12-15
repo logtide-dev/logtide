@@ -517,6 +517,30 @@ export interface SpanDurationRank {
   total: number;
 }
 
+/** Parameters of getSpanAttributeKeys. */
+export interface SpanAttributeKeysParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  serviceName?: string;
+  /** 1 to SPAN_ATTRIBUTE_KEYS_MAX keys (also the default). */
+  limit?: number;
+}
+
+/**
+ * One attribute key seen in the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching
+ * spans by `time` (spans that share the time of the last sampled one are
+ * picked in no particular order). A top-level key is listed as itself, or as
+ * `parent.child` per child when its value is an object. `key` is raw: a
+ * resource key has no `resource.` prefix. `count` is the number of sampled
+ * spans with the key.
+ */
+export interface SpanAttributeKey {
+  key: string;
+  source: 'span' | 'resource';
+  count: number;
+}
+
 /** Result of a span query */
 export interface SpanQueryResult {
   spans: SpanRecord[];

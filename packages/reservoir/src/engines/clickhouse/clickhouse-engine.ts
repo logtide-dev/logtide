@@ -71,6 +71,8 @@ import type {
   SpanHeatmap,
   SpanDurationRankParams,
   SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -127,6 +129,7 @@ import {
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
+  normalizeSpanAttributeKeysParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -155,6 +158,7 @@ import {
   spanSeriesPoints,
   spanHeatmapSql,
   spanDurationRankSql,
+  spanAttributeKeysSql,
   assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
@@ -1503,6 +1507,12 @@ export class ClickHouseEngine extends StorageEngine {
   async getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank> {
     const [row] = await this.runNativeTimed(spanDurationRankSql(normalizeSpanDurationRankParams(params)), 'span-rank');
     return { below: Number(row.below), equal: Number(row.equal), total: Number(row.total) };
+  }
+
+  /** Keys of the newest spans under the analytics time limit (runNativeTimed); filters on `time`. */
+  async getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    const rows = await this.runNativeTimed(spanAttributeKeysSql(normalizeSpanAttributeKeysParams(params)), 'span-attribute-keys');
+    return rows.map((r) => ({ key: String(r.key), source: Number(r.src) === 1 ? 'resource' : 'span', count: Number(r.n) }));
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

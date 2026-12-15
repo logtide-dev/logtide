@@ -19,6 +19,7 @@ import {
   OPERATION_STATS_MAX_LIMIT,
   OPERATION_EXACT_MAX_LENGTH,
   SESSIONS_MAX_LIMIT,
+  SPAN_ATTRIBUTE_KEYS_MAX,
   SPAN_AGGREGATE_DEFAULT_LIMIT,
   SPAN_AGGREGATE_MAX_LIMIT,
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
@@ -41,6 +42,7 @@ import type {
   OperationStatsParams,
   SpanAggregateOrderBy,
   SpanAggregateParams,
+  SpanAttributeKeysParams,
   SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupDimension,
@@ -441,6 +443,20 @@ export function normalizeSpanDurationRankParams<T extends SpanDurationRankParams
     throw new RangeError(`durationMs must be a finite number of milliseconds >= 0 (got ${String(d)})`);
   }
   return normalizeSpanFilterParams({ ...params });
+}
+
+/**
+ * getSpanAttributeKeys: the span analytics project and range rules, an
+ * empty `serviceName` dropped, `limit` defaulted and clamped to
+ * 1..SPAN_ATTRIBUTE_KEYS_MAX. Only the documented fields are kept.
+ */
+export function normalizeSpanAttributeKeysParams(params: SpanAttributeKeysParams): SpanAttributeKeysParams & { limit: number } {
+  const { projectId, from, to, serviceName } = params;
+  if (serviceName !== undefined && typeof serviceName !== 'string') throw new RangeError('serviceName must be a string');
+  return {
+    ...normalizeSpanFilterParams({ projectId, from, to, ...(serviceName ? { serviceName } : {}) }),
+    limit: clampLimit(params.limit, SPAN_ATTRIBUTE_KEYS_MAX, SPAN_ATTRIBUTE_KEYS_MAX, 'limit'),
+  };
 }
 
 /** The fields normalizeSpanAggregateParams always sets. */

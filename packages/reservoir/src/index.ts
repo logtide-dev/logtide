@@ -63,6 +63,8 @@ export type {
   SpanHeatmap,
   SpanDurationRankParams,
   SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
   SpanAggregateResult,
   DeleteSpansByTimeRangeParams,
   MetricType,
@@ -153,12 +155,15 @@ export {
   SPAN_AGGREGATE_MAX_LIMIT,
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
+  SPAN_ATTRIBUTE_KEYS_SAMPLE,
+  SPAN_ATTRIBUTE_KEYS_MAX,
 } from './core/constants.js';
 export {
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
+  normalizeSpanAttributeKeysParams,
 } from './core/normalize.js';
 export {
   histogramBucketStarts,

@@ -13,6 +13,7 @@ import {
   spanAggregateSeriesSql,
   spanHeatmapSql,
   spanDurationRankSql,
+  spanAttributeKeysSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -149,6 +150,17 @@ describe('clickhouse spanDurationRankSql', () => {
     expect(q.query).not.toContain('GET /x');
     expect(q.query).not.toContain('start_time');
     expect(q.parameters![0]).toMatchObject({ p_pids: ['p1'], p_svc: ['api'], p_ops: [operationName], p_rank: 20 });
+  });
+});
+
+describe('clickhouse spanAttributeKeysSql', () => {
+  it('reads the JSON columns only from the time of the last sampled span on, every value bound', () => {
+    const q = spanAttributeKeysSql({ projectId: ['p1', 'p2'], from, to, serviceName: "a'; --", limit: 7 });
+    expect(q.query).toMatch(/time >= \(SELECT min\(time\) FROM \(SELECT time FROM spans WHERE .* ORDER BY time DESC LIMIT \{p_n:UInt32\}\)\)/);
+    expect(q.query).toContain('LIMIT {p_klimit:UInt32}');
+    expect(q.query).not.toContain("a'; --");
+    expect(q.query).not.toContain('start_time');
+    expect(q.parameters![0]).toMatchObject({ p_pids: ['p1', 'p2'], p_svc: ["a'; --"], p_n: 2000, p_klimit: 7 });
   });
 });
 

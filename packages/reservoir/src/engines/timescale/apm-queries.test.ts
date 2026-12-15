@@ -12,6 +12,7 @@ import {
   spanAggregateSeriesSql,
   spanHeatmapSql,
   spanDurationRankSql,
+  spanAttributeKeysSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -109,6 +110,20 @@ describe('spanDurationRankSql', () => {
     expect(q.query).not.toContain('GET /x');
     expect(q.query).not.toContain('start_time');
     expect(q.parameters).toEqual([from, to, ['p1'], ['api'], [operationName], 20]);
+  });
+});
+
+describe('spanAttributeKeysSql', () => {
+  it('samples the newest spans of each project with an equality on project_id, then counts keys of both columns', () => {
+    const q = spanAttributeKeysSql('public', { projectId: ['p1', 'p2', 'p1'], from, to, serviceName: "a'; --", limit: 7 });
+    expect(q.query.match(/FROM public\.spans/g)).toHaveLength(2);
+    expect(q.query).not.toContain('project_id = ANY');
+    expect(q.query).toContain("jsonb_typeof(d.doc) = 'object'");
+    expect(q.query).toContain("jsonb_typeof(t.value) = 'object'");
+    expect(q.query).toContain('COLLATE "C"');
+    expect(q.query).not.toContain("a'; --");
+    expect(q.query).not.toContain('start_time');
+    expect(q.parameters).toEqual([from, to, ["a'; --"], 2000, 'p1', 'p2', 7]);
   });
 });
 

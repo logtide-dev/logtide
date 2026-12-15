@@ -17,6 +17,7 @@ import {
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
+  normalizeSpanAttributeKeysParams,
 } from './normalize.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
@@ -510,6 +511,33 @@ describe('normalizeSpanDurationRankParams', () => {
     ['from after to', { from: new Date(2), to: new Date(1) }],
   ])('%s throws RangeError', (_name, extra) => {
     expect(() => normalizeSpanDurationRankParams({ ...sr, ...extra } as never)).toThrow(RangeError);
+  });
+});
+
+describe('normalizeSpanAttributeKeysParams', () => {
+  const DAY = 86_400_000;
+  const sk = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+
+  it('limit defaults to 200 and is clamped to 1..200', () => {
+    expect(normalizeSpanAttributeKeysParams(sk)).toEqual({ ...sk, limit: 200 });
+    for (const [given, used] of [[0, 1], [-5, 1], [7, 7], [1000, 200]]) {
+      expect(normalizeSpanAttributeKeysParams({ ...sk, limit: given }).limit).toBe(used);
+    }
+    expect(() => normalizeSpanAttributeKeysParams({ ...sk, limit: Number.NaN })).toThrow(RangeError);
+  });
+
+  it('keeps the documented fields only, an empty serviceName means no filter', () => {
+    const out = normalizeSpanAttributeKeysParams({ ...sk, serviceName: '', traceId: 't', minDurationMs: 5 } as never);
+    expect(out).toEqual({ ...sk, limit: 200 });
+    expect(normalizeSpanAttributeKeysParams({ ...sk, serviceName: 'api' }).serviceName).toBe('api');
+  });
+
+  it.each([
+    ['no project', { projectId: [] }],
+    ['a 32 day range', { to: new Date(32 * DAY) }],
+    ['from after to', { from: new Date(2), to: new Date(1) }],
+  ])('%s throws RangeError', (_name, extra) => {
+    expect(() => normalizeSpanAttributeKeysParams({ ...sk, ...extra } as never)).toThrow(RangeError);
   });
 });
 

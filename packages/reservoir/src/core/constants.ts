@@ -67,3 +67,7 @@ export const SPAN_AGGREGATE_MAX_LIMIT = 100;
 export const SPAN_AGGREGATE_TOTAL_GROUPS_CAP = 10_000;
 /** Longest attribute key of a span group-by dimension. */
 export const SPAN_GROUP_ATTRIBUTE_MAX_LENGTH = 200;
+
+/** Newest matching spans getSpanAttributeKeys reads, and the most keys it returns (also the default). */
+export const SPAN_ATTRIBUTE_KEYS_SAMPLE = 2000;
+export const SPAN_ATTRIBUTE_KEYS_MAX = 200;

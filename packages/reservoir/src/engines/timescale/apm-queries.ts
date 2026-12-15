@@ -8,7 +8,7 @@
 
 import type { NativeQuery } from '../../core/query-translator.js';
 import type { SpanAggregateScope } from '../../core/normalize.js';
-import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP } from '../../core/constants.js';
+import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP, SPAN_ATTRIBUTE_KEYS_SAMPLE } from '../../core/constants.js';
 import type {
   MetadataFilter,
   OperationStat,
@@ -16,6 +16,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanAttributeKeysParams,
   SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupField,
@@ -292,6 +293,40 @@ export function spanDurationRankSql(schema: string, { durationMs, ...scope }: Sp
       ` (COUNT(*) FILTER (WHERE duration_ms = $${nextIdx}::float8))::bigint AS equal, COUNT(*)::bigint AS total` +
       ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`,
     parameters: [...values, durationMs],
+  };
+}
+
+/**
+ * getSpanAttributeKeys over the newest SPAN_ATTRIBUTE_KEYS_SAMPLE spans
+ * matching buildSpanConditions: `(source, key, n)` rows, `n` the sampled
+ * spans with the key. One sample branch per project with an equality on
+ * `project_id` (an ordered scan of the project/time index stopped at the
+ * sample size; `= ANY` gives no index order), then the newest of those. The
+ * keys follow translateDiscoverKeys: an object value lists its children, the
+ * CASE guards are required because jsonb_each errors on anything but an object.
+ */
+export function spanAttributeKeysSql(schema: string, { projectId, limit, ...scope }: SpanAttributeKeysParams & { limit: number }): NativeQuery {
+  const { conditions, values, nextIdx } = buildSpanConditions(scope, 1);
+  const sampleIdx = nextIdx;
+  values.push(SPAN_ATTRIBUTE_KEYS_SAMPLE);
+  const branches = [...new Set(asList(projectId))].map((project) => {
+    values.push(project);
+    return `(SELECT attributes, resource_attributes, time FROM ${schema}.spans` +
+      ` WHERE project_id = $${values.length} AND ${conditions.join(' AND ')} ORDER BY time DESC LIMIT $${sampleIdx})`;
+  });
+  values.push(limit);
+  const object = (expr: string): string => `CASE WHEN jsonb_typeof(${expr}) = 'object' THEN ${expr} ELSE '{}'::jsonb END`;
+  return {
+    query:
+      'WITH sample AS (SELECT attributes, resource_attributes, row_number() OVER () AS rid FROM (' +
+      `SELECT * FROM (${branches.join(' UNION ALL ')}) u ORDER BY time DESC LIMIT $${sampleIdx}) newest)` +
+      ' SELECT d.source, k.key, COUNT(DISTINCT r.rid)::bigint AS n FROM sample r' +
+      " CROSS JOIN LATERAL (VALUES ('span', r.attributes), ('resource', r.resource_attributes)) d(source, doc)" +
+      ` CROSS JOIN LATERAL jsonb_each(${object('d.doc')}) t` +
+      " CROSS JOIN LATERAL (SELECT t.key AS key WHERE jsonb_typeof(t.value) <> 'object'" +
+      ` UNION ALL SELECT t.key || '.' || c.key FROM jsonb_each(${object('t.value')}) c) k` +
+      ` GROUP BY d.source, k.key ORDER BY n DESC, k.key COLLATE "C" ASC, (d.source = 'resource') ASC LIMIT $${values.length}`,
+    parameters: values,
   };
 }
 

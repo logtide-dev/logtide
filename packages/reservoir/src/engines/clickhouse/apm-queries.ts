@@ -11,6 +11,7 @@ import {
   LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_ATTRIBUTE_KEYS_SAMPLE,
 } from '../../core/constants.js';
 import { normalizeOperationStatsParams, type SpanAggregateScope } from '../../core/normalize.js';
 import type { NativeQuery } from '../../core/query-translator.js';
@@ -23,6 +24,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanAttributeKeysParams,
   SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupField,
@@ -33,6 +35,7 @@ import type {
   TraceQueryParams,
 } from '../../core/types.js';
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
+import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
 
 const RESOURCE_PREFIX = 'resource.';
@@ -290,6 +293,33 @@ export function spanDurationRankSql({ durationMs, ...scope }: SpanDurationRankPa
     query:
       'SELECT countIf(duration_ms < {p_rank:Float64}) AS below, countIf(duration_ms = {p_rank:Float64}) AS equal,' +
       ` count() AS total FROM spans WHERE ${where}`,
+    parameters: [queryParams],
+  };
+}
+
+/**
+ * getSpanAttributeKeys over the newest SPAN_ATTRIBUTE_KEYS_SAMPLE spans
+ * matching buildSpanConditions: `(key, src, n)` rows, `src` 0 for span and 1
+ * for resource attributes, `n` the sampled spans with the key. `spans` is
+ * ordered by trace, so a plain top-N would read both JSON columns of the
+ * whole range; the subquery finds the time of the last sampled span from the
+ * narrow columns first and the JSON columns are read from there on only.
+ */
+export function spanAttributeKeysSql({ limit, ...scope }: SpanAttributeKeysParams & { limit: number }): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(scope, queryParams).join(' AND ');
+  queryParams.p_n = SPAN_ATTRIBUTE_KEYS_SAMPLE;
+  queryParams.p_klimit = limit;
+  const newest = `ORDER BY time DESC LIMIT {p_n:UInt32}`;
+  const tagged = (column: 'attributes' | 'resource_attributes', src: 0 | 1): string =>
+    `arrayMap(k -> (k, ${src}), ${jsonKeysExpr(column)})`;
+  return {
+    query:
+      'SELECT key, src, count() AS n FROM (' +
+      `SELECT arrayJoin(arrayConcat(${tagged('attributes', 0)}, ${tagged('resource_attributes', 1)})) AS kv, kv.1 AS key, kv.2 AS src` +
+      ` FROM (SELECT attributes, resource_attributes FROM spans WHERE ${where}` +
+      ` AND time >= (SELECT min(time) FROM (SELECT time FROM spans WHERE ${where} ${newest})) ${newest})` +
+      ') GROUP BY key, src ORDER BY n DESC, key ASC, src ASC LIMIT {p_klimit:UInt32}',
     parameters: [queryParams],
   };
 }

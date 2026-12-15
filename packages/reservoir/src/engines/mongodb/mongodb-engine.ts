@@ -43,6 +43,8 @@ import type {
   SpanHeatmap,
   SpanDurationRankParams,
   SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -111,6 +113,7 @@ import {
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
+  normalizeSpanAttributeKeysParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -155,6 +158,7 @@ import {
   spanSeriesPoints,
   spanHeatmapPipeline,
   spanDurationRankPipeline,
+  spanAttributeKeysPipeline,
   assembleSpanAggregate,
   traceBaseCollection,
   traceFacetPipeline,
@@ -1137,6 +1141,18 @@ export class MongoDBEngine extends StorageEngine {
     return row
       ? { below: toNumber(row.below), equal: toNumber(row.equal), total: toNumber(row.total) }
       : { below: 0, equal: 0, total: 0 };
+  }
+
+  /** Keys of the newest spans under the analytics time limit (maxTimeMS); filters on `time`. */
+  async getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    const col = this.spansCol();
+    const pipeline = spanAttributeKeysPipeline(normalizeSpanAttributeKeysParams(params), col.collectionName);
+    const rows = await this.runTimed(() =>
+      col.aggregate(pipeline, { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray());
+    return rows.map((r) => {
+      const id = r._id as { k: unknown; s: unknown };
+      return { key: String(id.k), source: id.s === 'resource' ? 'resource' : 'span', count: toNumber(r.n) };
+    });
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
