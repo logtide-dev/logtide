@@ -25,7 +25,6 @@
   const DRAG_MIN_PX = 4;
   /** The `py-1` above the first row. */
   const ROWS_PAD_TOP = 4;
-  const KINDS = ['INTERNAL', 'SERVER', 'CLIENT', 'PRODUCER', 'CONSUMER'];
 
   let scroller = $state<HTMLElement | null>(null);
   let header = $state<HTMLElement | null>(null);
@@ -50,15 +49,14 @@
   function flatSpans(): SpanRecord[] {
     const out: SpanRecord[] = [];
     const seen = new Set<string>();
-    const go = (nodes: typeof view.roots) => {
-      for (const n of nodes) {
-        if (seen.has(n.span_id)) continue;
-        seen.add(n.span_id);
-        out.push(n);
-        go(n.children);
-      }
-    };
-    go(view.roots);
+    const stack = [...view.roots];
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      if (seen.has(n.span_id)) continue;
+      seen.add(n.span_id);
+      out.push(n);
+      for (const child of n.children) stack.push(child);
+    }
     return out;
   }
 
@@ -69,12 +67,9 @@
     })
   );
 
+  /** Bars are always colored by service (Color by is a flame graph control); errors stay destructive. */
   function colorFor(span: SpanRecord): string {
     if (span.status_code === 'ERROR') return 'hsl(var(--destructive))';
-    if (view.colorBy === 'status') {
-      return span.status_code === 'OK' ? 'hsl(var(--success))' : 'hsl(var(--muted-foreground))';
-    }
-    if (view.colorBy === 'kind') return serviceColorVar(span.kind ?? '', KINDS);
     return serviceColorVar(span.service_name, view.services);
   }
 
@@ -429,20 +424,21 @@
             </div>
           {/each}
 
+          <!-- Double click zooms anywhere on the lane: the first click opens the panel and reflows the bars, but the row stays put. -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
+            data-span-lane
             class="relative h-full flex-1 cursor-crosshair {faded ? 'opacity-[0.45]' : ''}"
             data-faded={faded ? '' : undefined}
             onpointerdown={onLanePointerDown}
+            ondblclick={() => zoomToRow(row)}
           >
             {#if geometry.visible}
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
                 data-span-bar
                 class="absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px]"
                 style="left: {geometry.leftPct}%; width: {geometry.widthPct}%; background: {color}; opacity: 0.45"
                 title="{span.operation_name}: {formatDuration(duration)}"
-                ondblclick={() => zoomToRow(row)}
               ></div>
               {#if critical}
                 <div

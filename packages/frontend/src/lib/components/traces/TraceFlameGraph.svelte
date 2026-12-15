@@ -26,6 +26,8 @@
   let viewportHeight = $state(0);
   let drag = $state<{ a: number; b: number } | null>(null);
   let suppressClick = false;
+  /** Block of the last single click: the target of a double click, wherever its second click lands. */
+  let lastActivated: string | null = null;
   let cancelDrag: (() => void) | null = null;
 
   const win = $derived(view.window);
@@ -36,15 +38,14 @@
   const index = $derived.by(() => {
     const nodes = new Map<string, SpanNode>();
     let maxDepth = -1;
-    const go = (list: SpanNode[]) => {
-      for (const n of list) {
-        if (nodes.has(n.span_id)) continue;
-        nodes.set(n.span_id, n);
-        if (n.depth > maxDepth) maxDepth = n.depth;
-        go(n.children);
-      }
-    };
-    go(view.roots);
+    const stack = [...view.roots];
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      if (nodes.has(n.span_id)) continue;
+      nodes.set(n.span_id, n);
+      if (n.depth > maxDepth) maxDepth = n.depth;
+      for (const child of n.children) stack.push(child);
+    }
     return { nodes, levels: maxDepth + 1 };
   });
 
@@ -165,6 +166,22 @@
     view.select(id);
   }
 
+  // The first click of a double click selects and can open the span panel, which reflows the
+  // lane: the second click and the dblclick may land on another block or on empty lane. So the
+  // second click selects nothing and a dblclick anywhere on the lane zooms to the block the
+  // first click activated (or, with no such click, to the block under the pointer).
+  function onBlockClick(e: MouseEvent, id: string) {
+    if (e.detail >= 2) return;
+    activate(id);
+    lastActivated = id;
+  }
+
+  function onLaneDblClick(e: MouseEvent) {
+    const under = (e.target as Element | null)?.closest<HTMLElement>('[data-flame-block]')?.dataset.spanId ?? null;
+    const id = lastActivated ?? under;
+    if (id !== null && view.timings.has(id)) zoomToSpan(id);
+  }
+
   function zoomToSpan(id: string) {
     view.select(id);
     const timing = view.timings.get(id);
@@ -207,7 +224,7 @@
   onscroll={() => scroller && (scrollTop = scroller.scrollTop)}
 >
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div bind:this={lane} class="relative cursor-crosshair" style="height: {index.levels * ROW_HEIGHT}px" onpointerdown={onLanePointerDown}>
+  <div bind:this={lane} class="relative cursor-crosshair" style="height: {index.levels * ROW_HEIGHT}px" onpointerdown={onLanePointerDown} ondblclick={onLaneDblClick}>
     {#each rows as row (row.depth)}
       <div class="absolute inset-x-0 h-[22px]" style="top: {row.depth * ROW_HEIGHT}px" data-flame-row={row.depth}>
         {#each row.blocks as b (b.id)}
@@ -219,6 +236,7 @@
             <button
               type="button"
               data-flame-block
+              data-span-id={b.id}
               data-dim={dim ? '' : undefined}
               data-critical={view.criticalPathOn && critical ? '' : undefined}
               class="absolute top-0 h-5 cursor-pointer overflow-hidden whitespace-nowrap rounded-[3px] px-[5px] text-left text-[10px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -227,8 +245,7 @@
               aria-pressed={selected}
               aria-label={labelFor(span)}
               title={labelFor(span)}
-              onclick={() => activate(b.id)}
-              ondblclick={() => zoomToSpan(b.id)}
+              onclick={(e) => onBlockClick(e, b.id)}
               onkeydown={(e) => onKeydown(e, b.id)}
             >{#if b.label}{span.operation_name} · {formatDuration(span.duration_ms)}{/if}</button>
           {/if}

@@ -261,6 +261,31 @@ describe('TraceWaterfall', () => {
     expect(state.window.to).toBeCloseTo(300);
   });
 
+  it('double click on the row lane zooms to the span of that row, bar or not', async () => {
+    const { state } = setup([span('a', null, 0, 1000), span('b', 'a', 200, 100)]);
+    const lanes = document.querySelectorAll<HTMLElement>('[data-span-row] [data-span-lane]');
+    expect(lanes).toHaveLength(2);
+    await fireEvent.dblClick(lanes[1]);
+    expect(state.window.from).toBeCloseTo(200);
+    expect(state.window.to).toBeCloseTo(300);
+  });
+
+  it('colors bars by service whatever the color mode, errors stay destructive', async () => {
+    const { state, container } = setup([
+      span('a', null, 0, 1000, { status_code: 'UNSET' }),
+      span('e', 'a', 100, 400, { status_code: 'ERROR' }),
+    ]);
+    const bars = () => container.querySelectorAll<HTMLElement>('[data-span-bar]');
+    expect(bars()[0].style.background).toContain('--trace-1');
+    state.colorBy = 'kind';
+    await Promise.resolve();
+    expect(bars()[0].style.background).toContain('--trace-1');
+    state.colorBy = 'status';
+    await Promise.resolve();
+    expect(bars()[0].style.background).toContain('--trace-1');
+    expect(bars()[1].style.background).toContain('--destructive');
+  });
+
   describe('pointer drag', () => {
     function lane() {
       const el = document.querySelector('[data-span-row] .cursor-crosshair') as HTMLElement;

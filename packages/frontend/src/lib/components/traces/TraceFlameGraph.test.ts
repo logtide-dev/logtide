@@ -75,6 +75,25 @@ describe('TraceFlameGraph', () => {
     expect(state.selectedSpanId).toBe('b');
   });
 
+  it('a double click whose second click lands on another block zooms to the first one', async () => {
+    // Opening the panel on the first click reflows the lane, so the second click can hit another block.
+    const { state } = setup(TREE);
+    await fireEvent.click(block('b'), { detail: 1 });
+    await fireEvent.click(block('c'), { detail: 2 });
+    await fireEvent.dblClick(block('c'));
+    expect(state.window).toEqual({ from: 100, to: 500 });
+    expect(state.selectedSpanId).toBe('b');
+  });
+
+  it('a double click whose second click lands on the empty lane still zooms', async () => {
+    const { state } = setup(TREE);
+    await fireEvent.click(block('b'), { detail: 1 });
+    const lane = document.querySelector('[data-flame-row="0"]')!.parentElement!;
+    await fireEvent.click(lane, { detail: 2 });
+    await fireEvent.dblClick(lane);
+    expect(state.window).toEqual({ from: 100, to: 500 });
+  });
+
   it('Enter and Space select, Escape deselects', async () => {
     const { state } = setup(TREE);
     await fireEvent.keyDown(block('c'), { key: 'Enter' });
