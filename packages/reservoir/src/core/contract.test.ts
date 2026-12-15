@@ -27,6 +27,7 @@ const NEW = [
   'getTraceVolume',
   'aggregateSpans',
   'getSpanHeatmap',
+  'getSpanDurationRank',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {
@@ -85,7 +86,9 @@ describe('Reservoir 1.6 methods', () => {
         ? { projectId: 'p', from: new Date(0), to: new Date(1), fields: [{ builtin: 'level' }] }
         : method === 'listSessions'
           ? { projectId: 'p', from: new Date(0), to: new Date(1), limit: 10 }
-          : { projectId: 'p', from: new Date(0), to: new Date(1) };
+          : method === 'getSpanDurationRank'
+            ? { projectId: 'p', from: new Date(0), to: new Date(1), serviceName: 's', operationName: 'o', durationMs: 1 }
+            : { projectId: 'p', from: new Date(0), to: new Date(1) };
     expect(await r[method](params)).toBe('ok');
     expect(engineMethod).toHaveBeenCalledOnce();
     expect(engineMethod.mock.calls[0][0]).toMatchObject({ projectId: 'p' });

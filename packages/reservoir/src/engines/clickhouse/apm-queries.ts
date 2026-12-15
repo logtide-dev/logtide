@@ -23,6 +23,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupField,
   SpanKind,
@@ -271,6 +272,24 @@ export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: numbe
       ' arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx,' +
       " count() AS n, countIf(status_code = 'ERROR') AS e" +
       ` FROM spans WHERE ${where} GROUP BY bucket_ms, idx ORDER BY bucket_ms ASC, idx ASC`,
+    parameters: [queryParams],
+  };
+}
+
+/**
+ * getSpanDurationRank: spans below, at and at any duration over
+ * buildSpanConditions (project, service, operation, `time` range), in one
+ * read. `duration_ms` is an integer column and the duration may be
+ * fractional: a Float64 parameter.
+ */
+export function spanDurationRankSql({ durationMs, ...scope }: SpanDurationRankParams): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(scope, queryParams).join(' AND ');
+  queryParams.p_rank = durationMs;
+  return {
+    query:
+      'SELECT countIf(duration_ms < {p_rank:Float64}) AS below, countIf(duration_ms = {p_rank:Float64}) AS equal,' +
+      ` count() AS total FROM spans WHERE ${where}`,
     parameters: [queryParams],
   };
 }

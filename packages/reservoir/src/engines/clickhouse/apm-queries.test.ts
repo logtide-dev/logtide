@@ -12,6 +12,7 @@ import {
   routeAttributeFilters,
   spanAggregateSeriesSql,
   spanHeatmapSql,
+  spanDurationRankSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -134,6 +135,20 @@ describe('clickhouse spanHeatmapSql', () => {
     expect(Object.values(qp)).toContain("/x'; --");
     expect(qp).toMatchObject({ p_bms: 300_000, p_bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], p_smin: 5 });
     expect(q.query).not.toContain('start_time');
+  });
+});
+
+describe('clickhouse spanDurationRankSql', () => {
+  it('counts below, equal and all spans of one operation in one read, every value bound', () => {
+    const operationName = "GET /x' OR '1'='1";
+    const q = spanDurationRankSql({ projectId: 'p1', serviceName: 'api', operationName, from, to, durationMs: 20 });
+    expect(q.query.match(/FROM spans/g)).toHaveLength(1);
+    expect(q.query).toContain('countIf(duration_ms < {p_rank:Float64}) AS below');
+    expect(q.query).toContain('countIf(duration_ms = {p_rank:Float64}) AS equal');
+    expect(q.query).toContain('time >= {p_from:DateTime64(3)}');
+    expect(q.query).not.toContain('GET /x');
+    expect(q.query).not.toContain('start_time');
+    expect(q.parameters![0]).toMatchObject({ p_pids: ['p1'], p_svc: ['api'], p_ops: [operationName], p_rank: 20 });
   });
 });
 

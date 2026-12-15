@@ -16,6 +16,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupField,
   SpanKind,
@@ -274,6 +275,23 @@ export function spanHeatmapSql(schema: string, params: SpanFilterParams & { buck
       ` COUNT(*)::bigint AS n, (${ERROR_COUNT_SQL})::bigint AS e` +
       ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
     parameters: [...values, params.bucketSeconds, [...NEGATED_LATENCY_BOUNDS]],
+  };
+}
+
+/**
+ * getSpanDurationRank: spans below, at and at any duration over
+ * buildSpanConditions (project, service, operation, `time` range), in one
+ * read. `duration_ms` is an integer column and the duration may be
+ * fractional: compared as float8. Every value is bound.
+ */
+export function spanDurationRankSql(schema: string, { durationMs, ...scope }: SpanDurationRankParams): NativeQuery {
+  const { conditions, values, nextIdx } = buildSpanConditions(scope, 1);
+  return {
+    query:
+      `SELECT (COUNT(*) FILTER (WHERE duration_ms < $${nextIdx}::float8))::bigint AS below,` +
+      ` (COUNT(*) FILTER (WHERE duration_ms = $${nextIdx}::float8))::bigint AS equal, COUNT(*)::bigint AS total` +
+      ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`,
+    parameters: [...values, durationMs],
   };
 }
 

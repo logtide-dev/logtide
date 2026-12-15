@@ -69,6 +69,8 @@ import type {
   SpanAggregateResult,
   SpanHeatmapParams,
   SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -124,6 +126,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
+  normalizeSpanDurationRankParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -151,6 +154,7 @@ import {
   spanAggregateSeriesSql,
   spanSeriesPoints,
   spanHeatmapSql,
+  spanDurationRankSql,
   assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
@@ -1493,6 +1497,12 @@ export class ClickHouseEngine extends StorageEngine {
         errorCount: Number(r.e),
       })),
     };
+  }
+
+  /** Rank counts under the analytics time limit (runNativeTimed); filters on `time`. */
+  async getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank> {
+    const [row] = await this.runNativeTimed(spanDurationRankSql(normalizeSpanDurationRankParams(params)), 'span-rank');
+    return { below: Number(row.below), equal: Number(row.equal), total: Number(row.total) };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

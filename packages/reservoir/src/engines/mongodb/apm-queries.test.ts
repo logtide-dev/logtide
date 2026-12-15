@@ -15,6 +15,7 @@ import {
   spanAggregatePipeline,
   spanAggregateSeriesPipeline,
   spanHeatmapPipeline,
+  spanDurationRankPipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -137,6 +138,23 @@ describe('spanHeatmapPipeline', () => {
     expect(JSON.stringify(p[1].$group._id.t)).toContain('"$time"');
     expect(JSON.stringify(p[1].$group._id.t)).toContain('300000');
     expect(p[2]).toEqual({ $sort: { '_id.t': 1, '_id.b': 1 } });
+  });
+});
+
+describe('spanDurationRankPipeline', () => {
+  it('counts below, equal and all spans of one operation in one group', () => {
+    const params = { projectId: PROJECT, serviceName: 'api', operationName: 'GET /x', from: FROM, to: TO, durationMs: 20 };
+    const p = spanDurationRankPipeline(params);
+    expect(p).toHaveLength(2);
+    expect(p[0]).toEqual({
+      $match: { project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'api', operation_name: 'GET /x' },
+    });
+    expect(p[1].$group).toEqual({
+      _id: null,
+      below: { $sum: { $cond: [{ $lt: ['$duration_ms', 20] }, 1, 0] } },
+      equal: { $sum: { $cond: [{ $eq: ['$duration_ms', 20] }, 1, 0] } },
+      total: { $sum: 1 },
+    });
   });
 });
 

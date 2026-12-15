@@ -36,6 +36,7 @@ import { describeTraceVolumeConformance } from './suites/trace-volume.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
+import { describeSpanRankConformance } from './suites/span-rank.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -70,6 +71,7 @@ export type ConformanceSubject = Pick<
   | 'getSpanTimeseries'
   | 'aggregateSpans'
   | 'getSpanHeatmap'
+  | 'getSpanDurationRank'
   | 'listSessions'
   | 'hasSessions'
   | 'close'
@@ -287,5 +289,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanFiltersConformance(ctx);
     describeSpanAggregateConformance(ctx);
     describeSpanHeatmapConformance(ctx);
+    describeSpanRankConformance(ctx);
   });
 }

@@ -41,6 +41,8 @@ import type {
   SpanAggregateResult,
   SpanHeatmapParams,
   SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -108,6 +110,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
+  normalizeSpanDurationRankParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -151,6 +154,7 @@ import {
   spanAggregateSeriesPipeline,
   spanSeriesPoints,
   spanHeatmapPipeline,
+  spanDurationRankPipeline,
   assembleSpanAggregate,
   traceBaseCollection,
   traceFacetPipeline,
@@ -1124,6 +1128,15 @@ export class MongoDBEngine extends StorageEngine {
         errorCount: toNumber(r.e),
       })),
     };
+  }
+
+  /** Rank counts under the analytics time limit (maxTimeMS); filters on `time`. */
+  async getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank> {
+    const pipeline = spanDurationRankPipeline(normalizeSpanDurationRankParams(params));
+    const [row] = await this.runTimed(() => this.spansCol().aggregate(pipeline, { ...ctxOpts(), ...this.timedOpts() }).toArray());
+    return row
+      ? { below: toNumber(row.below), equal: toNumber(row.equal), total: toNumber(row.total) }
+      : { below: 0, equal: 0, total: 0 };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

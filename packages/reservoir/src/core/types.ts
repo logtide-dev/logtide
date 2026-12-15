@@ -493,6 +493,30 @@ export interface SpanHeatmap {
   cells: SpanHeatmapCell[];
 }
 
+/**
+ * Parameters of getSpanDurationRank: the spans of one project, service and
+ * operation (exact names) whose `time` is in `[from, to]`, every kind and
+ * status.
+ */
+export interface SpanDurationRankParams {
+  projectId: string;
+  serviceName: string;
+  operationName: string;
+  from: Date;
+  to: Date;
+  durationMs: number;
+}
+
+/**
+ * Span counts with a duration below, equal to and at any value, exact on
+ * every engine. The percentile rank is `(below + equal / 2) / total`.
+ */
+export interface SpanDurationRank {
+  below: number;
+  equal: number;
+  total: number;
+}
+
 /** Result of a span query */
 export interface SpanQueryResult {
   spans: SpanRecord[];

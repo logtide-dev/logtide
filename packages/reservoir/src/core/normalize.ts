@@ -41,6 +41,7 @@ import type {
   OperationStatsParams,
   SpanAggregateOrderBy,
   SpanAggregateParams,
+  SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupDimension,
   SpanGroupField,
@@ -424,6 +425,22 @@ export function normalizeSpanHeatmapParams<T extends SpanHeatmapParams>(params: 
   const out = normalizeSpanFilterParams({ ...params });
   checkSpanBuckets(params.from, params.to, params.bucketSeconds);
   return out;
+}
+
+/**
+ * getSpanDurationRank: one project, one service and one operation (non-empty
+ * strings), a finite duration >= 0 and the span analytics range rules.
+ */
+export function normalizeSpanDurationRankParams<T extends SpanDurationRankParams>(params: T): T {
+  for (const key of ['projectId', 'serviceName', 'operationName'] as const) {
+    const value: unknown = params[key];
+    if (typeof value !== 'string' || value === '') throw new RangeError(`${key} must be a non-empty string`);
+  }
+  const d: unknown = params.durationMs;
+  if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
+    throw new RangeError(`durationMs must be a finite number of milliseconds >= 0 (got ${String(d)})`);
+  }
+  return normalizeSpanFilterParams({ ...params });
 }
 
 /** The fields normalizeSpanAggregateParams always sets. */

@@ -22,6 +22,7 @@ import type {
   SpanAggregateOrderBy,
   SpanAggregateResult,
   SpanAggregateSeriesPoint,
+  SpanDurationRankParams,
   SpanFilterParams,
   SpanGroupDimension,
   SpanGroupField,
@@ -820,5 +821,24 @@ export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: 
       },
     },
     { $sort: { '_id.t': 1, '_id.b': 1 } },
+  ];
+}
+
+/**
+ * getSpanDurationRank over `spans` (buildSpanFilter: project, service,
+ * operation, `time` range): one row with the spans below, at and at any
+ * duration, no row when nothing matches.
+ */
+export function spanDurationRankPipeline({ durationMs, ...scope }: SpanDurationRankParams): Document[] {
+  return [
+    { $match: buildSpanFilter(scope) },
+    {
+      $group: {
+        _id: null,
+        below: { $sum: { $cond: [{ $lt: ['$duration_ms', durationMs] }, 1, 0] } },
+        equal: { $sum: { $cond: [{ $eq: ['$duration_ms', durationMs] }, 1, 0] } },
+        total: { $sum: 1 },
+      },
+    },
   ];
 }

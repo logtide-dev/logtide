@@ -32,6 +32,8 @@ import type {
   SpanAggregateResult,
   SpanHeatmapParams,
   SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -144,6 +146,8 @@ export interface IReservoir {
   aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
   /** Span counts per (epoch-aligned time bucket, latency bucket over LATENCY_HISTOGRAM_BOUNDS_MS), non-empty cells only. */
   getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap>;
+  /** Exact counts of the spans of one service and operation below and at a duration. */
+  getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;

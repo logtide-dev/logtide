@@ -11,6 +11,7 @@ import {
   routeAttributeFilters,
   spanAggregateSeriesSql,
   spanHeatmapSql,
+  spanDurationRankSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -94,6 +95,20 @@ describe('spanHeatmapSql', () => {
     expect(q.query).not.toContain("/x'");
     expect(q.parameters).toEqual(expect.arrayContaining(["/x'; --", 300, 5]));
     expect(q.query).not.toContain('start_time');
+  });
+});
+
+describe('spanDurationRankSql', () => {
+  it('counts below, equal and all spans of one operation in one read, every value bound', () => {
+    const operationName = "GET /x' OR '1'='1";
+    const q = spanDurationRankSql('public', { projectId: 'p1', serviceName: 'api', operationName, from, to, durationMs: 20 });
+    expect(q.query.match(/FROM public\.spans/g)).toHaveLength(1);
+    expect(q.query).toContain('time >= $1');
+    expect(q.query).toMatch(/FILTER \(WHERE duration_ms < \$\d+::float8\)/);
+    expect(q.query).toMatch(/FILTER \(WHERE duration_ms = \$\d+::float8\)/);
+    expect(q.query).not.toContain('GET /x');
+    expect(q.query).not.toContain('start_time');
+    expect(q.parameters).toEqual([from, to, ['p1'], ['api'], [operationName], 20]);
   });
 });
 

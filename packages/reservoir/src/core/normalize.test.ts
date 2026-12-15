@@ -16,6 +16,7 @@ import {
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
+  normalizeSpanDurationRankParams,
 } from './normalize.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
@@ -480,6 +481,35 @@ describe('normalizeSpanHeatmapParams', () => {
   it('at most 1,000 buckets', () => {
     expect(() => normalizeSpanHeatmapParams({ ...sh, to: new Date(999 * 60_000), bucketSeconds: 60 })).not.toThrow();
     expect(() => normalizeSpanHeatmapParams({ ...sh, to: new Date(1000 * 60_000), bucketSeconds: 60 })).toThrow(/1,000/);
+  });
+});
+
+describe('normalizeSpanDurationRankParams', () => {
+  const DAY = 86_400_000;
+  const sr = { projectId: 'p', serviceName: 's', operationName: 'o', from: new Date(0), to: new Date(3_600_000), durationMs: 20 };
+
+  it('keeps valid params, a zero and a fractional duration included, without mutating them', () => {
+    const copy = structuredClone(sr);
+    expect(normalizeSpanDurationRankParams(sr)).toEqual(sr);
+    expect(sr).toEqual(copy);
+    expect(normalizeSpanDurationRankParams({ ...sr, durationMs: 0 }).durationMs).toBe(0);
+    expect(normalizeSpanDurationRankParams({ ...sr, durationMs: 1.5 }).durationMs).toBe(1.5);
+  });
+
+  it.each([
+    ['empty projectId', { projectId: '' }],
+    ['a project list', { projectId: ['p'] }],
+    ['empty serviceName', { serviceName: '' }],
+    ['a serviceName list', { serviceName: ['s'] }],
+    ['missing serviceName', { serviceName: undefined }],
+    ['empty operationName', { operationName: '' }],
+    ['durationMs -1', { durationMs: -1 }],
+    ['durationMs NaN', { durationMs: Number.NaN }],
+    ['durationMs Infinity', { durationMs: Number.POSITIVE_INFINITY }],
+    ['a 32 day range', { to: new Date(32 * DAY) }],
+    ['from after to', { from: new Date(2), to: new Date(1) }],
+  ])('%s throws RangeError', (_name, extra) => {
+    expect(() => normalizeSpanDurationRankParams({ ...sr, ...extra } as never)).toThrow(RangeError);
   });
 });
 

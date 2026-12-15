@@ -33,6 +33,8 @@ import type {
   SpanAggregateResult,
   SpanHeatmapParams,
   SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -279,6 +281,11 @@ export abstract class StorageEngine {
   /** Span counts per (time bucket, latency bucket), non-empty cells only (1.9 span analytics) */
   async getSpanHeatmap(_params: SpanHeatmapParams): Promise<SpanHeatmap> {
     throw new NotImplementedError('getSpanHeatmap', this.constructor.name);
+  }
+
+  /** Exact counts of the spans of one operation below and at a duration (1.9 span analytics) */
+  async getSpanDurationRank(_params: SpanDurationRankParams): Promise<SpanDurationRank> {
+    throw new NotImplementedError('getSpanDurationRank', this.constructor.name);
   }
 
   // =========================================================================

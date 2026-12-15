@@ -98,6 +98,8 @@ import {
   type SpanHeatmap,
   type SpanHeatmapCell,
   type SpanHeatmapParams,
+  type SpanDurationRank,
+  type SpanDurationRankParams,
   type SpanGroupDimension,
   type SpanKind,
   type SpanQueryParams,
@@ -787,6 +789,15 @@ export class ReferenceEngine {
     return {
       bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
       cells: [...cells.values()].sort((a, b) => a.time.getTime() - b.time.getTime() || a.bucket - b.bucket),
+    };
+  }
+
+  async getSpanDurationRank({ durationMs, ...scope }: SpanDurationRankParams): Promise<SpanDurationRank> {
+    const spans = this.matchSpans(scope);
+    return {
+      below: spans.filter((s) => s.durationMs < durationMs).length,
+      equal: spans.filter((s) => s.durationMs === durationMs).length,
+      total: spans.length,
     };
   }
 
