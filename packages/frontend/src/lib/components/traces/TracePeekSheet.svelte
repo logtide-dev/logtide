@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import X from '@lucide/svelte/icons/x';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -17,9 +17,11 @@
     onStep: (delta: 1 | -1) => void;
     /** The span panel's "filter traces by this attribute" action; without it the controls are hidden. */
     onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
+    /** The element to focus on close for the trace that was being viewed; the opener is used when this gives none. */
+    returnFocusTo?: (traceId: string) => HTMLElement | null;
   }
 
-  let { traceId, projectId, onClose, onOpenFull, onStep, onFilterTraces }: Props = $props();
+  let { traceId, projectId, onClose, onOpenFull, onStep, onFilterTraces, returnFocusTo }: Props = $props();
 
   let sheetEl = $state<HTMLElement | null>(null);
   // Kept while the sheet slides out, so the animation does not run on an empty body.
@@ -37,6 +39,30 @@
     wasOpen = open;
   });
 
+  // A step to another trace remounts the embedded view, which drops a focus that was inside it to the
+  // body; the embedded keys only work with the focus in the sheet, so it goes back to the sheet itself.
+  let lastSeenId: string | null = null;
+  let focusWasInside = false;
+  $effect.pre(() => {
+    const id = traceId;
+    if (id !== null && lastSeenId !== null && id !== lastSeenId) {
+      focusWasInside = !!sheetEl && sheetEl.contains(document.activeElement);
+    } else {
+      focusWasInside = false;
+    }
+  });
+  $effect(() => {
+    const id = traceId;
+    if (id === null) return;
+    const stepped = lastSeenId !== null && id !== lastSeenId;
+    lastSeenId = id;
+    if (!stepped || !focusWasInside) return;
+    focusWasInside = false;
+    void tick().then(() => {
+      if (sheetEl && !sheetEl.contains(document.activeElement)) sheetEl.focus();
+    });
+  });
+
   // A non-modal sheet has no focus scope (bits-ui skips it without a trap), so focus is handled here:
   // into the sheet when it opens, back to the opener when it closes.
   let focusedIn = false;
@@ -46,7 +72,10 @@
       sheetEl.focus();
     } else if (!traceId && focusedIn) {
       focusedIn = false;
-      if (opener?.isConnected) opener.focus();
+      // The row of the trace that was being viewed, which is not the one that opened the sheet after a J or K.
+      const row = shownId && returnFocusTo ? returnFocusTo(shownId) : null;
+      if (row?.isConnected) row.focus();
+      else if (opener?.isConnected) opener.focus();
       opener = null;
     }
   });

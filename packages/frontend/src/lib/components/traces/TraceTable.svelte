@@ -122,6 +122,10 @@
       : { start: 0, end: traces.length, padTop: 0, padBottom: 0 }
   );
   const visible = $derived(traces.slice(win.start, win.end));
+  // Roving tabindex: the focused row is the one tab stop of the table, the first rendered row when none is.
+  const tabStopId = $derived(
+    visible.some((t) => t.trace_id === focusedId) ? focusedId : (visible[0]?.trace_id ?? null),
+  );
 
   function measure() {
     if (!scroller) return;
@@ -311,11 +315,11 @@
               {#each visible as t (t.trace_id)}
                 {@const start = startLabel(t.start_time)}
                 {@const color = t.error ? null : serviceColorVar(rootService(t), serviceOrder)}
-                <!-- Keyboard stepping (J, K, Enter) is handled by the page scope; the row only mirrors it for the pointer. -->
+                <!-- Keyboard stepping (J, K, arrows, Enter) is handled by the page scope; the row is the table's one tab stop. -->
                 <!-- svelte-ignore a11y_click_events_have_key_events -->
                 <div
                   role="row"
-                  tabindex="-1"
+                  tabindex={tabStopId === t.trace_id ? 0 : -1}
                   data-trace-row
                   data-trace-id={t.trace_id}
                   data-focused={focusedId === t.trace_id ? '' : undefined}
@@ -324,6 +328,9 @@
                     ? 'animate-in slide-in-from-top-1 fade-in duration-300 motion-reduce:animate-none'
                     : ''}"
                   onclick={(e) => onRowClick(e, t.trace_id)}
+                  onfocus={(e) => {
+                    if (e.target === e.currentTarget) onFocus(t.trace_id);
+                  }}
                 >
                   <div role="cell" class="truncate font-mono text-xs tabular-nums text-muted-foreground" title={start.title}>
                     {start.text}

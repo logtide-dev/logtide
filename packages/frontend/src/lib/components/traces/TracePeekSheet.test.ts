@@ -63,6 +63,13 @@ function mockTrace(id: string, op: string) {
   api.getTraceSpans.mockResolvedValueOnce({ spans: [makeSpan(`s-${id}`, id, op)], total: 1 });
 }
 
+/** Answers by id: a rerender re-proxies the props and may load the same trace again. */
+function mockAll() {
+  const ops: Record<string, string> = { 'trace-aaaa-1111': 'checkout', 'trace-bbbb-2222': 'refund' };
+  api.getTrace.mockImplementation(async (id: string) => makeTrace(id, ops[id]));
+  api.getTraceSpans.mockImplementation(async (id: string) => ({ spans: [makeSpan(`s-${id}`, id, ops[id])], total: 1 }));
+}
+
 function props(over: Record<string, unknown> = {}) {
   return {
     traceId: 'trace-aaaa-1111' as string | null,
@@ -142,6 +149,70 @@ describe('TracePeekSheet', () => {
     // Escape fired from inside the sheet, not from the body.
     await fireEvent.keyDown(screen.getByRole('button', { name: 'Open full page' }), { key: 'Escape' });
     expect(p.onClose).toHaveBeenCalledTimes(1);
+    await rerender({ ...p, traceId: null });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    opener.remove();
+  });
+
+  it('keeps the focus inside the sheet when J or K swaps the trace', async () => {
+    mockAll();
+    const p = props();
+    const { rerender } = render(TracePeekSheet, p);
+    await screen.findAllByText('checkout');
+    const sheet = screen.getByTestId('trace-peek-sheet');
+    // The embedded view is what the swap remounts, so the focus has to start inside it.
+    document.querySelector<HTMLInputElement>('[data-trace-search]')!.focus();
+    expect(sheet.contains(document.activeElement)).toBe(true);
+    await rerender({ ...p, traceId: 'trace-bbbb-2222' });
+    await screen.findAllByText('refund');
+    await waitFor(() => expect(sheet.contains(document.activeElement)).toBe(true));
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('does not pull the focus into the sheet on a step when it was outside', async () => {
+    mockAll();
+    const p = props();
+    const { rerender } = render(TracePeekSheet, p);
+    await screen.findAllByText('checkout');
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    await rerender({ ...p, traceId: 'trace-bbbb-2222' });
+    await screen.findAllByText('refund');
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it('gives the focus back to the row of the last trace viewed, not to the opener', async () => {
+    const opener = document.createElement('button');
+    const lastRow = document.createElement('div');
+    lastRow.tabIndex = -1;
+    document.body.append(opener, lastRow);
+    opener.focus();
+    const returnFocusTo = vi.fn((id: string) => (id === 'trace-bbbb-2222' ? lastRow : null));
+    const p = props({ traceId: null, returnFocusTo });
+    const { rerender } = render(TracePeekSheet, p);
+    mockAll();
+    await rerender({ ...p, traceId: 'trace-aaaa-1111' });
+    await screen.findAllByText('checkout');
+    await rerender({ ...p, traceId: 'trace-bbbb-2222' });
+    await screen.findAllByText('refund');
+    await rerender({ ...p, traceId: null });
+    await waitFor(() => expect(document.activeElement).toBe(lastRow));
+    expect(returnFocusTo).toHaveBeenCalledWith('trace-bbbb-2222');
+    opener.remove();
+    lastRow.remove();
+  });
+
+  it('falls back to the opener when that row is not on screen', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const p = props({ traceId: null, returnFocusTo: () => null });
+    const { rerender } = render(TracePeekSheet, p);
+    mockAll();
+    await rerender({ ...p, traceId: 'trace-aaaa-1111' });
+    await screen.findByTestId('trace-peek-sheet');
     await rerender({ ...p, traceId: null });
     await waitFor(() => expect(document.activeElement).toBe(opener));
     opener.remove();

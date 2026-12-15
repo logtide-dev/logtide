@@ -333,4 +333,37 @@ describe('TraceTable scroller observation', () => {
     await tick();
     expect(observed).toContain(screen.getByTestId('trace-scroller'));
   });
+  describe('keyboard focus', () => {
+    const tabbable = () => Array.from(rows()).filter((r) => r.getAttribute('tabindex') === '0');
+
+    it('has one tab stop, the first row when nothing is focused', () => {
+      render(TraceTable, props({ traces: [trace('t1'), trace('t2'), trace('t3')], total: 3 }));
+      expect(tabbable().map((r) => r.getAttribute('data-trace-id'))).toEqual(['t1']);
+      expect(Array.from(rows()).filter((r) => r.getAttribute('tabindex') === '-1')).toHaveLength(2);
+    });
+
+    it('moves the tab stop to the focused row', () => {
+      render(TraceTable, props({ traces: [trace('t1'), trace('t2'), trace('t3')], total: 3, focusedId: 't3' }));
+      expect(tabbable().map((r) => r.getAttribute('data-trace-id'))).toEqual(['t3']);
+    });
+
+    it('falls back to the first row when the focused id is not on the page', () => {
+      render(TraceTable, props({ traces: [trace('t1'), trace('t2')], total: 2, focusedId: 'gone' }));
+      expect(tabbable().map((r) => r.getAttribute('data-trace-id'))).toEqual(['t1']);
+    });
+
+    it('focusing a row with the keyboard reports it', async () => {
+      const onFocus = vi.fn();
+      render(TraceTable, props({ traces: [trace('t1'), trace('t2')], total: 2, onFocus }));
+      (rows()[1] as HTMLElement).focus();
+      expect(onFocus).toHaveBeenCalledWith('t2');
+    });
+
+    it('focusing a link inside a row does not report the row', () => {
+      const onFocus = vi.fn();
+      render(TraceTable, props({ traces: [trace('t1')], total: 1, onFocus }));
+      (rows()[0].querySelector('a') as HTMLElement).focus();
+      expect(onFocus).not.toHaveBeenCalled();
+    });
+  });
 });
