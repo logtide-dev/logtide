@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { SpanRecord } from '$lib/api/traces';
-import { buildSpanTree, type SpanNode } from './trace-tree';
+import { buildSpanTree } from './trace-tree';
 import {
   spanTimings,
   criticalPath,
@@ -180,6 +180,37 @@ describe('displayRows', () => {
     expect(displayRows(roots, new Set(), new Set()).every((r) => r.merged === null)).toBe(true);
   });
 
+  it('merges two runs separated by an ERROR span', () => {
+    const { roots } = analyse([
+      sp('p', null, 0, 100),
+      ...Array.from({ length: 11 }, (_, i) =>
+        sp(`l${i}`, 'p', i * 5, i * 5 + 2, i === 5 ? { status_code: 'ERROR' } : {})
+      ),
+    ]);
+    const rows = displayRows(roots, new Set(), new Set());
+    expect(rows.map((r) => r.key)).toEqual(['p', 'merge:l0', 'l5', 'merge:l6']);
+    expect(rows[1].merged).toHaveLength(5);
+    expect(rows[3].merged).toHaveLength(5);
+  });
+
+  it('does not merge same operation siblings that have children', () => {
+    const { roots } = analyse([
+      sp('p', null, 0, 100),
+      ...leaves(5),
+      ...leaves(5).map((l, i) => sp(`k${i}`, l.span_id, i * 10, i * 10 + 1)),
+    ]);
+    const rows = displayRows(roots, new Set(), new Set());
+    expect(rows.every((r) => r.merged === null)).toBe(true);
+    expect(rows).toHaveLength(11);
+  });
+
+  it('shows every member singly when a long run is expanded', () => {
+    const { roots } = analyse([sp('p', null, 0, 100), ...leaves(7)]);
+    const rows = displayRows(roots, new Set(), new Set(['merge:l0']));
+    expect(rows.map((r) => r.key)).toEqual(['p', 'l0', 'l1', 'l2', 'l3', 'l4', 'l5', 'l6']);
+    expect(rows.every((r) => r.merged === null)).toBe(true);
+  });
+
   it('un-merges when the merge key is expanded', () => {
     const { roots } = analyse([sp('p', null, 0, 100), ...leaves(5)]);
     const rows = displayRows(roots, new Set(), new Set(['merge:l0']));
@@ -243,7 +274,5 @@ describe('cyclic input', () => {
     expect(cp.ids.has('b')).toBe(true);
     expect(displayRows(roots, new Set(), new Set())).toHaveLength(2);
     expect(timings.size).toBe(2);
-    const _n: SpanNode[] = roots;
-    expect(_n).toBeTruthy();
   });
 });

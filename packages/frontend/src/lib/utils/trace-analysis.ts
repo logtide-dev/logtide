@@ -9,17 +9,17 @@ export interface SpanTiming {
 }
 
 /** Visit every node once, parents before children, without trusting the tree to be acyclic. */
-function walk(roots: SpanNode[], visit: (node: SpanNode, depth: number) => void): void {
+function walk(roots: SpanNode[], visit: (node: SpanNode) => void): void {
   const seen = new Set<string>();
-  const go = (nodes: SpanNode[], depth: number) => {
+  const go = (nodes: SpanNode[]) => {
     for (const node of nodes) {
       if (seen.has(node.span_id)) continue;
       seen.add(node.span_id);
-      visit(node, depth);
-      go(node.children, depth + 1);
+      visit(node);
+      go(node.children);
     }
   };
-  go(roots, 0);
+  go(roots);
 }
 
 function nodeInterval(node: SpanRecord): { start: number; end: number } {
@@ -103,10 +103,10 @@ export function criticalPath(roots: SpanNode[], timings: Map<string, SpanTiming>
 
   // Walk one span over the window [lo, hi]. Each child is used at most once and the
   // cursor strictly decreases, so this ends for any input.
-  const visit = (node: SpanNode, lo: number, hi: number, depthGuard: Set<string>) => {
-    depthGuard.add(node.span_id);
+  const visit = (node: SpanNode, lo: number, hi: number, visited: Set<string>) => {
+    visited.add(node.span_id);
     add(node.span_id, 0);
-    const unused = node.children.filter((c) => timings.has(c.span_id) && !depthGuard.has(c.span_id));
+    const unused = node.children.filter((c) => timings.has(c.span_id) && !visited.has(c.span_id));
     let cursor = hi;
     let own = 0;
     while (cursor > lo) {
@@ -127,7 +127,7 @@ export function criticalPath(roots: SpanNode[], timings: Map<string, SpanTiming>
       if (!pick) break;
       own += cursor - pickEnd;
       unused.splice(unused.indexOf(pick), 1);
-      visit(pick, pickStart, pickEnd, depthGuard);
+      visit(pick, pickStart, pickEnd, visited);
       cursor = pickStart;
     }
     own += Math.max(0, cursor - lo);
@@ -221,9 +221,15 @@ export function displayRows(
             end = Math.max(end, t.end);
           }
           rows.push({ key, node, depth, merged: run, start, end });
-          i = j;
-          continue;
+        } else {
+          for (const member of run) {
+            if (seen.has(member.span_id)) continue;
+            seen.add(member.span_id);
+            pushSingle(member, depth);
+          }
         }
+        i = j;
+        continue;
       }
       if (!seen.has(node.span_id)) {
         seen.add(node.span_id);
