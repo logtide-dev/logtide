@@ -2,19 +2,24 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 
 const setOption = vi.fn();
-const handlers: Record<string, (p: unknown) => void> = {};
+// One handler map per chart, keyed by the container's data-testid.
+const handlers: Record<string, Record<string, (p: unknown) => void>> = {};
 
 vi.mock('echarts', () => ({
-  init: () => ({
+  init: (el: HTMLElement) => {
+    const key = el.getAttribute('data-testid') ?? 'unknown';
+    handlers[key] = {};
+    return {
     setOption,
     dispatchAction: vi.fn(),
     resize: vi.fn(),
     dispose: vi.fn(),
     on: (name: string, fn: (p: unknown) => void) => {
-      handlers[name] = fn;
+      handlers[key][name] = fn;
     },
     off: vi.fn(),
-  }),
+    };
+  },
 }));
 
 import TraceChartsStrip from './TraceChartsStrip.svelte';
@@ -44,7 +49,7 @@ describe('TraceChartsStrip', () => {
     expect(grid.className).toContain('md:grid-cols-2');
   });
 
-  it('routes brushes to the matching callback', () => {
+  function mountStrip() {
     const onBrushTime = vi.fn();
     const onBrushDuration = vi.fn();
     render(TraceChartsStrip, {
@@ -54,8 +59,23 @@ describe('TraceChartsStrip', () => {
       onBrushTime,
       onBrushDuration,
     });
-    // The two charts register on the same mocked handler map, the last one wins.
-    handlers.brushSelected({ batch: [{ areas: [{ coordRange: [1, 2] }] }] });
-    expect(onBrushTime.mock.calls.length + onBrushDuration.mock.calls.length).toBe(1);
+    return { onBrushTime, onBrushDuration };
+  }
+
+  it('a time brush calls onBrushTime only', () => {
+    const { onBrushTime, onBrushDuration } = mountStrip();
+    handlers['trace-volume-chart'].brushSelected({ batch: [{ areas: [{ coordRange: [0, 1] }] }] });
+    expect(onBrushTime).toHaveBeenCalledTimes(1);
+    const range = onBrushTime.mock.calls[0][0];
+    expect(range.from.getTime()).toBe(start);
+    expect(range.to.getTime()).toBe(start + 600000);
+    expect(onBrushDuration).not.toHaveBeenCalled();
+  });
+
+  it('a duration brush calls onBrushDuration only', () => {
+    const { onBrushTime, onBrushDuration } = mountStrip();
+    handlers['latency-histogram'].brushSelected({ batch: [{ areas: [{ coordRange: [1, 2] }] }] });
+    expect(onBrushDuration).toHaveBeenCalledWith({ minMs: 1, maxMs: 100 });
+    expect(onBrushTime).not.toHaveBeenCalled();
   });
 });

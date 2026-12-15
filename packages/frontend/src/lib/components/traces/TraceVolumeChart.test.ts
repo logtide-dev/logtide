@@ -96,6 +96,16 @@ describe('TraceVolumeChart', () => {
     expect(range.to.getTime()).toBe(start + 3 * BUCKET * 1000);
   });
 
+  it('a brush outside the data resets dedup so a later identical valid brush still emits', () => {
+    const onBrush = vi.fn();
+    render(TraceVolumeChart, { buckets, loading: false, bucketSeconds: BUCKET, onBrush });
+    const valid = { batch: [{ areas: [{ coordRange: [1, 2] }] }] };
+    handlers.brushSelected(valid);
+    handlers.brushSelected({ batch: [{ areas: [{ coordRange: [40, 50] }] }] });
+    handlers.brushSelected(valid);
+    expect(onBrush).toHaveBeenCalledTimes(2);
+  });
+
   it('clearing the brush calls onBrush(null)', () => {
     const onBrush = vi.fn();
     render(TraceVolumeChart, { buckets, loading: false, bucketSeconds: BUCKET, onBrush });

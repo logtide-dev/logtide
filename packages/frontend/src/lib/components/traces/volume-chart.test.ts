@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { volumeOption, brushToTimeRange } from './volume-chart';
+import { displayPreferences } from '$lib/stores/display-preferences';
+import { formatTimestamp } from '$lib/utils/format-time';
 import { levelTone } from '$lib/utils/severity';
 import type { TraceVolumeBucket } from '$lib/api/traces';
 
@@ -39,8 +41,8 @@ describe('volumeOption', () => {
       { dataIndex: 3, seriesName: 'OK', value: 1100 },
       { dataIndex: 3, seriesName: 'Errors', value: 100 },
     ]);
-    expect(html).toContain('1,200');
-    expect(html).toContain('100');
+    const when = formatTimestamp(buckets[3].time, 'dateTime', displayPreferences.get());
+    expect(html).toBe(`${when}<br/><b>1,200</b> traces, <b>100</b> with errors`);
   });
 });
 

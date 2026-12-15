@@ -39,7 +39,10 @@
       }
       if (!Array.isArray(range) || range.length < 2) return;
       const mapped = brushToTimeRange(range[0], range[1], buckets, bucketSeconds);
-      if (!mapped) return;
+      if (!mapped) {
+        lastEmitted = '';
+        return;
+      }
       const key = `${mapped.from.getTime()}:${mapped.to.getTime()}`;
       if (key === lastEmitted) return;
       lastEmitted = key;
