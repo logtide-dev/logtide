@@ -8,6 +8,10 @@ export type TraceTab = 'traces' | 'operations' | 'map';
 export const PAGE_SIZES = [50, 100, 200] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
 export const DEFAULT_PAGE_SIZE: PageSize = 50;
+/**
+ * Remembered page size. `size=50` is dropped from the URL, so a caller that changes the size
+ * must write this key together with the URL, or a stored 100 would win on the next parse.
+ */
 export const PAGE_SIZE_STORAGE_KEY = 'logtide_traces_page_size';
 
 export interface TraceUrlFilters {
@@ -123,7 +127,6 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
 
   return filters;
 }
-
 
 function setOrDelete(p: URLSearchParams, key: string, value: string | number | undefined | null) {
   if (value === undefined || value === null || value === '') p.delete(key);

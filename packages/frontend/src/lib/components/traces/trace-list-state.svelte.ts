@@ -2,6 +2,9 @@ import type { TraceRecord } from '$lib/api/traces';
 import {
   activeFilterChips,
   parseTraceFilters,
+  toFacetsQuery,
+  toListQuery,
+  toVolumeQuery,
   writeTraceFilters,
   type TraceTab,
   type TraceUrlFilters,
@@ -21,6 +24,18 @@ export interface TraceListStateInput {
   storedPageSize?: () => number | undefined;
 }
 
+// The keys cover the filter part of each request only; project and range are the caller's.
+const KEY_RANGE = { from: new Date(0), to: new Date(0) };
+const KEY_FACET_LIMIT = 100;
+
+interface PendingStep {
+  /** Page the step navigates to. */
+  page: number;
+  /** First row id on screen when the step was taken, to tell stale rows from arrived ones. */
+  firstId: string | null;
+  then: 'first' | 'last';
+}
+
 /**
  * URL backed state of the trace list. It reads `url()` on every access (so it follows
  * whatever reactive source the caller reads) and only writes through `navigate`.
@@ -28,11 +43,21 @@ export interface TraceListStateInput {
  */
 export function createTraceListState(input: TraceListStateInput) {
   let focusedId = $state<string | null>(null);
-  let pending = $state<'first' | 'last' | null>(null);
+  let pendingStep = $state<PendingStep | null>(null);
 
-  const read = (): TraceUrlFilters => parseTraceFilters(input.url(), input.storedPageSize?.());
+  // Derived, so a consumer effect only reruns when the parsed value or a key really changes.
+  const parsed = $derived(parseTraceFilters(input.url(), input.storedPageSize?.()));
+  const listKey = $derived(JSON.stringify(toListQuery(parsed, KEY_RANGE, '')));
+  const facetsKey = $derived(JSON.stringify(toFacetsQuery(parsed, KEY_RANGE, '', KEY_FACET_LIMIT)));
+  const volumeKey = $derived(JSON.stringify(toVolumeQuery(parsed, KEY_RANGE, '')));
+
+  const read = (): TraceUrlFilters => parsed;
 
   function patch(next: Partial<TraceUrlFilters>): void {
+    // Going to the page a step asked for keeps the step; any other change cancels it.
+    const keys = Object.keys(next);
+    const isStepPage = keys.length === 1 && keys[0] === 'page' && next.page === pendingStep?.page;
+    if (!isStepPage) pendingStep = null;
     const withPage = 'page' in next ? next : { ...next, page: 1 };
     input.navigate(writeTraceFilters(input.url(), withPage));
   }
@@ -43,6 +68,7 @@ export function createTraceListState(input: TraceListStateInput) {
 
   function clearFilters(): void {
     patch({
+      viewId: undefined,
       services: [],
       operation: undefined,
       rootOperation: undefined,
@@ -71,6 +97,7 @@ export function createTraceListState(input: TraceListStateInput) {
   }
 
   function peek(traceId: string | null): void {
+    if (traceId === null) pendingStep = null;
     input.navigate(writeTraceFilters(input.url(), { peek: traceId ?? undefined }));
   }
 
@@ -102,28 +129,33 @@ export function createTraceListState(input: TraceListStateInput) {
 
     if (delta === 1) {
       if (page >= lastPage(pageSize)) return { kind: 'none' };
-      pending = 'first';
+      pendingStep = { page: page + 1, firstId: rows[0].trace_id, then: 'first' };
       return { kind: 'page', page: page + 1, then: 'first' };
     }
     if (page <= 1) return { kind: 'none' };
-    pending = 'last';
+    pendingStep = { page: page - 1, firstId: rows[0].trace_id, then: 'last' };
     return { kind: 'page', page: page - 1, then: 'last' };
   }
 
-  /** Call when rows arrive after a page change: returns the id to peek, once. */
+  /**
+   * Call when rows arrive after a page change: returns the id to peek, once. Null until the
+   * URL is on the target page and the rows differ from the ones on screen at the step.
+   */
   function applyPending(): string | null {
-    if (pending === null) return null;
+    const step = pendingStep;
+    if (step === null) return null;
+    if (read().page !== step.page) return null;
     const rows = input.traces();
-    if (rows.length === 0) return null;
-    const id = pending === 'first' ? rows[0].trace_id : rows[rows.length - 1].trace_id;
-    pending = null;
-    return id;
+    if (rows.length === 0 || rows[0].trace_id === step.firstId) return null;
+    pendingStep = null;
+    return step.then === 'first' ? rows[0].trace_id : rows[rows.length - 1].trace_id;
   }
 
   return {
     get filters(): TraceUrlFilters { return read(); },
     get peekId(): string | null { return read().peek ?? null; },
     get focusedId(): string | null { return focusedId; },
+    /** Meaningful only after the list has loaded: true for page > 1 while `total` is still 0. */
     get pageOutOfRange(): boolean {
       const { page, pageSize } = read();
       return page > 1 && (page - 1) * pageSize >= input.total();
@@ -132,7 +164,11 @@ export function createTraceListState(input: TraceListStateInput) {
       const f = read();
       return activeFilterChips(f).length + (f.attr ? 1 : 0);
     },
-    get pending(): 'first' | 'last' | null { return pending; },
+    get pending(): 'first' | 'last' | null { return pendingStep?.then ?? null; },
+    /** Serialized filter part of the list, facets and volume requests; stable across peek, tab and view changes. */
+    get listKey(): string { return listKey; },
+    get facetsKey(): string { return facetsKey; },
+    get volumeKey(): string { return volumeKey; },
 
     patch, setTab, clearFilters,
     toggleService, excludeService, toggleRootOperation, toggleStatus,

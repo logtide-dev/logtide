@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { SvelteMap } from 'svelte/reactivity';
 import type { TraceRecord } from '$lib/api/traces';
 import { createTraceListState } from './trace-list-state.svelte';
 
@@ -17,13 +18,14 @@ function rec(id: string): TraceRecord {
 }
 
 function make(opts: { qs?: string; ids?: string[]; total?: number; stored?: number } = {}) {
-  let current = new URL(`http://localhost/dashboard/traces${opts.qs ?? ''}`);
+  // A reactive cell, like page.url in the app: the state derives from it.
+  const cell = new SvelteMap<string, URL>([['url', new URL(`http://localhost/dashboard/traces${opts.qs ?? ''}`)]]);
   let ids = opts.ids ?? ['t1', 't2', 't3'];
   let total = opts.total ?? ids.length;
   const state = createTraceListState({
-    url: () => current,
+    url: () => cell.get('url')!,
     navigate: (next) => {
-      current = next;
+      cell.set('url', next);
     },
     traces: () => ids.map(rec),
     total: () => total,
@@ -31,7 +33,7 @@ function make(opts: { qs?: string; ids?: string[]; total?: number; stored?: numb
   });
   return {
     state,
-    url: () => current,
+    url: () => cell.get('url')!,
     setRows: (next: string[]) => {
       ids = next;
     },
@@ -101,6 +103,12 @@ describe('trace list state: filters', () => {
     expect(t.state.filters.tab).toBe('operations');
     expect(t.state.filters.sortBy).toBe('duration');
     expect(t.state.filters.pageSize).toBe(100);
+  });
+
+  it('clearFilters also clears the saved view id', () => {
+    const t = make({ qs: '?view=sv1&status=ok' });
+    t.state.clearFilters();
+    expect(t.state.filters.viewId).toBeUndefined();
   });
 
   it('pageOutOfRange is true past the last page', () => {
@@ -176,25 +184,56 @@ describe('trace list state: step', () => {
     const t = make({ qs: '?page=2&peek=t3', total: 130 });
     expect(t.state.step(1)).toEqual({ kind: 'page', page: 3, then: 'first' });
     expect(t.state.pending).toBe('first');
-    expect(t.state.applyPending()).toBe('t1');
+    t.state.patch({ page: 3 });
+    t.setRows(['n1', 'n2']);
+    expect(t.state.applyPending()).toBe('n1');
     expect(t.state.pending).toBeNull();
   });
 
   it('crosses to the previous page at the first row, then picks the last row', () => {
     const t = make({ qs: '?page=2&peek=t1', total: 130 });
     expect(t.state.step(-1)).toEqual({ kind: 'page', page: 1, then: 'last' });
-    expect(t.state.applyPending()).toBe('t3');
+    t.state.patch({ page: 1 });
+    t.setRows(['p1', 'p2', 'p3']);
+    expect(t.state.applyPending()).toBe('p3');
   });
 
-  it('applyPending waits for rows and returns null without a pending step', () => {
+  it('applyPending ignores stale rows and waits for the target page', () => {
     const t = make({ qs: '?page=1&peek=t3', total: 130 });
     expect(t.state.applyPending()).toBeNull();
     t.state.step(1);
-    t.setRows([]);
+    // still on page 1: nothing resolves
+    expect(t.state.applyPending()).toBeNull();
+    t.state.patch({ page: 2 });
+    // on page 2 but the old rows are still shown
     expect(t.state.applyPending()).toBeNull();
     expect(t.state.pending).toBe('first');
+    t.setRows([]);
+    expect(t.state.applyPending()).toBeNull();
     t.setRows(['n1', 'n2']);
     expect(t.state.applyPending()).toBe('n1');
+    expect(t.state.applyPending()).toBeNull();
+  });
+
+  it('closing the peek cancels a pending step', () => {
+    const t = make({ qs: '?page=1&peek=t3', total: 130 });
+    t.state.step(1);
+    t.state.peek(null);
+    expect(t.state.pending).toBeNull();
+    t.state.patch({ page: 2 });
+    t.setRows(['n1']);
+    expect(t.state.applyPending()).toBeNull();
+  });
+
+  it('a filter change or clearFilters cancels a pending step', () => {
+    const a = make({ qs: '?page=1&peek=t3', total: 130 });
+    a.state.step(1);
+    a.state.toggleStatus('errors');
+    expect(a.state.pending).toBeNull();
+    const b = make({ qs: '?page=1&peek=t3', total: 130 });
+    b.state.step(1);
+    b.state.clearFilters();
+    expect(b.state.pending).toBeNull();
   });
 
   it('does nothing at the first row of page 1 and the last row of the last page', () => {
