@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Rebuilt trace explorer**: `/dashboard/traces` now has a facet rail with counts (status, root service, root operation) that filters the list on click and can exclude a service, a volume chart and a compact latency chart where dragging a range sets the time window or the duration filter, and a dense table with one 32 px row per trace, duration bars and HTTP method badges. The page has three tabs, Traces, Operations and Map, and on a phone the filters open in a sheet and the charts sit behind a Charts toggle.
+- **Trace peek sheet**: clicking a trace row opens it in a side sheet with the full trace view (waterfall, flame graph, stats and the span panel) without leaving the list. `J` and `K` step to the next and previous trace, across page edges too, Escape closes the span panel first and then the sheet, and `?peek=` in the URL reopens the same trace after a reload or when a link is shared.
+- **Saved trace views**: the Saved views menu on the traces page saves the filters, sort, tab and time range under a name, private or shared with the organization, and reopens, renames, updates or deletes them. An open view shows "Edited" once the page differs from it.
+- **Operations tab with click-through**: the Operations tab is a dense table with service, operation, requests, throughput, error rate and p50, p95 and p99 (throughput under 0.05 per minute shows as "<0.1/min"). Clicking an operation goes to the Traces tab filtered by that operation and sorted by duration.
+- **Trace list shortcuts**: `/` focuses the attribute filter, `j` and `k` move through the rows, `enter` peeks at the focused trace, `o` opens it on its own page, `f` shows or hides the filters, `e` shows errors only and `r` refreshes. They are listed in the global shortcuts help.
+- **Trace facets and volume endpoints**: `GET /api/v1/traces/facets` returns the counts of status, root services and root operations for the current filters, and `GET /api/v1/traces/volume` returns the number of traces and errors per time bucket, zero filled. Both take the same filters as the trace list. The reservoir has matching `getTraceFacets` and `getTraceVolume` methods on TimescaleDB, ClickHouse and MongoDB.
 - **New trace detail page**: the page is rebuilt around a header with badges for the kind of trace (HTTP, database, messaging, Gen AI and so on), the duration compared with the same operation over the hour before the trace (when that hour holds at least 10 spans of it), span, service and error counts, and a service strip that shows where the time went and filters by service on click. A toolbar switches between three views (Waterfall, Flame graph and Stats), searches inside the trace (span names, services and attributes, with a match counter), highlights the critical path, jumps to the next error and fits the view, shows only errors and expands or collapses everything in the waterfall, and docks the span panel on the right or at the bottom.
 - **Zoom and minimap on traces**: a minimap above the waterfall shows the whole trace and the visible window. Drag on the timeline to zoom to a range, double click a span to zoom to it, or use Ctrl+wheel. The waterfall only renders the rows in view, so traces with thousands of spans stay smooth.
 - **Self time, events and merged spans in the waterfall**: each span shows its self time (its duration minus its children), span events are drawn as markers on the bar, and long runs of repeated sibling spans (five or more with the same service and operation) are merged into one row that expands on click.
@@ -28,9 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Spans with an all zero span id are rejected**: OTLP spans whose span id is all zeros are no longer stored; they are counted in `rejectedSpans` in the response. They used to be stored.
 - **Cleaner OTLP trace responses**: a fully valid trace batch no longer returns an empty `errorMessage` key.
 - **Clicking the selected span keeps it selected**: in the trace waterfall a second click on the selected span no longer deselects it. Press Escape or use the close button of the span panel to deselect.
+- **Trace list filters on the root**: `GET /api/v1/traces` and the facets and volume endpoints accept `rootService` (the service of the root span, which is the service the table shows) and `operationExact` (the exact name of the root operation). The existing `service` and `operation` filters behave as before.
+- **Larger trace list pages**: `GET /api/v1/traces` accepts `limit` up to 200 (it was 100). The page size on the traces page is 50 by default and can be 100 or 200; the choice is remembered.
+- **Source pages page their traces**: the Traces tab of host and service source pages now lists 50 traces per page (it was 20) and has the same page size selector as the traces page.
+- **Stable service colors**: a service keeps the same color across the trace list, the peek sheet and the trace detail page within a project.
+- **Trace page URL**: the traces page keeps its state in `tab`, `peek` and `view` (the id of a saved view). Old `?view=map` and `?view=list` links still open the right tab.
+- **Saved searches have a kind**: saved searches now carry a `kind`, `logs` or `traces` (migration 088, every existing search becomes `logs`). Trace views never show up in the log search and the log search lists only `logs`; both kinds count against the same saved search limit.
 
 ### Fixed
 
+- **ECharts toolbox on the latency chart**: the latency chart on the traces page no longer shows the ECharts toolbox.
 - **OTLP trace responses now report rejected spans**: when some spans of an OTLP trace request were rejected (for example because masking failed or the span id was invalid), the response said everything was accepted. It now returns `partialSuccess` with `rejectedSpans` and an `errorMessage` saying why.
 
 

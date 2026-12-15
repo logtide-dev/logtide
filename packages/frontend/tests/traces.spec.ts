@@ -393,4 +393,84 @@ test.describe('Traces Journey', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('complementary', { name: 'Span details' })).toHaveCount(0);
   });
+
+  test('8. Rail, peek sheet with J/K, saved views, operations click-through and reload on ?peek=', async ({ page }) => {
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}`);
+    await page.waitForLoadState('load');
+
+    const rows = page.locator('[data-trace-row]');
+    const rail = page.getByLabel('Trace filters');
+    await expect(rows).toHaveCount(2, { timeout: 15000 });
+
+    // Status facet: no trace has an error, so Error empties the list, and clicking again restores it
+    await rail.getByRole('button', { name: /^Error/ }).click();
+    await expect(rows).toHaveCount(0, { timeout: 15000 });
+    await rail.getByRole('button', { name: /^Error/ }).click();
+    await expect(rows).toHaveCount(2, { timeout: 15000 });
+
+    // Service facet narrows to one row
+    await rail.getByTitle('checkout-service').click();
+    await expect(rows).toHaveCount(1, { timeout: 15000 });
+    await rail.getByTitle('checkout-service').click();
+    await expect(rows).toHaveCount(2, { timeout: 15000 });
+
+    // A plain click on a row opens the peek sheet with the waterfall and puts peek= in the URL
+    const firstId = await rows.first().getAttribute('data-trace-id');
+    expect(firstId).toBeTruthy();
+    await rows.first().getByRole('cell').first().click();
+    const sheet = page.getByRole('dialog');
+    await expect(sheet).toBeVisible({ timeout: 15000 });
+    await expect(page).toHaveURL(new RegExp(`peek=${firstId}`));
+    await expect(
+      sheet.getByRole('button', { name: /(checkout-service: POST \/checkout)|(inventory-service: GET \/stock)/ }).first()
+    ).toBeVisible({ timeout: 15000 });
+
+    // J steps to the next trace and updates peek=
+    await page.keyboard.press('j');
+    await expect(page).not.toHaveURL(new RegExp(`peek=${firstId}`), { timeout: 10000 });
+    await expect(page).toHaveURL(/peek=[0-9a-f]{32}/);
+
+    // K goes back
+    await page.keyboard.press('k');
+    await expect(page).toHaveURL(new RegExp(`peek=${firstId}`), { timeout: 10000 });
+
+    // Reloading on ?peek= shows the sheet again
+    await page.reload();
+    await page.waitForLoadState('load');
+    await expect(page.getByRole('dialog')).toBeVisible({ timeout: 20000 });
+    await expect(page).toHaveURL(new RegExp(`peek=${firstId}`));
+
+    // Escape closes the sheet and drops peek=
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 10000 });
+    await expect(page).not.toHaveURL(/peek=/);
+
+    // Save a view with the service filter, then reopen it from a clean list
+    await rail.getByTitle('checkout-service').click();
+    await expect(rows).toHaveCount(1, { timeout: 15000 });
+    await page.getByRole('button', { name: 'Saved views' }).click();
+    await page.getByRole('button', { name: 'Save current view' }).click();
+    const viewName = `Checkout only ${Date.now()}`;
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name').fill(viewName);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toHaveCount(0, { timeout: 10000 });
+
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}`);
+    await page.waitForLoadState('load');
+    await expect(rows).toHaveCount(2, { timeout: 15000 });
+    await page.getByRole('button', { name: 'Saved views' }).click();
+    await page.getByRole('button', { name: viewName, exact: true }).click();
+    await expect(page).toHaveURL(/view=/);
+    await expect(rows).toHaveCount(1, { timeout: 15000 });
+
+    // Operations tab: a row click lands on the Traces tab filtered by the operation and sorted by duration
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}`);
+    await page.waitForLoadState('load');
+    await page.getByRole('tab', { name: /^Operations/ }).click();
+    await page.getByRole('row', { name: /checkout-service POST \/checkout/ }).click();
+    await expect(page).toHaveURL(/operation=POST/, { timeout: 15000 });
+    await expect(page).toHaveURL(/sortBy=duration/);
+    await expect(page.getByRole('tab', { name: /^Traces/ })).toHaveAttribute('aria-selected', 'true');
+  });
 });
