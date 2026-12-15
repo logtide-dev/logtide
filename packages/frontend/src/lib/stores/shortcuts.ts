@@ -22,6 +22,8 @@ export interface Shortcut {
   category: ShortcutCategory;
   /** Handler - return true to preventDefault */
   action: () => void;
+  /** Checked before the key is claimed: when it returns false the shortcut is skipped and the key keeps its default. */
+  when?: (event: KeyboardEvent) => boolean;
 }
 
 interface ShortcutsState {
@@ -210,6 +212,7 @@ function createShortcutsStore() {
       if (!hasModifier && (event.key === 'Enter' || event.key === ' ') && isActivationTarget(event)) continue;
 
       if (matchesCombo(event, shortcut.combo)) {
+        if (shortcut.when && !shortcut.when(event)) continue;
         event.preventDefault();
         shortcut.action();
         return;

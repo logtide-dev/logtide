@@ -233,4 +233,26 @@ describe('shortcutsStore', () => {
       expect(action).toHaveBeenCalledTimes(1);
     });
   });
+  describe('when guard', () => {
+    it('skips a shortcut whose guard says no and leaves the key alone', () => {
+      const action = vi.fn();
+      shortcutsStore.setScope('traces');
+      shortcutsStore.register({
+        id: 'traces:down', combo: 'arrowdown', label: 'Down', scope: 'traces', category: 'navigation',
+        when: (e) => (e.target as Element).id === 'list', action,
+      });
+      const outside = document.createElement('div');
+      const inside = document.createElement('div');
+      inside.id = 'list';
+      document.body.append(outside, inside);
+      const miss = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+      outside.dispatchEvent(miss);
+      expect(action).not.toHaveBeenCalled();
+      expect(miss.defaultPrevented).toBe(false);
+      const hit = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+      inside.dispatchEvent(hit);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(hit.defaultPrevented).toBe(true);
+    });
+  });
 });

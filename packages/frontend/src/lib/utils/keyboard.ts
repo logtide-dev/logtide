@@ -103,6 +103,12 @@ export function formatKey(combo: string): string {
       case 'escape':
         display.push('Esc');
         break;
+      case 'arrowup':
+        display.push('\u2191');
+        break;
+      case 'arrowdown':
+        display.push('\u2193');
+        break;
       default:
         display.push(part.length === 1 ? part.toUpperCase() : part);
     }
