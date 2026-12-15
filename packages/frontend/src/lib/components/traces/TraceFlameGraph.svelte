@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { computeWindow } from '$lib/components/search/virtual-window';
-  import { serviceColorVar, type SpanNode } from '$lib/utils/trace-tree';
+  import { serviceColorToken, type SpanNode } from '$lib/utils/trace-tree';
   import { formatDuration } from './format';
   import { flameBlocks } from './flame-layout';
   import type { TraceViewState } from './trace-view-state.svelte';
@@ -51,7 +51,7 @@
 
   const windowed = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight: ROW_HEIGHT, count: index.levels, overscan: 2 }));
   const blocks = $derived(
-    flameBlocks(view.roots, win, view.traceStart, width > 0 ? width : FALLBACK_WIDTH, { start: windowed.start, end: windowed.end })
+    flameBlocks(view.roots, win, view.traceStart, width > 0 ? width : FALLBACK_WIDTH, { start: windowed.start, end: windowed.end }, view.timings)
   );
   const rows = $derived.by(() => {
     const out: Array<{ depth: number; blocks: typeof blocks }> = [];
@@ -76,15 +76,14 @@
       const at = span.kind ? KINDS.indexOf(span.kind) : -1;
       return at >= 0 ? KIND_TOKENS[at] : '--muted-foreground';
     }
-    const match = /var\((--[\w-]+)\)/.exec(serviceColorVar(span.service_name, services));
-    return match ? match[1] : '--muted-foreground';
+    return serviceColorToken(span.service_name, services);
   }
 
-  function blockStyle(span: SpanNode, b: { leftPct: number; widthPct: number }, selected: boolean, faded: boolean): string {
+  function blockStyle(span: SpanNode, b: { leftPct: number; widthPct: number }, selected: boolean, faded: boolean, dim: boolean): string {
     const token = tokenFor(span);
     const fg = token === '--muted-foreground' ? '--background' : `${token}-foreground`;
     let style = `left: ${b.leftPct}%; width: calc(${b.widthPct}% - 1px); background: hsl(var(${token})); color: hsl(var(${fg}));`;
-    if (faded) style += ' opacity: 0.7;';
+    if (dim || faded) style += ` opacity: ${dim ? 0.4 : 0.7};`;
     if (selected) style += ' outline: 2px solid hsl(var(--foreground));';
     return style;
   }
@@ -223,8 +222,8 @@
               data-flame-block
               data-dim={dim ? '' : undefined}
               data-critical={view.criticalPathOn && critical ? '' : undefined}
-              class="absolute top-0 h-5 cursor-pointer overflow-hidden whitespace-nowrap rounded-[3px] px-[5px] text-left text-[10px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {dim ? 'opacity-40' : ''}"
-              style={blockStyle(span, b, selected, !critical)}
+              class="absolute top-0 h-5 cursor-pointer overflow-hidden whitespace-nowrap rounded-[3px] px-[5px] text-left text-[10px] leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              style={blockStyle(span, b, selected, !critical, dim)}
               tabindex={b.id === tabbableId ? 0 : -1}
               aria-pressed={selected}
               aria-label={labelFor(span)}

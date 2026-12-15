@@ -134,6 +134,29 @@ describe('TraceFlameGraph', () => {
     expect(block('a')).toHaveAttribute('data-dim');
   });
 
+  it('a non-critical block that misses the query is dimmed, not just faded', async () => {
+    const { state } = setup([span('a', null, 0, 1000), span('b', 'a', 100, 800), span('c', 'a', 200, 200)]);
+    state.criticalPathOn = true;
+    state.setQuery('op-a');
+    await Promise.resolve();
+    expect(state.critical.ids.has('c')).toBe(false);
+    expect(block('c').style.opacity).toBe('0.4');
+    expect(block('a').style.opacity).toBe('');
+  });
+
+  it('Ctrl+wheel zooms in around the pointer', async () => {
+    const { state } = setup(TREE);
+    const lane = block('a').parentElement!.parentElement!;
+    lane.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1000, bottom: 100, width: 1000, height: 100, x: 0, y: 0, toJSON: () => ({}) });
+    const scroller = screen.getByTestId('flame-scroll');
+    await fireEvent.wheel(scroller, { ctrlKey: true, deltaY: -100, clientX: 500 });
+    const { from, to } = state.window;
+    expect(to - from).toBeLessThan(1000);
+    expect((from + to) / 2).toBeCloseTo(500, 0);
+    await fireEvent.wheel(scroller, { deltaY: -100, clientX: 500 });
+    expect(state.window).toEqual({ from, to });
+  });
+
   it('renders nothing for an empty trace', () => {
     setup([]);
     expect(blocks()).toHaveLength(0);

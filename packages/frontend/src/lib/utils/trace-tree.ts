@@ -89,14 +89,19 @@ function hashText(text: string): number {
 }
 
 /**
- * CSS colour for a service: its position in the trace's service list picks a token,
- * cycling when there are more services than tokens. A service missing from the list
- * falls back to a stable hash. Stable within one trace as long as `services` is.
+ * Token name (for example `--info`) for a service: its position in the trace's service list
+ * picks a token, cycling when there are more services than tokens. A service missing from
+ * the list falls back to a stable hash. Stable within one trace as long as `services` is.
  */
-export function serviceColorVar(service: string, services: string[]): string {
+export function serviceColorToken(service: string, services: string[]): string {
   const index = services.indexOf(service);
   const slot = index >= 0 ? index : hashText(service);
-  return `hsl(var(${SERVICE_COLOR_TOKENS[slot % SERVICE_COLOR_TOKENS.length]}))`;
+  return SERVICE_COLOR_TOKENS[slot % SERVICE_COLOR_TOKENS.length];
+}
+
+/** CSS colour for a service, see `serviceColorToken`. */
+export function serviceColorVar(service: string, services: string[]): string {
+  return `hsl(var(${serviceColorToken(service, services)}))`;
 }
 
 /**
