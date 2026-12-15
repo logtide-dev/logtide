@@ -65,6 +65,8 @@ import type {
   ListSessionsParams,
   ListSessionsResult,
   HasSessionsParams,
+  SpanAggregateParams,
+  SpanAggregateResult,
 } from './core/types.js';
 import type { StorageEngine } from './core/storage-engine.js';
 import type { IReservoir } from './core/reservoir-interface.js';
@@ -83,6 +85,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
+  normalizeSpanAggregateParams,
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
 
@@ -335,6 +338,11 @@ export class Reservoir implements IReservoir {
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     this.ensureInitialized();
     return this.engine.getTraceVolume(normalizeTraceVolumeParams(params));
+  }
+
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    this.ensureInitialized();
+    return this.engine.aggregateSpans(normalizeSpanAggregateParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

@@ -25,6 +25,7 @@ const NEW = [
   'hasSessions',
   'getTraceFacets',
   'getTraceVolume',
+  'aggregateSpans',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {

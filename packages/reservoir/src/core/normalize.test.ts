@@ -14,6 +14,7 @@ import {
   traceFacetScopes,
   normalizeListSessionsParams,
   normalizeSpanFilterParams,
+  normalizeSpanAggregateParams,
 } from './normalize.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
@@ -371,6 +372,69 @@ describe('normalizeSpanFilterParams', () => {
     expect(SPAN_ANALYTICS_MAX_RANGE_MS).toBe(31 * DAY);
     expect(SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS).toBe(7 * DAY);
     expect(SPAN_ANALYTICS_MAX_BUCKETS).toBe(1000);
+  });
+});
+
+describe('normalizeSpanAggregateParams', () => {
+  const DAY = 86_400_000;
+  const sa = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+
+  it('defaults: no dimension, count, limit 20', () => {
+    const out = normalizeSpanAggregateParams(sa);
+    expect(out.groupBy).toEqual([]);
+    expect(out.orderBy).toBe('count');
+    expect(out.limit).toBe(20);
+  });
+
+  it('clamps the limit to 1..100', () => {
+    expect(normalizeSpanAggregateParams({ ...sa, limit: 0 }).limit).toBe(1);
+    expect(normalizeSpanAggregateParams({ ...sa, limit: 100_000 }).limit).toBe(100);
+    expect(normalizeSpanAggregateParams({ ...sa, limit: 7.9 }).limit).toBe(7);
+  });
+
+  it('keeps one or two valid dimensions, copied', () => {
+    const groupBy = [{ field: 'service' as const }, { attribute: 'http.route' }];
+    const out = normalizeSpanAggregateParams({ ...sa, groupBy });
+    expect(out.groupBy).toEqual(groupBy);
+    expect(out.groupBy).not.toBe(groupBy);
+  });
+
+  it.each([
+    ['three dimensions', { groupBy: [{ field: 'service' }, { field: 'kind' }, { field: 'status' }] }],
+    ['an unknown field', { groupBy: [{ field: 'duration' }] }],
+    ['an empty attribute key', { groupBy: [{ attribute: '' }] }],
+    ['a key over 200 characters', { groupBy: [{ attribute: 'k'.repeat(201) }] }],
+    ['duplicate fields', { groupBy: [{ field: 'service' }, { field: 'service' }] }],
+    ['duplicate attributes', { groupBy: [{ attribute: 'a' }, { attribute: 'a' }] }],
+    ['a dimension that is neither', { groupBy: [{}] }],
+    ['an unknown orderBy', { orderBy: 'latency' }],
+    ['a groupBy that is not a list', { groupBy: { field: 'service' } }],
+  ])('%s throws RangeError', (_label, extra) => {
+    expect(() => normalizeSpanAggregateParams({ ...sa, ...(extra as object) } as never)).toThrow(RangeError);
+  });
+
+  it('a 200 character key is fine', () => {
+    expect(() => normalizeSpanAggregateParams({ ...sa, groupBy: [{ attribute: 'k'.repeat(200) }] })).not.toThrow();
+  });
+
+  it('an attribute dimension allows at most 7 days, a field dimension 31', () => {
+    const eight = { ...sa, to: new Date(8 * DAY) };
+    expect(() => normalizeSpanAggregateParams({ ...eight, groupBy: [{ attribute: 'http.route' }] })).toThrow(RangeError);
+    expect(() => normalizeSpanAggregateParams({ ...eight, groupBy: [{ attribute: 'http.route' }] })).toThrow(/7 days/);
+    expect(() => normalizeSpanAggregateParams({ ...eight, groupBy: [{ field: 'service' }] })).not.toThrow();
+    expect(() => normalizeSpanAggregateParams({ ...sa, to: new Date(7 * DAY), groupBy: [{ attribute: 'a' }] })).not.toThrow();
+  });
+
+  it('applies the span filter rules', () => {
+    expect(() => normalizeSpanAggregateParams({ ...sa, minDurationMs: -1 })).toThrow(RangeError);
+    expect(() => normalizeSpanAggregateParams({ ...sa, to: new Date(32 * DAY) })).toThrow(/31 days/);
+    expect(normalizeSpanAggregateParams({ ...sa, serviceName: [] })).not.toHaveProperty('serviceName');
+  });
+
+  it('accepts every order key', () => {
+    for (const orderBy of ['count', 'errorCount', 'errorRate', 'avgMs', 'p50Ms', 'p95Ms', 'p99Ms', 'sumMs'] as const) {
+      expect(normalizeSpanAggregateParams({ ...sa, orderBy }).orderBy).toBe(orderBy);
+    }
   });
 });
 

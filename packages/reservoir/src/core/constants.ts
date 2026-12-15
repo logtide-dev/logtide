@@ -59,3 +59,11 @@ export const SPAN_ANALYTICS_MAX_RANGE_MS = 31 * 86_400_000;
 export const SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS = 7 * 86_400_000;
 /** Most time buckets one span analytics read may span. */
 export const SPAN_ANALYTICS_MAX_BUCKETS = 1000;
+
+/** Groups returned by aggregateSpans when `limit` is omitted, and the most it may ask for. */
+export const SPAN_AGGREGATE_DEFAULT_LIMIT = 20;
+export const SPAN_AGGREGATE_MAX_LIMIT = 100;
+/** `totalGroups` of aggregateSpans counts at most this many groups (the cap means "at least"). */
+export const SPAN_AGGREGATE_TOTAL_GROUPS_CAP = 10_000;
+/** Longest attribute key of a span group-by dimension. */
+export const SPAN_GROUP_ATTRIBUTE_MAX_LENGTH = 200;

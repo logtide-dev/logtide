@@ -19,6 +19,8 @@ import {
   FACETS_SCAN_LIMIT,
   LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
 import { traceFacetScopes } from '../core/normalize.js';
@@ -87,6 +89,10 @@ import {
   type QueryParams,
   type QueryResult,
   type SessionSummary,
+  type SpanAggregateGroup,
+  type SpanAggregateParams,
+  type SpanAggregateResult,
+  type SpanGroupDimension,
   type SpanKind,
   type SpanQueryParams,
   type SpanQueryResult,
@@ -184,6 +190,36 @@ function spanFiltersMatch(span: SpanRecord, filters: MetadataFilter[] | undefine
     }
   }
   return filtersMatch(span.attributes, attributes) && filtersMatch(span.resourceAttributes, resource);
+}
+
+/** A span's value for one group-by dimension: the field, or the attribute's scalar text; null when it has none. */
+function spanGroupValue(span: SpanRecord, dim: SpanGroupDimension): string | null {
+  if ('field' in dim) {
+    switch (dim.field) {
+      case 'service': return span.serviceName;
+      case 'operation': return span.operationName;
+      case 'kind': return span.kind ?? null;
+      case 'status': return span.statusCode ?? null;
+    }
+  }
+  const key = dim.attribute;
+  const resource = key.startsWith(RESOURCE_PREFIX) && key.length > RESOURCE_PREFIX.length;
+  const source = resource ? span.resourceAttributes : span.attributes;
+  return metadataValueText(resolveMetadataPath(source, resource ? key.slice(RESOURCE_PREFIX.length) : key)) ?? null;
+}
+
+/** Byte order of group values, null last. */
+function compareGroupValues(a: Array<string | null>, b: Array<string | null>): number {
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = compareByteOrder(x, y);
+    if (c !== 0) return c;
+  }
+  return 0;
 }
 
 function hostnameOf(log: LogRecord): string | undefined {
@@ -693,6 +729,50 @@ export class ReferenceEngine {
       && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
       && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
       && spanFiltersMatch(s, params.attributeFilters));
+  }
+
+  /**
+   * Groups the matching spans by their dimension values (attribute text or
+   * null), exact percentiles, ordered by the measure descending then the
+   * values in byte order with null last; totalGroups capped.
+   */
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    const groupBy = params.groupBy ?? [];
+    const orderBy = params.orderBy ?? 'count';
+    const groups = new Map<string, { values: Array<string | null>; durations: number[]; errors: number }>();
+    for (const span of this.matchSpans(params)) {
+      const values = groupBy.map((dim) => spanGroupValue(span, dim));
+      const key = JSON.stringify(values);
+      let group = groups.get(key);
+      if (!group) {
+        group = { values, durations: [], errors: 0 };
+        groups.set(key, group);
+      }
+      group.durations.push(span.durationMs);
+      if (span.statusCode === 'ERROR') group.errors++;
+    }
+    const rows: SpanAggregateGroup[] = [...groups.values()].map((g) => {
+      const sorted = [...g.durations].sort((a, b) => a - b);
+      const sum = sorted.reduce((acc, d) => acc + d, 0);
+      return {
+        values: g.values,
+        count: sorted.length,
+        errorCount: g.errors,
+        avgMs: sum / sorted.length,
+        p50Ms: percentileCont(sorted, 0.5),
+        p95Ms: percentileCont(sorted, 0.95),
+        p99Ms: percentileCont(sorted, 0.99),
+        sumMs: sum,
+      };
+    });
+    const measure = (g: SpanAggregateGroup): number =>
+      orderBy === 'errorRate' ? g.errorCount / g.count : g[orderBy];
+    rows.sort((a, b) => measure(b) - measure(a) || compareGroupValues(a.values, b.values));
+    return {
+      groups: rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT),
+      totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+      percentiles: 'exact',
+    };
   }
 
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {

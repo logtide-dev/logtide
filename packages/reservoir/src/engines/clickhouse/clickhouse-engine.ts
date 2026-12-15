@@ -65,6 +65,8 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanAggregateParams,
+  SpanAggregateResult,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -118,6 +120,7 @@ import {
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
   normalizeTraceVolumeParams,
+  normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -141,6 +144,8 @@ import {
   operationStatsSql,
   spanOrderSql,
   spanTimeseriesSql,
+  spanAggregateSql,
+  assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
   traceOrderSql,
@@ -1372,7 +1377,7 @@ export class ClickHouseEngine extends StorageEngine {
    * runNative under the analytics time limit (max_execution_time); a server
    * timeout rejects with QueryTimeoutError.
    */
-  protected async runNativeTimed(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
+  private async runNativeTimed(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     try {
       const resultSet = await this.runQuery(
@@ -1452,6 +1457,17 @@ export class ClickHouseEngine extends StorageEngine {
       services: values(services),
       operations: values(operations),
     };
+  }
+
+  /** Top groups and the group count in parallel, both under the analytics time limit (runNativeTimed). */
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    const normalized = normalizeSpanAggregateParams(params);
+    const { top, total } = spanAggregateSql(normalized);
+    const [topRows, totalRows] = await Promise.all([
+      this.runNativeTimed(top, 'span-aggregate'),
+      total ? this.runNativeTimed(total, 'span-aggregate-total') : Promise.resolve(null),
+    ]);
+    return assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length);
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

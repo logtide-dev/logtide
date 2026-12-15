@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { ClickHouseClient } from '@clickhouse/client';
 import {
   assembleLatencyHistogram,
+  assembleSpanAggregate,
   buildSpanConditions,
   buildTraceConditions,
   entryProbeSql,
@@ -9,6 +10,7 @@ import {
   normalizeEntryParams,
   operationStatsSql,
   routeAttributeFilters,
+  spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
   traceFacetSql,
@@ -17,7 +19,7 @@ import {
 } from './apm-queries.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
-import type { MetadataFilter, SpanQueryParams, TraceQueryParams } from '../../core/types.js';
+import type { MetadataFilter, SpanAggregateParams, SpanQueryParams, TraceQueryParams } from '../../core/types.js';
 
 const from = new Date('2026-01-01T10:00:00.000Z');
 const to = new Date('2026-01-01T11:00:00.000Z');
@@ -42,6 +44,58 @@ function stubEngine(rowsPerCall: Record<string, unknown>[][] = []) {
 }
 
 const whereOf = (sql: string) => sql.slice(sql.indexOf(' WHERE '), sql.includes(' ORDER BY ') ? sql.indexOf(' ORDER BY ') : undefined);
+
+describe('clickhouse spanAggregateSql', () => {
+  const agg = (groupBy: SpanAggregateParams['groupBy'], extra: Partial<SpanAggregateParams> = {}) =>
+    spanAggregateSql({ projectId: 'p1', from, to, groupBy: groupBy ?? [], orderBy: 'count', limit: 20, ...extra });
+  const EVIL = "x'); DROP TABLE spans; --";
+
+  it('binds an attribute key: never in the query text, same text for any key', () => {
+    const evil = agg([{ attribute: EVIL }]);
+    const plain = agg([{ attribute: 'route' }]);
+    for (const q of [evil.top, evil.total!]) {
+      expect(q.query).not.toContain('DROP');
+      expect(Object.values((q.parameters as Record<string, unknown>[])[0])).toContain(EVIL);
+    }
+    expect(evil.top.query).toBe(plain.top.query);
+    expect(evil.total!.query).toBe(plain.total!.query);
+  });
+
+  it('groups by the dimension aliases, orders by the measure then values with nulls last', () => {
+    const { top, total } = agg([{ field: 'kind' }, { attribute: 'resource.env' }], { orderBy: 'errorRate', limit: 7 });
+    expect(top.query).toContain('kind AS g0');
+    expect(top.query).toContain('resource_attributes');
+    expect(top.query).toContain('GROUP BY g0, g1');
+    expect(top.query).toContain('ORDER BY error_count / n DESC, g0 ASC NULLS LAST, g1 ASC NULLS LAST LIMIT {p_glimit:UInt32}');
+    expect(top.query).toContain('quantiles(0.5, 0.95, 0.99)(duration_ms)');
+    expect((top.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_glimit: 7, p_g1: 'env' });
+    expect(total!.query).toContain('LIMIT {p_gcap:UInt32}');
+    expect((total!.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_gcap: 10_000 });
+    expect(top.query).toContain('time >= {p_from:DateTime64(3)}');
+  });
+
+  it('zero dimensions: no GROUP BY and no total query', () => {
+    const { top, total } = agg([]);
+    expect(top.query).not.toContain('GROUP BY');
+    expect(total).toBeNull();
+  });
+
+  it('assembles rows, drops an empty no-dimension row and labels percentiles', () => {
+    const row = (n: number, g0: string | null) => ({ g0, n: String(n), error_count: '1', avg_ms: 2, sum_ms: String(2 * n), p: [1, 2, 3] });
+    const small = assembleSpanAggregate([row(8192, 'a'), row(3, null)], [{ n: '2' }], 1);
+    expect(small).toEqual({
+      groups: [
+        { values: ['a'], count: 8192, errorCount: 1, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 16384 },
+        { values: [null], count: 3, errorCount: 1, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 6 },
+      ],
+      totalGroups: 2,
+      percentiles: 'exact',
+    });
+    expect(assembleSpanAggregate([row(8193, 'a')], [{ n: '1' }], 1).percentiles).toBe('approximate');
+    expect(assembleSpanAggregate([{ n: '0', error_count: '0', avg_ms: null, sum_ms: '0', p: [0, 0, 0] }], null, 0))
+      .toEqual({ groups: [], totalGroups: 0, percentiles: 'exact' });
+  });
+});
 
 describe('clickhouse span conditions', () => {
   it('operation and legacy operationName both filter operation_name', () => {

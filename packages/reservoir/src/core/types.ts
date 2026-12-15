@@ -403,6 +403,53 @@ export type SpanFilterParams = Pick<
   'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs'
 > & { projectId: string | string[]; from: Date; to: Date };
 
+/** Built-in span fields aggregateSpans can group by (`service_name`, `operation_name`, `kind`, `status_code`). */
+export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
+
+/**
+ * One group-by dimension of aggregateSpans: a built-in field, or a span
+ * attribute (a key starting with `resource.` reads the resource attributes
+ * with the rest of the key, like the attribute filters). An attribute groups
+ * by its scalar text; a span without the key, or with a null, object or array
+ * value, falls in the group `null`.
+ */
+export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
+
+/** Order keys of aggregateSpans, always descending; `errorRate` (errorCount / count) is an order key only. */
+export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
+
+/** Parameters of aggregateSpans. */
+export interface SpanAggregateParams extends SpanFilterParams {
+  /** Zero, one or two dimensions (default none: one group over every matching span). */
+  groupBy?: SpanGroupDimension[];
+  /** Default `count`. Ties break by group values ascending in byte order, `null` last. */
+  orderBy?: SpanAggregateOrderBy;
+  /** 1 to SPAN_AGGREGATE_MAX_LIMIT groups, default SPAN_AGGREGATE_DEFAULT_LIMIT. */
+  limit?: number;
+}
+
+/** One group of aggregateSpans; `values` is aligned with `groupBy`. */
+export interface SpanAggregateGroup {
+  values: Array<string | null>;
+  count: number;
+  errorCount: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  sumMs: number;
+}
+
+/** Result of aggregateSpans. */
+export interface SpanAggregateResult {
+  /** The top groups by `orderBy`, at most `limit`. */
+  groups: SpanAggregateGroup[];
+  /** Distinct groups before the limit, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP (the cap means "at least"). */
+  totalGroups: number;
+  /** Whether the percentiles are exact or approximate on this engine for this answer. */
+  percentiles: 'exact' | 'approximate';
+}
+
 /** Result of a span query */
 export interface SpanQueryResult {
   spans: SpanRecord[];

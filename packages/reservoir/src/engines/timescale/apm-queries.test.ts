@@ -9,17 +9,54 @@ import {
   operationStatRows,
   operationStatsSql,
   routeAttributeFilters,
+  spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
   traceFacetSql,
   traceOrderSql,
   traceSpanMatchSql,
 } from './apm-queries.js';
-import type { MetadataFilter, SpanQueryParams } from '../../core/types.js';
+import type { MetadataFilter, SpanAggregateParams, SpanQueryParams } from '../../core/types.js';
 
 const from = new Date('2026-01-05T10:00:00.000Z');
 const to = new Date('2026-01-05T12:00:00.000Z');
 const eq = (key: string, value: string): MetadataFilter => ({ key, op: 'equals', value, include_missing: false });
+
+describe('spanAggregateSql', () => {
+  const agg = (groupBy: SpanAggregateParams['groupBy'], extra: Partial<SpanAggregateParams> = {}) =>
+    spanAggregateSql('public', { projectId: 'p1', from, to, groupBy: groupBy ?? [], orderBy: 'count', limit: 20, ...extra });
+  const EVIL = "x'); DROP TABLE spans; --";
+
+  it('binds an attribute key: never in the query text, same text for any key', () => {
+    const evil = agg([{ attribute: EVIL }]);
+    const plain = agg([{ attribute: 'route' }]);
+    expect(evil.top.query).not.toContain('DROP');
+    expect(evil.total!.query).not.toContain('DROP');
+    expect(evil.top.parameters).toContain(EVIL);
+    expect(evil.total!.parameters).toContain(EVIL);
+    expect(evil.top.query).toBe(plain.top.query);
+    expect(evil.total!.query).toBe(plain.total!.query);
+  });
+
+  it('groups by the dimension aliases, orders by the measure then byte order with nulls last', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'resource.env' }], { orderBy: 'p95Ms', limit: 7 });
+    expect(top.query).toContain('service_name AS g0');
+    expect(top.query).toContain('resource_attributes->');
+    expect(top.query).toContain('GROUP BY g0, g1');
+    expect(top.query).toMatch(/ORDER BY percentile_cont\(0\.95\) WITHIN GROUP \(ORDER BY duration_ms\) DESC, g0 COLLATE "C" ASC NULLS LAST, g1 COLLATE "C" ASC NULLS LAST LIMIT \$\d+$/);
+    expect(top.parameters!.at(-1)).toBe(7);
+    expect(top.parameters).toContain('env');
+    expect(total!.parameters!.at(-1)).toBe(10_000);
+    expect(top.query).toContain('time >= $1');
+  });
+
+  it('zero dimensions: one HAVING-guarded row and no total query', () => {
+    const { top, total } = agg([]);
+    expect(top.query).not.toContain('GROUP BY');
+    expect(top.query).toContain('HAVING COUNT(*) > 0');
+    expect(total).toBeNull();
+  });
+});
 
 describe('buildSpanConditions', () => {
   it('keeps the time range first and today filters', () => {

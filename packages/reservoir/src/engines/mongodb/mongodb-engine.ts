@@ -37,6 +37,8 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanAggregateParams,
+  SpanAggregateResult,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -102,6 +104,7 @@ import {
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
   normalizeTraceVolumeParams,
+  normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -140,6 +143,8 @@ import {
   operationStatsPipeline,
   spanSort,
   spanTimeseriesPipeline,
+  spanAggregatePipeline,
+  assembleSpanAggregate,
   traceBaseCollection,
   traceFacetPipeline,
   traceVolumePipeline,
@@ -673,12 +678,12 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   /** `maxTimeMS` of the span analytics reads: the same limit as analyticsOpts. */
-  protected timedOpts(): { maxTimeMS?: number } {
+  private timedOpts(): { maxTimeMS?: number } {
     return this.analyticsOpts();
   }
 
   /** Runs a span analytics read (built with timedOpts); a server time limit rejects with QueryTimeoutError. */
-  protected async runTimed<T>(run: () => Promise<T>): Promise<T> {
+  private async runTimed<T>(run: () => Promise<T>): Promise<T> {
     try {
       return await run();
     } catch (err) {
@@ -1070,6 +1075,23 @@ export class MongoDBEngine extends StorageEngine {
       services: values(services),
       operations: values(operations),
     };
+  }
+
+  /**
+   * Top groups and the group count in parallel under the analytics time
+   * limit (maxTimeMS); the bucket strategy (no `$percentile`) reads one row
+   * per group and latency bucket and orders in TypeScript.
+   */
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    const normalized = normalizeSpanAggregateParams(params);
+    const strategy = await this.percentileStrategy();
+    const { top, total } = spanAggregatePipeline(normalized, strategy);
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const [rows, totalRows] = await this.runTimed(() => Promise.all([
+      this.spansCol().aggregate(top, opts).toArray(),
+      total ? this.spansCol().aggregate(total, opts).toArray() : Promise.resolve(null),
+    ]));
+    return assembleSpanAggregate(rows, totalRows, normalized.groupBy.length, strategy, normalized.orderBy, normalized.limit);
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

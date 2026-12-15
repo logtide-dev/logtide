@@ -19,7 +19,11 @@ import {
   OPERATION_STATS_MAX_LIMIT,
   OPERATION_EXACT_MAX_LENGTH,
   SESSIONS_MAX_LIMIT,
+  SPAN_AGGREGATE_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_MAX_LIMIT,
+  SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
   SPAN_ANALYTICS_MAX_RANGE_MS,
+  SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
   TRACE_FACETS_DEFAULT_LIMIT,
@@ -34,7 +38,11 @@ import type {
   LogFacetsParams,
   DiscoverMetadataKeysParams,
   OperationStatsParams,
+  SpanAggregateOrderBy,
+  SpanAggregateParams,
   SpanFilterParams,
+  SpanGroupDimension,
+  SpanGroupField,
   SpanKind,
   SpanQueryParams,
   SpanSortBy,
@@ -344,6 +352,72 @@ export function normalizeSpanFilterParams<T extends SpanFilterParams>(params: T)
   }
   checkDurationBounds(out.minDurationMs, out.maxDurationMs);
   return out as T;
+}
+
+const SPAN_GROUP_FIELDS = new Set<string>(['service', 'operation', 'kind', 'status'] satisfies SpanGroupField[]);
+const SPAN_AGGREGATE_ORDERS = new Set<string>(
+  ['count', 'errorCount', 'errorRate', 'avgMs', 'p50Ms', 'p95Ms', 'p99Ms', 'sumMs'] satisfies SpanAggregateOrderBy[],
+);
+
+/**
+ * Zero, one or two distinct dimensions, each a known field or an attribute
+ * key of 1 to SPAN_GROUP_ATTRIBUTE_MAX_LENGTH characters; returns a copy.
+ */
+function normalizeGroupBy(groupBy: unknown): SpanGroupDimension[] {
+  if (groupBy === undefined) return [];
+  if (!Array.isArray(groupBy)) throw new RangeError('groupBy must be a list of dimensions');
+  if (groupBy.length > 2) throw new RangeError('groupBy takes at most 2 dimensions');
+  const seen = new Set<string>();
+  return groupBy.map((dim: unknown) => {
+    if (typeof dim !== 'object' || dim === null) throw new RangeError('Invalid groupBy dimension');
+    let out: SpanGroupDimension;
+    if ('field' in dim) {
+      const field = (dim as { field: unknown }).field;
+      if (typeof field !== 'string' || !SPAN_GROUP_FIELDS.has(field)) throw new RangeError(`Unknown groupBy field ${String(field)}`);
+      out = { field: field as SpanGroupField };
+    } else if ('attribute' in dim) {
+      const key = (dim as { attribute: unknown }).attribute;
+      if (typeof key !== 'string' || key.length === 0 || key.length > SPAN_GROUP_ATTRIBUTE_MAX_LENGTH) {
+        throw new RangeError(`groupBy attribute keys are 1 to ${fmt(SPAN_GROUP_ATTRIBUTE_MAX_LENGTH)} characters`);
+      }
+      out = { attribute: key };
+    } else {
+      throw new RangeError('A groupBy dimension is { field } or { attribute }');
+    }
+    const id = JSON.stringify(out);
+    if (seen.has(id)) throw new RangeError(`Duplicate groupBy dimension ${id}`);
+    seen.add(id);
+    return out;
+  });
+}
+
+/** The fields normalizeSpanAggregateParams always sets. */
+export type SpanAggregateDefaults = { groupBy: SpanGroupDimension[]; orderBy: SpanAggregateOrderBy; limit: number };
+/** aggregateSpans params as engines receive them. */
+export type SpanAggregateScope = SpanAggregateParams & SpanAggregateDefaults;
+
+/**
+ * aggregateSpans: the span filter rules, `groupBy` (default none), `orderBy`
+ * (default `count`), `limit` defaulted to SPAN_AGGREGATE_DEFAULT_LIMIT and
+ * clamped to 1..SPAN_AGGREGATE_MAX_LIMIT; an attribute dimension limits the
+ * range to SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS.
+ */
+export function normalizeSpanAggregateParams<T extends SpanAggregateParams>(params: T): T & SpanAggregateDefaults {
+  const out = normalizeSpanFilterParams({ ...params });
+  const groupBy = normalizeGroupBy(params.groupBy);
+  if (groupBy.some((d) => 'attribute' in d) && params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS) {
+    throw new RangeError(
+      `With an attribute group-by the time range can be at most ${fmt(SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS / 86_400_000)} days`,
+    );
+  }
+  const orderBy = params.orderBy ?? 'count';
+  if (typeof orderBy !== 'string' || !SPAN_AGGREGATE_ORDERS.has(orderBy)) throw new RangeError(`Unknown orderBy ${String(orderBy)}`);
+  return {
+    ...out,
+    groupBy,
+    orderBy,
+    limit: clampLimit(params.limit, SPAN_AGGREGATE_DEFAULT_LIMIT, SPAN_AGGREGATE_MAX_LIMIT, 'limit'),
+  };
 }
 
 /**

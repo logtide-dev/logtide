@@ -1825,3 +1825,35 @@ describe('TimescaleEngine.runTimed', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TimescaleEngine.aggregateSpans', () => {
+  it('runs the top groups and the group count inside runTimed, in parallel', async () => {
+    const sqls: string[] = [];
+    const release = vi.fn();
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        sqls.push(sql);
+        if (sql.includes('AS n FROM')) return { rows: [{ n: 2 }], rowCount: 1 };
+        if (sql.includes('GROUP BY g0')) {
+          return { rows: [{ g0: 'api', cnt: '4', error_count: '2', avg_ms: 237.5, sum_ms: 950, p: [200, 480, 496] }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release,
+    };
+    const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
+    const eng = new TimescaleEngine(config, { pool: pool as never });
+    const result = await eng.aggregateSpans({
+      projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' }], orderBy: 'count', limit: 20,
+    });
+    expect(result).toEqual({
+      groups: [{ values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
+      totalGroups: 2,
+      percentiles: 'exact',
+    });
+    expect(pool.connect).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(2);
+    expect(pool.query).not.toHaveBeenCalled();
+  });
+});

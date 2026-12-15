@@ -34,6 +34,7 @@ import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
+import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -66,6 +67,7 @@ export type ConformanceSubject = Pick<
   | 'getOperationStats'
   | 'getLatencyHistogram'
   | 'getSpanTimeseries'
+  | 'aggregateSpans'
   | 'listSessions'
   | 'hasSessions'
   | 'close'
@@ -281,5 +283,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
     describeSpanFiltersConformance(ctx);
+    describeSpanAggregateConformance(ctx);
   });
 }

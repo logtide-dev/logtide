@@ -9,7 +9,8 @@
 // joins `traces` through `idx_trace_key`.
 
 import type { Document } from 'mongodb';
-import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
+import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP } from '../../core/constants.js';
+import type { SpanAggregateScope } from '../../core/normalize.js';
 import { compareByteOrder } from '../../core/aggregation-helpers.js';
 import type {
   LatencyHistogramParams,
@@ -17,13 +18,18 @@ import type {
   MetadataFilter,
   OperationStat,
   OperationStatsParams,
+  SpanAggregateGroup,
+  SpanAggregateOrderBy,
+  SpanAggregateResult,
+  SpanGroupDimension,
+  SpanGroupField,
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
   TraceQueryParams,
   TraceVolumeParams,
 } from '../../core/types.js';
-import { compileJsonFilters } from './json-path.js';
+import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
 import { toNumber } from './bson-number.js';
 
 const RESOURCE_PREFIX = 'resource.';
@@ -511,4 +517,208 @@ export function spanTimeseriesPipeline(params: SpanTimeseriesParams): Document[]
     },
     { $sort: grouped ? { '_id.t': 1, '_id.s': 1 } : { _id: 1 } },
   ];
+}
+
+// ----------------------------------------------------------------------------
+// Span aggregate (span analytics 1.9)
+// ----------------------------------------------------------------------------
+
+/** Built-in group fields; a missing field groups as null. */
+const SPAN_GROUP_FIELD_EXPR: Record<SpanGroupField, Document> = {
+  service: { $ifNull: ['$service_name', null] },
+  operation: { $ifNull: ['$operation_name', null] },
+  kind: { $ifNull: ['$kind', null] },
+  status: { $ifNull: ['$status_code', null] },
+};
+
+/** Order key of a grouped row (`count`, `errors`, `sum`, `avg`, `p` from the `$group` stage). */
+const SPAN_AGGREGATE_ORDER_EXPR: Record<SpanAggregateOrderBy, unknown> = {
+  count: '$count',
+  errorCount: '$errors',
+  errorRate: { $divide: ['$errors', '$count'] },
+  avgMs: '$avg',
+  p50Ms: { $arrayElemAt: ['$p', 0] },
+  p95Ms: { $arrayElemAt: ['$p', 1] },
+  p99Ms: { $arrayElemAt: ['$p', 2] },
+  sumMs: '$sum',
+};
+
+/**
+ * The group value of one dimension: a built-in field, or the scalar text of
+ * an attribute (a `resource.` key reads `resource_attributes`); null when
+ * the span has none. Keys only travel as `$literal` (resolvedValueExpr).
+ */
+function spanGroupExpr(dim: SpanGroupDimension): Document {
+  if ('field' in dim) return SPAN_GROUP_FIELD_EXPR[dim.field];
+  const key = dim.attribute;
+  if (key.startsWith(RESOURCE_PREFIX) && key.length > RESOURCE_PREFIX.length) {
+    return scalarTextExpr(resolvedValueExpr('resource_attributes', key.slice(RESOURCE_PREFIX.length)));
+  }
+  return scalarTextExpr(resolvedValueExpr('attributes', key));
+}
+
+/**
+ * aggregateSpans over `spans` (buildSpanFilter, `time` range). Native: one
+ * `$group` per group with count, errors, sum, average and approximate
+ * `$percentile`, then the order key `k` and a null flag per dimension (null
+ * sorts first in MongoDB, the contract puts it last), sorted (strings
+ * compare by bytes under the simple collation) and cut to `limit`; `total`
+ * counts the distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null
+ * without dimensions). Buckets: one row per group and latency bucket with
+ * min and max, ordered and cut in TypeScript (assembleSpanAggregate).
+ */
+export function spanAggregatePipeline(
+  params: SpanAggregateScope,
+  strategy: PercentileStrategy,
+): { top: Document[]; total: Document[] | null } {
+  const match: Document = { $match: buildSpanFilter(params) };
+  const dims = params.groupBy.map(spanGroupExpr);
+  const groupId = (extra: Document = {}): Document | null => {
+    const id: Document = { ...extra };
+    dims.forEach((expr, i) => {
+      id[`g${i}`] = expr;
+    });
+    return Object.keys(id).length > 0 ? id : null;
+  };
+  if (strategy === 'buckets') {
+    return {
+      top: [
+        match,
+        {
+          $group: {
+            _id: groupId({ b: bucketIndexExpr() }),
+            n: { $sum: 1 },
+            errors: ERROR_COUNT,
+            sum: { $sum: '$duration_ms' },
+            min: { $min: '$duration_ms' },
+            max: { $max: '$duration_ms' },
+          },
+        },
+      ],
+      total: null,
+    };
+  }
+  const flags: Document = { k: SPAN_AGGREGATE_ORDER_EXPR[params.orderBy] };
+  const sort: Document = { k: -1 };
+  dims.forEach((_, i) => {
+    flags[`n${i}`] = { $cond: [{ $lte: [`$_id.g${i}`, null] }, 1, 0] };
+    sort[`n${i}`] = 1;
+    sort[`_id.g${i}`] = 1;
+  });
+  const top = [
+    match,
+    {
+      $group: {
+        _id: groupId(),
+        count: { $sum: 1 },
+        errors: ERROR_COUNT,
+        sum: { $sum: '$duration_ms' },
+        avg: { $avg: '$duration_ms' },
+        p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
+      },
+    },
+    { $addFields: flags },
+    { $sort: sort },
+    { $limit: params.limit },
+  ];
+  if (dims.length === 0) return { top, total: null };
+  return {
+    top,
+    total: [match, { $group: { _id: groupId() } }, { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }, { $count: 'n' }],
+  };
+}
+
+function groupValues(id: unknown, dimCount: number): Array<string | null> {
+  const doc = (id ?? {}) as Record<string, unknown>;
+  return Array.from({ length: dimCount }, (_, i) => {
+    const v = doc[`g${i}`];
+    return v === null || v === undefined ? null : String(v);
+  });
+}
+
+/** Byte order of group values with null last (the contract tie order). */
+function compareGroupValues(a: Array<string | null>, b: Array<string | null>): number {
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = compareByteOrder(x, y);
+    if (c !== 0) return c;
+  }
+  return 0;
+}
+
+const SPAN_AGGREGATE_ORDER_VALUE: Record<SpanAggregateOrderBy, (g: SpanAggregateGroup) => number> = {
+  count: (g) => g.count,
+  errorCount: (g) => g.errorCount,
+  errorRate: (g) => g.errorCount / g.count,
+  avgMs: (g) => g.avgMs,
+  p50Ms: (g) => g.p50Ms,
+  p95Ms: (g) => g.p95Ms,
+  p99Ms: (g) => g.p99Ms,
+  sumMs: (g) => g.sumMs,
+};
+
+/**
+ * spanAggregatePipeline rows to the contract shape. Native rows come
+ * ordered and cut by the server; bucket rows are merged per group,
+ * percentiles derived with percentilesFromBuckets, then ordered, cut to
+ * `limit` and counted here. Percentiles are approximate either way.
+ */
+export function assembleSpanAggregate(
+  rows: Document[],
+  totalRows: Document[] | null,
+  dimCount: number,
+  strategy: PercentileStrategy,
+  orderBy: SpanAggregateOrderBy,
+  limit: number,
+): SpanAggregateResult {
+  if (strategy === 'native') {
+    const groups: SpanAggregateGroup[] = rows.map((r) => {
+      const p: unknown[] = Array.isArray(r.p) ? r.p : [];
+      return {
+        values: groupValues(r._id, dimCount),
+        count: toNumber(r.count),
+        errorCount: toNumber(r.errors),
+        avgMs: toNumber(r.avg),
+        p50Ms: toNumber(p[0]),
+        p95Ms: toNumber(p[1]),
+        p99Ms: toNumber(p[2]),
+        sumMs: toNumber(r.sum),
+      };
+    });
+    const totalGroups = totalRows ? toNumber(totalRows[0]?.n ?? 0) : groups.length;
+    return { groups, totalGroups, percentiles: 'approximate' };
+  }
+
+  const merged = new Map<string, { values: Array<string | null>; counts: number[]; errors: number; sum: number; min: number; max: number }>();
+  for (const r of rows) {
+    const values = groupValues(r._id, dimCount);
+    const key = JSON.stringify(values);
+    let g = merged.get(key);
+    if (!g) {
+      g = { values, counts: new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0), errors: 0, sum: 0, min: Infinity, max: -Infinity };
+      merged.set(key, g);
+    }
+    g.counts[toNumber((r._id as Document).b)] += toNumber(r.n);
+    g.errors += toNumber(r.errors);
+    g.sum += toNumber(r.sum);
+    g.min = Math.min(g.min, toNumber(r.min));
+    g.max = Math.max(g.max, toNumber(r.max));
+  }
+  const key = SPAN_AGGREGATE_ORDER_VALUE[orderBy];
+  const groups = [...merged.values()]
+    .map((g): SpanAggregateGroup => {
+      const count = g.counts.reduce((sum, c) => sum + c, 0);
+      const [p50Ms, p95Ms, p99Ms] = percentilesFromBuckets(LATENCY_HISTOGRAM_BOUNDS_MS, g.counts, PERCENTILES, g.min, g.max);
+      return { values: g.values, count, errorCount: g.errors, avgMs: g.sum / count, p50Ms, p95Ms, p99Ms, sumMs: g.sum };
+    })
+    .sort((a, b) => key(b) - key(a) || compareGroupValues(a.values, b.values));
+  return {
+    groups: groups.slice(0, limit),
+    totalGroups: Math.min(groups.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+    percentiles: 'approximate',
+  };
 }

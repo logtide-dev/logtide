@@ -134,6 +134,7 @@ export class ReservoirBuffered implements IReservoir {
   discoverMetadataKeys(...args: Parameters<Reservoir['discoverMetadataKeys']>): ReturnType<Reservoir['discoverMetadataKeys']> { return this.inner.discoverMetadataKeys(...args); }
   getOperationStats(...args: Parameters<Reservoir['getOperationStats']>): ReturnType<Reservoir['getOperationStats']> { return this.inner.getOperationStats(...args); }
   getLatencyHistogram(...args: Parameters<Reservoir['getLatencyHistogram']>): ReturnType<Reservoir['getLatencyHistogram']> { return this.inner.getLatencyHistogram(...args); }
+  aggregateSpans(...args: Parameters<Reservoir['aggregateSpans']>): ReturnType<Reservoir['aggregateSpans']> { return this.inner.aggregateSpans(...args); }
   listSessions(...args: Parameters<Reservoir['listSessions']>): ReturnType<Reservoir['listSessions']> { return this.inner.listSessions(...args); }
   hasSessions(...args: Parameters<Reservoir['hasSessions']>): ReturnType<Reservoir['hasSessions']> { return this.inner.hasSessions(...args); }
   queryMetrics(...args: Parameters<Reservoir['queryMetrics']>): ReturnType<Reservoir['queryMetrics']> { return this.inner.queryMetrics(...args); }

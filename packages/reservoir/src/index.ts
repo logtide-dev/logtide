@@ -52,6 +52,12 @@ export type {
   SpanTimeseriesParams,
   SpanTimeseriesBucket,
   SpanFilterParams,
+  SpanGroupField,
+  SpanGroupDimension,
+  SpanAggregateOrderBy,
+  SpanAggregateParams,
+  SpanAggregateGroup,
+  SpanAggregateResult,
   DeleteSpansByTimeRangeParams,
   MetricType,
   HistogramData,
@@ -137,8 +143,12 @@ export {
   SPAN_ANALYTICS_MAX_RANGE_MS,
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
   SPAN_ANALYTICS_MAX_BUCKETS,
+  SPAN_AGGREGATE_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_MAX_LIMIT,
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
 } from './core/constants.js';
-export { normalizeSpanFilterParams } from './core/normalize.js';
+export { normalizeSpanFilterParams, normalizeSpanAggregateParams } from './core/normalize.js';
 export {
   histogramBucketStarts,
   zeroFillHistogram,

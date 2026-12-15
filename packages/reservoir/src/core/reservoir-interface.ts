@@ -28,6 +28,8 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanAggregateParams,
+  SpanAggregateResult,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -136,6 +138,8 @@ export interface IReservoir {
   getOperationStats(params: OperationStatsParams): Promise<OperationStat[]>;
   /** Latency distribution of entry spans over LATENCY_HISTOGRAM_BOUNDS_MS. */
   getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult>;
+  /** Span counts, errors and latency per group (zero, one or two dimensions), top groups by `orderBy`. */
+  aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;

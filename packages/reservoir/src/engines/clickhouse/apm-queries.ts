@@ -6,21 +6,30 @@
 // stats and the latency histogram. Every value is a query parameter; sort
 // columns come from allowlists.
 
-import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT } from '../../core/constants.js';
-import { normalizeOperationStatsParams } from '../../core/normalize.js';
+import {
+  DEFAULT_OPERATION_KINDS,
+  LATENCY_HISTOGRAM_BOUNDS_MS,
+  OPERATION_STATS_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+} from '../../core/constants.js';
+import { normalizeOperationStatsParams, type SpanAggregateScope } from '../../core/normalize.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import type {
   LatencyHistogramResult,
   MetadataFilter,
   OperationStat,
   OperationStatsParams,
+  SpanAggregateGroup,
+  SpanAggregateOrderBy,
+  SpanAggregateResult,
+  SpanGroupField,
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
   TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
-import { compileJsonFilters } from './json-path.js';
+import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 import { toDateTime64 } from './query-translator.js';
 
 const RESOURCE_PREFIX = 'resource.';
@@ -112,6 +121,107 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
   }
   conditions.push(...attributePredicates(params.attributeFilters, queryParams, { attributes: 'p_af', resource: 'p_rf' }));
   return conditions;
+}
+
+// ----------------------------------------------------------------------------
+// Span aggregate (span analytics 1.9)
+// ----------------------------------------------------------------------------
+
+/** `quantiles` is exact up to this many values per group and samples above. */
+export const CLICKHOUSE_EXACT_QUANTILE_MAX = 8192;
+
+const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
+  service: 'service_name',
+  operation: 'operation_name',
+  kind: 'kind',
+  status: 'status_code',
+};
+
+/** Order key expressions over the select aliases (ClickHouse resolves aliases inside expressions). */
+const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, string> = {
+  count: 'n',
+  errorCount: 'error_count',
+  errorRate: 'error_count / n',
+  avgMs: 'avg_ms',
+  p50Ms: 'p[1]',
+  p95Ms: 'p[2]',
+  p99Ms: 'p[3]',
+  sumMs: 'sum_ms',
+};
+
+/** The JSON column and key of an attribute dimension, routed like the attribute filters. */
+function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_attributes'; key: string } {
+  if (attribute.startsWith(RESOURCE_PREFIX) && attribute.length > RESOURCE_PREFIX.length) {
+    return { column: 'resource_attributes', key: attribute.slice(RESOURCE_PREFIX.length) };
+  }
+  return { column: 'attributes', key: attribute };
+}
+
+/**
+ * aggregateSpans as two queries over the same predicates (buildSpanConditions,
+ * `time` range): `top`, the groups ordered by the measure descending then
+ * the group values (String compares bytes) with NULL last, cut to `limit`;
+ * `total`, the distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null
+ * without dimensions). An attribute dimension is the scalar text of its key
+ * (`p_g<i>` parameters), NULL when the span has none.
+ */
+export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  const dims = params.groupBy.map((dim, i) => {
+    if ('field' in dim) return `${SPAN_GROUP_COLUMNS[dim.field]} AS g${i}`;
+    const { column, key } = routeGroupKey(dim.attribute);
+    return `${chJsonScalarExpr(column, bindJsonKey(key, `p_g${i}`, queryParams))} AS g${i}`;
+  });
+  const aliases = params.groupBy.map((_, i) => `g${i}`);
+  const groupBy = aliases.length > 0 ? ` GROUP BY ${aliases.join(', ')}` : '';
+  const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
+  const top: NativeQuery = {
+    query:
+      `SELECT ${[...dims, ''].join(', ')}count() AS n, countIf(status_code = 'ERROR') AS error_count,` +
+      ' avg(duration_ms) AS avg_ms, sum(duration_ms) AS sum_ms, quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
+      ` FROM spans WHERE ${where}${groupBy} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
+    parameters: [{ ...queryParams, p_glimit: params.limit }],
+  };
+  if (aliases.length === 0) return { top, total: null };
+  const total: NativeQuery = {
+    query: `SELECT count() AS n FROM (SELECT ${dims.join(', ')} FROM spans WHERE ${where}${groupBy} LIMIT {p_gcap:UInt32})`,
+    parameters: [{ ...queryParams, p_gcap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
+  };
+  return { top, total };
+}
+
+/**
+ * spanAggregateSql rows to the contract shape. A no-dimension query over no
+ * span returns one row with `n` 0: no group. Percentiles are exact when
+ * every returned group has at most CLICKHOUSE_EXACT_QUANTILE_MAX spans.
+ */
+export function assembleSpanAggregate(
+  rows: Record<string, unknown>[],
+  totalRows: Record<string, unknown>[] | null,
+  dimCount: number,
+): SpanAggregateResult {
+  const groups: SpanAggregateGroup[] = rows
+    .filter((row) => Number(row.n) > 0)
+    .map((row) => {
+      const p = Array.isArray(row.p) ? row.p.map(Number) : [];
+      return {
+        values: Array.from({ length: dimCount }, (_, i) => {
+          const v = row[`g${i}`];
+          return v === null || v === undefined ? null : String(v);
+        }),
+        count: Number(row.n),
+        errorCount: Number(row.error_count),
+        avgMs: Number(row.avg_ms),
+        p50Ms: p[0] ?? 0,
+        p95Ms: p[1] ?? 0,
+        p99Ms: p[2] ?? 0,
+        sumMs: Number(row.sum_ms),
+      };
+    });
+  const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
+  const exact = groups.every((g) => g.count <= CLICKHOUSE_EXACT_QUANTILE_MAX);
+  return { groups, totalGroups, percentiles: exact ? 'exact' : 'approximate' };
 }
 
 const SPAN_SORT_COLUMNS: ReadonlyMap<string, string> = new Map([

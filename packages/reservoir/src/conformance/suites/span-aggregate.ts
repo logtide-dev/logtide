@@ -1,0 +1,291 @@
+// aggregateSpans conformance (span analytics 1.9): groups over zero, one or
+// two dimensions (built-in fields or attributes by their scalar text, `null`
+// for a span without a value), ordered by a measure descending, ties by the
+// group values in byte order with `null` last; `totalGroups` capped at
+// 10,000; filters and the inclusive `time` range as in querySpans; project
+// isolation. Every case reads its own projects.
+
+import { describe, expect, it } from 'vitest';
+import type { SpanAggregateParams, SpanAggregateResult, SpanRecord } from '../../core/types.js';
+import type { ConformanceContext } from '../harness.js';
+import { expectMs } from '../harness.js';
+
+const T = (hh: number, mm: number, ss = 0): number => Date.UTC(2026, 0, 9, hh, mm, ss);
+const project = (n: number): string => `00000000-0000-4000-8000-0000000f${String(400 + n).padStart(4, '0')}`;
+
+const P1 = project(1);
+const P2 = project(2);
+const P3 = project(3);
+const P4 = project(4);
+
+/** The P1 window: every seeded P1 span lies in it. */
+const DAY_RANGE = { from: new Date(T(10, 0)), to: new Date(T(12, 0)) };
+const NOT_BULK = ['api', 'worker', 'web'];
+
+function span(projectId: string, spanId: string, at: number, extra: Partial<SpanRecord>): SpanRecord {
+  const durationMs = extra.durationMs ?? 10;
+  return {
+    time: new Date(at),
+    spanId,
+    traceId: `sa-${spanId}`,
+    projectId,
+    serviceName: 'api',
+    operationName: 'op',
+    startTime: new Date(at),
+    endTime: new Date(at + durationMs),
+    durationMs,
+    ...extra,
+  };
+}
+
+const PROD = { 'deployment.environment': 'prod' };
+const STAGING = { 'deployment.environment': 'staging' };
+
+const P1_SPANS: SpanRecord[] = [
+  span(P1, 'a1', T(10, 10), {
+    serviceName: 'api', operationName: 'GET /users', kind: 'SERVER', statusCode: 'OK', durationMs: 100,
+    attributes: { 'http.status_code': 200, 'cache.hit': true }, resourceAttributes: PROD,
+  }),
+  span(P1, 'a2', T(10, 50), {
+    serviceName: 'api', operationName: 'GET /users', kind: 'SERVER', statusCode: 'ERROR', durationMs: 300,
+    attributes: { 'http.status_code': '200', 'cache.hit': 'true' }, resourceAttributes: PROD,
+  }),
+  span(P1, 'a3', T(11, 5), {
+    serviceName: 'api', operationName: 'GET /users', kind: 'SERVER', statusCode: 'ERROR', durationMs: 500,
+    attributes: { 'http.status_code': 500 }, resourceAttributes: PROD,
+  }),
+  span(P1, 'a4', T(11, 10), {
+    serviceName: 'api', operationName: 'POST /orders', kind: 'SERVER', statusCode: 'OK', durationMs: 50, resourceAttributes: PROD,
+  }),
+  span(P1, 'a5', T(11, 20), {
+    serviceName: 'worker', operationName: 'job run', kind: 'CONSUMER', statusCode: 'ERROR', durationMs: 2000,
+    attributes: { 'queue.name': 'a_b' }, resourceAttributes: STAGING,
+  }),
+  span(P1, 'a6', T(10, 30), {
+    serviceName: 'worker', operationName: 'job run', kind: 'CONSUMER', statusCode: 'OK', durationMs: 20,
+    attributes: { 'queue.name': 'axb' }, resourceAttributes: STAGING,
+  }),
+  span(P1, 'a7', T(10, 40), { serviceName: 'web', operationName: 'GET /users', kind: 'CLIENT', statusCode: 'UNSET', durationMs: 10 }),
+  span(P1, 'a8', T(11, 50), {
+    serviceName: 'web', operationName: 'GET /users', kind: 'CLIENT', statusCode: 'OK', durationMs: 10,
+    attributes: { http: { status_code: 404 } },
+  }),
+  // Percentile seed: durations 1 to 100 ms, one per second from 10:00:00.
+  ...Array.from({ length: 100 }, (_, i) =>
+    span(P1, `bulk-${i + 1}`, T(10, 0, i), { serviceName: 'bulk', operationName: 'bulk op', kind: 'INTERNAL', statusCode: 'OK', durationMs: i + 1 })),
+];
+
+const P2_SPANS: SpanRecord[] = [
+  span(P2, 'b1', T(10, 15), { serviceName: 'api', operationName: 'GET /users', kind: 'SERVER', statusCode: 'OK', durationMs: 40 }),
+];
+
+/** 10,050 spans, one per minute, each with its own `req.id` (Review Focus 3). */
+const P3_START = Date.UTC(2026, 0, 2, 0, 0, 0);
+const P3_COUNT = 10_050;
+const reqId = (i: number): string => `r${String(i).padStart(5, '0')}`;
+const P3_SPANS: SpanRecord[] = Array.from({ length: P3_COUNT }, (_, i) =>
+  span(P3, `h${i + 1}`, P3_START + i * 60_000, { serviceName: 'api', kind: 'SERVER', statusCode: 'OK', durationMs: 5, attributes: { 'req.id': reqId(i + 1) } }));
+const P3_RANGE = { from: new Date(P3_START), to: new Date(P3_START + (P3_COUNT - 1) * 60_000) };
+
+const P4_SPANS: SpanRecord[] = [
+  span(P4, 'k1', T(10, 1), { attributes: { 'a.b': 'literal', '$x': 'dollar' } }),
+  span(P4, 'k2', T(10, 2), { attributes: { a: { b: 'nested' }, x: 'plain' } }),
+  span(P4, 'k3', T(10, 3), { attributes: { a: 'flat', b: 'other', $y: 'other' } }),
+];
+
+type Row = { values: Array<string | null>; count: number };
+const rows = (r: SpanAggregateResult): Row[] => r.groups.map((g) => ({ values: g.values, count: g.count }));
+
+export function describeSpanAggregateConformance(ctx: ConformanceContext): void {
+  describe('span aggregate', () => {
+    const seeded = new Map<string, Promise<void>>();
+    const seed = (name: string, spans: SpanRecord[]): Promise<void> => {
+      let p = seeded.get(name);
+      if (!p) {
+        p = (async () => {
+          const result = await ctx.subject().ingestSpans(spans.map((s) => structuredClone(s)));
+          expect(result.failed).toBe(0);
+        })();
+        seeded.set(name, p);
+      }
+      return p;
+    };
+    const seedMain = async (): Promise<void> => {
+      await seed('p1', P1_SPANS);
+      await seed('p2', P2_SPANS);
+    };
+
+    const agg = async (params: Partial<SpanAggregateParams>): Promise<SpanAggregateResult> => {
+      await seedMain();
+      return ctx.subject().aggregateSpans({ projectId: P1, ...DAY_RANGE, ...params } as SpanAggregateParams);
+    };
+
+    it('SA01 no group-by: one group over every span, none for an empty range', async () => {
+      const all = await agg({});
+      expect(rows(all)).toEqual([{ values: [], count: 108 }]);
+      expect(all.totalGroups).toBe(1);
+      const empty = await agg({ from: new Date(T(9, 0)), to: new Date(T(9, 30)) });
+      expect(empty.groups).toEqual([]);
+      expect(empty.totalGroups).toBe(0);
+    });
+
+    it('SA02 by service: count order, ties in byte order, every measure', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }] });
+      expect(rows(r)).toEqual([
+        { values: ['bulk'], count: 100 },
+        { values: ['api'], count: 4 },
+        { values: ['web'], count: 2 },
+        { values: ['worker'], count: 2 },
+      ]);
+      expect(r.totalGroups).toBe(4);
+      const api = r.groups[1];
+      expect(api.errorCount).toBe(2);
+      expect(api.sumMs).toBe(950);
+      expectMs(api.avgMs, 237.5, 0.01, 'api avgMs');
+      expect(r.groups[3].errorCount).toBe(1);
+    });
+
+    it('SA03 orderBy errorRate, ties by values', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], orderBy: 'errorRate', serviceName: NOT_BULK });
+      expect(r.groups.map((g) => g.values[0])).toEqual(['api', 'worker', 'web']);
+    });
+
+    it('SA04 orderBy sumMs', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], orderBy: 'sumMs', serviceName: NOT_BULK });
+      expect(r.groups.map((g) => [g.values[0], g.sumMs])).toEqual([['worker', 2020], ['api', 950], ['web', 20]]);
+    });
+
+    it('SA05 two dimensions', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }, { field: 'kind' }], serviceName: NOT_BULK });
+      expect(rows(r)).toEqual([
+        { values: ['api', 'SERVER'], count: 4 },
+        { values: ['web', 'CLIENT'], count: 2 },
+        { values: ['worker', 'CONSUMER'], count: 2 },
+      ]);
+      expect(r.totalGroups).toBe(3);
+      const byStatus = await agg({ groupBy: [{ field: 'operation' }, { field: 'status' }], serviceName: NOT_BULK });
+      expect(rows(byStatus)).toEqual([
+        { values: ['GET /users', 'OK'], count: 2 },
+        { values: ['GET /users', 'ERROR'], count: 2 },
+        { values: ['job run', 'ERROR'], count: 1 },
+        { values: ['GET /users', 'UNSET'], count: 1 },
+        { values: ['POST /orders', 'OK'], count: 1 },
+        { values: ['job run', 'OK'], count: 1 },
+      ].sort((a, b) => b.count - a.count || cmpValues(a.values, b.values)));
+    });
+
+    it('SA06 an attribute: the null group first when it is the biggest', async () => {
+      const r = await agg({ groupBy: [{ attribute: 'http.status_code' }], serviceName: NOT_BULK });
+      expect(rows(r)).toEqual([
+        { values: [null], count: 4 },
+        { values: ['200'], count: 2 },
+        { values: ['404'], count: 1 },
+        { values: ['500'], count: 1 },
+      ]);
+      expect(r.totalGroups).toBe(4);
+    });
+
+    it('SA07 mixed value types under one key are one group', async () => {
+      const cache = await agg({ groupBy: [{ attribute: 'cache.hit' }], serviceName: NOT_BULK });
+      expect(rows(cache)).toEqual([{ values: [null], count: 6 }, { values: ['true'], count: 2 }]);
+      const status = await agg({ groupBy: [{ attribute: 'http.status_code' }], serviceName: ['api'], operationName: 'GET /users' });
+      expect(rows(status)).toEqual([{ values: ['200'], count: 2 }, { values: ['500'], count: 1 }]);
+    });
+
+    it('SA08 nested paths and resource attributes, null last in ties', async () => {
+      const nested = await agg({ groupBy: [{ attribute: 'http.status_code' }], serviceName: ['web'] });
+      expect(rows(nested)).toEqual([{ values: ['404'], count: 1 }, { values: [null], count: 1 }]);
+      const env = await agg({ groupBy: [{ attribute: 'resource.deployment.environment' }], serviceName: NOT_BULK });
+      expect(rows(env)).toEqual([
+        { values: ['prod'], count: 4 },
+        { values: ['staging'], count: 2 },
+        { values: [null], count: 2 },
+      ]);
+    });
+
+    it('SA09 filters narrow the aggregate', async () => {
+      const exact = await agg({
+        serviceName: 'worker',
+        operationName: 'job run',
+        kind: 'CONSUMER',
+        statusCode: 'ERROR',
+        attributeFilters: [{ key: 'queue.name', op: 'equals', value: 'a_b', include_missing: false }],
+      });
+      expect(rows(exact)).toEqual([{ values: [], count: 1 }]);
+      const wildcard = await agg({
+        groupBy: [{ attribute: 'queue.name' }],
+        attributeFilters: [{ key: 'queue.name', op: 'equals', value: 'a_b', include_missing: false }],
+      });
+      expect(rows(wildcard)).toEqual([{ values: ['a_b'], count: 1 }]);
+      const slow = await agg({ minDurationMs: 100, serviceName: NOT_BULK });
+      expect(rows(slow)).toEqual([{ values: [], count: 4 }]);
+      const fast = await agg({ maxDurationMs: 20, serviceName: NOT_BULK, groupBy: [{ field: 'service' }] });
+      expect(rows(fast)).toEqual([{ values: ['web'], count: 2 }, { values: ['worker'], count: 1 }]);
+    });
+
+    it('SA10 inclusive range ends and project isolation', async () => {
+      const edges = await agg({ from: new Date(T(10, 0, 0)), to: new Date(T(10, 1, 39)), serviceName: 'bulk' });
+      expect(rows(edges)).toEqual([{ values: [], count: 100 }]);
+      const inner = await agg({ from: new Date(T(10, 0, 0) + 1), to: new Date(T(10, 1, 39) - 1), serviceName: 'bulk' });
+      expect(rows(inner)).toEqual([{ values: [], count: 98 }]);
+      const p2 = await agg({ projectId: P2, groupBy: [{ field: 'service' }] });
+      expect(rows(p2)).toEqual([{ values: ['api'], count: 1 }]);
+      const both = await agg({ projectId: [P1, P2], groupBy: [{ field: 'service' }], serviceName: ['api'] });
+      expect(rows(both)).toEqual([{ values: ['api'], count: 5 }]);
+      const none = await agg({ projectId: project(99) });
+      expect(none).toMatchObject({ groups: [], totalGroups: 0 });
+    });
+
+    it('SA11 percentiles and their label', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], serviceName: 'bulk' });
+      expect(r.groups).toHaveLength(1);
+      const g = r.groups[0];
+      expect(g.count).toBe(100);
+      expect(g.sumMs).toBe(5050);
+      expectMs(g.avgMs, 50.5, 0.01, 'avgMs');
+      expectMs(g.p50Ms, 50.5, 1.5, 'p50Ms');
+      expectMs(g.p95Ms, 95.05, 1.5, 'p95Ms');
+      expectMs(g.p99Ms, 99.01, 1.5, 'p99Ms');
+      expect(r.percentiles).toBe(ctx.engine === 'mongodb' ? 'approximate' : 'exact');
+      const byP95 = await agg({ groupBy: [{ field: 'service' }], orderBy: 'p95Ms' });
+      expect(byP95.groups[0].values).toEqual(['worker']);
+    });
+
+    it('SA12 high cardinality: totalGroups is capped, the first groups in tie order', async () => {
+      await seed('p3', P3_SPANS);
+      const params = { projectId: P3, ...P3_RANGE, groupBy: [{ attribute: 'req.id' }] } as SpanAggregateParams;
+      const r = await ctx.subject().aggregateSpans(params);
+      expect(r.totalGroups).toBe(10_000);
+      expect(rows(r)).toEqual(Array.from({ length: 20 }, (_, i) => ({ values: [reqId(i + 1)], count: 1 })));
+      const wide = await ctx.subject().aggregateSpans({ ...params, limit: 100_000 });
+      expect(wide.groups).toHaveLength(100);
+      expect(wide.groups[99].values).toEqual([reqId(100)]);
+    }, 120_000);
+
+    it('SA13 keys with dots and operator-like keys', async () => {
+      await seed('p4', P4_SPANS);
+      const run = (attribute: string) =>
+        ctx.subject().aggregateSpans({ projectId: P4, ...DAY_RANGE, groupBy: [{ attribute }] }).then(rows);
+      expect(await run('a.b')).toEqual([
+        { values: ['literal'], count: 1 },
+        { values: ['nested'], count: 1 },
+        { values: [null], count: 1 },
+      ]);
+      expect(await run('$x')).toEqual([{ values: [null], count: 2 }, { values: ['dollar'], count: 1 }]);
+      expect(await run('x')).toEqual([{ values: [null], count: 2 }, { values: ['plain'], count: 1 }]);
+    });
+  });
+}
+
+/** Byte order of group values, `null` last (the contract tie order). */
+function cmpValues(a: Array<string | null>, b: Array<string | null>): number {
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return Buffer.compare(Buffer.from(x), Buffer.from(y));
+  }
+  return 0;
+}

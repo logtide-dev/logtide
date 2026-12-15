@@ -447,6 +447,35 @@ describe('mongodb specifics', () => {
         await engine.disconnect();
       }
     });
+
+    it('aggregateSpans with the buckets strategy gives the native groups, order and totals', async () => {
+      const rows: SpecSpan[] = [];
+      for (let d = 1; d <= 60; d++) {
+        rows.push({ id: `g${d}`, durationMs: d * 7, operation: d % 3 === 0 ? 'GET /x' : 'GET /y', status: d % 10 === 0 ? 'ERROR' : 'OK', attributes: d % 4 === 0 ? {} : { tier: d % 2 === 0 ? 'gold' : 'silver' } });
+      }
+      await seedSpans(rows);
+      const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
+      await engine.connect();
+      try {
+        for (const orderBy of ['count', 'errorRate', 'sumMs'] as const) {
+          const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }, { field: 'operation' as const }], orderBy, limit: 4 };
+          const native = await subject().aggregateSpans(params);
+          const buckets = await engine.aggregateSpans(params);
+          const shape = (r: typeof native) => r.groups.map((g) => [g.values, g.count, g.errorCount, g.sumMs]);
+          expect(shape(buckets), orderBy).toEqual(shape(native));
+          expect(buckets.totalGroups).toBe(native.totalGroups);
+          expect(buckets.percentiles).toBe('approximate');
+          buckets.groups.forEach((g, i) => {
+            expect(Math.abs(g.avgMs - native.groups[i].avgMs)).toBeLessThanOrEqual(0.01);
+            for (const key of ['p50Ms', 'p95Ms', 'p99Ms'] as const) {
+              expect(Math.abs(latencyBucketIndex(g[key]) - latencyBucketIndex(native.groups[i][key]))).toBeLessThanOrEqual(1);
+            }
+          });
+        }
+      } finally {
+        await engine.disconnect();
+      }
+    });
   });
 
   describe('mongodb session specifics', () => {

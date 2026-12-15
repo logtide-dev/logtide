@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Document } from 'mongodb';
 import {
   assembleOperationStats,
+  assembleSpanAggregate,
   bucketIndexExpr,
   buildSpanFilter,
   buildTraceFilter,
@@ -11,6 +12,7 @@ import {
   operationStatsPipeline,
   percentilesFromBuckets,
   routeAttributeFilters,
+  spanAggregatePipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -22,7 +24,7 @@ import {
 import { MongoDBEngine } from './mongodb-engine.js';
 import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
-import type { MetadataFilter, SpanQueryParams, StorageConfig, TraceQueryParams } from '../../core/types.js';
+import type { MetadataFilter, SpanAggregateParams, SpanQueryParams, StorageConfig, TraceQueryParams } from '../../core/types.js';
 
 const config: StorageConfig = { host: 'localhost', port: 27017, database: 'unused', username: '', password: '' };
 const PROJECT = '00000000-0000-0000-0000-000000000001';
@@ -31,6 +33,76 @@ const TO = new Date('2026-01-05T12:00:00Z');
 const spanBase: SpanQueryParams = { projectId: PROJECT, from: FROM, to: TO };
 const traceBase: TraceQueryParams = { projectId: PROJECT, from: FROM, to: TO };
 const equals = (key: string, value: string): MetadataFilter => ({ key, op: 'equals', value, include_missing: false });
+
+describe('spanAggregatePipeline', () => {
+  const agg = (groupBy: SpanAggregateParams['groupBy'], strategy: 'native' | 'buckets' = 'native', extra: Partial<SpanAggregateParams> = {}) =>
+    spanAggregatePipeline({ projectId: PROJECT, from: FROM, to: TO, groupBy: groupBy ?? [], orderBy: 'count', limit: 20, ...extra }, strategy);
+  const EVIL = "x'); DROP TABLE spans; --";
+  /** Every `$literal` replaced by a marker: what is left is the pipeline shape. */
+  const shape = (doc: unknown): string => JSON.stringify(doc, (k, v) => (k === '$literal' ? '<key>' : v));
+
+  it('an attribute key only travels as a $literal, the pipeline shape is the same for any key', () => {
+    const evil = agg([{ attribute: EVIL }]);
+    const plain = agg([{ attribute: 'route' }]);
+    expect(shape(evil.top)).not.toContain('DROP');
+    expect(JSON.stringify(evil.top)).toContain(JSON.stringify({ $literal: EVIL }));
+    expect(shape(evil.top)).toBe(shape(plain.top));
+    expect(shape(evil.total)).toBe(shape(plain.total));
+  });
+
+  it('native: groups, null flags before the values, limit; total counts up to 10,000 groups', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'resource.env' }], 'native', { orderBy: 'p95Ms', limit: 7 });
+    expect(top[0]).toEqual({ $match: buildSpanFilter({ projectId: PROJECT, from: FROM, to: TO }) });
+    expect(top[1].$group._id).toHaveProperty('g0');
+    expect(top[1].$group._id).toHaveProperty('g1');
+    expect(top[1].$group.p.$percentile.method).toBe('approximate');
+    expect(top[3]).toEqual({ $sort: { k: -1, n0: 1, '_id.g0': 1, n1: 1, '_id.g1': 1 } });
+    expect(top[4]).toEqual({ $limit: 7 });
+    expect(JSON.stringify(top)).toContain('resource_attributes');
+    expect(total!.slice(-2)).toEqual([{ $limit: 10_000 }, { $count: 'n' }]);
+  });
+
+  it('zero dimensions: one group of everything, no total pipeline', () => {
+    const { top, total } = agg([]);
+    expect(top[1].$group._id).toBeNull();
+    expect(total).toBeNull();
+  });
+
+  it('buckets: one row per group and latency bucket, nothing cut on the server', () => {
+    const { top, total } = agg([{ field: 'kind' }], 'buckets');
+    expect(top[1].$group._id).toHaveProperty('b');
+    expect(top.some((stage) => '$limit' in stage)).toBe(false);
+    expect(total).toBeNull();
+  });
+
+  it('assembles native rows', () => {
+    const rows = [
+      { _id: { g0: 'api' }, count: 4, errors: 2, sum: 950, avg: 237.5, p: [200, 480, 496] },
+      { _id: { g0: null }, count: 4, errors: 0, sum: 40, avg: 10, p: [10, 10, 10] },
+    ];
+    expect(assembleSpanAggregate(rows, [{ n: 5 }], 1, 'native', 'count', 20)).toEqual({
+      groups: [
+        { values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 },
+        { values: [null], count: 4, errorCount: 0, avgMs: 10, p50Ms: 10, p95Ms: 10, p99Ms: 10, sumMs: 40 },
+      ],
+      totalGroups: 5,
+      percentiles: 'approximate',
+    });
+  });
+
+  it('assembles bucket rows: percentiles from buckets, order, tie order with null last, limit and total', () => {
+    const b = (g0: string | null, bucket: number, n: number, min: number, max: number, errors = 0) =>
+      ({ _id: { g0, b: bucket }, n, errors, sum: n * min, min, max });
+    const rows = [b('x', 3, 2, 3, 4), b(null, 3, 2, 3, 3), b('a', 3, 2, 4, 4, 1), b('z', 3, 1, 5, 5)];
+    const out = assembleSpanAggregate(rows, null, 1, 'buckets', 'count', 2);
+    expect(out.groups.map((g) => g.values)).toEqual([['a'], ['x']]);
+    expect(out.totalGroups).toBe(4);
+    expect(out.percentiles).toBe('approximate');
+    expect(out.groups[0]).toMatchObject({ count: 2, errorCount: 1, p50Ms: 4 });
+    const byErrors = assembleSpanAggregate(rows, null, 1, 'buckets', 'errorRate', 20);
+    expect(byErrors.groups.map((g) => g.values[0])).toEqual(['a', 'x', 'z', null]);
+  });
+});
 
 describe('buildSpanFilter', () => {
   it('duration filters merge on duration_ms and time stays the range field', () => {

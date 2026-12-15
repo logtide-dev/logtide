@@ -40,6 +40,8 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanAggregateParams,
+  SpanAggregateResult,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -99,6 +101,7 @@ import {
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
   normalizeTraceVolumeParams,
+  normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
@@ -118,6 +121,8 @@ import {
   latencyHistogramSql,
   operationStatRows,
   operationStatsSql,
+  spanAggregateSql,
+  assembleSpanAggregate,
   spanOrderSql,
   spanTimeseriesSql,
   traceFacetSql,
@@ -126,6 +131,7 @@ import {
   type EntryMode,
   type TraceFacetKind,
   type OperationStatRow,
+  type SpanAggregateRow,
 } from './apm-queries.js';
 
 const { Pool } = pg;
@@ -806,7 +812,7 @@ export class TimescaleEngine extends StorageEngine {
    * parameter, so neither the pool default nor other queries are affected.
    * A statement timeout rejects with QueryTimeoutError.
    */
-  protected async runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
+  private async runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     const client = await this.getPool().connect();
     try {
@@ -1106,6 +1112,24 @@ export class TimescaleEngine extends StorageEngine {
       services: services.map((r) => ({ value: String(r.value), count: Number(r.n) })),
       operations: operations.map((r) => ({ value: String(r.value), count: Number(r.n) })),
     };
+  }
+
+  /**
+   * Top groups and the group count run in parallel, each on its own client
+   * under the analytics time limit (runTimed); filters on `time`.
+   */
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    const normalized = normalizeSpanAggregateParams(params);
+    const { top, total } = spanAggregateSql(this.schema, normalized);
+    const [topRows, totalRows] = await Promise.all([
+      this.runTimed(top.query as string, top.parameters ?? []),
+      total ? this.runTimed(total.query as string, total.parameters ?? []) : Promise.resolve(null),
+    ]);
+    return assembleSpanAggregate(
+      topRows.rows as SpanAggregateRow[],
+      totalRows ? (totalRows.rows as { n: number }[]) : null,
+      normalized.groupBy.length,
+    );
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

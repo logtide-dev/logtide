@@ -7,17 +7,22 @@
 // column names from fixed allowlists.
 
 import type { NativeQuery } from '../../core/query-translator.js';
-import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
+import type { SpanAggregateScope } from '../../core/normalize.js';
+import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP } from '../../core/constants.js';
 import type {
   MetadataFilter,
   OperationStat,
+  SpanAggregateGroup,
+  SpanAggregateOrderBy,
+  SpanAggregateResult,
+  SpanGroupField,
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
   TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
-import { compileJsonFilters } from './json-path.js';
+import { bindJsonKey, compileJsonFilters } from './json-path.js';
 
 export interface SqlConditions {
   conditions: string[];
@@ -91,6 +96,132 @@ export function buildSpanConditions(params: SpanQueryParams, startIdx: number): 
   if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}::float8`);
   pushAttributeFilters(out, params.attributeFilters, '');
   return out;
+}
+
+// ----------------------------------------------------------------------------
+// Span aggregate (span analytics 1.9)
+// ----------------------------------------------------------------------------
+
+/** Built-in group fields to their columns. */
+const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
+  service: 'service_name',
+  operation: 'operation_name',
+  kind: 'kind',
+  status: 'status_code',
+};
+
+const ERROR_COUNT_SQL = "COUNT(*) FILTER (WHERE status_code = 'ERROR')";
+
+/** Order key expressions of the top groups query (full aggregates: ORDER BY cannot use output aliases in expressions). */
+const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, string> = {
+  count: 'COUNT(*)',
+  errorCount: ERROR_COUNT_SQL,
+  errorRate: `(${ERROR_COUNT_SQL})::float8 / COUNT(*)`,
+  avgMs: 'AVG(duration_ms)',
+  p50Ms: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)',
+  p95Ms: 'percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)',
+  p99Ms: 'percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms)',
+  sumMs: 'SUM(duration_ms)',
+};
+
+/** The JSON column and key of an attribute dimension, routed like the attribute filters. */
+function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_attributes'; key: string } {
+  if (attribute.startsWith(RESOURCE_PREFIX) && attribute.length > RESOURCE_PREFIX.length) {
+    return { column: 'resource_attributes', key: attribute.slice(RESOURCE_PREFIX.length) };
+  }
+  return { column: 'attributes', key: attribute };
+}
+
+
+/**
+ * The inner select of the span aggregate: one row per matching span with
+ * its group values `g0`, `g1` (scalar text of an attribute, NULL when it has
+ * none) plus `status_code` and `duration_ms`. Attribute keys are bound
+ * through bindJsonKey after the span conditions.
+ */
+function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: string; values: unknown[]; nextIdx: number; dims: string[] } {
+  const { conditions, values, nextIdx } = buildSpanConditions(params, 1);
+  let idx = nextIdx;
+  const selects: string[] = [];
+  const dims: string[] = [];
+  params.groupBy.forEach((dim, i) => {
+    let expr: string;
+    if ('field' in dim) {
+      expr = SPAN_GROUP_COLUMNS[dim.field];
+    } else {
+      const { column, key } = routeGroupKey(dim.attribute);
+      const bound = bindJsonKey(column, key, idx);
+      values.push(...bound.values);
+      idx = bound.nextIdx;
+      expr = bound.key.text;
+    }
+    selects.push(`${expr} AS g${i}`);
+    dims.push(`g${i}`);
+  });
+  const sql =
+    `SELECT ${[...selects, 'status_code', 'duration_ms'].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
+  return { sql, values, nextIdx: idx, dims };
+}
+
+/**
+ * aggregateSpans as two queries over the same bound conditions: `top`, the
+ * groups ordered by the measure descending then the group values in byte
+ * order (`COLLATE "C"`) with NULL last, cut to `limit`, exact
+ * `percentile_cont` percentiles; `total`, the number of distinct groups up
+ * to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without dimensions: the top query
+ * returns the one group, or none when no span matches, through HAVING).
+ */
+export function spanAggregateSql(schema: string, params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
+  const source = spanGroupSource(schema, params);
+  const groupBy = source.dims.length > 0 ? ` GROUP BY ${source.dims.join(', ')}` : '';
+  const order = [
+    `${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`,
+    ...source.dims.map((d) => `${d} COLLATE "C" ASC NULLS LAST`),
+  ].join(', ');
+  const top: NativeQuery = {
+    query:
+      `SELECT ${[...source.dims, ''].join(', ')}COUNT(*)::bigint AS cnt, (${ERROR_COUNT_SQL})::bigint AS error_count,` +
+      ' AVG(duration_ms)::float8 AS avg_ms, SUM(duration_ms)::float8 AS sum_ms,' +
+      ' percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p' +
+      ` FROM (${source.sql}) s${groupBy} HAVING COUNT(*) > 0 ORDER BY ${order} LIMIT $${source.nextIdx}`,
+    parameters: [...source.values, params.limit],
+  };
+  if (source.dims.length === 0) return { top, total: null };
+  const total: NativeQuery = {
+    query:
+      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${source.sql}) s${groupBy} LIMIT $${source.nextIdx}) t`,
+    parameters: [...source.values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
+  };
+  return { top, total };
+}
+
+export interface SpanAggregateRow {
+  [group: `g${number}`]: string | null;
+  cnt: number | string;
+  error_count: number | string;
+  avg_ms: number | string;
+  sum_ms: number | string;
+  /** float8[] of p50, p95, p99. */
+  p: (number | string)[];
+}
+
+/** spanAggregateSql rows to the contract shape (percentiles are exact). */
+export function assembleSpanAggregate(rows: SpanAggregateRow[], totalRows: { n: number | string }[] | null, dimCount: number): SpanAggregateResult {
+  const groups: SpanAggregateGroup[] = rows.map((row) => ({
+    values: Array.from({ length: dimCount }, (_, i) => {
+      const v = row[`g${i}`];
+      return v === null || v === undefined ? null : String(v);
+    }),
+    count: Number(row.cnt),
+    errorCount: Number(row.error_count),
+    avgMs: Number(row.avg_ms),
+    p50Ms: Number(row.p[0]),
+    p95Ms: Number(row.p[1]),
+    p99Ms: Number(row.p[2]),
+    sumMs: Number(row.sum_ms),
+  }));
+  const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
+  return { groups, totalGroups, percentiles: 'exact' };
 }
 
 /** Span sort keys to SQL; text columns sort in byte order (S6). */
