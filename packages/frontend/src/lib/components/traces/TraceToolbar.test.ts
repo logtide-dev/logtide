@@ -134,12 +134,20 @@ describe('TraceToolbar', () => {
     expect(state.window.from).toBe(0);
   });
 
-  it('shows Color by only in the flame view and hides tree buttons in stats', async () => {
+  it('shows Color by only in the flame view and the tree buttons only in the waterfall', async () => {
     const state = setup();
     expect(screen.queryByRole('combobox', { name: 'Color by' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Errors only' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand all' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Collapse all' })).toBeInTheDocument();
     state.view = 'flame';
     expect(await screen.findByRole('combobox', { name: 'Color by' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Expand all' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Errors only' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Expand all' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Collapse all' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Critical path' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Next error/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Fit/ })).toBeInTheDocument();
     state.view = 'stats';
     await Promise.resolve();
     expect(await screen.findByRole('combobox', { name: 'Dock' })).toBeInTheDocument();

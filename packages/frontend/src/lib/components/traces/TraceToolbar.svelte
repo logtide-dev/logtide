@@ -68,15 +68,20 @@
     <Button variant="outline" size="sm" class={chip} aria-pressed={view.criticalPathOn} onclick={() => (view.criticalPathOn = !view.criticalPathOn)}>
       Critical path
     </Button>
-    <Button variant="outline" size="sm" class={chip} aria-pressed={view.errorsOnly} onclick={() => (view.errorsOnly = !view.errorsOnly)}>
-      Errors only
-    </Button>
+    {#if view.view === 'waterfall'}
+      <Button variant="outline" size="sm" class={chip} aria-pressed={view.errorsOnly} onclick={() => (view.errorsOnly = !view.errorsOnly)}>
+        Errors only
+      </Button>
+    {/if}
     <Button variant="outline" size="sm" class={chip} disabled={view.errorIds.length === 0} onclick={() => view.nextError()}>
       Next error
       <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px] text-muted-foreground">N</kbd>
     </Button>
-    <Button variant="outline" size="sm" class={chip} onclick={() => view.expandAll()}>Expand all</Button>
-    <Button variant="outline" size="sm" class={chip} onclick={() => view.collapseAll()}>Collapse all</Button>
+    <!-- The flame graph draws every span whatever the tree state, so these only exist for the waterfall. -->
+    {#if view.view === 'waterfall'}
+      <Button variant="outline" size="sm" class={chip} onclick={() => view.expandAll()}>Expand all</Button>
+      <Button variant="outline" size="sm" class={chip} onclick={() => view.collapseAll()}>Collapse all</Button>
+    {/if}
   {/if}
 
   <div class="ml-auto flex items-center gap-2">
