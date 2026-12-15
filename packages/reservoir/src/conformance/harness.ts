@@ -33,6 +33,7 @@ import { describeTraceUpsertConformance } from './suites/trace-upserts.js';
 import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
+import { describeSpanFiltersConformance } from './suites/span-filters.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -279,5 +280,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanScopeConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
+    describeSpanFiltersConformance(ctx);
   });
 }

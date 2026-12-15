@@ -667,8 +667,13 @@ export class ReferenceEngine {
     return structuredClone(opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows);
   }
 
-  async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
-    if ('operation' in params) throw new Error('querySpans: the client maps operation to operationName before the engine');
+  /**
+   * The spans matching every span filter (sort and paging aside), shared by
+   * querySpans and the span analytics methods: `time` in range, project,
+   * organization, trace, service, operation, kind, status, inclusive
+   * duration bounds and attribute filters.
+   */
+  private matchSpans(params: SpanQueryParams): SpanRecord[] {
     const projects = asList(params.projectId);
     const orgs = asList(params.organizationId);
     const traces = asList(params.traceId);
@@ -676,7 +681,7 @@ export class ReferenceEngine {
     const operations = asList(params.operationName);
     const kinds = asList(params.kind);
     const statuses = asList(params.statusCode);
-    const rows = this.spans.filter((s) =>
+    return this.spans.filter((s) =>
       (!projects || projects.includes(s.projectId))
       && (!orgs || (s.organizationId !== undefined && orgs.includes(s.organizationId)))
       && inRange(s.time.getTime(), params)
@@ -685,7 +690,14 @@ export class ReferenceEngine {
       && (!operations || operations.includes(s.operationName))
       && (!kinds || (s.kind !== undefined && kinds.includes(s.kind)))
       && (!statuses || (s.statusCode !== undefined && statuses.includes(s.statusCode)))
+      && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
+      && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
       && spanFiltersMatch(s, params.attributeFilters));
+  }
+
+  async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
+    if ('operation' in params) throw new Error('querySpans: the client maps operation to operationName before the engine');
+    const rows = this.matchSpans(params);
     const key = SPAN_SORT_KEYS[params.sortBy ?? 'start_time'] ?? SPAN_SORT_KEYS.start_time;
     const dir = params.sortOrder === 'desc' ? -1 : 1;
     rows.sort((a, b) => dir * compareValues(key(a), key(b)) || compareByteOrder(a.spanId, b.spanId));

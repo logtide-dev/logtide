@@ -377,6 +377,10 @@ export interface SpanQueryParams {
    * rest of the key instead.
    */
   attributeFilters?: MetadataFilter[];
+  /** Inclusive lower bound of `durationMs`, in milliseconds. */
+  minDurationMs?: number;
+  /** Inclusive upper bound of `durationMs`, in milliseconds. */
+  maxDurationMs?: number;
   from: Date;
   to: Date;
   fromExclusive?: boolean;
@@ -387,6 +391,17 @@ export interface SpanQueryParams {
   sortBy?: SpanSortBy;
   sortOrder?: 'asc' | 'desc';
 }
+
+/**
+ * The span filters shared by the span analytics methods (aggregate, heatmap
+ * and the like): spans of the projects whose `time` lies in `[from, to]`
+ * (both inclusive). No `organizationId` on purpose: span analytics are
+ * scoped by project only.
+ */
+export type SpanFilterParams = Pick<
+  SpanQueryParams,
+  'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs'
+> & { projectId: string | string[]; from: Date; to: Date };
 
 /** Result of a span query */
 export interface SpanQueryResult {

@@ -51,6 +51,7 @@ export type {
   ServiceHealthStat,
   SpanTimeseriesParams,
   SpanTimeseriesBucket,
+  SpanFilterParams,
   DeleteSpansByTimeRangeParams,
   MetricType,
   HistogramData,
@@ -133,7 +134,11 @@ export {
   LATENCY_HISTOGRAM_BOUNDS_MS,
   SESSIONS_MAX_LIMIT,
   ANALYTICS_TIMEOUT_MS,
+  SPAN_ANALYTICS_MAX_RANGE_MS,
+  SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
+  SPAN_ANALYTICS_MAX_BUCKETS,
 } from './core/constants.js';
+export { normalizeSpanFilterParams } from './core/normalize.js';
 export {
   histogramBucketStarts,
   zeroFillHistogram,

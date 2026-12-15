@@ -52,3 +52,10 @@ export const SESSIONS_MAX_LIMIT = 200;
  * the backend's production Timescale `statement_timeout`.
  */
 export const ANALYTICS_TIMEOUT_MS = 30_000;
+
+/** Longest `[from, to]` of a span analytics read (31 days). */
+export const SPAN_ANALYTICS_MAX_RANGE_MS = 31 * 86_400_000;
+/** Longest `[from, to]` of a span analytics read grouped by an attribute (7 days). */
+export const SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS = 7 * 86_400_000;
+/** Most time buckets one span analytics read may span. */
+export const SPAN_ANALYTICS_MAX_BUCKETS = 1000;

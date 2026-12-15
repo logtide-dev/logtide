@@ -19,6 +19,7 @@ import {
   OPERATION_STATS_MAX_LIMIT,
   OPERATION_EXACT_MAX_LENGTH,
   SESSIONS_MAX_LIMIT,
+  SPAN_ANALYTICS_MAX_RANGE_MS,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
   TRACE_FACETS_DEFAULT_LIMIT,
@@ -33,6 +34,7 @@ import type {
   LogFacetsParams,
   DiscoverMetadataKeysParams,
   OperationStatsParams,
+  SpanFilterParams,
   SpanKind,
   SpanQueryParams,
   SpanSortBy,
@@ -278,6 +280,69 @@ export function normalizeSpanQueryParams<T extends SpanQueryParams>(params: T): 
     if (!SPAN_SORTS.has(out.sortBy)) throw new RangeError(`Unknown span sortBy ${String(out.sortBy)}`);
     if (out.sortBy === 'duration') out.sortBy = 'duration_ms';
   }
+  checkDurationBounds(out.minDurationMs, out.maxDurationMs);
+  return out as T;
+}
+
+/** `minDurationMs` / `maxDurationMs`, when set, are finite numbers >= 0 with min <= max. */
+function checkDurationBounds(min: unknown, max: unknown): void {
+  for (const [name, value] of [['minDurationMs', min], ['maxDurationMs', max]] as const) {
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new RangeError(`${name} must be a finite number of milliseconds >= 0 (got ${String(value)})`);
+    }
+  }
+  if (typeof min === 'number' && typeof max === 'number' && min > max) {
+    throw new RangeError(`minDurationMs must not be above maxDurationMs (${fmt(min)} > ${fmt(max)})`);
+  }
+}
+
+/** Drops `undefined`, `''` and `[]`; a list must hold strings only and is copied. */
+function normalizeNameFilter<T extends string>(value: T | T[] | undefined, name: string): T | T[] | undefined {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value)) {
+    if (value.some((v) => typeof v !== 'string')) throw new RangeError(`${name} must be a string or a list of strings`);
+    return value.length === 0 ? undefined : [...value];
+  }
+  if (typeof value !== 'string') throw new RangeError(`${name} must be a string or a list of strings`);
+  return value === '' ? undefined : value;
+}
+
+/**
+ * The span filters of every span analytics method: a valid range of at
+ * most SPAN_ANALYTICS_MAX_RANGE_MS, at least one project, known span kinds,
+ * duration bounds (finite, >= 0, min <= max); empty name filters and empty
+ * attribute filter lists are dropped, lists are copied. Never mutates its
+ * input.
+ */
+export function normalizeSpanFilterParams<T extends SpanFilterParams>(params: T): T {
+  assertTimeRange(params.from, params.to);
+  const span = params.to.getTime() - params.from.getTime();
+  if (span > SPAN_ANALYTICS_MAX_RANGE_MS) {
+    throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_MAX_RANGE_MS / 86_400_000)} days`);
+  }
+  const out: SpanFilterParams = { ...params };
+  const projects = Array.isArray(out.projectId) ? out.projectId : [out.projectId];
+  if (projects.length === 0 || projects.some((p) => typeof p !== 'string' || p === '')) {
+    throw new RangeError('projectId must name at least one project');
+  }
+  if (Array.isArray(out.projectId)) out.projectId = [...out.projectId];
+
+  for (const key of ['serviceName', 'operationName', 'statusCode'] as const) {
+    const value = normalizeNameFilter(out[key] as string | string[] | undefined, key);
+    if (value === undefined) delete out[key];
+    else (out as Record<string, unknown>)[key] = value;
+  }
+  const kind = normalizeNameFilter(out.kind, 'kind');
+  if (kind === undefined) delete out.kind;
+  else out.kind = Array.isArray(kind) ? checkKinds(kind, 'kind') : checkKinds([kind], 'kind')[0];
+
+  if (out.attributeFilters !== undefined) {
+    if (!Array.isArray(out.attributeFilters)) throw new RangeError('attributeFilters must be a list');
+    if (out.attributeFilters.length === 0) delete out.attributeFilters;
+    else out.attributeFilters = [...out.attributeFilters];
+  }
+  checkDurationBounds(out.minDurationMs, out.maxDurationMs);
   return out as T;
 }
 

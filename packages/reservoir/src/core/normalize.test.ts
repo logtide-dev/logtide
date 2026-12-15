@@ -13,7 +13,9 @@ import {
   normalizeTraceVolumeParams,
   traceFacetScopes,
   normalizeListSessionsParams,
+  normalizeSpanFilterParams,
 } from './normalize.js';
+import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
 import type { TextQuery } from './types.js';
 
@@ -311,6 +313,75 @@ it('exports the legacy conversion from the package index', async () => {
   const r = await import('../index.js');
   expect(r.legacySearchToTextQuery('a b')).toEqual({ all: [w('a'), w('b')], anyOf: [], none: [] });
   expect(r.isEmptyTextQuery({ all: [], anyOf: [], none: [] })).toBe(true);
+});
+
+describe('normalizeSpanFilterParams', () => {
+  const DAY = 86_400_000;
+  const sf = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+
+  it('keeps valid duration bounds, including equal ones and zero', () => {
+    expect(normalizeSpanFilterParams({ ...sf, minDurationMs: 0, maxDurationMs: 0 })).toMatchObject({ minDurationMs: 0, maxDurationMs: 0 });
+    expect(normalizeSpanFilterParams({ ...sf, minDurationMs: 12.5 })).toMatchObject({ minDurationMs: 12.5 });
+  });
+
+  it.each([
+    ['minDurationMs', -1],
+    ['minDurationMs', NaN],
+    ['minDurationMs', Infinity],
+    ['minDurationMs', '5'],
+    ['maxDurationMs', -1],
+    ['maxDurationMs', NaN],
+    ['maxDurationMs', Infinity],
+    ['maxDurationMs', '5'],
+  ])('%s %j throws RangeError', (key, value) => {
+    expect(() => normalizeSpanFilterParams({ ...sf, [key]: value } as never)).toThrow(RangeError);
+  });
+
+  it('min above max throws RangeError', () => {
+    expect(() => normalizeSpanFilterParams({ ...sf, minDurationMs: 101, maxDurationMs: 100 })).toThrow(RangeError);
+  });
+
+  it('from after to throws RangeError', () => {
+    expect(() => normalizeSpanFilterParams({ ...sf, from: new Date(2), to: new Date(1) })).toThrow(RangeError);
+  });
+
+  it('a range over 31 days throws RangeError naming the cap; exactly 31 days passes', () => {
+    expect(() => normalizeSpanFilterParams({ ...sf, to: new Date(32 * DAY) })).toThrow(RangeError);
+    expect(() => normalizeSpanFilterParams({ ...sf, to: new Date(32 * DAY) })).toThrow(/31 days/);
+    expect(() => normalizeSpanFilterParams({ ...sf, to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS) })).not.toThrow();
+  });
+
+  it('drops an empty serviceName list, an empty string and empty attribute filters', () => {
+    const out = normalizeSpanFilterParams({ ...sf, serviceName: [], attributeFilters: [] });
+    expect(out).not.toHaveProperty('serviceName');
+    expect(out).not.toHaveProperty('attributeFilters');
+    expect(normalizeSpanFilterParams({ ...sf, serviceName: '' })).not.toHaveProperty('serviceName');
+    expect(normalizeSpanFilterParams({ ...sf, operationName: [] })).not.toHaveProperty('operationName');
+  });
+
+  it('copies lists and never mutates its input', () => {
+    const input = { ...sf, serviceName: ['api'] };
+    const out = normalizeSpanFilterParams(input);
+    expect(out).not.toBe(input);
+    expect(out.serviceName).toEqual(['api']);
+    expect(out.serviceName).not.toBe(input.serviceName);
+  });
+
+  it('exports the limits', () => {
+    expect(SPAN_ANALYTICS_MAX_RANGE_MS).toBe(31 * DAY);
+    expect(SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS).toBe(7 * DAY);
+    expect(SPAN_ANALYTICS_MAX_BUCKETS).toBe(1000);
+  });
+});
+
+describe('normalizeSpanQueryParams duration bounds', () => {
+  it('validates the duration fields but does not apply the 31 day cap', () => {
+    expect(() => normalizeSpanQueryParams({ ...base, minDurationMs: -1 })).toThrow(RangeError);
+    expect(() => normalizeSpanQueryParams({ ...base, maxDurationMs: NaN })).toThrow(RangeError);
+    expect(() => normalizeSpanQueryParams({ ...base, minDurationMs: 5, maxDurationMs: 4 })).toThrow(RangeError);
+    expect(() => normalizeSpanQueryParams({ ...base, to: new Date(40 * 86_400_000), minDurationMs: 5 })).not.toThrow();
+    expect(normalizeSpanQueryParams({ ...base, minDurationMs: 5, maxDurationMs: 5 })).toMatchObject({ minDurationMs: 5, maxDurationMs: 5 });
+  });
 });
 
 describe('normalizeSpanTimeseriesParams', () => {

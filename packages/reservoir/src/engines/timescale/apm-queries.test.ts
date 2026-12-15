@@ -37,6 +37,14 @@ describe('buildSpanConditions', () => {
     expect(r.nextIdx).toBe(8);
   });
 
+  it('duration filters are bound parameters and time stays the range column', () => {
+    const r = buildSpanConditions({ projectId: 'p1', from, to, minDurationMs: 12.5, maxDurationMs: 300 }, 1);
+    expect(r.conditions).toEqual(['time >= $1', 'time <= $2', 'project_id = ANY($3)', 'duration_ms >= $4::float8', 'duration_ms <= $5::float8']);
+    expect(r.values).toEqual([from, to, ['p1'], 12.5, 300]);
+    expect(r.conditions.join(' ')).not.toContain('start_time');
+    expect(r.nextIdx).toBe(6);
+  });
+
   it('exclusive bounds', () => {
     const r = buildSpanConditions({ from, to, fromExclusive: true, toExclusive: true }, 1);
     expect(r.conditions).toEqual(['time > $1', 'time < $2']);

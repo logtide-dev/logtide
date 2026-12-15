@@ -58,7 +58,11 @@ function attributeClauses(filters: MetadataFilter[] | undefined): Document[] {
   return [...compileJsonFilters(attributes, 'attributes'), ...compileJsonFilters(resource, 'resource_attributes')];
 }
 
-/** Span filter: project, window, typed filters, operation and attribute filters (every clause ANDs). */
+/**
+ * Span filter of querySpans and the span analytics reads: project, window on
+ * `time`, typed filters, operation, inclusive duration bounds and attribute
+ * filters (every clause ANDs).
+ */
 export function buildSpanFilter(params: SpanQueryParams): Document {
   const filter: Document = {};
   const and: Document[] = [];
@@ -80,6 +84,12 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
   }
   if (params.kind) filter.kind = eqOrIn(list(params.kind));
   if (params.statusCode) filter.status_code = eqOrIn(list(params.statusCode));
+  if (params.minDurationMs !== undefined || params.maxDurationMs !== undefined) {
+    const duration: Document = {};
+    if (params.minDurationMs !== undefined) duration.$gte = params.minDurationMs;
+    if (params.maxDurationMs !== undefined) duration.$lte = params.maxDurationMs;
+    filter.duration_ms = duration;
+  }
 
   and.push(...attributeClauses(params.attributeFilters));
   if (and.length > 0) filter.$and = and;

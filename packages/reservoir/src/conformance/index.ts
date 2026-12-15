@@ -64,6 +64,7 @@ export { describeTraceUpsertConformance } from './suites/trace-upserts.js';
 export { describeSpanScopeConformance } from './suites/span-scope.js';
 export { describeTraceFacetsConformance } from './suites/trace-facets.js';
 export { describeTraceVolumeConformance } from './suites/trace-volume.js';
+export { describeSpanFiltersConformance } from './suites/span-filters.js';
 export { describeSessionsConformance } from './suites/sessions.js';
 export { describeMetadataPathConformance, METADATA_PATH_CASES } from './suites/metadata-paths.js';
 export { describeTopValuesConformance } from './suites/top-values.js';

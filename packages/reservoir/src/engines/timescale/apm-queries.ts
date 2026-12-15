@@ -64,9 +64,10 @@ function pushAttributeFilters(out: SqlConditions, filters: MetadataFilter[] | un
 }
 
 /**
- * WHERE conditions of querySpans (count and page share them): time range,
- * project, trace, service, operation (`operationName` list and the
- * `operation` alias, AND when both are set), kind, status and attribute
+ * WHERE conditions of querySpans and the span analytics reads (count and
+ * page share them): time range on `time` (chunk exclusion), project, trace,
+ * service, operation (`operationName` list and the `operation` alias, AND
+ * when both are set), kind, status, inclusive duration bounds and attribute
  * filters (S12).
  */
 export function buildSpanConditions(params: SpanQueryParams, startIdx: number): SqlConditions {
@@ -85,6 +86,9 @@ export function buildSpanConditions(params: SpanQueryParams, startIdx: number): 
   if (params.operation !== undefined) out.conditions.push(`operation_name = ${bind(params.operation)}`);
   if (params.kind) out.conditions.push(`kind = ANY(${bind(asList(params.kind))})`);
   if (params.statusCode) out.conditions.push(`status_code = ANY(${bind(asList(params.statusCode))})`);
+  // duration_ms is an integer column and a bound may be fractional: compare as float8.
+  if (params.minDurationMs !== undefined) out.conditions.push(`duration_ms >= ${bind(params.minDurationMs)}::float8`);
+  if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}::float8`);
   pushAttributeFilters(out, params.attributeFilters, '');
   return out;
 }

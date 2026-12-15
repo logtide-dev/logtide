@@ -33,6 +33,16 @@ const traceBase: TraceQueryParams = { projectId: PROJECT, from: FROM, to: TO };
 const equals = (key: string, value: string): MetadataFilter => ({ key, op: 'equals', value, include_missing: false });
 
 describe('buildSpanFilter', () => {
+  it('duration filters merge on duration_ms and time stays the range field', () => {
+    const filter = buildSpanFilter({ ...spanBase, minDurationMs: 12.5, maxDurationMs: 300 });
+    expect(filter.duration_ms).toEqual({ $gte: 12.5, $lte: 300 });
+    expect(filter.time).toEqual({ $gte: FROM, $lte: TO });
+    expect(filter).not.toHaveProperty('start_time');
+    expect(buildSpanFilter({ ...spanBase, minDurationMs: 0 }).duration_ms).toEqual({ $gte: 0 });
+    expect(buildSpanFilter({ ...spanBase, maxDurationMs: 5 }).duration_ms).toEqual({ $lte: 5 });
+    expect(buildSpanFilter(spanBase)).not.toHaveProperty('duration_ms');
+  });
+
   it('operation and legacy operationName both filter operation_name', () => {
     expect(buildSpanFilter({ ...spanBase, operationName: 'GET /x' }).operation_name).toBe('GET /x');
     expect(buildSpanFilter({ ...spanBase, operationName: ['GET /x', 'POST /y'] }).operation_name).toEqual({ $in: ['GET /x', 'POST /y'] });

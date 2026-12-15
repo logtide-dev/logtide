@@ -60,9 +60,11 @@ function attributePredicates(
 }
 
 /**
- * WHERE predicates of querySpans (ANDed): time range, project, trace,
- * service, kind and status as before, plus `operationName` (one or a list),
- * the `operation` alias (ANDed when both are set) and attribute filters.
+ * WHERE predicates of querySpans and the span analytics reads (ANDed): time
+ * range on `time` (daily partition pruning), project, trace, service, kind
+ * and status as before, plus `operationName` (one or a list), the
+ * `operation` alias (ANDed when both are set), inclusive duration bounds and
+ * attribute filters.
  */
 export function buildSpanConditions(params: SpanQueryParams, queryParams: Record<string, unknown>): string[] {
   const conditions: string[] = [];
@@ -98,6 +100,15 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
   if (params.statusCode) {
     conditions.push('status_code IN {p_sc:Array(String)}');
     queryParams.p_sc = asList(params.statusCode);
+  }
+  // duration_ms is an integer column and a bound may be fractional: Float64 parameters.
+  if (params.minDurationMs !== undefined) {
+    conditions.push('duration_ms >= {p_smin:Float64}');
+    queryParams.p_smin = params.minDurationMs;
+  }
+  if (params.maxDurationMs !== undefined) {
+    conditions.push('duration_ms <= {p_smax:Float64}');
+    queryParams.p_smax = params.maxDurationMs;
   }
   conditions.push(...attributePredicates(params.attributeFilters, queryParams, { attributes: 'p_af', resource: 'p_rf' }));
   return conditions;

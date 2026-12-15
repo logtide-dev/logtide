@@ -56,6 +56,17 @@ describe('clickhouse span conditions', () => {
     expect(single.p_ops).toEqual(['GET /a']);
   });
 
+  it('duration filters are Float64 parameters and time stays the range column', () => {
+    const qp: Record<string, unknown> = {};
+    const conditions = buildSpanConditions({ ...spanBase, minDurationMs: 12.5, maxDurationMs: 300 }, qp);
+    expect(conditions).toContain('duration_ms >= {p_smin:Float64}');
+    expect(conditions).toContain('duration_ms <= {p_smax:Float64}');
+    expect(qp).toMatchObject({ p_smin: 12.5, p_smax: 300 });
+    expect(conditions[0]).toBe('time >= {p_from:DateTime64(3)}');
+    expect(conditions.join(' ')).not.toContain('start_time');
+    expect(conditions.join(' ')).not.toContain('12.5');
+  });
+
   it('keeps the project, time and existing filters', () => {
     const qp: Record<string, unknown> = {};
     const conditions = buildSpanConditions({ ...spanBase, toExclusive: true, serviceName: 'api', kind: ['SERVER'], statusCode: 'ERROR', traceId: 't1' }, qp);
