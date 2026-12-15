@@ -24,9 +24,11 @@
     logsHref: string;
     /** The page's "vs same operation" helper, shared with the span panel; the header makes its own without it. */
     buckets?: ReturnType<typeof createOperationBuckets>;
+    /** Inside the peek sheet: no back button and no breadcrumb, the sheet owns the way out. */
+    embedded?: boolean;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref, buckets }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, buckets, embedded = false }: Props = $props();
 
   const ownBuckets = createOperationBuckets(
     () => projectId,
@@ -64,6 +66,7 @@
 </script>
 
 <header class="border-b px-4 pb-3 pt-3.5" data-testid="trace-header">
+  {#if !embedded}
   <div class="mb-1.5 flex items-center gap-2">
     <IconTip label="Back to traces">
       {#snippet trigger({ props })}
@@ -78,6 +81,7 @@
       <span class="break-all font-mono">{trace.trace_id}</span>
     </nav>
   </div>
+  {/if}
 
   <div class="flex flex-wrap items-center gap-2">
     {#each badges as badge (badge.title)}

@@ -1,0 +1,110 @@
+<script lang="ts">
+  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import X from '@lucide/svelte/icons/x';
+  import Button from '$lib/components/ui/button/button.svelte';
+  import * as Sheet from '$lib/components/ui/sheet';
+  import { isTypingTarget } from '$lib/utils/keyboard';
+  import TraceView from './TraceView.svelte';
+
+  interface Props {
+    /** The trace to peek at; the sheet is closed while null. */
+    traceId: string | null;
+    projectId: string;
+    onClose: () => void;
+    onOpenFull: () => void;
+    /** J / K hints of the header: 1 is the next trace, -1 the previous one. */
+    onStep: (delta: 1 | -1) => void;
+  }
+
+  let { traceId, projectId, onClose, onOpenFull, onStep }: Props = $props();
+
+  let sheetEl = $state<HTMLElement | null>(null);
+  // Fed by the embedded view; the span panel owns the first Escape while it is open.
+  let spanId = $state<string | null>(null);
+  // A new trace remounts the view with no span selected.
+  $effect(() => {
+    void traceId;
+    spanId = null;
+  });
+
+  const shortId = $derived(traceId && traceId.length > 8 ? traceId.slice(0, 8) : (traceId ?? ''));
+
+  /** An open popup (select list, menu, dialog) that owns the focus; the sheet itself is a dialog and does not count. */
+  function popupOpen(): boolean {
+    const popup = document.activeElement?.closest('[role="dialog"], [role="listbox"], [role="menu"]');
+    return !!popup && !(sheetEl && popup.contains(sheetEl));
+  }
+
+  // Window capture listener, registered when the sheet mounts: it runs before the span panel's own
+  // capture listener (mounted later), so a span panel that is open is left to close itself first.
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !traceId) return;
+    if (spanId !== null) return;
+    if (popupOpen()) return;
+    if (e.target instanceof HTMLElement && isTypingTarget(e)) return;
+    onClose();
+  }
+
+  function onOpenChange(open: boolean) {
+    if (!open) onClose();
+  }
+</script>
+
+<svelte:window onkeydowncapture={onKeydown} />
+
+<Sheet.Root open={traceId !== null} {onOpenChange}>
+  <Sheet.Content
+    bind:ref={sheetEl}
+    side="right"
+    modal={false}
+    data-testid="trace-peek-sheet"
+    style="width: 72vw"
+    class="max-w-none gap-0 p-0 sm:max-w-none"
+  >
+    <header class="flex items-center gap-2 border-b px-4 py-2.5">
+      <Sheet.Title class="font-mono text-sm font-semibold">{shortId}</Sheet.Title>
+      <Sheet.Description class="sr-only">Peek at the selected trace without leaving the list.</Sheet.Description>
+      <Button variant="outline" size="sm" onclick={onOpenFull}>
+        <ExternalLink class="size-4" aria-hidden="true" />
+        Open full page
+      </Button>
+      <div class="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded hover:text-foreground"
+          aria-label="Next trace"
+          onclick={() => onStep(1)}
+        >
+          <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">J</kbd>
+          next
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded hover:text-foreground"
+          aria-label="Previous trace"
+          onclick={() => onStep(-1)}
+        >
+          <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">K</kbd>
+          previous
+        </button>
+        <Button variant="ghost" size="icon" class="size-8" aria-label="Close trace peek" onclick={onClose}>
+          <X class="size-4" aria-hidden="true" />
+        </Button>
+      </div>
+    </header>
+
+    <div class="min-h-0 flex-1">
+      {#if traceId}
+        {#key traceId}
+          <TraceView
+            embedded
+            {traceId}
+            {projectId}
+            {onClose}
+            onSpanChange={(id) => (spanId = id)}
+          />
+        {/key}
+      {/if}
+    </div>
+  </Sheet.Content>
+</Sheet.Root>

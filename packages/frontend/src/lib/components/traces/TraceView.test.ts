@@ -538,3 +538,148 @@ describe('TraceView keyboard shortcuts', () => {
     await waitFor(() => expect(screen.queryByLabelText('Span details')).toBeNull());
   });
 });
+
+describe('TraceView embedded', () => {
+  const T0 = Date.parse('2026-10-22T10:00:00.000Z');
+
+  function tree() {
+    const root = makeSpan('root', 't1', 'checkout');
+    const child = {
+      ...makeSpan('kid', 't1', 'charge'),
+      parent_span_id: 'root',
+      start_time: new Date(T0 + 200).toISOString(),
+      end_time: new Date(T0 + 600).toISOString(),
+      duration_ms: 400,
+    };
+    api.getTrace.mockResolvedValueOnce(makeTrace('t1', 'checkout'));
+    api.getTraceSpans.mockResolvedValueOnce({ spans: [root, child], total: 2 });
+  }
+
+  it('renders the trace without the page header, breadcrumb or back button', async () => {
+    mockTrace('t1', 'checkout');
+    const titlesBefore = document.querySelectorAll('title').length;
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+    expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText('Breadcrumb')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Back to traces' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to traces' })).toBeNull();
+    expect(document.querySelectorAll('title')).toHaveLength(titlesBefore);
+    expect(screen.getByTestId('trace-header')).toBeInTheDocument();
+  });
+
+  it('keeps the standalone breadcrumb when the prop is absent', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.getByLabelText('Breadcrumb')).toBeInTheDocument();
+  });
+
+  it('never calls goto: selecting a span and changing the view leave the url alone', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    const tab = screen.getByRole('tab', { name: 'Flame graph' });
+    await fireEvent.mouseDown(tab);
+    await fireEvent.click(tab);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gotoMock).not.toHaveBeenCalled();
+  });
+
+  it('ignores ?span= and ?view= of the page url (the list uses view for a saved view id)', async () => {
+    at('?project=p1&view=0b0b0b0b-1111-4222-8333-444444444444&span=s-t1');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+    await screen.findAllByText('checkout');
+    expect(screen.queryByLabelText('Span details')).toBeNull();
+    expect(screen.getByTestId('waterfall-scroll')).toBeInTheDocument();
+    expect(gotoMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the inline not-available state for a 404, with no back button', async () => {
+    api.getTrace.mockRejectedValueOnce(new Error('Failed to fetch trace: Not Found'));
+    api.getTraceSpans.mockRejectedValueOnce(new Error('Failed to fetch trace spans: Not Found'));
+    render(TraceView, { traceId: 'gone', projectId: 'p1', embedded: true });
+    expect(await screen.findByText('This trace is no longer available')).toBeInTheDocument();
+    expect(screen.getByText('It may have been removed by retention.')).toBeInTheDocument();
+    expect(screen.queryByText('Trace not found')).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Back to traces' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to traces' })).toBeNull();
+  });
+
+  it('offers a Close action on the not-available state when onClose is given', async () => {
+    const onClose = vi.fn();
+    api.getTrace.mockResolvedValueOnce(null);
+    api.getTraceSpans.mockResolvedValueOnce(null);
+    render(TraceView, { traceId: 'gone', projectId: 'p1', embedded: true, onClose });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('onSpanChange reports the selected span id and null on close', async () => {
+    const onSpanChange = vi.fn();
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, onSpanChange });
+    await screen.findAllByText('checkout');
+    expect(onSpanChange).not.toHaveBeenCalled();
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await waitFor(() => expect(onSpanChange).toHaveBeenLastCalledWith('s-t1'));
+    await fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(onSpanChange).toHaveBeenLastCalledWith(null));
+    expect(onSpanChange).toHaveBeenCalledTimes(2);
+  });
+
+  describe('shortcuts', () => {
+    const tracesShortcuts = () => get(shortcutsStore.shortcuts).filter((s) => s.scope === 'traces');
+
+    beforeEach(() => shortcutsStore.install());
+    afterEach(() => shortcutsStore.uninstall());
+
+    it('registers no key the list page owns and leaves the active scope alone', async () => {
+      shortcutsStore.setScope('traces');
+      tree();
+      const { unmount } = render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+      await screen.findAllByText('checkout');
+      const combos = tracesShortcuts().map((s) => s.combo);
+      for (const owned of ['j', 'k', 'o', 'f', 'r', '/', 'e', 'shift+e']) expect(combos).not.toContain(owned);
+      expect(combos).toEqual(expect.arrayContaining(['n', 'c', 'w', 's']));
+      unmount();
+      expect(tracesShortcuts()).toEqual([]);
+    });
+
+    it('the footer lists only the registered keys', async () => {
+      tree();
+      render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+      await screen.findAllByText('checkout');
+      const shown = [...screen.getByTestId('trace-footer').querySelectorAll('kbd')].map((k) => k.textContent?.trim());
+      const registered = tracesShortcuts().map((s) => formatKey(s.combo));
+      expect(shown.filter((k) => k !== '?').sort()).toEqual([...registered].sort());
+    });
+
+    it('acts only while focus is inside the embedded view', async () => {
+      const root = makeSpan('root', 't1', 'checkout');
+      const bad = {
+        ...makeSpan('bad', 't1', 'charge'),
+        parent_span_id: 'root',
+        start_time: new Date(T0 + 200).toISOString(),
+        end_time: new Date(T0 + 600).toISOString(),
+        duration_ms: 400,
+        status_code: 'ERROR',
+      };
+      api.getTrace.mockResolvedValueOnce(makeTrace('t1', 'checkout'));
+      api.getTraceSpans.mockResolvedValueOnce({ spans: [root, bad], total: 2 });
+      render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+      await screen.findByTestId('waterfall-scroll');
+      const next = tracesShortcuts().find((s) => s.combo === 'n')!;
+      (document.activeElement as HTMLElement | null)?.blur();
+      next.action();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.queryByLabelText('Span details')).toBeNull();
+      const inside = screen.getByTestId('trace-view-embedded').querySelector<HTMLElement>('button')!;
+      inside.focus();
+      next.action();
+      expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    });
+  });
+});

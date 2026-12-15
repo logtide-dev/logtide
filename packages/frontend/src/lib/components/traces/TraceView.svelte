@@ -36,9 +36,23 @@
   interface Props {
     traceId: string;
     projectId: string;
+    /**
+     * Inside the peek sheet. Read once per mount: no page header, no title, no
+     * ?span= or ?view= read or write (span and view live in component state),
+     * no back button, its own scroll container, and none of the keys the list owns.
+     */
+    embedded?: boolean;
+    /** Embedded only: the selected span id, or null when the span panel closes. */
+    onSpanChange?: (spanId: string | null) => void;
+    /** Embedded only: shows a Close action on the not-available state. */
+    onClose?: () => void;
+    /** Embedded only: what the span panel's attribute filter does; nothing when omitted (the view never navigates). */
+    onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
   }
 
-  let { traceId, projectId }: Props = $props();
+  let { traceId, projectId, embedded: embeddedProp = false, onSpanChange, onClose, onFilterTraces }: Props = $props();
+  const embedded = untrack(() => embeddedProp);
+  let rootEl = $state<HTMLElement | null>(null);
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
@@ -56,6 +70,8 @@
   let urlReady = $state(false);
   // What this page last wrote, so a write is never judged against a url that has not caught up yet.
   let lastWritten: string | null = null;
+  // Embedded: what onSpanChange last heard, so only real changes are reported.
+  let lastEmitted: string | null = null;
 
   // Pins are stored per project and read once at creation: the state is rebuilt
   // whenever the project changes and never exists without a real project id.
@@ -70,11 +86,6 @@
         })
       : null,
   );
-
-  // Colours are per project: load the project's service list once, the state picks it up when it lands.
-  $effect(() => {
-    if (projectId) void serviceColors.ensure(projectId);
-  });
 
   // Colours are per project: load the project's service list once, the state picks it up when it lands.
   $effect(() => {
@@ -97,7 +108,9 @@
   // handler plus the span panel's own listener, so it is not registered here.
   const ZOOM_STEP = 1.5;
   const PAN_FRACTION = 0.2;
-  const SHORTCUT_PREFIX = 'trace-detail:';
+  const SHORTCUT_PREFIX = embedded ? 'trace-peek:' : 'trace-detail:';
+  // Keys the list page owns; the peek sheet sits over it, so none of them may be registered here.
+  const LIST_KEYS = new Set(['/', 'f', 'e', 'shift+e', 'j', 'k', 'o', 'r']);
 
   interface Binding {
     combo: string;
@@ -116,7 +129,7 @@
     vs.pan(direction * PAN_FRACTION * (vs.window.to - vs.window.from));
   };
 
-  const bindings: Binding[] = [
+  const allBindings: Binding[] = [
     {
       combo: '/',
       label: 'Search spans',
@@ -162,6 +175,8 @@
     },
   ];
 
+  const bindings = embedded ? allBindings.filter((b) => !LIST_KEYS.has(b.combo)) : allBindings;
+
   const HINT_ORDER: Array<[string, string]> = [
     ['search', 'search'],
     ['error', 'next / previous error'],
@@ -173,11 +188,18 @@
   ];
   const hints = HINT_ORDER.map(([group, text]) => {
     const of = bindings.filter((b) => b.group === group);
+    if (of.length === 0) return null;
     return { text, waterfallOnly: of.every((b) => b.waterfallOnly), keys: of.map((b) => formatKey(b.combo)) };
-  });
+  }).filter((h) => h !== null);
+
+  /** Embedded keys act only while focus is inside the sheet that holds this view. */
+  function focusInside(): boolean {
+    const holder = rootEl?.closest('[role="dialog"]') ?? rootEl;
+    return !!holder && holder.contains(document.activeElement);
+  }
 
   onMount(() => {
-    shortcutsStore.setScope('traces');
+    if (!embedded) shortcutsStore.setScope('traces');
     shortcutsStore.register(
       bindings.map((b) => ({
         id: SHORTCUT_PREFIX + b.combo,
@@ -185,7 +207,11 @@
         label: b.label,
         scope: 'traces' as const,
         category: b.category,
-        action: b.run,
+        action: embedded
+          ? () => {
+              if (focusInside()) b.run();
+            }
+          : b.run,
       })),
     );
   });
@@ -216,6 +242,7 @@
     total = 0;
     urlReady = false;
     lastWritten = null;
+    lastEmitted = null;
     viewState?.reset();
     if (!pid) return;
     try {
@@ -254,6 +281,10 @@
   function applyUrl() {
     const vs = viewState;
     if (!vs) return;
+    if (embedded) {
+      urlReady = true;
+      return;
+    }
     const params = page.url.searchParams;
     const view = params.get('view');
     if (view && (VIEWS as string[]).includes(view)) vs.view = view as TraceViewMode;
@@ -271,6 +302,14 @@
     if (!urlReady || !vs) return;
     const span = vs.selectedSpanId;
     const view = vs.view;
+    if (embedded) {
+      untrack(() => {
+        if (span === lastEmitted) return;
+        lastEmitted = span;
+        onSpanChange?.(span);
+      });
+      return;
+    }
     untrack(() => {
       const next = new URL(page.url);
       if (span) next.searchParams.set('span', span);
@@ -303,6 +342,10 @@
   });
 
   function filterTraces(path: string, value: unknown, negate: boolean) {
+    if (embedded) {
+      onFilterTraces?.(path, value, negate);
+      return;
+    }
     const remembered = new URLSearchParams(readTraceListState() ?? '');
     const params = new URLSearchParams();
     params.set('project', projectId);
@@ -317,11 +360,17 @@
 </script>
 
 <svelte:head>
-  <title>Trace {shortId} - LogTide</title>
+  {#if !embedded}
+    <title>Trace {shortId} - LogTide</title>
+  {/if}
 </svelte:head>
 
-<div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  {#if loading || !trace || !viewState}
+<div
+  bind:this={rootEl}
+  data-testid={embedded ? 'trace-view-embedded' : undefined}
+  class={embedded ? 'flex h-full min-h-0 flex-col overflow-y-auto' : `container mx-auto ${$containerPadding} ${$maxWidthClass}`}
+>
+  {#if !embedded && (loading || !trace || !viewState)}
     <PageHeader
       title="Trace {shortId}"
       breadcrumbs={[{ label: 'Traces', href: listHref }, { label: shortId }]}
@@ -331,6 +380,19 @@
   {#if loading}
     <div class="flex items-center justify-center py-12"><Spinner size="lg" /></div>
   {:else if !trace || !viewState}
+    {#if embedded}
+      <EmptyState
+        variant="error"
+        title="This trace is no longer available"
+        description="It may have been removed by retention."
+      >
+        {#snippet actions()}
+          {#if onClose}
+            <Button variant="outline" size="sm" onclick={onClose}>Close</Button>
+          {/if}
+        {/snippet}
+      </EmptyState>
+    {:else}
     <EmptyState
       variant="error"
       title="Trace not found"
@@ -342,6 +404,7 @@
         <Button variant="outline" size="sm" href={listHref}>Back to traces</Button>
       {/snippet}
     </EmptyState>
+    {/if}
   {:else}
     {@const vs = viewState}
     {#snippet panel(dock: 'right' | 'bottom' | 'sheet')}
@@ -360,8 +423,8 @@
       {/if}
     {/snippet}
 
-    <div class="overflow-hidden rounded-lg border bg-card">
-      <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} {buckets} logsHref={traceLogsUrl(trace, projectId)} />
+    <div class={embedded ? 'overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
+      <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} {buckets} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
 
       <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">
