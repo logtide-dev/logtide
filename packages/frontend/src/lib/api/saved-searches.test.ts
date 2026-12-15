@@ -10,7 +10,7 @@ vi.mock('$lib/utils/auth', () => ({
   getAuthToken: () => 'session-token',
 }));
 
-import { savedSearchesAPI, type SavedSearch, type SavedSearchState } from './saved-searches';
+import { savedSearchesAPI, type SavedSearch, type SavedSearchState, type SavedTraceView } from './saved-searches';
 
 type Call = { url: string; init: RequestInit };
 type FakeResponse = { ok: boolean; status: number; statusText?: string; json: () => Promise<unknown> };
@@ -38,6 +38,7 @@ const saved: SavedSearch = {
   createdByName: 'Ada',
   name: 'Errors',
   visibility: 'private',
+  kind: 'logs',
   state: { q: 'level:error', projectIds: ['p1'], range: '24h' },
   canEdit: true,
   createdAt: '2026-10-21T10:00:00.000Z',
@@ -133,6 +134,76 @@ describe('savedSearchesAPI', () => {
       },
     });
     await expect(savedSearchesAPI.list('org-1')).rejects.toThrow('500 Internal Server Error');
+  });
+});
+
+const view: SavedTraceView = {
+  ...saved,
+  id: 'v1',
+  name: 'Slow checkout',
+  kind: 'traces',
+  state: { service: 'checkout', sortBy: 'duration', range: '24h' },
+};
+
+describe('savedSearchesAPI logs list', () => {
+  it('list asks for logs explicitly', async () => {
+    respond({ savedSearches: [saved] });
+    await savedSearchesAPI.list('org-1');
+    expect(last().url.searchParams.get('kind')).toBe('logs');
+  });
+});
+
+describe('savedSearchesAPI trace views', () => {
+  it('listViews asks for kind=traces and unwraps savedSearches', async () => {
+    respond({ savedSearches: [view] });
+    const res = await savedSearchesAPI.listViews('org-1');
+    const { url, init } = last();
+    expect(url.pathname).toBe('/api/v1/saved-searches');
+    expect(url.searchParams.get('organizationId')).toBe('org-1');
+    expect(url.searchParams.get('kind')).toBe('traces');
+    expect(init.method ?? 'GET').toBe('GET');
+    expect(res).toEqual([view]);
+  });
+
+  it('createView sends kind traces with the state', async () => {
+    respond({ savedSearch: view }, { status: 201 });
+    const res = await savedSearchesAPI.createView('org-1', {
+      name: 'Slow checkout',
+      visibility: 'organization',
+      state: view.state,
+    });
+    const { url, init, body } = last();
+    expect(url.pathname).toBe('/api/v1/saved-searches');
+    expect(init.method).toBe('POST');
+    expect(body).toEqual({
+      organizationId: 'org-1',
+      name: 'Slow checkout',
+      visibility: 'organization',
+      kind: 'traces',
+      state: view.state,
+    });
+    expect(res).toEqual(view);
+  });
+
+  it('updateView patches the given fields only', async () => {
+    respond({ savedSearch: { ...view, state: { service: 'cart' } } });
+    const res = await savedSearchesAPI.updateView('v1', 'org-1', { state: { service: 'cart' } });
+    const { url, init, body } = last();
+    expect(url.pathname).toBe('/api/v1/saved-searches/v1');
+    expect(url.searchParams.get('organizationId')).toBe('org-1');
+    expect(init.method).toBe('PATCH');
+    expect(body).toEqual({ state: { service: 'cart' } });
+    expect(res.state).toEqual({ service: 'cart' });
+  });
+
+  it('surfaces the capability message of a denied create', async () => {
+    respond(
+      { error: 'Saved search limit reached', code: 'capability.saved_searches.max_per_org.limit_reached' },
+      { ok: false, status: 403, statusText: 'Forbidden' },
+    );
+    await expect(
+      savedSearchesAPI.createView('org-1', { name: 'x', visibility: 'private', state: {} }),
+    ).rejects.toThrow('Saved search limit reached');
   });
 });
 
