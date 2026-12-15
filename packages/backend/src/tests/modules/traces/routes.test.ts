@@ -406,6 +406,100 @@ describe('Traces Routes', () => {
       expect(response.body.spans[0].operation_name).toBe('span-1');
       expect(response.body.spans[1].operation_name).toBe('span-2');
     });
+
+    it('applies limit and reports the summary span count as total', async () => {
+      const traceId = crypto.randomBytes(16).toString('hex');
+      const now = new Date();
+      await createTestTrace({
+        projectId: context.project.id,
+        organizationId: context.organization.id,
+        traceId,
+        spanCount: 5,
+      });
+      for (let i = 0; i < 5; i++) {
+        await createTestSpan({
+          projectId: context.project.id,
+          organizationId: context.organization.id,
+          traceId,
+          startTime: new Date(now.getTime() + i * 10),
+          operationName: `span-${i}`,
+        });
+      }
+
+      const response = await request(app.server)
+        .get(`/api/v1/traces/${traceId}/spans`)
+        .query({ limit: 2 })
+        .set('x-api-key', apiKey)
+        .expect(200);
+
+      expect(response.body.spans).toHaveLength(2);
+      expect(response.body.total).toBe(5);
+    });
+
+    it('falls back to the number of spans when the trace summary is missing', async () => {
+      const traceId = crypto.randomBytes(16).toString('hex');
+      await createTestSpan({ projectId: context.project.id, organizationId: context.organization.id, traceId });
+
+      const response = await request(app.server)
+        .get(`/api/v1/traces/${traceId}/spans`)
+        .set('x-api-key', apiKey)
+        .expect(200);
+
+      expect(response.body.spans).toHaveLength(1);
+      expect(response.body.total).toBe(1);
+    });
+
+    it('rejects a limit above 10000', async () => {
+      await request(app.server)
+        .get('/api/v1/traces/some-trace/spans')
+        .query({ limit: 10001 })
+        .set('x-api-key', apiKey)
+        .expect(400);
+    });
+
+    it('rejects a limit below 1', async () => {
+      await request(app.server)
+        .get('/api/v1/traces/some-trace/spans')
+        .query({ limit: 0 })
+        .set('x-api-key', apiKey)
+        .expect(400);
+    });
+
+    it('returns the instrumentation scope on each span', async () => {
+      const traceId = 'd4'.repeat(16);
+      const now = Date.now() * 1000000;
+      await request(app.server)
+        .post('/v1/otlp/traces')
+        .set('x-api-key', apiKey)
+        .set('Content-Type', 'application/json')
+        .send({
+          resourceSpans: [{
+            resource: { attributes: [{ key: 'service.name', value: { stringValue: 'scope-svc' } }] },
+            scopeSpans: [
+              {
+                scope: { name: 'otel-pg', version: '0.51.0' },
+                spans: [{ traceId, spanId: '1'.repeat(16), name: 'query', startTimeUnixNano: String(now), endTimeUnixNano: String(now + 1000000) }],
+              },
+              {
+                spans: [{ traceId, spanId: '2'.repeat(16), name: 'bare', startTimeUnixNano: String(now + 1000), endTimeUnixNano: String(now + 2000000) }],
+              },
+            ],
+          }],
+        })
+        .expect(200);
+
+      const response = await request(app.server)
+        .get(`/api/v1/traces/${traceId}/spans`)
+        .set('x-api-key', apiKey)
+        .expect(200);
+
+      const byName = Object.fromEntries(response.body.spans.map((s: any) => [s.operation_name, s]));
+      expect(byName.query.scope_name).toBe('otel-pg');
+      expect(byName.query.scope_version).toBe('0.51.0');
+      expect(byName.bare.scope_name).toBeNull();
+      expect(byName.bare.scope_version).toBeNull();
+      expect(response.body.total).toBe(2);
+    });
   });
 
   // ==========================================================================

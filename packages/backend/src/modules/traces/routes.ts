@@ -5,6 +5,9 @@ import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { parseAttrFilters } from './attr-filters.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
+/** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
+const TRACE_SPANS_MAX_LIMIT = 10000;
+
 /**
  * Single-project scope for the APM read endpoints: API-key boundary via
  * resolveQueryProjectId, then session project access. Sends 400/403 itself
@@ -623,6 +626,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         type: 'object',
         properties: {
           projectId: { type: 'string' },
+          limit: { type: 'integer', minimum: 1, maximum: TRACE_SPANS_MAX_LIMIT, default: TRACE_SPANS_MAX_LIMIT },
         },
       },
     },
@@ -630,7 +634,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       if (!await requireFullAccess(request, reply)) return;
 
       const { traceId } = request.params as { traceId: string };
-      const { projectId: queryProjectId } = request.query as { projectId?: string };
+      const { projectId: queryProjectId, limit } = request.query as { projectId?: string; limit: number };
 
       // Resolve projectId enforcing API-key tenant boundary
       const resolvedSpansProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
@@ -652,9 +656,13 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const spans = await tracesService.getTraceSpans(traceId, projectId);
+      const [spans, trace] = await Promise.all([
+        tracesService.getTraceSpans(traceId, projectId, { limit }),
+        tracesService.getTrace(traceId, projectId),
+      ]);
 
-      return { spans };
+      // total = spans in the whole trace (summary), so a capped response can say so.
+      return { spans, total: trace?.span_count ?? spans.length };
     },
   });
 

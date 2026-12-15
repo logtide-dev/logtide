@@ -116,6 +116,8 @@ export interface SpanRecord {
   events: Array<Record<string, unknown>> | null;
   links: Array<Record<string, unknown>> | null;
   resource_attributes: Record<string, unknown> | null;
+  scope_name: string | null;
+  scope_version: string | null;
 }
 
 // Service map enriched types
@@ -398,8 +400,12 @@ export class TracesService {
     return trace ? toTraceRecord(trace) : null;
   }
 
-  async getTraceSpans(traceId: string, projectId: string): Promise<SpanRecord[]> {
-    const spans = await reservoir.getSpansByTraceId(traceId, projectId);
+  async getTraceSpans(
+    traceId: string,
+    projectId: string,
+    opts?: { limit?: number }
+  ): Promise<SpanRecord[]> {
+    const spans = await reservoir.getSpansByTraceId(traceId, projectId, opts);
     return spans.map(toSpanRecord);
   }
 
@@ -701,6 +707,8 @@ function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
     events: s.events ?? null,
     links: s.links ?? null,
     resource_attributes: s.resourceAttributes ?? null,
+    scope_name: s.scopeName ?? null,
+    scope_version: s.scopeVersion ?? null,
   };
 }
 
