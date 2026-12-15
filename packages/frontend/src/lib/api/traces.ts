@@ -476,18 +476,15 @@ export class TracesAPI {
    * the traces query (projectId, service, error). Returns an EventSource the
    * caller is responsible for closing.
    */
-  async createTracesEventSource(filters: {
-    projectId: string;
-    service?: string | string[];
-    error?: boolean;
-  }): Promise<EventSource> {
+  async createTracesEventSource(
+    filters: Pick<
+      TraceFilters,
+      'projectId' | 'service' | 'rootService' | 'error' | 'minDurationMs' | 'maxDurationMs' | 'operationExact'
+    >,
+  ): Promise<EventSource> {
+    // Same encoding as the list: array filters are repeated keys, never joined on commas.
     const params = new URLSearchParams();
-    params.append('projectId', filters.projectId);
-    if (filters.service) {
-      const services = Array.isArray(filters.service) ? filters.service : [filters.service];
-      if (services.length > 0) params.append('service', services.join(','));
-    }
-    if (filters.error !== undefined) params.append('error', String(filters.error));
+    this.appendFilters(params, filters);
     // Use a short-lived single-use ticket instead of the session token so the
     // token never appears in the SSE URL (and thus in proxy/server logs).
     const ticket = await requestStreamTicket(this.getToken());

@@ -280,4 +280,45 @@ describe('TracesAPI', () => {
     result = { ok: false, status: 500, statusText: 'Internal Server Error', json: async () => ({}) };
     await expect(api.getOperations({ projectId: 'p1' })).rejects.toThrow('Internal Server Error');
   });
+  describe('createTracesEventSource', () => {
+    class FakeEventSource {
+      static url = '';
+      constructor(url: string) {
+        FakeEventSource.url = url;
+      }
+    }
+
+    beforeEach(() => {
+      vi.stubGlobal('EventSource', FakeEventSource);
+    });
+
+    const streamParams = () => new URL(FakeEventSource.url, 'http://localhost').searchParams;
+
+    it('sends rootService as one key per value, never joined', async () => {
+      await api.createTracesEventSource({ projectId: 'p1', rootService: ['a,b', 'web'] });
+      expect(streamParams().getAll('rootService')).toEqual(['a,b', 'web']);
+      expect(streamParams().has('service')).toBe(false);
+    });
+
+    it('sends the duration bounds, the exact root operation and the error flag', async () => {
+      await api.createTracesEventSource({
+        projectId: 'p1',
+        error: true,
+        minDurationMs: 250,
+        maxDurationMs: 4000,
+        operationExact: 'GET /a b',
+      });
+      const p = streamParams();
+      expect(p.get('minDurationMs')).toBe('250');
+      expect(p.get('maxDurationMs')).toBe('4000');
+      expect(p.get('operationExact')).toBe('GET /a b');
+      expect(p.get('error')).toBe('true');
+      expect(p.get('ticket')).toBe('ticket');
+    });
+
+    it('sends only the project when nothing else is set', async () => {
+      await api.createTracesEventSource({ projectId: 'p1' });
+      expect([...streamParams().keys()].sort()).toEqual(['projectId', 'ticket']);
+    });
+  });
 });

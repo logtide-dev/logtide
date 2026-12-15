@@ -19,6 +19,11 @@ export interface TraceUrlFilters {
   services: string[];
   /** Exact span operation filter, used by the Operations tab. */
   operation?: string;
+  /**
+   * Service of the Operations tab, set by the service map. It scopes stats, the latency histogram
+   * and the operations only; the list, facets and volume never read it.
+   */
+  opService?: string;
   /** URL `rootOperation`, API `operationExact`. */
   rootOperation?: string;
   status?: 'errors' | 'ok';
@@ -108,6 +113,8 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
   if (operation !== undefined) filters.operation = operation;
   const rootOperation = text(p.get('rootOperation'));
   if (rootOperation !== undefined) filters.rootOperation = rootOperation;
+  const opService = text(p.get('opService'));
+  if (opService !== undefined) filters.opService = opService;
   if (status === 'errors' || status === 'ok') filters.status = status;
   const minDuration = duration(p.get('minDuration'));
   if (minDuration !== undefined) filters.minDuration = minDuration;
@@ -143,6 +150,7 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
   }
   if ('operation' in filters) setOrDelete(p, 'operation', filters.operation);
   if ('rootOperation' in filters) setOrDelete(p, 'rootOperation', filters.rootOperation);
+  if ('opService' in filters) setOrDelete(p, 'opService', filters.opService);
   if ('status' in filters) setOrDelete(p, 'status', filters.status);
   if ('minDuration' in filters) setOrDelete(p, 'minDuration', filters.minDuration);
   if ('maxDuration' in filters) setOrDelete(p, 'maxDuration', filters.maxDuration);
@@ -222,13 +230,20 @@ export function toFacetsQuery(
   return { ...rest, limit };
 }
 
-/** Only the filters the volume series depends on. */
+/** The filters the volume series follows: service, operations and nothing else (status, duration and attr stay off). */
 export function toVolumeQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
   projectId: string
-): { projectId: string; from: string; to: string; rootService?: string[]; operation?: string } {
-  const query: { projectId: string; from: string; to: string; rootService?: string[]; operation?: string } = {
+): { projectId: string; from: string; to: string; rootService?: string[]; operation?: string; operationExact?: string } {
+  const query: {
+    projectId: string;
+    from: string;
+    to: string;
+    rootService?: string[];
+    operation?: string;
+    operationExact?: string;
+  } = {
     projectId,
     from: range.from.toISOString(),
     to: range.to.toISOString(),
@@ -236,6 +251,7 @@ export function toVolumeQuery(
   const services = rootServiceOf(filters);
   if (services) query.rootService = services;
   if (filters.operation) query.operation = filters.operation;
+  if (filters.rootOperation) query.operationExact = filters.rootOperation;
   return query;
 }
 

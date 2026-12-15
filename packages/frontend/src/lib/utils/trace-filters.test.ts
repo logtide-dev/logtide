@@ -263,7 +263,7 @@ describe('trace filters url state', () => {
     });
   });
 
-  it('toVolumeQuery omits status, duration, rootOperation and attr', () => {
+  it('toVolumeQuery omits status, duration and attr, keeps the root operation', () => {
     const f = parseTraceFilters(
       url('?service=api&operation=op&rootOperation=r&status=errors&minDuration=5&maxDuration=9&attr=a%3Ab')
     );
@@ -273,6 +273,7 @@ describe('trace filters url state', () => {
       to: '2026-10-22T11:00:00.000Z',
       rootService: ['api'],
       operation: 'op',
+      operationExact: 'r',
     });
     expect(toVolumeQuery(parseTraceFilters(url('')), range, 'p1')).toEqual({
       projectId: 'p1',
@@ -334,5 +335,15 @@ describe('trace filters url state', () => {
     });
     expect(readTraceListState()).toBeNull();
     expect(() => rememberTraceListState('?a=b')).not.toThrow();
+  });
+  it('opService round-trips through the URL and stays out of every request key', () => {
+    const f = parseTraceFilters(url('?tab=operations&opService=payments-worker'));
+    expect(f.opService).toBe('payments-worker');
+    expect(f.services).toEqual([]);
+    expect(writeTraceFilters(url('?tab=operations'), { opService: 'a b' }).searchParams.get('opService')).toBe('a b');
+    expect(writeTraceFilters(url('?opService=x'), { opService: undefined }).searchParams.has('opService')).toBe(false);
+    expect(toListQuery(f, range, 'p1')).not.toHaveProperty('opService');
+    expect(toListQuery(f, range, 'p1')).not.toHaveProperty('rootService');
+    expect(toVolumeQuery(f, range, 'p1')).not.toHaveProperty('rootService');
   });
 });
