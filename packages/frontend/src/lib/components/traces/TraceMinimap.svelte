@@ -29,7 +29,6 @@
   const win = $derived(view.window);
   const leftPct = $derived(duration > 0 ? (win.from / duration) * 100 : 0);
   const widthPct = $derived(duration > 0 ? ((win.to - win.from) / duration) * 100 : 100);
-  const services = $derived(view.shares.map((s) => s.service).sort());
 
   type Line = { id: string; left: number; width: number; lane: number; color: string };
 
@@ -72,7 +71,7 @@
         left: Math.min(Math.max((start / duration) * 100, 0), 100),
         width: Math.max((len / duration) * 100, 0.2),
         lane: i % LANES,
-        color: s.status_code === 'ERROR' ? 'hsl(var(--destructive))' : serviceColorVar(s.service_name, services),
+        color: s.status_code === 'ERROR' ? 'hsl(var(--destructive))' : serviceColorVar(s.service_name, view.services),
       };
     });
   });

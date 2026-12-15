@@ -43,7 +43,6 @@
   const windowed = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight: ROW_HEIGHT, count: rows.length }));
   const visibleRows = $derived(rows.slice(windowed.start, windowed.end));
 
-  const services = $derived(view.shares.map((s) => s.service).sort());
   const missing = $derived(showMissingParents ? missingParentIds(flatSpans()) : new Set<string>());
   const matchSet = $derived(new Set(view.matches));
   const hasQuery = $derived(view.query.trim().length > 0);
@@ -76,7 +75,7 @@
       return span.status_code === 'OK' ? 'hsl(var(--success))' : 'hsl(var(--muted-foreground))';
     }
     if (view.colorBy === 'kind') return serviceColorVar(span.kind ?? '', KINDS);
-    return serviceColorVar(span.service_name, services);
+    return serviceColorVar(span.service_name, view.services);
   }
 
   function pinnedValue(span: SpanRecord, key: string): string {
@@ -409,7 +408,7 @@
             {:else}
               <span class="w-3 shrink-0"></span>
             {/if}
-            <i class="size-2 shrink-0 rounded-[2px]" style="background: {serviceColorVar(span.service_name, services)}" aria-hidden="true"></i>
+            <i class="size-2 shrink-0 rounded-[2px]" style="background: {serviceColorVar(span.service_name, view.services)}" aria-hidden="true"></i>
             {#if !row.merged}
               {#each spanBadges(span) as badge (badge.title)}
                 <SpanBadge {badge} />

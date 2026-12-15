@@ -29,7 +29,6 @@
   let cancelDrag: (() => void) | null = null;
 
   const win = $derived(view.window);
-  const services = $derived(view.shares.map((s) => s.service).sort());
   const matchSet = $derived(new Set(view.matches));
   const hasQuery = $derived(view.query.trim().length > 0);
 
@@ -76,7 +75,7 @@
       const at = span.kind ? KINDS.indexOf(span.kind) : -1;
       return at >= 0 ? KIND_TOKENS[at] : '--muted-foreground';
     }
-    return serviceColorToken(span.service_name, services);
+    return serviceColorToken(span.service_name, view.services);
   }
 
   function blockStyle(span: SpanNode, b: { leftPct: number; widthPct: number }, selected: boolean, faded: boolean, dim: boolean): string {

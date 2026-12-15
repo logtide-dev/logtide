@@ -71,7 +71,8 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape') return;
-    if (e.defaultPrevented || popupOpen()) return;
+    // Capture phase on window: no popup handler ran yet, so the open popup itself is the check.
+    if (popupOpen()) return;
     if (e.target instanceof HTMLElement && isTypingTarget(e)) return;
     onClose();
   }

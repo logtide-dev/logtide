@@ -10,7 +10,6 @@
   let { state: view }: Props = $props();
 
   // Same ordering as the waterfall so colors agree.
-  const services = $derived(view.shares.map((s) => s.service).sort());
 
   function toggle(service: string) {
     view.serviceFilter = view.serviceFilter === service ? null : service;
@@ -27,7 +26,7 @@
           type="button"
           data-testid="strip-segment"
           class="block h-full min-w-px border-0 p-0 transition-opacity {dimmed(share.service) ? 'opacity-30' : ''}"
-          style="width: {share.percent}%; background: {serviceColorVar(share.service, services)}"
+          style="width: {share.percent}%; background: {serviceColorVar(share.service, view.services)}"
           title="{share.service}: {formatDuration(share.selfMs)} ({share.percent.toFixed(1)}%)"
           aria-label="Filter by {share.service}"
           aria-pressed={view.serviceFilter === share.service}
@@ -43,7 +42,7 @@
           aria-pressed={view.serviceFilter === share.service}
           onclick={() => toggle(share.service)}
         >
-          <i class="mr-[5px] inline-block size-2 rounded-[2px]" style="background: {serviceColorVar(share.service, services)}" aria-hidden="true"></i>
+          <i class="mr-[5px] inline-block size-2 rounded-[2px]" style="background: {serviceColorVar(share.service, view.services)}" aria-hidden="true"></i>
           {share.service}
           <span class="ml-1 font-mono tabular-nums">{formatDuration(share.selfMs)}</span>
           <span class="ml-1 font-mono tabular-nums">{share.percent.toFixed(1)}%</span>

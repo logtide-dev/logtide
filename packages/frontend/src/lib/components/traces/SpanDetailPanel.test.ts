@@ -152,14 +152,6 @@ describe('SpanDetailPanel header', () => {
     input.remove();
   });
 
-  it('Escape already handled by a popup does not close the panel', async () => {
-    const { props } = setup();
-    const ev = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
-    ev.preventDefault();
-    window.dispatchEvent(ev);
-    expect(props.onClose).not.toHaveBeenCalled();
-  });
-
   it('Escape inside an open listbox, menu or dialog does not close the panel', async () => {
     const { props } = setup();
     for (const role of ['listbox', 'menu', 'dialog']) {
