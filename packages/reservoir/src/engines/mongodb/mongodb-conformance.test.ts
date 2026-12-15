@@ -458,10 +458,14 @@ describe('mongodb specifics', () => {
       await engine.connect();
       try {
         for (const orderBy of ['count', 'errorRate', 'sumMs'] as const) {
-          const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }, { field: 'operation' as const }], orderBy, limit: 4 };
+          const params = {
+            projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }, { field: 'operation' as const }], orderBy, limit: 4, bucketSeconds: 60,
+          };
           const native = await subject().aggregateSpans(params);
           const buckets = await engine.aggregateSpans(params);
-          const shape = (r: typeof native) => r.groups.map((g) => [g.values, g.count, g.errorCount, g.sumMs]);
+          const shape = (r: typeof native) => r.groups.map((g) => [
+            g.values, g.count, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.errorCount]),
+          ]);
           expect(shape(buckets), orderBy).toEqual(shape(native));
           expect(buckets.totalGroups).toBe(native.totalGroups);
           expect(buckets.percentiles).toBe('approximate');

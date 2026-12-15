@@ -22,6 +22,7 @@ import {
   SPAN_AGGREGATE_DEFAULT_LIMIT,
   SPAN_AGGREGATE_MAX_LIMIT,
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
+  SPAN_ANALYTICS_MAX_BUCKETS,
   SPAN_ANALYTICS_MAX_RANGE_MS,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
@@ -391,6 +392,32 @@ function normalizeGroupBy(groupBy: unknown): SpanGroupDimension[] {
   });
 }
 
+/**
+ * A span analytics bucket size: an integer from 60 to 86,400 seconds whose
+ * epoch-aligned buckets over `[from, to]` (`floor(to / size) - floor(from /
+ * size) + 1`) number at most SPAN_ANALYTICS_MAX_BUCKETS.
+ */
+export function checkSpanBuckets(from: Date, to: Date, bucketSeconds: unknown): void {
+  const b = bucketSeconds;
+  if (
+    typeof b !== 'number'
+    || !Number.isInteger(b)
+    || b < SPAN_TIMESERIES_MIN_BUCKET_SECONDS
+    || b > SPAN_TIMESERIES_MAX_BUCKET_SECONDS
+  ) {
+    throw new RangeError(
+      `bucketSeconds must be an integer from ${fmt(SPAN_TIMESERIES_MIN_BUCKET_SECONDS)} to ${fmt(SPAN_TIMESERIES_MAX_BUCKET_SECONDS)} (got ${String(b)})`,
+    );
+  }
+  const ms = b * 1000;
+  const buckets = Math.floor(to.getTime() / ms) - Math.floor(from.getTime() / ms) + 1;
+  if (buckets > SPAN_ANALYTICS_MAX_BUCKETS) {
+    throw new RangeError(
+      `A series can have at most ${fmt(SPAN_ANALYTICS_MAX_BUCKETS)} buckets (this range needs ${fmt(buckets)} buckets of ${fmt(b)} s)`,
+    );
+  }
+}
+
 /** The fields normalizeSpanAggregateParams always sets. */
 export type SpanAggregateDefaults = { groupBy: SpanGroupDimension[]; orderBy: SpanAggregateOrderBy; limit: number };
 /** aggregateSpans params as engines receive them. */
@@ -412,6 +439,8 @@ export function normalizeSpanAggregateParams<T extends SpanAggregateParams>(para
   }
   const orderBy = params.orderBy ?? 'count';
   if (typeof orderBy !== 'string' || !SPAN_AGGREGATE_ORDERS.has(orderBy)) throw new RangeError(`Unknown orderBy ${String(orderBy)}`);
+  if (params.bucketSeconds !== undefined) checkSpanBuckets(params.from, params.to, params.bucketSeconds);
+  else delete (out as SpanAggregateParams).bucketSeconds;
   return {
     ...out,
     groupBy,

@@ -14,6 +14,8 @@ import type {
   LogFacetField,
   LogFacet,
   MetadataKeyOccurrence,
+  SpanAggregateGroup,
+  SpanAggregateSeriesPoint,
 } from './types.js';
 
 /**
@@ -35,6 +37,42 @@ export function compareByteOrder(a: string, b: string): number {
     return x - y;
   }
   return a.length - b.length;
+}
+
+// ----------------------------------------------------------------------------
+// Span aggregate groups
+// ----------------------------------------------------------------------------
+
+/** The tie order of span aggregate groups: values compared in byte order, `null` last. */
+export function compareSpanGroupValues(a: ReadonlyArray<string | null>, b: ReadonlyArray<string | null>): number {
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = compareByteOrder(x, y);
+    if (c !== 0) return c;
+  }
+  return 0;
+}
+
+/**
+ * Gives every group its `series`: the points whose `values` equal the
+ * group's (matched by `JSON.stringify(values)`), ascending by time. Points of
+ * other groups are dropped. Returns new group objects.
+ */
+export function attachSpanSeries(
+  groups: SpanAggregateGroup[],
+  points: Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }>,
+): SpanAggregateGroup[] {
+  const byKey = new Map<string, SpanAggregateSeriesPoint[]>();
+  for (const g of groups) byKey.set(JSON.stringify(g.values), []);
+  for (const { values, point } of points) byKey.get(JSON.stringify(values))?.push(point);
+  return groups.map((g) => ({
+    ...g,
+    series: byKey.get(JSON.stringify(g.values))!.sort((a, b) => a.time.getTime() - b.time.getTime()),
+  }));
 }
 
 // ----------------------------------------------------------------------------

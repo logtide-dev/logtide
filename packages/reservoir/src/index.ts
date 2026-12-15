@@ -57,6 +57,7 @@ export type {
   SpanAggregateOrderBy,
   SpanAggregateParams,
   SpanAggregateGroup,
+  SpanAggregateSeriesPoint,
   SpanAggregateResult,
   DeleteSpansByTimeRangeParams,
   MetricType,

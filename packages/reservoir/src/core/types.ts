@@ -426,6 +426,22 @@ export interface SpanAggregateParams extends SpanFilterParams {
   orderBy?: SpanAggregateOrderBy;
   /** 1 to SPAN_AGGREGATE_MAX_LIMIT groups, default SPAN_AGGREGATE_DEFAULT_LIMIT. */
   limit?: number;
+  /**
+   * When set, every returned group carries a `series`: an integer from 60 to
+   * 86,400; buckets start at multiples of it since the Unix epoch, at most
+   * SPAN_ANALYTICS_MAX_BUCKETS of them over the range.
+   */
+  bucketSeconds?: number;
+}
+
+/** One non-empty time bucket of a group's series; `time` is the bucket start (UTC). */
+export interface SpanAggregateSeriesPoint {
+  time: Date;
+  count: number;
+  errorCount: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
 }
 
 /** One group of aggregateSpans; `values` is aligned with `groupBy`. */
@@ -438,6 +454,8 @@ export interface SpanAggregateGroup {
   p95Ms: number;
   p99Ms: number;
   sumMs: number;
+  /** With `bucketSeconds` only: the group's non-empty buckets, ascending. */
+  series?: SpanAggregateSeriesPoint[];
 }
 
 /** Result of aggregateSpans. */

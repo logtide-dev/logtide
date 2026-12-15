@@ -13,6 +13,7 @@ import {
   percentilesFromBuckets,
   routeAttributeFilters,
   spanAggregatePipeline,
+  spanAggregateSeriesPipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -101,6 +102,28 @@ describe('spanAggregatePipeline', () => {
     expect(out.groups[0]).toMatchObject({ count: 2, errorCount: 1, p50Ms: 4 });
     const byErrors = assembleSpanAggregate(rows, null, 1, 'buckets', 'errorRate', 20);
     expect(byErrors.groups.map((g) => g.values[0])).toEqual(['a', 'x', 'z', null]);
+  });
+});
+
+describe('spanAggregateSeriesPipeline', () => {
+  const scope = (groupBy: SpanAggregateParams['groupBy']) =>
+    ({ projectId: PROJECT, from: FROM, to: TO, groupBy: groupBy ?? [], orderBy: 'count' as const, limit: 20, bucketSeconds: 3600 });
+
+  it('group values only as $literal, null values compare to null, epoch buckets on time', () => {
+    const p = spanAggregateSeriesPipeline(scope([{ field: 'service' }, { attribute: 'tier' }]), [['$api', 'gold'], ['web', null]], 'native');
+    const text = JSON.stringify(p);
+    expect(text).toContain(JSON.stringify({ $literal: '$api' }));
+    expect(text).toContain(JSON.stringify({ $literal: 'gold' }));
+    expect(text).not.toMatch(/"\$api"(?!})/);
+    expect(p[1].$match.$expr.$or).toHaveLength(2);
+    expect(JSON.stringify(p[1].$match.$expr.$or[1])).toContain('null');
+    expect(text).toContain('"$time"');
+    expect(p.at(-1)).toEqual({ $sort: { '_id.t': 1 } });
+  });
+
+  it('zero dimensions: no group predicate', () => {
+    const p = spanAggregateSeriesPipeline(scope([]), [[]], 'native');
+    expect(JSON.stringify(p)).not.toContain('$or');
   });
 });
 

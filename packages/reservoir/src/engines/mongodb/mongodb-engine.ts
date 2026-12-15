@@ -106,7 +106,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
-import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
   DEFAULT_OPERATION_KINDS,
@@ -144,6 +144,8 @@ import {
   spanSort,
   spanTimeseriesPipeline,
   spanAggregatePipeline,
+  spanAggregateSeriesPipeline,
+  spanSeriesPoints,
   assembleSpanAggregate,
   traceBaseCollection,
   traceFacetPipeline,
@@ -1091,7 +1093,16 @@ export class MongoDBEngine extends StorageEngine {
       this.spansCol().aggregate(top, opts).toArray(),
       total ? this.spansCol().aggregate(total, opts).toArray() : Promise.resolve(null),
     ]));
-    return assembleSpanAggregate(rows, totalRows, normalized.groupBy.length, strategy, normalized.orderBy, normalized.limit);
+    const result = assembleSpanAggregate(rows, totalRows, normalized.groupBy.length, strategy, normalized.orderBy, normalized.limit);
+    if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
+    // Only the top groups get a series: one pipeline restricted to their values.
+    const pipeline = spanAggregateSeriesPipeline(
+      { ...normalized, bucketSeconds: normalized.bucketSeconds },
+      result.groups.map((g) => g.values),
+      strategy,
+    );
+    const seriesRows = await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
+    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length, strategy)) };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

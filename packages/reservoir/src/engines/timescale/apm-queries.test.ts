@@ -9,6 +9,7 @@ import {
   operationStatRows,
   operationStatsSql,
   routeAttributeFilters,
+  spanAggregateSeriesSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -55,6 +56,28 @@ describe('spanAggregateSql', () => {
     expect(top.query).not.toContain('GROUP BY');
     expect(top.query).toContain('HAVING COUNT(*) > 0');
     expect(total).toBeNull();
+  });
+});
+
+describe('spanAggregateSeriesSql', () => {
+  const scope = (groupBy: SpanAggregateParams['groupBy']) =>
+    ({ projectId: 'p1', from, to, groupBy: groupBy ?? [], orderBy: 'count' as const, limit: 20, bucketSeconds: 3600 });
+
+  it('binds every group value, a null value renders IS NULL, buckets are epoch multiples', () => {
+    const q = spanAggregateSeriesSql('public', scope([{ field: 'service' }, { attribute: 'tier' }]), [['api', 'gold'], ['web', null]]);
+    expect(q.query).toContain('((g0 = $');
+    expect(q.query).toContain('g1 IS NULL');
+    expect(q.query).not.toContain("'api'");
+    expect(q.query).not.toContain('gold');
+    expect(q.parameters).toEqual(expect.arrayContaining(['api', 'gold', 'web', 'tier', 3600]));
+    expect(q.query).toContain('floor(extract(epoch FROM time) / $');
+    expect(q.query).toContain('GROUP BY g0, g1, bucket_s ORDER BY bucket_s ASC');
+  });
+
+  it('zero dimensions: no group predicate', () => {
+    const q = spanAggregateSeriesSql('public', scope([]), [[]]);
+    expect(q.query).not.toContain(' OR ');
+    expect(q.query).toContain('GROUP BY bucket_s');
   });
 });
 

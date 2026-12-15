@@ -15,6 +15,7 @@ import type {
   SpanAggregateGroup,
   SpanAggregateOrderBy,
   SpanAggregateResult,
+  SpanAggregateSeriesPoint,
   SpanGroupField,
   SpanKind,
   SpanQueryParams,
@@ -136,7 +137,7 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
 /**
  * The inner select of the span aggregate: one row per matching span with
  * its group values `g0`, `g1` (scalar text of an attribute, NULL when it has
- * none) plus `status_code` and `duration_ms`. Attribute keys are bound
+ * none) plus `time`, `status_code` and `duration_ms`. Attribute keys are bound
  * through bindJsonKey after the span conditions.
  */
 function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: string; values: unknown[]; nextIdx: number; dims: string[] } {
@@ -159,7 +160,7 @@ function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: str
     dims.push(`g${i}`);
   });
   const sql =
-    `SELECT ${[...selects, 'status_code', 'duration_ms'].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
+    `SELECT ${[...selects, 'time', 'status_code', 'duration_ms'].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
   return { sql, values, nextIdx: idx, dims };
 }
 
@@ -193,6 +194,65 @@ export function spanAggregateSql(schema: string, params: SpanAggregateScope): { 
     parameters: [...source.values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
   };
   return { top, total };
+}
+
+/**
+ * The series of the top groups: the same source restricted to the groups
+ * `groups` (values aligned with `groupBy`; per dimension `g = $n`, or
+ * `g IS NULL` for a null value; groups ORed), grouped by the dimensions and
+ * the bucket start `bucket_s` (epoch seconds, a multiple of `bucketSeconds`
+ * since the Unix epoch), ascending. Every value is bound.
+ */
+export function spanAggregateSeriesSql(
+  schema: string,
+  params: SpanAggregateScope & { bucketSeconds: number },
+  groups: Array<Array<string | null>>,
+): NativeQuery {
+  const source = spanGroupSource(schema, params);
+  const values = [...source.values];
+  let idx = source.nextIdx;
+  const bind = (value: unknown): string => {
+    values.push(value);
+    return `$${idx++}`;
+  };
+  const where = source.dims.length > 0
+    ? ` WHERE (${groups
+      .map((g) => `(${source.dims.map((d, i) => (g[i] === null ? `${d} IS NULL` : `${d} = ${bind(g[i])}`)).join(' AND ')})`)
+      .join(' OR ')})`
+    : '';
+  const size = bind(params.bucketSeconds);
+  return {
+    query:
+      `SELECT ${[...source.dims, ''].join(', ')}(floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
+      ` COUNT(*)::bigint AS cnt, (${ERROR_COUNT_SQL})::bigint AS error_count,` +
+      ' percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p' +
+      ` FROM (${source.sql}) s${where} GROUP BY ${[...source.dims, 'bucket_s'].join(', ')} ORDER BY bucket_s ASC`,
+    parameters: values,
+  };
+}
+
+/** spanAggregateSeriesSql rows as points keyed by their group values. */
+export function spanSeriesPoints(
+  rows: Array<Record<string, unknown>>,
+  dimCount: number,
+): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
+  return rows.map((row) => {
+    const p = row.p as (number | string)[];
+    return {
+      values: Array.from({ length: dimCount }, (_, i) => {
+        const v = row[`g${i}`];
+        return v === null || v === undefined ? null : String(v);
+      }),
+      point: {
+        time: new Date(Number(row.bucket_s) * 1000),
+        count: Number(row.cnt),
+        errorCount: Number(row.error_count),
+        p50Ms: Number(p[0]),
+        p95Ms: Number(p[1]),
+        p99Ms: Number(p[2]),
+      },
+    };
+  });
 }
 
 export interface SpanAggregateRow {

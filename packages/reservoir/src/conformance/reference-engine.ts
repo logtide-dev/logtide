@@ -26,7 +26,9 @@ import {
 import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
+  attachSpanSeries,
   compareByteOrder,
+  compareSpanGroupValues,
   countMetadataKeys,
   decodeSessionCursor,
   encodeSessionCursor,
@@ -92,6 +94,7 @@ import {
   type SpanAggregateGroup,
   type SpanAggregateParams,
   type SpanAggregateResult,
+  type SpanAggregateSeriesPoint,
   type SpanGroupDimension,
   type SpanKind,
   type SpanQueryParams,
@@ -206,20 +209,6 @@ function spanGroupValue(span: SpanRecord, dim: SpanGroupDimension): string | nul
   const resource = key.startsWith(RESOURCE_PREFIX) && key.length > RESOURCE_PREFIX.length;
   const source = resource ? span.resourceAttributes : span.attributes;
   return metadataValueText(resolveMetadataPath(source, resource ? key.slice(RESOURCE_PREFIX.length) : key)) ?? null;
-}
-
-/** Byte order of group values, null last. */
-function compareGroupValues(a: Array<string | null>, b: Array<string | null>): number {
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (x === y) continue;
-    if (x === null) return 1;
-    if (y === null) return -1;
-    const c = compareByteOrder(x, y);
-    if (c !== 0) return c;
-  }
-  return 0;
 }
 
 function hostnameOf(log: LogRecord): string | undefined {
@@ -767,12 +756,49 @@ export class ReferenceEngine {
     });
     const measure = (g: SpanAggregateGroup): number =>
       orderBy === 'errorRate' ? g.errorCount / g.count : g[orderBy];
-    rows.sort((a, b) => measure(b) - measure(a) || compareGroupValues(a.values, b.values));
+    rows.sort((a, b) => measure(b) - measure(a) || compareSpanGroupValues(a.values, b.values));
+    const top = rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT);
     return {
-      groups: rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT),
+      groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
       totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
       percentiles: 'exact',
     };
+  }
+
+  /** One point per (group values, epoch multiple of `bucketSeconds` the span `time` falls in). */
+  private spanSeriesPoints(
+    params: SpanQueryParams,
+    groupBy: SpanGroupDimension[],
+    bucketSeconds: number,
+  ): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
+    const size = bucketSeconds * 1000;
+    const cells = new Map<string, { values: Array<string | null>; time: number; durations: number[]; errors: number }>();
+    for (const span of this.matchSpans(params)) {
+      const values = groupBy.map((dim) => spanGroupValue(span, dim));
+      const time = Math.floor(span.time.getTime() / size) * size;
+      const key = JSON.stringify([values, time]);
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { values, time, durations: [], errors: 0 };
+        cells.set(key, cell);
+      }
+      cell.durations.push(span.durationMs);
+      if (span.statusCode === 'ERROR') cell.errors++;
+    }
+    return [...cells.values()].map((c) => {
+      const sorted = [...c.durations].sort((a, b) => a - b);
+      return {
+        values: c.values,
+        point: {
+          time: new Date(c.time),
+          count: sorted.length,
+          errorCount: c.errors,
+          p50Ms: percentileCont(sorted, 0.5),
+          p95Ms: percentileCont(sorted, 0.95),
+          p99Ms: percentileCont(sorted, 0.99),
+        },
+      };
+    });
   }
 
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {

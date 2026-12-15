@@ -122,7 +122,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
-import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
 import {
   assembleFacets,
@@ -145,6 +145,8 @@ import {
   spanOrderSql,
   spanTimeseriesSql,
   spanAggregateSql,
+  spanAggregateSeriesSql,
+  spanSeriesPoints,
   assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
@@ -1467,7 +1469,12 @@ export class ClickHouseEngine extends StorageEngine {
       this.runNativeTimed(top, 'span-aggregate'),
       total ? this.runNativeTimed(total, 'span-aggregate-total') : Promise.resolve(null),
     ]);
-    return assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length);
+    const result = assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length);
+    if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
+    // Only the top groups get a series: one query restricted to their values.
+    const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values));
+    const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series');
+    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length)) };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

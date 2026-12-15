@@ -103,7 +103,7 @@ import {
   normalizeTraceVolumeParams,
   normalizeSpanAggregateParams,
 } from '../../core/normalize.js';
-import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
   SqlParams,
@@ -122,6 +122,8 @@ import {
   operationStatRows,
   operationStatsSql,
   spanAggregateSql,
+  spanAggregateSeriesSql,
+  spanSeriesPoints,
   assembleSpanAggregate,
   spanOrderSql,
   spanTimeseriesSql,
@@ -1125,11 +1127,20 @@ export class TimescaleEngine extends StorageEngine {
       this.runTimed(top.query as string, top.parameters ?? []),
       total ? this.runTimed(total.query as string, total.parameters ?? []) : Promise.resolve(null),
     ]);
-    return assembleSpanAggregate(
+    const result = assembleSpanAggregate(
       topRows.rows as SpanAggregateRow[],
       totalRows ? (totalRows.rows as { n: number }[]) : null,
       normalized.groupBy.length,
     );
+    if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
+    // Only the top groups get a series: one query restricted to their values.
+    const series = spanAggregateSeriesSql(
+      this.schema,
+      { ...normalized, bucketSeconds: normalized.bucketSeconds },
+      result.groups.map((g) => g.values),
+    );
+    const seriesRows = await this.runTimed(series.query as string, series.parameters ?? []);
+    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows.rows, normalized.groupBy.length)) };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

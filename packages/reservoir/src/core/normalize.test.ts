@@ -431,6 +431,29 @@ describe('normalizeSpanAggregateParams', () => {
     expect(normalizeSpanAggregateParams({ ...sa, serviceName: [] })).not.toHaveProperty('serviceName');
   });
 
+  it.each([59, 86_401, 90.5, 0, -60, NaN, '3600'])('bucketSeconds %j throws RangeError', (bucketSeconds) => {
+    expect(() => normalizeSpanAggregateParams({ ...sa, bucketSeconds } as never)).toThrow(RangeError);
+  });
+
+  it('keeps a valid bucketSeconds, leaves it out when unset', () => {
+    expect(normalizeSpanAggregateParams({ ...sa, bucketSeconds: 60 }).bucketSeconds).toBe(60);
+    expect(normalizeSpanAggregateParams({ ...sa, bucketSeconds: 86_400 }).bucketSeconds).toBe(86_400);
+    expect(normalizeSpanAggregateParams(sa)).not.toHaveProperty('bucketSeconds');
+  });
+
+  it('at most 1,000 buckets over the range', () => {
+    const size = 60;
+    // floor(to / size) - floor(from / size) + 1 buckets.
+    const from = new Date(30_000);
+    const exact = new Date(999 * size * 1000 + 59_999);
+    expect(() => normalizeSpanAggregateParams({ ...sa, from, to: exact, bucketSeconds: size })).not.toThrow();
+    const over = new Date(1000 * size * 1000);
+    expect(() => normalizeSpanAggregateParams({ ...sa, from, to: over, bucketSeconds: size })).toThrow(RangeError);
+    expect(() => normalizeSpanAggregateParams({ ...sa, from, to: over, bucketSeconds: size })).toThrow(/1,000/);
+    expect(() => normalizeSpanAggregateParams({ ...sa, to: new Date(31 * DAY), bucketSeconds: 60 })).toThrow(RangeError);
+    expect(() => normalizeSpanAggregateParams({ ...sa, to: new Date(31 * DAY), bucketSeconds: 3600 })).not.toThrow();
+  });
+
   it('accepts every order key', () => {
     for (const orderBy of ['count', 'errorCount', 'errorRate', 'avgMs', 'p50Ms', 'p95Ms', 'p99Ms', 'sumMs'] as const) {
       expect(normalizeSpanAggregateParams({ ...sa, orderBy }).orderBy).toBe(orderBy);

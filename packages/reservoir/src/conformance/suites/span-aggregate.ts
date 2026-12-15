@@ -6,7 +6,7 @@
 // isolation. Every case reads its own projects.
 
 import { describe, expect, it } from 'vitest';
-import type { SpanAggregateParams, SpanAggregateResult, SpanRecord } from '../../core/types.js';
+import type { SpanAggregateParams, SpanAggregateResult, SpanAggregateSeriesPoint, SpanRecord } from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
 import { expectMs } from '../harness.js';
 
@@ -92,6 +92,13 @@ const P4_SPANS: SpanRecord[] = [
   span(P4, 'k2', T(10, 2), { attributes: { a: { b: 'nested' }, x: 'plain' } }),
   span(P4, 'k3', T(10, 3), { attributes: { a: 'flat', b: 'other', $y: 'other' } }),
 ];
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+const H10 = iso(T(10, 0));
+const H11 = iso(T(11, 0));
+/** Series points as `[bucket start ISO, count, errorCount]`. */
+const points = (series: SpanAggregateSeriesPoint[] | undefined): [string, number, number][] =>
+  (series ?? []).map((p) => [p.time.toISOString(), p.count, p.errorCount]);
 
 type Row = { values: Array<string | null>; count: number };
 const rows = (r: SpanAggregateResult): Row[] => r.groups.map((g) => ({ values: g.values, count: g.count }));
@@ -261,6 +268,90 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       expect(wide.groups).toHaveLength(100);
       expect(wide.groups[99].values).toEqual([reqId(100)]);
     }, 120_000);
+
+    it('SB01 series per group: epoch buckets, counts and errors', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], bucketSeconds: 3600, serviceName: NOT_BULK });
+      expect(r.groups.map((g) => [g.values[0], points(g.series)])).toEqual([
+        ['api', [[H10, 2, 1], [H11, 2, 1]]],
+        ['web', [[H10, 1, 0], [H11, 1, 0]]],
+        ['worker', [[H10, 1, 0], [H11, 1, 1]]],
+      ]);
+    });
+
+    it('SB02 only the returned groups get a series', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], bucketSeconds: 3600, serviceName: NOT_BULK, limit: 1 });
+      expect(r.groups.map((g) => [g.values[0], points(g.series)])).toEqual([['api', [[H10, 2, 1], [H11, 2, 1]]]]);
+      expect(r.totalGroups).toBe(3);
+    });
+
+    it('SB03 the null group has its own series', async () => {
+      const r = await agg({ groupBy: [{ attribute: 'http.status_code' }], bucketSeconds: 3600, serviceName: NOT_BULK });
+      expect(r.groups[0].values).toEqual([null]);
+      expect(points(r.groups[0].series)).toEqual([[H10, 2, 0], [H11, 2, 1]]);
+      expect(r.groups.map((g) => [g.values[0], points(g.series)]).slice(1)).toEqual([
+        ['200', [[H10, 2, 1]]],
+        ['404', [[H11, 1, 0]]],
+        ['500', [[H11, 1, 1]]],
+      ]);
+    });
+
+    it('SB04 series counts add up to the group count, point percentiles', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }], bucketSeconds: 60 });
+      expect(r.groups).toHaveLength(4);
+      for (const g of r.groups) {
+        expect(g.series!.reduce((sum, p) => sum + p.count, 0), String(g.values[0])).toBe(g.count);
+        expect(g.series!.reduce((sum, p) => sum + p.errorCount, 0), String(g.values[0])).toBe(g.errorCount);
+        const times = g.series!.map((p) => p.time.getTime());
+        expect(times, 'ascending').toEqual([...times].sort((a, b) => a - b));
+      }
+      const bulk = r.groups.find((g) => g.values[0] === 'bulk')!;
+      expect(points(bulk.series)).toEqual([[iso(T(10, 0)), 60, 0], [iso(T(10, 1)), 40, 0]]);
+      expectMs(bulk.series![0].p50Ms, 30.5, 1.5, 'first minute p50');
+      expectMs(bulk.series![1].p95Ms, 98.05, 1.5, 'second minute p95');
+      expect(bulk.series![0].p50Ms <= bulk.series![0].p95Ms && bulk.series![0].p95Ms <= bulk.series![0].p99Ms).toBe(true);
+    });
+
+    it('SB05 buckets are epoch multiples, not aligned on from; range ends inclusive', async () => {
+      const series = async (from: number, to: number) =>
+        (await agg({ groupBy: [{ field: 'service' }], bucketSeconds: 3600, serviceName: ['web'], from: new Date(from), to: new Date(to) }))
+          .groups.map((g) => points(g.series));
+      expect(await series(T(10, 20), T(11, 50))).toEqual([[[H10, 1, 0], [H11, 1, 0]]]);
+      expect(await series(T(10, 40), T(11, 50))).toEqual([[[H10, 1, 0], [H11, 1, 0]]]);
+      expect(await series(T(10, 40) + 1, T(11, 50) - 1)).toEqual([]);
+      const odd = await agg({ groupBy: [{ field: 'service' }], bucketSeconds: 5400, serviceName: ['api'] });
+      // 5,400 s buckets start at epoch multiples (09:00, 10:30 UTC), so a1 at 10:10 falls in a bucket that starts before `from`.
+      expect(points(odd.groups[0].series)).toEqual([[iso(T(9, 0)), 1, 0], [iso(T(10, 30)), 3, 2]]);
+    });
+
+    it('SB06 zero dimensions with buckets: one group and its series', async () => {
+      const r = await agg({ bucketSeconds: 3600, serviceName: NOT_BULK });
+      expect(r.groups.map((g) => [g.values, g.count, points(g.series)])).toEqual([[[], 8, [[H10, 4, 1], [H11, 4, 2]]]]);
+    });
+
+    it('SB07 a null in one of two dimensions keeps the groups apart', async () => {
+      const env = await agg({ groupBy: [{ field: 'service' }, { attribute: 'resource.deployment.environment' }], bucketSeconds: 3600, serviceName: NOT_BULK });
+      expect(env.groups.map((g) => [g.values, points(g.series)])).toEqual([
+        [['api', 'prod'], [[H10, 2, 1], [H11, 2, 1]]],
+        [['web', null], [[H10, 1, 0], [H11, 1, 0]]],
+        [['worker', 'staging'], [[H10, 1, 0], [H11, 1, 1]]],
+      ]);
+      const status = await agg({ groupBy: [{ field: 'service' }, { attribute: 'http.status_code' }], bucketSeconds: 3600, serviceName: NOT_BULK });
+      expect(status.groups.map((g) => [g.values, points(g.series)])).toEqual([
+        [['api', '200'], [[H10, 2, 1]]],
+        [['worker', null], [[H10, 1, 0], [H11, 1, 1]]],
+        [['api', '500'], [[H11, 1, 1]]],
+        [['api', null], [[H11, 1, 0]]],
+        [['web', '404'], [[H11, 1, 0]]],
+        [['web', null], [[H10, 1, 0]]],
+      ]);
+    });
+
+    it('SB08 without bucketSeconds no group has a series', async () => {
+      const r = await agg({ groupBy: [{ field: 'service' }] });
+      for (const g of r.groups) expect(g).not.toHaveProperty('series');
+      const none = await agg({});
+      expect(none.groups[0]).not.toHaveProperty('series');
+    });
 
     it('SA13 keys with dots and operator-like keys', async () => {
       await seed('p4', P4_SPANS);

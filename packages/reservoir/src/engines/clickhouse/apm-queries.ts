@@ -22,6 +22,7 @@ import type {
   SpanAggregateGroup,
   SpanAggregateOrderBy,
   SpanAggregateResult,
+  SpanAggregateSeriesPoint,
   SpanGroupField,
   SpanKind,
   SpanQueryParams,
@@ -165,7 +166,8 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
  * without dimensions). An attribute dimension is the scalar text of its key
  * (`p_g<i>` parameters), NULL when the span has none.
  */
-export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
+/** The span predicates and the dimension selects (`<expr> AS g<i>`) of a span aggregate read. */
+function spanGroupSelect(params: SpanAggregateScope): { queryParams: Record<string, unknown>; where: string; dims: string[]; aliases: string[] } {
   const queryParams: Record<string, unknown> = {};
   const where = buildSpanConditions(params, queryParams).join(' AND ');
   const dims = params.groupBy.map((dim, i) => {
@@ -173,7 +175,11 @@ export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery
     const { column, key } = routeGroupKey(dim.attribute);
     return `${chJsonScalarExpr(column, bindJsonKey(key, `p_g${i}`, queryParams))} AS g${i}`;
   });
-  const aliases = params.groupBy.map((_, i) => `g${i}`);
+  return { queryParams, where, dims, aliases: params.groupBy.map((_, i) => `g${i}`) };
+}
+
+export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
+  const { queryParams, where, dims, aliases } = spanGroupSelect(params);
   const groupBy = aliases.length > 0 ? ` GROUP BY ${aliases.join(', ')}` : '';
   const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
   const top: NativeQuery = {
@@ -189,6 +195,61 @@ export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery
     parameters: [{ ...queryParams, p_gcap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
   };
   return { top, total };
+}
+
+/**
+ * The series of the top groups: the same predicates restricted to `groups`
+ * (values aligned with `groupBy`; per dimension `g = {p_sv<group>_<dim>}`,
+ * or `g IS NULL` for a null value; groups ORed), grouped by the dimensions
+ * and `bucket_ms`, the bucket start in epoch milliseconds (a multiple of
+ * `bucketSeconds` since the Unix epoch), ascending.
+ */
+export function spanAggregateSeriesSql(
+  params: SpanAggregateScope & { bucketSeconds: number },
+  groups: Array<Array<string | null>>,
+): NativeQuery {
+  const { queryParams, where, dims, aliases } = spanGroupSelect(params);
+  const predicate = aliases.length > 0
+    ? ` AND (${groups
+      .map((g, gi) => `(${aliases.map((a, i) => {
+        if (g[i] === null) return `${a} IS NULL`;
+        queryParams[`p_sv${gi}_${i}`] = g[i];
+        return `${a} = {p_sv${gi}_${i}:String}`;
+      }).join(' AND ')})`)
+      .join(' OR ')})`
+    : '';
+  queryParams.p_bms = params.bucketSeconds * 1000;
+  return {
+    query:
+      `SELECT ${[...dims, ''].join(', ')}intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms,` +
+      " count() AS n, countIf(status_code = 'ERROR') AS error_count, quantiles(0.5, 0.95, 0.99)(duration_ms) AS p" +
+      ` FROM spans WHERE ${where}${predicate} GROUP BY ${[...aliases, 'bucket_ms'].join(', ')} ORDER BY bucket_ms ASC`,
+    parameters: [queryParams],
+  };
+}
+
+/** spanAggregateSeriesSql rows as points keyed by their group values. */
+export function spanSeriesPoints(
+  rows: Record<string, unknown>[],
+  dimCount: number,
+): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
+  return rows.map((row) => {
+    const p = Array.isArray(row.p) ? row.p.map(Number) : [];
+    return {
+      values: Array.from({ length: dimCount }, (_, i) => {
+        const v = row[`g${i}`];
+        return v === null || v === undefined ? null : String(v);
+      }),
+      point: {
+        time: new Date(Number(row.bucket_ms)),
+        count: Number(row.n),
+        errorCount: Number(row.error_count),
+        p50Ms: p[0] ?? 0,
+        p95Ms: p[1] ?? 0,
+        p99Ms: p[2] ?? 0,
+      },
+    };
+  });
 }
 
 /**

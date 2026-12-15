@@ -11,7 +11,7 @@
 import type { Document } from 'mongodb';
 import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP } from '../../core/constants.js';
 import type { SpanAggregateScope } from '../../core/normalize.js';
-import { compareByteOrder } from '../../core/aggregation-helpers.js';
+import { compareByteOrder, compareSpanGroupValues } from '../../core/aggregation-helpers.js';
 import type {
   LatencyHistogramParams,
   LatencyHistogramResult,
@@ -21,6 +21,7 @@ import type {
   SpanAggregateGroup,
   SpanAggregateOrderBy,
   SpanAggregateResult,
+  SpanAggregateSeriesPoint,
   SpanGroupDimension,
   SpanGroupField,
   SpanKind,
@@ -636,20 +637,6 @@ function groupValues(id: unknown, dimCount: number): Array<string | null> {
   });
 }
 
-/** Byte order of group values with null last (the contract tie order). */
-function compareGroupValues(a: Array<string | null>, b: Array<string | null>): number {
-  for (let i = 0; i < a.length; i++) {
-    const x = a[i];
-    const y = b[i];
-    if (x === y) continue;
-    if (x === null) return 1;
-    if (y === null) return -1;
-    const c = compareByteOrder(x, y);
-    if (c !== 0) return c;
-  }
-  return 0;
-}
-
 const SPAN_AGGREGATE_ORDER_VALUE: Record<SpanAggregateOrderBy, (g: SpanAggregateGroup) => number> = {
   count: (g) => g.count,
   errorCount: (g) => g.errorCount,
@@ -715,10 +702,101 @@ export function assembleSpanAggregate(
       const [p50Ms, p95Ms, p99Ms] = percentilesFromBuckets(LATENCY_HISTOGRAM_BOUNDS_MS, g.counts, PERCENTILES, g.min, g.max);
       return { values: g.values, count, errorCount: g.errors, avgMs: g.sum / count, p50Ms, p95Ms, p99Ms, sumMs: g.sum };
     })
-    .sort((a, b) => key(b) - key(a) || compareGroupValues(a.values, b.values));
+    .sort((a, b) => key(b) - key(a) || compareSpanGroupValues(a.values, b.values));
   return {
     groups: groups.slice(0, limit),
     totalGroups: Math.min(groups.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
     percentiles: 'approximate',
   };
+}
+
+/**
+ * The series of the top groups over `spans`: buildSpanFilter, then only the
+ * spans of `groups` (values aligned with `groupBy`, each value a `$literal`,
+ * a null value compared to null; groups ORed), grouped by the dimensions and
+ * `t`, the bucket start (an epoch multiple of `bucketSeconds` over `time`),
+ * ascending. Native: count, errors and `$percentile` per point; buckets: one
+ * row per point and latency bucket, merged by spanSeriesPoints.
+ */
+export function spanAggregateSeriesPipeline(
+  params: SpanAggregateScope & { bucketSeconds: number },
+  groups: Array<Array<string | null>>,
+  strategy: PercentileStrategy,
+): Document[] {
+  const dims = params.groupBy.map(spanGroupExpr);
+  const stages: Document[] = [{ $match: buildSpanFilter(params) }];
+  if (dims.length > 0) {
+    const or = groups.map((values) => ({
+      $and: dims.map((expr, i) => ({ $eq: [expr, values[i] === null ? null : { $literal: values[i] }] })),
+    }));
+    stages.push({ $match: { $expr: { $or: or } } });
+  }
+  const ms = { $toLong: '$time' };
+  const id: Document = { t: { $toDate: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] } } };
+  dims.forEach((expr, i) => {
+    id[`g${i}`] = expr;
+  });
+  if (strategy === 'buckets') {
+    id.b = bucketIndexExpr();
+    stages.push({
+      $group: { _id: id, n: { $sum: 1 }, errors: ERROR_COUNT, min: { $min: '$duration_ms' }, max: { $max: '$duration_ms' } },
+    });
+  } else {
+    stages.push({
+      $group: {
+        _id: id,
+        count: { $sum: 1 },
+        errors: ERROR_COUNT,
+        p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
+      },
+    });
+  }
+  stages.push({ $sort: { '_id.t': 1 } });
+  return stages;
+}
+
+/** spanAggregateSeriesPipeline rows as points keyed by their group values. */
+export function spanSeriesPoints(
+  rows: Document[],
+  dimCount: number,
+  strategy: PercentileStrategy,
+): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
+  if (strategy === 'native') {
+    return rows.map((r) => {
+      const p: unknown[] = Array.isArray(r.p) ? r.p : [];
+      return {
+        values: groupValues(r._id, dimCount),
+        point: {
+          time: new Date((r._id as Document).t as Date),
+          count: toNumber(r.count),
+          errorCount: toNumber(r.errors),
+          p50Ms: toNumber(p[0]),
+          p95Ms: toNumber(p[1]),
+          p99Ms: toNumber(p[2]),
+        },
+      };
+    });
+  }
+  const cells = new Map<string, { values: Array<string | null>; time: Date; counts: number[]; errors: number; min: number; max: number }>();
+  for (const r of rows) {
+    const values = groupValues(r._id, dimCount);
+    const time = new Date((r._id as Document).t as Date);
+    const key = JSON.stringify([values, time.getTime()]);
+    let c = cells.get(key);
+    if (!c) {
+      c = { values, time, counts: new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0), errors: 0, min: Infinity, max: -Infinity };
+      cells.set(key, c);
+    }
+    c.counts[toNumber((r._id as Document).b)] += toNumber(r.n);
+    c.errors += toNumber(r.errors);
+    c.min = Math.min(c.min, toNumber(r.min));
+    c.max = Math.max(c.max, toNumber(r.max));
+  }
+  return [...cells.values()].map((c) => {
+    const [p50Ms, p95Ms, p99Ms] = percentilesFromBuckets(LATENCY_HISTOGRAM_BOUNDS_MS, c.counts, PERCENTILES, c.min, c.max);
+    return {
+      values: c.values,
+      point: { time: c.time, count: c.counts.reduce((sum, n) => sum + n, 0), errorCount: c.errors, p50Ms, p95Ms, p99Ms },
+    };
+  });
 }

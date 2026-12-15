@@ -10,6 +10,7 @@ import {
   normalizeEntryParams,
   operationStatsSql,
   routeAttributeFilters,
+  spanAggregateSeriesSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -94,6 +95,29 @@ describe('clickhouse spanAggregateSql', () => {
     expect(assembleSpanAggregate([row(8193, 'a')], [{ n: '1' }], 1).percentiles).toBe('approximate');
     expect(assembleSpanAggregate([{ n: '0', error_count: '0', avg_ms: null, sum_ms: '0', p: [0, 0, 0] }], null, 0))
       .toEqual({ groups: [], totalGroups: 0, percentiles: 'exact' });
+  });
+});
+
+describe('clickhouse spanAggregateSeriesSql', () => {
+  const scope = (groupBy: SpanAggregateParams['groupBy']) =>
+    ({ projectId: 'p1', from, to, groupBy: groupBy ?? [], orderBy: 'count' as const, limit: 20, bucketSeconds: 3600 });
+
+  it('binds every group value, a null value renders IS NULL, buckets are epoch multiples', () => {
+    const q = spanAggregateSeriesSql(scope([{ field: 'service' }, { attribute: 'tier' }]), [['api', 'gold'], ['web', null]]);
+    const qp = (q.parameters as Record<string, unknown>[])[0];
+    expect(q.query).toContain('g1 IS NULL');
+    expect(q.query).not.toContain("'api'");
+    expect(q.query).not.toContain('gold');
+    expect(Object.values(qp)).toEqual(expect.arrayContaining(['api', 'gold', 'web', 'tier']));
+    expect(qp.p_bms).toBe(3_600_000);
+    expect(q.query).toContain('intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms');
+    expect(q.query).toContain('ORDER BY bucket_ms ASC');
+  });
+
+  it('zero dimensions: no group predicate', () => {
+    const q = spanAggregateSeriesSql(scope([]), [[]]);
+    expect(q.query).not.toContain(' OR ');
+    expect(q.query).toContain('GROUP BY bucket_ms');
   });
 });
 
