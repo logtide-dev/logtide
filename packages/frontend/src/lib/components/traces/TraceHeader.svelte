@@ -1,0 +1,130 @@
+<script lang="ts">
+  import type { TraceRecord } from '$lib/api/traces';
+  import { missingParentIds } from '$lib/utils/trace-analysis';
+  import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import Button from '$lib/components/ui/button/button.svelte';
+  import FileText from '@lucide/svelte/icons/file-text';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import SpanBadge from './SpanBadge.svelte';
+  import ServiceStrip from './ServiceStrip.svelte';
+  import { spanBadges } from './span-semantics';
+  import { formatDuration } from './format';
+  import { createOperationBuckets } from './operation-bucket.svelte';
+  import type { TraceViewState } from './trace-view-state.svelte';
+
+  interface Props {
+    state: TraceViewState;
+    trace: TraceRecord;
+    projectId: string;
+    listHref: string;
+    shareLink: string;
+    logsHref: string;
+  }
+
+  let { state: view, trace, projectId, listHref, shareLink, logsHref }: Props = $props();
+
+  const buckets = createOperationBuckets(
+    () => projectId,
+    () => trace.start_time,
+  );
+
+  // The root with the longest duration, the same one the critical path walks.
+  const root = $derived.by(() => {
+    let best: (typeof view.roots)[number] | null = null;
+    let bestDuration = -1;
+    for (const candidate of view.roots) {
+      const d = view.timings.get(candidate.span_id)?.duration ?? -1;
+      if (d > bestDuration) {
+        best = candidate;
+        bestDuration = d;
+      }
+    }
+    return best;
+  });
+
+  const operation = $derived(root?.operation_name ?? trace.root_operation_name ?? '');
+  const service = $derived(root?.service_name ?? trace.root_service_name ?? trace.service_name);
+  const badges = $derived(root ? spanBadges(root) : []);
+  const failed = $derived(root ? root.status_code === 'ERROR' : trace.error);
+
+  const bucket = $derived(operation ? buckets.bucketFor(service, operation, trace.duration_ms) : null);
+  const bucketSlow = $derived(bucket === 'slow' || bucket === 'very slow');
+
+  const loaded = $derived(view.timings.size);
+  const spanCount = $derived(view.total > 0 ? view.total : trace.span_count);
+  const errorCount = $derived(view.errorIds.length);
+  const missingParents = $derived(missingParentIds(view.roots).size > 0);
+</script>
+
+<header class="border-b px-4 pb-3 pt-3.5" data-testid="trace-header">
+  <nav class="mb-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
+    <a href={listHref} class="hover:text-foreground hover:underline">Traces</a>
+    <span aria-hidden="true">/</span>
+    <span class="font-mono">{trace.trace_id}</span>
+  </nav>
+
+  <div class="flex flex-wrap items-center gap-2">
+    {#each badges as badge (badge.title)}
+      <SpanBadge {badge} />
+    {/each}
+    <h1 class="min-w-0 break-all text-base font-semibold">{operation || 'Unnamed trace'}</h1>
+    <span class="text-muted-foreground">{service}</span>
+    <span
+      class="inline-flex shrink-0 items-center rounded-[4px] px-1.5 font-mono text-[11px] font-semibold leading-[18px] {failed
+        ? 'bg-destructive/[0.16] text-destructive-text'
+        : 'bg-success/[0.16] text-success-text'}"
+      data-testid="status-pill"
+    >{failed ? 'ERROR' : 'OK'}</span>
+    <div class="ml-auto flex gap-1.5 max-md:w-full max-md:flex-col">
+      <Button variant="outline" size="sm" class="max-md:h-11" href={logsHref}>
+        <FileText class="size-4" aria-hidden="true" />
+        View logs
+      </Button>
+      <CopyButton value={shareLink} label="Copy link" class="max-md:h-11 max-md:border" />
+    </div>
+  </div>
+
+  <dl class="mt-2.5 flex flex-wrap gap-x-[22px] gap-y-2 text-xs">
+    <div>
+      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</dt>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums">{formatDuration(trace.duration_ms)}</dd>
+    </div>
+    {#if bucket}
+      <div>
+        <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same operation</dt>
+        <dd class="font-mono text-[13px] font-semibold {bucketSlow ? 'text-warning-text' : ''}">{bucket}</dd>
+      </div>
+    {/if}
+    <div>
+      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Spans</dt>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums">{spanCount.toLocaleString('en-US')}</dd>
+    </div>
+    <div>
+      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Services</dt>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums">{view.shares.length.toLocaleString('en-US')}</dd>
+    </div>
+    <div>
+      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Errors</dt>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums {errorCount > 0 ? 'text-destructive-text' : ''}">{errorCount.toLocaleString('en-US')}</dd>
+    </div>
+    <div>
+      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Started</dt>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums"><Timestamp value={trace.start_time} precision="ms" /></dd>
+    </div>
+  </dl>
+
+  {#if view.truncated}
+    <p class="mt-3 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-text" role="status">
+      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span>Showing the first {loaded.toLocaleString('en-US')} of {view.total.toLocaleString('en-US')} spans. Critical path, self time, the service strip and stats cover the loaded spans only.</span>
+    </p>
+  {:else if missingParents}
+    <p class="mt-3 flex items-start gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
+      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      <span>Some spans refer to a parent that is not in this trace.</span>
+    </p>
+  {/if}
+
+  <ServiceStrip state={view} />
+</header>
