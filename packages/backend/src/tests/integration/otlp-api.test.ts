@@ -1026,7 +1026,7 @@ describe('OTLP API', () => {
 
       // The span is skipped (200, not an error) and reported as rejected
       expect(response.body.partialSuccess.rejectedSpans).toBe(1);
-      expect(response.body.partialSuccess.errorMessage).toBe('1 spans with invalid ids');
+      expect(response.body.partialSuccess.errorMessage).toBe('1 span with invalid ids');
 
       // Verify no span was stored
       const storedSpan = await db
@@ -1194,7 +1194,7 @@ describe('OTLP API', () => {
           .expect(200);
 
         expect(response.body.partialSuccess.rejectedSpans).toBe(1);
-        expect(response.body.partialSuccess.errorMessage).toBe('1 spans with invalid ids');
+        expect(response.body.partialSuccess.errorMessage).toBe('1 span with invalid ids');
 
         const stored = await db.selectFrom('spans').select(['span_id', 'scope_name', 'scope_version'])
           .where('trace_id', '=', traceId).execute();
@@ -1249,7 +1249,7 @@ describe('OTLP API', () => {
 
         expect(response.body.partialSuccess.rejectedSpans).toBe(2);
         expect(response.body.partialSuccess.errorMessage).toBe(
-          '1 spans with invalid ids, 1 spans failed PII masking'
+          '1 span with invalid ids, 1 span failed PII masking'
         );
 
         const stored = await db.selectFrom('spans').select(['span_id'])

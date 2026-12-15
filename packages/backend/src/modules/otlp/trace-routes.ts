@@ -45,8 +45,9 @@ export function buildPartialSuccess(
   const rejectedSpans = invalidIds + maskingDropped;
   if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
   const parts: string[] = [];
-  if (invalidIds > 0) parts.push(`${invalidIds} spans with invalid ids`);
-  if (maskingDropped > 0) parts.push(`${maskingDropped} spans failed PII masking`);
+  const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
+  if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
+  if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
   return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
 }
 
