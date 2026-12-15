@@ -42,6 +42,17 @@ export function logsTableDdl(name: string, ifNotExists = false): string {
   `;
 }
 
+/**
+ * Columns added to the spans layout after 1.6.3, as idempotent ALTERs: they
+ * bring an older spans table (the live one, or the new table of a move left
+ * half-done by an older version) up to spansTableDdl.
+ */
+export function spansTableUpgrades(name: string): string[] {
+  return [
+    `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
+  ];
+}
+
 export function spansTableDdl(name: string, ifNotExists = false): string {
   return `
     CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (

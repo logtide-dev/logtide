@@ -146,7 +146,7 @@ import {
   type RepartitionRunner,
   type RepartitionSpec,
 } from './repartition.js';
-import { logsTableDdl, spansTableDdl } from './daily-tables.js';
+import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
 import { metricAttrLabel } from '../../core/types.js';
 import type { MetricSource, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
@@ -426,9 +426,7 @@ export class ClickHouseEngine extends StorageEngine {
     } catch { /* index may already exist */ }
 
     // Instrumentation scope (1.9.0): spans tables created before it lack the columns.
-    await this.runCommand({
-      query: `ALTER TABLE spans ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
-    });
+    for (const query of spansTableUpgrades('spans')) await this.runCommand({ query });
 
     // Same full-copy projection as on logs (see above).
     await this.dropProjectionIfExists('spans', 'proj_service_time');
@@ -1070,7 +1068,7 @@ export class ClickHouseEngine extends StorageEngine {
     const run = this.repartitionRunner(client);
     const specs: RepartitionSpec[] = [
       { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id' },
-      { table: 'spans', ddl: (name) => spansTableDdl(name), key: '(trace_id, span_id)' },
+      { table: 'spans', ddl: (name) => spansTableDdl(name), key: '(trace_id, span_id)', upgrade: spansTableUpgrades },
     ];
     try {
       for (const spec of specs) {
