@@ -12,7 +12,7 @@ vi.mock('./stream-tickets', () => ({
   requestStreamTicket: async () => 'ticket',
 }));
 
-import { TracesAPI } from './traces';
+import { TracesAPI, SpanQueryError } from './traces';
 
 type FetchResult = { ok: boolean; status?: number; statusText?: string; json: () => Promise<unknown> };
 
@@ -327,6 +327,130 @@ describe('TracesAPI', () => {
     it('sends only the project when nothing else is set', async () => {
       await api.createTracesEventSource({ projectId: 'p1' });
       expect([...streamParams().keys()].sort()).toEqual(['projectId', 'ticket']);
+    });
+  });
+  describe('span analytics', () => {
+    const base = { projectId: 'p1', from: '2026-12-15T10:00:00.000Z', to: '2026-12-15T11:00:00.000Z' };
+    const nasty = 'GET /a?b=c&d#e,f "q" 100%_';
+
+    it('aggregateSpans repeats groupBy and service keys and never joins on commas', async () => {
+      result = { ok: true, json: async () => ({ groups: [], totalGroups: 0, percentiles: 'exact', bucketSeconds: null }) };
+      await api.aggregateSpans({
+        ...base,
+        service: ['a', 'b,c'],
+        groupBy: ['service', 'attr:http.route'],
+        orderBy: 'p95Ms',
+        limit: 8,
+        series: true,
+      });
+      expect(capturedUrl).toContain('/spans/aggregate?');
+      expect(params().getAll('groupBy')).toEqual(['service', 'attr:http.route']);
+      expect(params().getAll('service')).toEqual(['a', 'b,c']);
+      expect(capturedUrl).toContain('service=a&service=b%2Cc');
+      expect(params().get('orderBy')).toBe('p95Ms');
+      expect(params().get('limit')).toBe('8');
+      expect(params().get('series')).toBe('true');
+      expect(params().get('projectId')).toBe('p1');
+    });
+
+    it('omits series, groupBy and optional keys when not set', async () => {
+      result = { ok: true, json: async () => ({ groups: [] }) };
+      await api.aggregateSpans(base);
+      expect([...params().keys()].sort()).toEqual(['from', 'projectId', 'to']);
+    });
+
+    it('encodes attr, operation, kind and status values verbatim', async () => {
+      result = { ok: true, json: async () => ({ spans: [], total: 0 }) };
+      await api.searchSpans({
+        ...base,
+        attr: nasty,
+        operation: nasty,
+        kind: ['SERVER', 'CLIENT'],
+        status: ['OK', 'UNSET'],
+        minDurationMs: 6,
+        maxDurationMs: 50,
+        sortBy: 'duration',
+        sortOrder: 'desc',
+        limit: 50,
+        offset: 100,
+      });
+      expect(capturedUrl).toContain('/spans?');
+      expect(params().get('attr')).toBe(nasty);
+      expect(params().get('operation')).toBe(nasty);
+      expect(params().getAll('kind')).toEqual(['SERVER', 'CLIENT']);
+      expect(params().getAll('status')).toEqual(['OK', 'UNSET']);
+      expect(params().get('minDurationMs')).toBe('6');
+      expect(params().get('maxDurationMs')).toBe('50');
+      expect(params().get('offset')).toBe('100');
+      expect(capturedUrl).not.toContain(' ');
+    });
+
+    it('sends a zero duration bound', async () => {
+      result = { ok: true, json: async () => ({ spans: [], total: 0 }) };
+      await api.searchSpans({ ...base, minDurationMs: 0 });
+      expect(params().get('minDurationMs')).toBe('0');
+    });
+
+    it('getSpanHeatmap, getSpanAttributeKeys and getSpanRank use their routes and unwrap bodies', async () => {
+      result = { ok: true, json: async () => ({ bounds: [1], cells: [], bucketSeconds: 300 }) };
+      const heat = await api.getSpanHeatmap(base);
+      expect(capturedUrl).toContain('/spans/heatmap?');
+      expect(heat.bucketSeconds).toBe(300);
+
+      result = { ok: true, json: async () => ({ keys: [{ key: 'http.route', source: 'span', count: 3 }] }) };
+      const keys = await api.getSpanAttributeKeys({ ...base, service: 'api', limit: 50 });
+      expect(capturedUrl).toContain('/spans/attribute-keys?');
+      expect(params().get('service')).toBe('api');
+      expect(params().get('limit')).toBe('50');
+      expect(keys).toEqual([{ key: 'http.route', source: 'span', count: 3 }]);
+
+      result = { ok: true, json: async () => ({ below: 1, equal: 1, total: 4 }) };
+      const rank = await api.getSpanRank({
+        projectId: 'p1',
+        service: 'api',
+        operation: nasty,
+        durationMs: 0,
+        from: base.from,
+        to: base.to,
+      });
+      expect(capturedUrl).toContain('/spans/rank?');
+      expect(params().get('durationMs')).toBe('0');
+      expect(params().get('operation')).toBe(nasty);
+      expect(rank).toEqual({ below: 1, equal: 1, total: 4 });
+    });
+
+    it('a 504 throws SpanQueryError with timedOut and the body message', async () => {
+      result = { ok: false, status: 504, statusText: 'Gateway Timeout', json: async () => ({ error: 'This query took too long.' }) };
+      const err = await api.aggregateSpans(base).catch((e) => e);
+      expect(err).toBeInstanceOf(SpanQueryError);
+      expect(err.timedOut).toBe(true);
+      expect(err.status).toBe(504);
+      expect(err.message).toBe('This query took too long.');
+    });
+
+    it('a 400 is not a timeout and keeps the body message', async () => {
+      result = { ok: false, status: 400, statusText: 'Bad Request', json: async () => ({ error: 'bad attr', position: 2 }) };
+      const err = await api.searchSpans({ ...base, attr: 'x' }).catch((e) => e);
+      expect(err).toBeInstanceOf(SpanQueryError);
+      expect(err.timedOut).toBe(false);
+      expect(err.status).toBe(400);
+      expect(err.message).toBe('bad attr');
+    });
+
+    it('a non-JSON 500 gets a generic message', async () => {
+      result = {
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      };
+      const err = await api.getSpanHeatmap(base).catch((e) => e);
+      expect(err).toBeInstanceOf(SpanQueryError);
+      expect(err.timedOut).toBe(false);
+      expect(err.status).toBe(500);
+      expect(err.message).toBe('The span query failed (500)');
     });
   });
 });

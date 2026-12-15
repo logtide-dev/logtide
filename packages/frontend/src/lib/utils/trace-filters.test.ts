@@ -5,6 +5,10 @@ import {
   toListQuery,
   toFacetsQuery,
   toVolumeQuery,
+  toSpanQuery,
+  toAggregateQuery,
+  toHeatmapQuery,
+  toSpanListQuery,
   activeFilterChips,
   rememberTraceListState,
   readTraceListState,
@@ -35,6 +39,11 @@ describe('trace filters url state', () => {
       page: 1,
       tab: 'traces',
       pageSize: 50,
+      groupBy: [],
+      measure: 'count',
+      viz: 'series',
+      kinds: [],
+      spansOpen: false,
     });
   });
 
@@ -59,6 +68,11 @@ describe('trace filters url state', () => {
       peek: 't1',
       viewId: 'v-9',
       pageSize: 100,
+      groupBy: [],
+      measure: 'count',
+      viz: 'series',
+      kinds: [],
+      spansOpen: false,
     });
   });
 
@@ -345,5 +359,133 @@ describe('trace filters url state', () => {
     expect(toListQuery(f, range, 'p1')).not.toHaveProperty('opService');
     expect(toListQuery(f, range, 'p1')).not.toHaveProperty('rootService');
     expect(toVolumeQuery(f, range, 'p1')).not.toHaveProperty('rootService');
+  });
+});
+
+describe('analyze url state', () => {
+  it('tab=analyze round trips', () => {
+    expect(parseTraceFilters(url('?tab=analyze')).tab).toBe('analyze');
+    expect(writeTraceFilters(url(''), { tab: 'analyze' }).searchParams.get('tab')).toBe('analyze');
+  });
+
+  it('three gb params parse to two and duplicates are dropped', () => {
+    expect(parseTraceFilters(url('?gb=service&gb=attr:http.route&gb=kind')).groupBy).toEqual([
+      'service',
+      'attr:http.route',
+    ]);
+    expect(parseTraceFilters(url('?gb=service&gb=service&gb=kind')).groupBy).toEqual(['service', 'kind']);
+  });
+
+  it('an attribute key with a comma survives write then parse', () => {
+    const next = writeTraceFilters(url('?tab=analyze'), { groupBy: ['attr:a,b c', 'attr:http.route'] });
+    expect(next.searchParams.getAll('gb')).toEqual(['attr:a,b c', 'attr:http.route']);
+    expect(parseTraceFilters(next).groupBy).toEqual(['attr:a,b c', 'attr:http.route']);
+  });
+
+  it('writing groupBy replaces the old values and an empty list removes them', () => {
+    const next = writeTraceFilters(url('?gb=service&gb=kind'), { groupBy: ['status'] });
+    expect(next.searchParams.getAll('gb')).toEqual(['status']);
+    expect(writeTraceFilters(next, { groupBy: [] }).searchParams.has('gb')).toBe(false);
+  });
+
+  it('defaults are omitted from the URL', () => {
+    const next = writeTraceFilters(url('?measure=p95&viz=table&spans=1&span=x&kind=SERVER'), {
+      measure: 'count',
+      viz: 'series',
+      spansOpen: false,
+      spanId: undefined,
+      kinds: [],
+    });
+    for (const key of ['measure', 'viz', 'spans', 'span', 'kind']) expect(next.searchParams.has(key)).toBe(false);
+  });
+
+  it('viz, measure, spans and span round trip', () => {
+    const f = parseTraceFilters(url('?tab=analyze&viz=heatmap&measure=p95&spans=1&span=abc&kind=SERVER&kind=CLIENT'));
+    expect(f).toMatchObject({
+      tab: 'analyze',
+      viz: 'heatmap',
+      measure: 'p95',
+      spansOpen: true,
+      spanId: 'abc',
+      kinds: ['SERVER', 'CLIENT'],
+    });
+    const next = writeTraceFilters(url('?tab=analyze'), {
+      viz: 'heatmap',
+      measure: 'p95',
+      spansOpen: true,
+      spanId: 'abc',
+      kinds: ['SERVER', 'CLIENT'],
+    });
+    expect(next.searchParams.get('viz')).toBe('heatmap');
+    expect(next.searchParams.get('measure')).toBe('p95');
+    expect(next.searchParams.get('spans')).toBe('1');
+    expect(next.searchParams.get('span')).toBe('abc');
+    expect(next.searchParams.getAll('kind')).toEqual(['SERVER', 'CLIENT']);
+  });
+
+  it('invalid measure, viz and spans values fall back to defaults', () => {
+    const f = parseTraceFilters(url('?measure=bogus&viz=pie&spans=yes'));
+    expect(f.measure).toBe('count');
+    expect(f.viz).toBe('series');
+    expect(f.spansOpen).toBe(false);
+  });
+
+  it('toSpanQuery maps services, operation, kinds, status, attr and durations', () => {
+    const f = parseTraceFilters(
+      url('?service=a&service=b,c&operation=GET%20%2Fx&kind=SERVER&status=ok&attr=http.method%3AGET&minDuration=5&maxDuration=9')
+    );
+    expect(toSpanQuery(f, range, 'p1')).toEqual({
+      projectId: 'p1',
+      from: range.from.toISOString(),
+      to: range.to.toISOString(),
+      service: ['a', 'b,c'],
+      operation: 'GET /x',
+      kind: ['SERVER'],
+      status: ['OK', 'UNSET'],
+      attr: 'http.method:GET',
+      minDurationMs: 5,
+      maxDurationMs: 9,
+    });
+  });
+
+  it('toSpanQuery maps errors to ERROR and omits empty filters', () => {
+    expect(toSpanQuery(parseTraceFilters(url('?status=errors')), range, 'p1').status).toEqual(['ERROR']);
+    const bare = toSpanQuery(parseTraceFilters(url('')), range, 'p1');
+    expect(Object.keys(bare).sort()).toEqual(['from', 'projectId', 'to']);
+  });
+
+  it('toAggregateQuery orders by the measure and limits by view', () => {
+    const f = parseTraceFilters(url('?tab=analyze&measure=p95&gb=service&gb=attr:http.route'));
+    const series = toAggregateQuery(f, range, 'p1', true);
+    expect(series.orderBy).toBe('p95Ms');
+    expect(series.limit).toBe(8);
+    expect(series.series).toBe(true);
+    expect(series.groupBy).toEqual(['service', 'attr:http.route']);
+    const table = toAggregateQuery(f, range, 'p1', false);
+    expect(table.limit).toBe(20);
+    expect(table.series).toBeUndefined();
+  });
+
+  it('toAggregateQuery drops group by values the model does not know', () => {
+    const f = parseTraceFilters(url('?gb=bogus&gb=kind'));
+    expect(toAggregateQuery(f, range, 'p1', false).groupBy).toEqual(['kind']);
+    expect(toAggregateQuery(parseTraceFilters(url('')), range, 'p1', false).groupBy).toBeUndefined();
+  });
+
+  it('toHeatmapQuery carries the span filters only', () => {
+    const q = toHeatmapQuery(parseTraceFilters(url('?service=a&gb=service&measure=p95')), range, 'p1');
+    expect(q).toEqual({ projectId: 'p1', from: range.from.toISOString(), to: range.to.toISOString(), service: ['a'] });
+  });
+
+  it('toSpanListQuery pages by 50 and carries the sort', () => {
+    const f = parseTraceFilters(url('?sortBy=duration'));
+    const q = toSpanListQuery(f, range, 'p1', 3);
+    expect(q).toMatchObject({ limit: 50, offset: 100, sortBy: 'duration', sortOrder: 'desc' });
+    expect(toSpanListQuery(f, range, 'p1', 0).offset).toBe(0);
+  });
+
+  it('rememberTraceListState keeps gb and drops span', () => {
+    rememberTraceListState('?tab=analyze&gb=service&span=abc&peek=t1');
+    expect(readTraceListState()).toBe('?tab=analyze&gb=service');
   });
 });

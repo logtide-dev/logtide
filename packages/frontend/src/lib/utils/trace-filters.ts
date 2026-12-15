@@ -1,10 +1,22 @@
-import type { TraceFilters } from '$lib/api/traces';
+import type { SpanAggregateParams, SpanFilters, SpanListFilters, TraceFilters } from '$lib/api/traces';
+import {
+  DEFAULT_MEASURE,
+  DEFAULT_VIZ,
+  MAX_GROUP_BY,
+  MEASURES,
+  groupByParam,
+  isMeasureId,
+  isVizId,
+  parseGroupBy,
+  type MeasureId,
+  type VizId,
+} from '$lib/components/traces/analyze-model';
 
 // Traces list state that lives in the URL, next to the shared scope params
 // (`project`, `range` or `from`+`to`) which are owned by the scope store and
 // never touched here.
 
-export type TraceTab = 'traces' | 'operations' | 'map';
+export type TraceTab = 'traces' | 'operations' | 'map' | 'analyze';
 export const PAGE_SIZES = [50, 100, 200] as const;
 export type PageSize = (typeof PAGE_SIZES)[number];
 export const DEFAULT_PAGE_SIZE: PageSize = 50;
@@ -41,6 +53,18 @@ export interface TraceUrlFilters {
   /** Saved view id, URL `view`. */
   viewId?: string;
   pageSize: PageSize;
+  /** Analyze tab: repeated `gb`, encoded dimensions verbatim (`service`, `attr:http.route`), at most two. */
+  groupBy: string[];
+  /** URL `measure`, `count` is omitted. */
+  measure: MeasureId;
+  /** URL `viz`, `series` is omitted. */
+  viz: VizId;
+  /** Span kinds, repeated `kind`. */
+  kinds: string[];
+  /** Span selected in the span list, URL `span`. */
+  spanId?: string;
+  /** Span list below the Analyze chart is open, URL `spans=1`. */
+  spansOpen: boolean;
 }
 
 export const DEFAULT_TRACE_SORT_BY: TraceUrlFilters['sortBy'] = 'start_time';
@@ -63,6 +87,16 @@ function duration(raw: string | null): number | undefined {
 
 function asPageSize(n: number | undefined): PageSize | undefined {
   return PAGE_SIZES.find((size) => size === n);
+}
+
+/** Verbatim values, no trimming (an attribute key may carry spaces), empty values and duplicates dropped, at most two. */
+function cleanGroupBy(values: string[]): string[] {
+  const out: string[] = [];
+  for (const v of values) {
+    if (v !== '' && !out.includes(v)) out.push(v);
+    if (out.length === MAX_GROUP_BY) break;
+  }
+  return out;
 }
 
 function cleanServices(values: string[]): string[] {
@@ -90,7 +124,7 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
   const sizeRaw = p.get('size');
 
   let tab: TraceTab = DEFAULT_TAB;
-  if (tabRaw === 'operations' || tabRaw === 'map') tab = tabRaw;
+  if (tabRaw === 'operations' || tabRaw === 'map' || tabRaw === 'analyze') tab = tabRaw;
   else if (tabRaw === null && viewRaw === 'map') tab = 'map';
 
   const pageSize =
@@ -107,8 +141,15 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
     page: Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1,
     tab,
     pageSize,
+    groupBy: cleanGroupBy(p.getAll('gb')),
+    measure: isMeasureId(p.get('measure')) ? (p.get('measure') as MeasureId) : DEFAULT_MEASURE,
+    viz: isVizId(p.get('viz')) ? (p.get('viz') as VizId) : DEFAULT_VIZ,
+    kinds: cleanServices(p.getAll('kind')),
+    spansOpen: p.get('spans') === '1',
   };
 
+  const spanId = text(p.get('span'));
+  if (spanId !== undefined) filters.spanId = spanId;
   const operation = text(p.get('operation'));
   if (operation !== undefined) filters.operation = operation;
   const rootOperation = text(p.get('rootOperation'));
@@ -168,6 +209,18 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
     setOrDelete(p, 'size', filters.pageSize === DEFAULT_PAGE_SIZE ? undefined : filters.pageSize);
   }
   if ('peek' in filters) setOrDelete(p, 'peek', filters.peek);
+  if ('groupBy' in filters) {
+    p.delete('gb');
+    for (const v of cleanGroupBy(filters.groupBy ?? [])) p.append('gb', v);
+  }
+  if ('measure' in filters) setOrDelete(p, 'measure', filters.measure === DEFAULT_MEASURE ? undefined : filters.measure);
+  if ('viz' in filters) setOrDelete(p, 'viz', filters.viz === DEFAULT_VIZ ? undefined : filters.viz);
+  if ('kinds' in filters) {
+    p.delete('kind');
+    for (const v of cleanServices(filters.kinds ?? [])) p.append('kind', v);
+  }
+  if ('spanId' in filters) setOrDelete(p, 'span', filters.spanId);
+  if ('spansOpen' in filters) setOrDelete(p, 'spans', filters.spansOpen ? 1 : undefined);
 
   if ('viewId' in filters) {
     // Clearing a view id must not drop a legacy view=map.
@@ -255,6 +308,73 @@ export function toVolumeQuery(
   return query;
 }
 
+const SPAN_LIST_PAGE_SIZE = 50;
+const SERIES_GROUP_LIMIT = 8;
+const TABLE_GROUP_LIMIT = 20;
+
+/** Span level filters of the Analyze tab. Root service and root operation belong to the trace list and are not read. */
+export function toSpanQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string
+): SpanFilters {
+  const query: SpanFilters = {
+    projectId,
+    from: range.from.toISOString(),
+    to: range.to.toISOString(),
+  };
+  if (filters.services.length > 0) query.service = filters.services;
+  if (filters.operation) query.operation = filters.operation;
+  if (filters.kinds.length > 0) query.kind = filters.kinds;
+  if (filters.status === 'errors') query.status = ['ERROR'];
+  else if (filters.status === 'ok') query.status = ['OK', 'UNSET'];
+  if (filters.attr) query.attr = filters.attr;
+  if (filters.minDuration !== undefined) query.minDurationMs = filters.minDuration;
+  if (filters.maxDuration !== undefined) query.maxDurationMs = filters.maxDuration;
+  return query;
+}
+
+export function toAggregateQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string,
+  series: boolean
+): SpanAggregateParams {
+  const query: SpanAggregateParams = {
+    ...toSpanQuery(filters, range, projectId),
+    orderBy: MEASURES.find((m) => m.id === filters.measure)?.orderBy ?? 'count',
+    limit: series ? SERIES_GROUP_LIMIT : TABLE_GROUP_LIMIT,
+  };
+  const dims = parseGroupBy(filters.groupBy);
+  if (dims.length > 0) query.groupBy = dims.map(groupByParam);
+  if (series) query.series = true;
+  return query;
+}
+
+export function toHeatmapQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string
+): SpanFilters {
+  return toSpanQuery(filters, range, projectId);
+}
+
+/** `page` is 1 based. */
+export function toSpanListQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string,
+  page: number
+): SpanListFilters {
+  return {
+    ...toSpanQuery(filters, range, projectId),
+    sortBy: filters.sortBy,
+    sortOrder: filters.sortOrder,
+    limit: SPAN_LIST_PAGE_SIZE,
+    offset: (Math.max(1, page) - 1) * SPAN_LIST_PAGE_SIZE,
+  };
+}
+
 export interface FilterChip {
   id: string;
   label: string;
@@ -308,6 +428,7 @@ export function rememberTraceListState(search: string): void {
   try {
     const params = new URLSearchParams(search);
     params.delete('peek');
+    params.delete('span');
     const rest = params.toString();
     sessionStorage.setItem(LIST_STATE_KEY, rest === '' ? '' : `?${rest}`);
   } catch {

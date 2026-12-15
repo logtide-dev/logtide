@@ -168,6 +168,106 @@ export interface EnrichedServiceDependencies {
 }
 
 
+// ---- Span analytics (GET /api/v1/spans*) ----
+
+export type SpanGroupBy = 'service' | 'operation' | 'kind' | 'status' | `attr:${string}`;
+export type SpanOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
+
+export interface SpanFilters {
+  projectId: string;
+  from: string;
+  to: string;
+  /** Arrays are sent as repeated keys, never joined on commas. */
+  service?: string | string[];
+  operation?: string;
+  kind?: string[];
+  status?: Array<'UNSET' | 'OK' | 'ERROR'>;
+  /** Whitespace separated field clauses (log query grammar). */
+  attr?: string;
+  minDurationMs?: number;
+  maxDurationMs?: number;
+}
+
+export interface SpanListFilters extends SpanFilters {
+  sortBy?: 'start_time' | 'duration';
+  sortOrder?: 'asc' | 'desc';
+  /** 1 to 200. */
+  limit?: number;
+  offset?: number;
+}
+
+export type SpanListItem = Omit<SpanRecord, 'events' | 'links'>;
+
+export interface SpanAggregateParams extends SpanFilters {
+  groupBy?: SpanGroupBy[];
+  orderBy?: SpanOrderBy;
+  limit?: number;
+  series?: boolean;
+}
+
+export interface SpanAggregatePoint {
+  time: string;
+  count: number;
+  errorCount: number;
+  errorRate: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+}
+
+export interface SpanAggregateGroup {
+  /** One value per group-by dimension; `null` is the group of spans that do not carry the attribute. */
+  values: Array<string | null>;
+  count: number;
+  errorCount: number;
+  errorRate: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  sumMs: number;
+  series?: SpanAggregatePoint[];
+}
+
+export interface SpanAggregateResponse {
+  groups: SpanAggregateGroup[];
+  totalGroups: number;
+  percentiles: 'exact' | 'approximate';
+  bucketSeconds: number | null;
+}
+
+export interface SpanHeatmapResponse {
+  bounds: number[];
+  cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
+  bucketSeconds: number;
+}
+
+export interface SpanAttributeKey {
+  key: string;
+  source: 'span' | 'resource';
+  count: number;
+}
+
+export interface SpanRankResponse {
+  below: number;
+  equal: number;
+  total: number;
+}
+
+/** A failed span query. A 504 sets `timedOut`; the message is the body's `error` when there is one. */
+export class SpanQueryError extends Error {
+  status: number;
+  timedOut: boolean;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'SpanQueryError';
+    this.status = status;
+    this.timedOut = status === 504;
+  }
+}
+
+
 export class TracesAPI {
   constructor(private getToken: () => string | null) {}
 
@@ -532,6 +632,104 @@ export class TracesAPI {
     }
 
     return response.json();
+  }
+
+  // ---- Span analytics ----
+
+  private appendSpanFilters(params: URLSearchParams, f: SpanFilters): void {
+    params.append('projectId', f.projectId);
+    params.append('from', f.from);
+    params.append('to', f.to);
+    if (f.service !== undefined) {
+      for (const value of Array.isArray(f.service) ? f.service : [f.service]) params.append('service', value);
+    }
+    if (f.operation) params.append('operation', f.operation);
+    for (const value of f.kind ?? []) params.append('kind', value);
+    for (const value of f.status ?? []) params.append('status', value);
+    if (f.attr) params.append('attr', f.attr);
+    if (f.minDurationMs != null) params.append('minDurationMs', String(f.minDurationMs));
+    if (f.maxDurationMs != null) params.append('maxDurationMs', String(f.maxDurationMs));
+  }
+
+  private async getSpanJson<T>(path: string, params: URLSearchParams): Promise<T> {
+    const response = await fetch(`${getApiBaseUrl()}/spans${path}?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) {
+      let message = `The span query failed (${response.status})`;
+      try {
+        const body = await response.json();
+        if (typeof body?.error === 'string' && body.error !== '') message = body.error;
+      } catch {
+        // not JSON: keep the generic message
+      }
+      throw new SpanQueryError(message, response.status);
+    }
+    return response.json();
+  }
+
+  async searchSpans(f: SpanListFilters): Promise<{ spans: SpanListItem[]; total: number }> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, f);
+    if (f.sortBy) params.append('sortBy', f.sortBy);
+    if (f.sortOrder) params.append('sortOrder', f.sortOrder);
+    if (f.limit != null) params.append('limit', String(f.limit));
+    if (f.offset != null) params.append('offset', String(f.offset));
+    const data = await this.getSpanJson<{ spans?: SpanListItem[]; total?: number }>('', params);
+    const spans = data.spans ?? [];
+    return { spans, total: typeof data.total === 'number' ? data.total : spans.length };
+  }
+
+  aggregateSpans(p: SpanAggregateParams): Promise<SpanAggregateResponse> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, p);
+    for (const value of p.groupBy ?? []) params.append('groupBy', value);
+    if (p.orderBy) params.append('orderBy', p.orderBy);
+    if (p.limit != null) params.append('limit', String(p.limit));
+    if (p.series) params.append('series', 'true');
+    return this.getSpanJson<SpanAggregateResponse>('/aggregate', params);
+  }
+
+  getSpanHeatmap(f: SpanFilters): Promise<SpanHeatmapResponse> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, f);
+    return this.getSpanJson<SpanHeatmapResponse>('/heatmap', params);
+  }
+
+  async getSpanAttributeKeys(p: {
+    projectId: string;
+    from: string;
+    to: string;
+    service?: string;
+    limit?: number;
+  }): Promise<SpanAttributeKey[]> {
+    const params = new URLSearchParams();
+    params.append('projectId', p.projectId);
+    params.append('from', p.from);
+    params.append('to', p.to);
+    if (p.service) params.append('service', p.service);
+    if (p.limit != null) params.append('limit', String(p.limit));
+    const data = await this.getSpanJson<{ keys?: SpanAttributeKey[] }>('/attribute-keys', params);
+    return data.keys ?? [];
+  }
+
+  getSpanRank(p: {
+    projectId: string;
+    service: string;
+    operation: string;
+    durationMs: number;
+    from: string;
+    to: string;
+  }): Promise<SpanRankResponse> {
+    const params = new URLSearchParams();
+    params.append('projectId', p.projectId);
+    params.append('service', p.service);
+    params.append('operation', p.operation);
+    params.append('durationMs', String(p.durationMs));
+    params.append('from', p.from);
+    params.append('to', p.to);
+    return this.getSpanJson<SpanRankResponse>('/rank', params);
   }
 }
 
