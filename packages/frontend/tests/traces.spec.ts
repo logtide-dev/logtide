@@ -372,6 +372,22 @@ test.describe('Traces Journey', () => {
     const reopened = page.getByRole('complementary', { name: 'Span details' });
     await expect(reopened.getByRole('heading', { name: 'db-query', level: 2 })).toBeVisible({ timeout: 15000 });
     await expect(page).toHaveURL(new RegExp(`span=${dbSpanId}`));
+    expect(shared).not.toContain('view=');
+
+    // On the flame graph the copied link keeps the view as well as the span
+    await page.getByRole('toolbar', { name: 'Trace view controls' }).getByRole('tab', { name: 'Flame graph' }).click();
+    await expect(page).toHaveURL(/view=flame/);
+    await page.getByRole('button', { name: 'Copy link' }).click();
+    const sharedFlame = await page.evaluate(() => navigator.clipboard.readText());
+    expect(sharedFlame).toContain(`span=${dbSpanId}`);
+    expect(sharedFlame).toContain('view=flame');
+
+    await page.goto(sharedFlame);
+    await page.waitForLoadState('load');
+    await expect(page.getByTestId('flame-scroll')).toBeVisible({ timeout: 15000 });
+    await expect(
+      page.getByRole('complementary', { name: 'Span details' }).getByRole('heading', { name: 'db-query', level: 2 })
+    ).toBeVisible();
 
     // Escape deselects
     await page.keyboard.press('Escape');
