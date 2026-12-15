@@ -10,7 +10,7 @@ import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
 } from '@logtide/reservoir';
-import type { MetadataFilter } from '@logtide/shared';
+import { SPAN_KINDS, type MetadataFilter } from '@logtide/shared';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
@@ -292,6 +292,10 @@ export class TracesService {
   async getOperations(params: {
     projectId: string;
     service?: string;
+    /** Exact operation name. */
+    operation?: string;
+    /** Cover every span kind instead of the entry spans. */
+    allKinds?: boolean;
     from?: Date;
     to?: Date;
     limit?: number;
@@ -303,6 +307,8 @@ export class TracesService {
     const stats = await reservoir.getOperationStats({
       projectId: params.projectId,
       service: params.service || undefined,
+      ...(params.operation ? { operationExact: params.operation } : {}),
+      ...(params.allKinds ? { kinds: [...SPAN_KINDS] } : {}),
       from,
       to,
       limit: params.limit,

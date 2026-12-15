@@ -964,6 +964,8 @@ export interface OperationStatsParams {
   from: Date;
   to: Date;
   kinds?: SpanKind[];
+  /** Exact operation name (1 to OPERATION_EXACT_MAX_LENGTH chars), applied after the entry selection. */
+  operationExact?: string;
   /** Default OPERATION_STATS_DEFAULT_LIMIT, clamped to 1..OPERATION_STATS_MAX_LIMIT. */
   limit?: number;
 }

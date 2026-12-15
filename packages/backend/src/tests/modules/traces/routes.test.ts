@@ -965,6 +965,65 @@ describe('Traces APM routes', () => {
       expect(res.body.operations[0].service).toBe('worker');
     });
 
+    it('operation matches the exact name and kinds=all includes non-entry spans', async () => {
+      await seedEntrySpan({ service: 'api', operation: 'GET /a', durationMs: 50 });
+      await seedEntrySpan({ service: 'api', operation: 'GET /ab', durationMs: 60 });
+      const startTime = new Date(Date.now() - 60_000);
+      const trace = await createTestTrace({
+        projectId: context.project.id,
+        organizationId: context.organization.id,
+        serviceName: 'api',
+        rootServiceName: 'api',
+        rootOperationName: 'SELECT orders',
+        startTime,
+        durationMs: 15,
+      });
+      await createTestSpan({
+        projectId: context.project.id,
+        organizationId: context.organization.id,
+        traceId: trace.trace_id,
+        serviceName: 'api',
+        operationName: 'SELECT orders',
+        kind: 'CLIENT',
+        startTime,
+        durationMs: 15,
+      });
+
+      const exact = await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ operation: 'GET /a', service: 'api', kinds: 'all' })
+        .set('x-api-key', apiKey)
+        .expect(200);
+      expect(exact.body.operations.map((o: any) => o.operation)).toEqual(['GET /a']);
+
+      const client = await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ operation: 'SELECT orders', service: 'api', kinds: 'all' })
+        .set('x-api-key', apiKey)
+        .expect(200);
+      expect(client.body.operations.map((o: any) => o.operation)).toEqual(['SELECT orders']);
+
+      const entryOnly = await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ operation: 'SELECT orders', service: 'api' })
+        .set('x-api-key', apiKey)
+        .expect(200);
+      expect(entryOnly.body.operations).toEqual([]);
+    });
+
+    it('returns 400 for an operation longer than 500 characters or an unknown kinds value', async () => {
+      await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ operation: 'x'.repeat(501) })
+        .set('x-api-key', apiKey)
+        .expect(400);
+      await request(app.server)
+        .get('/api/v1/traces/operations')
+        .query({ kinds: 'client' })
+        .set('x-api-key', apiKey)
+        .expect(400);
+    });
+
     it('returns 403 for a project of another org (session auth)', async () => {
       const other = await createTestContext();
       const session = await createSession(context.user.id);

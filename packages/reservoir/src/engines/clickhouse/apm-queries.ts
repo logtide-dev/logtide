@@ -262,6 +262,8 @@ export interface EntryScope {
   service?: string;
   /** Latency histogram only; applied after the entry selection. */
   operation?: string;
+  /** Operation stats only: exact operation name. */
+  operationExact?: string;
   kinds: SpanKind[];
   /** Explicit kinds never fall back to root spans. */
   kindsExplicit: boolean;
@@ -280,6 +282,7 @@ export function normalizeEntryParams(params: OperationStatsParams & { operation?
     to: normalized.to,
     ...(normalized.service !== undefined ? { service: normalized.service } : {}),
     ...(params.operation !== undefined ? { operation: params.operation } : {}),
+    ...(normalized.operationExact !== undefined ? { operationExact: normalized.operationExact } : {}),
     kinds: normalized.kinds ? [...normalized.kinds] : [...DEFAULT_OPERATION_KINDS],
     kindsExplicit: normalized.kinds !== undefined,
     limit: normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT,
@@ -325,6 +328,10 @@ export function entryProbeSql(scope: EntryScope): NativeQuery {
 export function operationStatsSql(scope: EntryScope, mode: EntryMode): NativeQuery {
   const queryParams: Record<string, unknown> = { p_limit: scope.limit };
   const conditions = [...entryScopeConditions(scope, queryParams), entryModeCondition(scope, mode, queryParams)];
+  if (scope.operationExact !== undefined) {
+    conditions.push('operation_name = {p_opx:String}');
+    queryParams.p_opx = scope.operationExact;
+  }
   const query =
     `SELECT service_name AS service, operation_name AS operation, count() AS n,` +
     ` countIf(status_code = 'ERROR') AS error_count, avg(duration_ms) AS avg_ms,` +

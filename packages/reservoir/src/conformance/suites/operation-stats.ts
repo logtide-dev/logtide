@@ -5,6 +5,7 @@
 // tolerances below, ordered by count desc, service, operation.
 
 import { describe, expect, it } from 'vitest';
+import { SPAN_KINDS } from '@logtide/shared';
 import type { OperationStat, OperationStatsParams } from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
 import { expectBetween, expectMs } from '../harness.js';
@@ -95,6 +96,38 @@ export function describeOperationStatsConformance(ctx: ConformanceContext): void
       expect([rows[0].count, rows[0].errorCount]).toEqual([1, 0]);
       expectMs(rows[0].avgMs, 45, 0.01, 'job loop avgMs');
       expectOrderedPercentiles(rows);
+    });
+
+    it('O09 operationExact matches the whole operation name, not a prefix or a pattern', async () => {
+      const rows = await stats(ctx, { service: 'api', operationExact: 'GET /users' });
+      expect(names(rows)).toEqual(['api/GET /users']);
+      expect(rows[0].count).toBe(100);
+      expect(await stats(ctx, { operationExact: 'GET /user' })).toEqual([]);
+      expect(await stats(ctx, { operationExact: 'GET /user%' })).toEqual([]);
+      expect(await stats(ctx, { operationExact: 'GET' })).toEqual([]);
+    });
+
+    it('O10 operationExact finds a CLIENT operation when kinds covers every kind', async () => {
+      expect(await stats(ctx, { service: 'api', operationExact: 'SELECT orders' })).toEqual([]);
+      const rows = await stats(ctx, { service: 'api', operationExact: 'SELECT orders', kinds: ['CLIENT'] });
+      expect(names(rows)).toEqual(['api/SELECT orders']);
+      expect(rows[0].count).toBe(10);
+      const all = await stats(ctx, { service: 'api', operationExact: 'SELECT orders', kinds: [...SPAN_KINDS] });
+      expect(names(all)).toEqual(['api/SELECT orders']);
+      expect(all[0].count).toBe(10);
+    });
+
+    it('O11 operationExact keeps the entry selection of the scope, so a missing operation does not fall back to root spans', async () => {
+      // worker has entry spans (CONSUMER) and an INTERNAL root "job loop": the root must stay hidden.
+      expect(await stats(ctx, { service: 'worker', operationExact: 'job loop' })).toEqual([]);
+      // frontend has no entry spans, so its roots answer, filtered by operation.
+      expect(names(await stats(ctx, { service: 'frontend', operationExact: 'page load' }))).toEqual(['frontend/page load']);
+      expect(await stats(ctx, { service: 'frontend', operationExact: 'render' })).toEqual([]);
+    });
+
+    it('O12 operationExact is scoped to the project', async () => {
+      const rows = await stats(ctx, { projectId: PROJECT_B, operationExact: 'GET /users' });
+      expect(rows.map((r) => r.count)).toEqual([1]);
     });
   });
 }

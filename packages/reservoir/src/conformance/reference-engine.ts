@@ -720,6 +720,7 @@ export class ReferenceEngine {
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const groups = new Map<string, { service: string; operation: string; durations: number[]; errorCount: number }>();
     for (const span of this.entrySpans(params)) {
+      if (params.operationExact !== undefined && span.operationName !== params.operationExact) continue;
       const key = JSON.stringify([span.serviceName, span.operationName]);
       let group = groups.get(key);
       if (!group) {

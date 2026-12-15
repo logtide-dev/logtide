@@ -1222,6 +1222,14 @@ export class MongoDBEngine extends StorageEngine {
     const stats = await run('kinds');
     // Explicit kinds never fall back; default kinds fall back to root spans.
     if (stats.length > 0 || normalized.kinds !== undefined) return stats;
+    if (normalized.operationExact !== undefined) {
+      // The entry selection is decided on the scope, before the operation filter.
+      const probe = await this.spansCol().findOne(entrySpanMatch(normalized, 'kinds', DEFAULT_OPERATION_KINDS), {
+        ...ctxOpts(),
+        projection: { _id: 1 },
+      });
+      if (probe) return stats;
+    }
     return run('root');
   }
 

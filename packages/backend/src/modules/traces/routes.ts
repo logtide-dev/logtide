@@ -279,6 +279,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         properties: {
           projectId: { type: 'string' },
           service: { type: 'string' },
+          operation: { type: 'string', maxLength: 500 },
+          kinds: { type: 'string', enum: ['all'] },
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
           limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
@@ -288,9 +290,11 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { projectId: queryProjectId, service, from, to, limit } = request.query as {
+      const { projectId: queryProjectId, service, operation, kinds, from, to, limit } = request.query as {
         projectId?: string;
         service?: string;
+        operation?: string;
+        kinds?: 'all';
         from?: string;
         to?: string;
         limit?: number;
@@ -305,6 +309,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const operations = await tracesService.getOperations({
         projectId,
         service: service || undefined,
+        operation: operation || undefined,
+        allKinds: kinds === 'all',
         from: window.from,
         to: window.to,
         limit: limit || 50,

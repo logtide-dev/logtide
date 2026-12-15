@@ -222,6 +222,7 @@ export function operationStatsPipeline(
   strategy: PercentileStrategy,
 ): Document[] {
   const match = entrySpanMatch(params, mode, params.kinds ?? DEFAULT_OPERATION_KINDS);
+  if (params.operationExact !== undefined) match.operation_name = params.operationExact;
   if (strategy === 'native') {
     return [
       { $match: match },

@@ -192,6 +192,14 @@ describe('discover, operation stats, spans, traces, sessions', () => {
     expect(() => normalizeOperationStatsParams({ ...p, from: new Date(9), to: new Date(1) })).toThrow(RangeError);
   });
 
+  it('operation stats operationExact bounds', () => {
+    const p = { projectId: 'p', from: base.from, to: base.to };
+    expect(normalizeOperationStatsParams({ ...p, operationExact: 'GET /a' }).operationExact).toBe('GET /a');
+    expect(normalizeOperationStatsParams({ ...p, operationExact: 'x'.repeat(500) }).operationExact).toHaveLength(500);
+    expect(() => normalizeOperationStatsParams({ ...p, operationExact: 'x'.repeat(501) })).toThrow(RangeError);
+    expect(() => normalizeOperationStatsParams({ ...p, operationExact: '' })).toThrow(RangeError);
+  });
+
   it('span operation alias and sorts', () => {
     expect(normalizeSpanQueryParams({ ...base, operation: 'a', operationName: 'a' })).toEqual({ ...base, operationName: 'a' });
     expect(normalizeSpanQueryParams({ ...base, operation: 'a', operationName: ['a'] })).toEqual({ ...base, operationName: ['a'] });

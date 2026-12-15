@@ -24,6 +24,8 @@ export const DISCOVER_MAX_KEYS = 500;
 
 export const OPERATION_STATS_DEFAULT_LIMIT = 100;
 export const OPERATION_STATS_MAX_LIMIT = 500;
+/** Longest accepted `operationExact` of getOperationStats. */
+export const OPERATION_EXACT_MAX_LENGTH = 500;
 
 /** Entry span kinds used by getOperationStats and getLatencyHistogram when `kinds` is omitted. */
 export const DEFAULT_OPERATION_KINDS: readonly SpanKind[] = Object.freeze(['SERVER', 'CONSUMER'] as SpanKind[]);

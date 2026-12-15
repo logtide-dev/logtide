@@ -1226,6 +1226,12 @@ export class TimescaleEngine extends StorageEngine {
     };
     const rows = await run('kinds');
     if (rows.length > 0 || normalized.kinds !== undefined) return rows;
+    if (normalized.operationExact !== undefined) {
+      // The entry selection is decided on the scope, before the operation filter.
+      const probe = entryProbeSql(this.schema, p);
+      const found = await this.runQuery(probe.query as string, probe.parameters);
+      if (found.rows.length > 0) return rows;
+    }
     return run('root');
   }
 

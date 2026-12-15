@@ -17,6 +17,7 @@ import {
   DISCOVER_MAX_SAMPLE_SIZE,
   OPERATION_STATS_DEFAULT_LIMIT,
   OPERATION_STATS_MAX_LIMIT,
+  OPERATION_EXACT_MAX_LENGTH,
   SESSIONS_MAX_LIMIT,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
@@ -199,6 +200,15 @@ export function normalizeOperationStatsParams<T extends OperationStatsParams>(pa
       if (!KINDS.has(kind)) throw new RangeError(`Unknown span kind ${String(kind)}`);
     }
     out.kinds = [...params.kinds];
+  }
+  if (params.operationExact !== undefined) {
+    if (
+      typeof params.operationExact !== 'string'
+      || params.operationExact.length === 0
+      || params.operationExact.length > OPERATION_EXACT_MAX_LENGTH
+    ) {
+      throw new RangeError(`operationExact must be 1 to ${OPERATION_EXACT_MAX_LENGTH} characters`);
+    }
   }
   return out;
 }

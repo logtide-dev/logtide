@@ -208,6 +208,7 @@ interface EntryScope {
   from: Date;
   to: Date;
   kinds?: SpanKind[];
+  operationExact?: string;
 }
 
 const ROOT_SPAN_SQL = "(parent_span_id IS NULL OR parent_span_id = '')";
@@ -246,7 +247,7 @@ export function entryProbeSql(schema: string, p: EntryScope): NativeQuery {
  * operation in byte order (S6), cut to `limit`.
  */
 export function operationStatsSql(schema: string, p: EntryScope & { limit: number }, mode: EntryMode): NativeQuery {
-  const { conditions, values, nextIdx } = entryConditions(p, mode);
+  const { conditions, values, nextIdx } = entryConditions(p, mode, p.operationExact);
   values.push(p.limit);
   const query =
     `SELECT service_name, operation_name, COUNT(*)::bigint AS cnt, ` +
