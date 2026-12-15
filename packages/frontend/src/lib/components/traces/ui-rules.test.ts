@@ -15,6 +15,7 @@ const sources = {
       '/src/lib/utils/trace-links.ts',
       '/src/lib/utils/span-events.ts',
       '/src/lib/utils/trace-resolve.ts',
+      '/src/lib/utils/trace-analysis.ts',
       '/src/lib/utils/latest.ts',
     ],
     { query: '?raw', import: 'default', eager: true }

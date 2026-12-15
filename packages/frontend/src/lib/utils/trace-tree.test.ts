@@ -204,3 +204,40 @@ describe('getSpanColor', () => {
     expect(getSpanColor(span)).toBe('bg-destructive');
   });
 });
+
+describe('buildSpanTree cyclic parents', () => {
+  it('turns a two span cycle into roots instead of looping', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'a', parent_span_id: 'b', service_name: 's' }),
+      makeSpan({ span_id: 'b', parent_span_id: 'a', service_name: 's' }),
+    ]);
+    expect(tree.map((n) => n.span_id).sort()).toEqual(['a', 'b']);
+    expect(tree.every((n) => n.children.length === 0 && n.depth === 0)).toBe(true);
+  });
+
+  it('turns a self parent into a root', () => {
+    const tree = buildSpanTree([makeSpan({ span_id: 'a', parent_span_id: 'a', service_name: 's' })]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].depth).toBe(0);
+  });
+
+  it('keeps a span hanging off a cycle as a child with the right depth', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'c', parent_span_id: 'a', service_name: 's' }),
+      makeSpan({ span_id: 'a', parent_span_id: 'b', service_name: 's' }),
+      makeSpan({ span_id: 'b', parent_span_id: 'a', service_name: 's' }),
+    ]);
+    const a = tree.find((n) => n.span_id === 'a')!;
+    expect(a.children.map((n) => n.span_id)).toEqual(['c']);
+    expect(a.children[0].depth).toBe(1);
+  });
+
+  it('sets depth correctly when a child is listed before its parent', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'g', parent_span_id: 'p', service_name: 's' }),
+      makeSpan({ span_id: 'p', parent_span_id: 'r', service_name: 's' }),
+      makeSpan({ span_id: 'r', service_name: 's' }),
+    ]);
+    expect(tree[0].children[0].children[0].depth).toBe(2);
+  });
+});

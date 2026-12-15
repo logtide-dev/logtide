@@ -18,12 +18,23 @@ export function buildSpanTree(spans: SpanRecord[]): SpanNode[] {
     spanMap.set(span.span_id, { ...span, children: [], depth: 0 });
   }
 
+  // A span whose ancestor chain reaches itself is part of a cycle: make it a root.
+  const inCycle = (spanId: string): boolean => {
+    const seen = new Set<string>([spanId]);
+    let parentId = spanMap.get(spanId)!.parent_span_id;
+    while (parentId && spanMap.has(parentId)) {
+      if (parentId === spanId) return true;
+      if (seen.has(parentId)) return false;
+      seen.add(parentId);
+      parentId = spanMap.get(parentId)!.parent_span_id;
+    }
+    return false;
+  };
+
   for (const span of spans) {
     const node = spanMap.get(span.span_id)!;
-    if (span.parent_span_id && spanMap.has(span.parent_span_id)) {
-      const parent = spanMap.get(span.parent_span_id)!;
-      node.depth = parent.depth + 1;
-      parent.children.push(node);
+    if (span.parent_span_id && spanMap.has(span.parent_span_id) && !inCycle(span.span_id)) {
+      spanMap.get(span.parent_span_id)!.children.push(node);
     } else {
       rootSpans.push(node);
     }
@@ -34,14 +45,15 @@ export function buildSpanTree(spans: SpanRecord[]): SpanNode[] {
 
   rootSpans.sort(sortByTime);
 
-  function sortChildren(nodes: SpanNode[]) {
+  function sortChildren(nodes: SpanNode[], depth: number) {
     nodes.sort(sortByTime);
     for (const node of nodes) {
-      sortChildren(node.children);
+      node.depth = depth;
+      sortChildren(node.children, depth + 1);
     }
   }
 
-  sortChildren(rootSpans);
+  sortChildren(rootSpans, 0);
 
   return rootSpans;
 }
