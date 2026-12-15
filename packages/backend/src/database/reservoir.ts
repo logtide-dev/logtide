@@ -18,9 +18,10 @@ import { pool } from './connection.js';
 import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage-config.js';
 
 /**
- * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the log analytics
- * reads (count, histogram, facets, key discovery) of the ClickHouse and MongoDB
- * engines. Unset keeps the engine default (30 s); 0 disables the limit.
+ * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the analytics
+ * reads: the span analytics and trace totals of every engine, and the log
+ * analytics (count, histogram, facets, key discovery) of ClickHouse and
+ * MongoDB. Unset keeps the engine default (30 s); 0 disables the limit.
  */
 export function readAnalyticsTimeoutMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
   return readMsSetting('ANALYTICS_TIMEOUT_MS', env);
@@ -37,7 +38,8 @@ export function readMsSetting(name: string, env: NodeJS.ProcessEnv = process.env
   return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : undefined;
 }
 
-function createBaseReservoir(): Reservoir {
+/** The engine client of STORAGE_ENGINE, with the options read from the environment. */
+export function createBaseReservoir(): Reservoir {
   const analyticsTimeoutMs = readAnalyticsTimeoutMs();
   if (STORAGE_ENGINE === 'clickhouse') {
     // Flush windows of the async inserts (see ClickHouseEngineOptions).
@@ -63,7 +65,13 @@ function createBaseReservoir(): Reservoir {
   return new Reservoir(
     'timescale',
     { host: '', port: 0, database: '', username: '', password: '' },
-    { pool, tableName: 'logs', skipInitialize: true, projectIdType: 'uuid' },
+    {
+      pool,
+      tableName: 'logs',
+      skipInitialize: true,
+      projectIdType: 'uuid',
+      ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+    },
   );
 }
 

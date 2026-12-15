@@ -5,7 +5,7 @@ import { build } from '../../../server.js';
 import { createTestContext } from '../../helpers/index.js';
 import { queryService } from '../../../modules/query/service.js';
 import { isEngineTimeout, EXPLORER_MAX_RANGE_MS } from '../../../modules/query/explorer-routes.js';
-import { readAnalyticsTimeoutMs } from '../../../database/reservoir.js';
+import { createBaseReservoir, readAnalyticsTimeoutMs } from '../../../database/reservoir.js';
 
 describe('log explorer limits', () => {
   let app: FastifyInstance;
@@ -90,5 +90,20 @@ describe('log explorer limits', () => {
     expect(readAnalyticsTimeoutMs({ ANALYTICS_TIMEOUT_MS: '0' })).toBe(0);
     expect(readAnalyticsTimeoutMs({ ANALYTICS_TIMEOUT_MS: 'abc' })).toBeUndefined();
     expect(readAnalyticsTimeoutMs({ ANALYTICS_TIMEOUT_MS: '-5' })).toBeUndefined();
+  });
+
+  it('passes ANALYTICS_TIMEOUT_MS to the TimescaleDB engine, and nothing when it is unset', () => {
+    const option = (): unknown =>
+      (createBaseReservoir() as unknown as { engine: { options: { analyticsTimeoutMs?: number } } }).engine.options.analyticsTimeoutMs;
+    try {
+      vi.stubEnv('ANALYTICS_TIMEOUT_MS', '1500');
+      expect(option()).toBe(1500);
+      vi.stubEnv('ANALYTICS_TIMEOUT_MS', '0');
+      expect(option()).toBe(0);
+      vi.stubEnv('ANALYTICS_TIMEOUT_MS', '');
+      expect(option()).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
