@@ -111,6 +111,12 @@ describe('trace links', () => {
     expect(traceDetailUrl('abc', 'p1', null)).toBe('/dashboard/traces/abc?project=p1');
   });
 
+  it('traceDetailUrl writes a view other than the waterfall', () => {
+    expect(traceDetailUrl('abc', 'p1', 's1', 'flame')).toBe('/dashboard/traces/abc?project=p1&span=s1&view=flame');
+    expect(traceDetailUrl('abc', 'p1', null, 'stats')).toBe('/dashboard/traces/abc?project=p1&view=stats');
+    expect(traceDetailUrl('abc', 'p1', 's1', 'waterfall')).toBe('/dashboard/traces/abc?project=p1&span=s1');
+  });
+
   it('traceDetailUrl encodes the trace id', () => {
     expect(traceDetailUrl('a/b c', 'p1')).toBe('/dashboard/traces/a%2Fb%20c?project=p1');
   });

@@ -93,6 +93,8 @@
     category: ShortcutCategory;
     /** Footer hint group: bindings of one group share a hint. */
     group: string;
+    /** Only does something in the waterfall: the footer hides its hint in the other views. */
+    waterfallOnly?: boolean;
     run: () => void;
   }
 
@@ -117,8 +119,26 @@
     { combo: 'a', label: 'Pan the timeline left', category: 'time', group: 'pan', run: panBy(-1) },
     { combo: 'd', label: 'Pan the timeline right', category: 'time', group: 'pan', run: panBy(1) },
     { combo: 'f', label: 'Fit the timeline to the whole trace', category: 'time', group: 'fit', run: () => viewState?.fit() },
-    { combo: 'e', label: 'Expand one level of spans', category: 'navigation', group: 'level', run: () => viewState?.expandLevel() },
-    { combo: 'shift+e', label: 'Collapse one level of spans', category: 'navigation', group: 'level', run: () => viewState?.collapseLevel() },
+    {
+      combo: 'e',
+      label: 'Expand one level of spans',
+      category: 'navigation',
+      group: 'level',
+      waterfallOnly: true,
+      run: () => {
+        if (viewState?.view === 'waterfall') viewState.expandLevel();
+      },
+    },
+    {
+      combo: 'shift+e',
+      label: 'Collapse one level of spans',
+      category: 'navigation',
+      group: 'level',
+      waterfallOnly: true,
+      run: () => {
+        if (viewState?.view === 'waterfall') viewState.collapseLevel();
+      },
+    },
     {
       combo: 'c',
       label: 'Toggle the critical path',
@@ -139,10 +159,10 @@
     ['level', 'expand / collapse level'],
     ['critical', 'critical path'],
   ];
-  const hints = HINT_ORDER.map(([group, text]) => ({
-    text,
-    keys: bindings.filter((b) => b.group === group).map((b) => formatKey(b.combo)),
-  }));
+  const hints = HINT_ORDER.map(([group, text]) => {
+    const of = bindings.filter((b) => b.group === group);
+    return { text, waterfallOnly: of.every((b) => b.waterfallOnly), keys: of.map((b) => formatKey(b.combo)) };
+  });
 
   onMount(() => {
     shortcutsStore.setScope('traces');
@@ -266,7 +286,7 @@
   const shortId = $derived(traceId.length > 8 ? traceId.slice(0, 8) : traceId);
 
   const shareLink = $derived.by(() => {
-    const path = traceDetailUrl(traceId, projectId, viewState?.selectedSpanId);
+    const path = traceDetailUrl(traceId, projectId, viewState?.selectedSpanId, viewState?.view);
     return typeof window === 'undefined' ? path : `${window.location.origin}${path}`;
   });
 
@@ -329,7 +349,7 @@
     {/snippet}
 
     <div class="overflow-hidden rounded-lg border bg-card">
-      <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} {listHref} {shareLink} {buckets} logsHref={traceLogsUrl(trace, projectId)} />
 
       <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">
@@ -338,10 +358,10 @@
             <TraceMinimap state={vs} />
           {/if}
 
-          <!-- Bottom dock: the view takes its content height up to about 45% of the viewport (less on short windows, so the 320px panel stays on screen) and scrolls inside. -->
+          <!-- Bottom dock with a panel open (desktop): the view takes its content height up to about 45% of the viewport (less on short windows, so the 320px panel stays on screen) and scrolls inside. -->
           <div
             data-testid="trace-view-area"
-            class="min-w-0 flex-1 {vs.dock === 'bottom' ? '[&>*]:max-h-[max(160px,min(45dvh,calc(100dvh_-_36rem)))] [&>*]:min-h-[120px] [&>*]:overflow-auto' : ''}"
+            class="min-w-0 flex-1 {selectedSpan && !$isMobile && vs.dock === 'bottom' ? '[&>*]:max-h-[max(160px,min(45dvh,calc(100dvh_-_36rem)))] [&>*]:min-h-[120px] [&>*]:overflow-auto' : ''}"
           >
             {#if spans.length === 0}
               <EmptyState variant="no-data" title="No spans found for this trace" />
@@ -358,7 +378,7 @@
             data-testid="trace-footer"
             class="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-t border-border px-4 py-2 text-[11px] text-muted-foreground"
           >
-            {#each hints as hint (hint.text)}
+            {#each hints.filter((h) => !h.waterfallOnly || vs.view === 'waterfall') as hint (hint.text)}
               <span class="inline-flex items-center gap-1">
                 {#each hint.keys as key (key)}
                   <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">{key}</kbd>

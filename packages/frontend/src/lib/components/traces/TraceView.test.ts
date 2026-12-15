@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
+const copyToClipboard = vi.hoisted(() => vi.fn(async (_value: string) => true));
+vi.mock('$lib/utils/clipboard', () => ({ copyToClipboard }));
+
 vi.mock('$lib/stores/organization', async () => {
   const { writable } = await import('svelte/store');
   return { currentOrganization: writable({ id: 'o1', name: 'Org' }) };
@@ -273,20 +276,50 @@ describe('TraceView', () => {
     expect(await screen.findByTestId('waterfall-scroll')).toBeInTheDocument();
   });
 
-  it('bottom dock caps the view area so the panel stays on screen, right dock does not', async () => {
+  it('bottom dock caps the view area only while a span panel is open, right dock never does', async () => {
     localStorage.setItem('logtide_trace_dock', 'bottom');
     mockTrace('t1', 'checkout');
     const { unmount } = render(TraceView, { traceId: 't1', projectId: 'p1' });
     await screen.findAllByText('checkout');
-    const area = screen.getByTestId('trace-view-area');
-    expect(area.className).toContain('45dvh');
-    expect(area.className).toContain('[&>*]:overflow-auto');
+    const area = () => screen.getByTestId('trace-view-area');
+    // No panel open: the view keeps its full height.
+    expect(area().className).not.toContain('45dvh');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await screen.findByTestId('span-dock');
+    expect(area().className).toContain('45dvh');
+    expect(area().className).toContain('[&>*]:overflow-auto');
     unmount();
     localStorage.setItem('logtide_trace_dock', 'right');
     mockTrace('t1', 'checkout');
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     await screen.findAllByText('checkout');
-    expect(screen.getByTestId('trace-view-area').className).not.toContain('45dvh');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await screen.findByTestId('span-dock');
+    expect(area().className).not.toContain('45dvh');
+  });
+
+  it('Copy link keeps the selected span and the view', async () => {
+    at('?project=p1&view=flame&span=s-t1');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findByTestId('flame-scroll');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Copy link' }));
+    await waitFor(() => expect(copyToClipboard).toHaveBeenCalled());
+    const copied = new URL(copyToClipboard.mock.calls[0][0]);
+    expect(copied.pathname).toBe('/dashboard/traces/t1');
+    expect(copied.searchParams.get('project')).toBe('p1');
+    expect(copied.searchParams.get('span')).toBe('s-t1');
+    expect(copied.searchParams.get('view')).toBe('flame');
+  });
+
+  it('fetches the "vs same operation" row of the root once for the header and the panel', async () => {
+    at('?project=p1&span=s-t1');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.getOperations).toHaveBeenCalledTimes(1);
   });
 
   it('docks the panel at the bottom when that preference is stored', async () => {
@@ -414,6 +447,23 @@ describe('TraceView keyboard shortcuts', () => {
     const registered = tracesShortcuts().map((s) => formatKey(s.combo));
     expect(shown.filter((k) => k !== '?').sort()).toEqual([...registered].sort());
     expect(shown).toContain('?');
+  });
+
+  it('outside the waterfall the footer leaves out the level keys and e does nothing', async () => {
+    at('?project=p1&view=flame');
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findByTestId('flame-scroll');
+    const footer = screen.getByTestId('trace-footer');
+    expect(footer.textContent).not.toContain('expand / collapse level');
+    expect(footer.textContent).toContain('critical path');
+    await press('e', { shiftKey: true });
+    const tab = screen.getByRole('tab', { name: 'Waterfall' });
+    await fireEvent.mouseDown(tab);
+    await fireEvent.click(tab);
+    await waitFor(() => expect(screen.getByTestId('waterfall-scroll')).toBeInTheDocument());
+    expect(document.querySelectorAll('[data-span-row]')).toHaveLength(2);
+    expect(screen.getByTestId('trace-footer').textContent).toContain('expand / collapse level');
   });
 
   it('c toggles the critical path, but typing c in the search box does not', async () => {
