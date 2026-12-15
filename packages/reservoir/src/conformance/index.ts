@@ -61,6 +61,7 @@ export { describeLatencyHistogramConformance } from './suites/latency-histogram.
 export { describeSpanTraceQueryConformance } from './suites/spans-traces.js';
 export { describeSpanTimeseriesConformance } from './suites/span-timeseries.js';
 export { describeTraceUpsertConformance } from './suites/trace-upserts.js';
+export { describeSpanScopeConformance } from './suites/span-scope.js';
 export { describeSessionsConformance } from './suites/sessions.js';
 export { describeMetadataPathConformance, METADATA_PATH_CASES } from './suites/metadata-paths.js';
 export { describeTopValuesConformance } from './suites/top-values.js';

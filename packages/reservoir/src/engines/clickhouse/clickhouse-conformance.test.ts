@@ -8,13 +8,15 @@
 // CONFORMANCE_NAMESPACE_PATTERN; shared test databases are refused.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createClient } from '@clickhouse/client';
 import {
   describeReservoirConformance,
   createConformanceReservoir,
   isConformanceRequired,
   resolveSubject,
 } from '../../conformance/index.js';
-import type { Reservoir } from '../../client.js';
+import { Reservoir } from '../../client.js';
+import { ClickHouseEngine } from './clickhouse-engine.js';
 import type {
   LogRecord,
   MetadataFilter,
@@ -451,5 +453,73 @@ describe('clickhouse session specifics', () => {
   it('presence ignores empty session ids', async () => {
     expect(await subject().hasSessions(window)).toBe(true);
     expect(await subject().hasSessions({ projectId: project, from: minute(6), to: minute(7) })).toBe(false);
+  });
+});
+
+// A spans table from before 1.9.0 has no scope columns: initialize() adds
+// them, and spans written afterwards keep their instrumentation scope.
+describe('clickhouse upgrade specifics: span scope columns', () => {
+  const database = `${CH_TEST_CONFIG.database}_scope_upgrade`;
+  const config = { ...CH_TEST_CONFIG, database };
+  const projectId = '00000000-0000-4000-8000-0000000f0101';
+  let ready = false;
+
+  const scopeColumns = async (): Promise<string[]> => {
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      const rs = await admin.query({
+        query: `SELECT name FROM system.columns WHERE database = {db:String} AND table = 'spans' AND name LIKE 'scope_%' ORDER BY name`,
+        query_params: { db: database },
+        format: 'JSONEachRow',
+      });
+      return (await rs.json<{ name: string }>()).map((r) => r.name);
+    } finally {
+      await admin.close();
+    }
+  };
+
+  beforeAll(async () => {
+    const fresh = await resolveSubject('clickhouse', () => createClickHouseSubject(database), isConformanceRequired());
+    if (!fresh) return;
+    await fresh.close();
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS scope_name, DROP COLUMN IF EXISTS scope_version` });
+    } finally {
+      await admin.close();
+    }
+    ready = true;
+  }, 60_000);
+
+  beforeEach(({ skip }) => {
+    if (!ready) skip();
+  });
+
+  it('initialize adds the scope columns to an existing spans table', async () => {
+    expect(await scopeColumns()).toEqual([]);
+    const reservoir = Reservoir.fromEngine(new ClickHouseEngine(config, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false }));
+    try {
+      await reservoir.initialize();
+      expect(await scopeColumns()).toEqual(['scope_name', 'scope_version']);
+      const time = new Date('2026-02-01T00:10:00.000Z');
+      const result = await reservoir.ingestSpans([{
+        time,
+        spanId: 'up-a',
+        traceId: 'scope-upgrade',
+        projectId,
+        serviceName: 'api',
+        operationName: 'SELECT orders',
+        startTime: time,
+        endTime: new Date(time.getTime() + 5),
+        durationMs: 5,
+        scopeName: 'otel-pg',
+        scopeVersion: '0.51.0',
+      }]);
+      expect(result.failed).toBe(0);
+      const [span] = await reservoir.getSpansByTraceId('scope-upgrade', projectId);
+      expect([span?.scopeName, span?.scopeVersion]).toEqual(['otel-pg', '0.51.0']);
+    } finally {
+      await reservoir.close();
+    }
   });
 });

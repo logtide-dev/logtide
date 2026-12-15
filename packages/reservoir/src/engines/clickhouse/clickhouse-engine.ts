@@ -425,6 +425,11 @@ export class ClickHouseEngine extends StorageEngine {
       });
     } catch { /* index may already exist */ }
 
+    // Instrumentation scope (1.9.0): spans tables created before it lack the columns.
+    await this.runCommand({
+      query: `ALTER TABLE spans ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
+    });
+
     // Same full-copy projection as on logs (see above).
     await this.dropProjectionIfExists('spans', 'proj_service_time');
 
@@ -1233,6 +1238,8 @@ export class ClickHouseEngine extends StorageEngine {
         events: span.events ? JSON.stringify(span.events) : '[]',
         links: span.links ? JSON.stringify(span.links) : '[]',
         resource_attributes: span.resourceAttributes ? JSON.stringify(span.resourceAttributes) : '{}',
+        scope_name: span.scopeName ?? null,
+        scope_version: span.scopeVersion ?? null,
       }));
 
       await this.runInsert({ table: 'spans', values, format: 'JSONEachRow' }, 'ingest-spans');
@@ -2539,6 +2546,8 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
     events: parseJsonArrayField(row.events),
     links: parseJsonArrayField(row.links),
     resourceAttributes: parseJsonField(row.resource_attributes),
+    scopeName: row.scope_name ? String(row.scope_name) : undefined,
+    scopeVersion: row.scope_version ? String(row.scope_version) : undefined,
   };
 }
 

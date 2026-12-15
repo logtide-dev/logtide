@@ -333,6 +333,10 @@ export interface SpanRecord {
   events?: Array<Record<string, unknown>>;
   links?: Array<Record<string, unknown>>;
   resourceAttributes?: Record<string, unknown>;
+  /** Name of the instrumentation scope that recorded the span (OTLP `scope.name`). */
+  scopeName?: string;
+  /** Version of that instrumentation scope (OTLP `scope.version`). */
+  scopeVersion?: string;
 }
 
 /** A trace record (aggregated from spans) */

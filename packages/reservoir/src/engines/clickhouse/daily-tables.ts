@@ -63,6 +63,8 @@ export function spansTableDdl(name: string, ifNotExists = false): string {
       events String DEFAULT '[]',
       links String DEFAULT '[]',
       resource_attributes String DEFAULT '{}',
+      scope_name Nullable(String) DEFAULT NULL,
+      scope_version Nullable(String) DEFAULT NULL,
       INDEX idx_spans_trace_id trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
       INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01) GRANULARITY 1
     )

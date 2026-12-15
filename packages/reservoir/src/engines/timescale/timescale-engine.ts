@@ -408,10 +408,13 @@ export class TimescaleEngine extends StorageEngine {
         events JSONB,
         links JSONB,
         resource_attributes JSONB,
+        scope_name TEXT,
+        scope_version TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (time, span_id)
       )
     `);
+    await pool.query(`ALTER TABLE ${s}.spans ADD COLUMN IF NOT EXISTS scope_name TEXT, ADD COLUMN IF NOT EXISTS scope_version TEXT`);
     try {
       await pool.query(`SELECT create_hypertable('${s}.spans', 'time', if_not_exists => TRUE)`);
     } catch {
@@ -860,6 +863,8 @@ export class TimescaleEngine extends StorageEngine {
     const eventsJsons: (string | null)[] = [];
     const linksJsons: (string | null)[] = [];
     const resourceAttrsJsons: (string | null)[] = [];
+    const scopeNames: (string | null)[] = [];
+    const scopeVersions: (string | null)[] = [];
 
     for (const span of spans) {
       times.push(span.time);
@@ -880,6 +885,8 @@ export class TimescaleEngine extends StorageEngine {
       eventsJsons.push(span.events ? JSON.stringify(span.events) : null);
       linksJsons.push(span.links ? JSON.stringify(span.links) : null);
       resourceAttrsJsons.push(span.resourceAttributes ? JSON.stringify(span.resourceAttributes) : null);
+      scopeNames.push(span.scopeName ? sanitizeNull(span.scopeName) : null);
+      scopeVersions.push(span.scopeVersion ? sanitizeNull(span.scopeVersion) : null);
     }
 
     try {
@@ -887,16 +894,19 @@ export class TimescaleEngine extends StorageEngine {
         `INSERT INTO ${s}.spans (
           time, span_id, trace_id, parent_span_id, organization_id, project_id,
           service_name, operation_name, start_time, end_time, duration_ms,
-          kind, status_code, status_message, attributes, events, links, resource_attributes
+          kind, status_code, status_message, attributes, events, links, resource_attributes,
+          scope_name, scope_version
         )
         SELECT * FROM UNNEST(
           $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[],
           $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
-          $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[]
+          $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
+          $19::text[], $20::text[]
         )`,
         [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
          serviceNames, operationNames, startTimes, endTimes, durations,
-         kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons],
+         kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
+         scopeNames, scopeVersions],
       );
       return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
     } catch (err) {
@@ -2248,6 +2258,8 @@ function mapRowToSpanRecord(row: Record<string, unknown>): SpanRecord {
     events: row.events as Array<Record<string, unknown>> | undefined,
     links: row.links as Array<Record<string, unknown>> | undefined,
     resourceAttributes: row.resource_attributes as Record<string, unknown> | undefined,
+    scopeName: (row.scope_name as string | null) ?? undefined,
+    scopeVersion: (row.scope_version as string | null) ?? undefined,
   };
 }
 

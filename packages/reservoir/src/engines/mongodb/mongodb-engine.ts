@@ -2363,6 +2363,8 @@ function toMongoSpanDoc(span: SpanRecord): Document {
     events: span.events ?? null,
     links: span.links ?? null,
     resource_attributes: span.resourceAttributes ?? null,
+    scope_name: span.scopeName ?? null,
+    scope_version: span.scopeVersion ?? null,
   };
 }
 
@@ -2403,6 +2405,8 @@ function mapDocToSpanRecord(doc: Document): SpanRecord {
     events: doc.events as Array<Record<string, unknown>> | undefined ?? undefined,
     links: doc.links as Array<Record<string, unknown>> | undefined ?? undefined,
     resourceAttributes: doc.resource_attributes as Record<string, unknown> | undefined ?? undefined,
+    scopeName: doc.scope_name ? String(doc.scope_name) : undefined,
+    scopeVersion: doc.scope_version ? String(doc.scope_version) : undefined,
   };
 }
 

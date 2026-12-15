@@ -636,6 +636,12 @@ export class ReferenceEngine {
     return trace ? structuredClone(trace) : null;
   }
 
+  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+    const rows = this.spans.filter((s) => s.traceId === traceId && s.projectId === projectId);
+    rows.sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || compareByteOrder(a.spanId, b.spanId));
+    return structuredClone(rows);
+  }
+
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
     if ('operation' in params) throw new Error('querySpans: the client maps operation to operationName before the engine');
     const projects = asList(params.projectId);

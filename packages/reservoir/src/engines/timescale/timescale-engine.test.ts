@@ -860,7 +860,8 @@ describe('TimescaleEngine', () => {
       const sql = mockQuery.mock.calls[0][0] as string;
       expect(sql).toContain('INSERT INTO public.spans');
       expect(sql).toContain('UNNEST');
-      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(18);
+      expect(sql).toContain('scope_name, scope_version');
+      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(20);
     });
 
     it('returns empty result for empty batch', async () => {
