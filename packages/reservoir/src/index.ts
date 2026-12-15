@@ -113,7 +113,7 @@ export type {
 export { StorageEngine } from './core/storage-engine.js';
 export { QueryTranslator } from './core/query-translator.js';
 export type { NativeQuery } from './core/query-translator.js';
-export { NotImplementedError } from './core/errors.js';
+export { NotImplementedError, QueryTimeoutError, asQueryTimeout } from './core/errors.js';
 export {
   MAX_HISTOGRAM_BUCKETS,
   FACETS_DEFAULT_LIMIT,

@@ -114,6 +114,7 @@ import {
   OPERATION_STATS_DEFAULT_LIMIT,
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
+import { asQueryTimeout } from '../../core/errors.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
@@ -669,6 +670,20 @@ export class MongoDBEngine extends StorageEngine {
   private analyticsOpts(): { maxTimeMS?: number } {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     return ms > 0 ? { maxTimeMS: ms } : {};
+  }
+
+  /** `maxTimeMS` of the span analytics reads: the same limit as analyticsOpts. */
+  protected timedOpts(): { maxTimeMS?: number } {
+    return this.analyticsOpts();
+  }
+
+  /** Runs a span analytics read (built with timedOpts); a server time limit rejects with QueryTimeoutError. */
+  protected async runTimed<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (err) {
+      throw asQueryTimeout(err, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS) ?? err;
+    }
   }
 
   async countEstimate(params: CountParams): Promise<CountResult> {

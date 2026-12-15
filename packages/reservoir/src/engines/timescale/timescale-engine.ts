@@ -87,7 +87,8 @@ import type {
   MetricSource,
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
-import { FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { asQueryTimeout } from '../../core/errors.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -178,6 +179,12 @@ export interface TimescaleEngineOptions {
   hasOrganizationId?: boolean;
   /** SQL type for the project_id column (default: 'text') */
   projectIdType?: 'text' | 'uuid';
+  /**
+   * Server-side time limit (statement_timeout, transaction local) of the span
+   * analytics reads run through runTimed. Default ANALYTICS_TIMEOUT_MS; 0
+   * disables it (the pool's own statement_timeout, if any, still applies).
+   */
+  analyticsTimeoutMs?: number;
 }
 
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
@@ -791,6 +798,33 @@ export class TimescaleEngine extends StorageEngine {
     const pool = this.getPool();
     const final = ctxComment() + sql;
     return params ? pool.query(final, params as any[]) : pool.query(final);
+  }
+
+  /**
+   * Runs one read under the analytics time limit: a dedicated client, a
+   * transaction and a transaction local statement_timeout set with a bound
+   * parameter, so neither the pool default nor other queries are affected.
+   * A statement timeout rejects with QueryTimeoutError.
+   */
+  protected async runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
+    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      if (ms > 0) await client.query("SELECT set_config('statement_timeout', $1, true)", [String(Math.ceil(ms))]);
+      const result = await client.query(ctxComment() + sql, params as any[]);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // the original error is the one worth reporting
+      }
+      throw asQueryTimeout(err, ms) ?? err;
+    } finally {
+      client.release();
+    }
   }
 
   private buildInsertQuery(logs: LogRecord[], returning = false): { query: string; values: unknown[] } {

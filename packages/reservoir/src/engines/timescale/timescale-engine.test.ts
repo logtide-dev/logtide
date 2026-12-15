@@ -20,6 +20,7 @@ vi.mock('pg', () => {
 
 import { TimescaleEngine } from './timescale-engine.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
+import { QueryTimeoutError } from '../../core/errors.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 
 const config: StorageConfig = {
@@ -1753,5 +1754,74 @@ describe('TimescaleQueryTranslator', () => {
         expect(result.parameters![0]).toBe(expected);
       }
     });
+  });
+});
+
+describe('TimescaleEngine.runTimed', () => {
+  function timedEngine(options: { analyticsTimeoutMs?: number } = {}, failWith?: unknown) {
+    const calls: { sql: string; params?: unknown[] }[] = [];
+    const release = vi.fn();
+    const client = {
+      query: vi.fn(async (sql: string, params?: unknown[]) => {
+        calls.push({ sql, params });
+        if (failWith && !/^(BEGIN|ROLLBACK|COMMIT)$/.test(sql) && !sql.includes('set_config')) throw failWith;
+        return { rows: [{ ok: 1 }], rowCount: 1 };
+      }),
+      release,
+    };
+    const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
+    const eng = new TimescaleEngine(config, { pool: pool as never, ...options });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const runTimed = (sql: string, params: unknown[]) => (eng as any).runTimed(sql, params);
+    return { runTimed, calls, release, pool };
+  }
+
+  it('sets a transaction local statement_timeout, bound, around the query', async () => {
+    const { runTimed, calls, release } = timedEngine();
+    const res = await runTimed('SELECT $1::int AS ok', [1]);
+    expect(res.rows).toEqual([{ ok: 1 }]);
+    expect(calls.map((c) => c.sql.replace(/^\/\*.*?\*\/ /, ''))).toEqual([
+      'BEGIN',
+      "SELECT set_config('statement_timeout', $1, true)",
+      'SELECT $1::int AS ok',
+      'COMMIT',
+    ]);
+    expect(calls[1].params).toEqual(['30000']);
+    expect(calls[2].params).toEqual([1]);
+    for (const c of calls) expect(c.sql).not.toContain('30000');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds a configured limit', async () => {
+    const { runTimed, calls } = timedEngine({ analyticsTimeoutMs: 1500 });
+    await runTimed('SELECT 1', []);
+    expect(calls[1].params).toEqual(['1500']);
+    for (const c of calls) expect(c.sql).not.toContain('1500');
+  });
+
+  it('0 skips set_config', async () => {
+    const { runTimed, calls, release } = timedEngine({ analyticsTimeoutMs: 0 });
+    await runTimed('SELECT 1', []);
+    expect(calls.some((c) => c.sql.includes('set_config'))).toBe(false);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 57014 error rolls back, releases and rejects with QueryTimeoutError', async () => {
+    const pgErr = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const { runTimed, calls, release } = timedEngine({}, pgErr);
+    const err = await runTimed('SELECT 1', []).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(QueryTimeoutError);
+    expect((err as QueryTimeoutError).timeoutMs).toBe(30000);
+    expect(calls.map((c) => c.sql)).toContain('ROLLBACK');
+    expect(calls.map((c) => c.sql)).not.toContain('COMMIT');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('other errors roll back, release and propagate unchanged', async () => {
+    const other = new Error('syntax');
+    const { runTimed, calls, release } = timedEngine({}, other);
+    await expect(runTimed('SELECT 1', [])).rejects.toBe(other);
+    expect(calls.map((c) => c.sql)).toContain('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });

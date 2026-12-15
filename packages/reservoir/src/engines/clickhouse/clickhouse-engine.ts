@@ -108,6 +108,7 @@ import type {
   HasSessionsParams,
 } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
+import { asQueryTimeout } from '../../core/errors.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -1365,6 +1366,28 @@ export class ClickHouseEngine extends StorageEngine {
       op,
     );
     return (await resultSet.json()) as Record<string, unknown>[];
+  }
+
+  /**
+   * runNative under the analytics time limit (max_execution_time); a server
+   * timeout rejects with QueryTimeoutError.
+   */
+  protected async runNativeTimed(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
+    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    try {
+      const resultSet = await this.runQuery(
+        {
+          query: native.query as string,
+          query_params: (native.parameters as Record<string, unknown>[])[0],
+          format: 'JSONEachRow',
+          ...this.analyticsSettings(),
+        },
+        op,
+      );
+      return (await resultSet.json()) as Record<string, unknown>[];
+    } catch (err) {
+      throw asQueryTimeout(err, ms) ?? err;
+    }
   }
 
   private async hasRows(native: NativeQuery): Promise<boolean> {
