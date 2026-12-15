@@ -673,6 +673,30 @@ describe('TraceView embedded', () => {
     expect(onSpanChange).toHaveBeenCalledTimes(2);
   });
 
+  it('initialSpanId selects that span after load and reports it', async () => {
+    const onSpanChange = vi.fn();
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, initialSpanId: 'kid', onSpanChange });
+    await waitFor(() => expect(onSpanChange).toHaveBeenCalledWith('kid'));
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+  });
+
+  it('an unknown initialSpanId selects nothing', async () => {
+    const onSpanChange = vi.fn();
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true, initialSpanId: 'nope', onSpanChange });
+    await screen.findAllByText('checkout');
+    expect(screen.queryByLabelText('Span details')).toBeNull();
+    expect(onSpanChange).not.toHaveBeenCalledWith('nope');
+  });
+
+  it('the standalone view ignores initialSpanId', async () => {
+    tree();
+    render(TraceView, { traceId: 't1', projectId: 'p1', initialSpanId: 'kid' });
+    await screen.findAllByText('checkout');
+    expect(screen.queryByLabelText('Span details')).toBeNull();
+  });
+
   describe('shortcuts', () => {
     const tracesShortcuts = () => get(shortcutsStore.shortcuts).filter((s) => s.scope === 'traces');
 

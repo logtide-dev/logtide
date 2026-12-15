@@ -48,9 +48,11 @@
     onClose?: () => void;
     /** Embedded only: what the span panel's attribute filter does; nothing when omitted (the view never navigates). */
     onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
+    /** Embedded only: a span to select once the trace has loaded; an unknown id selects nothing. */
+    initialSpanId?: string;
   }
 
-  let { traceId, projectId, embedded: embeddedProp = false, onSpanChange, onClose, onFilterTraces }: Props = $props();
+  let { traceId, projectId, embedded: embeddedProp = false, initialSpanId, onSpanChange, onClose, onFilterTraces }: Props = $props();
   const embedded = untrack(() => embeddedProp);
   let rootEl = $state<HTMLElement | null>(null);
 
@@ -287,6 +289,10 @@
     const vs = viewState;
     if (!vs) return;
     if (embedded) {
+      if (initialSpanId) {
+        vs.reveal(initialSpanId);
+        vs.select(initialSpanId);
+      }
       urlReady = true;
       return;
     }

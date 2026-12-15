@@ -11,6 +11,8 @@
     /** The trace to peek at; the sheet is closed while null. */
     traceId: string | null;
     projectId: string;
+    /** A span of the trace to select once it has loaded; never written to the URL by the sheet. */
+    spanId?: string | null;
     onClose: () => void;
     onOpenFull: () => void;
     /** J / K hints of the header: 1 is the next trace, -1 the previous one. */
@@ -21,7 +23,7 @@
     returnFocusTo?: (traceId: string) => HTMLElement | null;
   }
 
-  let { traceId, projectId, onClose, onOpenFull, onStep, onFilterTraces, returnFocusTo }: Props = $props();
+  let { traceId, projectId, spanId = null, onClose, onOpenFull, onStep, onFilterTraces, returnFocusTo }: Props = $props();
 
   let sheetEl = $state<HTMLElement | null>(null);
   // Kept while the sheet slides out, so the animation does not run on an empty body.
@@ -80,11 +82,11 @@
     }
   });
   // Fed by the embedded view; the span panel owns the first Escape while it is open.
-  let spanId = $state<string | null>(null);
+  let openSpanId = $state<string | null>(null);
   // A new trace remounts the view with no span selected.
   $effect(() => {
     void traceId;
-    spanId = null;
+    openSpanId = null;
   });
 
   const shortId = $derived(shownId && shownId.length > 8 ? shownId.slice(0, 8) : (shownId ?? ''));
@@ -99,7 +101,7 @@
   // capture listener (mounted later), so a span panel that is open is left to close itself first.
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !traceId) return;
-    if (spanId !== null) return;
+    if (openSpanId !== null) return;
     if (popupOpen()) return;
     if (e.target instanceof HTMLElement && isTypingTarget(e)) return;
     onClose();
@@ -156,14 +158,15 @@
 
     <div class="min-h-0 flex-1">
       {#if shownId}
-        {#key shownId}
+        {#key `${shownId}|${spanId ?? ''}`}
           <TraceView
             embedded
             traceId={shownId}
             {projectId}
             {onClose}
             {onFilterTraces}
-            onSpanChange={(id) => (spanId = id)}
+            initialSpanId={spanId ?? undefined}
+            onSpanChange={(id) => (openSpanId = id)}
           />
         {/key}
       {/if}

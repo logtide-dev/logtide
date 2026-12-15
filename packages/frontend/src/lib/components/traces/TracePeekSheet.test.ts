@@ -15,7 +15,7 @@ vi.mock('$lib/api/traces', () => ({
   },
 }));
 
-import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { tracesAPI } from '$lib/api/traces';
 import { goto } from '$app/navigation';
 import TracePeekSheet from './TracePeekSheet.svelte';
@@ -102,6 +102,27 @@ describe('TracePeekSheet', () => {
     expect(screen.getByText('trace-aa')).toBeInTheDocument();
     expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
     expect(screen.queryByLabelText('Breadcrumb')).toBeNull();
+  });
+
+  it('spanId selects that span once the trace has loaded', async () => {
+    api.getTrace.mockResolvedValueOnce(makeTrace('trace-aaaa-1111', 'checkout'));
+    api.getTraceSpans.mockResolvedValueOnce({
+      spans: [
+        makeSpan('s-root', 'trace-aaaa-1111', 'checkout'),
+        { ...makeSpan('s-kid', 'trace-aaaa-1111', 'charge'), parent_span_id: 's-root' },
+      ],
+      total: 2,
+    });
+    render(TracePeekSheet, props({ spanId: 's-kid' }));
+    const panel = await screen.findByLabelText('Span details');
+    expect(within(panel).getAllByText('charge').length).toBeGreaterThan(0);
+  });
+
+  it('an unknown spanId leaves the span panel closed', async () => {
+    mockTrace('trace-aaaa-1111', 'checkout');
+    render(TracePeekSheet, props({ spanId: 'missing' }));
+    await screen.findAllByText('checkout');
+    expect(screen.queryByLabelText('Span details')).toBeNull();
   });
 
   it('renders nothing for a null trace id', () => {
