@@ -15,6 +15,7 @@ import type {
   LogFacet,
   MetadataKeyOccurrence,
   SpanAggregateGroup,
+  SpanAggregateOrderBy,
   SpanAggregateSeriesPoint,
 } from './types.js';
 
@@ -42,6 +43,11 @@ export function compareByteOrder(a: string, b: string): number {
 // ----------------------------------------------------------------------------
 // Span aggregate groups
 // ----------------------------------------------------------------------------
+
+/** Whether `orderBy` needs the percentiles of every group before the top groups are known. */
+export function isPercentileOrder(orderBy: SpanAggregateOrderBy): boolean {
+  return orderBy === 'p50Ms' || orderBy === 'p95Ms' || orderBy === 'p99Ms';
+}
 
 /** The tie order of span aggregate groups: values compared in byte order, `null` last. */
 export function compareSpanGroupValues(a: ReadonlyArray<string | null>, b: ReadonlyArray<string | null>): number {

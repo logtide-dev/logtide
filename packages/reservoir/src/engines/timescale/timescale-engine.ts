@@ -115,6 +115,7 @@ import {
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
+import type { NativeQuery } from '../../core/query-translator.js';
 import { attachSpanSeries, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
@@ -134,7 +135,9 @@ import {
   operationStatRows,
   operationStatsSql,
   spanAggregateSql,
+  spanAggregatePercentilesSql,
   spanAggregateSeriesSql,
+  withSpanPercentiles,
   spanSeriesPoints,
   spanHeatmapSql,
   spanDurationRankSql,
@@ -1136,30 +1139,30 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
-   * Top groups and the group count run in parallel, each on its own client
-   * under the analytics time limit (runTimed); filters on `time`.
+   * Top groups and the group count run in parallel, then the percentiles
+   * (unless the top query needed them) and the series of those groups, each
+   * on its own client under the analytics time limit (runTimed); filters on
+   * `time`.
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
-    const { top, total } = spanAggregateSql(this.schema, normalized);
-    const [topRows, totalRows] = await Promise.all([
-      this.runTimed(top.query as string, top.parameters ?? []),
-      total ? this.runTimed(total.query as string, total.parameters ?? []) : Promise.resolve(null),
+    const dimCount = normalized.groupBy.length;
+    const run = async (native: NativeQuery) => (await this.runTimed(native.query as string, native.parameters ?? [])).rows;
+    const { top, total, percentilesIncluded } = spanAggregateSql(this.schema, normalized);
+    const [topRows, totalRows] = await Promise.all([run(top), total ? run(total) : Promise.resolve(null)]);
+    const result = assembleSpanAggregate(topRows as SpanAggregateRow[], totalRows as { n: number }[] | null, dimCount);
+    if (result.groups.length === 0) return result;
+
+    const values = result.groups.map((g) => g.values);
+    const { bucketSeconds } = normalized;
+    const [percentileRows, seriesRows] = await Promise.all([
+      percentilesIncluded ? null : run(spanAggregatePercentilesSql(this.schema, normalized, values)),
+      bucketSeconds === undefined ? null : run(spanAggregateSeriesSql(this.schema, { ...normalized, bucketSeconds }, values)),
     ]);
-    const result = assembleSpanAggregate(
-      topRows.rows as SpanAggregateRow[],
-      totalRows ? (totalRows.rows as { n: number }[]) : null,
-      normalized.groupBy.length,
-    );
-    if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
-    // Only the top groups get a series: one query restricted to their values.
-    const series = spanAggregateSeriesSql(
-      this.schema,
-      { ...normalized, bucketSeconds: normalized.bucketSeconds },
-      result.groups.map((g) => g.values),
-    );
-    const seriesRows = await this.runTimed(series.query as string, series.parameters ?? []);
-    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows.rows, normalized.groupBy.length)) };
+    let groups = result.groups;
+    if (percentileRows) groups = withSpanPercentiles(groups, percentileRows, dimCount);
+    if (seriesRows) groups = attachSpanSeries(groups, spanSeriesPoints(seriesRows, dimCount));
+    return { ...result, groups };
   }
 
   /** Heatmap cells under the analytics time limit (runTimed); filters on `time`. */

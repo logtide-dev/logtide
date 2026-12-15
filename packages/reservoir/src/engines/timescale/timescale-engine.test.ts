@@ -1839,33 +1839,44 @@ describe('TimescaleEngine.runTimed', () => {
 });
 
 describe('TimescaleEngine.aggregateSpans', () => {
-  it('runs the top groups and the group count inside runTimed, in parallel', async () => {
+  function aggEngine() {
     const sqls: string[] = [];
     const release = vi.fn();
     const client = {
       query: vi.fn(async (sql: string) => {
         sqls.push(sql);
         if (sql.includes('AS n FROM')) return { rows: [{ n: 2 }], rowCount: 1 };
-        if (sql.includes('GROUP BY g0')) {
-          return { rows: [{ g0: 'api', cnt: '4', error_count: '2', avg_ms: 237.5, sum_ms: 950, p: [200, 480, 496] }], rowCount: 1 };
-        }
-        return { rows: [], rowCount: 0 };
+        if (!sql.includes('GROUP BY g0')) return { rows: [], rowCount: 0 };
+        const p = sql.includes('percentile_cont') ? { p: [200, 480, 496] } : {};
+        const counts = sql.includes('AS cnt') ? { cnt: '4', error_count: '2', avg_ms: 237.5, sum_ms: 950 } : {};
+        return { rows: [{ g0: 'api', ...counts, ...p }], rowCount: 1 };
       }),
       release,
     };
     const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
-    const eng = new TimescaleEngine(config, { pool: pool as never });
-    const result = await eng.aggregateSpans({
-      projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' }], orderBy: 'count', limit: 20,
-    });
-    expect(result).toEqual({
-      groups: [{ values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
-      totalGroups: 2,
-      percentiles: 'exact',
-    });
-    expect(pool.connect).toHaveBeenCalledTimes(2);
-    expect(release).toHaveBeenCalledTimes(2);
-    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(2);
+    return { eng: new TimescaleEngine(config, { pool: pool as never }), pool, release, sqls };
+  }
+  const params = { projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' as const }], limit: 20 };
+  const expected = {
+    groups: [{ values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
+    totalGroups: 2,
+    percentiles: 'exact',
+  };
+
+  it('ordered by count: top groups and group count, then the percentiles of those groups, all inside runTimed', async () => {
+    const { eng, pool, release, sqls } = aggEngine();
+    expect(await eng.aggregateSpans({ ...params, orderBy: 'count' })).toEqual(expected);
+    expect(sqls.filter((s) => s.includes('percentile_cont'))).toHaveLength(1);
+    expect(sqls.filter((s) => s.includes('percentile_cont'))[0]).toContain('(g0 = $');
+    expect(pool.connect).toHaveBeenCalledTimes(3);
+    expect(release).toHaveBeenCalledTimes(3);
+    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(3);
     expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('ordered by a percentile: no second pass', async () => {
+    const { eng, pool } = aggEngine();
+    expect(await eng.aggregateSpans({ ...params, orderBy: 'p95Ms' })).toEqual(expected);
+    expect(pool.connect).toHaveBeenCalledTimes(2);
   });
 });

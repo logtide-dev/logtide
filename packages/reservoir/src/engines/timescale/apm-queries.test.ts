@@ -9,6 +9,7 @@ import {
   operationStatRows,
   operationStatsSql,
   routeAttributeFilters,
+  spanAggregatePercentilesSql,
   spanAggregateSeriesSql,
   spanHeatmapSql,
   spanDurationRankSql,
@@ -59,7 +60,30 @@ describe('spanAggregateSql', () => {
     const { top, total } = agg([]);
     expect(top.query).not.toContain('GROUP BY');
     expect(top.query).toContain('HAVING COUNT(*) > 0');
+    // One group: a second pass would read the same spans again.
+    expect(top.query).toContain('percentile_cont(ARRAY[0.5, 0.95, 0.99])');
     expect(total).toBeNull();
+  });
+
+  it.each(['count', 'errorCount', 'errorRate', 'avgMs', 'sumMs'] as const)('ordered by %s the top groups query sorts no durations', (orderBy) => {
+    expect(agg([{ field: 'service' }], { orderBy }).top.query).not.toContain('percentile_cont');
+  });
+
+  it.each(['p50Ms', 'p95Ms', 'p99Ms'] as const)('ordered by %s it returns every percentile itself', (orderBy) => {
+    expect(agg([{ field: 'service' }], { orderBy }).top.query).toContain('percentile_cont(ARRAY[0.5, 0.95, 0.99])');
+  });
+});
+
+describe('spanAggregatePercentilesSql', () => {
+  it('computes the percentiles of the given groups only, values bound, with the predicate of the series query', () => {
+    const scope = { projectId: 'p1', from, to, groupBy: [{ field: 'service' as const }, { attribute: 'tier' }], orderBy: 'count' as const, limit: 20 };
+    const groups = [['api', 'gold'], ['web', null]];
+    const q = spanAggregatePercentilesSql('public', scope, groups);
+    const predicate = /WHERE (\(\(g0.*?\)\)) GROUP BY/.exec(q.query as string)![1];
+    expect(spanAggregateSeriesSql('public', { ...scope, bucketSeconds: 60 }, groups).query).toContain(predicate);
+    expect(q.query).toContain('GROUP BY g0, g1');
+    expect(q.query).not.toContain('gold');
+    expect(q.parameters).toEqual(expect.arrayContaining(['api', 'gold', 'web', 'tier']));
   });
 });
 
