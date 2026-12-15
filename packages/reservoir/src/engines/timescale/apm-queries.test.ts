@@ -13,6 +13,7 @@ import {
   spanHeatmapSql,
   spanDurationRankSql,
   spanAttributeKeysSql,
+  traceStatsSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -124,6 +125,17 @@ describe('spanAttributeKeysSql', () => {
     expect(q.query).not.toContain("a'; --");
     expect(q.query).not.toContain('start_time');
     expect(q.parameters).toEqual([from, to, ["a'; --"], 2000, 'p1', 'p2', 7]);
+  });
+});
+
+describe('timescale traceStatsSql', () => {
+  it('aggregates the traces of the shared trace conditions in one read, every value bound', () => {
+    const params = { projectId: 'p1', from, to, operation: "x'; --", operationExact: "y'; --", error: true, rootServiceName: 'api' };
+    const q = traceStatsSql('public', params);
+    expect(String(q.query).match(/FROM public\.traces WHERE/g)).toHaveLength(1);
+    expect(q.query).toContain(buildTraceConditions(params, 1, 'public').conditions.join(' AND '));
+    expect(q.query).not.toContain("'; --");
+    expect(q.query).not.toContain('LIMIT');
   });
 });
 

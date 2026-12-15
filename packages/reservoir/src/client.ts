@@ -73,6 +73,8 @@ import type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
 } from './core/types.js';
 import type { StorageEngine } from './core/storage-engine.js';
 import type { IReservoir } from './core/reservoir-interface.js';
@@ -95,6 +97,7 @@ import {
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
+  normalizeTraceStatsParams,
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
 
@@ -367,6 +370,11 @@ export class Reservoir implements IReservoir {
   async getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
     this.ensureInitialized();
     return this.engine.getSpanAttributeKeys(normalizeSpanAttributeKeysParams(params));
+  }
+
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    this.ensureInitialized();
+    return this.engine.getTraceStats(normalizeTraceStatsParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

@@ -592,6 +592,19 @@ export interface TraceQueryParams {
  */
 export type TraceFacetParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit?: number };
 
+/** Parameters of getTraceStats: the trace filters without paging and sort. */
+export type TraceStatsParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>;
+
+/** Totals over every trace matching the filters; zeros when none does. */
+export interface TraceStatsResult {
+  total: number;
+  errorCount: number;
+  /** Sum of the traces' span counts. */
+  spanCount: number;
+  avgDurationMs: number;
+  maxDurationMs: number;
+}
+
 export interface TraceFacetValue {
   value: string;
   count: number;

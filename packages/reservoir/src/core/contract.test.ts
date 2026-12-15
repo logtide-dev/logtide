@@ -29,6 +29,7 @@ const NEW = [
   'getSpanHeatmap',
   'getSpanDurationRank',
   'getSpanAttributeKeys',
+  'getTraceStats',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {

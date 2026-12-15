@@ -65,6 +65,8 @@ export type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   SpanAggregateResult,
   DeleteSpansByTimeRangeParams,
   MetricType,

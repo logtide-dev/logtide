@@ -31,6 +31,7 @@ import type {
   SpanQueryParams,
   SpanTimeseriesParams,
   TraceQueryParams,
+  TraceStatsParams,
   TraceVolumeParams,
 } from '../../core/types.js';
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
@@ -213,6 +214,23 @@ export function traceMatchPipeline(params: TraceQueryParams, sort: Document, off
       $facet: {
         total: [{ $count: 'n' }],
         page: [{ $sort: sort }, { $skip: offset }, { $limit: Math.max(1, limit) }, { $project: { _id: 0 } }],
+      },
+    },
+  ];
+}
+
+/** getTraceStats: one row of totals over the traces of traceBaseStages (run on traceBaseCollection), no row when none matches. */
+export function traceStatsPipeline(params: TraceStatsParams): Document[] {
+  return [
+    ...traceBaseStages(params),
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        errors: { $sum: { $cond: [{ $eq: ['$error', true] }, 1, 0] } },
+        spans: { $sum: '$span_count' },
+        avg: { $avg: '$duration_ms' },
+        max: { $max: '$duration_ms' },
       },
     },
   ];

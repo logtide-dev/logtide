@@ -117,6 +117,8 @@ import {
   type TraceFacetValue,
   type TraceFacets,
   type TraceVolumeBucket,
+  type TraceStatsParams,
+  type TraceStatsResult,
   type TraceVolumeParams,
   type TraceQueryParams,
   type TraceQueryResult,
@@ -921,6 +923,18 @@ export class ReferenceEngine {
       status,
       services: topFacetValues(this.matchTraces(scopes.services).map(rootServiceOf), limit),
       operations: topFacetValues(this.matchTraces(scopes.operations).map((t) => t.rootOperationName), limit),
+    };
+  }
+
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    const traces = this.matchTraces(params);
+    const total = traces.length;
+    return {
+      total,
+      errorCount: traces.filter((t) => t.error).length,
+      spanCount: traces.reduce((sum, t) => sum + t.spanCount, 0),
+      avgDurationMs: total > 0 ? traces.reduce((sum, t) => sum + t.durationMs, 0) / total : 0,
+      maxDurationMs: traces.reduce((max, t) => Math.max(max, t.durationMs), 0),
     };
   }
 

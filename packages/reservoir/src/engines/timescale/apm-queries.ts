@@ -23,6 +23,7 @@ import type {
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
+  TraceStatsParams,
   TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
@@ -503,6 +504,17 @@ export function traceVolumeSql(schema: string, params: TraceVolumeParams): Nativ
       ` COUNT(*) FILTER (WHERE error)::int AS e FROM ${schema}.traces WHERE ${conditions.join(' AND ')}` +
       ' GROUP BY 1 ORDER BY 1 ASC',
     parameters: [...values, params.bucketSeconds],
+  };
+}
+
+/** getTraceStats: one row of totals over the traces matching buildTraceConditions, in one read; NULL average, sum and maximum when none does. */
+export function traceStatsSql(schema: string, params: TraceStatsParams): NativeQuery {
+  const { conditions, values } = buildTraceConditions(params, 1, schema);
+  return {
+    query:
+      'SELECT COUNT(*)::bigint AS total, (COUNT(*) FILTER (WHERE error))::bigint AS errors, SUM(span_count)::bigint AS spans,' +
+      ` AVG(duration_ms)::float8 AS avg_ms, MAX(duration_ms) AS max_ms FROM ${schema}.traces WHERE ${conditions.join(' AND ')}`,
+    parameters: values,
   };
 }
 

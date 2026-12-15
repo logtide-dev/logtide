@@ -11,6 +11,7 @@ import {
   normalizeTraceQueryParams,
   normalizeTraceFacetParams,
   normalizeTraceVolumeParams,
+  normalizeTraceStatsParams,
   traceFacetScopes,
   normalizeListSessionsParams,
   normalizeSpanFilterParams,
@@ -538,6 +539,19 @@ describe('normalizeSpanAttributeKeysParams', () => {
     ['from after to', { from: new Date(2), to: new Date(1) }],
   ])('%s throws RangeError', (_name, extra) => {
     expect(() => normalizeSpanAttributeKeysParams({ ...sk, ...extra } as never)).toThrow(RangeError);
+  });
+});
+
+describe('normalizeTraceStatsParams', () => {
+  it('applies the root filter rules and drops sort and paging', () => {
+    const out = normalizeTraceStatsParams({ ...base, rootServiceName: [], error: false, sortBy: 'duration', sortOrder: 'asc', limit: 5, offset: 2 } as never);
+    expect(out).toEqual({ ...base, error: false });
+  });
+
+  it('rejects a reversed range and an empty operationExact, accepts a range above 31 days', () => {
+    expect(() => normalizeTraceStatsParams({ ...base, from: new Date(2), to: new Date(1) })).toThrow(RangeError);
+    expect(() => normalizeTraceStatsParams({ ...base, operationExact: '' })).toThrow(RangeError);
+    expect(() => normalizeTraceStatsParams({ ...base, to: new Date(90 * 86_400_000) })).not.toThrow();
   });
 });
 

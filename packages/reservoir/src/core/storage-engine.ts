@@ -37,6 +37,8 @@ import type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -293,6 +295,11 @@ export abstract class StorageEngine {
   /** Attribute and resource keys of the newest matching spans (1.9 span analytics) */
   async getSpanAttributeKeys(_params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
     throw new NotImplementedError('getSpanAttributeKeys', this.constructor.name);
+  }
+
+  /** Totals over every trace matching the trace filters (1.9 span analytics) */
+  async getTraceStats(_params: TraceStatsParams): Promise<TraceStatsResult> {
+    throw new NotImplementedError('getTraceStats', this.constructor.name);
   }
 
   // =========================================================================

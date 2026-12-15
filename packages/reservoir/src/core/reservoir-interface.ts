@@ -36,6 +36,8 @@ import type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -152,6 +154,8 @@ export interface IReservoir {
   getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank>;
   /** Attribute and resource keys of the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching spans, most frequent first. */
   getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]>;
+  /** Totals (traces, errors, spans, average and largest duration) over every trace matching the filters. */
+  getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;

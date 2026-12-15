@@ -138,6 +138,7 @@ export class ReservoirBuffered implements IReservoir {
   getSpanHeatmap(...args: Parameters<Reservoir['getSpanHeatmap']>): ReturnType<Reservoir['getSpanHeatmap']> { return this.inner.getSpanHeatmap(...args); }
   getSpanDurationRank(...args: Parameters<Reservoir['getSpanDurationRank']>): ReturnType<Reservoir['getSpanDurationRank']> { return this.inner.getSpanDurationRank(...args); }
   getSpanAttributeKeys(...args: Parameters<Reservoir['getSpanAttributeKeys']>): ReturnType<Reservoir['getSpanAttributeKeys']> { return this.inner.getSpanAttributeKeys(...args); }
+  getTraceStats(...args: Parameters<Reservoir['getTraceStats']>): ReturnType<Reservoir['getTraceStats']> { return this.inner.getTraceStats(...args); }
   listSessions(...args: Parameters<Reservoir['listSessions']>): ReturnType<Reservoir['listSessions']> { return this.inner.listSessions(...args); }
   hasSessions(...args: Parameters<Reservoir['hasSessions']>): ReturnType<Reservoir['hasSessions']> { return this.inner.hasSessions(...args); }
   queryMetrics(...args: Parameters<Reservoir['queryMetrics']>): ReturnType<Reservoir['queryMetrics']> { return this.inner.queryMetrics(...args); }

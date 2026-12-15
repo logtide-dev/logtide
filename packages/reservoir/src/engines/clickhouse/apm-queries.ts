@@ -31,6 +31,7 @@ import type {
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
+  TraceStatsParams,
   TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
@@ -469,6 +470,18 @@ export function traceVolumeSql(params: TraceVolumeParams): NativeQuery {
     query:
       'SELECT intDiv(toUnixTimestamp(start_time), {p_bsize:UInt32}) * {p_bsize:UInt32} AS bucket_s, count() AS n,' +
       ` countIf(error = 1) AS e FROM traces FINAL WHERE ${where} GROUP BY bucket_s ORDER BY bucket_s ASC`,
+    parameters: [queryParams],
+  };
+}
+
+/** getTraceStats: one row of totals over the `traces FINAL` rows matching buildTraceConditions, in one read. */
+export function traceStatsSql(params: TraceStatsParams): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildTraceConditions(params, queryParams).join(' AND ');
+  return {
+    query:
+      'SELECT count() AS total, countIf(error = 1) AS errors, sum(span_count) AS spans,' +
+      ` avg(duration_ms) AS avg_ms, max(duration_ms) AS max_ms FROM traces FINAL WHERE ${where}`,
     parameters: [queryParams],
   };
 }

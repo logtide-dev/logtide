@@ -53,6 +53,7 @@ import type {
   SpanSortBy,
   SpanTimeseriesParams,
   TraceFacetParams,
+  TraceStatsParams,
   TraceVolumeParams,
   TraceQueryParams,
   TraceSortBy,
@@ -546,6 +547,13 @@ export function normalizeTraceVolumeParams<T extends TraceVolumeParams>(params: 
     );
   }
   return normalizeTraceRootFilters({ ...params });
+}
+
+/** Trace stats: `from <= to` and the root filters; sort and paging do not apply and are dropped. */
+export function normalizeTraceStatsParams(params: TraceStatsParams): TraceStatsParams {
+  assertTimeRange(params.from, params.to);
+  const { sortBy: _sortBy, sortOrder: _sortOrder, limit: _limit, offset: _offset, ...filters } = params as TraceQueryParams;
+  return normalizeTraceRootFilters(filters);
 }
 
 /**

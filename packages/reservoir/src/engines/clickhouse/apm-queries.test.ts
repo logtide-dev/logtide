@@ -14,6 +14,7 @@ import {
   spanHeatmapSql,
   spanDurationRankSql,
   spanAttributeKeysSql,
+  traceStatsSql,
   spanAggregateSql,
   spanOrderSql,
   spanTimeseriesSql,
@@ -161,6 +162,17 @@ describe('clickhouse spanAttributeKeysSql', () => {
     expect(q.query).not.toContain("a'; --");
     expect(q.query).not.toContain('start_time');
     expect(q.parameters![0]).toMatchObject({ p_pids: ['p1', 'p2'], p_svc: ["a'; --"], p_n: 2000, p_klimit: 7 });
+  });
+});
+
+describe('clickhouse traceStatsSql', () => {
+  it('aggregates the traces of the shared trace conditions in one read, every value bound', () => {
+    const params = { projectId: 'p1', from, to, operation: "x'; --", operationExact: "y'; --", error: true, rootServiceName: 'api' };
+    const q = traceStatsSql(params);
+    expect(String(q.query).match(/FROM traces FINAL WHERE/g)).toHaveLength(1);
+    expect(q.query).toContain(buildTraceConditions(params, {}).join(' AND '));
+    expect(q.query).not.toContain("'; --");
+    expect(q.query).not.toContain('LIMIT');
   });
 });
 

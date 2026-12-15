@@ -48,6 +48,8 @@ import type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -111,6 +113,7 @@ import {
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
+  normalizeTraceStatsParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
@@ -136,6 +139,7 @@ import {
   spanHeatmapSql,
   spanDurationRankSql,
   spanAttributeKeysSql,
+  traceStatsSql,
   assembleSpanAggregate,
   spanOrderSql,
   spanTimeseriesSql,
@@ -1182,6 +1186,19 @@ export class TimescaleEngine extends StorageEngine {
     const native = spanAttributeKeysSql(this.schema, normalizeSpanAttributeKeysParams(params));
     const result = await this.runTimed(native.query as string, native.parameters ?? []);
     return result.rows.map((r) => ({ key: String(r.key), source: r.source === 'resource' ? 'resource' : 'span', count: Number(r.n) }));
+  }
+
+  /** Trace totals under the analytics time limit (runTimed). */
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    const native = traceStatsSql(this.schema, normalizeTraceStatsParams(params));
+    const row = (await this.runTimed(native.query as string, native.parameters ?? [])).rows[0];
+    return {
+      total: Number(row.total),
+      errorCount: Number(row.errors),
+      spanCount: Number(row.spans ?? 0),
+      avgDurationMs: Number(row.avg_ms ?? 0),
+      maxDurationMs: Number(row.max_ms ?? 0),
+    };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {

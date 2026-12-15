@@ -17,6 +17,7 @@ import {
   spanHeatmapPipeline,
   spanDurationRankPipeline,
   spanAttributeKeysPipeline,
+  traceStatsPipeline,
   spanSort,
   spanTimeseriesPipeline,
   traceBaseCollection,
@@ -175,6 +176,18 @@ describe('spanAttributeKeysPipeline', () => {
     expect(p[p.length - 1]).toEqual({ $limit: 7 });
     const one = spanAttributeKeysPipeline({ projectId: 'p1', from: FROM, to: TO, limit: 7 });
     expect(one.some((s) => s.$unionWith)).toBe(false);
+  });
+});
+
+describe('traceStatsPipeline', () => {
+  it('groups the traces of the shared base stages into one row', () => {
+    for (const params of [{ ...traceBase, error: true }, { ...traceBase, operation: 'db.query' }]) {
+      const base = traceBaseStages(params);
+      const p = traceStatsPipeline(params);
+      expect(p.slice(0, base.length)).toEqual(base);
+      expect(p).toHaveLength(base.length + 1);
+      expect(p[base.length].$group._id).toBeNull();
+    }
   });
 });
 

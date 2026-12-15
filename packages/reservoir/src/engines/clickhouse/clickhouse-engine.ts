@@ -73,6 +73,8 @@ import type {
   SpanDurationRank,
   SpanAttributeKeysParams,
   SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -130,6 +132,7 @@ import {
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
+  normalizeTraceStatsParams,
 } from '../../core/normalize.js';
 import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -159,6 +162,7 @@ import {
   spanHeatmapSql,
   spanDurationRankSql,
   spanAttributeKeysSql,
+  traceStatsSql,
   assembleSpanAggregate,
   traceFacetSql,
   traceVolumeSql,
@@ -1513,6 +1517,20 @@ export class ClickHouseEngine extends StorageEngine {
   async getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
     const rows = await this.runNativeTimed(spanAttributeKeysSql(normalizeSpanAttributeKeysParams(params)), 'span-attribute-keys');
     return rows.map((r) => ({ key: String(r.key), source: Number(r.src) === 1 ? 'resource' : 'span', count: Number(r.n) }));
+  }
+
+  /** Trace totals under the analytics time limit (runNativeTimed). */
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    const [row] = await this.runNativeTimed(traceStatsSql(normalizeTraceStatsParams(params)), 'trace-stats');
+    // avg() over no row is NaN.
+    if (Number(row.total) === 0) return { total: 0, errorCount: 0, spanCount: 0, avgDurationMs: 0, maxDurationMs: 0 };
+    return {
+      total: Number(row.total),
+      errorCount: Number(row.errors),
+      spanCount: Number(row.spans),
+      avgDurationMs: Number(row.avg_ms),
+      maxDurationMs: Number(row.max_ms),
+    };
   }
 
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
