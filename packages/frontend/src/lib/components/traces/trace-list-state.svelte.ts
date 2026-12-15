@@ -98,7 +98,12 @@ export function createTraceListState(input: TraceListStateInput) {
 
   function peek(traceId: string | null): void {
     if (traceId === null) pendingStep = null;
-    input.navigate(writeTraceFilters(input.url(), { peek: traceId ?? undefined }));
+    input.navigate(writeTraceFilters(input.url(), { peek: traceId ?? undefined, spanId: undefined }));
+  }
+
+  /** Peek at a trace with one of its spans selected (the Analyze tab's span list). */
+  function peekSpan(traceId: string, spanId: string): void {
+    input.navigate(writeTraceFilters(input.url(), { peek: traceId, spanId }));
   }
 
   function focus(traceId: string | null): void {
@@ -172,7 +177,7 @@ export function createTraceListState(input: TraceListStateInput) {
 
     patch, setTab, clearFilters,
     toggleService, excludeService, toggleRootOperation, toggleStatus,
-    peek, focus, moveFocus, step, applyPending,
+    peek, peekSpan, focus, moveFocus, step, applyPending,
   };
 }
 

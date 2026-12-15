@@ -131,3 +131,21 @@ describe('isViewEdited', () => {
     expect(isViewEdited(saved, { ...saved, range: '7d' })).toBe(true);
   });
 });
+
+describe('analyze keys', () => {
+  const analyze = new URL(
+    'http://x/?tab=analyze&gb=service&gb=attr:http.route&measure=p95&viz=table&kind=SERVER&spans=1&span=s1',
+  );
+
+  it('never reach a saved view, so a view is not edited by them', () => {
+    const plain = viewStateFromPage(base(), preset);
+    const withAnalyze = viewStateFromPage(parseTraceFilters(analyze), preset);
+    expect(withAnalyze).toEqual(plain);
+    expect(isViewEdited(plain, withAnalyze)).toBe(false);
+  });
+
+  it('keep the span filters of the page like any other filter', () => {
+    const url = new URL(`${analyze.href}&service=api&attr=a:b`);
+    expect(viewStateFromPage(parseTraceFilters(url), preset)).toEqual({ services: ['api'], attr: 'a:b', range: '24h' });
+  });
+});

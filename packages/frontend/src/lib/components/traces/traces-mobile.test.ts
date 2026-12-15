@@ -48,10 +48,16 @@ vi.mock('$lib/api/traces', () => ({
     getErrorGroupsByTrace: vi.fn(),
     getSpanLogs: vi.fn(),
     createTracesEventSource: vi.fn(),
+    getSpanRank: vi.fn(),
+    aggregateSpans: vi.fn(),
+    getSpanHeatmap: vi.fn(),
+    searchSpans: vi.fn(),
+    getSpanAttributeKeys: vi.fn(),
   },
 }));
 
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { goto } from '$app/navigation';
 import { tracesAPI } from '$lib/api/traces';
 import { scopeStore } from '$lib/stores/scope';
 import { setPageUrl } from './test-page-state.svelte';
@@ -273,6 +279,50 @@ describe('TraceView on a phone', () => {
     await fireEvent.click(await screen.findByRole('button', { name: /api: checkout/ }));
     expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
     expect(screen.queryByTestId('span-sheet')).toBeNull();
+  });
+});
+
+
+function aSpan(id: string) {
+  return {
+    span_id: id,
+    trace_id: `trace-${id}`,
+    parent_span_id: null,
+    service_name: 'api',
+    operation_name: `GET /${id}`,
+    start_time: '2026-10-22T10:00:00.000Z',
+    end_time: '2026-10-22T10:00:01.000Z',
+    duration_ms: 1000,
+    kind: 'SERVER',
+    status_code: 'OK',
+    status_message: null,
+    attributes: null,
+    resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
+  };
+}
+
+describe('the Analyze tab on a phone', () => {
+  it('a span row tap navigates to the full page with the span and renders no sheet', async () => {
+    api.aggregateSpans.mockResolvedValue({ groups: [], totalGroups: 0, percentiles: 'exact', bucketSeconds: 3600 });
+    api.searchSpans.mockResolvedValue({ spans: [aSpan('a')], total: 1 });
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a');
+    const stop = (e: Event) => e.preventDefault();
+    document.addEventListener('click', stop);
+    try {
+      render(TracesExplorer);
+      await waitFor(() => expect(document.querySelector('[data-testid="span-list"] a')).not.toBeNull());
+      expect(screen.queryByTestId('trace-peek-sheet')).toBeNull();
+      vi.mocked(goto).mockClear();
+      const link = document.querySelector<HTMLAnchorElement>('[data-testid="span-list"] a')!;
+      expect(link.getAttribute('href')).toContain('/dashboard/traces/trace-a');
+      expect(link.getAttribute('href')).toContain('span=a');
+      await fireEvent.click(link);
+      expect(goto).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('click', stop);
+    }
   });
 });
 

@@ -47,6 +47,8 @@
   import TraceTable from './TraceTable.svelte';
   import TraceViewsMenu from './TraceViewsMenu.svelte';
   import TracePeekSheet from './TracePeekSheet.svelte';
+  import AnalyzeTab from './AnalyzeTab.svelte';
+  import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';
   import type { DurationPreset } from './facet-model';
@@ -158,6 +160,9 @@
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');
+  const isAnalyzeTab = $derived(filters.tab === 'analyze');
+  // The answers of the Analyze tab live here, so a visit to another tab does not lose them.
+  const analyzeData = createAnalyzeData();
   // The stats, histogram and operations endpoints take one service. It comes from the Operations tab scope
   // (`opService`, set by the service map) or, failing that, from a single rail service; with several rail
   // services selected they stay project wide.
@@ -583,7 +588,8 @@
 
   // A page past the last one (a shared link, rows deleted) goes to the last page once the list settled.
   $effect(() => {
-    if (listLoadedSig !== listSignature || !list.pageOutOfRange) return;
+    // On Analyze the page number belongs to the span list.
+    if (isAnalyzeTab || listLoadedSig !== listSignature || !list.pageOutOfRange) return;
     untrack(() => list.patch({ page: Math.max(1, Math.ceil(totalTraces / filters.pageSize)) }));
   });
 
@@ -609,7 +615,7 @@
     if (!before || !before.project) return;
     untrack(() => {
       if (before.project !== now.project) {
-        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek) {
+        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId) {
           list.patch({
             services: [],
             opService: undefined,
@@ -617,6 +623,7 @@
             rootOperation: undefined,
             attr: undefined,
             peek: undefined,
+            spanId: undefined,
           });
         }
       } else if (filters.page !== 1) {
@@ -914,8 +921,9 @@
   }
 
   function setTab(tab: TraceTab) {
-    // The scope of the Operations tab belongs to that tab only.
-    list.patch(tab === 'operations' ? { tab, page: filters.page } : { tab, page: filters.page, opService: undefined });
+    // The scope of the Operations tab belongs to that tab only, and the page number of the traces list is not the span list's.
+    const page = tab === 'analyze' || isAnalyzeTab ? 1 : filters.page;
+    list.patch(tab === 'operations' ? { tab, page } : { tab, page, opService: undefined });
   }
 
   function onExpand(section: 'services' | 'operations', value: boolean) {
@@ -1015,7 +1023,8 @@
   );
 
   // ─── Peek, focus and the rail ──────────────────────────────────────────
-  const peekId = $derived(!$isMobile && isTracesTab ? list.peekId : null);
+  const peekId = $derived(!$isMobile && (isTracesTab || isAnalyzeTab) ? list.peekId : null);
+  const peekSpanId = $derived(isAnalyzeTab ? (filters.spanId ?? null) : null);
   let railCollapsed = $state(readRailCollapsed());
   let filtersSheetOpen = $state(false);
   let chartsOpen = $state(false);
@@ -1029,7 +1038,20 @@
     }
   }
 
+  // On Analyze the neighbours are the spans of the list on screen, so stepping asks for nothing.
+  function stepAnalyzeSpan(delta: 1 | -1) {
+    const spans = analyzeData.list.data?.spans ?? [];
+    if (spans.length === 0) return;
+    const at = spans.findIndex((s) => s.trace_id === filters.peek && s.span_id === filters.spanId);
+    const next = at === -1 ? spans[0] : spans[at + delta];
+    if (next) list.peekSpan(next.trace_id, next.span_id);
+  }
+
   function stepPeek(delta: 1 | -1) {
+    if (isAnalyzeTab) {
+      stepAnalyzeSpan(delta);
+      return;
+    }
     const result = list.step(delta);
     if (result.kind === 'row') {
       list.focus(result.traceId);
@@ -1045,6 +1067,35 @@
       return;
     }
     list.moveFocus(delta);
+  }
+
+  // A span of the Analyze list is peeked, not a trace row: the peeked span's row gets the focus back.
+  let lastPeekSpan: string | null = null;
+  $effect(() => {
+    if (filters.spanId) lastPeekSpan = filters.spanId;
+  });
+
+  function spanRowElement(spanId: string): HTMLElement | null {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-span-row]')) {
+      if (el.dataset.spanId === spanId) return el;
+    }
+    return null;
+  }
+
+  function returnFocusTo(traceId: string): HTMLElement | null {
+    if (isAnalyzeTab) return lastPeekSpan ? spanRowElement(lastPeekSpan) : null;
+    return rowElement(traceId);
+  }
+
+  function onAnalyzePeek(traceId: string, spanId: string) {
+    if ($isMobile) {
+      // The phone has no sheet: the full page opens on the span.
+      if (!projectId) return;
+      rememberTraceListState(page.url.search);
+      goto(traceDetailUrl(traceId, projectId, spanId));
+      return;
+    }
+    list.peekSpan(traceId, spanId);
   }
 
   function rowElement(id: string): HTMLElement | null {
@@ -1079,7 +1130,9 @@
       label: 'Focus the attribute filter',
       scope: SHORTCUT_SCOPE,
       category: 'search',
-      action: () => document.getElementById('trace-query-input')?.focus(),
+      action: () => {
+        if (isTracesTab) document.getElementById('trace-query-input')?.focus();
+      },
     },
     {
       id: 'traces:next',
@@ -1088,7 +1141,7 @@
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
       action: () => {
-        if (isTracesTab) moveFocus(1);
+        if (isTracesTab || (isAnalyzeTab && peekId !== null)) moveFocus(1);
       },
     },
     {
@@ -1098,7 +1151,7 @@
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
       action: () => {
-        if (isTracesTab) moveFocus(-1);
+        if (isTracesTab || (isAnalyzeTab && peekId !== null)) moveFocus(-1);
       },
     },
     {
@@ -1171,7 +1224,9 @@
       label: 'Refresh results',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
-      action: () => refreshAll(),
+      action: () => {
+        if (isTracesTab) refreshAll();
+      },
     },
   ];
 
@@ -1240,6 +1295,7 @@
     { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
     { id: 'operations' as const, label: 'Operations', count: operationsError || (operationsLoading && operations.length === 0) ? null : operations.length },
     { id: 'map' as const, label: 'Map', count: null },
+    { id: 'analyze' as const, label: 'Analyze', count: null },
   ]);
 </script>
 
@@ -1281,7 +1337,7 @@
         data-testid="traces-toolbar"
         class="flex w-full flex-wrap items-center gap-2 md:contents"
       >
-        {#if $currentOrganization}
+        {#if $currentOrganization && !isAnalyzeTab}
           <TraceViewsMenu
             organizationId={$currentOrganization.id}
             currentUserId={userId}
@@ -1391,7 +1447,7 @@
           </button>
         {/each}
       </div>
-      {#if statsLine}
+      {#if statsLine && !isAnalyzeTab}
         <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
           {#if statsLine.traces !== null}<span>{fmt(statsLine.traces)} traces</span>{/if}
           {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
@@ -1401,7 +1457,7 @@
           {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
         </p>
       {/if}
-      {#if statsError && statsSameSet}
+      {#if statsError && statsSameSet && !isAnalyzeTab}
         <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
           <span>Could not load stats: {statsError}</span>
           <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
@@ -1554,6 +1610,17 @@
       {:else}
         <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
       {/if}
+    {:else if filters.tab === 'analyze'}
+      <AnalyzeTab
+        {projectId}
+        range={mapRange}
+        {filters}
+        {list}
+        {serviceOrder}
+        data={analyzeData}
+        onSetRange={(from, to) => setRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() })}
+        onPeek={onAnalyzePeek}
+      />
     {:else if projectId}
       <ServiceMapPanel
         {projectId}
@@ -1572,13 +1639,14 @@
       <TracePeekSheet
         traceId={peekId}
         projectId={projectId ?? ''}
+        spanId={peekSpanId}
         onClose={() => list.peek(null)}
         onOpenFull={() => {
           if (peekId) openTrace(peekId);
         }}
         onStep={stepPeek}
         onFilterTraces={onPeekFilter}
-        returnFocusTo={rowElement}
+        returnFocusTo={returnFocusTo}
       />
       {#if isTracesTab}
         <p

@@ -76,6 +76,11 @@ vi.mock('$lib/api/traces', () => ({
     getErrorGroupsByTrace: vi.fn(),
     getSpanLogs: vi.fn(),
     createTracesEventSource: vi.fn(),
+    getSpanRank: vi.fn(),
+    aggregateSpans: vi.fn(),
+    getSpanHeatmap: vi.fn(),
+    searchSpans: vi.fn(),
+    getSpanAttributeKeys: vi.fn(),
   },
 }));
 
@@ -163,6 +168,36 @@ const volume = [
   { time: '2026-10-22T10:00:00.000Z', total: 3, errors: 2 },
 ];
 
+function analyzeSpan(id: string) {
+  return {
+    span_id: id,
+    trace_id: `trace-${id}`,
+    parent_span_id: null,
+    service_name: 'api',
+    operation_name: `GET /${id}`,
+    start_time: '2026-10-22T10:00:00.000Z',
+    end_time: '2026-10-22T10:00:01.000Z',
+    duration_ms: 1000,
+    kind: 'SERVER',
+    status_code: 'OK',
+    status_message: null,
+    attributes: null,
+    resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
+  };
+}
+function analyzeAggregate() {
+  return {
+    groups: [
+      { values: ['api'], count: 12, errorCount: 1, errorRate: 0.08, avgMs: 5, p50Ms: 4, p95Ms: 9, p99Ms: 12, sumMs: 60, series: [] },
+    ],
+    totalGroups: 1,
+    percentiles: 'exact',
+    bucketSeconds: 3600,
+  };
+}
+
 function many(n: number) {
   return Array.from({ length: n }, (_, i) => ({ value: `svc-${i}`, count: n - i }));
 }
@@ -232,6 +267,11 @@ beforeEach(() => {
   api.getTraceSpans.mockResolvedValue({ spans: [], total: 0 });
   api.getErrorGroupsByTrace.mockResolvedValue([]);
   api.getSpanLogs.mockResolvedValue([]);
+  api.getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
+  api.aggregateSpans.mockResolvedValue(analyzeAggregate());
+  api.getSpanHeatmap.mockResolvedValue({ bounds, cells: [], bucketSeconds: 3600 });
+  api.searchSpans.mockResolvedValue({ spans: [analyzeSpan('a'), analyzeSpan('b')], total: 2 });
+  api.getSpanAttributeKeys.mockResolvedValue([]);
   views.listViews.mockResolvedValue([]);
   setPageUrl('?project=p1&range=24h');
 });
@@ -1414,3 +1454,135 @@ describe('TracesExplorer peek focus', () => {
     await waitFor(() => expect(document.activeElement).toBe(row('t2')));
   });
 });
+
+describe('TracesExplorer analyze tab', () => {
+  const spanCalls = () => ({
+    aggregate: api.aggregateSpans.mock.calls.length,
+    heatmap: api.getSpanHeatmap.mock.calls.length,
+    list: api.searchSpans.mock.calls.length,
+  });
+
+  it('adds Analyze as the fourth tab, after Operations, and reads tab=analyze', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    const tabs = within(screen.getByRole('tablist', { name: 'Trace views' })).getAllByRole('tab');
+    expect(tabs.map((t) => t.textContent?.trim().replace(/\s+\d.*$/, ''))).toEqual(['Traces', 'Operations', 'Map', 'Analyze']);
+    expect(screen.getByRole('tab', { name: 'Analyze' })).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('group', { name: 'View' })).toBeInTheDocument();
+  });
+
+  it('shows no facet rail, charts, saved views, stats line or trace hints there', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    expect(screen.queryByLabelText('Trace filters')).toBeNull();
+    expect(screen.queryByTestId('trace-charts-strip')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Saved views' })).toBeNull();
+    expect(screen.queryByTestId('traces-stats')).toBeNull();
+    expect(screen.queryByTestId('traces-hints')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
+  });
+
+  it('opens Analyze from the tab and starts on page 1', async () => {
+    setPageUrl('?project=p1&range=24h&page=3');
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
+    const url = lastGotoUrl();
+    expect(url.searchParams.get('tab')).toBe('analyze');
+    expect(url.searchParams.has('page')).toBe(false);
+  });
+
+  it('peek and span render the sheet with the span selected and fetch no analysis', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a&span=a');
+    render(TracesExplorer);
+    expect(await screen.findByTestId('trace-peek-sheet')).toBeInTheDocument();
+    await waitFor(() => expect(api.searchSpans).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(spanCalls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 });
+    expect(api.getTrace).toHaveBeenCalledWith('trace-a', 'p1');
+  });
+
+  it('a span row click writes peek and span and refetches nothing', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1');
+    render(TracesExplorer);
+    const rowEl = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-span-id="b"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await fireEvent.click(rowEl);
+    const url = lastGotoUrl();
+    expect(url.searchParams.get('peek')).toBe('trace-b');
+    expect(url.searchParams.get('span')).toBe('b');
+    expect(url.searchParams.get('tab')).toBe('analyze');
+    await screen.findByTestId('trace-peek-sheet');
+    await settle();
+    expect(spanCalls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 });
+  });
+
+  it('J and K step through the spans of the list without a request, and Esc removes peek and span', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a&span=a');
+    render(TracesExplorer);
+    await screen.findByTestId('trace-peek-sheet');
+    await waitFor(() => expect(api.searchSpans).toHaveBeenCalled());
+    await settle();
+    action('traces:next');
+    await waitFor(() => expect(lastGotoUrl().searchParams.get('span')).toBe('b'));
+    expect(lastGotoUrl().searchParams.get('peek')).toBe('trace-b');
+    await settle();
+    expect(spanCalls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 });
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(lastGotoUrl().searchParams.has('peek')).toBe(false));
+    expect(lastGotoUrl().searchParams.has('span')).toBe(false);
+  });
+
+  it('back on Traces keeps attr and the analyze keys, and removes nothing else', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&attr=http.route:%2Fx&service=api');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    const url = lastGotoUrl();
+    expect(url.searchParams.has('tab')).toBe(false);
+    expect(url.searchParams.get('attr')).toBe('http.route:/x');
+    expect(url.searchParams.get('gb')).toBe('service');
+    expect(url.searchParams.get('service')).toBe('api');
+  });
+
+  it('switching to Traces and back asks for nothing that did not change', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    await loaded();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
+    await screen.findByRole('group', { name: 'View' });
+    await settle();
+    expect(api.aggregateSpans).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the Traces shortcuts inactive', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await settle();
+    clearCalls();
+    for (const id of ['traces:focus', 'traces:next', 'traces:errors', 'traces:facets', 'traces:refresh', 'traces:open', 'traces:peek']) {
+      action(id);
+    }
+    await settle();
+    expect(document.activeElement?.id).not.toBe('trace-query-input');
+    expect(goto).not.toHaveBeenCalled();
+    expect(api.getTraces).not.toHaveBeenCalled();
+    expect(api.aggregateSpans).not.toHaveBeenCalled();
+  });
+
+  it('a saved view neither stores nor reports the analyze keys', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&measure=p95&kind=SERVER&spans=1&span=a');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Saved views' })).toBeNull();
+  });
+});
+
