@@ -19,6 +19,9 @@ vi.mock('$lib/api/traces', () => ({
 
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import { tracesAPI } from '$lib/api/traces';
+import { page } from '$app/state';
+import { goto } from '$app/navigation';
+import { chooseSelectOption } from '$lib/test-utils/select-field';
 import TraceView from './TraceView.svelte';
 
 const api = vi.mocked(tracesAPI, true) as any;
@@ -74,8 +77,20 @@ function mockTrace(id: string, op: string) {
   api.getTraceSpans.mockResolvedValueOnce({ spans: [makeSpan(`s-${id}`, id, op)], total: 1 });
 }
 
+function at(search: string) {
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/traces/t1' + search);
+}
+
+const gotoMock = vi.mocked(goto);
+
+function lastGoto(): URL {
+  const calls = gotoMock.mock.calls;
+  return new URL(String(calls[calls.length - 1][0]), 'http://localhost');
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  at('?project=p1');
   api.getTrace.mockReset();
   api.getTraceSpans.mockReset();
   api.getErrorGroupsByTrace.mockReset();
@@ -83,6 +98,7 @@ beforeEach(() => {
   api.getOperations.mockReset();
   api.getOperations.mockResolvedValue([]);
   try {
+    localStorage.clear();
     sessionStorage.clear();
   } catch {
     // ignore
@@ -158,6 +174,137 @@ describe('TraceView', () => {
     render(TraceView, { traceId: 'missing', projectId: 'p1' });
     expect(await screen.findByText('Trace not found')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Back to traces' })).toBeInTheDocument();
+  });
+
+  it('selects the span named by ?span= once the spans arrive', async () => {
+    at('?project=p1&span=s-t1');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'checkout', level: 2 })).toBeInTheDocument();
+  });
+
+  it('drops an unknown ?span= from the url and keeps the other params', async () => {
+    at('?project=p1&span=nope&range=24h');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+    const url = lastGoto();
+    expect(url.pathname).toBe('/dashboard/traces/t1');
+    expect(url.searchParams.has('span')).toBe(false);
+    expect(url.searchParams.get('project')).toBe('p1');
+    expect(url.searchParams.get('range')).toBe('24h');
+    expect(gotoMock.mock.calls[gotoMock.mock.calls.length - 1][1]).toEqual({
+      replaceState: true,
+      keepFocus: true,
+      noScroll: true,
+    });
+    expect(screen.queryByLabelText('Span details')).toBeNull();
+  });
+
+  it('does not touch the url when nothing changed', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gotoMock).not.toHaveBeenCalled();
+  });
+
+  it('writes ?span= when a span is selected and clears it on close', async () => {
+    at('?project=p1&range=24h');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+    let url = lastGoto();
+    expect(url.searchParams.get('span')).toBe('s-t1');
+    expect(url.searchParams.get('range')).toBe('24h');
+    expect(url.searchParams.get('project')).toBe('p1');
+
+    gotoMock.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close span panel' }));
+    await waitFor(() => expect(gotoMock).toHaveBeenCalled());
+    url = lastGoto();
+    expect(url.searchParams.has('span')).toBe(false);
+    expect(screen.queryByLabelText('Span details')).toBeNull();
+  });
+
+  it('clicking the selected row again keeps the span open', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const row = document.querySelector('[data-span-row]') as HTMLElement;
+    await fireEvent.click(row);
+    await fireEvent.click(row);
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+  });
+
+  it('opens the flame graph for ?view=flame and writes the view when it changes', async () => {
+    at('?project=p1&view=flame');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    expect(await screen.findByTestId('flame-scroll')).toBeInTheDocument();
+    expect(screen.queryByTestId('waterfall-scroll')).toBeNull();
+
+    const tab = screen.getByRole('tab', { name: 'Waterfall' });
+    await fireEvent.mouseDown(tab);
+    await fireEvent.click(tab);
+    await waitFor(() => expect(screen.getByTestId('waterfall-scroll')).toBeInTheDocument());
+    await waitFor(() => expect(lastGoto().searchParams.has('view')).toBe(false));
+  });
+
+  it('ignores an unknown ?view= value', async () => {
+    at('?project=p1&view=bogus');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    expect(await screen.findByTestId('waterfall-scroll')).toBeInTheDocument();
+  });
+
+  it('docks the panel at the bottom when that preference is stored', async () => {
+    localStorage.setItem('logtide_trace_dock', 'bottom');
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    const dock = await screen.findByTestId('span-dock');
+    expect(dock.getAttribute('data-dock')).toBe('bottom');
+  });
+
+  it('moves the panel to the bottom from the Dock select and remembers it', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    await fireEvent.click(document.querySelector('[data-span-row]') as HTMLElement);
+    expect((await screen.findByTestId('span-dock')).getAttribute('data-dock')).toBe('right');
+    await chooseSelectOption(screen.getByRole('combobox', { name: 'Dock' }), 'Dock bottom');
+    await waitFor(() => expect(screen.getByTestId('span-dock').getAttribute('data-dock')).toBe('bottom'));
+    expect(localStorage.getItem('logtide_trace_dock')).toBe('bottom');
+  });
+
+  it('keeps pins per project: the state is rebuilt when the project changes', async () => {
+    localStorage.setItem('logtide_trace_pins:p1', JSON.stringify(['pin.one']));
+    localStorage.setItem('logtide_trace_pins:p2', JSON.stringify(['pin.two']));
+    mockTrace('t1', 'checkout');
+    const { rerender } = render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.getByTitle('pin.one')).toBeInTheDocument();
+
+    mockTrace('t1', 'checkout');
+    await rerender({ traceId: 't1', projectId: 'p2' });
+    await waitFor(() => expect(screen.getByTitle('pin.two')).toBeInTheDocument());
+    expect(screen.queryByTitle('pin.one')).toBeNull();
+  });
+
+  it('shows the legend and points to the shortcut help', async () => {
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    const footer = screen.getByTestId('trace-footer');
+    expect(footer.textContent).toContain('all shortcuts');
+    expect(footer.textContent).toContain('critical path');
+    expect(footer.textContent).toContain('self time');
   });
 
   it('an error-group lookup failure does not break the page', async () => {

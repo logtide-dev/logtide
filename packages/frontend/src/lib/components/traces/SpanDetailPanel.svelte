@@ -104,7 +104,7 @@
 {/snippet}
 
 <aside
-  class="flex min-h-0 flex-col bg-card text-xs {dock === 'right' ? 'h-full border-l border-border' : dock === 'bottom' ? 'h-full border-t border-border' : ''}"
+  class="flex h-full min-h-0 flex-col bg-card text-xs {dock === 'right' ? 'border-t border-border lg:border-l lg:border-t-0' : dock === 'bottom' ? 'border-t border-border' : ''}"
   aria-label="Span details"
 >
   <div class="border-b border-border px-3.5 py-3">

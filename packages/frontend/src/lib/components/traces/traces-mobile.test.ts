@@ -250,7 +250,7 @@ describe('TraceView on a phone', () => {
     api.getTraceSpans.mockResolvedValue({ spans: [span('s1', 'checkout')], total: 1 });
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     expect(await screen.findByTestId('waterfall-scroll')).toBeInTheDocument();
-    expect(screen.getByTestId('trace-summary')).toBeInTheDocument();
+    expect(screen.getByTestId('trace-header')).toBeInTheDocument();
     await fireEvent.click(await screen.findByRole('button', { name: /api: checkout/ }));
     expect(await screen.findByTestId('span-sheet')).toBeInTheDocument();
     expect(screen.getByTestId('span-sheet').querySelector('aside')).not.toBeNull();

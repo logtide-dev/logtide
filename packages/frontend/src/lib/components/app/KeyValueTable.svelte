@@ -13,6 +13,10 @@
     data: Record<string, unknown>;
     onFilter?: (path: string, value: unknown, negate: boolean) => void;
     onAddColumn?: (path: string) => void;
+    /** Pin toggle on top level rows (keys the caller can resolve on its own). */
+    onPin?: (path: string) => void;
+    /** Keys currently pinned; drives the toggle state. */
+    pinned?: string[];
     /** Per-field copy value / copy path buttons. Off where the caller offers a single copy action. */
     showCopy?: boolean;
   }
