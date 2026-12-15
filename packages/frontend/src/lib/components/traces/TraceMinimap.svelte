@@ -37,15 +37,16 @@
     const timings = view.timings;
     const all: SpanRecord[] = [];
     const seen = new Set<string>();
-    const go = (nodes: typeof view.roots) => {
-      for (const n of nodes) {
-        if (seen.has(n.span_id)) continue;
-        seen.add(n.span_id);
-        all.push(n);
-        go(n.children);
-      }
-    };
-    go(view.roots);
+    // Pre-order with an explicit stack: a trace thousands of levels deep must not overflow the call stack.
+    const stack: (typeof view.roots)[number][] = [];
+    for (let i = view.roots.length - 1; i >= 0; i--) stack.push(view.roots[i]);
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      if (seen.has(n.span_id)) continue;
+      seen.add(n.span_id);
+      all.push(n);
+      for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]);
+    }
     const startOf = (s: SpanRecord) => timings.get(s.span_id)?.start ?? 0;
     all.sort((a, b) => startOf(a) - startOf(b));
 

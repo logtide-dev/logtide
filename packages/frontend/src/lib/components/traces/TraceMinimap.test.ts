@@ -129,4 +129,14 @@ describe('TraceMinimap', () => {
     const { container } = setup(SMALL);
     expect(container.querySelectorAll('[data-minimap-line]')).toHaveLength(3);
   });
+  it('draws a 20,000 deep chain without overflowing the stack', () => {
+    const spans: SpanRecord[] = [];
+    for (let i = 0; i < 20_000; i++) {
+      spans.push(span(`d${i}`, i, 1, { parent_span_id: i === 0 ? null : `d${i - 1}` }));
+    }
+    const { container } = setup(spans);
+    const lines = container.querySelectorAll('[data-minimap-line]');
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThanOrEqual(2000);
+  });
 });
