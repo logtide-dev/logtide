@@ -7,6 +7,7 @@ import {
   serviceErrorsUrl,
   tracesForServiceUrl,
   errorGroupUrl,
+  compareUrl,
 } from './trace-links';
 
 const trace = {
@@ -127,5 +128,19 @@ describe('trace links', () => {
     expect(t.searchParams.get('service')).toBe('Checkout API');
     expect(t.searchParams.get('range')).toBe('1h');
     expect(errorGroupUrl('g1', 'p1')).toBe('/dashboard/errors/g1?project=p1');
+  });
+});
+
+describe('compareUrl', () => {
+  it('writes a, b and project in that order', () => {
+    expect(compareUrl('t1', 't2', 'p1')).toBe('/dashboard/traces/compare?a=t1&b=t2&project=p1');
+  });
+
+  it('encodes ids and project', () => {
+    const u = parse(compareUrl('a b&c', 'x/y', 'p=1'));
+    expect(u.pathname).toBe('/dashboard/traces/compare');
+    expect(u.searchParams.get('a')).toBe('a b&c');
+    expect(u.searchParams.get('b')).toBe('x/y');
+    expect(u.searchParams.get('project')).toBe('p=1');
   });
 });

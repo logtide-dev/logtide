@@ -255,3 +255,13 @@ describe('compareTraces', () => {
     expect(cmp.rows[9_999].depth).toBe(9_999);
   });
 });
+
+describe('compareTraces offsets', () => {
+  it('gives each side its start relative to the start of its own trace', () => {
+    const a = [sp('r', null, 1000, 1100, op('root')), sp('c', 'r', 1030, 1060, op('work'))];
+    const b = [sp('r2', null, 5000, 5100, op('root')), sp('c2', 'r2', 5050, 5090, op('work'))];
+    const work = compareTraces(a, b).rows[1];
+    expect(work.a!.offsetMs).toBe(30);
+    expect(work.b!.offsetMs).toBe(50);
+  });
+});

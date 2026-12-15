@@ -121,3 +121,12 @@ export function errorGroupUrl(errorGroupId: string, projectId: string): string {
   params.set('project', projectId);
   return withQuery(`/dashboard/errors/${encodeURIComponent(errorGroupId)}`, params);
 }
+
+/** Compare page for two traces of one project. */
+export function compareUrl(aId: string, bId: string, projectId: string): string {
+  const params = new URLSearchParams();
+  params.set('a', aId);
+  params.set('b', bId);
+  params.set('project', projectId);
+  return withQuery('/dashboard/traces/compare', params);
+}

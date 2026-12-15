@@ -8,6 +8,8 @@ export interface CompareSide {
   spanId: string;
   durationMs: number;
   selfMs: number;
+  /** Start of the span (earliest member for a group) relative to the start of its trace. */
+  offsetMs: number;
   error: boolean;
 }
 
@@ -180,18 +182,26 @@ function matchChildren(
   return entries.concat(tail);
 }
 
-function sideOf(nodes: SpanNode[], timings: Map<string, SpanTiming>): CompareSide | null {
+function sideOf(nodes: SpanNode[], timings: Map<string, SpanTiming>, origin: number): CompareSide | null {
   if (nodes.length === 0) return null;
   let durationMs = 0;
   let selfMs = 0;
   let error = false;
+  let offsetMs = Infinity;
   for (const node of nodes) {
     const t = timings.get(node.span_id) ?? ZERO_TIMING;
+    offsetMs = Math.min(offsetMs, t.start - origin);
     durationMs += t.duration;
     selfMs += t.self;
     if (isError(node)) error = true;
   }
-  return { spanId: nodes[0].span_id, durationMs, selfMs, error };
+  return { spanId: nodes[0].span_id, durationMs, selfMs, offsetMs, error };
+}
+
+function traceStart(timings: Map<string, SpanTiming>): number {
+  let lo = Infinity;
+  for (const t of timings.values()) if (t.start < lo) lo = t.start;
+  return lo === Infinity ? 0 : lo;
 }
 
 function spanExtent(timings: Map<string, SpanTiming>): number {
@@ -229,6 +239,9 @@ export function compareTraces(a: SpanRecord[], b: SpanRecord[]): TraceComparison
   const timingsA = spanTimings(rootsA);
   const timingsB = spanTimings(rootsB);
 
+  const originA = traceStart(timingsA);
+  const originB = traceStart(timingsB);
+
   const rows: CompareRow[] = [];
   const stack: Frame[] = [{ entries: matchChildren(rootsA, rootsB, timingsA, timingsB), i: 0, depth: 0, parent: -1 }];
 
@@ -239,8 +252,8 @@ export function compareTraces(a: SpanRecord[], b: SpanRecord[]): TraceComparison
       continue;
     }
     const entry = frame.entries[frame.i++];
-    const sideA = sideOf(entry.a, timingsA);
-    const sideB = sideOf(entry.b, timingsB);
+    const sideA = sideOf(entry.a, timingsA, originA);
+    const sideB = sideOf(entry.b, timingsB, originB);
     const presence: CompareRow['presence'] = sideA && sideB ? 'both' : sideA ? 'a' : 'b';
     const durationDeltaMs = sideA && sideB ? sideB.durationMs - sideA.durationMs : null;
     const selfDeltaMs = sideA && sideB ? sideB.selfMs - sideA.selfMs : null;
