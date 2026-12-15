@@ -1,6 +1,7 @@
 <script lang="ts">
   import { SelectField } from '$lib/components/ui/select';
   import { onMount, onDestroy, untrack, tick } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { addFieldClause } from '@logtide/shared';
@@ -76,6 +77,8 @@
     'traces:focus',
     'traces:next',
     'traces:prev',
+    'traces:arrow-down',
+    'traces:arrow-up',
     'traces:peek',
     'traces:open',
     'traces:facets',
@@ -84,6 +87,10 @@
   ];
   // The embedded trace view of the peek sheet sits over this page; these keys stay off while it is open.
   const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh'];
+  // Live tail: the highlight of a new row plays for 300 ms; the id is dropped a little after, and at most this many are kept.
+  const FRESH_MS = 400;
+  const FRESH_CAP = 100;
+  const LIVE_LIMIT_MAX = 1000;
   const FIRST_FACET_PAGE = 20;
   const WIDE_FACET_PAGE = 100;
 
@@ -151,13 +158,14 @@
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');
-  // Stats, histogram and operations take one service; with several selected they cover all of them.
-  const multiService = $derived(filters.services.length > 1);
-  // The stats, histogram and operations endpoints take one service; with several selected they stay project wide.
+  // The stats, histogram and operations endpoints take one service. It comes from the Operations tab scope
+  // (`opService`, set by the service map) or, failing that, from a single rail service; with several rail
+  // services selected they stay project wide.
   const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
+  const scopeService = $derived(filters.opService ?? singleService);
+  const multiService = $derived(filters.services.length > 1 && !filters.opService);
   const liveBlocked = $derived(
     !!filters.operation ||
-      !!filters.rootOperation ||
       !!filters.attr ||
       filters.sortBy !== 'start_time' ||
       filters.sortOrder !== 'desc',
@@ -251,9 +259,9 @@
   const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
   const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
   const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}`);
-  const histogramSignature = $derived(`${projectId}|${rangeKey}|${singleService ?? ''}|${filters.operation ?? ''}`);
+  const histogramSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
   const statsSignature = $derived(histogramSignature);
-  const operationsSignature = $derived(`${projectId}|${rangeKey}|${singleService ?? ''}`);
+  const operationsSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}`);
   const mapSignature = $derived(`${projectId}|${rangeKey}`);
 
   async function loadTraces() {
@@ -285,6 +293,7 @@
       traces = response.traces;
       totalTraces = response.total;
       listLoadedSig = signature;
+      noteServices(response.traces.map(rootServiceOf));
     } catch (e) {
       if (!isCurrent()) return;
       listError = errorMessage(e, 'Failed to load traces');
@@ -312,7 +321,10 @@
     facetsError = null;
     try {
       const result = await tracesAPI.getTraceFacets(toFacetsQuery(filters, currentRange(), pid, facetsLimit));
-      if (isCurrent()) facets = result;
+      if (isCurrent()) {
+        facets = result;
+        noteServices(result.services.map((v) => v.value));
+      }
     } catch (e) {
       if (isCurrent()) {
         facets = null;
@@ -361,7 +373,7 @@
     try {
       const range = currentRange();
       const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
-        service: singleService,
+        service: scopeService,
         operation: filters.operation,
       });
       if (isCurrent()) stats = result;
@@ -390,11 +402,14 @@
       const range = currentRange();
       const rows = await tracesAPI.getOperations({
         projectId: pid,
-        service: singleService,
+        service: scopeService,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
-      if (isCurrent()) operations = rows;
+      if (isCurrent()) {
+        operations = rows;
+        noteServices(rows.map((o) => o.service));
+      }
     } catch (e) {
       if (isCurrent()) {
         operations = [];
@@ -420,7 +435,7 @@
       const range = currentRange();
       const result = await tracesAPI.getLatencyHistogram({
         projectId: pid,
-        service: singleService,
+        service: scopeService,
         operation: filters.operation,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
@@ -476,15 +491,33 @@
     if (pid) untrack(() => void serviceColors.ensure(pid));
   });
 
+  // Services in the order they were first seen. A live message adds at most its own service, so the
+  // colour order does not get rebuilt from every row on every message.
+  let knownServices = $state<string[]>([]);
+  const knownSet = new Set<string>();
+  const rootServiceOf = (t: TraceRecord) => t.root_service_name ?? t.service_name;
+
+  function noteServices(names: Iterable<string>) {
+    let added: string[] | null = null;
+    for (const name of names) {
+      if (knownSet.has(name)) continue;
+      knownSet.add(name);
+      (added ??= []).push(name);
+    }
+    if (added) knownServices = [...knownServices, ...added];
+  }
+
+  // Another project starts its own order.
+  $effect(() => {
+    void projectId;
+    untrack(() => {
+      knownSet.clear();
+      knownServices = [];
+    });
+  });
+
   const serviceOrder = $derived(
-    mergeServiceOrder(
-      projectId ? ($serviceColors[projectId] ?? []) : [],
-      [
-        ...traces.map((t) => t.root_service_name ?? t.service_name),
-        ...(facets?.services ?? []).map((s) => s.value),
-        ...operations.map((o) => o.service),
-      ].filter((v, i, all) => all.indexOf(v) === i),
-    ),
+    mergeServiceOrder(projectId ? ($serviceColors[projectId] ?? []) : [], knownServices),
   );
 
   let listWasLive = false;
@@ -576,9 +609,10 @@
     if (!before || !before.project) return;
     untrack(() => {
       if (before.project !== now.project) {
-        if (filters.services.length > 0 || filters.operation || filters.rootOperation || filters.attr || filters.peek) {
+        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek) {
           list.patch({
             services: [],
+            opService: undefined,
             operation: undefined,
             rootOperation: undefined,
             attr: undefined,
@@ -672,9 +706,52 @@
   let liveTail = $state(false);
   let liveTailLimit = $state(100);
   let liveTailKey = $state<string | null>(null);
-  let freshIds = $state(new Set<string>());
+  // Rows whose highlight is still playing. One set mutated in place, bounded, and each id leaves it
+  // once the animation is over, so a long live tail does not accumulate every id it has seen.
+  const freshIds = new SvelteSet<string>();
+  const freshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let eventSource: EventSource | null = null;
   let liveSeq = 0;
+
+  function dropFresh(id: string) {
+    const timer = freshTimers.get(id);
+    if (timer !== undefined) clearTimeout(timer);
+    freshTimers.delete(id);
+    freshIds.delete(id);
+  }
+
+  function markFresh(id: string) {
+    if (freshIds.size >= FRESH_CAP) {
+      const oldest = freshIds.values().next().value;
+      if (oldest !== undefined) dropFresh(oldest);
+    }
+    freshIds.add(id);
+    freshTimers.set(id, setTimeout(() => dropFresh(id), FRESH_MS));
+  }
+
+  function clearFresh() {
+    for (const timer of freshTimers.values()) clearTimeout(timer);
+    freshTimers.clear();
+    freshIds.clear();
+  }
+
+  // The same filters as the list, so the tail and the list agree.
+  const liveFilters = $derived.by(() => {
+    const f: {
+      rootService?: string[];
+      error?: boolean;
+      minDurationMs?: number;
+      maxDurationMs?: number;
+      operationExact?: string;
+    } = {};
+    if (filters.services.length > 0) f.rootService = filters.services;
+    if (filters.status === 'errors') f.error = true;
+    else if (filters.status === 'ok') f.error = false;
+    if (filters.minDuration !== undefined) f.minDurationMs = filters.minDuration;
+    if (filters.maxDuration !== undefined) f.maxDurationMs = filters.maxDuration;
+    if (filters.rootOperation) f.operationExact = filters.rootOperation;
+    return f;
+  });
 
   $effect(() => {
     if (liveTail && liveBlocked) liveTail = false;
@@ -683,30 +760,25 @@
   $effect(() => {
     const live = liveTail;
     const pid = projectId;
-    const services = filters.services;
-    const status = filters.status;
+    const query = liveFilters;
     untrack(() => {
       if (!live || !pid) {
         stopLiveTail();
         liveTailKey = null;
         return;
       }
-      const key = JSON.stringify([pid, services, status ?? '']);
+      const key = JSON.stringify([pid, query]);
       if (key === liveTailKey) return;
       stopLiveTail();
-      startLiveTail(pid, services, status);
+      startLiveTail(pid, query);
       liveTailKey = key;
     });
   });
 
-  async function startLiveTail(pid: string, services: string[], status?: 'errors' | 'ok') {
+  async function startLiveTail(pid: string, query: typeof liveFilters) {
     const seq = ++liveSeq;
     try {
-      const es = await tracesAPI.createTracesEventSource({
-        projectId: pid,
-        service: services.length > 0 ? services : undefined,
-        error: status === 'errors' ? true : status === 'ok' ? false : undefined,
-      });
+      const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
       if (seq !== liveSeq) {
         es.close();
         return;
@@ -722,9 +794,10 @@
               ? [incoming, ...traces.filter((_, i) => i !== existing)]
               : [incoming, ...traces];
           traces = next.slice(0, liveTailLimit);
+          noteServices([rootServiceOf(incoming)]);
           if (existing < 0) {
             totalTraces += 1;
-            freshIds = new Set([...freshIds, incoming.trace_id]);
+            markFresh(incoming.trace_id);
           }
         } catch (e) {
           console.error('[TracesLiveTail] parse error', e);
@@ -743,7 +816,7 @@
       eventSource.close();
       eventSource = null;
     }
-    if (freshIds.size > 0) freshIds = new Set();
+    clearFresh();
   }
 
   function setLiveLimit(value: string) {
@@ -827,20 +900,32 @@
     list.patch(chip.clear);
   }
 
+  // The operation rows are span level, so a leftover root service filter (or the map's scope) could leave
+  // the list empty for the very row that was clicked: both go, and no service is set in their place.
   function onOpenOperation(row: OperationRow) {
-    list.patch({ operation: row.operation, tab: 'traces', sortBy: 'duration', sortOrder: 'desc' });
+    list.patch({
+      operation: row.operation,
+      tab: 'traces',
+      sortBy: 'duration',
+      sortOrder: 'desc',
+      opService: undefined,
+      services: [],
+    });
   }
 
   function setTab(tab: TraceTab) {
-    list.patch({ tab, page: filters.page });
+    // The scope of the Operations tab belongs to that tab only.
+    list.patch(tab === 'operations' ? { tab, page: filters.page } : { tab, page: filters.page, opService: undefined });
   }
 
   function onExpand(section: 'services' | 'operations', value: boolean) {
     expanded = { ...expanded, [section]: value };
   }
 
-  function viewTracesForService(name: string) {
-    list.patch({ tab: 'traces', services: [name], operation: undefined });
+  // The map knows every service of a trace, the list filters on the root service only; a service that is
+  // never a root would give an empty list. Its operations are the span level view of it.
+  function viewOperationsForService(name: string) {
+    list.patch({ tab: 'operations', opService: name, operation: undefined });
   }
 
   function onPeekFilter(path: string, value: unknown, negate: boolean) {
@@ -962,16 +1047,29 @@
     list.moveFocus(delta);
   }
 
-  // Bring the focused row into view when the keyboard moves it.
+  function rowElement(id: string): HTMLElement | null {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-trace-row]')) {
+      if (el.dataset.traceId === id) return el;
+    }
+    return null;
+  }
+
+  // Bring the focused row into view when the keyboard moves it. When the real focus sits on a row
+  // (the table's tab stop), it follows, so the next Tab or arrow starts from the row on screen.
   $effect(() => {
     const id = list.focusedId;
     if (!id) return;
     void tick().then(() => {
-      for (const el of document.querySelectorAll<HTMLElement>('[data-trace-row]')) {
-        if (el.dataset.traceId === id) el.scrollIntoView?.({ block: 'nearest' });
-      }
+      const el = rowElement(id);
+      if (!el) return;
+      el.scrollIntoView?.({ block: 'nearest' });
+      const active = document.activeElement;
+      if (active && active !== el && active.hasAttribute('data-trace-row')) el.focus({ preventScroll: true });
     });
   });
+
+  // Arrow keys step the rows only while the focus is in the list; elsewhere they scroll or navigate as usual.
+  const inRows = (e: KeyboardEvent) => e.target instanceof Element && e.target.closest('[data-trace-row]') !== null;
 
   // ─── Shortcuts ─────────────────────────────────────────────────────────
   const shortcuts: Shortcut[] = [
@@ -999,6 +1097,28 @@
       label: 'Previous trace',
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
+      action: () => {
+        if (isTracesTab) moveFocus(-1);
+      },
+    },
+    {
+      id: 'traces:arrow-down',
+      combo: 'arrowdown',
+      label: 'Next trace',
+      scope: SHORTCUT_SCOPE,
+      category: 'navigation',
+      when: inRows,
+      action: () => {
+        if (isTracesTab) moveFocus(1);
+      },
+    },
+    {
+      id: 'traces:arrow-up',
+      combo: 'arrowup',
+      label: 'Previous trace',
+      scope: SHORTCUT_SCOPE,
+      category: 'navigation',
+      when: inRows,
       action: () => {
         if (isTracesTab) moveFocus(-1);
       },
@@ -1068,7 +1188,7 @@
   onMount(() => {
     try {
       const saved = parseInt(localStorage.getItem(LIVE_LIMIT_KEY) ?? '', 10);
-      if (Number.isFinite(saved) && saved > 0) liveTailLimit = saved;
+      if (Number.isFinite(saved) && saved > 0) liveTailLimit = Math.min(saved, LIVE_LIMIT_MAX);
     } catch {
       // storage unavailable
     }
@@ -1082,6 +1202,26 @@
 
   const fmt = (n: number) => n.toLocaleString('en-US');
   const pct = (rate: number) => `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
+
+  // The trace count and the error rate come from the facets, which carry the same filters as the list.
+  // The stats endpoint counts by the first span's service, so with a service filter on the Traces tab its
+  // spans and p95 would describe another set and are left out. The other tabs fetch no facets and show
+  // the stats endpoint as it is.
+  const facetTotals = $derived.by(() => {
+    if (!isTracesTab || !facets) return null;
+    const total = facets.status.error + facets.status.ok;
+    return { traces: total, errorRate: total > 0 ? facets.status.error / total : 0 };
+  });
+  const statsSameSet = $derived(!isTracesTab || filters.services.length === 0);
+  const statsLine = $derived.by(() => {
+    const fromStats = stats && statsSameSet && !(isTracesTab && facetsLoading) ? stats : null;
+    const traces = facetTotals?.traces ?? fromStats?.total_traces ?? null;
+    const errorRate = facetTotals?.errorRate ?? fromStats?.error_rate ?? null;
+    const spans = stats && statsSameSet ? stats.total_spans : null;
+    const p95 = stats && statsSameSet ? stats.p95_duration_ms : null;
+    if (traces === null && errorRate === null && spans === null && p95 === null) return null;
+    return { traces, errorRate, spans, p95 };
+  });
 
   const tabs = $derived([
     { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
@@ -1238,17 +1378,17 @@
           </button>
         {/each}
       </div>
-      {#if stats}
+      {#if statsLine}
         <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
-          {#if multiService}
-            <span title="Covers all services, the service filter does not apply to these numbers">all services</span>
+          {#if statsLine.traces !== null}<span>{fmt(statsLine.traces)} traces</span>{/if}
+          {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
+          {#if statsLine.p95 !== null}
+            <span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>
           {/if}
-          <span>{fmt(stats.total_traces)} traces</span>
-          <span>{fmt(stats.total_spans)} spans</span>
-          <span title="Approximate, from latency buckets">p95 {formatDuration(stats.p95_duration_ms)}</span>
-          <span>{pct(stats.error_rate)} errors</span>
+          {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
         </p>
-      {:else if statsError}
+      {/if}
+      {#if statsError && statsSameSet}
         <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
           <span>Could not load stats: {statsError}</span>
           <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
@@ -1382,6 +1522,14 @@
       {/if}
     {:else if filters.tab === 'operations'}
       {#if projectId}
+        {#if filters.opService}
+          <div data-testid="operations-scope" class="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
+            <span>Operations of <span class="font-mono text-foreground">{filters.opService}</span></span>
+            <Button variant="outline" size="sm" class="h-6 px-2 text-xs" onclick={() => list.patch({ opService: undefined })}>
+              Show all services
+            </Button>
+          </div>
+        {/if}
         <OperationsTab
           rows={operations}
           loading={operationsLoading}
@@ -1401,7 +1549,7 @@
         error={mapLoadError}
         range={mapRange}
         onRetry={loadMap}
-        onViewTraces={viewTracesForService}
+        onViewTraces={viewOperationsForService}
       />
     {:else}
       <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
@@ -1417,6 +1565,7 @@
         }}
         onStep={stepPeek}
         onFilterTraces={onPeekFilter}
+        returnFocusTo={rowElement}
       />
       {#if isTracesTab}
         <p

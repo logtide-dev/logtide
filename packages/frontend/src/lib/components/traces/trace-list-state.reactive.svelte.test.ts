@@ -79,20 +79,21 @@ describe('trace list state reactivity', () => {
     flushSync();
     state.toggleRootOperation('GET /a');
     flushSync();
-    expect(runs()).toEqual([6, 4, 1]);
+    // The root operation is part of the volume key too: the chart follows it.
+    expect(runs()).toEqual([6, 4, 2]);
 
     state.toggleService('api');
     flushSync();
-    expect(runs()).toEqual([7, 5, 2]);
+    expect(runs()).toEqual([7, 5, 3]);
     state.patch({ operation: 'db' });
     flushSync();
-    expect(runs()).toEqual([8, 6, 3]);
+    expect(runs()).toEqual([8, 6, 4]);
 
     state.setTab('operations');
     flushSync();
     state.peek('t9');
     flushSync();
-    expect(runs()).toEqual([8, 6, 3]);
+    expect(runs()).toEqual([8, 6, 4]);
     l.cleanup();
     f.cleanup();
     v.cleanup();
