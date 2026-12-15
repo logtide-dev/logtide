@@ -37,6 +37,38 @@ export function isTypingTarget(event: KeyboardEvent): boolean {
   return false;
 }
 
+const ACTIVATION_SELECTOR = [
+  'a[href]',
+  'button',
+  'summary',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="tab"]',
+  '[role="switch"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="treeitem"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+].join(',');
+
+/**
+ * Check if the event target is a control that does something on Enter or Space by itself
+ * (button, link, tab, menu item, switch) or sits inside a dialog or menu. A bare Enter or Space
+ * shortcut must leave those key presses alone, or it cancels the control's native activation.
+ */
+export function isActivationTarget(event: KeyboardEvent): boolean {
+  const el = event.target;
+  if (!(el instanceof Element)) return false;
+  return el.closest(ACTIVATION_SELECTOR) !== null;
+}
+
 /**
  * Format a shortcut for display.
  * e.g. formatKey('mod+k') => '⌘K' on Mac, 'Ctrl+K' on Windows

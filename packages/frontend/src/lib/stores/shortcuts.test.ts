@@ -161,4 +161,76 @@ describe('shortcutsStore', () => {
       .map((s) => s.id);
     expect(ids).toContain('traces:x');
   });
+  describe('bare Enter and Space', () => {
+    function setup() {
+      const action = vi.fn();
+      shortcutsStore.setScope('traces');
+      shortcutsStore.register({ id: 'traces:enter', combo: 'enter', label: 'Peek', scope: 'traces', category: 'actions', action });
+      return action;
+    }
+    function pressOn(el: Element, key = 'Enter') {
+      document.body.appendChild(el);
+      const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev;
+    }
+
+    it('runs the shortcut and cancels the default when the target is not a control', () => {
+      const action = setup();
+      const ev = pressOn(document.createElement('div'));
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(ev.defaultPrevented).toBe(true);
+    });
+
+    it.each([
+      ['button', () => document.createElement('button')],
+      ['link', () => Object.assign(document.createElement('a'), { href: '/x' })],
+      ['summary', () => document.createElement('summary')],
+      ['tab', () => { const e = document.createElement('div'); e.setAttribute('role', 'tab'); return e; }],
+      ['menu item', () => { const e = document.createElement('div'); e.setAttribute('role', 'menuitem'); return e; }],
+      ['switch', () => { const e = document.createElement('div'); e.setAttribute('role', 'switch'); return e; }],
+      ['select', () => document.createElement('select')],
+      ['input', () => document.createElement('input')],
+    ])('leaves Enter alone on a %s', (_name, make) => {
+      const action = setup();
+      const ev = pressOn(make());
+      expect(action).not.toHaveBeenCalled();
+      expect(ev.defaultPrevented).toBe(false);
+    });
+
+    it('leaves Enter alone on anything inside a dialog or a menu', () => {
+      const action = setup();
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      const inner = document.createElement('div');
+      dialog.appendChild(inner);
+      document.body.appendChild(dialog);
+      const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      inner.dispatchEvent(ev);
+      expect(action).not.toHaveBeenCalled();
+      expect(ev.defaultPrevented).toBe(false);
+    });
+
+    it('still runs a shortcut with a modifier on a button', () => {
+      const action = vi.fn();
+      shortcutsStore.setScope('traces');
+      shortcutsStore.register({ id: 'traces:mod', combo: 'mod+enter', label: 'Go', scope: 'traces', category: 'actions', action });
+      const button = document.createElement('button');
+      document.body.appendChild(button);
+      const ev = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+      button.dispatchEvent(ev);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(ev.defaultPrevented).toBe(true);
+    });
+
+    it('still runs a letter shortcut on a button', () => {
+      const action = vi.fn();
+      shortcutsStore.setScope('traces');
+      shortcutsStore.register({ id: 'traces:j', combo: 'j', label: 'Next', scope: 'traces', category: 'navigation', action });
+      const button = document.createElement('button');
+      document.body.appendChild(button);
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+      expect(action).toHaveBeenCalledTimes(1);
+    });
+  });
 });

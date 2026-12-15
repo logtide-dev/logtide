@@ -1,7 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
-import { matchesCombo, isTypingTarget } from '$lib/utils/keyboard';
+import { matchesCombo, isTypingTarget, isActivationTarget } from '$lib/utils/keyboard';
 import { layoutStore } from '$lib/stores/layout';
 import { flatNavItems } from '$lib/nav/nav-items';
 
@@ -204,6 +204,10 @@ function createShortcutsStore() {
       // Single-key shortcuts (no modifier) should be ignored when typing
       const hasModifier = shortcut.combo.includes('+');
       if (!hasModifier && typing) continue;
+
+      // A bare Enter or Space belongs to a focused button, link, tab or menu item: leave its
+      // native activation alone instead of cancelling it.
+      if (!hasModifier && (event.key === 'Enter' || event.key === ' ') && isActivationTarget(event)) continue;
 
       if (matchesCombo(event, shortcut.combo)) {
         event.preventDefault();
