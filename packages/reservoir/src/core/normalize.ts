@@ -38,6 +38,7 @@ import type {
   SpanSortBy,
   SpanTimeseriesParams,
   TraceFacetParams,
+  TraceVolumeParams,
   TraceQueryParams,
   TraceSortBy,
   ListSessionsParams,
@@ -319,6 +320,23 @@ export function normalizeTraceFacetParams<T extends TraceFacetParams>(params: T)
   const out = normalizeTraceRootFilters({ ...params });
   out.limit = clampLimit(params.limit, TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT, 'limit');
   return out;
+}
+
+/** Trace volume: `from <= to`, the root filters, and an integer `bucketSeconds` from 60 to 86,400. */
+export function normalizeTraceVolumeParams<T extends TraceVolumeParams>(params: T): T {
+  assertTimeRange(params.from, params.to);
+  const b = params.bucketSeconds;
+  if (
+    typeof b !== 'number'
+    || !Number.isInteger(b)
+    || b < SPAN_TIMESERIES_MIN_BUCKET_SECONDS
+    || b > SPAN_TIMESERIES_MAX_BUCKET_SECONDS
+  ) {
+    throw new RangeError(
+      `bucketSeconds must be an integer from ${fmt(SPAN_TIMESERIES_MIN_BUCKET_SECONDS)} to ${fmt(SPAN_TIMESERIES_MAX_BUCKET_SECONDS)} (got ${String(b)})`,
+    );
+  }
+  return normalizeTraceRootFilters({ ...params });
 }
 
 /**

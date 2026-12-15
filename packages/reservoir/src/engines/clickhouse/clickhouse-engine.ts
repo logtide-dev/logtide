@@ -63,6 +63,8 @@ import type {
   TraceQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -114,6 +116,7 @@ import {
   normalizeListSessionsParams,
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
+  normalizeTraceVolumeParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -138,6 +141,7 @@ import {
   spanOrderSql,
   spanTimeseriesSql,
   traceFacetSql,
+  traceVolumeSql,
   traceOrderSql,
   type EntryMode,
   type TraceFacetKind,
@@ -1425,6 +1429,11 @@ export class ClickHouseEngine extends StorageEngine {
       services: values(services),
       operations: values(operations),
     };
+  }
+
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    const rows = await this.runNative(traceVolumeSql(normalizeTraceVolumeParams(params)), 'trace-volume');
+    return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

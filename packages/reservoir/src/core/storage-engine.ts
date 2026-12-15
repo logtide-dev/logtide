@@ -27,6 +27,8 @@ import type {
   SpanQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -258,6 +260,11 @@ export abstract class StorageEngine {
   /** Status, root service and root operation counts of the matching traces (1.9) */
   async getTraceFacets(_params: TraceFacetParams): Promise<TraceFacets> {
     throw new NotImplementedError('getTraceFacets', this.constructor.name);
+  }
+
+  /** Traces per epoch-aligned time bucket with the number of errors (1.9) */
+  async getTraceVolume(_params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    throw new NotImplementedError('getTraceVolume', this.constructor.name);
   }
 
   // =========================================================================

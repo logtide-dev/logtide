@@ -98,6 +98,8 @@ import {
   type TraceFacetParams,
   type TraceFacetValue,
   type TraceFacets,
+  type TraceVolumeBucket,
+  type TraceVolumeParams,
   type TraceQueryParams,
   type TraceQueryResult,
   type TraceRecord,
@@ -749,6 +751,20 @@ export class ReferenceEngine {
       services: topFacetValues(this.matchTraces(scopes.services).map(rootServiceOf), limit),
       operations: topFacetValues(this.matchTraces(scopes.operations).map((t) => t.rootOperationName), limit),
     };
+  }
+
+  /** Matching traces per epoch multiple of `bucketSeconds` (`Math.floor`), non-empty buckets ascending. */
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    const size = params.bucketSeconds * 1000;
+    const buckets = new Map<number, { total: number; errors: number }>();
+    for (const t of this.matchTraces(params)) {
+      const start = Math.floor(t.startTime.getTime() / size) * size;
+      const entry = buckets.get(start) ?? { total: 0, errors: 0 };
+      entry.total++;
+      if (t.error) entry.errors++;
+      buckets.set(start, entry);
+    }
+    return [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([time, v]) => ({ time: new Date(time), ...v }));
   }
 
   /**

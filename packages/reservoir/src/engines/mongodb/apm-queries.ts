@@ -21,6 +21,7 @@ import type {
   SpanQueryParams,
   SpanTimeseriesParams,
   TraceQueryParams,
+  TraceVolumeParams,
 } from '../../core/types.js';
 import { compileJsonFilters } from './json-path.js';
 import { toNumber } from './bson-number.js';
@@ -221,6 +222,29 @@ export function traceFacetPipeline(params: TraceQueryParams, facet: TraceFacetKi
     { $group: { _id: '$v', n: { $sum: 1 } } },
     { $sort: { n: -1, _id: 1 } },
     { $limit: Math.max(1, limit) },
+  ];
+}
+
+/**
+ * getTraceVolume over the traces matching `params` (traceBaseStages, run on
+ * traceBaseCollection): grouped by `start_time` in epoch milliseconds minus
+ * its remainder of `bucketSeconds * 1000`, so buckets start at multiples of
+ * the size since the Unix epoch. `_id` is that bucket start in milliseconds,
+ * `n` the traces and `e` those with `error` true; ascending. Expects params
+ * validated by normalizeTraceVolumeParams.
+ */
+export function traceVolumePipeline(params: TraceVolumeParams): Document[] {
+  const ms = { $toLong: '$start_time' };
+  return [
+    ...traceBaseStages(params),
+    {
+      $group: {
+        _id: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] },
+        n: { $sum: 1 },
+        e: { $sum: { $cond: [{ $eq: ['$error', true] }, 1, 0] } },
+      },
+    },
+    { $sort: { _id: 1 } },
   ];
 }
 

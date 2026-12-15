@@ -452,6 +452,24 @@ export interface TraceFacets {
   operations: TraceFacetValue[];
 }
 
+/**
+ * Parameters of getTraceVolume: the trace filters without paging and sort.
+ * Traces are selected on `start_time` inside `[from, to]` (both ends
+ * inclusive) and every filter applies together.
+ */
+export type TraceVolumeParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & {
+  /** Integer from SPAN_TIMESERIES_MIN_BUCKET_SECONDS (60) to SPAN_TIMESERIES_MAX_BUCKET_SECONDS (86,400); buckets start at multiples of it since the Unix epoch. */
+  bucketSeconds: number;
+};
+
+/** One non-empty bucket of getTraceVolume: `time` is the bucket start (UTC, half-open interval). */
+export interface TraceVolumeBucket {
+  time: Date;
+  total: number;
+  /** Traces of the bucket with `error` true. */
+  errors: number;
+}
+
 /** Result of a trace query */
 export interface TraceQueryResult {
   traces: TraceRecord[];

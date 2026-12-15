@@ -24,6 +24,7 @@ const NEW = [
   'listSessions',
   'hasSessions',
   'getTraceFacets',
+  'getTraceVolume',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {
@@ -74,7 +75,9 @@ describe('Reservoir 1.6 methods', () => {
     const engineMethod = vi.fn().mockResolvedValue('ok');
     r.initialized = true;
     r.engine = { [method]: engineMethod };
-    const params = method === 'histogram'
+    const params = method === 'getTraceVolume'
+      ? { projectId: 'p', from: new Date(0), to: new Date(1), bucketSeconds: 60 }
+      : method === 'histogram'
       ? { projectId: 'p', from: new Date(0), to: new Date(60_000), bucketSeconds: 60 }
       : method === 'facets'
         ? { projectId: 'p', from: new Date(0), to: new Date(1), fields: [{ builtin: 'level' }] }

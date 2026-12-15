@@ -35,6 +35,8 @@ import type {
   TraceQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -99,6 +101,7 @@ import {
   normalizeOperationStatsParams,
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
+  normalizeTraceVolumeParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import {
@@ -138,6 +141,7 @@ import {
   spanTimeseriesPipeline,
   traceBaseCollection,
   traceFacetPipeline,
+  traceVolumePipeline,
   traceMatchPipeline,
   traceSort,
   type EntryMode,
@@ -1051,6 +1055,13 @@ export class MongoDBEngine extends StorageEngine {
       services: values(services),
       operations: values(operations),
     };
+  }
+
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    const normalized = normalizeTraceVolumeParams(params);
+    const col = traceBaseCollection(normalized) === 'spans' ? this.spansCol() : this.tracesCol();
+    const rows = await col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), allowDiskUse: true }).toArray();
+    return rows.map((r) => ({ time: new Date(toNumber(r._id)), total: toNumber(r.n), errors: toNumber(r.e) }));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

@@ -43,6 +43,8 @@ export type {
   TraceFacetParams,
   TraceFacetValue,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   IngestSpansResult,
   ServiceDependency,
   ServiceDependencyResult,

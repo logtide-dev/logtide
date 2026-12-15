@@ -10,6 +10,7 @@ import {
   normalizeSpanTimeseriesParams,
   normalizeTraceQueryParams,
   normalizeTraceFacetParams,
+  normalizeTraceVolumeParams,
   traceFacetScopes,
   normalizeListSessionsParams,
 } from './normalize.js';
@@ -253,6 +254,26 @@ describe('discover, operation stats, spans, traces, sessions', () => {
     const input = { ...base, rootServiceName: ['a'], limit: 5 };
     const copy = structuredClone(input);
     normalizeTraceFacetParams(input);
+    expect(input).toEqual(copy);
+  });
+
+  it('trace volume needs an integer bucketSeconds from 60 to 86,400', () => {
+    expect(normalizeTraceVolumeParams({ ...base, bucketSeconds: 60 }).bucketSeconds).toBe(60);
+    expect(normalizeTraceVolumeParams({ ...base, bucketSeconds: 86_400 }).bucketSeconds).toBe(86_400);
+    for (const bucketSeconds of [59, 86_401, 90.5, Number.NaN, undefined as never]) {
+      expect(() => normalizeTraceVolumeParams({ ...base, bucketSeconds }), String(bucketSeconds)).toThrow(RangeError);
+    }
+    expect(() => normalizeTraceVolumeParams({ ...base, bucketSeconds: 30 })).toThrow('bucketSeconds must be an integer from 60 to 86,400 (got 30)');
+    expect(() => normalizeTraceVolumeParams({ ...base, bucketSeconds: undefined as never })).toThrow('(got undefined)');
+  });
+
+  it('trace volume checks the range and the root filters like the trace query', () => {
+    expect(() => normalizeTraceVolumeParams({ ...base, from: new Date(9), to: new Date(1), bucketSeconds: 60 })).toThrow(RangeError);
+    expect(() => normalizeTraceVolumeParams({ ...base, bucketSeconds: 60, operationExact: '' })).toThrow(RangeError);
+    expect(normalizeTraceVolumeParams({ ...base, bucketSeconds: 60, rootServiceName: '' })).not.toHaveProperty('rootServiceName');
+    const input = { ...base, bucketSeconds: 60, rootServiceName: ['a'] };
+    const copy = structuredClone(input);
+    expect(normalizeTraceVolumeParams(input).rootServiceName).not.toBe(input.rootServiceName);
     expect(input).toEqual(copy);
   });
 

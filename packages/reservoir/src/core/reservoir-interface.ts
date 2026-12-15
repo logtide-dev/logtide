@@ -26,6 +26,8 @@ import type {
   SpanQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -115,6 +117,8 @@ export interface IReservoir {
   queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
   /** Status, root service and root operation counts, each over the traces matching every filter except its own. */
   getTraceFacets(params: TraceFacetParams): Promise<TraceFacets>;
+  /** Traces per epoch-aligned time bucket with the number of errors; non-empty buckets only, ascending. */
+  getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]>;
   getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
   getServiceDependencies(
     projectId: string,

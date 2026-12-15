@@ -122,6 +122,7 @@ export class ReservoirBuffered implements IReservoir {
   getSpansByTraceId(...args: Parameters<Reservoir['getSpansByTraceId']>): ReturnType<Reservoir['getSpansByTraceId']> { return this.inner.getSpansByTraceId(...args); }
   queryTraces(...args: Parameters<Reservoir['queryTraces']>): ReturnType<Reservoir['queryTraces']> { return this.inner.queryTraces(...args); }
   getTraceFacets(...args: Parameters<Reservoir['getTraceFacets']>): ReturnType<Reservoir['getTraceFacets']> { return this.inner.getTraceFacets(...args); }
+  getTraceVolume(...args: Parameters<Reservoir['getTraceVolume']>): ReturnType<Reservoir['getTraceVolume']> { return this.inner.getTraceVolume(...args); }
   getTraceById(...args: Parameters<Reservoir['getTraceById']>): ReturnType<Reservoir['getTraceById']> { return this.inner.getTraceById(...args); }
   getServiceDependencies(...args: Parameters<Reservoir['getServiceDependencies']>): ReturnType<Reservoir['getServiceDependencies']> { return this.inner.getServiceDependencies(...args); }
   getTraceServices(...args: Parameters<Reservoir['getTraceServices']>): ReturnType<Reservoir['getTraceServices']> { return this.inner.getTraceServices(...args); }

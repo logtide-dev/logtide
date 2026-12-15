@@ -38,6 +38,8 @@ import type {
   TraceQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -95,6 +97,7 @@ import {
   normalizeOperationStatsParams,
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
+  normalizeTraceVolumeParams,
 } from '../../core/normalize.js';
 import { decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
@@ -117,6 +120,7 @@ import {
   spanOrderSql,
   spanTimeseriesSql,
   traceFacetSql,
+  traceVolumeSql,
   traceOrderSql,
   type EntryMode,
   type TraceFacetKind,
@@ -1068,6 +1072,16 @@ export class TimescaleEngine extends StorageEngine {
       services: services.map((r) => ({ value: String(r.value), count: Number(r.n) })),
       operations: operations.map((r) => ({ value: String(r.value), count: Number(r.n) })),
     };
+  }
+
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    const native = traceVolumeSql(this.schema, normalizeTraceVolumeParams(params));
+    const result = await this.runQuery(native.query as string, native.parameters);
+    return result.rows.map((r) => ({
+      time: new Date(Number(r.bucket_s) * 1000),
+      total: Number(r.n),
+      errors: Number(r.e),
+    }));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {

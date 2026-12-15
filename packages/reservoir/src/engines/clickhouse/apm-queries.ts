@@ -17,6 +17,7 @@ import type {
   SpanKind,
   SpanQueryParams,
   SpanTimeseriesParams,
+  TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
 import { compileJsonFilters } from './json-path.js';
@@ -198,6 +199,24 @@ export function buildTraceConditions(params: TraceQueryParams, queryParams: Reco
   }
   if (spanMatch) conditions.push(spanMatch);
   return conditions;
+}
+
+/**
+ * getTraceVolume over `traces FINAL` matching `params` (buildTraceConditions):
+ * `bucket_s` is the bucket start in epoch seconds, a multiple of
+ * `bucketSeconds`, `n` the traces and `e` those with `error` true; ascending.
+ * Expects params validated by normalizeTraceVolumeParams; the size is bound.
+ */
+export function traceVolumeSql(params: TraceVolumeParams): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildTraceConditions(params, queryParams).join(' AND ');
+  queryParams.p_bsize = params.bucketSeconds;
+  return {
+    query:
+      'SELECT intDiv(toUnixTimestamp(start_time), {p_bsize:UInt32}) * {p_bsize:UInt32} AS bucket_s, count() AS n,' +
+      ` countIf(error = 1) AS e FROM traces FINAL WHERE ${where} GROUP BY bucket_s ORDER BY bucket_s ASC`,
+    parameters: [queryParams],
+  };
 }
 
 export type TraceFacetKind = 'status' | 'services' | 'operations';

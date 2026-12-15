@@ -27,6 +27,8 @@ import type {
   SpanQueryResult,
   TraceFacetParams,
   TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   TraceQueryParams,
   TraceQueryResult,
   IngestSpansResult,
@@ -78,6 +80,7 @@ import {
   normalizeSpanQueryParams,
   normalizeSpanTimeseriesParams,
   normalizeTraceFacetParams,
+  normalizeTraceVolumeParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
 } from './core/normalize.js';
@@ -327,6 +330,11 @@ export class Reservoir implements IReservoir {
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     this.ensureInitialized();
     return this.engine.getTraceFacets(normalizeTraceFacetParams(params));
+  }
+
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    this.ensureInitialized();
+    return this.engine.getTraceVolume(normalizeTraceVolumeParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
