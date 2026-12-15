@@ -75,6 +75,14 @@ export function percentileFromHistogram(h: LatencyHistogramData, percentile: num
   return h.bounds[h.bounds.length - 1] ?? 0;
 }
 
+/** Result of TracesService.ingestSpans. */
+export interface IngestSpansOutcome {
+  /** Spans written by the storage engine. */
+  stored: number;
+  /** Spans dropped before storage because PII masking failed (fail-closed). */
+  maskingDropped: number;
+}
+
 export interface TraceListResult {
   traces: TraceRecord[];
   total: number;
@@ -154,8 +162,8 @@ export class TracesService {
     traces: Map<string, AggregatedTrace>,
     projectId: string,
     organizationId: string
-  ): Promise<number> {
-    if (spans.length === 0) return 0;
+  ): Promise<IngestSpansOutcome> {
+    if (spans.length === 0) return { stored: 0, maskingDropped: 0 };
 
     const reservoirSpans: ReservoirSpanRecord[] = spans.map((span) => ({
       time: new Date(span.start_time),
@@ -176,6 +184,8 @@ export class TracesService {
       events: span.events as Array<Record<string, unknown>> | undefined,
       links: span.links as Array<Record<string, unknown>> | undefined,
       resourceAttributes: span.resource_attributes || undefined,
+      scopeName: span.scope_name || undefined,
+      scopeVersion: span.scope_version || undefined,
     }));
 
     // PII masking (fail-closed): mask span attributes in place and drop any
@@ -259,7 +269,7 @@ export class TracesService {
     // Mark the project as having traces (debounced, fire-and-forget)
     projectsService.markHasData(projectId, 'traces').catch(() => {});
 
-    return result.ingested;
+    return { stored: result.ingested, maskingDropped: failedIdx.length };
   }
 
   async listTraces(query: TraceListQuery): Promise<TraceListResult> {

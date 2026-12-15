@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { gzipSync } from 'zlib';
 import { build } from '../../server.js';
 import { createTestApiKey, createTestContext } from '../helpers/index.js';
 import { db } from '../../database/index.js';
+import { piiMaskingService } from '../../modules/pii-masking/service.js';
 
 describe('OTLP API', () => {
   let app: any;
@@ -1023,8 +1024,9 @@ describe('OTLP API', () => {
         .send(otlpRequest)
         .expect(200);
 
-      // The span should be silently skipped, not rejected as error
-      expect(response.body.partialSuccess.rejectedSpans).toBe(0);
+      // The span is skipped (200, not an error) and reported as rejected
+      expect(response.body.partialSuccess.rejectedSpans).toBe(1);
+      expect(response.body.partialSuccess.errorMessage).toBe('1 spans with invalid ids');
 
       // Verify no span was stored
       const storedSpan = await db
@@ -1147,6 +1149,113 @@ describe('OTLP API', () => {
       expect(storedSpan?.resource_attributes).toBeDefined();
       const resourceAttrs = storedSpan?.resource_attributes as Record<string, unknown>;
       expect(resourceAttrs['deployment.environment']).toBe('testing');
+    });
+
+    describe('rejected spans in partialSuccess', () => {
+      function batch(spans: Array<{ spanId: string; name: string; attributes?: unknown[] }>, traceId: string) {
+        const now = Date.now() * 1000000;
+        return {
+          resourceSpans: [
+            {
+              resource: { attributes: [{ key: 'service.name', value: { stringValue: 'rejected-svc' } }] },
+              scopeSpans: [
+                {
+                  scope: { name: 'otel-pg', version: '0.51.0' },
+                  spans: spans.map((s) => ({
+                    traceId,
+                    spanId: s.spanId,
+                    name: s.name,
+                    startTimeUnixNano: String(now),
+                    endTimeUnixNano: String(now + 1000000),
+                    attributes: s.attributes,
+                  })),
+                },
+              ],
+            },
+          ],
+        };
+      }
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('reports spans with invalid ids', async () => {
+        const traceId = '1a'.repeat(16);
+        const response = await request(app.server)
+          .post('/v1/otlp/traces')
+          .set('x-api-key', apiKey)
+          .set('Content-Type', 'application/json')
+          .send(batch([
+            { spanId: '1'.repeat(16), name: 'ok-1' },
+            { spanId: '2'.repeat(16), name: 'ok-2' },
+            { spanId: '0'.repeat(16), name: 'zero-id' },
+          ], traceId))
+          .expect(200);
+
+        expect(response.body.partialSuccess.rejectedSpans).toBe(1);
+        expect(response.body.partialSuccess.errorMessage).toBe('1 spans with invalid ids');
+
+        const stored = await db.selectFrom('spans').select(['span_id', 'scope_name', 'scope_version'])
+          .where('trace_id', '=', traceId).execute();
+        expect(stored).toHaveLength(2);
+        expect(stored.every((s) => s.scope_name === 'otel-pg' && s.scope_version === '0.51.0')).toBe(true);
+      });
+
+      it('reports zero rejected and no errorMessage for a valid batch', async () => {
+        const response = await request(app.server)
+          .post('/v1/otlp/traces')
+          .set('x-api-key', apiKey)
+          .set('Content-Type', 'application/json')
+          .send(batch([{ spanId: '3'.repeat(16), name: 'ok-1' }], '2b'.repeat(16)))
+          .expect(200);
+
+        expect(response.body.partialSuccess.rejectedSpans).toBe(0);
+        expect(response.body.partialSuccess).not.toHaveProperty('errorMessage');
+      });
+
+      it('reports spans dropped by PII masking and does not store them', async () => {
+        const traceId = '3c'.repeat(16);
+        const project = await db.selectFrom('projects').select('organization_id')
+          .where('id', '=', projectId).executeTakeFirstOrThrow();
+        await piiMaskingService.createRule(project.organization_id, {
+          name: 'email',
+          displayName: 'Email',
+          patternType: 'builtin',
+          action: 'mask',
+          enabled: true,
+        });
+
+        // Force the real masking loop to fail on the span carrying the marker.
+        const svc = piiMaskingService as unknown as {
+          maskSpanAttributes: (attrs: Record<string, unknown>, ruleSet: unknown) => void;
+        };
+        const original = svc.maskSpanAttributes.bind(piiMaskingService);
+        vi.spyOn(svc, 'maskSpanAttributes').mockImplementation((attrs, ruleSet) => {
+          if ('force.fail' in attrs) throw new Error('forced masking failure');
+          return original(attrs, ruleSet);
+        });
+
+        const response = await request(app.server)
+          .post('/v1/otlp/traces')
+          .set('x-api-key', apiKey)
+          .set('Content-Type', 'application/json')
+          .send(batch([
+            { spanId: '4'.repeat(16), name: 'ok-1' },
+            { spanId: '5'.repeat(16), name: 'leaky', attributes: [{ key: 'force.fail', value: { stringValue: 'x' } }] },
+            { spanId: '0'.repeat(16), name: 'zero-id' },
+          ], traceId))
+          .expect(200);
+
+        expect(response.body.partialSuccess.rejectedSpans).toBe(2);
+        expect(response.body.partialSuccess.errorMessage).toBe(
+          '1 spans with invalid ids, 1 spans failed PII masking'
+        );
+
+        const stored = await db.selectFrom('spans').select(['span_id'])
+          .where('trace_id', '=', traceId).execute();
+        expect(stored.map((s) => s.span_id)).toEqual(['4'.repeat(16)]);
+      });
     });
 
     describe('GET /v1/otlp/traces (health check)', () => {

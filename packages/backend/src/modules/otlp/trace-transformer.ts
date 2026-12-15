@@ -159,6 +159,9 @@ export interface TransformedSpan {
   events?: TransformedSpanEvent[];
   links?: TransformedSpanLink[];
   resource_attributes?: Record<string, unknown>;
+  /** OTLP instrumentation scope (InstrumentationScope.name / .version). */
+  scope_name?: string;
+  scope_version?: string;
 }
 
 export interface TransformedSpanEvent {
@@ -196,30 +199,46 @@ export interface AggregatedTrace {
  * Transform OTLP ExportTracesRequest to LogTide format.
  *
  * @param request - OTLP export request
- * @returns Object with spans array and aggregated trace info
+ * @returns Object with spans array, aggregated trace info and the number of
+ *   spans dropped for invalid or missing ids (`skipped`)
  */
 export function transformOtlpToSpans(
   request: OtlpExportTracesRequest
-): { spans: TransformedSpan[]; traces: Map<string, AggregatedTrace> } {
+): { spans: TransformedSpan[]; traces: Map<string, AggregatedTrace>; skipped: number } {
   const spans: TransformedSpan[] = [];
   const traces = new Map<string, AggregatedTrace>();
+  let skipped = 0;
 
   for (const resourceSpan of request.resourceSpans ?? []) {
     const serviceName = extractServiceName(resourceSpan.resource?.attributes);
     const resourceAttributes = attributesToRecord(resourceSpan.resource?.attributes);
 
     for (const scopeSpan of resourceSpan.scopeSpans ?? []) {
+      const scope = normalizeScope(scopeSpan.scope);
       for (const span of scopeSpan.spans ?? []) {
-        const transformed = transformSpan(span, serviceName, resourceAttributes);
+        const transformed = transformSpan(span, serviceName, resourceAttributes, scope);
         if (transformed) {
           spans.push(transformed);
           updateTraceAggregation(traces, transformed);
+        } else {
+          skipped++;
         }
       }
     }
   }
 
-  return { spans, traces };
+  return { spans, traces, skipped };
+}
+
+/**
+ * Keep the scope name and version only when they are non-empty strings
+ * (JSON clients can send anything here).
+ */
+function normalizeScope(scope?: OtlpInstrumentationScope): { name?: string; version?: string } {
+  const name = typeof scope?.name === 'string' && scope.name !== '' ? sanitizeForPostgres(scope.name) : undefined;
+  const version =
+    typeof scope?.version === 'string' && scope.version !== '' ? sanitizeForPostgres(scope.version) : undefined;
+  return { name, version };
 }
 
 /**
@@ -228,15 +247,16 @@ export function transformOtlpToSpans(
 export function transformSpan(
   span: OtlpSpan,
   serviceName: string,
-  resourceAttributes: Record<string, unknown>
+  resourceAttributes: Record<string, unknown>,
+  scope?: { name?: string; version?: string }
 ): TransformedSpan | null {
   // Skip invalid spans
   if (!span.traceId || !span.spanId) {
     return null;
   }
 
-  // Skip all-zero trace IDs
-  if (/^0+$/.test(span.traceId)) {
+  // Skip all-zero trace and span IDs (invalid per the OTLP spec)
+  if (/^0+$/.test(span.traceId) || /^0+$/.test(span.spanId)) {
     return null;
   }
 
@@ -260,6 +280,8 @@ export function transformSpan(
     events: transformEvents(span.events),
     links: transformLinks(span.links),
     resource_attributes: resourceAttributes,
+    scope_name: scope?.name,
+    scope_version: scope?.version,
   };
 }
 

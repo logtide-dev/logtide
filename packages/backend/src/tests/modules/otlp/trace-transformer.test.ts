@@ -195,6 +195,76 @@ describe('OTLP Trace Transformer', () => {
 
       expect(result.spans).toEqual([]);
     });
+
+    it('carries the instrumentation scope onto every span of that scope', () => {
+      const now = BigInt(Date.now() * 1000000);
+      const result = transformOtlpToSpans({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                scope: { name: 'otel-pg', version: '0.51.0' },
+                spans: [
+                  { traceId: 'a'.repeat(32), spanId: '1'.repeat(16), name: 'q1', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'a'.repeat(32), spanId: '2'.repeat(16), name: 'q2', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+              {
+                spans: [
+                  { traceId: 'a'.repeat(32), spanId: '3'.repeat(16), name: 'q3', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.spans).toHaveLength(3);
+      expect(result.spans[0].scope_name).toBe('otel-pg');
+      expect(result.spans[0].scope_version).toBe('0.51.0');
+      expect(result.spans[1].scope_name).toBe('otel-pg');
+      expect(result.spans[1].scope_version).toBe('0.51.0');
+      expect(result.spans[2].scope_name).toBeUndefined();
+      expect(result.spans[2].scope_version).toBeUndefined();
+    });
+
+    it('counts spans dropped for invalid ids in skipped', () => {
+      const now = BigInt(Date.now() * 1000000);
+      const result = transformOtlpToSpans({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  { traceId: 'b'.repeat(32), spanId: '1'.repeat(16), name: 'ok1', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'b'.repeat(32), spanId: '2'.repeat(16), name: 'ok2', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'b'.repeat(32), spanId: '0'.repeat(16), name: 'bad', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.spans).toHaveLength(2);
+      expect(result.skipped).toBe(1);
+      expect(result.traces.get('b'.repeat(32))?.span_count).toBe(2);
+    });
+
+    it('reports skipped 0 when every span is valid', () => {
+      const result = transformOtlpToSpans({
+        resourceSpans: [{ scopeSpans: [{ spans: [{ traceId: 'c1', spanId: 's1', name: 'x' }] }] }],
+      });
+      expect(result.skipped).toBe(0);
+    });
+
+    it('counts missing ids in skipped', () => {
+      const result = transformOtlpToSpans({
+        resourceSpans: [{ scopeSpans: [{ spans: [{ spanId: 's1' } as OtlpSpan, { traceId: 't1' } as OtlpSpan] }] }],
+      });
+      expect(result.spans).toEqual([]);
+      expect(result.skipped).toBe(2);
+    });
   });
 
   // ==========================================================================

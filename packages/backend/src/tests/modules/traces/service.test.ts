@@ -29,7 +29,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(0);
+      expect(result).toEqual({ stored: 0, maskingDropped: 0 });
     });
 
     it('should ingest a single span', async () => {
@@ -69,7 +69,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       // Verify span was stored
       const storedSpan = await db
@@ -135,7 +135,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(2);
+      expect(result.stored).toBe(2);
 
       // Verify attributes were stored as JSONB
       const storedSpan = await db
@@ -341,7 +341,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       const skewCall = recordSpy.mock.calls.find(
         ([e]) => e.type === 'ingestion.span_timestamp_skew',
@@ -388,7 +388,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       const skewCall = recordSpy.mock.calls.find(
         ([e]) => e.type === 'ingestion.span_timestamp_skew',
@@ -426,7 +426,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       expect(
         recordSpy.mock.calls.find(([e]) => e.type === 'ingestion.span_timestamp_skew'),
@@ -461,7 +461,7 @@ describe('TracesService', () => {
 
       // The masked-out span is dropped pre-storage, so nothing is ingested
       // and it must not be counted as skew either.
-      expect(result).toBe(0);
+      expect(result).toEqual({ stored: 0, maskingDropped: 1 });
       expect(
         recordSpy.mock.calls.find(([e]) => e.type === 'ingestion.span_timestamp_skew'),
       ).toBeUndefined();
