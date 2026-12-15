@@ -112,3 +112,45 @@ describe('LatencyHistogram', () => {
     expect(onBrush).toHaveBeenCalledWith({ minMs: 100, maxMs: 500 });
   });
 });
+
+describe('LatencyHistogram compact', () => {
+  beforeEach(() => {
+    setOption.mockClear();
+    for (const k of Object.keys(handlers)) delete handlers[k];
+  });
+
+  it('renders at 72px', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {}, compact: true });
+    expect(screen.getByTestId('latency-histogram').className).toContain('h-[72px]');
+  });
+
+  it('keeps the default height without compact', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(screen.getByTestId('latency-histogram').className).toContain('h-48');
+  });
+
+  it('has no toolbox in both modes', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(lastOption().toolbox).toEqual({ show: false });
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {}, compact: true });
+    expect(lastOption().toolbox).toEqual({ show: false });
+  });
+
+  it('keeps the brush behavior', () => {
+    const onBrush = vi.fn();
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush, compact: true });
+    handlers.brushSelected({ batch: [{ areas: [{ coordRange: [8, 7] }] }] });
+    expect(onBrush).toHaveBeenCalledWith({ minMs: 100, maxMs: 500 });
+  });
+
+  it('shows a 72px skeleton while loading', () => {
+    const { container } = render(LatencyHistogram, {
+      data: null,
+      loading: true,
+      selection: noSelection,
+      onBrush: () => {},
+      compact: true,
+    });
+    expect((container.querySelector('.skeleton') as HTMLElement).style.height).toBe('72px');
+  });
+});

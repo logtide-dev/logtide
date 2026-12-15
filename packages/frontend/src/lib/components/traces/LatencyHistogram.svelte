@@ -15,9 +15,11 @@
     loading: boolean;
     selection: { minMs: number | null; maxMs: number | null };
     onBrush: (range: { minMs: number; maxMs: number | null } | null) => void;
+    /** 72px tall strip variant: tight grid, no y axis, smaller header. */
+    compact?: boolean;
   }
 
-  let { data, loading, selection, onBrush }: Props = $props();
+  let { data, loading, selection, onBrush, compact = false }: Props = $props();
 
   let container = $state<HTMLDivElement | null>(null);
   let chart = $state.raw<echarts.ECharts | null>(null);
@@ -44,7 +46,10 @@
     }));
     return {
       backgroundColor: theme.backgroundColor,
-      grid: { left: 44, right: 16, top: 16, bottom: 40 },
+      toolbox: { show: false },
+      grid: compact
+        ? { left: 8, right: 8, top: 6, bottom: 16 }
+        : { left: 44, right: 16, top: 16, bottom: 40 },
       tooltip: {
         ...getTooltipStyle(),
         trigger: 'axis',
@@ -69,9 +74,14 @@
         type: 'category',
         data: data.counts.map((_, i) => bucketAxisLabel(bounds, i)),
         ...axis,
-        axisLabel: { ...axis.axisLabel, interval: 0, rotate: 0, fontSize: 10 },
+        axisLabel: compact
+          ? { ...axis.axisLabel, interval: 'auto', rotate: 0, fontSize: 10, hideOverlap: true }
+          : { ...axis.axisLabel, interval: 0, rotate: 0, fontSize: 10 },
+        ...(compact ? { axisTick: { show: false } } : {}),
       },
-      yAxis: { type: 'value', minInterval: 1, ...axis },
+      yAxis: compact
+        ? { type: 'value', show: false, minInterval: 1 }
+        : { type: 'value', minInterval: 1, ...axis },
       series: [{ type: 'bar', data: items, barCategoryGap: '15%' }],
     };
   }
@@ -137,20 +147,34 @@
   }
 </script>
 
-<div class="space-y-2">
+<div class={compact ? 'space-y-1' : 'space-y-2'}>
   <div class="flex items-center justify-between gap-2">
-    <h3 class="text-sm font-medium">Latency distribution</h3>
+    {#if compact}
+      <h3 class="text-xs font-medium text-muted-foreground">Latency distribution</h3>
+    {:else}
+      <h3 class="text-sm font-medium">Latency distribution</h3>
+    {/if}
     {#if hasSelection}
       <Button variant="ghost" size="sm" onclick={clearSelection}>Clear selection</Button>
-    {:else if total > 0}
+    {:else if total > 0 && !compact}
       <span class="text-xs text-muted-foreground">Drag across the bars to filter by duration</span>
     {/if}
   </div>
   {#if loading && !data}
-    <Skeleton height="12rem" width="100%" />
+    <Skeleton height={compact ? '72px' : '12rem'} width="100%" />
   {:else if !data || total === 0}
-    <EmptyState variant="no-data" title="No requests in this range" />
+    {#if compact}
+      <div class="flex h-[72px] items-center justify-center text-xs text-muted-foreground">
+        No requests in this range
+      </div>
+    {:else}
+      <EmptyState variant="no-data" title="No requests in this range" />
+    {/if}
   {:else}
-    <div bind:this={container} class="h-48 w-full" data-testid="latency-histogram"></div>
+    <div
+      bind:this={container}
+      class="{compact ? 'h-[72px]' : 'h-48'} w-full"
+      data-testid="latency-histogram"
+    ></div>
   {/if}
 </div>
