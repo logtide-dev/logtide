@@ -139,6 +139,38 @@ describe('FacetRail exclude', () => {
   });
 });
 
+describe('FacetRail bounds', () => {
+  const valueButtons = (c: HTMLElement) => c.querySelectorAll('li button[title]').length;
+
+  it('renders at most 20 values per section collapsed, however many arrive', () => {
+    const { container } = setup({ facets: { ...FACETS, services: many(5000), operations: many(5000) } });
+    expect(valueButtons(container)).toBe(40);
+  });
+
+  it('renders at most 100 per section expanded', () => {
+    const { container } = setup({
+      facets: { ...FACETS, services: many(5000), operations: many(5000) },
+      expanded: { services: true, operations: true },
+    });
+    expect(valueButtons(container)).toBe(200);
+  });
+
+  it('keeps a selected value outside the bounded slice, appended with count 0', () => {
+    const { container } = setup({
+      facets: { ...FACETS, services: many(5000), operations: [] },
+      selected: { services: ['svc-4000'] },
+    });
+    expect(valueButtons(container)).toBe(21);
+    expect(screen.getByRole('button', { name: /^svc-4000/ }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('passes a comma service name through unchanged', async () => {
+    const { h } = setup({ facets: { ...FACETS, services: [{ value: 'a,b', count: 2 }] } });
+    await fireEvent.click(screen.getByRole('button', { name: /^a,b/ }));
+    expect(h.onToggleService).toHaveBeenCalledWith('a,b');
+  });
+});
+
 describe('FacetRail show more', () => {
   it('appears with 20 or more values and expands', async () => {
     const { h } = setup({ facets: { ...FACETS, services: many(20) } });
@@ -184,6 +216,21 @@ describe('FacetRail duration', () => {
     for (const p of PRESETS) expect(screen.getByRole('button', { name: p.label })).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: '> p95' }));
     expect(h.onDuration).toHaveBeenCalledWith({ minMs: 340, maxMs: null });
+  });
+
+  it('clicking the active preset clears it', async () => {
+    const { h } = setup({ selected: { services: [], minDuration: 340 } });
+    await fireEvent.click(screen.getByRole('button', { name: '> p95' }));
+    expect(h.onDuration).toHaveBeenCalledWith({ minMs: null, maxMs: null });
+  });
+
+  it('ignores a min above the max and restores the shown value', async () => {
+    const { h } = setup({ selected: { services: [], minDuration: 10, maxDuration: 50 } });
+    const min = screen.getByLabelText('Minimum duration (ms)') as HTMLInputElement;
+    await fireEvent.input(min, { target: { value: '60' } });
+    await fireEvent.change(min);
+    expect(h.onDuration).not.toHaveBeenCalled();
+    expect(min.value).toBe('10');
   });
 
   it('marks the active preset', () => {
@@ -244,6 +291,9 @@ describe('FacetRail states', () => {
 
   it('shows the error and a retry button', async () => {
     const { h } = setup({ facets: null, error: 'boom' });
+    expect(screen.queryByRole('button', { name: /^Error/ })).toBeNull();
+    expect(screen.queryByText('No values')).toBeNull();
+    expect(screen.getByLabelText('Minimum duration (ms)')).toBeTruthy();
     expect(screen.getByText('boom')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(h.onRetry).toHaveBeenCalledTimes(1);

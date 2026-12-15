@@ -52,11 +52,17 @@
 
   let open = $state({ status: true, services: true, operations: true, duration: true });
 
-  const serviceRows = $derived(withSelected(facets?.services ?? [], selected.services));
-  const operationRows = $derived(
-    withSelected(facets?.operations ?? [], selected.rootOperation ? [selected.rootOperation] : [])
-  );
   const serviceLimit = $derived(expanded.services ? MAX_PAGE : FIRST_PAGE);
+  const operationLimit = $derived(expanded.operations ? MAX_PAGE : FIRST_PAGE);
+  // Bound the facet lists first, then append selected values the list lacks.
+  const serviceRows = $derived(withSelected((facets?.services ?? []).slice(0, serviceLimit), selected.services));
+  const operationRows = $derived(
+    withSelected(
+      (facets?.operations ?? []).slice(0, operationLimit),
+      selected.rootOperation ? [selected.rootOperation] : []
+    )
+  );
+  const facetsFailed = $derived(!!error && !facets);
   const excludable = $derived(canExclude(facets?.services ?? [], serviceLimit));
 
   const fmt = (n: number) => n.toLocaleString('en-US');
@@ -73,6 +79,10 @@
     }
     const min = which === 'min' ? next : (selected.minDuration ?? null);
     const max = which === 'max' ? next : (selected.maxDuration ?? null);
+    if (min !== null && max !== null && min > max) {
+      input.value = current === undefined ? '' : String(current);
+      return;
+    }
     onDuration({ minMs: min, maxMs: max });
   }
 
@@ -127,7 +137,7 @@
     {#if kind === 'service' && excludable}
       <button
         type="button"
-        class="ml-0.5 hidden h-6 shrink-0 rounded px-1.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:inline-flex group-hover:inline-flex group-focus-within:inline-flex"
+        class="ml-0.5 hidden h-6 shrink-0 [@media(hover:none)]:inline-flex rounded px-1.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:inline-flex group-hover:inline-flex group-focus-within:inline-flex"
         aria-label="Exclude {item.value}"
         onclick={() => onExcludeService(item.value)}
       >Exclude</button>
@@ -173,6 +183,7 @@
     </div>
   {/if}
 
+  {#if !facetsFailed}
   <section>
     {@render header('status', 'Status')}
     {#if open.status}
@@ -207,6 +218,8 @@
     {/if}
   </section>
 
+  {/if}
+
   <section>
     {@render header('duration', 'Duration')}
     {#if open.duration}
@@ -216,7 +229,7 @@
             type="button"
             class="h-6 rounded border px-1.5 font-mono text-[11px] {presetActive(p) ? 'border-primary bg-primary/10 text-primary-text' : 'border-border text-muted-foreground hover:bg-muted'}"
             aria-pressed={presetActive(p)}
-            onclick={() => onDuration({ minMs: p.minMs, maxMs: null })}
+            onclick={() => onDuration(presetActive(p) ? { minMs: null, maxMs: null } : { minMs: p.minMs, maxMs: null })}
           >{p.label}</button>
         {/each}
       </div>
