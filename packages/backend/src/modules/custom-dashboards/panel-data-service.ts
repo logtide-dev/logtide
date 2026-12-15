@@ -29,7 +29,7 @@ import type {
   GeoMapConfig,
   LogTableConfig,
 } from '@logtide/shared';
-import { resolveMetadataPath, formatMetadataCell, panelTimeRangeToMs } from '@logtide/shared';
+import { resolveMetadataPath, formatMetadataCell, panelTimeRangeToMs, timeSeriesBucketSeconds } from '@logtide/shared';
 import type { PanelTimeRange } from '@logtide/shared';
 import type { RegisteredPanelType } from './panel-registry.js';
 import { dashboardService } from '../dashboard/service.js';
@@ -244,13 +244,16 @@ const TIME_SERIES_BUCKET_MS: Record<TimeSeriesBucket, number> = {
   '1d': 24 * 60 * 60 * 1000,
 };
 
+const TIME_SERIES_BUCKET_BY_SECONDS: Record<number, TimeSeriesBucket> = {
+  60: '1m',
+  300: '5m',
+  900: '15m',
+  3600: '1h',
+  86400: '1d',
+};
+
 function timeSeriesBucketFor(windowMs: number): TimeSeriesBucket {
-  const hour = 60 * 60 * 1000;
-  if (windowMs <= hour) return '1m';
-  if (windowMs <= 6 * hour) return '5m';
-  if (windowMs <= 12 * hour) return '15m';
-  if (windowMs <= 14 * 24 * hour) return '1h';
-  return '1d';
+  return TIME_SERIES_BUCKET_BY_SECONDS[timeSeriesBucketSeconds(windowMs)];
 }
 
 // Bucket timestamps stepping by stepMs, epoch-floor aligned (the same rule

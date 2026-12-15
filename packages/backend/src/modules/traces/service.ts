@@ -18,6 +18,10 @@ const STATS_P95_OPERATION_LIMIT = 100;
 export interface TraceListQuery {
   projectId: string | string[];
   service?: string | string[];
+  /** Root service of the trace, any of a list. Never an empty list: leave it out. */
+  rootService?: string | string[];
+  /** Root operation, exact match. */
+  operationExact?: string;
   error?: boolean;
   from?: Date;
   to?: Date;
@@ -279,16 +283,9 @@ export class TracesService {
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
     const result = await reservoir.queryTraces({
-      projectId: query.projectId,
-      serviceName: query.service || undefined,
-      error: query.error,
+      ...this.scopeParams(query),
       from: query.from || thirtyDaysAgo,
       to: query.to || now,
-      minDurationMs: query.minDurationMs,
-      maxDurationMs: query.maxDurationMs,
-      operation: query.operation || undefined,
-      attributeFilters:
-        query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
       sortBy: query.sortBy,
       sortOrder: query.sortOrder,
       limit: query.limit || 50,
@@ -298,6 +295,22 @@ export class TracesService {
     return {
       traces: result.traces.map(toTraceRecord),
       total: result.total,
+    };
+  }
+
+  /** Filter fields every trace query takes, in the reservoir's names. */
+  private scopeParams(query: TraceListQuery) {
+    return {
+      projectId: query.projectId,
+      serviceName: query.service || undefined,
+      rootServiceName: query.rootService && query.rootService.length > 0 ? query.rootService : undefined,
+      operationExact: query.operationExact || undefined,
+      error: query.error,
+      minDurationMs: query.minDurationMs,
+      maxDurationMs: query.maxDurationMs,
+      operation: query.operation || undefined,
+      attributeFilters:
+        query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
     };
   }
 

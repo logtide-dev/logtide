@@ -1280,3 +1280,126 @@ describe('Traces APM routes', () => {
     });
   });
 });
+
+// ============================================================================
+// Trace list rebuild: root filters, facets, volume
+// ============================================================================
+describe('Traces list, facets and volume routes', () => {
+  let app: any;
+  let context: Awaited<ReturnType<typeof createTestContext>>;
+  let apiKey: string;
+
+  beforeEach(async () => {
+    if (!app) {
+      app = await build();
+      await app.ready();
+    }
+    context = await createTestContext();
+    apiKey = context.apiKey.plainKey;
+  });
+
+  afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+  });
+
+  const seed = (overrides: Parameters<typeof createTestTrace>[0] = {}) =>
+    createTestTrace({
+      projectId: context.project.id,
+      organizationId: context.organization.id,
+      ...overrides,
+    });
+
+  const get = (path: string, query: string = '') =>
+    request(app.server).get(`${path}${query ? `?${query}` : ''}`).set('x-api-key', apiKey);
+
+  describe('GET /api/v1/traces limit and root filters', () => {
+    it('accepts limit 200', async () => {
+      await get('/api/v1/traces', 'limit=200').expect(200);
+    });
+
+    it('rejects limit 201', async () => {
+      await get('/api/v1/traces', 'limit=201').expect(400);
+    });
+
+    it('rootService matches by root service, and by own service when the root is unknown', async () => {
+      await seed({ traceId: 'a'.repeat(32), serviceName: 'worker', rootServiceName: 'api' });
+      await seed({ traceId: 'b'.repeat(32), serviceName: 'api', rootServiceName: null });
+      await seed({ traceId: 'c'.repeat(32), serviceName: 'api', rootServiceName: 'other' });
+
+      const res = await get('/api/v1/traces', 'rootService=api').expect(200);
+      const ids = res.body.traces.map((t: any) => t.trace_id).sort();
+      expect(ids).toEqual(['a'.repeat(32), 'b'.repeat(32)]);
+    });
+
+    it('rootService=a%2Cb is one value, not split on commas', async () => {
+      await seed({ traceId: 'a'.repeat(32), rootServiceName: 'a,b' });
+      await seed({ traceId: 'b'.repeat(32), rootServiceName: 'a' });
+      await seed({ traceId: 'c'.repeat(32), rootServiceName: 'b' });
+
+      const res = await get('/api/v1/traces', 'rootService=a%2Cb').expect(200);
+      expect(res.body.traces.map((t: any) => t.trace_id)).toEqual(['a'.repeat(32)]);
+    });
+
+    it('a repeated rootService key matches either value', async () => {
+      await seed({ traceId: 'a'.repeat(32), rootServiceName: 'a' });
+      await seed({ traceId: 'b'.repeat(32), rootServiceName: 'b' });
+      await seed({ traceId: 'c'.repeat(32), rootServiceName: 'c' });
+
+      const res = await get('/api/v1/traces', 'rootService=a&rootService=b').expect(200);
+      expect(res.body.traces.map((t: any) => t.trace_id).sort()).toEqual(['a'.repeat(32), 'b'.repeat(32)]);
+    });
+
+    it('a repeated service key works like the CSV form', async () => {
+      await seed({ traceId: 'a'.repeat(32), serviceName: 'svc-a' });
+      await seed({ traceId: 'b'.repeat(32), serviceName: 'svc-b' });
+      await seed({ traceId: 'c'.repeat(32), serviceName: 'svc-c' });
+
+      const res = await get('/api/v1/traces', 'service=svc-a&service=svc-b').expect(200);
+      expect(res.body.traces.map((t: any) => t.service_name).sort()).toEqual(['svc-a', 'svc-b']);
+    });
+
+    it('operationExact matches only the root operation, with no wildcard handling', async () => {
+      await seed({ traceId: 'a'.repeat(32), rootOperationName: 'GET /users' });
+      await seed({ traceId: 'b'.repeat(32), rootOperationName: 'GET /users/42' });
+
+      const exact = await get('/api/v1/traces', `operationExact=${encodeURIComponent('GET /users')}`).expect(200);
+      expect(exact.body.traces.map((t: any) => t.trace_id)).toEqual(['a'.repeat(32)]);
+
+      const wildcard = await get('/api/v1/traces', `operationExact=${encodeURIComponent('GET /user%')}`).expect(200);
+      expect(wildcard.body.traces).toEqual([]);
+    });
+
+    it('operationExact matches an operation full of special characters exactly', async () => {
+      const op = "GET /a_b%c\\d'e\"f [x] (y) *";
+      await seed({ traceId: 'a'.repeat(32), rootOperationName: op });
+      await seed({ traceId: 'b'.repeat(32), rootOperationName: 'GET /aXb' });
+
+      const res = await get('/api/v1/traces', `operationExact=${encodeURIComponent(op)}`).expect(200);
+      expect(res.body.traces.map((t: any) => t.trace_id)).toEqual(['a'.repeat(32)]);
+    });
+
+    it('rejects operationExact longer than 500 characters', async () => {
+      await get('/api/v1/traces', `operationExact=${'x'.repeat(501)}`).expect(400);
+    });
+  });
+
+  describe('GET /api/v1/traces/stream', () => {
+    it('accepts rootService', async () => {
+      const res = await request(app.server)
+        .get('/api/v1/traces/stream')
+        .query({ rootService: 'api' })
+        .set('x-api-key', apiKey)
+        .timeout(500)
+        .buffer(false)
+        .parse((r: any, cb: any) => {
+          r.on('data', () => {
+            r.destroy();
+            cb(null, null);
+          });
+        });
+      expect(res.status).toBe(200);
+    });
+  });
+});
