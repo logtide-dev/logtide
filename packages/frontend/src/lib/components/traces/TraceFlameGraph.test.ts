@@ -90,7 +90,7 @@ describe('TraceFlameGraph', () => {
       span('a', null, 0, 1000, { status_code: 'UNSET' }),
       span('e', 'a', 100, 400, { status_code: 'ERROR' }),
     ]);
-    expect(block('a').style.background).toContain('--info');
+    expect(block('a').style.background).toContain('--trace-1');
     expect(block('e').style.background).toContain('--destructive');
     state.colorBy = 'status';
     return Promise.resolve().then(() => {
@@ -101,7 +101,7 @@ describe('TraceFlameGraph', () => {
 
   it('uses the matching foreground token for text', () => {
     setup([span('a', null, 0, 1000)]);
-    expect(block('a').style.color).toContain('--info-foreground');
+    expect(block('a').style.color).toContain('--trace-1-foreground');
   });
 
   it('fades non-critical blocks when the critical path is on', async () => {

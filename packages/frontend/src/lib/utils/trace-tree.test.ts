@@ -180,7 +180,7 @@ describe('serviceColorVar', () => {
   const services = ['a', 'b', 'c'];
 
   it('returns a token based hsl colour', () => {
-    expect(serviceColorVar('a', services)).toMatch(/^hsl\(var\(--[a-z-]+\)\)$/);
+    expect(serviceColorVar('a', services)).toMatch(/^hsl\(var\(--[a-z0-9-]+\)\)$/);
   });
 
   it('is stable per service and distinct for the first services', () => {
@@ -188,15 +188,12 @@ describe('serviceColorVar', () => {
     expect(new Set(services.map((s) => serviceColorVar(s, services))).size).toBe(3);
   });
 
-  it('gives the first eight services distinct colors and keeps one violet', () => {
+  it('gives the first eight services eight different palette tokens', () => {
     const eight = Array.from({ length: 8 }, (_, i) => `s${i}`);
-    const colors = eight.map((s) => serviceColorVar(s, eight));
-    expect(new Set(colors).size).toBe(8);
-    for (const c of colors) expect(c).toMatch(/^hsl\(var\(--[a-z-]+\)( \/ 0\.6)?\)$/);
     const tokens = eight.map((s) => serviceColorToken(s, eight));
-    expect(tokens.includes('--primary') && tokens.includes('--critical')).toBe(false);
-    expect(colors.slice(0, 4).every((c) => !c.includes('/'))).toBe(true);
-    expect(colors.slice(4).every((c) => c.includes('/ 0.6'))).toBe(true);
+    expect(tokens).toEqual(Array.from({ length: 8 }, (_, i) => `--trace-${i + 1}`));
+    expect(new Set(tokens).size).toBe(8);
+    expect(eight.map((s) => serviceColorVar(s, eight))[0]).toBe('hsl(var(--trace-1))');
   });
 
   it('cycles when there are more services than tokens', () => {
