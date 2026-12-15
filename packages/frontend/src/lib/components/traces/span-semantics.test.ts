@@ -184,3 +184,46 @@ describe('operationBucket', () => {
     expect(operationBucket(d, p)).toBe(bucket);
   });
 });
+
+describe('spanBadges icons', () => {
+  it('sets the icon for known database systems and keeps the label', () => {
+    for (const attrs of [{ 'db.system': 'postgresql' }, { 'db.system.name': 'postgres' }]) {
+      const [badge] = spanBadges(span(attrs));
+      expect(badge.icon?.title).toBe('PostgreSQL');
+      expect(badge.icon?.path).toMatch(/^[Mm]/);
+      expect(badge.title).toContain('Database');
+    }
+  });
+
+  it('sets the icon for known messaging systems', () => {
+    const [badge] = spanBadges(span({ 'messaging.system': 'rabbitmq' }));
+    expect(badge.icon?.title).toBe('RabbitMQ');
+    expect(badge.label).toBe('rabbitmq');
+  });
+
+  it('sets the icon for a known Gen AI provider and keeps the operation label', () => {
+    const [badge] = spanBadges(
+      span({ 'gen_ai.provider.name': 'anthropic', 'gen_ai.operation.name': 'chat' })
+    );
+    expect(badge.icon?.title).toBe('Anthropic');
+    expect(badge.label).toBe('chat');
+    const [legacy] = spanBadges(span({ 'gen_ai.system': 'anthropic', 'gen_ai.operation.name': 'chat' }));
+    expect(legacy.icon?.title).toBe('Anthropic');
+  });
+
+  it('has no icon for an unknown db system, which keeps its text label', () => {
+    const [badge] = spanBadges(span({ 'db.system': 'homegrown' }));
+    expect(badge.icon).toBeUndefined();
+    expect(badge.label).toBe('homegrown');
+  });
+
+  it('has no icon for a Gen AI span without a known provider', () => {
+    const [badge] = spanBadges(span({ 'gen_ai.operation.name': 'chat' }));
+    expect(badge.icon).toBeUndefined();
+  });
+
+  it('never sets an icon on http or cache badges', () => {
+    const badges = spanBadges(span({ 'http.request.method': 'GET', 'http.response.status_code': 200, 'cache.hit': true }));
+    expect(badges.every((b) => b.icon === undefined)).toBe(true);
+  });
+});

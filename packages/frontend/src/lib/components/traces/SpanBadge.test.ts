@@ -22,3 +22,49 @@ describe('SpanBadge', () => {
     expect(screen.getByText(tone).className).toContain(cls);
   });
 });
+
+describe('SpanBadge icons', () => {
+  const icon = { title: 'PostgreSQL', path: 'M0 0h24v24H0z' };
+
+  it('renders only the icon for a database badge', () => {
+    const { container } = render(SpanBadge, {
+      badge: { label: 'postgresql', tone: 'muted', title: 'Database postgresql', icon },
+    });
+    const img = screen.getByRole('img', { name: 'PostgreSQL' });
+    expect(img.getAttribute('title')).toBe('PostgreSQL');
+    expect(img.className).toContain('text-muted-foreground');
+    expect(img.className).not.toContain('bg-');
+    expect(container.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
+    expect(container.querySelector('path')?.getAttribute('d')).toBe(icon.path);
+    expect(container.textContent?.trim()).toBe('');
+  });
+
+  it('renders only the icon for a messaging badge', () => {
+    render(SpanBadge, {
+      badge: { label: 'rabbitmq', tone: 'muted', title: 'Messaging rabbitmq', icon: { title: 'RabbitMQ', path: 'M1 1h2' } },
+    });
+    expect(screen.getByRole('img', { name: 'RabbitMQ' })).toBeInTheDocument();
+    expect(screen.queryByText('rabbitmq')).toBeNull();
+  });
+
+  it('falls back to the text pill without an icon', () => {
+    render(SpanBadge, { badge: { label: 'homegrown', tone: 'muted', title: 'Database homegrown' } });
+    expect(screen.getByText('homegrown').className).toContain('font-mono');
+    expect(screen.queryByRole('img')).toBeNull();
+  });
+
+  it('renders the icon and the operation label in the pill for Gen AI', () => {
+    render(SpanBadge, {
+      badge: {
+        label: 'chat',
+        tone: 'critical',
+        title: 'GenAI operation chat',
+        icon: { title: 'Anthropic', path: 'M2 2h2' },
+      },
+    });
+    const pill = screen.getByText('chat');
+    expect(pill.className).toContain('text-critical-text');
+    expect(pill.querySelector('svg')).not.toBeNull();
+    expect(screen.getByRole('img', { name: 'Anthropic' })).toBeInTheDocument();
+  });
+});

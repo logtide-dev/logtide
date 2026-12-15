@@ -17,7 +17,21 @@
   };
 </script>
 
-<span
-  title={badge.title}
-  class="inline-flex shrink-0 items-center rounded-[4px] px-1.5 font-mono text-[11px] font-semibold leading-[18px] {TONES[badge.tone]}"
->{badge.label}</span>
+{#snippet mark(icon: NonNullable<SpanBadgeInfo['icon']>, size: number)}
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" class="shrink-0" aria-hidden="true"><path d={icon.path} /></svg>
+{/snippet}
+
+<!-- Database and messaging badges show only the brand mark. Gen AI (critical tone) keeps its operation label next to it. -->
+{#if badge.icon && badge.tone !== 'critical'}
+  <span
+    role="img"
+    aria-label={badge.icon.title}
+    title={badge.icon.title}
+    class="inline-flex shrink-0 items-center text-muted-foreground"
+  >{@render mark(badge.icon, 14)}</span>
+{:else}
+  <span
+    title={badge.title}
+    class="inline-flex shrink-0 items-center gap-1 rounded-[4px] px-1.5 font-mono text-[11px] font-semibold leading-[18px] {TONES[badge.tone]}"
+  >{#if badge.icon}<span role="img" aria-label={badge.icon.title} class="inline-flex">{@render mark(badge.icon, 12)}</span>{/if}{badge.label}</span>
+{/if}

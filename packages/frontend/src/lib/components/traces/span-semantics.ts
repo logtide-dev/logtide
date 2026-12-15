@@ -1,10 +1,13 @@
 import type { SpanRecord } from '$lib/api/traces';
+import { systemIcon, type SystemIcon } from './system-icons';
 
 export type BadgeTone = 'info' | 'success' | 'warning' | 'critical' | 'destructive' | 'muted';
 export interface SpanBadgeInfo {
   label: string;
   tone: BadgeTone;
   title: string;
+  /** Brand mark of a known database, messaging or Gen AI system. */
+  icon?: SystemIcon;
 }
 
 const ATTR_TEXT_MAX = 200;
@@ -58,6 +61,12 @@ function statusTone(code: number): BadgeTone {
   return 'muted';
 }
 
+/** Adds the brand icon when the system value is a known one. */
+function withIcon(badge: SpanBadgeInfo, system: unknown): SpanBadgeInfo {
+  const icon = system === undefined ? null : systemIcon(attrText(system));
+  return icon ? { ...badge, icon } : badge;
+}
+
 /** At most two badges, in priority order: method, status, db, messaging, cache, gen_ai. */
 export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
   const attrs = span.attributes;
@@ -81,11 +90,13 @@ export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
   }
 
   const db = pick(attrs, 'db.system.name', 'db.system');
-  if (db !== undefined) out.push({ label: attrText(db), tone: 'muted', title: `Database ${attrText(db)}` });
+  if (db !== undefined) out.push(withIcon({ label: attrText(db), tone: 'muted', title: `Database ${attrText(db)}` }, db));
 
   const messaging = pick(attrs, 'messaging.system');
   if (messaging !== undefined) {
-    out.push({ label: attrText(messaging), tone: 'muted', title: `Messaging ${attrText(messaging)}` });
+    out.push(
+      withIcon({ label: attrText(messaging), tone: 'muted', title: `Messaging ${attrText(messaging)}` }, messaging)
+    );
   }
 
   const cache = attrs['cache.hit'];
@@ -99,7 +110,10 @@ export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
 
   const genAi = pick(attrs, 'gen_ai.operation.name');
   if (genAi !== undefined) {
-    out.push({ label: attrText(genAi), tone: 'critical', title: `GenAI operation ${attrText(genAi)}` });
+    const provider = pick(attrs, 'gen_ai.provider.name', 'gen_ai.system');
+    out.push(
+      withIcon({ label: attrText(genAi), tone: 'critical', title: `GenAI operation ${attrText(genAi)}` }, provider)
+    );
   }
 
   return out.slice(0, 2);
