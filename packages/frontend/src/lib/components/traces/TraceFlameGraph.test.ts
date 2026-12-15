@@ -94,6 +94,33 @@ describe('TraceFlameGraph', () => {
     expect(state.window).toEqual({ from: 100, to: 500 });
   });
 
+  it('a double click on the empty lane after the selection was cleared zooms nowhere', async () => {
+    const { state } = setup(TREE);
+    await fireEvent.click(block('b'), { detail: 1 });
+    state.select(null);
+    await Promise.resolve();
+    const lane = document.querySelector('[data-flame-row="0"]')!.parentElement!;
+    await fireEvent.dblClick(lane);
+    expect(state.window).toEqual({ from: 0, to: 1000 });
+    expect(state.selectedSpanId).toBeNull();
+  });
+
+  it('forgets the last click when another trace is shown', async () => {
+    const first = setup(TREE);
+    await fireEvent.click(block('b'), { detail: 1 });
+    const other = createTraceViewState({
+      spans: () => TREE,
+      trace: () => null,
+      total: () => TREE.length,
+      projectId: () => 'p1',
+    });
+    await first.rerender({ state: other });
+    await Promise.resolve();
+    const lane = document.querySelector('[data-flame-row="0"]')!.parentElement!;
+    await fireEvent.dblClick(lane);
+    expect(other.window).toEqual({ from: 0, to: 1000 });
+  });
+
   it('Enter and Space select, Escape deselects', async () => {
     const { state } = setup(TREE);
     await fireEvent.keyDown(block('c'), { key: 'Enter' });

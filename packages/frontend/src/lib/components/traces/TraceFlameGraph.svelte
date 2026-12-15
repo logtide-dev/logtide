@@ -176,6 +176,16 @@
     lastActivated = id;
   }
 
+  // The remembered click is only good while its block is still selected and on the same trace.
+  $effect(() => {
+    if (view.selectedSpanId === null) lastActivated = null;
+  });
+  $effect(() => {
+    void view;
+    void view.traceStart;
+    lastActivated = null;
+  });
+
   function onLaneDblClick(e: MouseEvent) {
     const under = (e.target as Element | null)?.closest<HTMLElement>('[data-flame-block]')?.dataset.spanId ?? null;
     const id = lastActivated ?? under;
