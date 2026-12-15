@@ -1,6 +1,5 @@
 import { test, expect, TestApiClient, registerUser, setAuthState, generateTestEmail, generateTestName, TEST_FRONTEND_URL, TEST_API_URL } from './fixtures/auth';
 import { createTracedLogs, wait } from './helpers/factories';
-import { pickOption } from './fixtures/select';
 
 /**
  * Generate a random lowercase hex string (OTLP trace/span ids).
@@ -190,13 +189,13 @@ test.describe('Traces Journey', () => {
     await expect(page.getByRole('heading', { name: 'Traces', level: 1 })).toBeVisible();
 
     // Trace A row: root service, operation, span count and status
-    // Columns: Start | Root service | Operation | Duration | Spans | Status
-    const checkoutRow = page.getByRole('row', { name: /checkout-service POST \/checkout 200ms 3 OK/ });
+    // Columns: Start | Root (operation and service) | Duration | Spans | Status
+    const checkoutRow = page.getByRole('row', { name: /POST \/checkout.*checkout-service.*200ms.*3.*OK/ });
     await expect(checkoutRow).toBeVisible({ timeout: 15000 });
-    await expect(checkoutRow.getByRole('cell').nth(4)).toHaveText('3');
+    await expect(checkoutRow.getByRole('cell').nth(3)).toHaveText('3');
 
     // Trace B row is also listed
-    const inventoryRow = page.getByRole('row', { name: /inventory-service GET \/stock 50ms 1 OK/ });
+    const inventoryRow = page.getByRole('row', { name: /GET \/stock.*inventory-service.*50ms.*1.*OK/ });
     await expect(inventoryRow).toBeVisible();
   });
 
@@ -209,19 +208,20 @@ test.describe('Traces Journey', () => {
     await expect(checkoutLink).toBeVisible({ timeout: 15000 });
     await expect(inventoryLink).toBeVisible();
 
-    // Filter by root service of trace A
-    await pickOption(page.getByRole('combobox', { name: 'Service' }), 'checkout-service');
+    // Filter by root service of trace A, from the facet rail
+    const rail = page.getByLabel('Trace filters');
+    await rail.getByTitle('checkout-service').click();
     await expect(checkoutLink).toBeVisible();
     await expect(inventoryLink).toHaveCount(0, { timeout: 15000 });
 
     // Error-only filter on non-error traces empties the list
-    await pickOption(page.getByRole('combobox', { name: 'Status' }), 'Errors only');
+    await rail.getByRole('button', { name: /^Error/ }).click();
     await expect(checkoutLink).toHaveCount(0, { timeout: 15000 });
     await expect(inventoryLink).toHaveCount(0);
 
     // Resetting both filters restores both traces
-    await pickOption(page.getByRole('combobox', { name: 'Status' }), 'All statuses');
-    await pickOption(page.getByRole('combobox', { name: 'Service' }), 'All services');
+    await rail.getByRole('button', { name: /^Error/ }).click();
+    await rail.getByTitle('checkout-service').click();
     await expect(checkoutLink).toBeVisible({ timeout: 15000 });
     await expect(inventoryLink).toBeVisible();
   });

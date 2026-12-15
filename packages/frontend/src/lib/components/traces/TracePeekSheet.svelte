@@ -15,9 +15,11 @@
     onOpenFull: () => void;
     /** J / K hints of the header: 1 is the next trace, -1 the previous one. */
     onStep: (delta: 1 | -1) => void;
+    /** The span panel's "filter traces by this attribute" action; without it the controls are hidden. */
+    onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
   }
 
-  let { traceId, projectId, onClose, onOpenFull, onStep }: Props = $props();
+  let { traceId, projectId, onClose, onOpenFull, onStep, onFilterTraces }: Props = $props();
 
   let sheetEl = $state<HTMLElement | null>(null);
   // Kept while the sheet slides out, so the animation does not run on an empty body.
@@ -131,6 +133,7 @@
             traceId={shownId}
             {projectId}
             {onClose}
+            {onFilterTraces}
             onSpanChange={(id) => (spanId = id)}
           />
         {/key}

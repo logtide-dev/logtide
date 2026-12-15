@@ -30,9 +30,14 @@ vi.mock('$lib/api/projects', () => ({
     }
   },
 }));
+vi.mock('$lib/api/saved-searches', () => ({
+  savedSearchesAPI: { listViews: vi.fn(async () => []), createView: vi.fn(), updateView: vi.fn() },
+}));
 vi.mock('$lib/api/traces', () => ({
   tracesAPI: {
     getTraces: vi.fn(),
+    getTraceFacets: vi.fn(),
+    getTraceVolume: vi.fn(),
     getStats: vi.fn(),
     getOperations: vi.fn(),
     getLatencyHistogram: vi.fn(),
@@ -51,8 +56,8 @@ import { tracesAPI } from '$lib/api/traces';
 import { scopeStore } from '$lib/stores/scope';
 import { setPageUrl } from './test-page-state.svelte';
 import TracesExplorer from './TracesExplorer.svelte';
-import TraceListTable from './TraceListTable.svelte';
-import OperationsTable from './OperationsTable.svelte';
+import TraceTable from './TraceTable.svelte';
+import OperationsTab from './OperationsTab.svelte';
 import TraceView from './TraceView.svelte';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 
@@ -110,6 +115,8 @@ beforeEach(() => {
   scopeStore.reset();
   for (const fn of Object.values(api) as any[]) fn.mockReset();
   api.getTraces.mockResolvedValue({ traces: [trace('t1')], total: 1 });
+  api.getTraceFacets.mockResolvedValue({ status: { error: 1, ok: 9 }, services: [{ value: 'api', count: 10 }], operations: [] });
+  api.getTraceVolume.mockResolvedValue([{ time: '2026-10-22T09:00:00.000Z', total: 3, errors: 0 }]);
   api.getStats.mockResolvedValue(stats);
   api.getOperations.mockResolvedValue([op]);
   api.getLatencyHistogram.mockResolvedValue({ bounds: [1, 2], counts: [1, 1, 0] });
@@ -126,17 +133,24 @@ function listProps(over: Record<string, unknown> = {}) {
   return {
     traces: [trace('t1'), trace('t2', { error: true })],
     projectId: 'p1',
+    serviceOrder: ['api'],
     loading: false,
     total: 2,
     page: 1,
-    pageSize: 25,
+    pageSize: 50,
     sortBy: 'start_time',
     sortOrder: 'desc',
+    focusedId: null,
+    peekId: null,
     filtersActive: false,
     onSort: vi.fn(),
     onPageChange: vi.fn(),
-    onClearFilters: vi.fn(),
+    onPageSizeChange: vi.fn(),
+    onFocus: vi.fn(),
+    onPeek: vi.fn(),
     onOpen: vi.fn(),
+    onCopyId: vi.fn(),
+    onClearFilters: vi.fn(),
     ...over,
   } as any;
 }
@@ -144,8 +158,8 @@ function listProps(over: Record<string, unknown> = {}) {
 describe('traces list on a phone', () => {
   it('stacks each trace as a link row instead of a table', () => {
     const onOpen = vi.fn();
-    const { container } = render(TraceListTable, { props: listProps({ onOpen }) });
-    expect(container.querySelector('table')).toBeNull();
+    const { container } = render(TraceTable, { props: listProps({ onOpen }) });
+    expect(container.querySelector('[role="table"]')).toBeNull();
     const rows = container.querySelectorAll('[data-trace-link]');
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveAttribute('href', expect.stringContaining('t1'));
@@ -158,7 +172,7 @@ describe('traces list on a phone', () => {
 
   it('sorts through a labelled select', async () => {
     const onSort = vi.fn();
-    render(TraceListTable, { props: listProps({ onSort }) });
+    render(TraceTable, { props: listProps({ onSort }) });
     const select = screen.getByLabelText('Sort by');
     await chooseSelectOption(select, 'Slowest first');
     expect(onSort).toHaveBeenCalledWith('duration', 'desc');
@@ -166,56 +180,51 @@ describe('traces list on a phone', () => {
 
   it('keeps the table on desktop', () => {
     phone(false);
-    const { container } = render(TraceListTable, { props: listProps() });
-    expect(container.querySelector('table')).not.toBeNull();
+    const { container } = render(TraceTable, { props: listProps() });
+    expect(container.querySelector('[role="table"]')).not.toBeNull();
     expect(screen.queryByLabelText('Sort by')).toBeNull();
   });
 });
 
 describe('operations on a phone', () => {
-  it('shows stacked rows with labelled values and selects on tap', async () => {
-    const onSelect = vi.fn();
-    const { container } = render(OperationsTable, {
-      props: { rows: [op], loading: false, showService: true, onSelect },
+  it('shows stacked rows with labelled values and opens on tap', async () => {
+    const onOpen = vi.fn();
+    const { container } = render(OperationsTab, {
+      props: { rows: [op], loading: false, serviceOrder: ['api'], onOpen },
     });
     expect(container.querySelector('table')).toBeNull();
-    const row = screen.getByRole('button', { name: /slow/ });
+    const row = screen.getByTestId('data-table-list').querySelector('li') as HTMLElement;
+    expect(row).toHaveTextContent('slow');
     expect(row).toHaveTextContent('Error rate');
     expect(row).toHaveTextContent('p95');
     await fireEvent.click(row);
-    expect(onSelect).toHaveBeenCalledWith('slow');
+    expect(onOpen).toHaveBeenCalledWith(op);
   });
 });
 
 describe('TracesExplorer on a phone', () => {
-  it('does not fetch the latency histogram or draw it', async () => {
+  it('fetches the latency histogram and the volume too', async () => {
     render(TracesExplorer);
-    await waitFor(() => expect(screen.getByText('p95 latency')).toBeInTheDocument());
-    await new Promise((r) => setTimeout(r, 20));
-    expect(api.getLatencyHistogram).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.getLatencyHistogram).toHaveBeenCalled());
+    await waitFor(() => expect(api.getTraceVolume).toHaveBeenCalled());
   });
 
-  it('labels the view switch and export, and groups the four stats in one summary', async () => {
+  it('labels the tabs and the stats, and keeps the rail behind a Filters button', async () => {
     render(TracesExplorer);
     await waitFor(() => expect(screen.getByTestId('traces-stats')).toBeInTheDocument());
-    const toolbar = screen.getByTestId('traces-toolbar');
-    expect(toolbar).toHaveTextContent('List');
-    expect(toolbar).toHaveTextContent('Map');
-    expect(toolbar).toHaveTextContent('Export');
-    expect(toolbar).toHaveTextContent('Live tail');
+    expect(screen.getByRole('tab', { name: /^Traces/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /^Operations/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Map' })).toBeInTheDocument();
+    expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Export');
+    expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Live tail');
     expect(screen.getByTestId('scope-zone')).toHaveClass('hidden');
-    expect(screen.getByTestId('traces-stats')).toHaveTextContent('Error rate');
+    expect(screen.getByTestId('traces-stats')).toHaveTextContent('errors');
+    expect(screen.queryByLabelText('Trace filters')).toBeNull();
+    await fireEvent.click(await screen.findByRole('button', { name: /Filters/ }));
+    expect(await screen.findByLabelText('Trace filters')).toBeInTheDocument();
   });
 
-  it('folds the filter fields behind a Filters button', async () => {
-    render(TracesExplorer);
-    const button = await screen.findByRole('button', { name: /Filters/ });
-    expect(screen.queryByLabelText('Attribute filter')).toBeNull();
-    await fireEvent.click(button);
-    expect(screen.getByLabelText('Attribute filter')).toBeInTheDocument();
-  });
-
-  it('fetches the histogram on desktop', async () => {
+  it('fetches the histogram on desktop as well', async () => {
     phone(false);
     render(TracesExplorer);
     await waitFor(() => expect(api.getLatencyHistogram).toHaveBeenCalled());

@@ -35,7 +35,6 @@ describe('trace filters url state', () => {
       page: 1,
       tab: 'traces',
       pageSize: 50,
-      view: 'list',
     });
   });
 
@@ -46,7 +45,6 @@ describe('trace filters url state', () => {
       )
     );
     expect(f).toEqual({
-      service: 'api',
       services: ['api'],
       operation: 'GET /a',
       rootOperation: 'POST /b',
@@ -61,7 +59,6 @@ describe('trace filters url state', () => {
       peek: 't1',
       viewId: 'v-9',
       pageSize: 100,
-      view: 'list',
     });
   });
 
@@ -79,24 +76,21 @@ describe('trace filters url state', () => {
     expect(parseTraceFilters(url('?page=2.5')).page).toBe(1);
   });
 
-  it('two service params parse to services with service the first', () => {
+  it('two service params parse to services', () => {
     const f = parseTraceFilters(url('?service=checkout&service=cart'));
     expect(f.services).toEqual(['checkout', 'cart']);
-    expect(f.service).toBe('checkout');
-    expect(parseTraceFilters(url('?service=checkout')).service).toBe('checkout');
     expect(parseTraceFilters(url('?service=%20&service=x')).services).toEqual(['x']);
   });
 
   it('view=map reads as tab map, view=list as tab traces, neither is a view id', () => {
     const map = parseTraceFilters(url('?view=map'));
     expect(map.tab).toBe('map');
-    expect(map.view).toBe('map');
     expect(map.viewId).toBeUndefined();
     const list = parseTraceFilters(url('?view=list'));
     expect(list.tab).toBe('traces');
     expect(list.viewId).toBeUndefined();
     expect(parseTraceFilters(url('?view=abc')).viewId).toBe('abc');
-    expect(parseTraceFilters(url('?tab=map')).view).toBe('map');
+    expect(parseTraceFilters(url('?tab=map')).tab).toBe('map');
   });
 
   it('size: invalid falls back to 50, 200 is kept, the stored size only fills a missing param', () => {
@@ -178,24 +172,11 @@ describe('trace filters url state', () => {
     expect(out.searchParams.get('tab')).toBe('map');
   });
 
-  it('services are written as repeated params and replace the legacy service', () => {
+  it('services are written as repeated params and replace the existing ones', () => {
     const out = writeTraceFilters(url('?service=old'), { services: ['a', 'b'] });
     expect(out.searchParams.getAll('service')).toEqual(['a', 'b']);
     const cleared = writeTraceFilters(out, { services: [] });
     expect(cleared.searchParams.has('service')).toBe(false);
-  });
-
-  it('a legacy single service patch still works', () => {
-    expect(writeTraceFilters(url('?service=a&service=b'), { service: 'c' }).searchParams.getAll('service')).toEqual([
-      'c',
-    ]);
-    expect(writeTraceFilters(url('?service=a'), { service: undefined }).search).toBe('');
-  });
-
-  it('the legacy view field maps onto tab', () => {
-    const map = writeTraceFilters(url(''), { view: 'map' });
-    expect(map.searchParams.get('tab')).toBe('map');
-    expect(writeTraceFilters(map, { view: 'list' }).search).toBe('');
   });
 
   it('service, operation and attr with spaces, quotes, colons and unicode round trip', () => {
@@ -265,15 +246,6 @@ describe('trace filters url state', () => {
     expect(q.limit).toBe(200);
     expect(q.rootService).toBeUndefined();
     expect(q.operationExact).toBeUndefined();
-  });
-
-  it('toListQuery keeps the legacy page size argument and service filter for the old explorer', () => {
-    const f = parseTraceFilters(url('?service=api&page=3'));
-    const q = toListQuery(f, range, 'p1', 25);
-    expect(q.limit).toBe(25);
-    expect(q.offset).toBe(50);
-    expect(q.service).toBe('api');
-    expect(q.rootService).toBeUndefined();
   });
 
   it('toFacetsQuery carries the filters but no sort or paging', () => {

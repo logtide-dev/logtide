@@ -17,8 +17,6 @@ export const PAGE_SIZE_STORAGE_KEY = 'logtide_traces_page_size';
 export interface TraceUrlFilters {
   /** Repeated `service` params, matched against the root service of the trace. */
   services: string[];
-  /** First of `services`. Legacy, removed with the old explorer. */
-  service?: string;
   /** Exact span operation filter, used by the Operations tab. */
   operation?: string;
   /** URL `rootOperation`, API `operationExact`. */
@@ -38,8 +36,6 @@ export interface TraceUrlFilters {
   /** Saved view id, URL `view`. */
   viewId?: string;
   pageSize: PageSize;
-  /** Derived from `tab` for the old explorer. */
-  view: 'list' | 'map';
 }
 
 export const DEFAULT_TRACE_SORT_BY: TraceUrlFilters['sortBy'] = 'start_time';
@@ -106,10 +102,8 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
     page: Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1,
     tab,
     pageSize,
-    view: tab === 'map' ? 'map' : 'list',
   };
 
-  if (services.length > 0) filters.service = services[0];
   const operation = text(p.get('operation'));
   if (operation !== undefined) filters.operation = operation;
   const rootOperation = text(p.get('rootOperation'));
@@ -146,10 +140,6 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
   if ('services' in filters) {
     p.delete('service');
     for (const v of cleanServices(filters.services ?? [])) p.append('service', v);
-  } else if ('service' in filters) {
-    p.delete('service');
-    const v = filters.service?.trim();
-    if (v) p.set('service', v);
   }
   if ('operation' in filters) setOrDelete(p, 'operation', filters.operation);
   if ('rootOperation' in filters) setOrDelete(p, 'rootOperation', filters.rootOperation);
@@ -177,10 +167,8 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
     else if (!isLegacyView(p.get('view'))) p.delete('view');
   }
 
-  // `tab` wins over the deprecated `view` field, which only the old explorer sends.
-  const tab = 'tab' in filters ? filters.tab : 'view' in filters ? (filters.view === 'map' ? 'map' : 'traces') : undefined;
-  if ('tab' in filters || 'view' in filters) {
-    setOrDelete(p, 'tab', tab === 'traces' || tab === undefined ? undefined : tab);
+  if ('tab' in filters) {
+    setOrDelete(p, 'tab', filters.tab === 'traces' ? undefined : filters.tab);
     if (isLegacyView(p.get('view'))) p.delete('view');
   }
 
@@ -191,17 +179,13 @@ function rootServiceOf(filters: TraceUrlFilters): string[] | undefined {
   return filters.services.length > 0 ? filters.services : undefined;
 }
 
-/**
- * Maps URL state and the resolved range onto the API list query. `legacyPageSize` is for the
- * old explorer only: it keeps the single `service` filter and its own page size.
- */
+/** Maps URL state and the resolved range onto the API list query. */
 export function toListQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string,
-  legacyPageSize?: number
+  projectId: string
 ): TraceFilters {
-  const limit = legacyPageSize ?? filters.pageSize;
+  const limit = filters.pageSize;
   const query: TraceFilters = {
     projectId,
     from: range.from.toISOString(),
@@ -212,10 +196,7 @@ export function toListQuery(
     sortOrder: filters.sortOrder,
   };
   const services = rootServiceOf(filters);
-  if (services) {
-    if (legacyPageSize !== undefined) query.service = services.length === 1 ? services[0] : services;
-    else query.rootService = services;
-  }
+  if (services) query.rootService = services;
   if (filters.operation) query.operation = filters.operation;
   if (filters.rootOperation) query.operationExact = filters.rootOperation;
   if (filters.status === 'errors') query.error = true;

@@ -113,14 +113,26 @@ describe('traces ui rules', () => {
   });
 });
 
-describe('operations card layout', () => {
-  it('lets the grid cards shrink so the table scrolls inside its card', () => {
-    const file = Object.keys(sources).find((f) => f.endsWith('/TracesExplorer.svelte'));
-    expect(file).toBeTruthy();
-    const src = sources[file as string];
-    const grid = src.slice(src.indexOf('lg:grid-cols-2'));
-    const cards = grid.match(/<Card[ >][^\n]*/g)!.slice(0, 2);
-    expect(cards[0]).toContain('min-w-0');
-    expect(cards[1]).toContain('min-w-0');
+describe('list layout', () => {
+  const source = (suffix: string) => {
+    const file = Object.keys(sources).find((f) => f.endsWith(suffix));
+    expect(file, suffix).toBeTruthy();
+    return sources[file as string];
+  };
+
+  it('keeps the facet rail 240px wide', () => {
+    expect(source('/FacetRail.svelte')).toContain('w-[240px]');
+  });
+
+  it('keeps the charts strip 72px high', () => {
+    expect(source('/TraceVolumeChart.svelte')).toContain('h-[72px]');
+    expect(source('/TraceChartsStrip.svelte')).toContain('trace-charts-strip');
+  });
+
+  it('lays the page out as the rail beside the main column, with the charts strip above the table', () => {
+    const page = source('/TracesExplorer.svelte');
+    expect(page.indexOf('<TraceChartsStrip')).toBeGreaterThan(-1);
+    expect(page.indexOf('<TraceChartsStrip')).toBeLessThan(page.indexOf('<TraceTable'));
+    expect(page).toContain('min-w-0 flex-1');
   });
 });

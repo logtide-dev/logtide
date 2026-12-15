@@ -1,18 +1,25 @@
 <script lang="ts">
   import { SelectField } from '$lib/components/ui/select';
-  import { onMount, onDestroy, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack, tick } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
+  import { addFieldClause } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { authStore } from '$lib/stores/auth';
-  import { scopeStore, resolveRange } from '$lib/stores/scope';
+  import { scopeStore, resolveRange, writeScopeToUrl, type TimeRangeValue } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
-  import { shortcutsStore } from '$lib/stores/shortcuts';
+  import { shortcutsStore, type Shortcut } from '$lib/stores/shortcuts';
+  import { serviceColors, mergeServiceOrder } from '$lib/stores/service-colors';
+  import { toastStore } from '$lib/stores/toast';
+  import { isMobile } from '$lib/stores/media-query';
   import { ProjectsAPI } from '$lib/api/projects';
+  import { savedSearchesAPI, type SavedTraceView } from '$lib/api/saved-searches';
   import {
     tracesAPI,
     type TraceRecord,
     type TraceStats,
+    type TraceFacets,
+    type TraceVolumeBucket,
     type OperationRow,
     type LatencyHistogram as LatencyHistogramData,
     type EnrichedServiceDependencies,
@@ -25,97 +32,153 @@
   import Label from '$lib/components/ui/label/label.svelte';
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import * as Popover from '$lib/components/ui/popover';
-  import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import GitBranch from '@lucide/svelte/icons/git-branch';
-  import Layers from '@lucide/svelte/icons/layers';
-  import Timer from '@lucide/svelte/icons/timer';
-  import AlertCircle from '@lucide/svelte/icons/alert-circle';
-  import Network from '@lucide/svelte/icons/network';
-  import List from '@lucide/svelte/icons/list';
+  import * as Sheet from '$lib/components/ui/sheet';
   import Download from '@lucide/svelte/icons/download';
   import Radio from '@lucide/svelte/icons/radio';
   import ListFilter from '@lucide/svelte/icons/list-filter';
-  import { get } from 'svelte/store';
-  import { isMobile } from '$lib/stores/media-query';
-  import OperationsTable from './OperationsTable.svelte';
-  import LatencyHistogram from './LatencyHistogram.svelte';
-  import TraceFilterBar from './TraceFilterBar.svelte';
-  import TraceListTable from './TraceListTable.svelte';
+  import PanelLeft from '@lucide/svelte/icons/panel-left';
+  import OperationsTab from './OperationsTab.svelte';
   import ServiceMapPanel from './ServiceMapPanel.svelte';
+  import FacetRail from './FacetRail.svelte';
+  import TraceQueryBar from './TraceQueryBar.svelte';
+  import TraceChartsStrip from './TraceChartsStrip.svelte';
+  import TraceTable from './TraceTable.svelte';
+  import TraceViewsMenu from './TraceViewsMenu.svelte';
+  import TracePeekSheet from './TracePeekSheet.svelte';
+  import { createTraceListState } from './trace-list-state.svelte';
+  import { applyViewState, viewStateFromPage } from './trace-view-model';
+  import type { DurationPreset } from './facet-model';
+  import { histogramPercentile } from './histogram';
   import { validateAttr } from './attr';
   import { formatDuration } from './format';
   import {
-    parseTraceFilters,
-    writeTraceFilters,
-    toListQuery,
+    PAGE_SIZE_STORAGE_KEY,
+    PAGE_SIZES,
+    activeFilterChips,
     rememberTraceListState,
-    type TraceUrlFilters,
+    toFacetsQuery,
+    toListQuery,
+    toVolumeQuery,
+    type FilterChip,
+    type PageSize,
+    type TraceTab,
   } from '$lib/utils/trace-filters';
   import { createLatest } from '$lib/utils/latest';
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import { resolveTraceProject } from '$lib/utils/trace-resolve';
-  import { levelTone, stateTone } from '$lib/utils/severity';
+  import { stateTone } from '$lib/utils/severity';
 
-  const PAGE_SIZE = 25;
   const LIVE_LIMIT_KEY = 'logtide_traces_livetail_limit';
+  const RAIL_KEY = 'logtide_traces_rail';
   const SHORTCUT_SCOPE = 'traces' as const;
-  const SHORTCUT_IDS = ['traces:focus', 'traces:refresh', 'traces:next', 'traces:prev', 'traces:expand'];
+  const TRACE_LIST_SHORTCUT_IDS = [
+    'traces:focus',
+    'traces:next',
+    'traces:prev',
+    'traces:peek',
+    'traces:open',
+    'traces:facets',
+    'traces:errors',
+    'traces:refresh',
+  ];
+  // The embedded trace view of the peek sheet sits over this page; these keys stay off while it is open.
+  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh'];
+  const FIRST_FACET_PAGE = 20;
+  const WIDE_FACET_PAGE = 100;
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
 
   let token = $state<string | null>(null);
+  let userId = $state<string | null>(null);
   const unsubAuth = authStore.subscribe((s) => {
     token = s.token;
+    userId = s.user?.id ?? null;
   });
 
+  function readStoredPageSize(): number | undefined {
+    try {
+      const n = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+      return PAGE_SIZES.some((size) => size === n) ? n : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function readRailCollapsed(): boolean {
+    try {
+      return localStorage.getItem(RAIL_KEY) === 'collapsed';
+    } catch {
+      return false;
+    }
+  }
+
   // ─── URL and scope state ───────────────────────────────────────────────
-  const filters = $derived(parseTraceFilters(page.url));
+  let storedPageSize = $state<number | undefined>(readStoredPageSize());
+
+  // The URL decides the scope (the scope bar reads it back), so a range change travels in the
+  // same navigation as the filters it goes with, or the bar would restore the old range.
+  let pendingRange: TimeRangeValue | null = null;
+
+  function navigate(url: URL) {
+    const next = pendingRange ? writeScopeToUrl(url, { range: pendingRange }) : url;
+    pendingRange = null;
+    goto(next, { replaceState: true, keepFocus: true, noScroll: true });
+  }
+
+  function setRange(range: TimeRangeValue) {
+    pendingRange = range;
+    scopeStore.setRange(range);
+  }
+
+  let traces = $state<TraceRecord[]>([]);
+  let totalTraces = $state(0);
+
+  const list = createTraceListState({
+    url: () => page.url,
+    navigate,
+    traces: () => traces,
+    total: () => totalTraces,
+    storedPageSize: () => storedPageSize,
+  });
+
+  const filters = $derived(list.filters);
   const projectId = $derived($scopeStore.projectIds[0] ?? null);
   const rangeKey = $derived(JSON.stringify($scopeStore.range));
   const mapRange = $derived(resolveRange($scopeStore.range));
   const attrCheck = $derived(validateAttr(filters.attr));
-  const filtersActive = $derived(
-    !!filters.service ||
-      !!filters.operation ||
-      !!filters.status ||
-      filters.minDuration !== undefined ||
-      filters.maxDuration !== undefined ||
-      !!filters.attr,
-  );
-  let filtersOpen = $state(false);
-  const filterCount = $derived(
-    [filters.service, filters.status, filters.attr].filter(Boolean).length +
-      (filters.minDuration !== undefined || filters.maxDuration !== undefined ? 1 : 0) +
-      (filters.operation ? 1 : 0),
-  );
+  const chips = $derived(activeFilterChips(filters));
+  const filtersActive = $derived(list.filterCount > 0);
+  const isTracesTab = $derived(filters.tab === 'traces');
+  // The stats, histogram and operations endpoints take one service; with several selected they stay project wide.
+  const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
   const liveBlocked = $derived(
     !!filters.operation ||
+      !!filters.rootOperation ||
       !!filters.attr ||
       filters.sortBy !== 'start_time' ||
       filters.sortOrder !== 'desc',
   );
 
-  function navigate(url: URL) {
-    goto(url, { replaceState: true, keepFocus: true, noScroll: true });
-  }
-
-  /** Writes filters and resets to page 1 unless the patch sets the page. */
-  function patch(next: Partial<TraceUrlFilters>) {
-    const withPage = 'page' in next ? next : { ...next, page: 1 };
-    navigate(writeTraceFilters(page.url, withPage));
-  }
-
   // ─── Data ──────────────────────────────────────────────────────────────
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
-  let availableServices = $state<string[]>([]);
 
-  let traces = $state<TraceRecord[]>([]);
-  let totalTraces = $state(0);
   let isLoading = $state(false);
   let hasLoadedOnce = $state(false);
   let listError = $state<string | null>(null);
+  // Signature of the request whose answer `traces` holds, to tell a settled list from a pending one.
+  let listLoadedSig = $state<string | null>(null);
+
+  let facets = $state<TraceFacets | null>(null);
+  let facetsLoading = $state(false);
+  let facetsError = $state<string | null>(null);
+  let expanded = $state({ services: false, operations: false });
+  const facetsLimit = $derived(expanded.services || expanded.operations ? WIDE_FACET_PAGE : FIRST_FACET_PAGE);
+
+  let volume = $state<TraceVolumeBucket[]>([]);
+  let volumeLoading = $state(false);
+  let volumeError = $state<string | null>(null);
 
   let stats = $state<TraceStats | null>(null);
   let statsLoading = $state(false);
@@ -127,17 +190,28 @@
 
   let histogram = $state<LatencyHistogramData | null>(null);
   let histogramLoading = $state(false);
+  let histogramError = $state<string | null>(null);
 
   let mapData = $state<EnrichedServiceDependencies | null>(null);
   let isLoadingMap = $state(false);
   let mapLoadError = $state<string | null>(null);
 
   const listGuard = createLatest();
+  const facetsGuard = createLatest();
+  const volumeGuard = createLatest();
   const statsGuard = createLatest();
   const operationsGuard = createLatest();
   const histogramGuard = createLatest();
-  const servicesGuard = createLatest();
   const mapGuard = createLatest();
+
+  // What each loader last asked for. An effect that wakes up for a reason outside a request's
+  // inputs (a tab switch, a peek) finds the same signature and does not fetch again.
+  const requested: Record<string, string | null> = {};
+  function due(name: string, signature: string): boolean {
+    if (requested[name] === signature) return false;
+    requested[name] = signature;
+    return true;
+  }
 
   function errorMessage(e: unknown, fallback: string): string {
     return e instanceof Error && e.message ? e.message : fallback;
@@ -170,24 +244,18 @@
     }
   }
 
-  async function loadServices() {
-    const pid = projectId;
-    const isCurrent = servicesGuard.begin();
-    if (!pid) {
-      availableServices = [];
-      return;
-    }
-    try {
-      const services = await tracesAPI.getServices(pid);
-      if (isCurrent()) availableServices = services;
-    } catch (e) {
-      if (isCurrent()) availableServices = [];
-      console.error('Failed to load services:', e);
-    }
-  }
+  // What each request depends on. A change to none of these must not fetch again.
+  const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
+  const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
+  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}`);
+  const histogramSignature = $derived(`${projectId}|${rangeKey}|${singleService ?? ''}|${filters.operation ?? ''}`);
+  const statsSignature = $derived(histogramSignature);
+  const operationsSignature = $derived(`${projectId}|${rangeKey}|${singleService ?? ''}`);
+  const mapSignature = $derived(`${projectId}|${rangeKey}`);
 
   async function loadTraces() {
     const pid = projectId;
+    const signature = untrack(() => listSignature);
     const isCurrent = listGuard.begin();
     if (!pid) {
       traces = [];
@@ -197,31 +265,82 @@
       return;
     }
     if (!attrCheck.ok) {
-      // The filter bar shows the message; do not send the bad filter.
+      // The query bar shows the message; do not send the bad filter.
       traces = [];
       totalTraces = 0;
       listError = null;
       isLoading = false;
       hasLoadedOnce = true;
+      listLoadedSig = signature;
       return;
     }
     isLoading = true;
     listError = null;
     try {
-      const response = await tracesAPI.getTraces(toListQuery(filters, currentRange(), pid, PAGE_SIZE));
+      const response = await tracesAPI.getTraces(toListQuery(filters, currentRange(), pid));
       if (!isCurrent()) return;
       traces = response.traces;
       totalTraces = response.total;
+      listLoadedSig = signature;
     } catch (e) {
       if (!isCurrent()) return;
       listError = errorMessage(e, 'Failed to load traces');
       traces = [];
       totalTraces = 0;
+      listLoadedSig = null;
     } finally {
       if (isCurrent()) {
         isLoading = false;
         hasLoadedOnce = true;
       }
+    }
+  }
+
+  async function loadFacets() {
+    const pid = projectId;
+    const isCurrent = facetsGuard.begin();
+    if (!pid || !attrCheck.ok) {
+      facets = null;
+      facetsError = null;
+      facetsLoading = false;
+      return;
+    }
+    facetsLoading = true;
+    facetsError = null;
+    try {
+      const result = await tracesAPI.getTraceFacets(toFacetsQuery(filters, currentRange(), pid, facetsLimit));
+      if (isCurrent()) facets = result;
+    } catch (e) {
+      if (isCurrent()) {
+        facets = null;
+        facetsError = errorMessage(e, 'Failed to load filters');
+      }
+    } finally {
+      if (isCurrent()) facetsLoading = false;
+    }
+  }
+
+  async function loadVolume() {
+    const pid = projectId;
+    const isCurrent = volumeGuard.begin();
+    if (!pid) {
+      volume = [];
+      volumeError = null;
+      volumeLoading = false;
+      return;
+    }
+    volumeLoading = true;
+    volumeError = null;
+    try {
+      const result = await tracesAPI.getTraceVolume(toVolumeQuery(filters, currentRange(), pid));
+      if (isCurrent()) volume = result;
+    } catch (e) {
+      if (isCurrent()) {
+        volume = [];
+        volumeError = errorMessage(e, 'Failed to load volume');
+      }
+    } finally {
+      if (isCurrent()) volumeLoading = false;
     }
   }
 
@@ -231,6 +350,7 @@
     if (!pid) {
       stats = null;
       statsError = null;
+      statsLoading = false;
       return;
     }
     statsLoading = true;
@@ -238,7 +358,7 @@
     try {
       const range = currentRange();
       const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
-        service: filters.service,
+        service: singleService,
         operation: filters.operation,
       });
       if (isCurrent()) stats = result;
@@ -258,6 +378,7 @@
     if (!pid) {
       operations = [];
       operationsError = null;
+      operationsLoading = false;
       return;
     }
     operationsLoading = true;
@@ -266,7 +387,7 @@
       const range = currentRange();
       const rows = await tracesAPI.getOperations({
         projectId: pid,
-        service: filters.service,
+        service: singleService,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
@@ -284,25 +405,29 @@
   async function loadHistogram() {
     const pid = projectId;
     const isCurrent = histogramGuard.begin();
-    // The histogram is not drawn on phones, so it is not fetched either.
-    if (!pid || get(isMobile)) {
+    if (!pid) {
       histogram = null;
+      histogramError = null;
+      histogramLoading = false;
       return;
     }
     histogramLoading = true;
+    histogramError = null;
     try {
       const range = currentRange();
       const result = await tracesAPI.getLatencyHistogram({
         projectId: pid,
-        service: filters.service,
+        service: singleService,
         operation: filters.operation,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
       if (isCurrent()) histogram = result;
     } catch (e) {
-      console.error('Failed to load latency histogram:', e);
-      if (isCurrent()) histogram = null;
+      if (isCurrent()) {
+        histogram = null;
+        histogramError = errorMessage(e, 'Failed to load latency histogram');
+      }
     } finally {
       if (isCurrent()) histogramLoading = false;
     }
@@ -342,66 +467,103 @@
     });
   });
 
+  // Colors: the project service list first, then services only the traces know.
   $effect(() => {
-    void projectId;
-    untrack(loadServices);
+    const pid = projectId;
+    if (pid) untrack(() => void serviceColors.ensure(pid));
   });
 
-  $effect(() => {
-    void projectId;
-    void rangeKey;
-    void filters.service;
-    void filters.operation;
-    untrack(loadStats);
-  });
-
-  $effect(() => {
-    void projectId;
-    void rangeKey;
-    void filters.service;
-    untrack(loadOperations);
-  });
-
-  $effect(() => {
-    void projectId;
-    void rangeKey;
-    void filters.service;
-    void filters.operation;
-    void $isMobile;
-    untrack(loadHistogram);
-  });
-
-  const listKey = $derived(
-    JSON.stringify([
-      filters.service,
-      filters.operation,
-      filters.status,
-      filters.minDuration,
-      filters.maxDuration,
-      filters.attr,
-      filters.sortBy,
-      filters.sortOrder,
-      filters.page,
-    ]),
+  const serviceOrder = $derived(
+    mergeServiceOrder(
+      projectId ? ($serviceColors[projectId] ?? []) : [],
+      [
+        ...traces.map((t) => t.root_service_name ?? t.service_name),
+        ...(facets?.services ?? []).map((s) => s.value),
+        ...operations.map((o) => o.service),
+      ].filter((v, i, all) => all.indexOf(v) === i),
+    ),
   );
 
+  let listWasLive = false;
   $effect(() => {
-    void projectId;
-    void rangeKey;
-    void listKey;
-    if (liveTail) return;
-    untrack(loadTraces);
+    const signature = listSignature;
+    if (liveTail) {
+      listWasLive = true;
+      return;
+    }
+    untrack(() => {
+      // The list did not follow the filters while live; load it again for the current ones.
+      if (listWasLive) requested.list = null;
+      listWasLive = false;
+      if (due('list', signature)) loadTraces();
+    });
   });
 
   $effect(() => {
-    void projectId;
-    void rangeKey;
-    if (filters.view !== 'map') return;
-    untrack(loadMap);
+    const signature = facetsSignature;
+    if (!isTracesTab) return;
+    untrack(() => {
+      if (due('facets', signature)) loadFacets();
+    });
   });
 
-  // A changed project invalidates service and operation; a changed scope
-  // restarts pagination.
+  $effect(() => {
+    const signature = volumeSignature;
+    if (!isTracesTab) return;
+    untrack(() => {
+      if (due('volume', signature)) loadVolume();
+    });
+  });
+
+  $effect(() => {
+    const signature = histogramSignature;
+    if (!isTracesTab) return;
+    untrack(() => {
+      if (due('histogram', signature)) loadHistogram();
+    });
+  });
+
+  $effect(() => {
+    const signature = statsSignature;
+    untrack(() => {
+      if (due('stats', signature)) loadStats();
+    });
+  });
+
+  $effect(() => {
+    const signature = operationsSignature;
+    untrack(() => {
+      if (due('operations', signature)) loadOperations();
+    });
+  });
+
+  $effect(() => {
+    const signature = mapSignature;
+    if (filters.tab !== 'map') return;
+    untrack(() => {
+      if (due('map', signature)) loadMap();
+    });
+  });
+
+  // A page past the last one (a shared link, rows deleted) goes to the last page once the list settled.
+  $effect(() => {
+    if (listLoadedSig !== listSignature || !list.pageOutOfRange) return;
+    untrack(() => list.patch({ page: Math.max(1, Math.ceil(totalTraces / filters.pageSize)) }));
+  });
+
+  // After a J or K at the edge of a page, the neighbour page arrives and its edge row gets the peek.
+  $effect(() => {
+    void traces;
+    const id = list.applyPending();
+    if (id) {
+      untrack(() => {
+        list.focus(id);
+        list.peek(id);
+      });
+    }
+  });
+
+  // A changed project invalidates every filter; a changed scope restarts pagination.
   let lastScope: { project: string | null; range: string } | null = null;
   $effect(() => {
     const now = { project: projectId, range: rangeKey };
@@ -410,10 +572,18 @@
     // The first project resolution (null to a project) is not a user switch.
     if (!before || !before.project) return;
     untrack(() => {
-      if (before.project !== now.project && (filters.service || filters.operation || filters.attr)) {
-        patch({ service: undefined, operation: undefined, attr: undefined });
+      if (before.project !== now.project) {
+        if (filters.services.length > 0 || filters.operation || filters.rootOperation || filters.attr || filters.peek) {
+          list.patch({
+            services: [],
+            operation: undefined,
+            rootOperation: undefined,
+            attr: undefined,
+            peek: undefined,
+          });
+        }
       } else if (filters.page !== 1) {
-        patch({ page: 1 });
+        list.patch({ page: 1 });
       }
     });
   });
@@ -449,10 +619,57 @@
     });
   });
 
+  // ─── Saved views ───────────────────────────────────────────────────────
+  // The id whose state the page already carries (applied from the menu, saved, or loaded from the URL).
+  let appliedViewId: string | null = null;
+  let viewLoadSeq = 0;
+
+  function applyView(view: SavedTraceView) {
+    appliedViewId = view.id;
+    const { filters: next, range } = applyViewState(view.state);
+    if (range) setRange(range);
+    list.patch({ ...next, viewId: view.id });
+  }
+
+  async function loadViewFromUrl(id: string, orgId: string) {
+    const seq = ++viewLoadSeq;
+    try {
+      const saved = await savedSearchesAPI.listViews(orgId);
+      if (seq !== viewLoadSeq || filters.viewId !== id) return;
+      const found = saved.find((v) => v.id === id);
+      if (found) applyView(found);
+      else dropView();
+    } catch (e) {
+      console.error('Failed to load the saved view:', e);
+    }
+  }
+
+  function dropView() {
+    appliedViewId = null;
+    list.patch({ viewId: undefined, page: filters.page });
+  }
+
+  $effect(() => {
+    const id = filters.viewId;
+    const org = $currentOrganization;
+    if (!id || !org || id === appliedViewId) return;
+    appliedViewId = id;
+    untrack(() => void loadViewFromUrl(id, org.id));
+  });
+
+  // Throw away the page changes: load the open view again, or drop an id that no longer exists.
+  function discardView() {
+    const id = filters.viewId;
+    const org = $currentOrganization;
+    if (!id || !org) return;
+    void loadViewFromUrl(id, org.id);
+  }
+
   // ─── Live tail ─────────────────────────────────────────────────────────
   let liveTail = $state(false);
   let liveTailLimit = $state(100);
   let liveTailKey = $state<string | null>(null);
+  let freshIds = $state(new Set<string>());
   let eventSource: EventSource | null = null;
   let liveSeq = 0;
 
@@ -463,30 +680,28 @@
   $effect(() => {
     const live = liveTail;
     const pid = projectId;
-    const service = filters.service;
+    const services = filters.services;
     const status = filters.status;
     untrack(() => {
       if (!live || !pid) {
-        const wasLive = liveTailKey !== null;
         stopLiveTail();
         liveTailKey = null;
-        if (wasLive && pid) loadTraces();
         return;
       }
-      const key = `${pid}|${service ?? ''}|${status ?? ''}`;
+      const key = JSON.stringify([pid, services, status ?? '']);
       if (key === liveTailKey) return;
       stopLiveTail();
-      startLiveTail(pid, service, status);
+      startLiveTail(pid, services, status);
       liveTailKey = key;
     });
   });
 
-  async function startLiveTail(pid: string, service?: string, status?: 'errors' | 'ok') {
+  async function startLiveTail(pid: string, services: string[], status?: 'errors' | 'ok') {
     const seq = ++liveSeq;
     try {
       const es = await tracesAPI.createTracesEventSource({
         projectId: pid,
-        service: service ? [service] : undefined,
+        service: services.length > 0 ? services : undefined,
         error: status === 'errors' ? true : status === 'ok' ? false : undefined,
       });
       if (seq !== liveSeq) {
@@ -504,7 +719,10 @@
               ? [incoming, ...traces.filter((_, i) => i !== existing)]
               : [incoming, ...traces];
           traces = next.slice(0, liveTailLimit);
-          if (existing < 0) totalTraces += 1;
+          if (existing < 0) {
+            totalTraces += 1;
+            freshIds = new Set([...freshIds, incoming.trace_id]);
+          }
         } catch (e) {
           console.error('[TracesLiveTail] parse error', e);
         }
@@ -522,6 +740,7 @@
       eventSource.close();
       eventSource = null;
     }
+    if (freshIds.size > 0) freshIds = new Set();
   }
 
   function setLiveLimit(value: string) {
@@ -537,12 +756,22 @@
   }
 
   // ─── Actions ───────────────────────────────────────────────────────────
-  let selectedTraceIndex = $state(-1);
-
   function openTrace(traceId: string) {
     if (!projectId) return;
     rememberTraceListState(page.url.search);
     goto(traceDetailUrl(traceId, projectId));
+  }
+
+  /**
+   * The table calls this for "Open in full page" and for a tap on a phone card. A card is a real
+   * link that navigates on its own, so on a phone this only remembers the list state.
+   */
+  function onTableOpen(traceId: string) {
+    if ($isMobile) {
+      rememberTraceListState(page.url.search);
+      return;
+    }
+    openTrace(traceId);
   }
 
   function jumpToTrace(traceId: string) {
@@ -550,52 +779,90 @@
     goto(traceDetailUrl(traceId, projectId));
   }
 
-  function onFilterChange(change: Partial<{
-    service: string | null;
-    status: 'errors' | 'ok' | null;
-    minDuration: number | null;
-    maxDuration: number | null;
-    attr: string;
-    operation: string | null;
-  }>) {
-    const next: Partial<TraceUrlFilters> = {};
-    if ('service' in change) next.service = change.service ?? undefined;
-    if ('status' in change) next.status = change.status ?? undefined;
-    if ('minDuration' in change) next.minDuration = change.minDuration ?? undefined;
-    if ('maxDuration' in change) next.maxDuration = change.maxDuration ?? undefined;
-    if ('attr' in change) next.attr = change.attr || undefined;
-    if ('operation' in change) next.operation = change.operation ?? undefined;
-    patch(next);
+  function copyTraceId(traceId: string) {
+    const write = navigator.clipboard?.writeText(traceId);
+    if (!write) return;
+    write.then(
+      () => toastStore.success('Trace id copied'),
+      () => toastStore.error('Could not copy the trace id'),
+    );
   }
 
-  function clearFilters() {
-    patch({
-      service: undefined,
-      operation: undefined,
-      status: undefined,
-      minDuration: undefined,
-      maxDuration: undefined,
-      attr: undefined,
-    });
+  function onPageSizeChange(size: PageSize) {
+    try {
+      localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size));
+    } catch {
+      // The URL still carries the choice.
+    }
+    storedPageSize = size;
+    list.patch({ pageSize: size, page: 1 });
   }
 
-  function onBrush(range: { minMs: number; maxMs: number | null } | null) {
+  function onDuration(range: { minMs: number | null; maxMs: number | null }) {
+    list.patch({ minDuration: range.minMs ?? undefined, maxDuration: range.maxMs ?? undefined });
+  }
+
+  function onBrushDuration(range: { minMs: number; maxMs: number | null } | null) {
     if (!range) {
-      patch({ minDuration: undefined, maxDuration: undefined });
+      list.patch({ minDuration: undefined, maxDuration: undefined });
       return;
     }
-    patch({
+    list.patch({
       minDuration: range.minMs > 0 ? range.minMs : undefined,
       maxDuration: range.maxMs ?? undefined,
     });
   }
 
+  function onBrushTime(range: { from: Date; to: Date } | null) {
+    if (!range) return;
+    setRange({ kind: 'custom', from: range.from.toISOString(), to: range.to.toISOString() });
+    list.patch({ page: 1 });
+  }
+
+  function onClearChip(chip: FilterChip) {
+    list.patch(chip.clear);
+  }
+
+  function onOpenOperation(row: OperationRow) {
+    list.patch({ operation: row.operation, tab: 'traces', sortBy: 'duration', sortOrder: 'desc' });
+  }
+
+  function setTab(tab: TraceTab) {
+    list.patch({ tab, page: filters.page });
+  }
+
+  function onExpand(section: 'services' | 'operations', value: boolean) {
+    expanded = { ...expanded, [section]: value };
+  }
+
+  function viewTracesForService(name: string) {
+    list.patch({ tab: 'traces', services: [name], operation: undefined });
+  }
+
+  function onPeekFilter(path: string, value: unknown, negate: boolean) {
+    const attr = addFieldClause(filters.attr ?? '', path, String(value), negate);
+    list.patch({ attr: attr || undefined, peek: undefined });
+  }
+
   function refreshAll() {
+    requested.list = listSignature;
+    requested.stats = statsSignature;
+    requested.operations = operationsSignature;
     loadTraces();
     loadStats();
     loadOperations();
-    loadHistogram();
-    if (filters.view === 'map') loadMap();
+    if (isTracesTab) {
+      requested.facets = facetsSignature;
+      requested.volume = volumeSignature;
+      requested.histogram = histogramSignature;
+      loadFacets();
+      loadVolume();
+      loadHistogram();
+    }
+    if (filters.tab === 'map') {
+      requested.map = mapSignature;
+      loadMap();
+    }
   }
 
   function download(content: string, type: string, name: string) {
@@ -633,16 +900,157 @@
     download([header, ...rows].join('\n'), 'text/csv', `traces-${Date.now()}.csv`);
   }
 
-  // ─── Service map ───────────────────────────────────────────────────────
-  function viewTracesForService(name: string) {
-    patch({ view: 'list', service: name, operation: undefined });
+  // ─── Derived view data ─────────────────────────────────────────────────
+  const durationPresets = $derived.by(() => {
+    const out: DurationPreset[] = [];
+    if (histogram) {
+      for (const [id, q] of [['p50', 0.5], ['p95', 0.95], ['p99', 0.99]] as const) {
+        const minMs = histogramPercentile(histogram, q);
+        if (minMs > 0) out.push({ id, label: `> ${id}`, minMs });
+      }
+    }
+    out.push({ id: '1s', label: '> 1s', minMs: 1000 });
+    return out;
+  });
+
+  const bucketSeconds = $derived.by(() => {
+    if (volume.length >= 2) {
+      const step = (new Date(volume[1].time).getTime() - new Date(volume[0].time).getTime()) / 1000;
+      if (Number.isFinite(step) && step > 0) return step;
+    }
+    return 3600;
+  });
+
+  const showEmptyTraces = $derived(
+    hasLoadedOnce && !isLoading && traces.length === 0 && totalTraces === 0 && !filtersActive && !listError && !liveTail,
+  );
+
+  // ─── Peek, focus and the rail ──────────────────────────────────────────
+  const peekId = $derived(!$isMobile && isTracesTab ? list.peekId : null);
+  let railCollapsed = $state(readRailCollapsed());
+  let filtersSheetOpen = $state(false);
+
+  function toggleRail() {
+    railCollapsed = !railCollapsed;
+    try {
+      localStorage.setItem(RAIL_KEY, railCollapsed ? 'collapsed' : 'open');
+    } catch {
+      // storage unavailable
+    }
   }
 
-  // ─── Shortcuts ─────────────────────────────────────────────────────────
-  function focusRow(index: number) {
-    const links = document.querySelectorAll<HTMLElement>('[data-trace-link]');
-    links[index]?.focus();
+  function stepPeek(delta: 1 | -1) {
+    const result = list.step(delta);
+    if (result.kind === 'row') {
+      list.focus(result.traceId);
+      list.peek(result.traceId);
+    } else if (result.kind === 'page') {
+      list.patch({ page: result.page });
+    }
   }
+
+  function moveFocus(delta: 1 | -1) {
+    if (peekId !== null) {
+      stepPeek(delta);
+      return;
+    }
+    list.moveFocus(delta);
+  }
+
+  // Bring the focused row into view when the keyboard moves it.
+  $effect(() => {
+    const id = list.focusedId;
+    if (!id) return;
+    void tick().then(() => {
+      for (const el of document.querySelectorAll<HTMLElement>('[data-trace-row]')) {
+        if (el.dataset.traceId === id) el.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  });
+
+  // ─── Shortcuts ─────────────────────────────────────────────────────────
+  const shortcuts: Shortcut[] = [
+    {
+      id: 'traces:focus',
+      combo: '/',
+      label: 'Focus the attribute filter',
+      scope: SHORTCUT_SCOPE,
+      category: 'search',
+      action: () => document.getElementById('trace-query-input')?.focus(),
+    },
+    {
+      id: 'traces:next',
+      combo: 'j',
+      label: 'Next trace',
+      scope: SHORTCUT_SCOPE,
+      category: 'navigation',
+      action: () => moveFocus(1),
+    },
+    {
+      id: 'traces:prev',
+      combo: 'k',
+      label: 'Previous trace',
+      scope: SHORTCUT_SCOPE,
+      category: 'navigation',
+      action: () => moveFocus(-1),
+    },
+    {
+      id: 'traces:peek',
+      combo: 'enter',
+      label: 'Peek at the focused trace',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => {
+        const id = list.focusedId;
+        if (id) list.peek(id);
+      },
+    },
+    {
+      id: 'traces:open',
+      combo: 'o',
+      label: 'Open the trace on its own page',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => {
+        const id = list.peekId ?? list.focusedId;
+        if (id) openTrace(id);
+      },
+    },
+    {
+      id: 'traces:facets',
+      combo: 'f',
+      label: 'Show or hide the filters',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => toggleRail(),
+    },
+    {
+      id: 'traces:errors',
+      combo: 'e',
+      label: 'Show errors only',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => list.toggleStatus('errors'),
+    },
+    {
+      id: 'traces:refresh',
+      combo: 'r',
+      label: 'Refresh results',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => refreshAll(),
+    },
+  ];
+
+  // Registering is idempotent (same id replaces), so one effect covers mount and every peek change.
+  $effect(() => {
+    const peekOpen = peekId !== null;
+    untrack(() => {
+      shortcutsStore.setScope(SHORTCUT_SCOPE);
+      if (peekOpen) shortcutsStore.unregister(PEEK_COLLISION_IDS);
+      shortcutsStore.register(shortcuts.filter((s) => !peekOpen || !PEEK_COLLISION_IDS.includes(s.id)));
+    });
+  });
 
   onMount(() => {
     try {
@@ -651,77 +1059,53 @@
     } catch {
       // storage unavailable
     }
-
-    shortcutsStore.setScope(SHORTCUT_SCOPE);
-    shortcutsStore.register([
-      {
-        id: 'traces:focus',
-        combo: '/',
-        label: 'Focus trace ID input',
-        scope: SHORTCUT_SCOPE,
-        category: 'search',
-        action: () => document.getElementById('trace-id-input')?.focus(),
-      },
-      {
-        id: 'traces:refresh',
-        combo: 'r',
-        label: 'Refresh results',
-        scope: SHORTCUT_SCOPE,
-        category: 'actions',
-        action: () => refreshAll(),
-      },
-      {
-        id: 'traces:next',
-        combo: 'j',
-        label: 'Next trace',
-        scope: SHORTCUT_SCOPE,
-        category: 'navigation',
-        action: () => {
-          if (traces.length === 0) return;
-          selectedTraceIndex = Math.min(selectedTraceIndex + 1, traces.length - 1);
-          focusRow(selectedTraceIndex);
-        },
-      },
-      {
-        id: 'traces:prev',
-        combo: 'k',
-        label: 'Previous trace',
-        scope: SHORTCUT_SCOPE,
-        category: 'navigation',
-        action: () => {
-          if (traces.length === 0) return;
-          selectedTraceIndex = Math.max(selectedTraceIndex - 1, 0);
-          focusRow(selectedTraceIndex);
-        },
-      },
-      {
-        id: 'traces:expand',
-        combo: 'enter',
-        label: 'Open selected trace',
-        scope: SHORTCUT_SCOPE,
-        category: 'actions',
-        action: () => {
-          const t = traces[selectedTraceIndex];
-          if (t) openTrace(t.trace_id);
-        },
-      },
-    ]);
   });
 
   onDestroy(() => {
     stopLiveTail();
-    shortcutsStore.unregister(SHORTCUT_IDS);
+    shortcutsStore.unregister(TRACE_LIST_SHORTCUT_IDS);
     unsubAuth();
   });
 
-  function pct(rate: number): string {
-    return `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
-  }
+  const fmt = (n: number) => n.toLocaleString('en-US');
+  const pct = (rate: number) => `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
+
+  const tabs = $derived([
+    { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
+    { id: 'operations' as const, label: 'Operations', count: operationsLoading && operations.length === 0 ? null : operations.length },
+    { id: 'map' as const, label: 'Map', count: null },
+  ]);
 </script>
 
 <svelte:head>
   <title>Traces - LogTide</title>
 </svelte:head>
+
+{#snippet rail()}
+  <FacetRail
+    {facets}
+    loading={facetsLoading}
+    error={facetsError}
+    selected={{
+      services: filters.services,
+      rootOperation: filters.rootOperation,
+      status: filters.status,
+      minDuration: filters.minDuration,
+      maxDuration: filters.maxDuration,
+    }}
+    {serviceOrder}
+    {durationPresets}
+    {expanded}
+    onToggleService={list.toggleService}
+    onExcludeService={(value) =>
+      list.excludeService(value, (facets?.services ?? []).map((s) => s.value))}
+    onToggleOperation={list.toggleRootOperation}
+    onToggleStatus={list.toggleStatus}
+    {onDuration}
+    {onExpand}
+    onRetry={loadFacets}
+  />
+{/snippet}
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
   <PageHeader title="Traces" description="Find slow operations and open an example trace">
@@ -731,86 +1115,81 @@
         data-testid="traces-toolbar"
         class="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-2 md:contents"
       >
-      <div class="grid grid-cols-2 gap-1 rounded-md border bg-background p-0.5 min-[480px]:col-span-full md:inline-flex md:items-center">
-        <Button
-          variant={filters.view === 'list' ? 'secondary' : 'ghost'}
-          size="sm"
-          class="h-7 gap-1.5 text-xs max-md:h-10 max-md:text-sm"
-          aria-pressed={filters.view === 'list'}
-          onclick={() => patch({ view: 'list', page: filters.page })}
-        >
-          <List class="size-3.5" aria-hidden="true" />
-          <span>List</span>
-        </Button>
-        <Button
-          variant={filters.view === 'map' ? 'secondary' : 'ghost'}
-          size="sm"
-          class="h-7 gap-1.5 text-xs max-md:h-10 max-md:text-sm"
-          aria-pressed={filters.view === 'map'}
-          onclick={() => patch({ view: 'map', page: filters.page })}
-        >
-          <Network class="size-3.5" aria-hidden="true" />
-          <span>Map</span>
-        </Button>
-      </div>
-      {#if filters.view === 'list'}
-        <Popover.Root>
-          <Popover.Trigger>
-            {#snippet child({ props })}
-              <Button
-                {...props}
-                variant="outline"
-                size="sm"
-                class="gap-2 max-md:h-11 max-md:w-full"
-                disabled={liveTail || traces.length === 0}
-              >
-                <Download class="size-4" aria-hidden="true" />
-                <span>Export</span>
-              </Button>
-            {/snippet}
-          </Popover.Trigger>
-          <Popover.Content class="w-[180px] max-w-[90vw] p-1.5" align="end">
-            <div class="space-y-0.5">
-              <button
-                type="button"
-                class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
-                onclick={exportJson}
-              >
-                Export JSON
-              </button>
-              <button
-                type="button"
-                class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
-                onclick={exportCsv}
-              >
-                Export CSV
-              </button>
-            </div>
-          </Popover.Content>
-        </Popover.Root>
-        <div
-          class="flex items-center gap-2 max-md:h-11 max-md:w-full max-md:justify-between max-md:rounded-md max-md:border max-md:bg-background max-md:px-3 min-[480px]:max-md:col-span-full"
-          title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
-        >
-          <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
-            <Radio
-              class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
-              aria-hidden="true"
-            />
-            Live tail
-          </Label>
-          <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
-          {#if liveTail}
-            <SelectField
-              class="w-auto max-md:ml-auto"
-              aria-label="Live tail limit"
-              value={String(liveTailLimit)}
-              onValueChange={setLiveLimit}
-              options={[50, 100, 200, 500, 1000].map((n) => ({ value: String(n), label: n.toLocaleString('en-US') }))}
-            />
-          {/if}
-        </div>
-      {/if}
+        {#if $currentOrganization}
+          <TraceViewsMenu
+            organizationId={$currentOrganization.id}
+            currentUserId={userId}
+            currentState={viewStateFromPage(filters, $scopeStore.range)}
+            openViewId={filters.viewId ?? null}
+            onOpen={applyView}
+            onSaved={(view) => {
+              appliedViewId = view.id;
+              list.patch({ viewId: view.id, page: filters.page });
+            }}
+            onDeleted={(id) => {
+              if (id === filters.viewId) dropView();
+            }}
+            onDiscard={discardView}
+          />
+        {/if}
+        {#if isTracesTab}
+          <Popover.Root>
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <Button
+                  {...props}
+                  variant="outline"
+                  size="sm"
+                  class="gap-2 max-md:h-11 max-md:w-full"
+                  disabled={liveTail || traces.length === 0}
+                >
+                  <Download class="size-4" aria-hidden="true" />
+                  <span>Export</span>
+                </Button>
+              {/snippet}
+            </Popover.Trigger>
+            <Popover.Content class="w-[180px] max-w-[90vw] p-1.5" align="end">
+              <div class="space-y-0.5">
+                <button
+                  type="button"
+                  class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+                  onclick={exportJson}
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+                  onclick={exportCsv}
+                >
+                  Export CSV
+                </button>
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+          <div
+            class="flex items-center gap-2 max-md:h-11 max-md:w-full max-md:justify-between max-md:rounded-md max-md:border max-md:bg-background max-md:px-3 min-[480px]:max-md:col-span-full"
+            title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
+          >
+            <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
+              <Radio
+                class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
+                aria-hidden="true"
+              />
+              Live tail
+            </Label>
+            <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
+            {#if liveTail}
+              <SelectField
+                class="w-auto max-md:ml-auto"
+                aria-label="Live tail limit"
+                value={String(liveTailLimit)}
+                onValueChange={setLiveLimit}
+                options={[50, 100, 200, 500, 1000].map((n) => ({ value: String(n), label: fmt(n) }))}
+              />
+            {/if}
+          </div>
+        {/if}
       </div>
     {/snippet}
   </PageHeader>
@@ -828,171 +1207,199 @@
       {/snippet}
     </EmptyState>
   {:else}
-    <!-- Stats -->
-    {#if stats}
-      <div
-        data-testid="traces-stats"
-        class="mb-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border max-md:mb-4 md:grid-cols-4 md:gap-4 md:overflow-visible md:rounded-none md:border-0 md:bg-transparent"
-      >
-        <Card class="max-md:rounded-none max-md:border-0 max-md:shadow-none">
-          <CardContent class="pt-6 max-md:p-3">
-            <div class="flex items-center gap-3">
-              <GitBranch class="size-5 max-md:hidden text-muted-foreground" aria-hidden="true" />
-              <div>
-                <p class="text-sm text-muted-foreground">Total traces</p>
-                <p class="text-2xl font-bold max-md:text-xl">{stats.total_traces.toLocaleString('en-US')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card class="max-md:rounded-none max-md:border-0 max-md:shadow-none">
-          <CardContent class="pt-6 max-md:p-3">
-            <div class="flex items-center gap-3">
-              <Layers class="size-5 max-md:hidden text-muted-foreground" aria-hidden="true" />
-              <div>
-                <p class="text-sm text-muted-foreground">Total spans</p>
-                <p class="text-2xl font-bold max-md:text-xl">{stats.total_spans.toLocaleString('en-US')}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card class="max-md:rounded-none max-md:border-0 max-md:shadow-none">
-          <CardContent class="pt-6 max-md:p-3">
-            <div class="flex items-center gap-3">
-              <Timer class="size-5 max-md:hidden text-muted-foreground" aria-hidden="true" />
-              <div>
-                <p class="text-sm text-muted-foreground">p95 latency</p>
-                <p class="text-2xl font-bold max-md:text-xl" title="Approximate, from latency buckets">
-                  {formatDuration(stats.p95_duration_ms)}
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card class="max-md:rounded-none max-md:border-0 max-md:shadow-none">
-          <CardContent class="pt-6 max-md:p-3">
-            <div class="flex items-center gap-3">
-              <AlertCircle class="size-5 max-md:hidden {levelTone('error').text}" aria-hidden="true" />
-              <div>
-                <p class="text-sm text-muted-foreground">Error rate</p>
-                <p class="text-2xl font-bold max-md:text-xl">{pct(stats.error_rate)}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+    <!-- Tab row and stats -->
+    <div class="mb-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b">
+      <div role="tablist" aria-label="Trace views" class="flex">
+        {#each tabs as t (t.id)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filters.tab === t.id}
+            class="-mb-px border-b-2 px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 {filters.tab === t.id
+              ? 'border-primary text-foreground'
+              : 'border-transparent text-muted-foreground hover:text-foreground'}"
+            onclick={() => setTab(t.id)}
+          >
+            {t.label}{#if t.count !== null}{' '}<span class="font-mono text-xs tabular-nums text-muted-foreground">{fmt(t.count)}</span>{/if}
+          </button>
+        {/each}
       </div>
-    {:else if statsError}
-      <div class="mb-6 flex items-center justify-between gap-3 rounded-md border border-border px-4 py-3 text-sm" role="alert">
-        <span class="text-muted-foreground">Could not load stats: {statsError}</span>
-        <Button variant="outline" size="sm" onclick={loadStats}>Retry</Button>
-      </div>
-    {/if}
-
-    {#if filters.view === 'list'}
-      {#if projectId}
-        <div class="mb-6 grid gap-4 lg:grid-cols-2">
-          <Card class="min-w-0">
-            <CardHeader class="pb-2 max-md:p-3 max-md:pb-2">
-              <CardTitle class="text-base">Operations</CardTitle>
-            </CardHeader>
-            <CardContent class="max-md:px-0 max-md:pb-0">
-              <OperationsTable
-                rows={operations}
-                loading={operationsLoading}
-                error={operationsError}
-                selectedOperation={filters.operation ?? null}
-                showService={!filters.service}
-                onSelect={(op) => patch({ operation: op ?? undefined })}
-                onRetry={loadOperations}
-              />
-            </CardContent>
-          </Card>
-          {#if !$isMobile}
-          <Card class="min-w-0">
-            <CardContent class="pt-6">
-              <LatencyHistogram
-                data={histogram}
-                loading={histogramLoading}
-                selection={{ minMs: filters.minDuration ?? null, maxMs: filters.maxDuration ?? null }}
-                {onBrush}
-              />
-            </CardContent>
-          </Card>
-          {/if}
-        </div>
+      {#if stats}
+        <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
+          <span>{fmt(stats.total_traces)} traces</span>
+          <span>{fmt(stats.total_spans)} spans</span>
+          <span title="Approximate, from latency buckets">p95 {formatDuration(stats.p95_duration_ms)}</span>
+          <span>{pct(stats.error_rate)} errors</span>
+        </p>
+      {:else if statsError}
+        <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
+          <span>Could not load stats: {statsError}</span>
+          <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
+        </p>
       {/if}
+    </div>
 
-      {#if $isMobile}
-        <Button
-          variant="outline"
-          class="mb-2 h-11 w-full justify-start gap-2"
-          aria-expanded={filtersOpen}
-          onclick={() => (filtersOpen = !filtersOpen)}
-        >
-          <ListFilter class="size-4" aria-hidden="true" />
-          <span>Filters</span>
-          {#if filterCount > 0}
-            <span
-              data-testid="filters-count"
-              class="rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground"
-              >{filterCount}</span
-            >
-          {/if}
-        </Button>
-      {/if}
-      {#if !$isMobile || filtersOpen || filterCount > 0}
-      <div class="mb-4 rounded-lg border bg-card p-3 max-md:p-2.5">
-        <TraceFilterBar
-          services={availableServices}
-          service={filters.service ?? null}
-          status={filters.status ?? null}
-          minDuration={filters.minDuration ?? null}
-          maxDuration={filters.maxDuration ?? null}
-          attr={filters.attr ?? ''}
-          operation={filters.operation ?? null}
-          onChange={onFilterChange}
-          onJumpToTrace={jumpToTrace}
-          showFields={!$isMobile || filtersOpen}
-        />
-      </div>
-      {:else}
-        <div class="mb-2"></div>
-      {/if}
-
-      {#if hasLoadedOnce && !isLoading && traces.length === 0 && !filtersActive && !listError && !liveTail}
+    {#if filters.tab === 'traces'}
+      {#if showEmptyTraces}
         <EmptyTraces />
       {:else}
-        <TraceListTable
-          {traces}
-          projectId={projectId ?? ''}
-          loading={!hasLoadedOnce || (isLoading && traces.length === 0)}
-          total={totalTraces}
-          page={filters.page}
-          pageSize={PAGE_SIZE}
-          sortBy={filters.sortBy}
-          sortOrder={filters.sortOrder}
-          {filtersActive}
-          error={listError}
-          onSort={(sortBy, sortOrder) => patch({ sortBy, sortOrder })}
-          onPageChange={(p) => patch({ page: p })}
-          onClearFilters={clearFilters}
-          onOpen={() => rememberTraceListState(page.url.search)}
-          onRetry={loadTraces}
-        />
+        {#if $isMobile}
+          <Button
+            variant="outline"
+            class="mb-2 h-11 w-full justify-start gap-2"
+            onclick={() => (filtersSheetOpen = true)}
+          >
+            <ListFilter class="size-4" aria-hidden="true" />
+            <span>Filters</span>
+            {#if list.filterCount > 0}
+              <span
+                data-testid="filters-count"
+                class="rounded-full bg-primary px-1.5 text-xs font-medium tabular-nums text-primary-foreground"
+                >{list.filterCount}</span
+              >
+            {/if}
+          </Button>
+          <Sheet.Root bind:open={filtersSheetOpen}>
+            <Sheet.Content side="left" class="w-[280px] max-w-[85vw] gap-0 overflow-y-auto p-0">
+              <Sheet.Title class="sr-only">Filters</Sheet.Title>
+              <Sheet.Description class="sr-only">Narrow the traces by status, service, operation and duration.</Sheet.Description>
+              {@render rail()}
+            </Sheet.Content>
+          </Sheet.Root>
+        {/if}
+
+        <div class="flex items-start gap-3">
+          {#if !$isMobile && !railCollapsed}
+            {@render rail()}
+          {/if}
+          <div class="min-w-0 flex-1 space-y-3">
+            <div class="flex items-start gap-2">
+              {#if !$isMobile}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="size-8 shrink-0"
+                  aria-label={railCollapsed ? 'Show filters' : 'Hide filters'}
+                  aria-pressed={!railCollapsed}
+                  title="{railCollapsed ? 'Show' : 'Hide'} filters (F)"
+                  onclick={toggleRail}
+                >
+                  <PanelLeft class="size-4" aria-hidden="true" />
+                </Button>
+              {/if}
+              <div class="min-w-0 flex-1">
+                <TraceQueryBar
+                  attr={filters.attr ?? ''}
+                  {chips}
+                  onAttr={(attr) => list.patch({ attr: attr || undefined })}
+                  {onClearChip}
+                  onClearAll={list.clearFilters}
+                  onJumpToTrace={jumpToTrace}
+                />
+              </div>
+            </div>
+
+            {#if volumeError}
+              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
+                <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={loadVolume}>Retry</Button>
+              </div>
+            {/if}
+            {#if histogramError}
+              <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
+                <span class="text-muted-foreground">Could not load the latency histogram: {histogramError}</span>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={loadHistogram}>Retry</Button>
+              </div>
+            {/if}
+            <TraceChartsStrip
+              volume={{ buckets: volume, loading: volumeLoading, bucketSeconds }}
+              histogram={{ data: histogram, loading: histogramLoading }}
+              selection={{ minMs: filters.minDuration ?? null, maxMs: filters.maxDuration ?? null }}
+              {onBrushTime}
+              {onBrushDuration}
+            />
+
+            <TraceTable
+              {traces}
+              projectId={projectId ?? ''}
+              {serviceOrder}
+              loading={!hasLoadedOnce || (isLoading && traces.length === 0)}
+              error={listError}
+              total={totalTraces}
+              page={filters.page}
+              pageSize={filters.pageSize}
+              sortBy={filters.sortBy}
+              sortOrder={filters.sortOrder}
+              focusedId={list.focusedId}
+              {peekId}
+              {freshIds}
+              {filtersActive}
+              onSort={(sortBy, sortOrder) => list.patch({ sortBy, sortOrder })}
+              onPageChange={(p) => list.patch({ page: p })}
+              {onPageSizeChange}
+              onFocus={list.focus}
+              onPeek={(id) => {
+                list.focus(id);
+                list.peek(id);
+              }}
+              onOpen={onTableOpen}
+              onCopyId={copyTraceId}
+              onClearFilters={list.clearFilters}
+              onRetry={loadTraces}
+            />
+          </div>
+        </div>
       {/if}
-    {:else}
+    {:else if filters.tab === 'operations'}
       {#if projectId}
-        <ServiceMapPanel
-          {projectId}
-          data={mapData}
-          loading={isLoadingMap}
-          error={mapLoadError}
-          range={mapRange}
-          onRetry={loadMap}
-          onViewTraces={viewTracesForService}
+        <OperationsTab
+          rows={operations}
+          loading={operationsLoading}
+          error={operationsError}
+          {serviceOrder}
+          onOpen={onOpenOperation}
+          onRetry={loadOperations}
         />
       {:else}
-        <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
+        <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
+      {/if}
+    {:else if projectId}
+      <ServiceMapPanel
+        {projectId}
+        data={mapData}
+        loading={isLoadingMap}
+        error={mapLoadError}
+        range={mapRange}
+        onRetry={loadMap}
+        onViewTraces={viewTracesForService}
+      />
+    {:else}
+      <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
+    {/if}
+
+    {#if !$isMobile}
+      <TracePeekSheet
+        traceId={peekId}
+        projectId={projectId ?? ''}
+        onClose={() => list.peek(null)}
+        onOpenFull={() => {
+          if (peekId) openTrace(peekId);
+        }}
+        onStep={stepPeek}
+        onFilterTraces={onPeekFilter}
+      />
+      {#if isTracesTab}
+        <p
+          data-testid="traces-hints"
+          class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+        >
+          {#each [['/', 'search'], ['J', 'next'], ['K', 'previous'], ['Enter', 'peek'], ['O', 'open'], ['F', 'filters'], ['E', 'errors'], ['R', 'refresh']] as [key, text] (key)}
+            <span class="inline-flex items-center gap-1">
+              <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">{key}</kbd>
+              {text}
+            </span>
+          {/each}
+        </p>
       {/if}
     {/if}
   {/if}
