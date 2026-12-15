@@ -19,6 +19,7 @@ import { createConformanceReservoir, describeReservoirConformance, isConformance
 import type { Reservoir } from '../../client.js';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
+import { SPAN_BUCKET_GROUPS_CAP } from './apm-queries.js';
 import { MongoDBEngine } from './mongodb-engine.js';
 import type { LogRecord, MetadataFilter, QueryParams, SpanKind, SpanRecord, StorageConfig, TextQuery } from '../../core/types.js';
 
@@ -457,7 +458,7 @@ describe('mongodb specifics', () => {
       const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
       await engine.connect();
       try {
-        for (const orderBy of ['count', 'errorRate', 'sumMs'] as const) {
+        for (const orderBy of ['count', 'errorCount', 'errorRate', 'avgMs', 'sumMs'] as const) {
           const params = {
             projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }, { field: 'operation' as const }], orderBy, limit: 4, bucketSeconds: 60,
           };
@@ -480,6 +481,45 @@ describe('mongodb specifics', () => {
         await engine.disconnect();
       }
     });
+
+    it('aggregateSpans with the buckets strategy reads a bounded number of rows, or refuses', async () => {
+      const groups = SPAN_BUCKET_GROUPS_CAP + 1;
+      await seedSpans(Array.from({ length: groups }, (_, i) => ({ id: `c${i}`, durationMs: 5, attributes: { req: `r${String(i).padStart(5, '0')}` } })));
+      const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
+      await engine.connect();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const col = (engine as any).spansCol();
+      const read: number[] = [];
+      const aggregate = col.aggregate.bind(col);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (engine as any).spansCol = () => Object.assign(Object.create(col), {
+        aggregate: (...args: unknown[]) => ({
+          toArray: async () => {
+            const rows = await aggregate(...args).toArray();
+            read.push(rows.length);
+            return rows;
+          },
+        }),
+      });
+      try {
+        const params = {
+          projectId: SPEC_PROJECT, from: SPEC_WINDOW.from, to: new Date(SPEC_BASE + groups * 1000), groupBy: [{ attribute: 'req' }], limit: 20,
+        };
+        const byCount = await engine.aggregateSpans({ ...params, orderBy: 'count' });
+        expect(byCount.totalGroups).toBe(groups);
+        expect(byCount.groups.map((g) => g.values[0])).toEqual(Array.from({ length: 20 }, (_, i) => `r${String(i).padStart(5, '0')}`));
+        expect(byCount.groups[0]).toMatchObject({ count: 1, p50Ms: 5, p95Ms: 5, p99Ms: 5 });
+        expect(Math.max(...read), 'rows read by one query').toBeLessThanOrEqual(20);
+
+        await expect(engine.aggregateSpans({ ...params, orderBy: 'p95Ms' })).rejects.toThrow(RangeError);
+        // One group less fits the cap.
+        const fits = await engine.aggregateSpans({ ...params, orderBy: 'p95Ms', to: new Date(SPEC_BASE + (groups - 2) * 1000) });
+        expect(fits.totalGroups).toBe(SPAN_BUCKET_GROUPS_CAP);
+        expect(fits.groups).toHaveLength(20);
+      } finally {
+        await engine.disconnect();
+      }
+    }, 60_000);
   });
 
   describe('mongodb session specifics', () => {

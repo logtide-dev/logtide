@@ -118,7 +118,7 @@ import {
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
-import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, decodeSessionCursor, isPercentileOrder } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
   DEFAULT_OPERATION_KINDS,
@@ -164,6 +164,9 @@ import {
   spanAttributeKeysPipeline,
   traceStatsPipeline,
   assembleSpanAggregate,
+  assembleSpanBucketAggregate,
+  spanAggregateBucketsPipeline,
+  withBucketPercentiles,
   traceBaseCollection,
   traceFacetPipeline,
   traceVolumePipeline,
@@ -1098,28 +1101,35 @@ export class MongoDBEngine extends StorageEngine {
 
   /**
    * Top groups and the group count in parallel under the analytics time
-   * limit (maxTimeMS); the bucket strategy (no `$percentile`) reads one row
-   * per group and latency bucket and orders in TypeScript.
+   * limit (maxTimeMS), then the series of those groups. Without
+   * `$percentile` (bucket strategy) the percentiles come from latency
+   * buckets: of the top groups alone, or of every group (capped, RangeError
+   * above) when the order is a percentile.
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
+    const { groupBy, orderBy, limit, bucketSeconds } = normalized;
     const strategy = await this.percentileStrategy();
-    const { top, total } = spanAggregatePipeline(normalized, strategy);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
-    const [rows, totalRows] = await this.runTimed(() => Promise.all([
-      this.spansCol().aggregate(top, opts).toArray(),
-      total ? this.spansCol().aggregate(total, opts).toArray() : Promise.resolve(null),
-    ]));
-    const result = assembleSpanAggregate(rows, totalRows, normalized.groupBy.length, strategy, normalized.orderBy, normalized.limit);
-    if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
+    const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
+    const valuesOf = (r: SpanAggregateResult) => r.groups.map((g) => g.values);
+
+    let result: SpanAggregateResult;
+    if (strategy === 'buckets' && isPercentileOrder(orderBy)) {
+      result = assembleSpanBucketAggregate(await run(spanAggregateBucketsPipeline(normalized, null)), groupBy.length, orderBy, limit);
+    } else {
+      const { top, total } = spanAggregatePipeline(normalized, strategy);
+      const [rows, totalRows] = await Promise.all([run(top), total ? run(total) : Promise.resolve(null)]);
+      result = assembleSpanAggregate(rows, totalRows, groupBy.length);
+      if (strategy === 'buckets' && result.groups.length > 0) {
+        const bucketRows = await run(spanAggregateBucketsPipeline(normalized, valuesOf(result)));
+        result = { ...result, groups: withBucketPercentiles(result.groups, bucketRows, groupBy.length) };
+      }
+    }
+    if (bucketSeconds === undefined || result.groups.length === 0) return result;
     // Only the top groups get a series: one pipeline restricted to their values.
-    const pipeline = spanAggregateSeriesPipeline(
-      { ...normalized, bucketSeconds: normalized.bucketSeconds },
-      result.groups.map((g) => g.values),
-      strategy,
-    );
-    const seriesRows = await this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
-    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length, strategy)) };
+    const seriesRows = await run(spanAggregateSeriesPipeline({ ...normalized, bucketSeconds }, valuesOf(result), strategy));
+    return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, groupBy.length, strategy)) };
   }
 
   /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */

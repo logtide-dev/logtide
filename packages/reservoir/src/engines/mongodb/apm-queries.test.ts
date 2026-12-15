@@ -2,7 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Document } from 'mongodb';
 import {
   assembleOperationStats,
+  SPAN_BUCKET_GROUPS_CAP,
   assembleSpanAggregate,
+  assembleSpanBucketAggregate,
   bucketIndexExpr,
   buildSpanFilter,
   buildTraceFilter,
@@ -12,6 +14,7 @@ import {
   operationStatsPipeline,
   percentilesFromBuckets,
   routeAttributeFilters,
+  spanAggregateBucketsPipeline,
   spanAggregatePipeline,
   spanAggregateSeriesPipeline,
   spanHeatmapPipeline,
@@ -73,11 +76,24 @@ describe('spanAggregatePipeline', () => {
     expect(total).toBeNull();
   });
 
-  it('buckets: one row per group and latency bucket, nothing cut on the server', () => {
-    const { top, total } = agg([{ field: 'kind' }], 'buckets');
-    expect(top[1].$group._id).toHaveProperty('b');
-    expect(top.some((stage) => '$limit' in stage)).toBe(false);
-    expect(total).toBeNull();
+  it('buckets: the server orders and cuts the groups when the order key is not a percentile, without $percentile', () => {
+    const native = agg([{ field: 'kind' }], 'native', { orderBy: 'errorRate', limit: 7 });
+    const { top, total } = agg([{ field: 'kind' }], 'buckets', { orderBy: 'errorRate', limit: 7 });
+    expect(JSON.stringify(top)).not.toContain('$percentile');
+    expect(top.slice(2)).toEqual(native.top.slice(2));
+    expect(top.at(-1)).toEqual({ $limit: 7 });
+    expect(total).toEqual(native.total);
+  });
+
+  it('buckets: one row per group with its latency buckets, for the given groups or capped one above the limit', () => {
+    const scope = { projectId: PROJECT, from: FROM, to: TO, groupBy: [{ field: 'kind' as const }], orderBy: 'p95Ms' as const, limit: 7 };
+    const all = spanAggregateBucketsPipeline(scope, null);
+    expect(all[1].$group._id).toHaveProperty('b');
+    expect(all[2].$group.buckets).toEqual({ $push: { b: '$_id.b', n: '$n' } });
+    expect(all.at(-1)).toEqual({ $limit: SPAN_BUCKET_GROUPS_CAP + 1 });
+    const some = spanAggregateBucketsPipeline(scope, [['SERVER'], [null]]);
+    expect(some[1].$match.$expr.$or).toHaveLength(2);
+    expect(some.some((stage) => '$limit' in stage)).toBe(false);
   });
 
   it('assembles native rows', () => {
@@ -85,7 +101,7 @@ describe('spanAggregatePipeline', () => {
       { _id: { g0: 'api' }, count: 4, errors: 2, sum: 950, avg: 237.5, p: [200, 480, 496] },
       { _id: { g0: null }, count: 4, errors: 0, sum: 40, avg: 10, p: [10, 10, 10] },
     ];
-    expect(assembleSpanAggregate(rows, [{ n: 5 }], 1, 'native', 'count', 20)).toEqual({
+    expect(assembleSpanAggregate(rows, [{ n: 5 }], 1)).toEqual({
       groups: [
         { values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 },
         { values: [null], count: 4, errorCount: 0, avgMs: 10, p50Ms: 10, p95Ms: 10, p99Ms: 10, sumMs: 40 },
@@ -95,17 +111,23 @@ describe('spanAggregatePipeline', () => {
     });
   });
 
-  it('assembles bucket rows: percentiles from buckets, order, tie order with null last, limit and total', () => {
-    const b = (g0: string | null, bucket: number, n: number, min: number, max: number, errors = 0) =>
-      ({ _id: { g0, b: bucket }, n, errors, sum: n * min, min, max });
-    const rows = [b('x', 3, 2, 3, 4), b(null, 3, 2, 3, 3), b('a', 3, 2, 4, 4, 1), b('z', 3, 1, 5, 5)];
-    const out = assembleSpanAggregate(rows, null, 1, 'buckets', 'count', 2);
-    expect(out.groups.map((g) => g.values)).toEqual([['a'], ['x']]);
+  const bucketRow = (g0: string | null, n: number, min: number, max: number, errors = 0) =>
+    ({ _id: { g0 }, buckets: [{ b: 3, n }], errors, sum: n * min, min, max });
+
+  it('orders bucket rows by a percentile: ties with null last, limit and total', () => {
+    const rows = [bucketRow('x', 2, 3, 3), bucketRow(null, 2, 4, 4), bucketRow('a', 2, 4, 4, 1), bucketRow('z', 1, 5, 5)];
+    const out = assembleSpanBucketAggregate(rows, 1, 'p95Ms', 3);
+    expect(out.groups.map((g) => g.values)).toEqual([['z'], ['a'], [null]]);
     expect(out.totalGroups).toBe(4);
     expect(out.percentiles).toBe('approximate');
-    expect(out.groups[0]).toMatchObject({ count: 2, errorCount: 1, p50Ms: 4 });
-    const byErrors = assembleSpanAggregate(rows, null, 1, 'buckets', 'errorRate', 20);
-    expect(byErrors.groups.map((g) => g.values[0])).toEqual(['a', 'x', 'z', null]);
+    expect(out.groups[1]).toEqual({ values: ['a'], count: 2, errorCount: 1, avgMs: 4, p50Ms: 4, p95Ms: 4, p99Ms: 4, sumMs: 8 });
+  });
+
+  it('more groups than the cap is a RangeError, never a cut list', () => {
+    const rows = Array.from({ length: SPAN_BUCKET_GROUPS_CAP + 1 }, (_, i) => bucketRow(`g${i}`, 1, 4, 4));
+    expect(() => assembleSpanBucketAggregate(rows, 1, 'p95Ms', 20)).toThrow(RangeError);
+    expect(() => assembleSpanBucketAggregate(rows, 1, 'p95Ms', 20)).toThrow(/5,000 groups.*Narrow the time range or the group-by/);
+    expect(assembleSpanBucketAggregate(rows.slice(1), 1, 'p95Ms', 20).totalGroups).toBe(SPAN_BUCKET_GROUPS_CAP);
   });
 });
 

@@ -45,7 +45,7 @@ export function compareByteOrder(a: string, b: string): number {
 // ----------------------------------------------------------------------------
 
 /** Whether `orderBy` needs the percentiles of every group before the top groups are known. */
-export function isPercentileOrder(orderBy: SpanAggregateOrderBy): boolean {
+export function isPercentileOrder(orderBy: SpanAggregateOrderBy): orderBy is 'p50Ms' | 'p95Ms' | 'p99Ms' {
   return orderBy === 'p50Ms' || orderBy === 'p95Ms' || orderBy === 'p99Ms';
 }
 
