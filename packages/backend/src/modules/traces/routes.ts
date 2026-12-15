@@ -11,6 +11,10 @@ const TRACE_SPANS_MAX_LIMIT = 10000;
 /** Most traces one list request returns. */
 const TRACE_LIST_MAX_LIMIT = 200;
 
+/** Facet values per list: default, and the cap larger requests are clamped to. */
+const TRACE_FACETS_DEFAULT_LIMIT = 20;
+const TRACE_FACETS_MAX_LIMIT = 100;
+
 /** Reservoir and service RangeErrors are bad requests: 400 with the message. */
 function sendRangeError(reply: FastifyReply, err: unknown): boolean {
   if (!(err instanceof RangeError)) return false;
@@ -110,6 +114,94 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           sortOrder,
           limit: limit || 50,
           offset: offset || 0,
+        });
+      } catch (err) {
+        if (sendRangeError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/traces/facets', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+          // Values above the cap are clamped, not refused.
+          limit: { type: 'integer', minimum: 1, default: TRACE_FACETS_DEFAULT_LIMIT },
+        },
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const { limit } = request.query as { limit?: number };
+
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
+
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getFacets({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          error: scope.error,
+          from: scope.from,
+          to: scope.to,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+          limit: Math.min(limit ?? TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT),
+        });
+      } catch (err) {
+        if (sendRangeError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/traces/volume', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
+
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getVolume({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          error: scope.error,
+          from: window.from!,
+          to: window.to!,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
         });
       } catch (err) {
         if (sendRangeError(reply, err)) return;

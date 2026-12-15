@@ -9,8 +9,10 @@ import type { TransformedSpan, AggregatedTrace } from '../otlp/trace-transformer
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
+  TraceFacets,
 } from '@logtide/reservoir';
 import type { MetadataFilter } from '@logtide/shared';
+import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
@@ -33,6 +35,18 @@ export interface TraceListQuery {
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+}
+
+/** Filters of the facets and volume queries: the list filters without sort and paging. */
+export type TraceScopeQuery = Omit<TraceListQuery, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>;
+
+export interface TraceFacetsQuery extends TraceScopeQuery {
+  limit?: number;
+}
+
+export interface TraceVolumeQuery extends Omit<TraceScopeQuery, 'from' | 'to'> {
+  from: Date;
+  to: Date;
 }
 
 export interface OperationRow {
@@ -299,7 +313,7 @@ export class TracesService {
   }
 
   /** Filter fields every trace query takes, in the reservoir's names. */
-  private scopeParams(query: TraceListQuery) {
+  private scopeParams(query: TraceScopeQuery) {
     return {
       projectId: query.projectId,
       serviceName: query.service || undefined,
@@ -312,6 +326,42 @@ export class TracesService {
       attributeFilters:
         query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
     };
+  }
+
+  /** Status, root service and root operation counts of the traces in scope. */
+  async getFacets(query: TraceFacetsQuery): Promise<TraceFacets> {
+    const now = new Date();
+    return reservoir.getTraceFacets({
+      ...this.scopeParams(query),
+      from: query.from || new Date(now.getTime() - 30 * DAY_MS),
+      to: query.to || now,
+      limit: query.limit,
+    });
+  }
+
+  /**
+   * Trace counts per bucket over [from, to], zero filled. The bucket size
+   * follows the window; throws a RangeError when it needs more than
+   * TRACE_VOLUME_MAX_BUCKETS buckets or the range is reversed.
+   */
+  async getVolume(query: TraceVolumeQuery): Promise<TraceVolumePoint[]> {
+    if (query.from.getTime() > query.to.getTime()) {
+      throw new RangeError('from must not be after to');
+    }
+    const { bucketSeconds, bucketCount } = planTraceVolume(query.from, query.to);
+    if (bucketCount > TRACE_VOLUME_MAX_BUCKETS) {
+      throw new RangeError(
+        `Range needs ${bucketCount} buckets, the most is ${TRACE_VOLUME_MAX_BUCKETS}; use a shorter range`
+      );
+    }
+
+    const rows = await reservoir.getTraceVolume({
+      ...this.scopeParams(query),
+      from: query.from,
+      to: query.to,
+      bucketSeconds,
+    });
+    return zeroFillVolume(rows, query.from, query.to, bucketSeconds);
   }
 
   async getOperations(params: {

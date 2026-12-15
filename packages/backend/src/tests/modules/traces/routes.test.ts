@@ -1402,4 +1402,212 @@ describe('Traces list, facets and volume routes', () => {
       expect(res.status).toBe(200);
     });
   });
+
+  describe('GET /api/v1/traces/facets', () => {
+    it('returns zeros and empty arrays for a project without traces', async () => {
+      const res = await get('/api/v1/traces/facets').expect(200);
+      expect(res.body).toEqual({ status: { error: 0, ok: 0 }, services: [], operations: [] });
+    });
+
+    it('counts status, root services and root operations', async () => {
+      await seed({ rootServiceName: 'api', rootOperationName: 'GET /a', error: true });
+      await seed({ rootServiceName: 'api', rootOperationName: 'GET /a' });
+      await seed({ rootServiceName: 'api', rootOperationName: 'GET /b' });
+      await seed({ rootServiceName: 'db', rootOperationName: 'GET /b' });
+
+      const res = await get('/api/v1/traces/facets').expect(200);
+      expect(res.body.status).toEqual({ error: 1, ok: 3 });
+      expect(res.body.services).toEqual([
+        { value: 'api', count: 3 },
+        { value: 'db', count: 1 },
+      ]);
+      expect(res.body.operations).toEqual([
+        { value: 'GET /a', count: 2 },
+        { value: 'GET /b', count: 2 },
+      ]);
+    });
+
+    it('a facet ignores its own filter and respects the others', async () => {
+      await seed({ rootServiceName: 'api', rootOperationName: 'GET /a', error: true });
+      await seed({ rootServiceName: 'api', rootOperationName: 'GET /b' });
+      await seed({ rootServiceName: 'db', rootOperationName: 'GET /b' });
+
+      const res = await get('/api/v1/traces/facets', 'rootService=api&operationExact=GET%20%2Fb').expect(200);
+      // services ignore rootService but keep operationExact
+      expect(res.body.services).toEqual([
+        { value: 'api', count: 1 },
+        { value: 'db', count: 1 },
+      ]);
+      // operations ignore operationExact but keep rootService
+      expect(res.body.operations).toEqual([
+        { value: 'GET /a', count: 1 },
+        { value: 'GET /b', count: 1 },
+      ]);
+      // status ignores error and keeps both root filters
+      expect(res.body.status).toEqual({ error: 0, ok: 1 });
+    });
+
+    it('clamps limit 100000 to 100 values', async () => {
+      for (let i = 0; i < 150; i++) {
+        await seed({ rootOperationName: `op-${String(i).padStart(3, '0')}` });
+      }
+      const res = await get('/api/v1/traces/facets', 'limit=100000').expect(200);
+      expect(res.body.operations).toHaveLength(100);
+    });
+
+    it('honors a small limit', async () => {
+      await seed({ rootOperationName: 'one' });
+      await seed({ rootOperationName: 'two' });
+      const res = await get('/api/v1/traces/facets', 'limit=1').expect(200);
+      expect(res.body.operations).toHaveLength(1);
+    });
+
+    it('is 400 for attr free text, with a position', async () => {
+      const res = await get('/api/v1/traces/facets', 'attr=hello').expect(400);
+      expect(typeof res.body.position).toBe('number');
+    });
+
+    it('is 401 without auth', async () => {
+      await request(app.server).get('/api/v1/traces/facets').expect(401);
+    });
+
+    it('refuses a session user without access to the project', async () => {
+      const other = await createTestContext();
+      const session = await createSession(context.user.id);
+      await request(app.server)
+        .get('/api/v1/traces/facets')
+        .query({ projectId: other.project.id })
+        .set('Authorization', `Bearer ${session.token}`)
+        .expect(403);
+    });
+
+    it('refuses an API key of another project', async () => {
+      const other = await createTestContext();
+      await request(app.server)
+        .get('/api/v1/traces/facets')
+        .query({ projectId: other.project.id })
+        .set('x-api-key', apiKey)
+        .expect(403);
+    });
+  });
+
+  describe('GET /api/v1/traces/volume', () => {
+    const hourStart = () => {
+      const d = new Date();
+      d.setUTCMinutes(0, 0, 0);
+      return d;
+    };
+    const range = (from: Date, to: Date) =>
+      `from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`;
+
+    it('returns a zero filled series for an empty project with the bucket rule applied', async () => {
+      const to = new Date();
+      const from = new Date(to.getTime() - 24 * 3600 * 1000);
+      const res = await get('/api/v1/traces/volume', range(from, to)).expect(200);
+
+      expect(Array.isArray(res.body)).toBe(true);
+      expect(res.body.length).toBeGreaterThanOrEqual(24);
+      expect(res.body.length).toBeLessThanOrEqual(25);
+      expect(res.body.every((b: any) => b.total === 0 && b.errors === 0)).toBe(true);
+      const step = new Date(res.body[1].time).getTime() - new Date(res.body[0].time).getTime();
+      expect(step).toBe(3600 * 1000);
+      expect(new Date(res.body[0].time).getTime() % (3600 * 1000)).toBe(0);
+    });
+
+    it('counts totals and errors per bucket', async () => {
+      const base = hourStart();
+      const inBucketA = new Date(base.getTime() - 2 * 3600 * 1000 + 5 * 60 * 1000);
+      const inBucketB = new Date(base.getTime() - 3600 * 1000 + 10 * 60 * 1000);
+      await seed({ startTime: inBucketA });
+      await seed({ startTime: new Date(inBucketA.getTime() + 1000), error: true });
+      await seed({ startTime: inBucketB });
+
+      const to = new Date();
+      const from = new Date(to.getTime() - 24 * 3600 * 1000);
+      const res = await get('/api/v1/traces/volume', range(from, to)).expect(200);
+
+      const byTime = new Map<string, any>(res.body.map((b: any) => [b.time, b]));
+      const a = byTime.get(new Date(base.getTime() - 2 * 3600 * 1000).toISOString());
+      const b = byTime.get(new Date(base.getTime() - 3600 * 1000).toISOString());
+      expect(a).toEqual({ time: expect.any(String), total: 2, errors: 1 });
+      expect(b).toEqual({ time: expect.any(String), total: 1, errors: 0 });
+      expect(res.body.reduce((s: number, x: any) => s + x.total, 0)).toBe(3);
+    });
+
+    it('every filter narrows the series', async () => {
+      const t = new Date(Date.now() - 2 * 3600 * 1000);
+      await seed({ startTime: t, serviceName: 'svc-a', rootServiceName: 'api', rootOperationName: 'GET /a', error: true, durationMs: 500 });
+      await seed({ startTime: t, serviceName: 'svc-b', rootServiceName: 'db', rootOperationName: 'GET /b', durationMs: 10 });
+
+      const to = new Date();
+      const from = new Date(to.getTime() - 24 * 3600 * 1000);
+      const sum = async (extra: string) => {
+        const res = await get('/api/v1/traces/volume', `${range(from, to)}&${extra}`).expect(200);
+        return res.body.reduce((s: number, x: any) => s + x.total, 0);
+      };
+
+      expect(await sum('rootService=api')).toBe(1);
+      expect(await sum('operationExact=GET%20%2Fb')).toBe(1);
+      expect(await sum('service=svc-a')).toBe(1);
+      expect(await sum('error=true')).toBe(1);
+      expect(await sum('error=false')).toBe(1);
+      expect(await sum('minDurationMs=100')).toBe(1);
+      expect(await sum('maxDurationMs=100')).toBe(1);
+      expect(await sum('rootService=nobody')).toBe(0);
+    });
+
+    it('is 400 when from is missing', async () => {
+      await get('/api/v1/traces/volume', `to=${encodeURIComponent(new Date().toISOString())}`).expect(400);
+    });
+
+    it('is 400 when to is missing', async () => {
+      await get('/api/v1/traces/volume', `from=${encodeURIComponent(new Date().toISOString())}`).expect(400);
+    });
+
+    it('is 400 when from is after to', async () => {
+      const to = new Date();
+      const from = new Date(to.getTime() + 3600 * 1000);
+      await get('/api/v1/traces/volume', range(from, to)).expect(400);
+    });
+
+    it('is 400 when the range needs more than 1000 buckets', async () => {
+      const to = new Date();
+      const from = new Date(to.getTime() - 5 * 365 * 24 * 3600 * 1000);
+      const res = await get('/api/v1/traces/volume', range(from, to)).expect(400);
+      expect(res.body.error).toMatch(/bucket/i);
+    });
+
+    it('is 400 for attr free text', async () => {
+      const to = new Date();
+      const from = new Date(to.getTime() - 3600 * 1000);
+      await get('/api/v1/traces/volume', `${range(from, to)}&attr=hello`).expect(400);
+    });
+
+    it('is 401 without auth', async () => {
+      const to = new Date();
+      const from = new Date(to.getTime() - 3600 * 1000);
+      await request(app.server).get(`/api/v1/traces/volume?${range(from, to)}`).expect(401);
+    });
+
+    it('refuses a session user without access to the project', async () => {
+      const other = await createTestContext();
+      const session = await createSession(context.user.id);
+      const to = new Date();
+      const from = new Date(to.getTime() - 3600 * 1000);
+      await request(app.server)
+        .get(`/api/v1/traces/volume?${range(from, to)}&projectId=${other.project.id}`)
+        .set('Authorization', `Bearer ${session.token}`)
+        .expect(403);
+    });
+
+    it('refuses an API key of another project', async () => {
+      const other = await createTestContext();
+      const to = new Date();
+      const from = new Date(to.getTime() - 3600 * 1000);
+      await request(app.server)
+        .get(`/api/v1/traces/volume?${range(from, to)}&projectId=${other.project.id}`)
+        .set('x-api-key', apiKey)
+        .expect(403);
+    });
+  });
 });

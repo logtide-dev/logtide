@@ -236,4 +236,78 @@ describe('Tenant isolation - traces APM API', () => {
         .expect(403);
     });
   });
+
+  describe('GET /api/v1/traces/facets', () => {
+    it('org B api key only sees its own project', async () => {
+      const t = await createIsolatedTenants();
+      const a1Id = t.orgA.projects[0].id;
+      const b1Id = t.orgB.projects[0].id;
+      const b1Key = t.orgB.projects[0].apiKey.key;
+
+      await createTestTrace({ projectId: a1Id, rootServiceName: 'svc-a1', rootOperationName: 'op-a' });
+      await createTestTrace({ projectId: b1Id, rootServiceName: 'svc-b1', rootOperationName: 'op-b' });
+
+      const res = await request(app.server)
+        .get('/api/v1/traces/facets')
+        .set('x-api-key', b1Key)
+        .expect(200);
+
+      expect(res.body.services.map((s: any) => s.value)).toEqual(['svc-b1']);
+      expect(res.body.operations.map((o: any) => o.value)).toEqual(['op-b']);
+      expect(res.body.status.error + res.body.status.ok).toBe(1);
+    });
+
+    it('org B api key cannot pass the id of an org A project', async () => {
+      const t = await createIsolatedTenants();
+      const a1Id = t.orgA.projects[0].id;
+      const b1Key = t.orgB.projects[0].apiKey.key;
+
+      await createTestTrace({ projectId: a1Id, rootServiceName: 'svc-a1' });
+
+      await request(app.server)
+        .get('/api/v1/traces/facets')
+        .query({ projectId: a1Id })
+        .set('x-api-key', b1Key)
+        .expect(403);
+    });
+  });
+
+  describe('GET /api/v1/traces/volume', () => {
+    const window = () => {
+      const to = new Date();
+      return { from: new Date(to.getTime() - 3600 * 1000).toISOString(), to: to.toISOString() };
+    };
+
+    it('org B api key only counts its own project', async () => {
+      const t = await createIsolatedTenants();
+      const a1Id = t.orgA.projects[0].id;
+      const b1Id = t.orgB.projects[0].id;
+      const b1Key = t.orgB.projects[0].apiKey.key;
+      const start = new Date(Date.now() - 10 * 60 * 1000);
+
+      await createTestTrace({ projectId: a1Id, startTime: start });
+      await createTestTrace({ projectId: a1Id, startTime: start });
+      await createTestTrace({ projectId: b1Id, startTime: start });
+
+      const res = await request(app.server)
+        .get('/api/v1/traces/volume')
+        .query(window())
+        .set('x-api-key', b1Key)
+        .expect(200);
+
+      expect(res.body.reduce((s: number, b: any) => s + b.total, 0)).toBe(1);
+    });
+
+    it('org B api key cannot pass the id of an org A project', async () => {
+      const t = await createIsolatedTenants();
+      const a1Id = t.orgA.projects[0].id;
+      const b1Key = t.orgB.projects[0].apiKey.key;
+
+      await request(app.server)
+        .get('/api/v1/traces/volume')
+        .query({ ...window(), projectId: a1Id })
+        .set('x-api-key', b1Key)
+        .expect(403);
+    });
+  });
 });
