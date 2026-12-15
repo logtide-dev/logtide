@@ -12,7 +12,7 @@
   import ServiceStrip from './ServiceStrip.svelte';
   import { spanBadges } from './span-semantics';
   import { formatDuration } from './format';
-  import { createOperationBuckets } from './operation-bucket.svelte';
+  import { createSpanRanks } from './span-rank.svelte';
   import type { TraceViewState } from './trace-view-state.svelte';
 
   interface Props {
@@ -22,19 +22,19 @@
     listHref: string;
     shareLink: string;
     logsHref: string;
-    /** The page's "vs same operation" helper, shared with the span panel; the header makes its own without it. */
-    buckets?: ReturnType<typeof createOperationBuckets>;
+    /** The page's "vs same operation" rank helper, shared with the span panel; the header makes its own without it. */
+    ranks?: ReturnType<typeof createSpanRanks>;
     /** Inside the peek sheet: no back button and no breadcrumb, the sheet owns the way out. */
     embedded?: boolean;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref, buckets, embedded = false }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false }: Props = $props();
 
-  const ownBuckets = createOperationBuckets(
+  const ownRanks = createSpanRanks(
     () => projectId,
     () => trace.start_time,
   );
-  const bucketHelper = $derived(buckets ?? ownBuckets);
+  const rankHelper = $derived(ranks ?? ownRanks);
 
   // The root with the longest duration, the same one the critical path walks.
   const root = $derived.by(() => {
@@ -55,8 +55,7 @@
   const badges = $derived(root ? spanBadges(root) : []);
   const failed = $derived(root ? root.status_code === 'ERROR' : trace.error);
 
-  const bucket = $derived(operation ? bucketHelper.bucketFor(service, operation, trace.duration_ms) : null);
-  const bucketSlow = $derived(bucket === 'slow' || bucket === 'very slow');
+  const rank = $derived(operation ? rankHelper.rankFor(service, operation, trace.duration_ms) : null);
 
   const loaded = $derived(view.timings.size);
   // The rows that are there; the summary total only when the trace was cut at the span cap.
@@ -109,10 +108,10 @@
       <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums">{formatDuration(trace.duration_ms)}</dd>
     </div>
-    {#if bucket}
+    {#if rank}
       <div>
         <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same operation</dt>
-        <dd class="font-mono text-[13px] font-semibold {bucketSlow ? 'text-warning-text' : ''}">{bucket}</dd>
+        <dd class="font-mono text-[13px] font-semibold {rank.slow ? 'text-warning-text' : ''}">{rank.text}</dd>
       </div>
     {/if}
     <div>

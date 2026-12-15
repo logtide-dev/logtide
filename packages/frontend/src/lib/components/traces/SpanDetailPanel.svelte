@@ -16,7 +16,7 @@
   import SpanExceptions from './SpanExceptions.svelte';
   import SpanLogsTab from './SpanLogsTab.svelte';
   import SpanLinksTab from './SpanLinksTab.svelte';
-  import { createOperationBuckets } from './operation-bucket.svelte';
+  import { createSpanRanks } from './span-rank.svelte';
   import { genAiSummary, spanBadges } from './span-semantics';
   import type { TraceViewState } from './trace-view-state.svelte';
   import { formatDuration } from './format';
@@ -31,18 +31,18 @@
     /** The attribute filter and exclude controls are hidden without it. */
     onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
     /** Shared per trace by the page so reopening a span does not refetch. Own helper when omitted. */
-    buckets?: ReturnType<typeof createOperationBuckets>;
+    ranks?: ReturnType<typeof createSpanRanks>;
     /** `sheet` is the phone dialog: no side border, the dialog scrolls. */
     dock?: 'right' | 'bottom' | 'sheet';
   }
 
-  let { state: tv, span, trace, projectId, errorGroups, onClose, onFilterTraces, buckets, dock = 'right' }: Props = $props();
+  let { state: tv, span, trace, projectId, errorGroups, onClose, onFilterTraces, ranks, dock = 'right' }: Props = $props();
 
-  const ownBuckets = createOperationBuckets(
+  const ownRanks = createSpanRanks(
     () => projectId,
     () => trace.start_time,
   );
-  const bucketHelper = $derived(buckets ?? ownBuckets);
+  const rankHelper = $derived(ranks ?? ownRanks);
 
   let activeTab = $state('details');
 
@@ -60,7 +60,7 @@
   const duration = $derived(timing?.duration ?? span.duration_ms);
   const selfTime = $derived(timing?.self ?? duration);
   const percent = $derived(tv.traceDuration > 0 ? (duration / tv.traceDuration) * 100 : 0);
-  const bucket = $derived(bucketHelper.bucketFor(span.service_name, span.operation_name, duration));
+  const rank = $derived(rankHelper.rankFor(span.service_name, span.operation_name, duration));
 
   let panel = $state<HTMLElement | null>(null);
 
@@ -160,10 +160,12 @@
         <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">% of trace</span>
         <b class="text-xs font-semibold">{percent.toFixed(1)}%</b>
       </div>
-      <div data-testid="fact-bucket">
-        <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same op</span>
-        <b class="text-xs font-semibold {bucket === 'slow' || bucket === 'very slow' ? 'text-warning-text' : ''}">{bucket ?? '-'}</b>
-      </div>
+      {#if rank}
+        <div data-testid="fact-rank" class="col-span-2">
+          <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same operation</span>
+          <b class="text-xs font-semibold {rank.slow ? 'text-warning-text' : ''}">{rank.text}</b>
+        </div>
+      {/if}
     </div>
   </div>
 

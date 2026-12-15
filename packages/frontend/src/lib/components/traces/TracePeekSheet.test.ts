@@ -11,7 +11,7 @@ vi.mock('$lib/api/traces', () => ({
     getTraceSpans: vi.fn(),
     getErrorGroupsByTrace: vi.fn(),
     getSpanLogs: vi.fn(),
-    getOperations: vi.fn(),
+    getSpanRank: vi.fn(),
   },
 }));
 
@@ -87,8 +87,8 @@ beforeEach(() => {
   api.getTraceSpans.mockReset();
   api.getErrorGroupsByTrace.mockReset();
   api.getErrorGroupsByTrace.mockResolvedValue([]);
-  api.getOperations.mockReset();
-  api.getOperations.mockResolvedValue([]);
+  api.getSpanRank.mockReset();
+  api.getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
 });
 
 const escape = () => fireEvent.keyDown(document.body, { key: 'Escape' });

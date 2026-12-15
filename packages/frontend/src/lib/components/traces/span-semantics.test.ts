@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { SpanRecord } from '$lib/api/traces';
-import { spanBadges, attrText, genAiSummary, operationBucket } from './span-semantics';
+import { spanBadges, attrText, genAiSummary } from './span-semantics';
 
 function span(attributes: Record<string, unknown> | null): SpanRecord {
   return {
@@ -171,21 +171,6 @@ describe('genAiSummary', () => {
   it('prefers provider.name over system and omits absent rows', () => {
     const s = genAiSummary({ 'gen_ai.provider.name': 'anthropic', 'gen_ai.system': 'x' });
     expect(s!.rows).toEqual([{ label: 'Provider', value: 'anthropic' }]);
-  });
-});
-
-describe('operationBucket', () => {
-  const p = { p50: 10, p95: 50, p99: 100 };
-  it.each([
-    [9, 'typical'],
-    [10, 'above median'],
-    [49, 'above median'],
-    [50, 'slow'],
-    [99, 'slow'],
-    [100, 'very slow'],
-    [500, 'very slow'],
-  ])('%i is %s', (d, bucket) => {
-    expect(operationBucket(d, p)).toBe(bucket);
   });
 });
 

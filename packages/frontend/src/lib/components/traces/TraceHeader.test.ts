@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import type { SpanRecord, TraceRecord } from '$lib/api/traces';
 
-const getOperations = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api/traces', () => ({ tracesAPI: { getOperations } }));
+const getSpanRank = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/traces', () => ({ tracesAPI: { getSpanRank } }));
 
 import TraceHeader from './TraceHeader.svelte';
 import { createTraceViewState } from './trace-view-state.svelte';
@@ -76,8 +76,8 @@ const fixture = () => [
 
 beforeEach(() => {
   localStorage.clear();
-  getOperations.mockReset();
-  getOperations.mockResolvedValue([]);
+  getSpanRank.mockReset();
+  getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
 });
 
 describe('TraceHeader', () => {
@@ -124,22 +124,30 @@ describe('TraceHeader', () => {
     expect(fact('Started')).toBeInTheDocument();
   });
 
-  it('shows the bucket after the API resolves', async () => {
-    getOperations.mockResolvedValue([
-      { service: 'api', operation: 'POST /api/checkout', count: 50, p50Ms: 10, p95Ms: 100, p99Ms: 500 },
-    ]);
+  it('shows the exact rank of the root after the API resolves', async () => {
+    getSpanRank.mockResolvedValue({ below: 1100, equal: 20, total: 1240 });
     setup(fixture());
-    expect(screen.queryByText('very slow')).toBeNull();
-    expect(await screen.findByText('very slow')).toBeInTheDocument();
+    expect(screen.queryByText('vs same operation')).toBeNull();
+    expect(await screen.findByText('p89 of 1,240 in the last hour')).toBeInTheDocument();
     expect(screen.getByText('vs same operation')).toBeInTheDocument();
+    expect(getSpanRank).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', service: 'api', operation: 'POST /api/checkout', durationMs: 842 }),
+    );
   });
 
-  it('uses the bucket helper of the page when given one', () => {
-    const bucketFor = vi.fn(() => 'slow');
-    setup(fixture(), 3, { buckets: { bucketFor } });
-    expect(screen.getByText('slow')).toBeInTheDocument();
-    expect(bucketFor).toHaveBeenCalledWith('api', 'POST /api/checkout', 842);
-    expect(getOperations).not.toHaveBeenCalled();
+  it('uses a warning tone from p95', async () => {
+    getSpanRank.mockResolvedValue({ below: 1200, equal: 10, total: 1240 });
+    setup(fixture());
+    const text = await screen.findByText(/^p97 of 1,240/);
+    expect(text.className).toContain('text-warning-text');
+  });
+
+  it('uses the rank helper of the page when given one', () => {
+    const rankFor = vi.fn(() => ({ text: 'p50 of 20 in the last hour', slow: false }));
+    setup(fixture(), 3, { ranks: { rankFor } });
+    expect(screen.getByText('p50 of 20 in the last hour')).toBeInTheDocument();
+    expect(rankFor).toHaveBeenCalledWith('api', 'POST /api/checkout', 842);
+    expect(getSpanRank).not.toHaveBeenCalled();
   });
 
   it('counts the loaded spans unless the trace is truncated', () => {
@@ -148,10 +156,19 @@ describe('TraceHeader', () => {
     expect(screen.getByText('Spans').parentElement!).toHaveTextContent('3');
   });
 
-  it('shows no bucket when the API returns no rows', async () => {
+  it('shows no rank row for 9 samples', async () => {
+    getSpanRank.mockResolvedValue({ below: 3, equal: 1, total: 9 });
     setup(fixture());
-    await waitFor(() => expect(getOperations).toHaveBeenCalled());
-    await Promise.resolve();
+    await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText('vs same operation')).toBeNull();
+  });
+
+  it('shows no rank row when the request fails', async () => {
+    getSpanRank.mockRejectedValue(new Error('boom'));
+    setup(fixture());
+    await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByText('vs same operation')).toBeNull();
   });
 

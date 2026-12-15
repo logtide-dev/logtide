@@ -24,7 +24,7 @@
   import TraceStatsTab from './TraceStatsTab.svelte';
   import SpanDetailPanel from './SpanDetailPanel.svelte';
   import { createTraceViewState, type TraceViewMode } from './trace-view-state.svelte';
-  import { createOperationBuckets } from './operation-bucket.svelte';
+  import { createSpanRanks } from './span-rank.svelte';
   import { createLatest } from '$lib/utils/latest';
   import { readTraceListState } from '$lib/utils/trace-filters';
   import { traceDetailUrl, traceLogsUrl } from '$lib/utils/trace-links';
@@ -96,11 +96,11 @@
     if (projectId) void serviceColors.ensure(projectId);
   });
 
-  // The "vs same operation" cache is keyed by service and operation only, so a new trace gets a new helper.
-  const buckets = $derived.by(() => {
+  // The "vs same operation" rank cache lives per trace and project.
+  const ranks = $derived.by(() => {
     void traceId;
     void projectId;
-    return createOperationBuckets(
+    return createSpanRanks(
       () => projectId,
       () => trace?.start_time ?? '',
     );
@@ -436,7 +436,7 @@
           {projectId}
           {errorGroups}
           {dock}
-          {buckets}
+          {ranks}
           onClose={() => vs.select(null)}
           onFilterTraces={embedded && !onFilterTraces ? undefined : filterTraces}
         />
@@ -444,7 +444,7 @@
     {/snippet}
 
     <div class={embedded ? 'overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
-      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {buckets} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
 
       <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">

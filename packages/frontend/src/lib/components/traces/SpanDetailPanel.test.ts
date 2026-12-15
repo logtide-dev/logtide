@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { getSpanLogs, getOperations, warning } = vi.hoisted(() => ({
+const { getSpanLogs, getSpanRank, warning } = vi.hoisted(() => ({
   getSpanLogs: vi.fn(),
-  getOperations: vi.fn(),
+  getSpanRank: vi.fn(),
   warning: vi.fn(),
 }));
-vi.mock('$lib/api/traces', () => ({ tracesAPI: { getSpanLogs, getOperations } }));
+vi.mock('$lib/api/traces', () => ({ tracesAPI: { getSpanLogs, getSpanRank } }));
 vi.mock('$lib/stores/toast', () => ({ toastStore: { warning, info: vi.fn(), error: vi.fn(), success: vi.fn() } }));
 
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
@@ -101,8 +101,8 @@ async function openTab(name: RegExp | string) {
 beforeEach(() => {
   getSpanLogs.mockReset();
   getSpanLogs.mockResolvedValue([]);
-  getOperations.mockReset();
-  getOperations.mockResolvedValue([]);
+  getSpanRank.mockReset();
+  getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
   warning.mockReset();
   try {
     localStorage.clear();
@@ -127,12 +127,44 @@ describe('SpanDetailPanel header', () => {
     expect(screen.getByText(/server/i)).toBeInTheDocument();
   });
 
-  it('compares the duration with the same operation', async () => {
-    getOperations.mockResolvedValue([
-      { service: 'api', operation: 'GET /a', count: 50, p50Ms: 100, p95Ms: 200, p99Ms: 300 },
-    ]);
+  it('shows the exact rank among the same operation', async () => {
+    getSpanRank.mockResolvedValue({ below: 1100, equal: 20, total: 1240 });
     setup();
-    await waitFor(() => expect(screen.getByTestId('fact-bucket').textContent).toContain('very slow'));
+    await waitFor(() => expect(screen.getByTestId('fact-rank').textContent).toContain('p89 of 1,240 in the last hour'));
+    expect(getSpanRank).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', service: 'api', operation: 'GET /a', durationMs: 1000 }),
+    );
+  });
+
+  it('marks a slow rank with the warning tone', async () => {
+    getSpanRank.mockResolvedValue({ below: 1200, equal: 10, total: 1240 });
+    setup();
+    await waitFor(() => expect(screen.getByTestId('fact-rank')).toBeInTheDocument());
+    expect(screen.getByTestId('fact-rank').querySelector('b')!.className).toContain('text-warning-text');
+  });
+
+  it('shows no rank for 9 samples', async () => {
+    getSpanRank.mockResolvedValue({ below: 3, equal: 1, total: 9 });
+    setup();
+    await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId('fact-rank')).toBeNull();
+  });
+
+  it('shows no rank when the request fails', async () => {
+    getSpanRank.mockRejectedValue(new Error('boom'));
+    setup();
+    await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId('fact-rank')).toBeNull();
+  });
+
+  it('uses the rank helper of the page when given one', () => {
+    const rankFor = vi.fn(() => ({ text: 'p50 of 20 in the last hour', slow: false }));
+    setup({}, { ranks: { rankFor } });
+    expect(screen.getByTestId('fact-rank').textContent).toContain('p50 of 20');
+    expect(rankFor).toHaveBeenCalledWith('api', 'GET /a', 1000);
+    expect(getSpanRank).not.toHaveBeenCalled();
   });
 
   it('close button calls onClose and so does Escape', async () => {

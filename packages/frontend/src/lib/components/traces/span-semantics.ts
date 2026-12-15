@@ -142,13 +142,3 @@ export function genAiSummary(attrs: Record<string, unknown> | null): GenAiSummar
   add('Finish reason', 'gen_ai.response.finish_reasons');
   return { rows };
 }
-
-export function operationBucket(
-  durationMs: number,
-  p: { p50: number; p95: number; p99: number }
-): 'typical' | 'above median' | 'slow' | 'very slow' {
-  if (durationMs < p.p50) return 'typical';
-  if (durationMs < p.p95) return 'above median';
-  if (durationMs < p.p99) return 'slow';
-  return 'very slow';
-}

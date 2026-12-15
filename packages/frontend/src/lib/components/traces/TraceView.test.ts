@@ -16,7 +16,7 @@ vi.mock('$lib/api/traces', () => ({
     getTraceSpans: vi.fn(),
     getErrorGroupsByTrace: vi.fn(),
     getSpanLogs: vi.fn(),
-    getOperations: vi.fn(),
+    getSpanRank: vi.fn(),
   },
 }));
 
@@ -101,8 +101,8 @@ beforeEach(() => {
   api.getTraceSpans.mockReset();
   api.getErrorGroupsByTrace.mockReset();
   api.getErrorGroupsByTrace.mockResolvedValue([]);
-  api.getOperations.mockReset();
-  api.getOperations.mockResolvedValue([]);
+  api.getSpanRank.mockReset();
+  api.getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
   try {
     localStorage.clear();
     sessionStorage.clear();
@@ -312,14 +312,14 @@ describe('TraceView', () => {
     expect(copied.searchParams.get('view')).toBe('flame');
   });
 
-  it('fetches the "vs same operation" row of the root once for the header and the panel', async () => {
+  it('fetches the rank of the root once for the header and the panel', async () => {
     at('?project=p1&span=s-t1');
     mockTrace('t1', 'checkout');
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
-    await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
+    await waitFor(() => expect(api.getSpanRank).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
-    expect(api.getOperations).toHaveBeenCalledTimes(1);
+    expect(api.getSpanRank).toHaveBeenCalledTimes(1);
   });
 
   it('docks the panel at the bottom when that preference is stored', async () => {
