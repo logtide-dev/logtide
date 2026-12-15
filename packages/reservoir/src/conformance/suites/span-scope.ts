@@ -88,5 +88,19 @@ export function describeSpanScopeConformance(ctx: ConformanceContext): void {
       const limited = await ctx.subject().getSpansByTraceId('sc06', p, { limit: 2 });
       expect(limited.map((s) => s.spanId)).toEqual(['c1', 'c2']);
     });
+
+    it('SC07 an empty scope name or version reads back undefined', async () => {
+      const p = project(7);
+      const result = await ctx.subject().ingestSpans([
+        span(p, 'sc07', 'sc07-a', { scopeName: '', scopeVersion: '' }),
+        span(p, 'sc07', 'sc07-b', { scopeName: 'otel-pg', scopeVersion: '', startTime: at(30), endTime: at(40), durationMs: 10, time: at(30) }),
+      ]);
+      expect(result.failed).toBe(0);
+      const spans = await ctx.subject().getSpansByTraceId('sc07', p);
+      expect(spans.map((s) => ({ spanId: s.spanId, ...scopeOf(s) }))).toEqual([
+        { spanId: 'sc07-a', scopeName: undefined, scopeVersion: undefined },
+        { spanId: 'sc07-b', scopeName: 'otel-pg', scopeVersion: undefined },
+      ]);
+    });
   });
 }

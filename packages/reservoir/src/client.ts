@@ -80,6 +80,15 @@ import {
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
 
+/** An empty scope name or version is no scope: every engine stores and reads it back as undefined. */
+function withoutEmptyScope(span: SpanRecord): SpanRecord {
+  if (span.scopeName !== '' && span.scopeVersion !== '') return span;
+  const out = { ...span };
+  if (out.scopeName === '') delete out.scopeName;
+  if (out.scopeVersion === '') delete out.scopeVersion;
+  return out;
+}
+
 /** Removes the client-only `matchNothing` flag before params reach an engine. */
 function forEngine<T extends { matchNothing?: boolean }>(params: T): T {
   if (!('matchNothing' in params)) return params;
@@ -275,7 +284,7 @@ export class Reservoir implements IReservoir {
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
     this.ensureInitialized();
-    return this.engine.ingestSpans(spans);
+    return this.engine.ingestSpans(spans.map(withoutEmptyScope));
   }
 
   async upsertTrace(trace: TraceRecord): Promise<void> {
@@ -301,6 +310,9 @@ export class Reservoir implements IReservoir {
 
   async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     this.ensureInitialized();
+    if (opts?.limit !== undefined && (!Number.isInteger(opts.limit) || opts.limit < 1)) {
+      throw new RangeError(`limit must be a positive integer, got ${String(opts.limit)}`);
+    }
     return this.engine.getSpansByTraceId(traceId, projectId, opts);
   }
 

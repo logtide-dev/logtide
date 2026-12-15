@@ -415,3 +415,43 @@ describe('1.6 contract', () => {
     await expect((new Reservoir('timescale', config) as any)[m]({})).rejects.toThrow('Reservoir not initialized');
   });
 });
+
+describe('span trace reads and writes', () => {
+  function ready(engine: Record<string, unknown>) {
+    const r = new Reservoir('timescale', config) as any;
+    r.initialized = true;
+    r.engine = engine;
+    return r as Reservoir;
+  }
+
+  it('rejects a getSpansByTraceId limit that is not a positive integer, before the engine', async () => {
+    const engine = { getSpansByTraceId: vi.fn().mockResolvedValue([]) };
+    const r = ready(engine);
+    for (const limit of [0, -1, 1.5, Number.NaN]) {
+      await expect(r.getSpansByTraceId('t', 'p', { limit })).rejects.toThrow(RangeError);
+    }
+    expect(engine.getSpansByTraceId).not.toHaveBeenCalled();
+    await r.getSpansByTraceId('t', 'p', { limit: 1 });
+    await r.getSpansByTraceId('t', 'p');
+    expect(engine.getSpansByTraceId).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes an empty scope name or version as no scope, without touching the caller spans', async () => {
+    const engine = { ingestSpans: vi.fn().mockResolvedValue({ ingested: 2, failed: 0 }) };
+    const base = {
+      time: new Date(0), traceId: 't', projectId: 'p', serviceName: 's', operationName: 'o',
+      startTime: new Date(0), endTime: new Date(1), durationMs: 1,
+    };
+    const spans = [
+      { ...base, spanId: 'a', scopeName: '', scopeVersion: '' },
+      { ...base, spanId: 'b', scopeName: 'otel-pg', scopeVersion: '' },
+    ];
+    await ready(engine).ingestSpans(spans);
+    const sent = engine.ingestSpans.mock.calls[0][0];
+    expect(sent[0]).not.toHaveProperty('scopeName');
+    expect(sent[0]).not.toHaveProperty('scopeVersion');
+    expect(sent[1].scopeName).toBe('otel-pg');
+    expect(sent[1]).not.toHaveProperty('scopeVersion');
+    expect(spans[0].scopeName).toBe('');
+  });
+});
