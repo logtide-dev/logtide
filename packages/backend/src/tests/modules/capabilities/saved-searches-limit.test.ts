@@ -135,7 +135,7 @@ describe('saved_searches.max_per_org enforcement', () => {
         name: 'A view',
         visibility: 'private',
         kind: 'traces',
-        state: JSON.stringify({ service: 'api' }),
+        state: JSON.stringify({ services: ['api'] }),
       })
       .execute();
 

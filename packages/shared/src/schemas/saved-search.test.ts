@@ -223,7 +223,7 @@ describe('saved search kind', () => {
       organizationId: UUID_A,
       name: 'slow checkout',
       kind: 'traces',
-      state: { service: 'checkout', status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'operations' },
+      state: { services: ['checkout', 'cart'], status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'operations' },
     });
     expect(result.success).toBe(true);
     if (result.success) expect(result.data.kind).toBe('traces');
@@ -244,7 +244,7 @@ describe('saved search kind', () => {
       organizationId: UUID_A,
       name: 'x',
       kind: 'logs',
-      state: { service: 'checkout' },
+      state: { services: ['checkout'] },
     });
     expect(result.success).toBe(false);
   });
@@ -298,7 +298,10 @@ describe('traceViewStateSchema', () => {
   });
 
   it('limits string lengths', () => {
-    expect(traceViewStateSchema.safeParse({ service: '' }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ services: [''] }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ services: Array.from({ length: 21 }, (_, i) => `s${i}`) }).success).toBe(false);
+    expect(traceViewStateSchema.safeParse({ services: Array.from({ length: 20 }, (_, i) => `s${i}`) }).success).toBe(true);
+    expect(traceViewStateSchema.safeParse({ service: 'a' }).success).toBe(false);
     expect(traceViewStateSchema.safeParse({ operation: 'o'.repeat(501) }).success).toBe(false);
     expect(traceViewStateSchema.safeParse({ attr: 'a'.repeat(4096) }).success).toBe(true);
     expect(traceViewStateSchema.safeParse({ attr: 'a'.repeat(4097) }).success).toBe(false);
@@ -308,11 +311,11 @@ describe('traceViewStateSchema', () => {
 describe('parseSavedStateForKind', () => {
   it('parses by kind', () => {
     expect(parseSavedStateForKind('logs', { q: '', projectIds: [] })).toEqual({ q: '', projectIds: [] });
-    expect(parseSavedStateForKind('traces', { service: 'a' })).toEqual({ service: 'a' });
+    expect(parseSavedStateForKind('traces', { services: ['a'] })).toEqual({ services: ['a'] });
   });
 
   it('throws a ZodError on a mismatched state', () => {
     expect(() => parseSavedStateForKind('traces', { q: '', projectIds: [] })).toThrow();
-    expect(() => parseSavedStateForKind('logs', { service: 'a' })).toThrow();
+    expect(() => parseSavedStateForKind('logs', { services: ['a'] })).toThrow();
   });
 });

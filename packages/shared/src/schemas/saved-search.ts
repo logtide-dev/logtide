@@ -21,6 +21,7 @@ export const savedSearchKindSchema = z.enum(SAVED_SEARCH_KINDS);
 export const TRACE_VIEW_TABS = ['traces', 'operations', 'map'] as const;
 export const SAVED_TRACE_VIEW_ATTR_MAX_LENGTH = 4096;
 export const SAVED_TRACE_VIEW_TEXT_MAX_LENGTH = 500;
+export const SAVED_TRACE_VIEW_MAX_SERVICES = 20;
 
 /** range XOR from + to, from before to. Shared by the logs and the trace view state. */
 function refineTimeWindow(
@@ -70,7 +71,8 @@ const traceViewText = z.string().min(1).max(SAVED_TRACE_VIEW_TEXT_MAX_LENGTH);
 /** The trace list filters, sort and tab a saved trace view reopens. */
 export const traceViewStateSchema = z
   .object({
-    service: traceViewText.optional(),
+    /** Root services the list is filtered to. An empty list means no filter. */
+    services: z.array(traceViewText).max(SAVED_TRACE_VIEW_MAX_SERVICES).optional(),
     operation: traceViewText.optional(),
     rootOperation: traceViewText.optional(),
     status: z.enum(['errors', 'ok']).optional(),

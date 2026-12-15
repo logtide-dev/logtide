@@ -136,10 +136,10 @@ export class SavedSearchesService {
     return Number(row?.count ?? 0);
   }
 
-  /** The kind of a row of the organization, null when missing or (with a userId) not visible to that user. */
-  async findKind(id: string, organizationId: string, userId?: string): Promise<SavedSearchKind | null> {
+  /** The kind of a row of the organization, null when missing or not visible to that user. */
+  async findKind(id: string, organizationId: string, userId: string): Promise<SavedSearchKind | null> {
     const row = await this.findRow(id, organizationId);
-    if (!row || (userId !== undefined && !isVisibleTo(row, userId))) return null;
+    if (!row || !isVisibleTo(row, userId)) return null;
     return row.kind;
   }
 

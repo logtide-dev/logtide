@@ -28,7 +28,7 @@ describe('viewStateFromPage', () => {
     );
     const state = viewStateFromPage(parseTraceFilters(url), preset);
     expect(state).toEqual({
-      service: 'checkout',
+      services: ['checkout'],
       rootOperation: 'POST /pay',
       operation: 'db',
       status: 'errors',
@@ -51,7 +51,7 @@ describe('viewStateFromPage', () => {
 
 describe('applyViewState', () => {
   it('round trips what viewStateFromPage stored', () => {
-    const url = new URL('http://x/?service=a&status=ok&sortBy=duration&tab=map&minDuration=5');
+    const url = new URL('http://x/?service=a&service=b&status=ok&sortBy=duration&tab=map&minDuration=5');
     const filters = parseTraceFilters(url);
     const state = viewStateFromPage(filters, preset);
     const applied = applyViewState(state);
@@ -60,8 +60,14 @@ describe('applyViewState', () => {
     expect(viewStateFromPage(next as typeof filters, applied.range ?? preset)).toEqual(state);
   });
 
+  it('keeps every selected service', () => {
+    const state = viewStateFromPage(parseTraceFilters(new URL('http://x/?service=a&service=b')), preset);
+    expect(state.services).toEqual(['a', 'b']);
+    expect(applyViewState(state).filters.services).toEqual(['a', 'b']);
+  });
+
   it('resets filters the view does not carry', () => {
-    const { filters, range } = applyViewState({ service: 'a' });
+    const { filters, range } = applyViewState({ services: ['a'] });
     expect(filters).toMatchObject({
       services: ['a'],
       operation: undefined,
@@ -90,14 +96,25 @@ describe('applyViewState', () => {
 });
 
 describe('isViewEdited', () => {
-  const saved: TraceViewState = { service: 'a', sortBy: 'duration', range: '24h' };
+  const saved: TraceViewState = { services: ['a'], sortBy: 'duration', range: '24h' };
 
   it('is false for the same state in another key order', () => {
-    expect(isViewEdited(saved, { range: '24h', sortBy: 'duration', service: 'a' })).toBe(false);
+    expect(isViewEdited(saved, { range: '24h', sortBy: 'duration', services: ['a'] })).toBe(false);
   });
 
   it('treats undefined as missing', () => {
     expect(isViewEdited(saved, { ...saved, status: undefined })).toBe(false);
+  });
+
+  it('ignores service order and an empty service list', () => {
+    expect(isViewEdited({ services: ['a', 'b'] }, { services: ['b', 'a'] })).toBe(false);
+    expect(isViewEdited({ range: '24h' }, { services: [], range: '24h' })).toBe(false);
+  });
+
+  it('is true when a service is added or removed', () => {
+    expect(isViewEdited({ services: ['a', 'b'] }, { services: ['a'] })).toBe(true);
+    expect(isViewEdited({ services: ['a'] }, { services: ['a', 'b'] })).toBe(true);
+    expect(isViewEdited({ services: ['a'] }, {})).toBe(true);
   });
 
   it('treats default sort and tab as missing', () => {

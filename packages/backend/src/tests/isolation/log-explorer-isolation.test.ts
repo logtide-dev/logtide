@@ -209,7 +209,7 @@ describe('Tenant isolation - log explorer API', () => {
       const created = await request(app.server)
         .post('/api/v1/saved-searches')
         .set('Authorization', `Bearer ${aToken}`)
-        .send({ organizationId: t.orgA.id, name: 'A view', visibility: 'organization', kind: 'traces', state: { service: 'api' } });
+        .send({ organizationId: t.orgA.id, name: 'A view', visibility: 'organization', kind: 'traces', state: { services: ['api'] } });
       expect(created.status).toBe(201);
       const id = created.body.savedSearch.id as string;
 
@@ -224,7 +224,7 @@ describe('Tenant isolation - log explorer API', () => {
         .patch(`/api/v1/saved-searches/${id}`)
         .query({ organizationId: t.orgB.id })
         .set('Authorization', `Bearer ${bToken}`)
-        .send({ state: { service: 'taken' } });
+        .send({ state: { services: ['taken'] } });
       expect(patch.status).toBe(404);
       const del = await request(app.server)
         .delete(`/api/v1/saved-searches/${id}`)

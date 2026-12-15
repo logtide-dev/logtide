@@ -12,8 +12,7 @@ import {
 /** The page state a view stores. Defaults are left out so equal pages give equal states. */
 export function viewStateFromPage(filters: TraceUrlFilters, range: TimeRangeValue): TraceViewState {
   const state: TraceViewState = {};
-  // A view holds one service; a page with several keeps the first.
-  if (filters.services.length > 0) state.service = filters.services[0];
+  if (filters.services.length > 0) state.services = [...filters.services];
   if (filters.operation !== undefined) state.operation = filters.operation;
   if (filters.rootOperation !== undefined) state.rootOperation = filters.rootOperation;
   if (filters.status !== undefined) state.status = filters.status;
@@ -40,7 +39,7 @@ export function applyViewState(state: TraceViewState): {
   range: TimeRangeValue | null;
 } {
   const filters: Partial<TraceUrlFilters> = {
-    services: state.service !== undefined ? [state.service] : [],
+    services: state.services ?? [],
     operation: state.operation,
     rootOperation: state.rootOperation,
     status: state.status,
@@ -65,6 +64,11 @@ function normalize(state: TraceViewState): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(state)) {
     if (value === undefined) continue;
+    // Service order does not matter and an empty list is no filter.
+    if (key === 'services') {
+      if ((value as string[]).length > 0) out[key] = [...(value as string[])].sort().join('\u0000');
+      continue;
+    }
     if (key === 'sortBy' && value === DEFAULT_TRACE_SORT_BY) continue;
     if (key === 'sortOrder' && value === DEFAULT_TRACE_SORT_ORDER) continue;
     if (key === 'tab' && value === 'traces') continue;

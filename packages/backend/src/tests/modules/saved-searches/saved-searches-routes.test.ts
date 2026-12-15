@@ -320,7 +320,7 @@ describe('Saved searches API', () => {
   });
 
   describe('trace views (kind traces)', () => {
-    const viewState = { service: 'checkout', status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'traces' };
+    const viewState = { services: ['checkout', 'cart'], status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'traces' };
 
     async function createView(actor: Actor, name: string, visibility: 'private' | 'organization' = 'private') {
       const res = await as(actor).create({ name, visibility, kind: 'traces', state: viewState });
@@ -417,14 +417,20 @@ describe('Saved searches API', () => {
       const bad = await as(memberA).patch(view.id, { state: baseState });
       expect(bad.status).toBe(400);
 
-      const ok = await as(memberA).patch(view.id, { state: { service: 'api' } });
+      const ok = await as(memberA).patch(view.id, { state: { services: ['api'] } });
       expect(ok.status).toBe(200);
       expect(ok.body.savedSearch.kind).toBe('traces');
-      expect(ok.body.savedSearch.state).toEqual({ service: 'api' });
+      expect(ok.body.savedSearch.state).toEqual({ services: ['api'] });
 
       const log = await createAs(memberA, 'Log');
-      const badLog = await as(memberA).patch(log.id, { state: { service: 'api' } });
+      const badLog = await as(memberA).patch(log.id, { state: { services: ['api'] } });
       expect(badLog.status).toBe(400);
+    });
+
+    it("returns 404 when a member patches another member's private view", async () => {
+      const view = await createView(memberA, 'A private view');
+      const res = await as(memberB).patch(view.id, { state: { services: ['api'] } });
+      expect(res.status).toBe(404);
     });
 
     it('rejects a bad attr on patch with position', async () => {

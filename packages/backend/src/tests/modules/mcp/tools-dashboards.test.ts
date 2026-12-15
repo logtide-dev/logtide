@@ -314,7 +314,7 @@ describe('MCP dashboard and saved search tools', () => {
           name: 'Trace view ' + visibility,
           visibility,
           kind: 'traces',
-          state: JSON.stringify({ service: 'checkout' }),
+          state: JSON.stringify({ services: ['checkout'] }),
         } as never)
         .execute();
     }

@@ -142,7 +142,7 @@ const view: SavedTraceView = {
   id: 'v1',
   name: 'Slow checkout',
   kind: 'traces',
-  state: { service: 'checkout', sortBy: 'duration', range: '24h' },
+  state: { services: ['checkout'], sortBy: 'duration', range: '24h' },
 };
 
 describe('savedSearchesAPI logs list', () => {
@@ -186,14 +186,14 @@ describe('savedSearchesAPI trace views', () => {
   });
 
   it('updateView patches the given fields only', async () => {
-    respond({ savedSearch: { ...view, state: { service: 'cart' } } });
-    const res = await savedSearchesAPI.updateView('v1', 'org-1', { state: { service: 'cart' } });
+    respond({ savedSearch: { ...view, state: { services: ['cart'] } } });
+    const res = await savedSearchesAPI.updateView('v1', 'org-1', { state: { services: ['cart'] } });
     const { url, init, body } = last();
     expect(url.pathname).toBe('/api/v1/saved-searches/v1');
     expect(url.searchParams.get('organizationId')).toBe('org-1');
     expect(init.method).toBe('PATCH');
-    expect(body).toEqual({ state: { service: 'cart' } });
-    expect(res.state).toEqual({ service: 'cart' });
+    expect(body).toEqual({ state: { services: ['cart'] } });
+    expect(res.state).toEqual({ services: ['cart'] });
   });
 
   it('surfaces the capability message of a denied create', async () => {
