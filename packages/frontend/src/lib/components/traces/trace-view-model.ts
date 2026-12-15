@@ -40,6 +40,8 @@ export function applyViewState(state: TraceViewState): {
 } {
   const filters: Partial<TraceUrlFilters> = {
     services: state.services ?? [],
+    // Not part of a view, but a leftover scope would narrow the numbers next to it.
+    opService: undefined,
     operation: state.operation,
     rootOperation: state.rootOperation,
     status: state.status,

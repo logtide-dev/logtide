@@ -200,7 +200,7 @@
           {/if}
 
           <div class="flex flex-col gap-2">
-            <Button class="w-full" onclick={() => onViewTraces(selectedNode.name)}>View traces</Button>
+            <Button class="w-full" onclick={() => onViewTraces(selectedNode.name)}>View operations</Button>
             <Button variant="outline" class="w-full" href={serviceLogsUrl(selectedNode.name, projectId, range)}>
               View logs
             </Button>

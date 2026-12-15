@@ -63,13 +63,13 @@ beforeEach(() => {
 });
 
 describe('ServiceMapPanel', () => {
-  it('node click shows View logs, View errors and View traces', async () => {
+  it('node click shows View logs, View errors and View operations', async () => {
     const onViewTraces = vi.fn();
     render(ServiceMapPanel, props({ onViewTraces }));
     await clickNode('checkout api');
     expect(await screen.findByRole('link', { name: 'View logs' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View errors' })).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('button', { name: 'View traces' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'View operations' }));
     expect(onViewTraces).toHaveBeenCalledWith('checkout api');
     expect(screen.getByText('Unhealthy')).toBeInTheDocument();
   });

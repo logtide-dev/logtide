@@ -283,8 +283,10 @@ describe('TracesAPI', () => {
   describe('createTracesEventSource', () => {
     class FakeEventSource {
       static url = '';
-      constructor(url: string) {
+      static init: EventSourceInit | undefined;
+      constructor(url: string, init?: EventSourceInit) {
         FakeEventSource.url = url;
+        FakeEventSource.init = init;
       }
     }
 
@@ -314,6 +316,12 @@ describe('TracesAPI', () => {
       expect(p.get('operationExact')).toBe('GET /a b');
       expect(p.get('error')).toBe('true');
       expect(p.get('ticket')).toBe('ticket');
+    });
+
+    // The stream answers with a wildcard origin, which browsers refuse for a credentialed request.
+    it('authenticates with the ticket only, without credentials', async () => {
+      await api.createTracesEventSource({ projectId: 'p1' });
+      expect(FakeEventSource.init?.withCredentials ?? false).toBe(false);
     });
 
     it('sends only the project when nothing else is set', async () => {

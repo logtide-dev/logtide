@@ -472,5 +472,6 @@ test.describe('Traces Journey', () => {
     await expect(page).toHaveURL(/operation=POST/, { timeout: 15000 });
     await expect(page).toHaveURL(/sortBy=duration/);
     await expect(page.getByRole('tab', { name: /^Traces/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('[data-trace-row]').first()).toBeVisible({ timeout: 15000 });
   });
 });

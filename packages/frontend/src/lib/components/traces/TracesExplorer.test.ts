@@ -1208,6 +1208,18 @@ describe('TracesExplorer stats line', () => {
     expect(await screen.findByRole('tab', { name: 'Traces 43' })).toBeInTheDocument();
   });
 
+  it('with a status filter counts only that status and leaves spans and p95 out', async () => {
+    setPageUrl('?project=p1&range=24h&status=errors');
+    api.getTraces.mockResolvedValue({ traces: [trace('t1')], total: 3 });
+    render(TracesExplorer);
+    const line = await screen.findByTestId('traces-stats');
+    await waitFor(() => expect(line).toHaveTextContent('3 traces'));
+    expect(line).not.toHaveTextContent('43 traces');
+    expect(line).toHaveTextContent('100.0% errors');
+    expect(line).not.toHaveTextContent('spans');
+    expect(line).not.toHaveTextContent('p95');
+  });
+
   it('shows spans and p95 again without a service filter', async () => {
     api.getTraces.mockResolvedValue({ traces: [trace('t1')], total: 43 });
     render(TracesExplorer);
@@ -1237,7 +1249,7 @@ describe('TracesExplorer service map and operations click-through', () => {
 
   const nodeClick = () => charts.find((c) => c.handlers.click)!.handlers.click;
 
-  it('View traces on the map opens the Operations tab scoped to that service, with no root service filter', async () => {
+  it('View operations on the map opens the Operations tab scoped to that service, with no root service filter', async () => {
     setPageUrl('?project=p1&range=24h&tab=map');
     api.getServiceMap.mockResolvedValue({
       nodes: [{ id: '1', name: 'payments-worker', callCount: 10, errorRate: 0, avgLatencyMs: 12, p95LatencyMs: 30, totalCalls: 10 }],
@@ -1246,7 +1258,7 @@ describe('TracesExplorer service map and operations click-through', () => {
     render(TracesExplorer);
     await waitFor(() => expect(charts.some((c) => c.handlers.click)).toBe(true));
     nodeClick()({ dataType: 'node', name: 'payments-worker' });
-    await fireEvent.click(await screen.findByRole('button', { name: 'View traces' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'View operations' }));
     const url = lastGotoUrl();
     expect(url.searchParams.get('tab')).toBe('operations');
     expect(url.searchParams.get('opService')).toBe('payments-worker');
@@ -1258,6 +1270,15 @@ describe('TracesExplorer service map and operations click-through', () => {
       expect(api.getStats).toHaveBeenCalledWith('p1', expect.any(String), expect.any(String), expect.objectContaining({ service: 'payments-worker' })),
     );
     await waitFor(() => expect(api.getTraces).not.toHaveBeenCalledWith(expect.objectContaining({ rootService: expect.anything() })));
+  });
+
+  it('opService in the URL of the Traces tab does not scope the stats or the histogram', async () => {
+    setPageUrl('?project=p1&range=24h&tab=traces&opService=payments-worker');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.getStats).toHaveBeenCalled());
+    await waitFor(() => expect(api.getLatencyHistogram).toHaveBeenCalled());
+    for (const call of api.getStats.mock.calls) expect(call[3]?.service).toBeUndefined();
+    for (const call of api.getLatencyHistogram.mock.calls) expect(JSON.stringify(call)).not.toContain('payments-worker');
   });
 
   it('opService never reaches the list, facets or volume', async () => {

@@ -490,7 +490,8 @@ export class TracesAPI {
     const ticket = await requestStreamTicket(this.getToken());
     params.append('ticket', ticket);
     const url = `${getApiBaseUrl()}/traces/stream?${params.toString()}`;
-    return new EventSource(url, { withCredentials: true });
+    // The ticket authenticates the request. No credentials: the stream answers with a wildcard origin.
+    return new EventSource(url);
   }
 
   async getServiceMap(projectId: string, from?: string, to?: string): Promise<EnrichedServiceDependencies> {

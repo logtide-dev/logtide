@@ -162,7 +162,7 @@
   // (`opService`, set by the service map) or, failing that, from a single rail service; with several rail
   // services selected they stay project wide.
   const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
-  const scopeService = $derived(filters.opService ?? singleService);
+  const scopeService = $derived((filters.tab === 'operations' ? filters.opService : undefined) ?? singleService);
   const multiService = $derived(filters.services.length > 1 && !filters.opService);
   const liveBlocked = $derived(
     !!filters.operation ||
@@ -1204,15 +1204,28 @@
   const pct = (rate: number) => `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
 
   // The trace count and the error rate come from the facets, which carry the same filters as the list.
-  // The stats endpoint counts by the first span's service, so with a service filter on the Traces tab its
-  // spans and p95 would describe another set and are left out. The other tabs fetch no facets and show
+  // The stats endpoint counts by the first span's service, and it ignores the status, duration,
+  // root operation and attribute filters, so with any of those on the Traces tab its spans and p95 would
+  // describe another set and are left out. The other tabs fetch no facets and show
   // the stats endpoint as it is.
   const facetTotals = $derived.by(() => {
     if (!isTracesTab || !facets) return null;
-    const total = facets.status.error + facets.status.ok;
-    return { traces: total, errorRate: total > 0 ? facets.status.error / total : 0 };
+    // The status facet ignores the status filter itself, so a status filter picks its own count.
+    const error = filters.status === 'ok' ? 0 : facets.status.error;
+    const ok = filters.status === 'errors' ? 0 : facets.status.ok;
+    const total = error + ok;
+    return { traces: total, errorRate: total > 0 ? error / total : 0 };
   });
-  const statsSameSet = $derived(!isTracesTab || filters.services.length === 0);
+  const statsSameSet = $derived(
+    !isTracesTab ||
+      (filters.services.length === 0 &&
+        filters.status !== 'errors' &&
+        filters.status !== 'ok' &&
+        filters.minDuration === undefined &&
+        filters.maxDuration === undefined &&
+        !filters.rootOperation &&
+        !filters.attr),
+  );
   const statsLine = $derived.by(() => {
     const fromStats = stats && statsSameSet && !(isTracesTab && facetsLoading) ? stats : null;
     const traces = facetTotals?.traces ?? fromStats?.total_traces ?? null;
