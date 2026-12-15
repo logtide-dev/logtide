@@ -1043,7 +1043,7 @@ export class MongoDBEngine extends StorageEngine {
     const run = (facet: TraceFacetKind) => {
       const scope = scopes[facet];
       const col = traceBaseCollection(scope) === 'spans' ? this.spansCol() : this.tracesCol();
-      return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), allowDiskUse: true }).toArray();
+      return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true }).toArray();
     };
     const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
     const values = (rows: Document[]) => rows.map((r) => ({ value: String(r._id), count: toNumber(r.n) }));
@@ -1060,7 +1060,7 @@ export class MongoDBEngine extends StorageEngine {
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
     const col = traceBaseCollection(normalized) === 'spans' ? this.spansCol() : this.tracesCol();
-    const rows = await col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), allowDiskUse: true }).toArray();
+    const rows = await col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true }).toArray();
     return rows.map((r) => ({ time: new Date(toNumber(r._id)), total: toNumber(r.n), errors: toNumber(r.e) }));
   }
 

@@ -51,4 +51,19 @@ describe('MongoDB analytics time limit', () => {
     await runAnalytics(engine);
     for (const c of calls) expect(c.options).not.toHaveProperty('maxTimeMS');
   });
+  it('trace facets and trace volume carry the same limit', async () => {
+    const { engine, calls } = engineWith();
+    await engine.getTraceFacets({ ...scope });
+    await engine.getTraceVolume({ ...scope, bucketSeconds: 3600 });
+    // three facet pipelines, one volume pipeline
+    expect(calls.map((c) => c.kind)).toEqual(['aggregate', 'aggregate', 'aggregate', 'aggregate']);
+    for (const c of calls) expect(c.options?.maxTimeMS).toBe(ANALYTICS_TIMEOUT_MS);
+  });
+
+  it('0 disables the limit on trace facets and volume too', async () => {
+    const { engine, calls } = engineWith({ analyticsTimeoutMs: 0 });
+    await engine.getTraceFacets({ ...scope });
+    await engine.getTraceVolume({ ...scope, bucketSeconds: 3600 });
+    for (const c of calls) expect(c.options).not.toHaveProperty('maxTimeMS');
+  });
 });
