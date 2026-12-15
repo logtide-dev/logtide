@@ -38,7 +38,7 @@ function pick(attrs: Record<string, unknown>, ...keys: string[]): unknown {
   return undefined;
 }
 
-function methodTone(method: string): BadgeTone {
+export function methodTone(method: string): BadgeTone {
   switch (method.toUpperCase()) {
     case 'GET':
       return 'info';
