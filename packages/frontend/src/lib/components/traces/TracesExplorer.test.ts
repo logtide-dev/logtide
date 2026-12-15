@@ -1227,6 +1227,14 @@ describe('TracesExplorer stats line', () => {
 });
 
 describe('TracesExplorer service map and operations click-through', () => {
+  // The map component observes its container; jsdom has no ResizeObserver.
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   const nodeClick = () => charts.find((c) => c.handlers.click)!.handlers.click;
 
   it('View traces on the map opens the Operations tab scoped to that service, with no root service filter', async () => {
