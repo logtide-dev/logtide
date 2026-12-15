@@ -18,7 +18,9 @@
       ? ''
       : view.matches.length === 0
         ? 'No matches'
-        : `${Math.min(view.matchIndex + 1, view.matches.length)} of ${view.matches.length}`
+        : view.matchIndex < 0
+          ? `${view.matches.length.toLocaleString('en-US')} ${view.matches.length === 1 ? 'match' : 'matches'}`
+          : `${Math.min(view.matchIndex + 1, view.matches.length).toLocaleString('en-US')} of ${view.matches.length.toLocaleString('en-US')}`
   );
   const treeView = $derived(view.view !== 'stats');
 

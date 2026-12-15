@@ -77,7 +77,11 @@ export function flattenTree(
 }
 
 // Service colours come from app tokens (tone colours; destructive stays reserved for errors).
-const SERVICE_COLOR_TOKENS = ['--info', '--primary', '--critical', '--success', '--warning'] as const;
+// `--primary` and `--critical` are both violet, so only one of them is in the cycle. Services past
+// the base set reuse the same tokens at 60% opacity, which keeps the first eight distinct.
+const SERVICE_BASE_TOKENS = ['--info', '--warning', '--success', '--primary'] as const;
+const SERVICE_STEP_OPACITY = 0.6;
+const SERVICE_PALETTE_SIZE = SERVICE_BASE_TOKENS.length * 2;
 
 function hashText(text: string): number {
   let h = 2166136261;
@@ -90,18 +94,21 @@ function hashText(text: string): number {
 
 /**
  * Token name (for example `--info`) for a service: its position in the trace's service list
- * picks a token, cycling when there are more services than tokens. A service missing from
+ * picks a token (with a 60% opacity step from the fifth service on), cycling after eight. A service missing from
  * the list falls back to a stable hash. Stable within one trace as long as `services` is.
  */
 export function serviceColorToken(service: string, services: string[]): string {
   const index = services.indexOf(service);
   const slot = index >= 0 ? index : hashText(service);
-  return SERVICE_COLOR_TOKENS[slot % SERVICE_COLOR_TOKENS.length];
+  return SERVICE_BASE_TOKENS[(slot % SERVICE_PALETTE_SIZE) % SERVICE_BASE_TOKENS.length];
 }
 
 /** CSS colour for a service, see `serviceColorToken`. */
 export function serviceColorVar(service: string, services: string[]): string {
-  return `hsl(var(${serviceColorToken(service, services)}))`;
+  const index = services.indexOf(service);
+  const slot = (index >= 0 ? index : hashText(service)) % SERVICE_PALETTE_SIZE;
+  const token = serviceColorToken(service, services);
+  return slot >= SERVICE_BASE_TOKENS.length ? `hsl(var(${token}) / ${SERVICE_STEP_OPACITY})` : `hsl(var(${token}))`;
 }
 
 /**

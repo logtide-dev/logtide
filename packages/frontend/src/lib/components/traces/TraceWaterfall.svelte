@@ -91,6 +91,11 @@
     return view.critical.ids.has(row.node.span_id);
   }
 
+  /** Critical path mode fades every bar that is not on the path. */
+  function isFaded(row: DisplayRow): boolean {
+    return view.criticalPathOn && !isCritical(row);
+  }
+
   function isDim(row: DisplayRow): boolean {
     if (hasQuery) {
       const hit = matchSet.has(row.node.span_id) || (row.merged?.some((m) => matchSet.has(m.span_id)) ?? false);
@@ -158,7 +163,13 @@
     if (!id) return;
     untrack(() => {
       const index = rows.findIndex((r) => r.node.span_id === id || (r.merged?.some((m) => m.span_id === id) ?? false));
-      if (index >= 0) scrollToIndex(index);
+      if (index < 0) return;
+      scrollToIndex(index);
+      // Keyboard focus follows a selection made by next/previous error or match, but only when it is already in the rows.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && scroller?.contains(active) && active.closest('[data-span-row]') && focusedIndex !== index) {
+        void focusIndex(index);
+      }
     });
   });
 
@@ -350,6 +361,7 @@
         {@const geometry = barGeometry(row.start, row.end, win, traceStart)}
         {@const critical = isCritical(row)}
         {@const dim = isDim(row)}
+        {@const faded = isFaded(row)}
         {@const duration = row.end - row.start}
         {@const label = row.merged
           ? `${span.service_name}: ${span.operation_name}, ${row.merged.length} spans, ${formatDuration(duration)}`
@@ -419,16 +431,27 @@
           {/each}
 
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="relative h-full flex-1 cursor-crosshair" onpointerdown={onLanePointerDown}>
+          <div
+            class="relative h-full flex-1 cursor-crosshair {faded ? 'opacity-[0.45]' : ''}"
+            data-faded={faded ? '' : undefined}
+            onpointerdown={onLanePointerDown}
+          >
             {#if geometry.visible}
               <!-- svelte-ignore a11y_no_static_element_interactions -->
               <div
                 data-span-bar
-                class="absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px] {critical ? 'shadow-[0_0_0_1.5px_hsl(var(--foreground)/0.75)]' : ''}"
+                class="absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px]"
                 style="left: {geometry.leftPct}%; width: {geometry.widthPct}%; background: {color}; opacity: 0.45"
                 title="{span.operation_name}: {formatDuration(duration)}"
                 ondblclick={() => zoomToRow(row)}
               ></div>
+              {#if critical}
+                <div
+                  data-span-crit
+                  class="pointer-events-none absolute top-[6px] h-[14px] min-w-[2px] rounded-[3px] shadow-[0_0_0_1.5px_hsl(var(--foreground))]"
+                  style="left: {geometry.leftPct}%; width: {geometry.widthPct}%"
+                ></div>
+              {/if}
               {#if !row.merged}
                 <div
                   data-span-self

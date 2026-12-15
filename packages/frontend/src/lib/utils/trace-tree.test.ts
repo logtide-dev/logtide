@@ -3,6 +3,7 @@ import {
   buildSpanTree,
   flattenTree,
   serviceColorVar,
+  serviceColorToken,
   getSpanLeft,
   getSpanWidth,
   type SpanNode,
@@ -187,10 +188,21 @@ describe('serviceColorVar', () => {
     expect(new Set(services.map((s) => serviceColorVar(s, services))).size).toBe(3);
   });
 
+  it('gives the first eight services distinct colors and keeps one violet', () => {
+    const eight = Array.from({ length: 8 }, (_, i) => `s${i}`);
+    const colors = eight.map((s) => serviceColorVar(s, eight));
+    expect(new Set(colors).size).toBe(8);
+    for (const c of colors) expect(c).toMatch(/^hsl\(var\(--[a-z-]+\)( \/ 0\.6)?\)$/);
+    const tokens = eight.map((s) => serviceColorToken(s, eight));
+    expect(tokens.includes('--primary') && tokens.includes('--critical')).toBe(false);
+    expect(colors.slice(0, 4).every((c) => !c.includes('/'))).toBe(true);
+    expect(colors.slice(4).every((c) => c.includes('/ 0.6'))).toBe(true);
+  });
+
   it('cycles when there are more services than tokens', () => {
     const many = Array.from({ length: 12 }, (_, i) => `svc-${i}`);
     const colors = many.map((s) => serviceColorVar(s, many));
-    expect(colors[0]).toBe(colors[5]);
+    expect(colors[0]).toBe(colors[8]);
     expect(serviceColorVar('unknown', many)).toMatch(/^hsl\(var\(--/);
   });
 });

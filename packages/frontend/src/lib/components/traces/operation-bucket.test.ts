@@ -37,6 +37,14 @@ describe('createOperationBuckets', () => {
     });
   });
 
+  it('returns null when the API only has a row for another operation', async () => {
+    getOperations.mockResolvedValue([{ ...row, operation: 'GET /other' }]);
+    const buckets = createOperationBuckets(() => 'p1', () => START);
+    buckets.bucketFor('api', 'GET /x', 700);
+    await flush();
+    expect(buckets.bucketFor('api', 'GET /x', 700)).toBeNull();
+  });
+
   it('calls the API once for the same pair, even across many calls', async () => {
     getOperations.mockResolvedValue([row]);
     const buckets = createOperationBuckets(() => 'p1', () => START);

@@ -59,6 +59,7 @@
   const PAGE_SIZE = 25;
   const LIVE_LIMIT_KEY = 'logtide_traces_livetail_limit';
   const SHORTCUT_SCOPE = 'traces' as const;
+  const SHORTCUT_IDS = ['traces:focus', 'traces:refresh', 'traces:next', 'traces:prev', 'traces:expand'];
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
@@ -709,7 +710,7 @@
 
   onDestroy(() => {
     stopLiveTail();
-    shortcutsStore.unregisterScope(SHORTCUT_SCOPE);
+    shortcutsStore.unregister(SHORTCUT_IDS);
     unsubAuth();
   });
 

@@ -307,7 +307,8 @@ describe('TraceView', () => {
     const footer = screen.getByTestId('trace-footer');
     expect(footer.textContent).toContain('all shortcuts');
     expect(footer.textContent).toContain('critical path');
-    expect(footer.textContent).toContain('self time');
+    expect(footer.textContent).toContain('solid part: self time');
+    expect(footer.textContent).not.toContain('dark part');
   });
 
   it('an error-group lookup failure does not break the page', async () => {

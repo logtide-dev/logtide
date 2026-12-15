@@ -151,6 +151,29 @@ describe('SpanDetailPanel header', () => {
     expect(props.onClose).not.toHaveBeenCalled();
     input.remove();
   });
+
+  it('Escape already handled by a popup does not close the panel', async () => {
+    const { props } = setup();
+    const ev = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    ev.preventDefault();
+    window.dispatchEvent(ev);
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('Escape inside an open listbox, menu or dialog does not close the panel', async () => {
+    const { props } = setup();
+    for (const role of ['listbox', 'menu', 'dialog']) {
+      const pop = document.createElement('div');
+      pop.setAttribute('role', role);
+      const btn = document.createElement('button');
+      pop.appendChild(btn);
+      document.body.appendChild(pop);
+      btn.focus();
+      await fireEvent.keyDown(btn, { key: 'Escape' });
+      pop.remove();
+    }
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('SpanDetailPanel tabs', () => {

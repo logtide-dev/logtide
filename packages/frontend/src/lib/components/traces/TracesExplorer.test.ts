@@ -134,6 +134,21 @@ beforeEach(() => {
 });
 
 describe('TracesExplorer', () => {
+  it('on destroy removes only its own shortcuts, not the whole traces scope', async () => {
+    const { shortcutsStore } = await import('$lib/stores/shortcuts');
+    const { get } = await import('svelte/store');
+    const { unmount } = render(TracesExplorer);
+    await waitFor(() => expect(screen.getByRole('link', { name: 'GET /t1' })).toBeInTheDocument());
+    shortcutsStore.register([
+      { id: 'trace-detail:other', combo: 'x', label: 'detail', scope: 'traces', category: 'actions', action: () => {} },
+    ]);
+    unmount();
+    const ids = get(shortcutsStore.shortcuts).map((s) => s.id);
+    expect(ids).toContain('trace-detail:other');
+    expect(ids.some((id) => id.startsWith('traces:'))).toBe(false);
+    shortcutsStore.unregister('trace-detail:other');
+  });
+
   it('loads traces, stats, operations and histogram for the scoped project', async () => {
     render(TracesExplorer);
     await waitFor(() => expect(screen.getByRole('link', { name: 'GET /t1' })).toBeInTheDocument());

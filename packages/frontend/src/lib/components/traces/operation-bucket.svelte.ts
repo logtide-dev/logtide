@@ -32,7 +32,7 @@ export function createOperationBuckets(projectId: () => string, traceStartIso: (
         limit: 1,
       })
       .then((rows) => {
-        const row = rows?.find((r) => r.service === service && r.operation === operation) ?? rows?.[0];
+        const row = rows?.find((r) => r.service === service && r.operation === operation);
         results.set(key, row ? { p50: row.p50Ms, p95: row.p95Ms, p99: row.p99Ms } : null);
       })
       .catch(() => {

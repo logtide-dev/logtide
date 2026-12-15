@@ -11,6 +11,37 @@ beforeEach(() => {
   copyToClipboard.mockResolvedValue(true);
 });
 
+describe('KeyValueTable compact', () => {
+  const data = { 'db.statement': 'INSERT INTO orders (a) VALUES (1)', 'server.address': 'pg-primary.internal' };
+
+  it('does not reserve a column for the actions and overlays them on the row', () => {
+    const { container } = render(KeyValueTable, { data, compact: true, onFilter: () => {}, onPin: () => {} });
+    for (const tr of container.querySelectorAll('tr')) expect(tr.querySelectorAll('td')).toHaveLength(2);
+    const actions = container.querySelector('tr [data-row-actions]') as HTMLElement;
+    expect(actions.className).toContain('absolute');
+    expect(actions.className).toContain('bg-card');
+    expect(actions.className).toContain('group-hover:opacity-100');
+    expect(actions.className).toContain('focus-within:opacity-100');
+    expect(actions.className).toContain('[@media(hover:none)]:opacity-100');
+  });
+
+  it('gives the key a fixed column and lets the value wrap anywhere', () => {
+    const { container } = render(KeyValueTable, { data, compact: true });
+    const row = container.querySelector('tr') as HTMLElement;
+    const [key, value] = row.querySelectorAll('td');
+    expect(key.className).toContain('w-[140px]');
+    expect(value.className).toContain('w-full');
+    expect(value.innerHTML).toContain('[overflow-wrap:anywhere]');
+    expect(value.innerHTML).not.toContain('break-all');
+  });
+
+  it('keeps the default layout without the prop', () => {
+    const { container } = render(KeyValueTable, { data, onFilter: () => {} });
+    expect(container.querySelector('tr')!.querySelectorAll('td')).toHaveLength(3);
+    expect(container.querySelector('[data-row-actions]')!.className).not.toContain('absolute');
+  });
+});
+
 describe('KeyValueTable', () => {
   it('lists keys and values of a flat object', () => {
     render(KeyValueTable, { data: { host: 'web-1', port: 8080, ok: true } });

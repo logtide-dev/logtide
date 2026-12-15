@@ -61,8 +61,17 @@
   const percent = $derived(tv.traceDuration > 0 ? (duration / tv.traceDuration) * 100 : 0);
   const bucket = $derived(bucketHelper.bucketFor(span.service_name, span.operation_name, duration));
 
+  let panel = $state<HTMLElement | null>(null);
+
+  /** An open popup (select list, menu, dialog) that owns the focus; the panel's own mobile dialog does not count. */
+  function popupOpen(): boolean {
+    const popup = document.activeElement?.closest('[role="dialog"], [role="listbox"], [role="menu"]');
+    return popup !== null && popup !== undefined && !(panel && popup.contains(panel));
+  }
+
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape') return;
+    if (e.defaultPrevented || popupOpen()) return;
     if (e.target instanceof HTMLElement && isTypingTarget(e)) return;
     onClose();
   }
@@ -95,7 +104,8 @@
   const sec = 'px-3.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground';
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<!-- Capture phase: the global Escape shortcut calls preventDefault on every Escape in the bubble phase, so a bubble listener could never tell a handled Escape from a plain one. -->
+<svelte:window onkeydowncapture={onKeydown} />
 
 {#snippet count(n: number)}
   {#if n > 0}
@@ -104,6 +114,7 @@
 {/snippet}
 
 <aside
+  bind:this={panel}
   class="flex h-full min-h-0 flex-col bg-card text-xs {dock === 'right' ? 'border-t border-border lg:border-l lg:border-t-0' : dock === 'bottom' ? 'border-t border-border' : ''}"
   aria-label="Span details"
 >
@@ -195,7 +206,7 @@
           <h3 class={sec}>Span attributes</h3>
           {#if Object.keys(attributes).length > 0}
             <div class="px-3.5">
-              <KeyValueTable data={attributes} onFilter={onFilterTraces} onPin={pin} pinned={tv.pinned} />
+              <KeyValueTable compact data={attributes} onFilter={onFilterTraces} onPin={pin} pinned={tv.pinned} />
             </div>
           {:else}
             <p class="px-3.5 text-sm text-muted-foreground">No attributes recorded</p>
@@ -206,7 +217,7 @@
           <h3 class={sec}>Resource</h3>
           {#if Object.keys(resourceAttributes).length > 0}
             <div class="px-3.5">
-              <KeyValueTable data={resourceAttributes} onFilter={onFilterTraces} onPin={pin} pinned={tv.pinned} />
+              <KeyValueTable compact data={resourceAttributes} onFilter={onFilterTraces} onPin={pin} pinned={tv.pinned} />
             </div>
           {:else}
             <p class="px-3.5 text-sm text-muted-foreground">No resource attributes recorded</p>
@@ -294,6 +305,7 @@
               <p class="mb-1 text-[11px] text-muted-foreground">{offsetLabel(event.time)}</p>
             {/if}
             <KeyValueTable
+              compact
               data={(event.attributes && typeof event.attributes === 'object'
                 ? event.attributes
                 : eventData(event)) as Record<string, unknown>}

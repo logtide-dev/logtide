@@ -369,7 +369,7 @@
             <span class="ml-auto flex flex-wrap items-center gap-x-3.5 gap-y-1">
               <span><span aria-hidden="true">&#9670;</span> span event</span>
               <span>outlined: critical path</span>
-              <span>dark part: self time</span>
+              <span>solid part: self time</span>
             </span>
           </div>
         </div>

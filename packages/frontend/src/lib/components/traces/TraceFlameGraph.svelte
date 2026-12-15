@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { computeWindow } from '$lib/components/search/virtual-window';
-  import { serviceColorToken, type SpanNode } from '$lib/utils/trace-tree';
+  import { serviceColorToken, serviceColorVar, type SpanNode } from '$lib/utils/trace-tree';
   import { formatDuration } from './format';
   import { flameBlocks } from './flame-layout';
   import type { TraceViewState } from './trace-view-state.svelte';
@@ -82,7 +82,9 @@
   function blockStyle(span: SpanNode, b: { leftPct: number; widthPct: number }, selected: boolean, faded: boolean, dim: boolean): string {
     const token = tokenFor(span);
     const fg = token === '--muted-foreground' ? '--background' : `${token}-foreground`;
-    let style = `left: ${b.leftPct}%; width: calc(${b.widthPct}% - 1px); background: hsl(var(${token})); color: hsl(var(${fg}));`;
+    // Services past the base palette carry an opacity step, so the service color comes from the shared helper.
+    const background = token !== '--destructive' && view.colorBy === 'service' ? serviceColorVar(span.service_name, services) : `hsl(var(${token}))`;
+    let style = `left: ${b.leftPct}%; width: calc(${b.widthPct}% - 1px); background: ${background}; color: hsl(var(${fg}));`;
     if (dim || faded) style += ` opacity: ${dim ? 0.4 : 0.7};`;
     if (selected) style += ' outline: 2px solid hsl(var(--foreground));';
     return style;

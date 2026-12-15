@@ -59,10 +59,16 @@ describe('TraceToolbar', () => {
     expect(screen.queryByTestId('match-counter')).toBeNull();
     await fireEvent.input(search(), { target: { value: 'op-' } });
     expect(state.query).toBe('op-');
-    expect(screen.getByTestId('match-counter')).toHaveTextContent('0 of 4');
+    expect(screen.getByTestId('match-counter')).toHaveTextContent('4 matches');
     state.nextMatch();
     await Promise.resolve();
     expect(await screen.findByText('1 of 4')).toBeInTheDocument();
+  });
+
+  it('uses singular for one match', async () => {
+    setup();
+    await fireEvent.input(search(), { target: { value: 'op-a' } });
+    expect(screen.getByTestId('match-counter')).toHaveTextContent(/^1 match$/);
   });
 
   it('shows No matches for a query without hits', async () => {

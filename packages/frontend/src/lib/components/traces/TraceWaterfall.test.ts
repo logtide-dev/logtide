@@ -104,6 +104,51 @@ describe('TraceWaterfall', () => {
     expect(document.querySelectorAll('[data-critical]')).toHaveLength(0);
   });
 
+  it('outlines critical bars and fades the others while the critical path is on', async () => {
+    const { state, container } = setup([
+      span('a', null, 0, 1000),
+      span('b', 'a', 100, 800),
+      span('c', 'a', 300, 50, { status_code: 'ERROR' }),
+    ]);
+    expect(container.querySelectorAll('[data-faded]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-span-crit]')).toHaveLength(0);
+    state.criticalPathOn = true;
+    await new Promise((r) => setTimeout(r, 0));
+    const crit = container.querySelectorAll<HTMLElement>('[data-span-crit]');
+    const faded = container.querySelectorAll<HTMLElement>('[data-faded]');
+    expect(crit.length).toBeGreaterThan(0);
+    expect(faded.length).toBeGreaterThan(0);
+    expect(crit[0].className).toContain('hsl(var(--foreground))');
+    expect(faded[0].className).toContain('opacity-[0.45]');
+    for (const row of rowEls()) {
+      expect(row.querySelector('[data-span-crit]') !== null && row.querySelector('[data-faded]') !== null).toBe(false);
+    }
+  });
+
+  it('moves keyboard focus with next and previous error when focus is in the waterfall', async () => {
+    const { state } = setup([
+      span('a', null, 0, 1000),
+      span('b', 'a', 100, 200),
+      span('c', 'a', 400, 200, { status_code: 'ERROR' }),
+    ]);
+    rowFor('a').focus();
+    state.nextError();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(state.selectedSpanId).toBe('c');
+    expect(document.activeElement).toBe(rowFor('c'));
+  });
+
+  it('does not steal focus from the search input when jumping', async () => {
+    const { state } = setup([span('a', null, 0, 1000), span('c', 'a', 400, 200, { status_code: 'ERROR' })]);
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+    state.nextError();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.activeElement).toBe(input);
+    input.remove();
+  });
+
   it('keeps a child that overflows its parent inside 0..100 percent', () => {
     const { container } = setup([span('a', null, 0, 1000), span('b', 'a', 800, 900), span('c', 'a', -300, 500)]);
     const bars = container.querySelectorAll<HTMLElement>('[data-span-bar]');
