@@ -80,6 +80,33 @@ beforeEach(() => {
 });
 
 describe('TraceHeader', () => {
+  it('has a back button that links to the list with an accessible name', () => {
+    setup(fixture());
+    const back = screen.getByRole('link', { name: 'Back to traces' });
+    expect(back).toHaveAttribute('href', '/dashboard/traces?project=p1');
+    expect(back.querySelector('svg')).not.toBeNull();
+  });
+
+  it('points the back button at the list of the project when nothing else is remembered', () => {
+    const state = createTraceViewState({
+      spans: () => fixture(),
+      trace: () => trace,
+      total: () => 3,
+      projectId: () => 'p9',
+    });
+    render(TraceHeader, {
+      state,
+      trace,
+      projectId: 'p9',
+      listHref: '/dashboard/traces?project=p9',
+      shareLink: 'https://example.test/t',
+      logsHref: '/dashboard/logs',
+    });
+    const url = new URL(screen.getByRole('link', { name: 'Back to traces' }).getAttribute('href')!, 'http://x');
+    expect(url.pathname).toBe('/dashboard/traces');
+    expect(url.searchParams.get('project')).toBe('p9');
+  });
+
   it('renders the facts, title, links and actions from the fixture', () => {
     setup(fixture());
     expect(screen.getByRole('link', { name: 'Traces' })).toHaveAttribute('href', '/dashboard/traces?project=p1');

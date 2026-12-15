@@ -3,7 +3,9 @@
   import { missingParentIds } from '$lib/utils/trace-analysis';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import IconTip from '$lib/components/app/IconTip.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import FileText from '@lucide/svelte/icons/file-text';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import SpanBadge from './SpanBadge.svelte';
@@ -58,11 +60,20 @@
 </script>
 
 <header class="border-b px-4 pb-3 pt-3.5" data-testid="trace-header">
-  <nav class="mb-1.5 text-xs text-muted-foreground" aria-label="Breadcrumb">
-    <a href={listHref} class="hover:text-foreground hover:underline">Traces</a>
-    <span aria-hidden="true">/</span>
-    <span class="font-mono">{trace.trace_id}</span>
-  </nav>
+  <div class="mb-1.5 flex items-center gap-2">
+    <IconTip label="Back to traces">
+      {#snippet trigger({ props })}
+        <Button {...props} variant="outline" size="icon" class="size-8 shrink-0 max-md:size-11" href={listHref} aria-label="Back to traces">
+          <ArrowLeft class="size-4" aria-hidden="true" />
+        </Button>
+      {/snippet}
+    </IconTip>
+    <nav class="min-w-0 text-xs text-muted-foreground" aria-label="Breadcrumb">
+      <a href={listHref} class="hover:text-foreground hover:underline">Traces</a>
+      <span aria-hidden="true">/</span>
+      <span class="break-all font-mono">{trace.trace_id}</span>
+    </nav>
+  </div>
 
   <div class="flex flex-wrap items-center gap-2">
     {#each badges as badge (badge.title)}

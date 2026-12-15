@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Instrumentation scope on spans**: the name and version of the instrumentation library that produced a span are now stored (migration 087, on TimescaleDB, ClickHouse and MongoDB) and shown in the span panel. Spans stored before this release have no scope.
 - **Service colors on traces**: services in the trace service strip, waterfall and flame graph use a new set of eight distinguishable colors that work in light and dark themes.
 - **Shareable trace links and shortcuts**: `?span=` selects a span and `?view=` picks the view, so a copied link reopens on the same span and view. The trace page has keyboard shortcuts (search, next error, fit and more), listed in the global shortcuts help.
+- **Back button on the trace page**: the trace header starts with a back button that returns to the traces list with the filters you came from, or to the traces of the project when the page was opened from a direct link.
 
 ### Changed
 

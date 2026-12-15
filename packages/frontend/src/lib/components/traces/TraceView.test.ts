@@ -171,6 +171,14 @@ describe('TraceView', () => {
     expect(crumb.getAttribute('href')).toBe('/dashboard/traces?project=p1&service=api');
   });
 
+  it('back button goes to the list of the project when no list state is remembered', async () => {
+    sessionStorage.clear();
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.getByRole('link', { name: 'Back to traces' }).getAttribute('href')).toBe('/dashboard/traces?project=p1');
+  });
+
   it('shows Trace not found for a 404', async () => {
     api.getTrace.mockRejectedValueOnce(new Error('Failed to fetch trace: Not Found'));
     api.getTraceSpans.mockRejectedValueOnce(new Error('Failed to fetch trace spans: Not Found'));
