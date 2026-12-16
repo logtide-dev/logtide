@@ -8,7 +8,7 @@ Open the project, go to Settings, then Sampling. The rate is a percentage from 0
 
 The same setting is available over the API with a user session (an API key gets `401`):
 
-- `GET /api/v1/projects/:id/trace-sampling` returns `{ rate, storedSpans7d, sampledOutSpans7d, sampledOutSpans24h }`.
+- `GET /api/v1/projects/:id/trace-sampling` returns `{ rate, storedSpans7d, sampledOutSpans7d, sampledOutSpans24h, meteringEnabled }`. The span counts are recorded by usage metering: with `METERING_ENABLED=false` they say nothing, and the settings leave the expected volume out.
 - `PUT /api/v1/projects/:id/trace-sampling` with `{ "rate": 10 }` changes it (owners and admins). Changing the rate is written to the audit log as `project.trace_sampling_changed`.
 
 A change applies to spans that arrive after it. With several backend processes the new rate reaches all of them within 10 seconds, and during that time a trace that spans processes can be kept by one and dropped by another.
@@ -34,7 +34,7 @@ Estimated numbers are marked where they are shown:
 
 - In the Analyze and Operations tabs of the traces page, counts and error rates carry a `~`, and a hint explains that they are estimated. A group with few stored spans says so.
 - The span duration heatmap and the latency histogram show the same hint.
-- The API says it in the response: `estimated` on `GET /api/v1/spans/aggregate`, `/spans/heatmap`, `/traces/operations`, `/traces/latency-histogram`, and on the nodes and edges of `/traces/service-map` (the service map does not mark them on screen). Dashboard trace panels, metrics sources, the digest and the MCP trace tools say it too, see [mcp.md](mcp.md).
+- The API says it in the response: `estimated` on `GET /api/v1/spans/aggregate`, `/spans/heatmap`, `/traces/operations`, `/traces/latency-histogram`, and on the nodes and edges of `/traces/service-map`. Dashboard trace panels, metrics sources, the digest and the MCP trace tools say it too, see [mcp.md](mcp.md).
 - Span alert rules use estimated counts and rates, but a group needs enough stored spans (`minSpans`) before a percentile, average or error rate rule has a value.
 
 These stay as stored, because they sit next to rows you can count: the trace list and its facets, the volume chart, the stats line and the span list. The hourly and daily span rollups are not rewritten either, so counts read from them are not scaled.

@@ -141,7 +141,7 @@ Metric alert rules watch one query or formula of a metrics query. When the query
 
 **Span alert instance (`data.metric` with `alert_type` `span`)**
 
-Span alert rules watch one measure of the spans of one project. They use the same `data.metric` object and the same per-group lifecycle as metric rules, with these differences:
+Span alert rules watch one measure of the spans of one project. They use the same `data.metric` object and the same per-group lifecycle as metric rules, with these differences. A span belongs to the window it starts in, so one longer than the window plus a minute is never seen. When traffic stops, a `below` rule on count or throughput fires; a group that stays without spans for a day is closed with reason `no_data`. LogTide refusing spans because the span quota is used up also reads as no traffic.
 
 | Field | Type | Notes |
 | --- | --- | --- |
