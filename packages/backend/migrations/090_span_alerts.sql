@@ -43,3 +43,7 @@ ALTER TABLE alert_rules DROP CONSTRAINT IF EXISTS chk_alert_rules_span_project;
 ALTER TABLE alert_rules
   ADD CONSTRAINT chk_alert_rules_span_project
   CHECK (alert_type <> 'span' OR project_id IS NOT NULL);
+
+-- A worker older than 1.9 reads span rules as log rules and fires at
+-- count >= threshold: the log threshold of a span rule is one it never reaches.
+UPDATE alert_rules SET threshold = 2147483647 WHERE alert_type = 'span' AND threshold <> 2147483647;

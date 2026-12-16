@@ -227,6 +227,18 @@ function lifecycleSnapshot(rule: Selectable<AlertRulesTable>): LifecycleSnapshot
   };
 }
 
+/**
+ * Log threshold stored on span rules, whose real one is in span_config. A worker
+ * older than 1.9 takes a span rule for a log rule and fires it at
+ * `count >= threshold`: this one (the largest INTEGER) is never reached. The API
+ * returns 0.
+ */
+const SPAN_RULE_LOG_THRESHOLD = 2_147_483_647;
+
+function logThreshold(row: { alert_type?: string | null; threshold: number }): number {
+  return row.alert_type === 'span' ? 0 : row.threshold;
+}
+
 export class AlertsService {
   // In-memory state for sustained check tracking (resets on worker restart - acceptable)
   private sustainedState = new Map<string, { count: number; lastCheck: number }>();
@@ -303,8 +315,8 @@ export class AlertsService {
   /**
    * Create a span rule: the definition lives in span_config and the rule
    * belongs to its project (NOT NULL by CHECK); the log columns get neutral
-   * values (no levels, threshold 0, time_window = the evaluation window in
-   * minutes).
+   * values (no levels, SPAN_RULE_LOG_THRESHOLD, time_window = the evaluation
+   * window in minutes).
    */
   private async createSpanAlertRule(input: CreateAlertRuleInput): Promise<AlertRule> {
     const config = input.spanConfig;
@@ -319,7 +331,7 @@ export class AlertsService {
         enabled: input.enabled ?? true,
         service: null,
         level: [],
-        threshold: 0,
+        threshold: SPAN_RULE_LOG_THRESHOLD,
         time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
         alert_type: 'span',
         email_recipients: input.emailRecipients,
@@ -435,6 +447,7 @@ export class AlertsService {
     if (input.spanConfig !== undefined && input.spanConfig !== null) {
       // The project never changes: only the definition and its window do.
       updateData.span_config = JSON.stringify(input.spanConfig);
+      updateData.threshold = SPAN_RULE_LOG_THRESHOLD;
       updateData.time_window = METRIC_ALERT_WINDOW_MINUTES[input.spanConfig.window];
     }
 
@@ -1208,7 +1221,7 @@ export class AlertsService {
         baselineMetadata: (row as any).baseline_metadata || null,
         notified: row.notified,
         error: row.error,
-        threshold: row.threshold,
+        threshold: logThreshold(row),
         timeWindow: row.time_window,
         service: row.service,
         level: row.level,
@@ -1310,7 +1323,7 @@ export class AlertsService {
         baselineMetadata: (row as any).baseline_metadata || null,
         notified: row.notified,
         error: row.error,
-        threshold: row.threshold,
+        threshold: logThreshold(row),
         timeWindow: row.time_window,
         service: row.service,
         level: row.level,
@@ -1868,7 +1881,7 @@ export class AlertsService {
       enabled: row.enabled,
       service: row.service,
       level: row.level,
-      threshold: row.threshold,
+      threshold: logThreshold(row),
       timeWindow: row.time_window,
       alertType: row.alert_type || 'threshold',
       baselineType: row.baseline_type || null,

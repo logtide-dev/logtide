@@ -18,7 +18,7 @@ import { alertsService } from '../../../modules/alerts/service.js';
 import { auditLogService } from '../../../modules/audit-log/index.js';
 import { contextPlugin } from '../../../context/index.js';
 import { capabilities } from '../../../capabilities/index.js';
-import { createTestAlertRule, createTestContext } from '../../helpers/factories.js';
+import { createTestAlertRule, createTestContext, createTestLog } from '../../helpers/factories.js';
 
 const MIGRATION_090 = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -445,6 +445,60 @@ describe('span alert rule routes', () => {
       headers: { Authorization: `Bearer ${otherToken}` },
     });
     expect(res.statusCode).toBe(404);
+  });
+
+  describe('a worker of an earlier version', () => {
+    const storedThreshold = async (id: string) =>
+      (await db.selectFrom('alert_rules').select('threshold').where('id', '=', id).executeTakeFirstOrThrow()).threshold;
+    /**
+     * What 1.8.2 does with a rule type it does not know: checkRule counts the
+     * logs of the window and compares `count >= rule.threshold`. That method is
+     * unchanged since, only this version no longer calls it for span rules.
+     */
+    const oldWorker = async (id: string) => {
+      const row = await db.selectFrom('alert_rules').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+      return (alertsService as any).checkRule(row, new Map(), new Date());
+    };
+
+    it('never fires a span rule, also not after an update', async () => {
+      const rule = (await post(spanBody(orgId, projectId))).json().alertRule;
+      for (let i = 0; i < 3; i++) await createTestLog({ projectId, level: 'error' });
+      expect(await storedThreshold(rule.id)).toBe(2147483647);
+      expect(await oldWorker(rule.id)).toBeNull();
+
+      // A rule saved by an earlier build of this version is repaired by an edit.
+      await db.updateTable('alert_rules').set({ threshold: 0 }).where('id', '=', rule.id).execute();
+      const updated = await alertsService.updateAlertRule(rule.id, orgId, { spanConfig: spanConfig({ threshold: 1 }) });
+      expect(updated?.threshold).toBe(0);
+      expect(await storedThreshold(rule.id)).toBe(2147483647);
+      expect(await oldWorker(rule.id)).toBeNull();
+      expect(await db.selectFrom('alert_history').select('id').where('rule_id', '=', rule.id).execute()).toEqual([]);
+
+      // The comparison is real: with the old stored value it fires.
+      await db.updateTable('alert_rules').set({ threshold: 0 }).where('id', '=', rule.id).execute();
+      expect(await oldWorker(rule.id)).toMatchObject({ kind: 'triggered' });
+    });
+
+    it('the stored number stays out of the API, the list and the history', async () => {
+      const rule = (await post(spanBody(orgId, projectId))).json().alertRule;
+      await db.insertInto('alert_history').values({ rule_id: rule.id, triggered_at: new Date(), log_count: 0, metric_metadata: null }).execute();
+      expect(rule.threshold).toBe(0);
+      expect((await alertsService.getAlertRules(orgId)).map((r) => r.threshold)).toEqual([0]);
+      expect((await alertsService.getAlertHistory(orgId)).history.map((h) => h.threshold)).toEqual([0]);
+      const scoped = await alertsService.getAlertHistoryForProjects({
+        organizationId: orgId, projectIds: [projectId], includeOrgWide: true, limit: 10, offset: 0,
+      });
+      expect(scoped.history.map((h) => h.threshold)).toEqual([0]);
+    });
+
+    it.each(['090_span_alerts.sql', '092_span_alert_timeouts.sql'])('%s repairs stored rules and leaves the others', async (file) => {
+      const rule = (await post(spanBody(orgId, projectId))).json().alertRule;
+      const log = await createTestAlertRule({ organizationId: orgId, projectId, threshold: 7 });
+      await db.updateTable('alert_rules').set({ threshold: 0 }).where('id', '=', rule.id).execute();
+      await sql.raw(readFileSync(MIGRATION_090.replace('090_span_alerts.sql', file), 'utf8')).execute(db);
+      expect(await storedThreshold(rule.id)).toBe(2147483647);
+      expect(await storedThreshold(log.id)).toBe(7);
+    });
   });
 
   describe('AR10 migration 090', () => {
