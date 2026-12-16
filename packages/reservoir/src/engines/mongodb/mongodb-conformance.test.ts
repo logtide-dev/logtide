@@ -422,6 +422,8 @@ describe('mongodb specifics', () => {
       for (let d = 1; d <= 200; d++) rows.push({ id: `a${d}`, durationMs: d, operation: 'GET /a', kind: 'SERVER', status: d > 190 ? 'ERROR' : 'OK' });
       for (let k = 1; k <= 10; k++) rows.push({ id: `b${k}`, durationMs: 100 * k, operation: 'POST /b', kind: 'SERVER' });
       rows.push({ id: 'c1', durationMs: 5, operation: 'GET /c', kind: 'SERVER' });
+      rows.push({ id: 'd1', durationMs: 10, operation: 'GET /d', kind: 'SERVER', weight: 4, status: 'ERROR' });
+      rows.push({ id: 'd2', durationMs: 20, operation: 'GET /d', kind: 'SERVER' });
       await seedSpans(rows);
 
       const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW };
@@ -433,8 +435,11 @@ describe('mongodb specifics', () => {
         expect(buckets.map((r) => [r.operation, r.count, r.errorCount])).toEqual([
           ['GET /a', 200, 10],
           ['POST /b', 10, 0],
+          ['GET /d', 5, 4],
           ['GET /c', 1, 0],
         ]);
+        expect(buckets.map((r) => [r.estimated, r.avgMs])).toEqual(native.map((r) => [r.estimated, r.avgMs]));
+        expect(buckets[2]).toMatchObject({ estimated: true, avgMs: 12 });
         expect(buckets.map((r) => r.operation)).toEqual(native.map((r) => r.operation));
         buckets.forEach((r, i) => {
           const n = native[i];
@@ -445,7 +450,7 @@ describe('mongodb specifics', () => {
             expect(gap, `${r.operation} ${key} ${r[key]} vs native ${n[key]}`).toBeLessThanOrEqual(1);
           }
         });
-        expect(buckets[2]).toMatchObject({ p50Ms: 5, p95Ms: 5, p99Ms: 5 });
+        expect(buckets[3]).toMatchObject({ p50Ms: 5, p95Ms: 5, p99Ms: 5 });
       } finally {
         await engine.disconnect();
       }

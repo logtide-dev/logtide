@@ -77,6 +77,8 @@ export type ConformanceSubject = Pick<
   | 'getSpanDurationRank'
   | 'getSpanAttributeKeys'
   | 'getTraceStats'
+  | 'getServiceHealthStats'
+  | 'getServiceDependencies'
   | 'listSessions'
   | 'hasSessions'
   | 'close'

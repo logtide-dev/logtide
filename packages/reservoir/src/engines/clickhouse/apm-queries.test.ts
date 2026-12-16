@@ -454,8 +454,8 @@ describe('clickhouse operation stats sql', () => {
 
   it('stats aggregate per operation and order by count then names', () => {
     const query = operationStatsSql(normalizeEntryParams(statsBase), 'kinds').query;
-    expect(query).toContain("countIf(status_code = 'ERROR') AS error_count");
-    expect(query).toContain('avg(duration_ms) AS avg_ms');
+    expect(query).toContain("sumIf(sample_weight, status_code = 'ERROR') AS error_count");
+    expect(query).toContain('sum(sample_weight * duration_ms) / sum(sample_weight) AS avg_ms');
     expect(query).toContain('quantiles(0.5, 0.95, 0.99)(duration_ms) AS p');
     expect(query).toContain('GROUP BY service_name, operation_name ORDER BY n DESC, service_name ASC, operation_name ASC LIMIT {p_limit:UInt32}');
   });
@@ -582,7 +582,7 @@ describe('clickhouse span timeseries', () => {
 
   it('groupByService selects, groups and orders by service_name too', () => {
     const native = spanTimeseriesSql({ ...tsBase, bucketSeconds: 300, serviceName: ['api', 'worker'], groupByService: true });
-    expect(native.query).toContain('AS bucket_ms, service_name, count() AS span_count');
+    expect(native.query).toContain('AS bucket_ms, service_name, sum(sample_weight) AS span_count');
     expect(native.query).toContain('GROUP BY bucket_ms, service_name ORDER BY bucket_ms ASC, service_name ASC');
     const hour = spanTimeseriesSql({ ...tsBase, bucket: 'hour', groupByService: true });
     expect(hour.query).toContain('GROUP BY bucket, service_name ORDER BY bucket ASC, service_name ASC');

@@ -703,7 +703,10 @@ export interface IngestSpansResult {
 export interface ServiceDependency {
   source: string;
   target: string;
+  /** Sum of the sample weights of the called spans. */
   callCount: number;
+  /** Set when a called span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Result of a service dependency query */
@@ -716,7 +719,8 @@ export interface ServiceDependencyResult {
  * Per-service health stats computed over a time window directly from raw spans.
  * p95LatencyMs is a true window percentile (approximate on engines whose native
  * quantile is approximate, e.g. MongoDB/ClickHouse t-digest), not a max of
- * per-bucket percentiles.
+ * per-bucket percentiles. Calls, errors and average are weighted by the sample
+ * weight, the percentile is over the stored spans.
  */
 export interface ServiceHealthStat {
   serviceName: string;
@@ -724,6 +728,8 @@ export interface ServiceHealthStat {
   totalErrors: number;
   avgLatencyMs: number;
   p95LatencyMs: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /**
@@ -765,11 +771,14 @@ export interface SpanTimeseriesBucket {
   time: Date;
   /** The service of the row; set only when `groupByService` is true. */
   serviceName?: string;
+  /** Sums of sample weights; the percentiles are over the stored spans. */
   spanCount: number;
   errorCount: number;
   p50: number | null;
   p95: number | null;
   p99: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Parameters for deleting spans by time range */
@@ -1234,13 +1243,17 @@ export interface OperationStatsParams {
 export interface OperationStat {
   service: string;
   operation: string;
+  /** Sum of the sample weights. */
   count: number;
-  /** Spans with status code ERROR. */
+  /** Sum of the sample weights of the spans with status code ERROR. */
   errorCount: number;
+  /** Weighted by the sample weight; the percentiles are over the stored spans. */
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Latency distribution of the same entry spans as getOperationStats. */
@@ -1256,10 +1269,12 @@ export interface LatencyHistogramResult {
   /** LATENCY_HISTOGRAM_BOUNDS_MS. */
   bounds: number[];
   /**
-   * `bounds.length + 1` counts, upper-inclusive: `counts[i]` holds spans with
+   * `bounds.length + 1` counts (sums of sample weights), upper-inclusive: `counts[i]` holds spans with
    * `bounds[i - 1] < duration <= bounds[i]`, the last one `> 60000` ms.
    */
   counts: number[];
+  /** Set when a counted span has a sample weight above 1. */
+  estimated?: true;
 }
 
 // ============================================================================

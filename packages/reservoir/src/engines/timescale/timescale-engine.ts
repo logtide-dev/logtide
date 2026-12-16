@@ -55,7 +55,6 @@ import type {
   ServiceHealthStat,
   SpanTimeseriesParams,
   SpanTimeseriesBucket,
-  ServiceDependency,
   DeleteSpansByTimeRangeParams,
   SpanKind,
   SpanStatusCode,
@@ -116,7 +115,7 @@ import {
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
 import type { NativeQuery } from '../../core/query-translator.js';
-import { attachSpanSeries, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
   SqlParams,
@@ -129,6 +128,8 @@ import { assembleFacets, histogramRowsToResult, type FacetRow, type HistogramRow
 import {
   buildSpanConditions,
   buildTraceConditions,
+  serviceDependenciesSql,
+  serviceHealthSql,
   entryProbeSql,
   latencyCounts,
   latencyHistogramSql,
@@ -1269,57 +1270,14 @@ export class TimescaleEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
-    const s = this.schema;
-    const values: unknown[] = [projectId];
-    let idx = 2;
-    let timeFilter = '';
-
-    if (from) {
-      timeFilter += ` AND child.start_time >= $${idx++}`;
-      values.push(from);
-    }
-    if (to) {
-      timeFilter += ` AND child.start_time <= $${idx++}`;
-      values.push(to);
-    }
-
-    const result = await this.runQuery(
-      `SELECT
-        parent.service_name AS source_service,
-        child.service_name AS target_service,
-        COUNT(child.span_id)::int AS call_count
-      FROM ${s}.spans child
-      INNER JOIN ${s}.spans parent
-        ON child.parent_span_id = parent.span_id
-        AND child.trace_id = parent.trace_id
-        AND parent.project_id = child.project_id
-      WHERE child.project_id = $1
-        AND child.service_name <> parent.service_name
-        ${timeFilter}
-      GROUP BY parent.service_name, child.service_name`,
-      values,
-    );
-
-    const serviceCallCounts = new Map<string, number>();
-    const edges: ServiceDependency[] = [];
-
-    for (const row of result.rows) {
-      const source = row.source_service as string;
-      const target = row.target_service as string;
-      const count = row.call_count as number;
-
-      serviceCallCounts.set(source, (serviceCallCounts.get(source) || 0) + count);
-      serviceCallCounts.set(target, (serviceCallCounts.get(target) || 0) + count);
-      edges.push({ source, target, callCount: count });
-    }
-
-    const nodes = Array.from(serviceCallCounts.entries()).map(([name, callCount]) => ({
-      id: name,
-      name,
-      callCount,
-    }));
-
-    return { nodes, edges };
+    const native = serviceDependenciesSql(this.schema, projectId, from, to);
+    const result = await this.runQuery(native.query as string, native.parameters);
+    return buildServiceDependencies(result.rows.map((row) => ({
+      source: String(row.source_service),
+      target: String(row.target_service),
+      callCount: Number(row.call_count),
+      estimated: row.estimated === true,
+    })));
   }
 
   async getServiceHealthStats(
@@ -1327,34 +1285,8 @@ export class TimescaleEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
-    const s = this.schema;
-    const values: unknown[] = [projectId];
-    let idx = 2;
-    let timeFilter = '';
-
-    if (from) {
-      timeFilter += ` AND start_time >= $${idx++}`;
-      values.push(from);
-    }
-    if (to) {
-      timeFilter += ` AND start_time <= $${idx++}`;
-      values.push(to);
-    }
-
-    // True window p95 straight from raw spans via percentile_cont (not a max of
-    // per-bucket percentiles from a continuous aggregate).
-    const result = await this.runQuery(
-      `SELECT
-        service_name,
-        COUNT(*)::int AS total_calls,
-        SUM(CASE WHEN status_code = 'ERROR' THEN 1 ELSE 0 END)::int AS total_errors,
-        AVG(duration_ms)::double precision AS avg_latency_ms,
-        percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_latency_ms
-      FROM ${s}.spans
-      WHERE project_id = $1${timeFilter}
-      GROUP BY service_name`,
-      values,
-    );
+    const native = serviceHealthSql(this.schema, projectId, from, to);
+    const result = await this.runQuery(native.query as string, native.parameters);
 
     return result.rows.map((r) => ({
       serviceName: r.service_name as string,
@@ -1362,6 +1294,7 @@ export class TimescaleEngine extends StorageEngine {
       totalErrors: Number(r.total_errors ?? 0),
       avgLatencyMs: Number(r.avg_latency_ms ?? 0),
       p95LatencyMs: r.p95_latency_ms != null ? Number(r.p95_latency_ms) : null,
+      ...(r.estimated ? { estimated: true as const } : {}),
     }));
   }
 
@@ -1405,18 +1338,21 @@ export class TimescaleEngine extends StorageEngine {
     assertTimeRange(params.from, params.to);
     const run = async (mode: EntryMode) => {
       const native = latencyHistogramSql(this.schema, params, mode);
-      const result = await this.runQuery(native.query as string, native.parameters);
-      return latencyCounts(result.rows as { idx: number | string; n: number | string }[]);
+      const { rows } = await this.runQuery(native.query as string, native.parameters);
+      return {
+        bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+        counts: latencyCounts(rows as { idx: number | string; n: number | string }[]),
+        ...(rows.some((r) => r.estimated === true) ? { estimated: true as const } : {}),
+      };
     };
-    const bounds = [...LATENCY_HISTOGRAM_BOUNDS_MS];
-    const counts = await run('kinds');
-    if (counts.some((n) => n > 0)) return { bounds, counts };
+    const entries = await run('kinds');
+    if (entries.counts.some((n) => n > 0)) return entries;
     if (params.operation !== undefined) {
       const probe = entryProbeSql(this.schema, params);
       const found = await this.runQuery(probe.query as string, probe.parameters);
-      if (found.rows.length > 0) return { bounds, counts };
+      if (found.rows.length > 0) return entries;
     }
-    return { bounds, counts: await run('root') };
+    return run('root');
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
@@ -1435,6 +1371,7 @@ export class TimescaleEngine extends StorageEngine {
       p50: r.p50 != null ? Number(r.p50) : null,
       p95: r.p95 != null ? Number(r.p95) : null,
       p99: r.p99 != null ? Number(r.p99) : null,
+      ...(r.estimated ? { estimated: true as const } : {}),
     }));
   }
 

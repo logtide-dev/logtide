@@ -739,7 +739,7 @@ export function spanTimeseriesSql(params: SpanTimeseriesParams): NativeQuery {
   const orderBy = params.groupByService ? `${bucketColumn} ASC, service_name ASC` : `${bucketColumn} ASC`;
   const query =
     `SELECT ${bucketSelect},${params.groupByService ? ' service_name,' : ''}` +
-    ` count() AS span_count, countIf(status_code = 'ERROR') AS error_count,` +
+    ` ${WEIGHTED_CH.count} AS span_count, ${WEIGHTED_CH.errors} AS error_count, ${WEIGHTED_CH.estimated} AS estimated,` +
     ` quantile(0.5)(duration_ms) AS p50, quantile(0.95)(duration_ms) AS p95, quantile(0.99)(duration_ms) AS p99` +
     ` FROM spans WHERE ${conditions.join(' AND ')}` +
     ` GROUP BY ${groupBy} ORDER BY ${orderBy}`;
@@ -824,8 +824,8 @@ export function entryProbeSql(scope: EntryScope): NativeQuery {
 }
 
 /**
- * Per (service, operation) count, errors, average and percentiles over the
- * entry spans; `quantiles` interpolates linearly (exact below 8,192 values
+ * Per (service, operation) weighted count, errors and average, and the
+ * percentiles of the stored entry spans; `quantiles` interpolates linearly (exact below 8,192 values
  * per group, a reservoir sample above). Busiest operations first.
  */
 export function operationStatsSql(scope: EntryScope, mode: EntryMode): NativeQuery {
@@ -836,8 +836,8 @@ export function operationStatsSql(scope: EntryScope, mode: EntryMode): NativeQue
     queryParams.p_opx = scope.operationExact;
   }
   const query =
-    `SELECT service_name AS service, operation_name AS operation, count() AS n,` +
-    ` countIf(status_code = 'ERROR') AS error_count, avg(duration_ms) AS avg_ms,` +
+    `SELECT service_name AS service, operation_name AS operation, ${WEIGHTED_CH.count} AS n,` +
+    ` ${WEIGHTED_CH.errors} AS error_count, ${WEIGHTED_CH.avgMs} AS avg_ms, ${WEIGHTED_CH.estimated} AS estimated,` +
     ` quantiles(0.5, 0.95, 0.99)(duration_ms) AS p` +
     ` FROM spans WHERE ${conditions.join(' AND ')}` +
     ` GROUP BY service_name, operation_name ORDER BY n DESC, service_name ASC, operation_name ASC LIMIT {p_limit:UInt32}`;
@@ -857,12 +857,13 @@ export function assembleOperationStats(rows: Record<string, unknown>[]): Operati
       p50Ms: p[0] ?? 0,
       p95Ms: p[1] ?? 0,
       p99Ms: p[2] ?? 0,
+      ...(Number(row.estimated) === 1 ? { estimated: true as const } : {}),
     };
   });
 }
 
 /**
- * Entry span counts per latency bucket. The bucket index is the number of
+ * Weighted entry span counts per latency bucket. The bucket index is the number of
  * bounds below the duration, so bucket i holds `bounds[i - 1] < d <= bounds[i]`
  * and the last one durations above the last bound (upper-inclusive).
  */
@@ -874,7 +875,7 @@ export function latencyHistogramSql(scope: EntryScope, mode: EntryMode): NativeQ
     queryParams.p_op = scope.operation;
   }
   const query =
-    `SELECT arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS bucket, count() AS n` +
+    `SELECT arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS bucket, ${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.estimated} AS estimated` +
     ` FROM spans WHERE ${conditions.join(' AND ')} GROUP BY bucket`;
   return { query, parameters: [queryParams] };
 }
@@ -886,5 +887,50 @@ export function assembleLatencyHistogram(rows: Record<string, unknown>[]): Laten
     const bucket = Number(row.bucket);
     if (Number.isInteger(bucket) && bucket >= 0 && bucket < counts.length) counts[bucket] += Number(row.n);
   }
-  return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts };
+  const estimated = rows.some((row) => Number(row.estimated) === 1);
+  return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts, ...(estimated ? { estimated } : {}) };
+}
+
+// ----------------------------------------------------------------------------
+// Service map: health and dependencies
+// ----------------------------------------------------------------------------
+
+/** ` AND <column> ...` for the ends of an optional range (`p_from`, `p_to`). */
+function optionalRangeSql(column: string, from: Date | undefined, to: Date | undefined, queryParams: Record<string, unknown>): string {
+  if (from) queryParams.p_from = toDateTime64(from);
+  if (to) queryParams.p_to = toDateTime64(to);
+  return (from ? ` AND ${column} >= {p_from:DateTime64(3)}` : '') + (to ? ` AND ${column} <= {p_to:DateTime64(3)}` : '');
+}
+
+/**
+ * Per service weighted calls, errors and average over the spans started in
+ * the range, with the approximate p95 of the stored spans (over the window,
+ * not a maximum of per-bucket percentiles).
+ */
+export function serviceHealthSql(projectId: string, from?: Date, to?: Date): NativeQuery {
+  const queryParams: Record<string, unknown> = { projectId };
+  const range = optionalRangeSql('start_time', from, to, queryParams);
+  return {
+    query:
+      `SELECT service_name, ${WEIGHTED_CH.count} AS total_calls, ${WEIGHTED_CH.errors} AS total_errors,` +
+      ` ${WEIGHTED_CH.avgMs} AS avg_latency_ms, ${WEIGHTED_CH.estimated} AS estimated, quantile(0.95)(duration_ms) AS p95_latency_ms` +
+      ` FROM spans WHERE project_id = {projectId:String}${range} GROUP BY service_name`,
+    parameters: [queryParams],
+  };
+}
+
+/** Calls between services: spans started in the range whose parent, in the same trace and project, is of another service, by the weight of the called span. */
+export function serviceDependenciesSql(projectId: string, from?: Date, to?: Date): NativeQuery {
+  const queryParams: Record<string, unknown> = { projectId };
+  const range = optionalRangeSql('child.start_time', from, to, queryParams);
+  return {
+    query:
+      'SELECT parent.service_name AS source_service, child.service_name AS target_service,' +
+      ` sum(child.${SAMPLE_WEIGHT_CH}) AS call_count, max(child.${SAMPLE_WEIGHT_CH}) > 1 AS estimated` +
+      ' FROM spans AS child INNER JOIN spans AS parent' +
+      ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id AND child.project_id = parent.project_id' +
+      ` WHERE child.project_id = {projectId:String} AND child.service_name != parent.service_name${range}` +
+      ' GROUP BY parent.service_name, child.service_name',
+    parameters: [queryParams],
+  };
 }
