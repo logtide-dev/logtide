@@ -325,3 +325,47 @@ describe('SpanDetailPanel links', () => {
     expect(href).toContain('span=sp2');
   });
 });
+
+describe('SpanDetailPanel conversation', () => {
+  const messages = (n: number) =>
+    JSON.stringify(
+      Array.from({ length: n }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', parts: [{ type: 'text', content: `message ${i}` }] })),
+    );
+
+  it('has no tab for a span without messages', () => {
+    setup();
+    expect(screen.queryByRole('tab', { name: /Conversation/ })).toBeNull();
+  });
+
+  it('opens on the messages of a chat span, with the raw attributes one tab away', async () => {
+    setup({
+      attributes: {
+        'gen_ai.input.messages': messages(1),
+        'gen_ai.output.messages': '[{"role":"assistant","parts":[{"type":"text","content":"<b>hello</b>"}]}]',
+      },
+    });
+    expect(screen.getByRole('tab', { name: /Conversation/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('message 0')).toBeInTheDocument();
+    expect(screen.getByText('<b>hello</b>')).toBeInTheDocument();
+    await openTab(/Details/);
+    expect(screen.getByText('Span attributes')).toBeInTheDocument();
+  });
+
+  it('starts a long chat from its recent messages', async () => {
+    setup({ attributes: { 'gen_ai.input.messages': messages(30) } });
+    expect(screen.queryByText('message 0')).toBeNull();
+    expect(screen.getByText('message 29')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show 18 earlier messages' }));
+    expect(screen.getByText('message 0')).toBeInTheDocument();
+  });
+
+  it('cuts a long message and opens it on request', async () => {
+    const text = 'x'.repeat(2000);
+    setup({
+      attributes: { 'gen_ai.input.messages': JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: text }] }]) },
+    });
+    expect(screen.queryByText(text)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Show all 2,000 characters' }));
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});

@@ -13,9 +13,11 @@
   import { toastStore } from '$lib/stores/toast';
   import { NEUTRAL_TONE } from '$lib/utils/severity';
   import SpanBadge from './SpanBadge.svelte';
+  import SpanConversation from './SpanConversation.svelte';
   import SpanExceptions from './SpanExceptions.svelte';
   import SpanLogsTab from './SpanLogsTab.svelte';
   import SpanLinksTab from './SpanLinksTab.svelte';
+  import { spanConversation } from './conversation';
   import { createSpanRanks } from './span-rank.svelte';
   import { genAiSummary, spanBadges } from './span-semantics';
   import type { TraceViewState } from './trace-view-state.svelte';
@@ -44,7 +46,14 @@
   );
   const rankHelper = $derived(ranks ?? ownRanks);
 
-  let activeTab = $state('details');
+  const conversation = $derived(spanConversation(span));
+  const messageCount = $derived(conversation ? conversation.input.length + conversation.output.length : 0);
+
+  // The tab the user picked stays across spans; until then a chat opens on its messages.
+  let pickedTab = $state<string | null>(null);
+  const activeTab = $derived(
+    pickedTab && (pickedTab !== 'conversation' || conversation) ? pickedTab : conversation ? 'conversation' : 'details',
+  );
 
   const exceptions = $derived(extractExceptions(span));
   const group = $derived(matchErrorGroup(span, errorGroups));
@@ -169,8 +178,11 @@
     </div>
   </div>
 
-  <Tabs.Root bind:value={activeTab} class="flex min-h-0 flex-1 flex-col">
+  <Tabs.Root bind:value={() => activeTab, (tab) => (pickedTab = tab)} class="flex min-h-0 flex-1 flex-col">
     <Tabs.List class="h-auto w-full shrink-0 justify-start gap-3.5 rounded-none border-b border-border bg-transparent p-0 px-3.5">
+      {#if conversation}
+        <Tabs.Trigger value="conversation" class={tabTrigger}>Conversation {@render count(messageCount)}</Tabs.Trigger>
+      {/if}
       <Tabs.Trigger value="details" class={tabTrigger}>Details</Tabs.Trigger>
       <Tabs.Trigger value="events" class={tabTrigger}>Events {@render count(events.length)}</Tabs.Trigger>
       <Tabs.Trigger value="links" class={tabTrigger}>Links {@render count(linkCount)}</Tabs.Trigger>
@@ -178,6 +190,12 @@
     </Tabs.List>
 
     <div class="min-h-0 flex-1 overflow-y-auto pb-2">
+      {#if conversation}
+        <Tabs.Content value="conversation" class="mt-0">
+          {#key span.span_id}<SpanConversation {conversation} />{/key}
+        </Tabs.Content>
+      {/if}
+
       <Tabs.Content value="details" class="mt-0">
         {#if exceptions.length > 0}
           <div
