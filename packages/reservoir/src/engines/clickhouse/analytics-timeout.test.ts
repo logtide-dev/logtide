@@ -55,6 +55,27 @@ describe('ClickHouse analytics time limit', () => {
   });
 });
 
+describe('ClickHouse log analytics reads use the analytics client', () => {
+  it('count, histogram, facets and key discovery all run on it', async () => {
+    const { engine } = engineWith();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const spy = vi.spyOn(engine as any, 'getAnalyticsClient');
+    await engine.count(scope);
+    expect(spy).toHaveBeenCalled();
+    for (const run of [
+      () => engine.count({ ...scope, level: 'error' }),
+      () => engine.histogram({ ...scope, bucketSeconds: 3600 }),
+      () => engine.histogram({ ...scope, bucketSeconds: 3600, level: 'error' }),
+      () => engine.facets({ ...scope, fields: [{ builtin: 'level' }] }),
+      () => engine.discoverMetadataKeys(scope),
+    ]) {
+      spy.mockClear();
+      await run();
+      expect(spy, run.toString()).toHaveBeenCalled();
+    }
+  });
+});
+
 describe('ClickHouseEngine.runNativeTimed', () => {
   const native = { query: 'SELECT 1', parameters: [{ p: 1 }] };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

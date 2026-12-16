@@ -828,12 +828,12 @@ export class ClickHouseEngine extends StorageEngine {
       }
     }
     const native = this.translator.translateCount(params);
-    const resultSet = await this.runQuery({
+    const resultSet = await this.runAnalyticsQuery({
       query: native.query as string,
       query_params: (native.parameters as Record<string, unknown>[])[0],
       format: 'JSONEachRow',
       ...this.analyticsSettings(),
-    });
+    }, 'count');
     const rows = await resultSet.json() as Record<string, unknown>[];
     return {
       count: Number(rows[0]?.count ?? 0),
@@ -843,7 +843,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   /** JSONEachRow rows of a translated analytics read, under the analytics time limit. */
   private async runAnalyticsRows(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
-    const resultSet = await this.runQuery({
+    const resultSet = await this.runAnalyticsQuery({
       query: native.query as string,
       query_params: (native.parameters as Record<string, unknown>[])[0],
       format: 'JSONEachRow',
@@ -853,7 +853,7 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   private async runCountQuery(native: NativeQuery): Promise<number> {
-    const resultSet = await this.runQuery({
+    const resultSet = await this.runAnalyticsQuery({
       query: native.query as string,
       query_params: (native.parameters as Record<string, unknown>[])[0],
       format: 'JSONEachRow',
@@ -891,7 +891,7 @@ export class ClickHouseEngine extends StorageEngine {
       }
     }
     const native = this.translator.translateHistogram(normalized);
-    const resultSet = await this.runQuery(
+    const resultSet = await this.runAnalyticsQuery(
       {
         query: native.query as string,
         query_params: (native.parameters as Record<string, unknown>[])[0],
@@ -910,7 +910,7 @@ export class ClickHouseEngine extends StorageEngine {
     const normalized = normalizeFacetsParams(params);
     const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
     const native = this.translator.translateFacets(normalized, limit);
-    const resultSet = await this.runQuery(
+    const resultSet = await this.runAnalyticsQuery(
       {
         query: native.query as string,
         query_params: (native.parameters as Record<string, unknown>[])[0],
@@ -925,7 +925,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
     const native = translateDiscoverKeys(normalizeDiscoverParams(params), this.tableName);
-    const resultSet = await this.runQuery(
+    const resultSet = await this.runAnalyticsQuery(
       {
         query: native.query as string,
         query_params: (native.parameters as Record<string, unknown>[])[0],
@@ -1224,6 +1224,18 @@ export class ClickHouseEngine extends StorageEngine {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     if (!(ms > 0)) return {};
     return { clickhouse_settings: { max_execution_time: Math.ceil(ms / 1000) } };
+  }
+
+  /**
+   * A log analytics read (the ones carrying analyticsSettings) on the client
+   * that outwaits max_execution_time, so the server's timeout error arrives
+   * before the HTTP client gives up (see getAnalyticsClient).
+   */
+  private runAnalyticsQuery<Format extends DataFormat>(
+    args: { query: string; format?: Format; [k: string]: unknown },
+    op: string,
+  ) {
+    return this.runQuery(args, op, this.getAnalyticsClient());
   }
 
   private async runQuery<Format extends DataFormat>(

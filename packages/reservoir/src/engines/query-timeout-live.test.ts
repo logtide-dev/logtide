@@ -77,6 +77,30 @@ describe('real query timeouts', () => {
     }
   }, 30_000);
 
+  it.each([
+    ['the client timeout is below the limit', 500, 2000],
+    ['both are equal, as with the defaults', 1000, 1000],
+  ])('clickhouse log analytics reads: the server stops them when %s', async (_label, connectionTimeoutMs, analyticsTimeoutMs) => {
+    const resolved = resolveConformanceTarget('clickhouse');
+    const engine = new ClickHouseEngine({ ...resolved.config, database: 'default', connectionTimeoutMs }, { skipInitialize: true, analyticsTimeoutMs });
+    let available = true;
+    await probeConformanceTarget(resolved).catch((err) => {
+      if (isConformanceRequired()) throw err;
+      available = false;
+    });
+    if (!available) return;
+    await engine.connect();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const result = await timeoutOf(() => (engine as any).runAnalyticsRows({ query: CLICKHOUSE_SCAN, parameters: [{}] }, 'timeout-test'));
+      expect(result.ms).toBeLessThan(15_000);
+      // The server's own timeout (which the backend maps to 503), not the HTTP client's.
+      expect(result.err).toMatchObject({ type: 'TIMEOUT_EXCEEDED' });
+    } finally {
+      await engine.disconnect();
+    }
+  }, 30_000);
+
   it('mongodb: maxTimeMS', async ({ skip }) => {
     const config = await target('mongodb', skip);
     const engine = new MongoDBEngine({ ...config, database: 'admin' }, { skipInitialize: true, analyticsTimeoutMs: 200 });
