@@ -108,12 +108,15 @@ function getClickHouseConfig() {
 }
 
 function createReservoir(engine: EngineType, pgPool?: pg.Pool): Reservoir {
+  // The export reads whole projects: the time limit of the dashboard queries does not apply.
+  const analyticsTimeoutMs = 0;
   if (engine === 'timescale') {
     if (!pgPool) throw new Error('pgPool required for timescale engine');
     return new Reservoir('timescale', { host: '', port: 0, database: '', username: '', password: '' }, {
       pool: pgPool,
       tableName: 'logs',
       skipInitialize: true,
+      analyticsTimeoutMs,
     });
   }
 
@@ -121,6 +124,7 @@ function createReservoir(engine: EngineType, pgPool?: pg.Pool): Reservoir {
   return new Reservoir('clickhouse', chConfig, {
     tableName: 'logs',
     skipInitialize: false,
+    analyticsTimeoutMs,
   });
 }
 

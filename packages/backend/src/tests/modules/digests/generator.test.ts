@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DIGEST_SECTION_DEFAULTS } from '@logtide/shared';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { DigestGeneratorService } from '../../../modules/digests/generator.js';
 import type { DigestJobPayload } from '../../../modules/digests/scheduler.js';
 
@@ -934,6 +935,19 @@ describe('DigestGeneratorService', () => {
       expect(spanCall.sortBy).toBe('duration_ms');
       expect(spanCall.sortOrder).toBe('desc');
       expect(spanCall.limit).toBe(5);
+    });
+
+    it('keeps the section when the slowest spans run past the time limit, and fails on other errors', async () => {
+      const bucket = { time: new Date('2026-08-15T10:00:00.000Z'), spanCount: 10, errorCount: 1, p50: null, p95: null, p99: null };
+      mockDb.execute.mockResolvedValue([{ id: 'project_1' }]);
+      mockReservoir.getSpanTimeseries.mockResolvedValue([bucket]);
+      const build = () =>
+        generator.buildReportData('org_1', 'Test Org', 'daily', { ...DIGEST_SECTION_DEFAULTS, traces: true });
+
+      mockReservoir.querySpans.mockRejectedValueOnce(new QueryTimeoutError(30_000));
+      expect((await build()).traces).toMatchObject({ spanCount: 10, errorSpanCount: 1, slowestSpans: [] });
+      mockReservoir.querySpans.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(build()).rejects.toThrow('connection lost');
     });
 
     it('buckets weekly span volume by day', async () => {

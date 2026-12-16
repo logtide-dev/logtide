@@ -10,6 +10,7 @@ import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer'
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 // breakdown.js only pulls in the db and the reservoir, both already loaded here.
 // capability-usage.js is NOT imported statically: it constructs five feature
 // services at module init, so it is loaded lazily inside calculateUsageSummary
@@ -807,15 +808,22 @@ export class DigestGeneratorService {
       .sort((a, b) => b.calls - a.calls)
       .slice(0, 5);
 
-    const slowest = await reservoir.querySpans({
-      projectId: projectIds,
-      from: period.from,
-      to: period.to,
-      toExclusive: true,
-      sortBy: 'duration_ms',
-      sortOrder: 'desc',
-      limit: 5,
-    });
+    const slowest = await reservoir
+      .querySpans({
+        projectId: projectIds,
+        from: period.from,
+        to: period.to,
+        toExclusive: true,
+        sortBy: 'duration_ms',
+        sortOrder: 'desc',
+        limit: 5,
+      })
+      .catch((err: unknown) => {
+        // A list that takes too long is left out; it must not cost the whole digest.
+        if (!(err instanceof QueryTimeoutError)) throw err;
+        console.warn(`[DigestGenerator] Slowest spans left out: ${err.message}`);
+        return { spans: [] };
+      });
 
     return {
       spanCount,
