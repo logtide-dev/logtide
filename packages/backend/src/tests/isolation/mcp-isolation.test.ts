@@ -407,6 +407,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('list_services', selector, null, {});
       await run('top_errors', selector, null, {});
       await run('search_traces', selector, null, { from: FROM });
+      await run('search_spans', selector, null, { from: FROM });
+      await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
       await run('list_alert_rules', selector, null, {});
       await run('get_alert_history', selector, null, {});
       for (const seed of [t.A1, t.A2, t.B1]) {
@@ -439,6 +441,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         list_services: `ZZSVC${key}`,
         top_errors: `ZZLOG${key}`,
         search_traces: `ZZOP${key}`,
+        search_spans: `ZZTRCSVC${key}`,
+        aggregate_spans: `ZZTRCSVC${key}`,
         list_alert_rules: project.ruleId,
         get_alert_history: project.ruleId,
         get_log: `ZZLOG${key}`,
@@ -481,6 +485,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['list_services', () => ({})],
       ['top_errors', () => ({})],
       ['search_traces', () => ({ from: FROM })],
+      ['search_spans', () => ({ from: FROM })],
+      ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
       ['list_alert_rules', () => ({})],
       ['get_alert_history', () => ({})],
       ['get_log', (p) => ({ logId: p.logId })],
@@ -850,6 +856,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
     find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
     search_traces: { scope: 'traces', write: false, args: proj },
+    search_spans: { scope: 'traces', write: false, args: proj },
+    aggregate_spans: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), groupBy: ['service'] }) },
     get_trace: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), traceId: t.p.traceId }) },
     list_alert_rules: { scope: 'alerts', write: false, args: proj },
     get_alert_history: { scope: 'alerts', write: false, args: proj },

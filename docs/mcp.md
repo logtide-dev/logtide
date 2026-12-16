@@ -128,8 +128,10 @@ To keep an agent's context small, list results shorten a message over 2,000 char
 
 | Tool | Notes |
 |---|---|
-| `search_traces` | default window 1 hour; filters `service`, `errorsOnly`, `minDurationMs`; `limit` 1 to 100 (default 20), `offset` 0 to 1000; durations in milliseconds |
-| `get_trace` | the trace and its spans, at most 500 spans (`spanCount` is the total, `spansTruncated` says whether spans were left out); with `includeLogs` and the `logs` data kind it also returns the logs carrying the trace id |
+| `search_traces` | default window 1 hour; filters `service`, `rootService`, `operation` (a span with this operation), `attr` (key:value clauses on span attributes, a bad expression is a tool error with its position), `errorsOnly`, `minDurationMs`, `maxDurationMs`; `sortBy` `start_time` (newest first, default) or `duration` (slowest first); `limit` 1 to 100 (default 20), `offset` 0 to 1000; durations in milliseconds |
+| `search_spans` | individual spans, newest first; default window 1 hour, at most 31 days; filters `service`, `operation`, `kind`, `status`, `attr`, `minDurationMs`, `maxDurationMs`; `sortBy` `start_time` or `duration` (slowest first); `limit` 1 to 100 (default 20), `offset` 0 to 1000. Attributes over 2,000 characters are replaced by `{ _truncated: true, keys }`; events and links are left out |
+| `aggregate_spans` | spans grouped by up to 2 of `service`, `operation`, `kind`, `status`, `attr:<key>` (spans without the attribute form the `null` group), measured as count, error count and rate, avg, p50, p95, p99 and total in milliseconds; `orderBy`, `limit` 1 to 50 (default 20), the same filters as `search_spans`. At most 7 days with an `attr:` group-by, otherwise 31. Returns `groups`, `totalGroups` (capped at 10,000) and `percentiles` (`exact` or `approximate`) |
+| `get_trace` | the trace and its spans, at most 500 spans with attributes over 2,000 characters replaced by their key names (`spanCount` is the total, `spansTruncated` says whether spans were left out); with `includeLogs` and the `logs` data kind it also returns the logs carrying the trace id |
 
 ### Metrics (`metrics`)
 
