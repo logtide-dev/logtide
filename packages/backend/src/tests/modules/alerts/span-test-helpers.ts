@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { expect, vi } from 'vitest';
 import type { SpanAlertConfig } from '@logtide/shared';
 import type { SpanRecord } from '@logtide/reservoir';
 import { db } from '../../../database/index.js';
@@ -62,8 +63,14 @@ export async function seedSpans(
   for (let i = 0; i < spans.length; i += 1000) await reservoir.ingestSpans(spans.slice(i, i + 1000));
 }
 
+/** Every span of the project, on the engine the tests run on (ClickHouse deletes in the background). */
 export async function clearSpans(projectId: string): Promise<void> {
-  await db.deleteFrom('spans').where('project_id', '=', projectId).execute();
+  const range = { projectId, from: new Date('2026-12-01T00:00:00.000Z'), to: new Date('2027-01-01T00:00:00.000Z') };
+  await reservoir.deleteSpansByTimeRange(range);
+  await vi.waitFor(async () => expect((await reservoir.querySpans({ ...range, limit: 1 })).spans).toEqual([]), {
+    timeout: 20_000,
+    interval: 100,
+  });
 }
 
 export async function spanRule(

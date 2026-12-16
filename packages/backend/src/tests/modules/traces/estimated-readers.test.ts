@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DIGEST_SECTION_DEFAULTS } from '@logtide/shared';
 import crypto from 'node:crypto';
 import { build } from '../../../server.js';
@@ -204,8 +204,12 @@ describe('estimated numbers of the span readers', () => {
 
   it('ER06 the trace list, facets, stats and span list count stored spans', async () => {
     for (let i = 0; i < 3; i++) await store('sampled', 10);
-    const list = await get('/api/v1/traces');
-    expect(list.total).toBe(3);
+    // ClickHouse writes the trace summaries in the background.
+    const list = await vi.waitFor(async () => {
+      const body = await get('/api/v1/traces');
+      expect(body.total).toBe(3);
+      return body;
+    }, 10_000);
     expect(list.traces.map((t: any) => t.span_count)).toEqual([1, 1, 1]);
     const facets = await get('/api/v1/traces/facets');
     expect(JSON.stringify(facets)).toContain('"count":3');

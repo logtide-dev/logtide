@@ -78,7 +78,13 @@ describe('trace sampling at ingest', () => {
 
   const range = () => ({ projectId: ctx.project.id, from: new Date(base - 60_000), to: new Date(base + 120_000) });
   const storedSpans = async () => (await reservoir.querySpans({ ...range(), limit: 100 })).spans;
-  const storedTraces = async () => (await reservoir.queryTraces({ ...range(), limit: 100 })).traces;
+  /** The summaries once there are `count` of them: ClickHouse writes them in the background. */
+  const storedTraces = (count: number) =>
+    vi.waitFor(async () => {
+      const { traces } = await reservoir.queryTraces({ ...range(), limit: 100 });
+      expect(traces).toHaveLength(count);
+      return traces;
+    }, 10_000);
 
   const events = async (type: string) => {
     await meteringRecorder.flush();
@@ -144,7 +150,7 @@ describe('trace sampling at ingest', () => {
     expect(outcome).toEqual({ stored: 2, maskingDropped: 0, sampledOut: 0 });
     for (const record of write.mock.calls[0][0]) expect('sampleWeight' in record).toBe(false);
     expect((await storedSpans()).map((s) => s.sampleWeight)).toEqual([1, 1]);
-    expect(await storedTraces()).toHaveLength(2);
+    await storedTraces(2);
     expect(await events('ingestion.spans_sampled_out')).toHaveLength(0);
   });
 
@@ -167,8 +173,7 @@ describe('trace sampling at ingest', () => {
     const kept = traceId(2, KEPT);
     const dropped = traceId(1, DROPPED);
     await ingest([span(dropped), span(kept), span(dropped)], { traceSampleRate: 10 });
-    const traces = await storedTraces();
-    expect(traces).toHaveLength(1);
+    const traces = await storedTraces(1);
     expect(traces[0]).toMatchObject({ traceId: kept, spanCount: 1 });
   });
 
@@ -178,8 +183,7 @@ describe('trace sampling at ingest', () => {
       [span(id, { duration_ms: 1 }), span(id, { trace_state: `ot=rv:${DROPPED}`, status_code: 'ERROR' })],
       { traceSampleRate: 50 },
     );
-    const traces = await storedTraces();
-    expect(traces).toHaveLength(1);
+    const traces = await storedTraces(1);
     expect(traces[0]).toMatchObject({ spanCount: 1, error: false });
   });
 
@@ -254,7 +258,7 @@ describe('trace sampling at ingest', () => {
     expect(await events('spans.ingested')).toHaveLength(0);
     expect(await events('ingestion.span_timestamp_skew')).toHaveLength(0);
     expect(await storedSpans()).toHaveLength(0);
-    expect(await storedTraces()).toHaveLength(0);
+    await storedTraces(0);
   });
 
   it('IS07b reports invalid ids and failed masking next to sampled out spans', async () => {
