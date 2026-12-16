@@ -5,6 +5,7 @@
  */
 
 import { sql } from 'kysely';
+import { config } from '../../config/index.js';
 import { db } from '../../database/connection.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,28 +28,55 @@ export interface TraceSamplingInfo {
   storedSpans7d: number;
   sampledOutSpans7d: number;
   sampledOutSpans24h: number;
+  /** False when usage metering is off: stored spans are not counted then, `storedSpans7d` is 0. */
+  meteringEnabled: boolean;
 }
 
 const ingestProjects = new Map<string, { expiresAt: number; value: IngestProject }>();
 /** Counts the changes, so that a read started before one is not cached after it. */
 let changes = 0;
+/** The last lookup failed: the failure is logged once, not per request. */
+let lookupFailing = false;
 
 export function clearIngestProjectCache(): void {
   changes++;
+  lookupFailing = false;
   ingestProjects.clear();
 }
 
-/** The project of an ingest request, null when it does not exist (never cached). */
-export async function getIngestProject(projectId: string, now: number = Date.now()): Promise<IngestProject | null> {
+/**
+ * The project of an ingest request, null when it does not exist (never cached).
+ * When the database does not answer, spans are not refused because of the rate:
+ * the expired entry is used for another lifetime, and without one every span is
+ * kept for `organizationId`, the organization of the API key.
+ */
+export async function getIngestProject(
+  projectId: string,
+  now: number = Date.now(),
+  organizationId?: string,
+): Promise<IngestProject | null> {
   const cached = ingestProjects.get(projectId);
   if (cached && now < cached.expiresAt) return cached.value;
 
   const seen = changes;
-  const row = await db
-    .selectFrom('projects')
-    .select(['organization_id', 'trace_sample_rate'])
-    .where('id', '=', projectId)
-    .executeTakeFirst();
+  let row;
+  try {
+    row = await db
+      .selectFrom('projects')
+      .select(['organization_id', 'trace_sample_rate'])
+      .where('id', '=', projectId)
+      .executeTakeFirst();
+  } catch (err) {
+    if (!cached && !organizationId) throw err;
+    if (!lookupFailing) {
+      lookupFailing = true;
+      console.error('[Traces] Sampling rate lookup failed, using the last known rates (100 percent without one):', err);
+    }
+    if (!cached) return { organizationId: organizationId!, traceSampleRate: 100 };
+    if (seen === changes) cached.expiresAt = now + INGEST_PROJECT_TTL_MS;
+    return cached.value;
+  }
+  lookupFailing = false;
   if (!row) {
     ingestProjects.delete(projectId);
     return null;
@@ -119,5 +147,6 @@ export async function getTraceSamplingInfo(
     storedSpans7d: Number(row?.stored7d ?? 0),
     sampledOutSpans7d: Number(row?.sampled7d ?? 0),
     sampledOutSpans24h: Number(row?.sampled24h ?? 0),
+    meteringEnabled: config.METERING_ENABLED,
   };
 }

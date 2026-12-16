@@ -234,6 +234,9 @@ export class TracesService {
     const sampledOut = spans.length - kept.length;
     if (kept.length === 0) {
       recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+      // The project sends: the health check must not call it silent. Without a
+      // stored trace it still has none to show.
+      projectsService.markHasData(projectId, 'traces', { onlyIfSet: true }).catch(() => {});
       return { stored: 0, maskingDropped: 0, sampledOut };
     }
     const keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
@@ -294,9 +297,10 @@ export class TracesService {
     // the map above, since masking runs after it here).
     //
     // 24h is a judgement call here, not a derivation: for logs it is exactly the
-    // maximum alert time_window, so past it no rule can ever match. No alert rules
-    // run over spans, so there is no equivalent statement; the harm is weaker
-    // (invisible in trace view default time windows). Reused for consistency.
+    // maximum alert time_window, so past it no rule can ever match. Span alert
+    // rules read windows of at most an hour on start_time, so they miss a span
+    // whose clock is off by much less than that; the trace view default time
+    // windows still show it. Reused for consistency.
     //
     // Accepted limitation: a collector draining a multi-day persistent queue, or an
     // offline edge agent, produces genuinely old end_time with a correct clock and

@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
+import { config } from '../../../config/index.js';
 import { projectsRoutes } from '../../../modules/projects/routes.js';
 import { projectsService } from '../../../modules/projects/service.js';
 import {
@@ -86,7 +87,7 @@ describe('project trace sampling', () => {
     const { project, token } = await setup();
     const res = await call(token, 'GET', project.id);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ rate: 100, storedSpans7d: 0, sampledOutSpans7d: 0, sampledOutSpans24h: 0 });
+    expect(res.json()).toEqual({ rate: 100, storedSpans7d: 0, sampledOutSpans7d: 0, sampledOutSpans24h: 0, meteringEnabled: true });
 
     const body = (
       await app.inject({
@@ -98,12 +99,24 @@ describe('project trace sampling', () => {
     expect(body.project.traceSampleRate).toBe(100);
   });
 
+  it('PS01b says when the counters are not kept', async () => {
+    const { project, token } = await setup();
+    expect((await call(token, 'GET', project.id)).json().meteringEnabled).toBe(true);
+    const before = config.METERING_ENABLED;
+    (config as { METERING_ENABLED: boolean }).METERING_ENABLED = false;
+    try {
+      expect((await call(token, 'GET', project.id)).json().meteringEnabled).toBe(false);
+    } finally {
+      (config as { METERING_ENABLED: boolean }).METERING_ENABLED = before;
+    }
+  });
+
   it('PS02 owners and admins change the rate, audited once per change', async () => {
     for (const role of ['owner', 'admin'] as const) {
       const { org, project, user, token } = await setup(role);
       const res = await call(token, 'PUT', project.id, { rate: 25 });
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ rate: 25, storedSpans7d: 0, sampledOutSpans7d: 0, sampledOutSpans24h: 0 });
+      expect(res.json()).toEqual({ rate: 25, storedSpans7d: 0, sampledOutSpans7d: 0, sampledOutSpans24h: 0, meteringEnabled: true });
       expect((await call(token, 'GET', project.id)).json().rate).toBe(25);
       expect((await projectsService.getProjectById(project.id, user.id))?.traceSampleRate).toBe(25);
 
@@ -193,6 +206,7 @@ describe('project trace sampling', () => {
       storedSpans7d: 100,
       sampledOutSpans7d: 40,
       sampledOutSpans24h: 30,
+      meteringEnabled: true,
     });
   });
 
@@ -256,6 +270,52 @@ describe('project trace sampling', () => {
       await call(token, 'PUT', project.id, { rate: 25 });
       await slow;
       expect((await getIngestProject(project.id))?.traceSampleRate).toBe(25);
+    });
+
+    describe('when the database does not answer', () => {
+      afterEach(() => vi.restoreAllMocks());
+      const breakLookup = () =>
+        vi.spyOn(db, 'selectFrom').mockImplementation(() => {
+          throw new Error('Connection terminated');
+        });
+
+      it('uses the expired entry and says so once', async () => {
+        const { org, project, token } = await setup();
+        await call(token, 'PUT', project.id, { rate: 25 });
+        await getIngestProject(project.id, 1000);
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookup = breakLookup();
+        const late = 1000 + 100 * INGEST_PROJECT_TTL_MS;
+        for (let i = 0; i < 3; i++) {
+          expect(await getIngestProject(project.id, late + i * INGEST_PROJECT_TTL_MS)).toEqual({ organizationId: org.id, traceSampleRate: 25 });
+        }
+        expect(log).toHaveBeenCalledTimes(1);
+        // The next requests do not wait for the database again within the lifetime.
+        lookup.mockClear();
+        await getIngestProject(project.id, late + 2 * INGEST_PROJECT_TTL_MS + 1);
+        expect(lookup).not.toHaveBeenCalled();
+
+        // It is back: the new rate is read, and a later failure is logged again.
+        lookup.mockRestore();
+        await db.updateTable('projects').set({ trace_sample_rate: 50 }).where('id', '=', project.id).execute();
+        expect((await getIngestProject(project.id, late + 9 * INGEST_PROJECT_TTL_MS))?.traceSampleRate).toBe(50);
+        breakLookup();
+        await getIngestProject(project.id, late + 20 * INGEST_PROJECT_TTL_MS);
+        expect(log).toHaveBeenCalledTimes(2);
+      });
+
+      it('keeps everything without an entry, and does not remember that', async () => {
+        const { org, project } = await setup();
+        await db.updateTable('projects').set({ trace_sample_rate: 25 }).where('id', '=', project.id).execute();
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookup = breakLookup();
+        for (let i = 0; i < 2; i++) {
+          expect(await getIngestProject(project.id, 1000, org.id)).toEqual({ organizationId: org.id, traceSampleRate: 100 });
+        }
+        expect(log).toHaveBeenCalledTimes(1);
+        lookup.mockRestore();
+        expect((await getIngestProject(project.id, 1001, org.id))?.traceSampleRate).toBe(25);
+      });
     });
 
     it('does not remember an unknown project', async () => {

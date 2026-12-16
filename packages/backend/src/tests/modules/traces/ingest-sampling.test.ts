@@ -7,6 +7,8 @@ import { capabilities, quotaFlagCache } from '../../../capabilities/index.js';
 import { aggregateTraces, type TransformedSpan } from '../../../modules/otlp/trace-transformer.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 import { metering, meteringRecorder } from '../../../modules/metering/index.js';
+import { runProjectHealthPass } from '../../../modules/project-health/evaluator.js';
+import { updateProjectHealthSettings } from '../../../modules/project-health/settings.js';
 import { projectsService } from '../../../modules/projects/service.js';
 import { clearIngestProjectCache, setTraceSampleRate } from '../../../modules/projects/trace-sampling.js';
 import { TracesService, type IngestSpansOptions } from '../../../modules/traces/service.js';
@@ -203,7 +205,7 @@ describe('trace sampling at ingest', () => {
 
   it('IS05 stores the weight of upstream sampling at 100 percent', async () => {
     const outcome = await ingest(
-      [span(traceId(1, KEPT), { trace_state: 'ot=th:8' }), span(traceId(2, DROPPED), { trace_state: 'ot=th:8' })],
+      [span(traceId(1, KEPT), { trace_state: 'ot=th:8' }), span(traceId(2, '80000000000000'), { trace_state: 'ot=th:8' })],
       { traceSampleRate: 100 },
     );
     expect(outcome).toMatchObject({ stored: 2, sampledOut: 0 });
@@ -246,7 +248,8 @@ describe('trace sampling at ingest', () => {
     expect(res.json()).toEqual({ partialSuccess: { rejectedSpans: 0 } });
     expect(mask).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
-    expect(hasData).not.toHaveBeenCalled();
+    // Only the time of a project that already has traces is refreshed.
+    expect(hasData.mock.calls.map((c) => c.slice(1))).toEqual([['traces', { onlyIfSet: true }]]);
     expect((await events('ingestion.spans_sampled_out')).map((e) => Number(e.quantity))).toEqual([2]);
     expect(await events('spans.ingested')).toHaveLength(0);
     expect(await events('ingestion.span_timestamp_skew')).toHaveLength(0);
@@ -300,6 +303,46 @@ describe('trace sampling at ingest', () => {
     expect(await storedSpans()).toHaveLength(0);
     // The refused request is sent again by the exporter: its drops are counted then.
     expect((await events('ingestion.spans_sampled_out')).map((e) => Number(e.quantity))).toEqual([1]);
+  });
+
+  it('IS11 a sampled out request is activity of a project that has traces', async () => {
+    const tracesAt = async () =>
+      (await db.selectFrom('projects').select('has_traces_at').where('id', '=', ctx.project.id).executeTakeFirstOrThrow()).has_traces_at;
+    const dropped = () => ingest([span(traceId(1, DROPPED))], { traceSampleRate: 10 });
+    const old = new Date(Date.now() - 3 * 60 * 60_000);
+    await db.updateTable('projects').set({ has_traces_at: old }).where('id', '=', ctx.project.id).execute();
+    await dropped();
+    await vi.waitFor(async () => expect(new Date((await tracesAt())!).getTime()).toBeGreaterThan(old.getTime()));
+    // So the health check does not call it silent.
+    await updateProjectHealthSettings(ctx.organization.id, ctx.project.id, { silentEnabled: true, silentMinutes: 60 });
+    await runProjectHealthPass(new Date());
+    const issues = await db.selectFrom('project_health_issues').select('check_key').where('project_id', '=', ctx.project.id).execute();
+    expect(issues.map((i) => i.check_key)).not.toContain('silent');
+  });
+
+  it('IS12 a sampled out request gives a project no traces, and the first stored one is marked at once', async () => {
+    const at = async () =>
+      (await db.selectFrom('projects').select('has_traces_at').where('id', '=', ctx.project.id).executeTakeFirstOrThrow()).has_traces_at;
+    await ingest([span(traceId(1, DROPPED))], { traceSampleRate: 10 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await at()).toBeNull();
+    await ingest([span(traceId(2, KEPT))], { traceSampleRate: 10 });
+    await vi.waitFor(async () => expect(await at()).not.toBeNull());
+  });
+
+  it('IS13 a failed rate lookup never refuses spans', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Known to the API key cache, unknown to the rate cache.
+    expect((await postJson([otlpSpan(traceId(1, KEPT))])).statusCode).toBe(200);
+    clearIngestProjectCache();
+    const real = db.selectFrom.bind(db);
+    vi.spyOn(db, 'selectFrom').mockImplementation(((table: any) => {
+      if (table === 'projects') throw new Error('Connection terminated');
+      return real(table);
+    }) as never);
+    expect((await postJson([otlpSpan(traceId(2, DROPPED))])).statusCode).toBe(200);
+    vi.restoreAllMocks();
+    expect((await storedSpans()).map((s) => s.traceId)).toContain(traceId(2, DROPPED));
   });
 
   it('IS09 takes a trace id that is not 32 hex digits at the lowest rate', async () => {

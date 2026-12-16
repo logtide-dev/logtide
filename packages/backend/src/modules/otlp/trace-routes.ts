@@ -180,7 +180,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Organization and trace sampling rate of the project (cached for a few seconds)
-      const project = await getIngestProject(projectId);
+      const project = await getIngestProject(projectId, Date.now(), request.organizationId);
 
       if (!project) {
         return reply.code(401).send({
