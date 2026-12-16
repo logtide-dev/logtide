@@ -8,6 +8,7 @@ import { alertsService } from '../../../modules/alerts/service.js';
 import {
   deliverSpanResults,
   mapWithConcurrency,
+  SPAN_ALERT_ERROR_MESSAGE,
   SPAN_ALERT_TIMEOUT_MESSAGE,
   spanAlertConcurrency,
 } from '../../../modules/alerts/span-pass.js';
@@ -86,9 +87,10 @@ describe('span alert pass', () => {
     expect(failed.updated_at).toEqual(before.updated_at);
     expect(await ruleInstances(rule)).toEqual(instances);
 
-    spy.mockRejectedValue(new Error('x'.repeat(900)));
+    // Every member reads this field: the engine's own text can carry SQL or a host name.
+    spy.mockRejectedValue(new Error('connect ECONNREFUSED db.internal:5432'));
     await check(11);
-    expect((await getRuleRow(rule.id)).last_error).toBe('x'.repeat(500));
+    expect((await getRuleRow(rule.id)).last_error).toBe(SPAN_ALERT_ERROR_MESSAGE);
 
     spy.mockRestore();
     await seedSpans(scope, [{ at: inside(12), count: 12, durationMs: 600 }]);
@@ -127,7 +129,15 @@ describe('span alert pass', () => {
       return real(p);
     });
     expect((await check(0)).map((r) => r.rule_id)).toEqual([good.rule.id]);
-    expect((await getRuleRow(bad.rule.id)).last_error).toBe('boom');
+    expect((await getRuleRow(bad.rule.id)).last_error).toBe(SPAN_ALERT_ERROR_MESSAGE);
+  });
+
+  it('a RangeError is our own advice and reaches the author of the rule', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { rule } = await breachingRule();
+    vi.spyOn(reservoir, 'aggregateSpans').mockRejectedValue(new RangeError('Too many groups. Narrow the range.'));
+    await check(0);
+    expect((await getRuleRow(rule.id)).last_error).toBe('Too many groups. Narrow the range.');
   });
 
   it('SC06 two projects of one organization never mix', async () => {

@@ -19,6 +19,7 @@ import type { AlertEvaluationResult } from './types.js';
  * - notifications are handed over rule by rule, not at the end of the pass.
  */
 
+export const SPAN_ALERT_ERROR_MESSAGE = 'The span query failed. The details are in the server log.';
 export const SPAN_ALERT_TIMEOUT_MESSAGE = 'The span query took too long. Add filters or remove the group-by.';
 const MAX_ERROR_LENGTH = 500;
 const PASS_LOCK = 'span-alert-pass';
@@ -122,12 +123,18 @@ export async function deliverSpanResults(
   if (resolved.length > 0) await deliver(resolved);
 }
 
-/** Records why a rule could not be evaluated, unless it changed since it was read. */
+/**
+ * Records why a rule could not be evaluated, unless it changed since it was read.
+ * Every member of the organization can read it, so an engine error is not copied: it
+ * can carry SQL or a host name. A RangeError is our own validation text.
+ */
 async function recordFailure(rule: SpanRule, err: unknown, now: Date): Promise<void> {
   const message =
     err instanceof QueryTimeoutError
       ? SPAN_ALERT_TIMEOUT_MESSAGE
-      : (err instanceof Error ? err.message : String(err)).slice(0, MAX_ERROR_LENGTH);
+      : err instanceof RangeError
+        ? err.message.slice(0, MAX_ERROR_LENGTH)
+        : SPAN_ALERT_ERROR_MESSAGE;
   try {
     await db
       .updateTable('alert_rules')
