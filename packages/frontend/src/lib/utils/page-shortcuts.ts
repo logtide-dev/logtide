@@ -42,17 +42,39 @@ function ariaCombo(combo: string): string {
     .join('+');
 }
 
+/** An icon button of a fixed size has no room for a key: it keeps it in the tooltip. */
+const hasRoom = (node: HTMLElement) => !/(^|\s)(size-\d|w-\d)/.test(node.className);
+
+/**
+ * Shows the key on the control (the look is in app.css, under data-key). On a field it needs a
+ * parent with `relative` that wraps just the field, and hides while there is text in it.
+ */
+function showKey(node: HTMLElement, combo: string, field: boolean): () => void {
+  const at = field ? node.parentElement : node;
+  if (!at || (field ? !at.classList.contains('relative') : !hasRoom(node))) return () => {};
+  const name = field ? 'data-key-field' : 'data-key';
+  at.setAttribute(name, formatKey(combo));
+  if (combo.includes('+')) at.setAttribute('data-key-mod', '');
+  return () => {
+    at.removeAttribute(name);
+    at.removeAttribute('data-key-mod');
+  };
+}
+
 /** Presses the control with a key: a field takes the focus, anything else is clicked. */
 export function shortcutKey(combo: string, label: string): Attachment<HTMLElement> {
   return (node) => {
     const id = uid();
     const field = node.matches('input, textarea');
+    const hideKey = showKey(node, combo, field);
     shortcutsStore.register({
       id,
       combo,
       label,
       scope: 'page',
       category: field ? 'search' : 'actions',
+      hint: label.toLowerCase(),
+      onControl: () => node.hasAttribute('data-key') || node.parentElement?.hasAttribute('data-key-field') === true,
       shown: () => isShown(node),
       when: () => isShown(node) && !isDisabled(node) && isReachable(node),
       action: () => {
@@ -65,7 +87,10 @@ export function shortcutKey(combo: string, label: string): Attachment<HTMLElemen
     const title = node.getAttribute('title');
     const hint = `(${formatKey(combo)})`;
     if (!field && !title?.includes(hint)) node.setAttribute('title', `${title ?? label} ${hint}`);
-    return () => shortcutsStore.unregister(id);
+    return () => {
+      hideKey();
+      shortcutsStore.unregister(id);
+    };
   };
 }
 
@@ -118,14 +143,15 @@ export function keyboardList(): Attachment<HTMLElement> {
     };
 
     const keys: Omit<Shortcut, 'id' | 'scope'>[] = [
-      { combo: 'j', label: 'Next row', category: 'navigation', shown: inUse, when: (e) => free(e) && inUse(), action: () => move(1) },
-      { combo: 'k', label: 'Previous row', category: 'navigation', shown: inUse, when: (e) => free(e) && inUse(), action: () => move(-1) },
+      { combo: 'j', label: 'Next row', hint: 'next, previous row', category: 'navigation', shown: inUse, when: (e) => free(e) && inUse(), action: () => move(1) },
+      { combo: 'k', label: 'Previous row', hint: 'next, previous row', category: 'navigation', shown: inUse, when: (e) => free(e) && inUse(), action: () => move(-1) },
       // The arrows keep scrolling the page until a row has the focus.
       { combo: 'arrowdown', label: 'Next row', category: 'navigation', shown: () => false, when: (e) => free(e) && ownRow() !== null, action: () => move(1) },
       { combo: 'arrowup', label: 'Previous row', category: 'navigation', shown: () => false, when: (e) => free(e) && ownRow() !== null, action: () => move(-1) },
       {
         combo: 'enter',
         label: 'Open the focused row',
+        hint: 'open',
         category: 'actions',
         shown: () => inUse() && rowsOf(list).some((r) => opener(r) !== null),
         when: () => {
@@ -140,6 +166,7 @@ export function keyboardList(): Attachment<HTMLElement> {
       {
         combo: 'x',
         label: 'Select the focused row',
+        hint: 'select',
         category: 'actions',
         shown: () => inUse() && rowsOf(list).some((r) => checkbox(r) !== null),
         when: () => {
@@ -183,6 +210,7 @@ export function keyboardTabs(): Attachment<HTMLElement> {
       combo: String(i + 1),
       display: '1 to 9',
       label: 'Switch tab',
+      hint: 'switch tab',
       scope: 'page',
       category: 'navigation',
       shown: () => i === 0 && inUse(),

@@ -1195,6 +1195,7 @@
       },
       {
         id: "search:next-log",
+        hint: 'next, previous log',
         combo: "j",
         label: "Next log",
         scope: "search",
@@ -1203,6 +1204,7 @@
       },
       {
         id: "search:prev-log",
+        hint: 'next, previous log',
         combo: "k",
         label: "Previous log",
         scope: "search",
@@ -1211,6 +1213,7 @@
       },
       {
         id: "search:expand-log",
+        hint: 'open',
         combo: "enter",
         label: "Open or close log details",
         scope: "search",
@@ -1466,10 +1469,11 @@
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
             <Button
               variant="ghost"
-              size="icon"
-              class="size-7"
+              size="sm"
+              class="h-7 px-1.5"
+              data-key="R"
               aria-label="Refresh results"
-              title="Refresh results"
+              title="Refresh results (R)"
               onclick={refresh}
             >
               <RefreshCw class="size-3.5" />

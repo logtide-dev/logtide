@@ -279,13 +279,14 @@
 
     {#if !loading && allProjects.length > 0}
       <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <Input
+        <div class="relative w-full sm:max-w-md">
+<Input
           {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
           placeholder="Search projects by name or description"
           aria-label="Search projects"
           bind:value={searchQuery}
-          class="sm:max-w-md"
         />
+</div>
         <SelectField
           aria-label="Filter by health"
           class="w-44"

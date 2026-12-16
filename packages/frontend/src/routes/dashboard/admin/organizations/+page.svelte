@@ -204,13 +204,14 @@
     />
 
     <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <Input
+        <div class="relative w-full sm:max-w-md">
+<Input
             {@attach shortcutKey(PAGE_KEYS.search, 'Search organizations')} type="search"
             placeholder="Search by name or slug"
             aria-label="Search organizations"
             bind:value={searchText}
-            class="sm:max-w-md"
         />
+</div>
     </div>
 
     {#if showError}

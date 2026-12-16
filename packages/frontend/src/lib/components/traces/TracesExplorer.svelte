@@ -16,6 +16,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { savedSearchesAPI, type SavedTraceView } from '$lib/api/saved-searches';
   import {
+    type TraceFilters,
     tracesAPI,
     type TraceRecord,
     type TraceStats,
@@ -34,7 +35,9 @@
   import Switch from '$lib/components/ui/switch/switch.svelte';
   import * as Popover from '$lib/components/ui/popover';
   import * as Sheet from '$lib/components/ui/sheet';
+  import BellPlus from '@lucide/svelte/icons/bell-plus';
   import Download from '@lucide/svelte/icons/download';
+  import Link from '@lucide/svelte/icons/link';
   import Radio from '@lucide/svelte/icons/radio';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -49,9 +52,11 @@
   import TraceViewsMenu from './TraceViewsMenu.svelte';
   import TracePeekSheet from './TracePeekSheet.svelte';
   import AnalyzeTab from './AnalyzeTab.svelte';
+  import ExportTracesDialog from './ExportTracesDialog.svelte';
   import CreateSpanAlertDialog from '$lib/components/alerts/span/CreateSpanAlertDialog.svelte';
   import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
-  import type { CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
+  import { spanAlertFromTraceList, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
+  import { copyToClipboard } from '$lib/utils/clipboard';
   import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';
@@ -1032,39 +1037,39 @@
     }
   }
 
-  function download(content: string, type: string, name: string) {
-    const blob = new Blob([content], { type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+  let moreOpen = $state(false);
+
+  async function copyListLink() {
+    moreOpen = false;
+    if (await copyToClipboard(page.url.href)) toastStore.success('Link copied');
+    else toastStore.error('Could not copy the link');
   }
 
-  function exportJson() {
-    if (traces.length === 0) return;
-    download(JSON.stringify(traces, null, 2), 'application/json', `traces-${Date.now()}.json`);
+  function alertFromList() {
+    moreOpen = false;
+    if (!alertProjectId) return;
+    const seed = spanAlertFromTraceList(filters, alertProjectId);
+    const { from, to } = currentRange();
+    const p95 = statsLine?.p95 ?? null;
+    // The count of the range scaled to the five minutes of the suggested window.
+    const perWindow = hasLoadedOnce ? (totalTraces * 5 * 60_000) / Math.max(1, to.getTime() - from.getTime()) : null;
+    openAlert({ ...seed, current: seed.config.measure === 'count' ? perWindow : p95 });
   }
 
-  function exportCsv() {
-    if (traces.length === 0) return;
-    const header = 'start_time,project_id,service,operation,duration_ms,span_count,error,trace_id';
-    const rows = traces.map((t) =>
-      [
-        t.start_time,
-        JSON.stringify(projectId ?? ''),
-        JSON.stringify(t.root_service_name || t.service_name),
-        JSON.stringify(t.root_operation_name || ''),
-        t.duration_ms,
-        t.span_count,
-        t.error,
-        t.trace_id,
-      ].join(','),
-    );
-    download([header, ...rows].join('\n'), 'text/csv', `traces-${Date.now()}.csv`);
+  // Frozen when the dialog opens, so a relative range cannot move between two pages of the export.
+  let exportOpen = $state(false);
+  let exportScope = $state.raw<{ query: TraceFilters & { from: string; to: string }; total: number; projectName: string; filters: string[] } | null>(null);
+  function openExport() {
+    moreOpen = false;
+    if (!projectId) return;
+    const range = currentRange();
+    exportScope = {
+      query: { ...toListQuery(filters, range, projectId), from: range.from.toISOString(), to: range.to.toISOString() },
+      total: totalTraces,
+      projectName: projects.find((p) => p.id === projectId)?.name ?? projectId,
+      filters: [...chips.map((c) => c.label), ...attrCheck.chips.map((c) => `Attribute: ${c.text}`)],
+    };
+    exportOpen = true;
   }
 
   // ─── Derived view data ─────────────────────────────────────────────────
@@ -1208,6 +1213,7 @@
     },
     {
       id: 'traces:next',
+      hint: 'next, previous trace',
       combo: 'j',
       label: 'Next trace',
       scope: SHORTCUT_SCOPE,
@@ -1220,6 +1226,7 @@
     },
     {
       id: 'traces:prev',
+      hint: 'next, previous trace',
       combo: 'k',
       label: 'Previous trace',
       scope: SHORTCUT_SCOPE,
@@ -1256,6 +1263,7 @@
     },
     {
       id: 'traces:peek',
+      hint: 'peek',
       combo: 'enter',
       label: 'Peek at the focused trace',
       scope: SHORTCUT_SCOPE,
@@ -1269,6 +1277,7 @@
     },
     {
       id: 'traces:open',
+      hint: 'open',
       combo: 'o',
       label: 'Open the trace on its own page',
       scope: SHORTCUT_SCOPE,
@@ -1282,6 +1291,7 @@
     },
     {
       id: 'traces:facets',
+      hint: 'filters',
       combo: 'f',
       label: 'Show or hide the filters',
       scope: SHORTCUT_SCOPE,
@@ -1294,6 +1304,7 @@
     },
     {
       id: 'traces:errors',
+      hint: 'errors only',
       combo: 'e',
       label: 'Show errors only',
       scope: SHORTCUT_SCOPE,
@@ -1306,6 +1317,7 @@
     },
     {
       id: 'traces:select',
+      hint: 'select',
       combo: 'x',
       label: 'Select the focused trace for a comparison',
       scope: SHORTCUT_SCOPE,
@@ -1456,7 +1468,7 @@
 {/snippet}
 
 {#snippet moreMenu()}
-  <Popover.Root>
+  <Popover.Root bind:open={moreOpen}>
     <Popover.Trigger>
       {#snippet child({ props })}
         <Button {...props} variant="outline" size="icon" class="size-9 max-md:h-11 max-md:w-auto max-md:gap-1.5 max-md:px-3" aria-label="More actions" title="More actions">
@@ -1467,17 +1479,20 @@
     </Popover.Trigger>
     <Popover.Content class="w-48 p-1" align="end">
       <div class="flex flex-col">
-        {#each [{ label: 'Export JSON', run: exportJson }, { label: 'Export CSV', run: exportCsv }] as a (a.label)}
-          <button
-            type="button"
-            class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-            disabled={liveTail || traces.length === 0}
-            onclick={a.run}
-          >
-            <Download class="size-4 text-muted-foreground" aria-hidden="true" />
-            {a.label}
+        <button type="button" class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50" onclick={copyListLink}>
+          <Link class="size-4 text-muted-foreground" aria-hidden="true" />
+          Copy link
+        </button>
+        {#if $currentOrganization}
+          <button type="button" class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50" disabled={!alertProjectId || !attrCheck.ok} onclick={alertFromList}>
+            <BellPlus class="size-4 text-muted-foreground" aria-hidden="true" />
+            Create alert
           </button>
-        {/each}
+        {/if}
+        <button type="button" class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50" disabled={liveTail || isLoading || totalTraces === 0} onclick={openExport}>
+          <Download class="size-4 text-muted-foreground" aria-hidden="true" />
+          Export
+        </button>
       </div>
     </Popover.Content>
   </Popover.Root>
@@ -1517,7 +1532,7 @@
   <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="traces-stats">
     {#if count}<span class="font-medium tabular-nums">{count}</span>{/if}
     {#if !liveTail}
-      <Button variant="ghost" size="icon" class="size-7" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
+      <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
         <RefreshCw class="size-3.5" aria-hidden="true" />
       </Button>
     {:else}
@@ -1786,19 +1801,6 @@
         returnFocusTo={returnFocusTo}
         onCreateAlert={$currentOrganization ? openAlert : undefined}
       />
-      {#if isTracesTab}
-        <p
-          data-testid="traces-hints"
-          class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
-        >
-          {#each [['/', 'search'], ['J', 'next'], ['K', 'previous'], ['Enter', 'peek'], ['O', 'open'], ['F', 'filters'], ['E', 'errors'], ['R', 'refresh'], ['X', 'select']] as [key, text] (key)}
-            <span class="inline-flex items-center gap-1">
-              <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">{key}</kbd>
-              {text}
-            </span>
-          {/each}
-        </p>
-      {/if}
     {/if}
   {/if}
 </div>
@@ -1814,4 +1816,8 @@
     toastOnSave={false}
     onSaved={(rule) => announceSpanAlertCreated(rule, (href) => void goto(href))}
   />
+{/if}
+
+{#if exportScope}
+  <ExportTracesDialog bind:open={exportOpen} {...exportScope} />
 {/if}

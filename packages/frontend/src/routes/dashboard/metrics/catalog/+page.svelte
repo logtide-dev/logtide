@@ -195,13 +195,15 @@
 
   <section class="min-w-0">
   <div class="mb-3 flex flex-wrap items-center gap-2">
-    <Input
+    <div class="relative w-72">
+<Input
       {@attach shortcutKey(PAGE_KEYS.search, 'Search metrics')} type="search"
-      class="h-9 w-72"
+      class="h-9"
       placeholder="Search metrics"
       aria-label="Search metrics"
       bind:value={searchInput}
     />
+</div>
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by prefix">
       <button
         type="button"

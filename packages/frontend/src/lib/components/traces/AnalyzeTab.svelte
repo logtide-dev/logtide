@@ -230,7 +230,7 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         <div class="flex min-h-8 items-center gap-x-3 text-sm">
           {#if headCount}<span class="font-medium tabular-nums">{headCount}</span>{/if}
-          <Button variant="ghost" size="icon" class="size-7" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
+          <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
             <RefreshCw class="size-3.5" aria-hidden="true" />
           </Button>
         </div>

@@ -205,7 +205,7 @@
 
 <div class="w-full">
   <div class="relative flex items-center gap-1">
-    <div class="relative min-w-0 flex-1 rounded-md bg-background">
+    <div class="relative min-w-0 flex-1 rounded-md bg-background" data-key-field="/">
       <div
         bind:this={overlayEl}
         data-testid="log-query-overlay"

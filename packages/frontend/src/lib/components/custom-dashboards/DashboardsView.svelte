@@ -503,6 +503,7 @@
     shortcutsStore.register([
       {
         id: 'dashboard:refresh',
+        hint: 'refresh',
         combo: 'r',
         label: 'Refresh dashboard',
         scope: 'dashboard',

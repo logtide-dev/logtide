@@ -29,6 +29,10 @@ export interface Shortcut {
   shown?: () => boolean;
   /** Key text of the help when one entry stands for several combos, e.g. '1 to 9'. */
   display?: string;
+  /** One or two words for the line of keys at the end of the page; not listed there when missing. */
+  hint?: string;
+  /** The key already shows on its control, so that line leaves it out. */
+  onControl?: () => boolean;
 }
 
 interface ShortcutsState {
@@ -56,6 +60,11 @@ function readSingleKeys(): boolean {
   } catch {
     return true;
   }
+}
+
+/** Lets the stylesheet hide the keys shown on controls (app.css). */
+function markSingleKeys(on: boolean) {
+  document.documentElement.toggleAttribute('data-single-keys-off', !on);
 }
 
 const SCOPE_ORDER = (scope: ShortcutScope) => (scope === 'global' ? 2 : scope === 'page' ? 1 : 0);
@@ -153,6 +162,7 @@ function createShortcutsStore() {
   function setSingleKeys(on: boolean) {
     state.update((s) => ({ ...s, singleKeys: on, pendingKey: null }));
     if (!browser) return;
+    markSingleKeys(on);
     try {
       localStorage.setItem(SINGLE_KEYS_STORAGE_KEY, String(on));
     } catch {
@@ -351,6 +361,7 @@ function createShortcutsStore() {
     if (!browser || installed) return;
     document.addEventListener('keydown', handleKeyDown);
     installed = true;
+    markSingleKeys(get(state).singleKeys);
     registerGlobalShortcuts();
   }
 

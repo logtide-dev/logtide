@@ -1000,38 +1000,46 @@ describe('TracesExplorer shortcuts', () => {
 });
 
 describe('TracesExplorer export', () => {
-  it('exports the loaded traces as JSON and CSV', async () => {
+  it('exports every matching trace, not only the loaded page, with the settings of the dialog', async () => {
     const blobs: Blob[] = [];
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    URL.createObjectURL = vi.fn((b: Blob) => {
-      blobs.push(b);
-      return 'blob:x';
-    });
-    URL.revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), 'blob:x'), revokeObjectURL: () => {} }));
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    const read = (b: Blob) =>
-      new Promise<string>((resolve) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result));
-        r.readAsText(b);
-      });
     try {
+      const row = (i: number) => ({ ...trace(`t${i}`), root_operation_name: i === 0 ? '=cmd()' : 'GET /a, b' });
+      api.getTraces.mockImplementation(async (q: { limit: number; offset: number }) => ({
+        traces: Array.from({ length: Math.max(0, Math.min(q.limit, 250 - q.offset)) }, (_, i) => row(q.offset + i)),
+        total: 250,
+      }));
       render(TracesExplorer);
       await loaded();
       await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-      await fireEvent.click(await screen.findByText('Export JSON'));
-      await fireEvent.click(await screen.findByText('Export CSV'));
-      expect(blobs).toHaveLength(2);
-      expect(JSON.parse(await read(blobs[0]))).toHaveLength(3);
-      const csv = await read(blobs[1]);
-      expect(csv.split('\n')[0]).toBe('start_time,project_id,service,operation,duration_ms,span_count,error,trace_id');
-      expect(csv.split('\n')).toHaveLength(4);
+      await fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Export traces' });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'CSV' }));
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Export 250 traces' }));
+      await waitFor(() => expect(blobs).toHaveLength(1));
+      const lines = (await blobs[0].text()).split('\n');
+      expect(lines).toHaveLength(251);
+      expect(lines[0]).toBe('Time,Project,Service,Operation,Duration (ms),Spans,Status,Trace ID');
+      expect(lines[1]).toContain("'=cmd()");
+      expect(lines[2]).toContain('"GET /a, b"');
     } finally {
-      URL.createObjectURL = originalCreate;
-      URL.revokeObjectURL = originalRevoke;
       click.mockRestore();
     }
+  });
+
+  it('creates an alert from the filters of the list', async () => {
+    setPageUrl('?project=p1&range=24h&service=api');
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Create alert' }));
+    const d = await screen.findByTestId('span-dialog');
+    expect(JSON.parse(d.getAttribute('data-seed')!)).toEqual({
+      measure: 'p95Ms',
+      filters: { service: ['api'], kind: ['SERVER', 'CONSUMER'] },
+      groupBy: [],
+    });
   });
 });
 

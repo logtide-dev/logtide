@@ -38,6 +38,8 @@
     return url.pathname + url.search;
   }
 
+  const navKey = (item: NavItem) => item.shortcut?.toUpperCase();
+
   function linkClass(item: NavItem): string {
     return `${linkBase} ${isNavItemActive(item, pathname, search) ? linkActive : linkIdle}`;
   }
@@ -74,6 +76,7 @@
     target={item.external ? '_blank' : undefined}
     rel={item.external ? 'noopener noreferrer' : undefined}
     data-nav-item={item.id}
+    data-nav-key={navKey(item)}
     aria-current={isNavItemActive(item, pathname, search) ? 'page' : undefined}
     class={linkClass(item)}
     onclick={() => onNavigate?.()}
@@ -122,8 +125,9 @@
         <a
           href={childHref(child)}
           data-nav-item={child.id}
+          data-nav-key={navKey(child)}
           aria-current={active ? 'page' : undefined}
-          class="block rounded-md px-3 py-1.5 text-sm transition-colors {active ? `${linkActive} font-medium` : linkIdle}"
+          class="flex items-center rounded-md px-3 py-1.5 text-sm transition-colors {active ? `${linkActive} font-medium` : linkIdle}"
           onclick={() => onNavigate?.()}
         >
           {child.label}

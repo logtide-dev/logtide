@@ -298,3 +298,51 @@
 [data-list-row]:focus-visible {
   box-shadow: inset 0 0 0 2px hsl(var(--ring));
 }
+
+/* The key of a control, drawn on it (set by utils/page-shortcuts). The empty alternative text keeps
+   it out of the accessible name; aria-keyshortcuts says it instead. */
+@media (hover: hover) and (min-width: 768px) {
+  [data-key]::after,
+  [data-key-field]::after,
+  [data-nav-key]:hover::after,
+  [data-nav-key]:focus-visible::after {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 1.125rem;
+    padding: 0 0.25rem;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-bottom-width: 2px;
+    border-radius: 0.25rem;
+    color: inherit;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1;
+    opacity: 0.7;
+  }
+  [data-key]::after {
+    content: attr(data-key) / '';
+    margin-left: 0.25rem;
+  }
+  [data-key-field]::after {
+    content: attr(data-key-field) / '';
+    position: absolute;
+    top: 50%;
+    right: 0.5rem;
+    transform: translateY(-50%);
+    pointer-events: none;
+    color: hsl(var(--muted-foreground));
+  }
+  [data-key-field]:has(input:focus, input:not(:placeholder-shown))::after {
+    display: none;
+  }
+  [data-nav-key]:hover::after,
+  [data-nav-key]:focus-visible::after {
+    content: attr(data-nav-key) / '';
+    margin-left: auto;
+  }
+  [data-single-keys-off] :is([data-key], [data-key-field], [data-nav-key]):not([data-key-mod])::after {
+    content: none;
+  }
+}
