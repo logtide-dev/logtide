@@ -137,7 +137,7 @@ Metric alert rules watch one query or formula of a metrics query. When the query
 | `for_evaluations` | `number` | Consecutive breaching checks needed to fire. |
 | `labels` | `object` | Group labels (`{"host.name": "web-1"}`), `{}` when ungrouped. |
 | `group_key` | `string` | Stable instance key, `""` when ungrouped. |
-| `reason` | `string` | `alert.resolved` only: `recovered` (back on the good side, or the rule was disabled or deleted) or `no_data` (resolved because the group had no data for 10 checks and 60 minutes). Absent on `alert.triggered`. |
+| `reason` | `string` | `alert.resolved` only: `recovered` (back on the good side, or the rule was disabled or deleted) or `no_data` (resolved because the group had no data for 10 checks and 60 minutes, or a day for a span group whose traffic stopped). Absent on `alert.triggered`. |
 
 **Span alert instance (`data.metric` with `alert_type` `span`)**
 

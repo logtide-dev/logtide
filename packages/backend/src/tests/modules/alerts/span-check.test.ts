@@ -327,6 +327,25 @@ describe('paused organization', () => {
     expect((await getRuleRow(active.rule.id)).last_evaluated_at).toEqual(at(10));
   });
 
+  it('after it resumes, a below traffic rule waits for a full window before it is judged', async () => {
+    const below = { measure: 'count', condition: 'below', threshold: 5, window: '5m', forEvaluations: 1 } as const;
+    const { rule, scope } = await spanRule(spanConfig(below));
+    const other = await spanRule(spanConfig({ ...below, condition: 'above', threshold: 1 }));
+    await seedSpans(scope, [{ at: new Date(at(-3)), count: 20 }]);
+    expect(await check(0)).toEqual([]);
+
+    const has = vi.spyOn(capabilities, 'has').mockImplementation(async (org) => org !== scope.organizationId);
+    expect(await check(10)).toEqual([]);
+    has.mockRestore();
+
+    // Ingestion refused its spans until a moment ago: an empty window says nothing.
+    for (const minute of [11, 13, 16]) expect(await check(minute)).toEqual([]);
+    expect((await getRuleRow(rule.id)).state).toBe('ok');
+    expect((await getRuleRow(other.rule.id)).last_evaluated_at).toEqual(at(16));
+    // A whole window has passed and there is still nothing: that is real.
+    expect((await check(17)).map((r) => r.rule_id)).toEqual([rule.id]);
+  });
+
   it('a failed lookup means active', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     await breachingRule();

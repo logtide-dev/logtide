@@ -174,7 +174,7 @@ A span rule (`alertType: "span"`) watches one measure of the spans of one projec
 | `severity` | as for metric rules |
 | `minSpans` | default 10: a group with fewer stored spans than this has no value for the measures other than `count` and `throughput`, and keeps its state |
 
-The rule is checked every minute over the window that ends one minute in the past, because spans reach LogTide when they end. For `count` and `throughput` no traffic counts as 0, so a `below` rule fires when traffic stops. In a sampled project counts, rates and averages are estimated, while `minSpans` and the percentiles use the stored spans. In `list_alert_rules` a span rule shows `condition.span` (measure, operator, threshold, window, groupBy and minSpans); its filters are not returned. `get_alert_history` reads `value` and `threshold` of a firing from the same rule. The worker evaluates up to `SPAN_ALERT_CONCURRENCY` span rules at the same time (default 3).
+The rule is checked every minute over the window that ends one minute in the past, because spans reach LogTide when they end. For `count` and `throughput` no traffic counts as 0, so a `below` rule fires when traffic stops. In a sampled project counts, rates and averages are estimated, while `minSpans` and the percentiles use the stored spans. In `list_alert_rules` a span rule shows `condition.span` (measure, operator, threshold, window, groupBy and minSpans); its filters are not returned. `get_alert_history` reads `value` and `threshold` of a firing from the same rule. The worker evaluates up to `SPAN_ALERT_CONCURRENCY` span rules at the same time (default 3, never more than a quarter of the worker's database pool).
 
 ### Security (`security`)
 

@@ -1,12 +1,13 @@
 import { sql, type Selectable } from 'kysely';
 import { QueryTimeoutError } from '@logtide/reservoir';
+import { METRIC_ALERT_WINDOW_MINUTES, type SpanAlertConfig } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
-import { evaluateSpanRule, lockLiveProject } from './span-evaluator.js';
+import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
 import type { AlertEvaluationResult } from './types.js';
 
 /**
@@ -30,6 +31,23 @@ const PASS_LOCK = 'span-alert-pass';
 const MINUTE_MS = 60_000;
 
 type SpanRule = Selectable<AlertRulesTable>;
+
+/**
+ * When each organization was last seen paused. Ingestion refused its spans until then, so for one more
+ * window "no span" is not "no traffic". Kept per process: after a restart inside that window, or with another
+ * worker that never saw the pause, a `below` rule on count or throughput can still fire early.
+ */
+const lastSeenPaused = new Map<string, number>();
+
+/** A `below` traffic rule whose window still reaches into the pause of its organization. */
+function windowReachesPause(rule: SpanRule, now: number): boolean {
+  const pausedAt = lastSeenPaused.get(rule.organization_id);
+  if (pausedAt === undefined) return false;
+  const config = rule.span_config as SpanAlertConfig | null;
+  if (!config || config.condition !== 'below' || !isTrafficMeasure(config.measure)) return false;
+  // The window ends one minute in the past, on a whole minute.
+  return minuteOf(now) <= minuteOf(pausedAt) + METRIC_ALERT_WINDOW_MINUTES[config.window] + 1;
+}
 export type DeliverAlertResults = (results: AlertEvaluationResult[]) => Promise<void>;
 
 /** Longest wait between two attempts of a rule that keeps timing out. */
@@ -311,8 +329,10 @@ export async function runSpanAlertPass(options: {
       .execute();
     const due = enabled.filter((rule) => isDue(rule, clock()));
     const paused = await pausedOrganizations(due.map((rule) => rule.organization_id));
+    const passTime = clock().getTime();
+    for (const id of paused) lastSeenPaused.set(id, passTime);
     const rules = due
-      .filter((rule) => !paused.has(rule.organization_id))
+      .filter((rule) => !paused.has(rule.organization_id) && !windowReachesPause(rule, passTime))
       .sort((a, b) => lastAttempt(a) - lastAttempt(b));
 
     const evaluate = async (rule: SpanRule): Promise<AlertEvaluationResult[]> => {
