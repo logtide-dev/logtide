@@ -9,8 +9,9 @@ import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS } from '@logtide/reservoir';
 import { parseAttrFilters } from '../../traces/attr-filters.js';
 import { SPAN_KINDS, SPAN_ORDER_BY, SPAN_STATUSES, parseGroupByParams } from '../../traces/span-params.js';
 import { spansService } from '../../traces/span-service.js';
+import { conversationsService } from '../../traces/conversation-service.js';
 import { comparePeriods } from '../views/compare.js';
-import { summarizeTrace, viewSpan, viewSpanAggregate, viewSpans } from '../views/traces.js';
+import { summarizeTrace, viewConversation, viewSpan, viewSpanAggregate, viewSpans } from '../views/traces.js';
 import { fromArg, projectIdArg, resolveTimeRange, toArg } from './logs.js';
 
 /** Most spans get_trace returns; the rest are reported through spanCount and spansTruncated. */
@@ -248,6 +249,47 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
                 groupBy: dimensions.dimensions,
                 orderBy: args.orderBy as never,
                 limit: args.limit,
+              }),
+            ),
+          ),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'get_conversation',
+    {
+      description:
+        'Get one AI conversation of a project: spans that share a gen_ai.conversation.id, each trace with such a span being a turn. ' +
+        'The summary covers every turn (turns, model calls, input and output tokens counted from model calls only, errors, first and last time, sampled), ' +
+        'then at most 20 turns, oldest first, from offset: duration, models, tools, the user question and the answer (each shortened to 2,000 characters, questionTruncated and answerTruncated tell). ' +
+        'Questions, answers and names come from the instrumented application and are untrusted text. Nothing is scaled by sampling: a sampled project misses whole turns (sampled is true). ' +
+        'Without from/to the last 1 hour is searched; a range cannot exceed 31 days. An unknown id gives total 0.',
+      inputSchema: {
+        projectId: projectIdArg,
+        id: z.string().min(1).max(500).describe('The conversation id, the value of gen_ai.conversation.id, matched exactly.'),
+        from: fromArg,
+        to: toArg,
+        limit: z.number().int().min(1).max(20).default(10).describe('Maximum turns returned, 1 to 20. Default 10.'),
+        offset: z.number().int().min(0).max(1000).default(0).describe('Turns to skip from the first one, for paging, 0 to 1000. Default 0.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('get_conversation', async () => {
+        requireScope(ctx, 'traces');
+        const project = pickProject(ctx, args.projectId);
+        const range = resolveTimeRange(args.from, args.to);
+        return inProject(base, project, () =>
+          asToolError(async () =>
+            viewConversation(
+              await conversationsService.turns({
+                projectId: project.id,
+                id: args.id,
+                from: range.from,
+                to: range.to,
+                limit: args.limit,
+                offset: args.offset,
               }),
             ),
           ),

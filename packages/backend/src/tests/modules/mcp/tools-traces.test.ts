@@ -4,7 +4,7 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 import { build } from '../../../server.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { tracesService, type SpanRecord, type OperationRow } from '../../../modules/traces/service.js';
-import { MAX_TRACE_DETAIL_JSON_CHARS, capJson, summarizeTrace, viewSpans } from '../../../modules/mcp/views/traces.js';
+import { MAX_CONVERSATION_TEXT_CHARS, MAX_TRACE_DETAIL_JSON_CHARS, capJson, summarizeTrace, viewSpans } from '../../../modules/mcp/views/traces.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { truncateAllTables, createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
 
@@ -335,6 +335,72 @@ describe('MCP trace and span tools', () => {
       const r = viewSpans([s, s]);
       expect(r.omitted).toBe(0);
       expect(r.spans.map((x) => x.attributes)).toEqual([{ k: 'v' }, { k: 'v' }]);
+    });
+  });
+
+  describe('get_conversation', () => {
+    const messages = (...list: Array<[string, string]>) =>
+      JSON.stringify(list.map(([role, content]) => ({ role, parts: [{ type: 'text', content }] })));
+    const call1 = (id: string, traceId: string, at: number, attributes: Record<string, unknown> = {}) =>
+      createTestSpan({
+        projectId: ctx.project.id,
+        organizationId: ctx.organization.id,
+        startTime: new Date(now + at * 60_000),
+        traceId,
+        operationName: 'chat',
+        attributes: { 'gen_ai.conversation.id': id, 'gen_ai.operation.name': 'chat', 'gen_ai.usage.input_tokens': 4, 'gen_ai.usage.output_tokens': 2, ...attributes },
+      });
+
+    it('returns the summary and the turns through an allowlist, texts shortened', async () => {
+      await call1('c1', 't1', 0, {
+        'gen_ai.input.messages': messages(['user', 'q'.repeat(3000)]),
+        'gen_ai.output.messages': messages(['assistant', 'short answer']),
+        'gen_ai.response.model': 'm1',
+        'secret.attribute': 'must not appear',
+      });
+      await call1('c1', 't2', 5, { 'gen_ai.input.messages': messages(['user', 'second']) });
+      const r = await call('get_conversation', { id: 'c1', from: new Date(now - HOUR).toISOString(), to: new Date(now + HOUR).toISOString() });
+      expect(r.isError).toBe(false);
+      expect(r.data.total).toBe(2);
+      expect(r.data.summary).toMatchObject({ turns: 2, calls: 2, inputTokens: 8, outputTokens: 4, errors: 0, sampled: false });
+      expect(r.data).not.toHaveProperty('traceIds');
+      const [first, second] = r.data.turns;
+      expect(first.question).toHaveLength(MAX_CONVERSATION_TEXT_CHARS);
+      expect(first.questionTruncated).toBe(true);
+      expect(first).toMatchObject({ index: 1, traceId: 't1', answer: 'short answer', models: ['m1'], answerTruncated: false });
+      expect(second).toMatchObject({ index: 2, traceId: 't2', question: 'second', answer: null });
+      expect(r.text).not.toContain('must not appear');
+      expect(Object.keys(first).sort()).toEqual([
+        'answer', 'answerTruncated', 'calls', 'durationMs', 'errors', 'index', 'inputTokens', 'models', 'operation', 'outputTokens',
+        'question', 'questionTruncated', 'sampled', 'service', 'spanId', 'startedAt', 'tools', 'traceId',
+      ]);
+    });
+
+    it('pages turns, takes at most 20, and answers total 0 for an unknown id', async () => {
+      for (let i = 0; i < 25; i++) await call1('long', `tl${i}`, i);
+      const range = { from: new Date(now - HOUR).toISOString(), to: new Date(now + HOUR).toISOString() };
+      const all = await call('get_conversation', { id: 'long', ...range, limit: 20 });
+      expect(all.data.turns).toHaveLength(20);
+      expect(all.data.total).toBe(25);
+      expect((await call('get_conversation', { id: 'long', ...range, limit: 21 })).isError).toBe(true);
+      const rest = await call('get_conversation', { id: 'long', ...range, limit: 20, offset: 20 });
+      expect(rest.data.turns.map((t: any) => t.index)).toEqual([21, 22, 23, 24, 25]);
+      const none = await call('get_conversation', { id: 'nope', ...range });
+      expect(none.data.total).toBe(0);
+      expect(none.data.turns).toEqual([]);
+      expect((await call('get_conversation', { id: '' })).isError).toBe(true);
+    });
+
+    it('is a tool error on a query timeout and needs the traces scope', async () => {
+      vi.spyOn(reservoir, 'getSpanConversationTurns').mockRejectedValueOnce(new QueryTimeoutError(30_000));
+      const r = await call('get_conversation', { id: 'c1' });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain(TIMEOUT_MESSAGE);
+      const logsOnly = await tokenFor(ctx, ['logs']);
+      const names = (await rpc(logsOnly, 'tools/list')).result.tools.map((t: { name: string }) => t.name);
+      expect(names).not.toContain('get_conversation');
+      const all = (await rpc(headers, 'tools/list')).result.tools as Array<{ name: string; annotations?: any }>;
+      expect(all.find((t) => t.name === 'get_conversation')?.annotations?.readOnlyHint).toBe(true);
     });
   });
 
