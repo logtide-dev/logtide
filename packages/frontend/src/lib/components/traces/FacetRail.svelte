@@ -184,8 +184,9 @@
       {/if}
       <Button
         variant="ghost"
-        size="icon"
-        class="size-8"
+        size="sm"
+        class="h-8 {collapsed ? 'w-8 p-0' : 'px-2'}"
+        data-key={collapsed ? undefined : 'F'}
         aria-label={collapsed ? 'Expand facets' : 'Collapse facets'}
         title="{collapsed ? 'Expand' : 'Collapse'} facets (F)"
         aria-expanded={!collapsed}
@@ -216,7 +217,7 @@
         {#each [{ key: 'errors', label: 'Error', badge: 'failed', count: facets?.status.error ?? 0 }, { key: 'ok', label: 'OK', badge: 'ok', count: facets?.status.ok ?? 0 }] as const as s (s.key)}
           <li class="flex">
             <button type="button" class={rowClass(selected.status === s.key)} aria-label="{s.label} ({fmt(s.count)})" aria-pressed={selected.status === s.key} onclick={() => onToggleStatus(s.key)}>
-              <span class="min-w-0 flex-1 truncate"><SeverityBadge kind="state" value={s.badge} /></span>
+              <span class="flex min-w-0 flex-1 items-center" data-key={s.key === 'errors' && !embedded ? 'E' : undefined}><SeverityBadge kind="state" value={s.badge} /></span>
               <span class={countClass}>{fmt(s.count)}</span>
             </button>
           </li>

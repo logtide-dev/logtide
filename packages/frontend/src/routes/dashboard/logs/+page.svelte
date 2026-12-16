@@ -1,4 +1,5 @@
 <script lang="ts">
+  import KeyLegend from "$lib/components/app/KeyLegend.svelte";
   // Logs explorer (spec 5.4). The page owns the explorer state: the committed
   // query, the scope (shared scope store), a run window frozen at query time,
   // the loaded rows and the cursor. Every filter is a clause of `q`, so the URL,
@@ -1195,7 +1196,6 @@
       },
       {
         id: "search:next-log",
-        hint: 'next, previous log',
         combo: "j",
         label: "Next log",
         scope: "search",
@@ -1204,7 +1204,6 @@
       },
       {
         id: "search:prev-log",
-        hint: 'next, previous log',
         combo: "k",
         label: "Previous log",
         scope: "search",
@@ -1213,7 +1212,6 @@
       },
       {
         id: "search:expand-log",
-        hint: 'open',
         combo: "enter",
         label: "Open or close log details",
         scope: "search",
@@ -1590,6 +1588,7 @@
                 onScrollTopChange={handleScrollTop}
               />
             {:else}
+              <KeyLegend items={[{ keys: ["J", "K"], text: "move" }, { keys: ["Enter"], text: "details" }]} />
               <LogResultsTable
                 bind:this={resultsTable}
                 logs={rows}

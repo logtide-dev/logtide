@@ -1,4 +1,5 @@
 <script lang="ts">
+  import KeyLegend from '$lib/components/app/KeyLegend.svelte';
   import { SelectField } from '$lib/components/ui/select';
   import { onMount, onDestroy, untrack, tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -1213,7 +1214,6 @@
     },
     {
       id: 'traces:next',
-      hint: 'next, previous trace',
       combo: 'j',
       label: 'Next trace',
       scope: SHORTCUT_SCOPE,
@@ -1226,7 +1226,6 @@
     },
     {
       id: 'traces:prev',
-      hint: 'next, previous trace',
       combo: 'k',
       label: 'Previous trace',
       scope: SHORTCUT_SCOPE,
@@ -1263,7 +1262,6 @@
     },
     {
       id: 'traces:peek',
-      hint: 'peek',
       combo: 'enter',
       label: 'Peek at the focused trace',
       scope: SHORTCUT_SCOPE,
@@ -1277,7 +1275,6 @@
     },
     {
       id: 'traces:open',
-      hint: 'open',
       combo: 'o',
       label: 'Open the trace on its own page',
       scope: SHORTCUT_SCOPE,
@@ -1291,7 +1288,6 @@
     },
     {
       id: 'traces:facets',
-      hint: 'filters',
       combo: 'f',
       label: 'Show or hide the filters',
       scope: SHORTCUT_SCOPE,
@@ -1304,7 +1300,6 @@
     },
     {
       id: 'traces:errors',
-      hint: 'errors only',
       combo: 'e',
       label: 'Show errors only',
       scope: SHORTCUT_SCOPE,
@@ -1317,7 +1312,6 @@
     },
     {
       id: 'traces:select',
-      hint: 'select',
       combo: 'x',
       label: 'Select the focused trace for a comparison',
       scope: SHORTCUT_SCOPE,
@@ -1661,6 +1655,14 @@
               {@render resultsHead(hasLoadedOnce ? countLabel(totalTraces, 'trace', 'traces') : null)}
             </div>
             <div class="p-3">
+            <KeyLegend
+              items={[
+                { keys: ['J', 'K'], text: 'move' },
+                { keys: ['Enter'], text: 'peek' },
+                { keys: ['O'], text: 'open' },
+                { keys: ['X'], text: 'select' },
+              ]}
+            />
             <TraceTable
               {traces}
               projectId={projectId ?? ''}

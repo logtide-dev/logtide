@@ -153,7 +153,7 @@
 
 {#snippet actionsCell(r: AlertRule)}
 	<span class="inline-flex items-center">
-		<Button
+		<Button data-list-open
 			variant="ghost"
 			size="icon"
 			class="h-8 w-8"

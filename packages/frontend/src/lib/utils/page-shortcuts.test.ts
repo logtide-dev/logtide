@@ -138,7 +138,7 @@ describe('page shortcuts', () => {
   });
 
   it('Enter never presses a button that is not marked as the way to open the row', () => {
-    document.body.innerHTML = '<ul id="l"><li data-list-row id="a"><button>Delete</button></li></ul>';
+    document.body.innerHTML = '<ul id="l"><li data-list-row id="a"><b>a</b><button>Delete</button><a href="#routing">Edit routing</a></li></ul>';
     const click = vi.fn();
     q('button').addEventListener('click', click);
     attach(keyboardList(), q('#l'));

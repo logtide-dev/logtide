@@ -29,10 +29,6 @@ export interface Shortcut {
   shown?: () => boolean;
   /** Key text of the help when one entry stands for several combos, e.g. '1 to 9'. */
   display?: string;
-  /** One or two words for the line of keys at the end of the page; not listed there when missing. */
-  hint?: string;
-  /** The key already shows on its control, so that line leaves it out. */
-  onControl?: () => boolean;
 }
 
 interface ShortcutsState {

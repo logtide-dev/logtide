@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { keyboardList } from '$lib/utils/page-shortcuts';
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
@@ -29,6 +29,8 @@
   const containerPadding = layoutStore.containerPadding;
 
   type SortKey = 'name' | 'type' | 'unit' | 'projects' | 'lastSeen';
+  let listEl = $state<HTMLElement | null>(null);
+
   const COLUMNS: Array<{ key: SortKey; label: string; class?: string }> = [
     { key: 'name', label: 'Name' },
     { key: 'type', label: 'Type' },
@@ -248,8 +250,9 @@
         : 'Metrics show up here as soon as a source sends them.'}
     />
   {:else}
-    <div class="overflow-x-auto rounded-lg border border-border">
-      <table class="w-full text-sm" aria-label="Metrics" {@attach keyboardList()}>
+    <ListKeys list={listEl} />
+    <div bind:this={listEl} class="overflow-x-auto rounded-lg border border-border">
+      <table class="w-full text-sm" aria-label="Metrics">
         <thead>
           <tr class="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">
             {#each COLUMNS as c (c.key)}

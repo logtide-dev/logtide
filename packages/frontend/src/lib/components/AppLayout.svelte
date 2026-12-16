@@ -39,7 +39,6 @@
   import SearchIcon from "@lucide/svelte/icons/search";
   import { formatRelative } from "$lib/utils/datetime";
   import Footer from "$lib/components/Footer.svelte";
-  import KeyHints from "$lib/components/shell/KeyHints.svelte";
   import EmailVerificationBanner from "$lib/components/EmailVerificationBanner.svelte";
   import QuotaBanner from "$lib/components/QuotaBanner.svelte";
   import OrganizationPausedBanner from "$lib/components/OrganizationPausedBanner.svelte";
@@ -639,7 +638,6 @@
       {@render children?.()}
     </main>
 
-    <KeyHints />
     <Footer />
   </div>
 </div>

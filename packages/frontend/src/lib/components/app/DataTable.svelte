@@ -1,5 +1,5 @@
 <script lang="ts" generics="T">
-  import { keyboardList } from '$lib/utils/page-shortcuts';
+  import ListKeys from './ListKeys.svelte';
   import type { Snippet } from 'svelte';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -57,6 +57,8 @@
     dense = false,
     framed = false,
   }: Props = $props();
+
+  let listEl = $state<HTMLElement | null>(null);
 
   const rowClickable = $derived(!!rowHref || !!onRowClick);
 
@@ -211,7 +213,8 @@
     {/if}
   </div>
 {:else}
-<div class={framed ? 'overflow-hidden rounded-md border' : 'contents'} {@attach keyboardList()}>
+<ListKeys list={listEl} />
+<div bind:this={listEl} class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
 <Table.Root>
   <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">

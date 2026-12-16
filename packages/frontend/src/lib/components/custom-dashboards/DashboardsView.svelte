@@ -503,7 +503,6 @@
     shortcutsStore.register([
       {
         id: 'dashboard:refresh',
-        hint: 'refresh',
         combo: 'r',
         label: 'Refresh dashboard',
         scope: 'dashboard',
@@ -587,7 +586,7 @@
           </Select.Content>
         </Select.Root>
         <Select.Root type="single" value={String(autoRefreshMs)} onValueChange={setAutoRefresh}>
-          <Select.Trigger class="w-auto gap-2" title="Auto-refresh" aria-label="Auto-refresh">
+          <Select.Trigger class="w-auto gap-2" title="Auto-refresh (R refreshes now)" aria-label="Auto-refresh" data-key="R">
             <RefreshCw class="w-4 h-4 shrink-0 {autoRefreshMs > 0 ? 'text-primary' : 'text-muted-foreground'}" />
             <span class="whitespace-nowrap">{autoRefreshShort}</span>
           </Select.Trigger>
