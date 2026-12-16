@@ -74,7 +74,7 @@
 	let spanRule = $state<AlertRule | null>(null);
 	let spanMode = $state<'create' | 'edit'>('edit');
 
-	function openSpan(rule: AlertRule, mode: 'create' | 'edit') {
+	function openSpan(rule: AlertRule | null, mode: 'create' | 'edit') {
 		spanRule = rule;
 		spanMode = mode;
 		showSpan = true;
@@ -459,8 +459,8 @@
 						variant="no-data"
 						title="No alert rules"
 						description={lockedProjectId
-							? `Create a rule to be notified when logs in ${projectLabelFor(lockedProjectId)} cross a threshold.`
-							: 'Create a rule to be notified when logs cross a threshold or change sharply.'}
+							? `Create a rule to be notified when logs or spans in ${projectLabelFor(lockedProjectId)} cross a threshold.`
+							: 'Create a rule to be notified when logs or spans cross a threshold or change sharply.'}
 					>
 						{#snippet actions()}
 							<Button onclick={openCreate}>Create alert</Button>
@@ -502,7 +502,7 @@
 {:else}
 	<PageHeader
 		title="Alerts"
-		description="Get notified when logs cross a threshold or change sharply."
+		description="Get notified when logs, metrics or spans cross a threshold or change sharply."
 		appliesTo="organization"
 	>
 		{#snippet actions()}
@@ -531,6 +531,10 @@
 		projectId={lockedProjectId}
 		initialValues={createPrefill}
 		{projects}
+		onChooseSpan={() => {
+			showCreate = false;
+			openSpan(null, 'create');
+		}}
 		onSuccess={reloadRules}
 	/>
 	<EditAlertDialog
@@ -550,6 +554,8 @@
 	<CreateSpanAlertDialog
 		bind:open={showSpan}
 		organizationId={orgId}
+		projectId={lockedProjectId}
+		{projects}
 		rule={spanRule}
 		mode={spanMode}
 		onSaved={reloadRules}

@@ -65,6 +65,8 @@
     open: boolean;
     organizationId: string;
     projectId?: string | null;
+    /** Offered when no project is fixed: a span alert belongs to exactly one. */
+    projects?: { id: string; name: string }[];
     seed?: Partial<SpanAlertConfig>;
     current?: number | null;
     notes?: string[];
@@ -78,6 +80,7 @@
     open = $bindable(false),
     organizationId,
     projectId = null,
+    projects = [],
     seed = undefined,
     current = null,
     notes = [],
@@ -141,7 +144,11 @@
   let previewError = $state<string | null>(null);
 
   const editing = $derived(mode === 'edit' && !!rule);
-  const effectiveProjectId = $derived(rule ? rule.projectId : projectId);
+  let projectChoice = $state('');
+  const choosesProject = $derived(!rule && !projectId && projects.length > 0);
+  const effectiveProjectId = $derived(
+    rule ? rule.projectId : projectId || (projects.length === 1 ? projects[0].id : projectChoice) || null,
+  );
   const measureId = $derived(measure as SpanAlertMeasure);
   const unit = $derived(spanAlertUnit(measureId));
   const showMinSpans = $derived(usesMinSpans(measureId));
@@ -224,6 +231,7 @@
       const start: Partial<SpanAlertConfig> = config ?? seed ?? {};
       base = JSON.parse(JSON.stringify(config ?? {})) as Partial<SpanAlertConfig>;
       submitted = false;
+      projectChoice = '';
       saving = false;
       preview = null;
       previewError = null;
@@ -407,6 +415,19 @@
         </ul>
       {/if}
 
+      {#if choosesProject}
+        <div class="min-w-0 space-y-1">
+          <Label for="span-alert-project">Project</Label>
+          <SelectField
+            id="span-alert-project"
+            class="w-full max-md:h-11"
+            placeholder="Select a project"
+            bind:value={() => effectiveProjectId ?? '', (v) => (projectChoice = v)}
+            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          />
+        </div>
+      {/if}
+
       {#if !effectiveProjectId}
         <p class="text-sm text-destructive-text" role="alert" data-testid="span-no-project">
           A span alert belongs to one project. Select a project first.
@@ -502,7 +523,7 @@
       </div>
 
       <p class="text-xs text-muted-foreground">
-        Checked every minute over the last {WINDOW_OPTIONS.find((w) => w.value === windowValue)?.label ?? 'window'}, ending one minute ago
+        Checked every minute over the {(WINDOW_OPTIONS.find((w) => w.value === windowValue)?.label ?? 'window').toLowerCase()}, ending one minute ago
         because spans arrive when they end (a span longer than that is counted in the window after it ends). The alert
         fires after the condition holds for the given number of checks in a row and resolves on the first check where it
         does not.
@@ -513,6 +534,14 @@
           A window without spans counts as 0, so a below rule fires when traffic stops.
         {/if}
       </p>
+
+      <SpanAlertPreview
+        {preview}
+        loading={previewLoading}
+        error={previewMessage}
+        {unit}
+        condition={condition as MetricAlertCondition}
+      />
 
       <fieldset class="min-w-0 space-y-3 rounded-md border p-3" data-testid="span-filters">
         <legend class="px-1 text-sm font-medium">Filters</legend>
@@ -628,14 +657,6 @@
         />
         <WillNotify eventType="alert" projectId={effectiveProjectId} {channelIds} />
       </div>
-
-      <SpanAlertPreview
-        {preview}
-        loading={previewLoading}
-        error={previewMessage}
-        {unit}
-        condition={condition as MetricAlertCondition}
-      />
     </form>
 
     <Dialog.Footer class="shrink-0 gap-2 border-t px-6 py-3 max-sm:flex-col-reverse">

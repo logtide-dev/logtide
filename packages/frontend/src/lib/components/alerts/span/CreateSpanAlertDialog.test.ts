@@ -259,6 +259,29 @@ describe('CreateSpanAlertDialog preview (DG02)', () => {
     expect(h.preview).not.toHaveBeenCalled();
   });
 
+  it('without a project it offers the projects it was given and uses the chosen one', async () => {
+    render(CreateSpanAlertDialog, { props: { ...base, projectId: null, projects: [{ id: 'only', name: 'Only one' }] } });
+    // A single project needs no choice.
+    expect(screen.queryByTestId('span-no-project')).toBeNull();
+    expect(screen.getByLabelText('Project')).toHaveTextContent('Only one');
+  });
+
+  it('with several projects nothing is assumed', () => {
+    render(CreateSpanAlertDialog, {
+      props: { ...base, projectId: null, projects: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] },
+    });
+    expect(screen.getByLabelText('Project')).toBeInTheDocument();
+    expect(screen.getByTestId('span-no-project')).toBeInTheDocument();
+  });
+
+  it('the preview comes before the filters and the help text reads well', () => {
+    render(CreateSpanAlertDialog, { props: base });
+    const preview = screen.getByTestId('span-alert-preview');
+    const filters = screen.getByTestId('span-filters');
+    expect(preview.compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/Checked every minute over the last 5 minutes/)).toBeInTheDocument();
+  });
+
   it('an error rate above 100 percent is not asked for', async () => {
     vi.useFakeTimers();
     render(CreateSpanAlertDialog, { props: { ...base, seed: { measure: 'errorRate' }, current: 2 } });
