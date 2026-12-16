@@ -258,6 +258,35 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       expect(byP95.groups[0].values).toEqual(['worker']);
     });
 
+    it('SA14 percentiles labelled exact are the interpolated ones, whatever the order', async () => {
+      // p * (n - 1) interpolated between its two neighbours; [p50, p95, p99] per group, worked out by hand.
+      const byService: Record<string, number[]> = {
+        api: [200, 470, 494], // 50, 100, 300, 500
+        bulk: [50.5, 95.05, 99.01], // 1 to 100
+        web: [10, 10, 10], // 10, 10
+        worker: [1010, 1901, 1980.2], // 20, 2000
+      };
+      const byCode: Record<string, number[]> = {
+        null: [35, 1707.5, 1941.5], // 10, 20, 50, 2000
+        '200': [200, 290, 298], // 100, 300
+        '404': [10, 10, 10],
+        '500': [500, 500, 500],
+      };
+      const check = (r: SpanAggregateResult, expected: Record<string, number[]>): void => {
+        expect(r.groups.map((g) => String(g.values[0])).sort()).toEqual(Object.keys(expected).sort());
+        // Only MongoDB may answer with approximate percentiles here (SA11 pins the label).
+        expect(r.percentiles).toBe(ctx.engine === 'mongodb' ? 'approximate' : 'exact');
+        if (r.percentiles !== 'exact') return;
+        for (const g of r.groups) {
+          [g.p50Ms, g.p95Ms, g.p99Ms].forEach((p, i) => expectMs(p, expected[String(g.values[0])][i], 1e-6, `${String(g.values[0])} percentile ${i}`));
+        }
+      };
+      for (const orderBy of ['count', 'errorRate', 'sumMs', 'p50Ms', 'p99Ms'] as const) {
+        check(await agg({ groupBy: [{ field: 'service' }], orderBy }), byService);
+        check(await agg({ groupBy: [{ attribute: 'http.status_code' }], serviceName: NOT_BULK, orderBy }), byCode);
+      }
+    });
+
     it('SA12 high cardinality: totalGroups is capped, the first groups in tie order', async () => {
       await seed('p3', P3_SPANS);
       const params = { projectId: P3, ...P3_RANGE, groupBy: [{ attribute: 'req.id' }] } as SpanAggregateParams;
