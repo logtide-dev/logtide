@@ -63,6 +63,13 @@
 
   function buildChartOptions() {
     const theme = getEChartsTheme();
+    // echarts outlines graph labels in white by default, which is unreadable on the dark theme:
+    // text in the theme color with a halo of the panel behind it.
+    const labelStyle = (color: string) => ({
+      color,
+      textBorderColor: theme.tooltipBackground,
+      textBorderWidth: 2,
+    });
     const tooltipStyle = getTooltipStyle();
 
     if (!dependencies || dependencies.nodes.length === 0) {
@@ -111,6 +118,7 @@
           show: true,
           position: "bottom" as const,
           fontSize: 12,
+          ...labelStyle(theme.tooltipText),
         },
       };
     });
@@ -138,6 +146,7 @@
           show: true,
           formatter: formatCount(edge.callCount, edge.estimated),
           fontSize: 10,
+          ...labelStyle(theme.mutedText),
         },
       };
     });
