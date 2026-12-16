@@ -23,6 +23,7 @@
     METRIC_ALERT_MAX_EVALUATIONS,
     METRIC_ALERT_MIN_EVALUATIONS,
     METRIC_ALERT_WINDOW_LABELS,
+    METRIC_ALERT_WINDOW_MINUTES,
     METRIC_ALERT_WINDOWS,
     SEVERITIES,
     SPAN_ALERT_DEFAULT_MIN_SPANS,
@@ -160,6 +161,11 @@
   }
 
   const thresholdValue = $derived(numberOf(thresholdText));
+
+  // A span is read in the window of its start time, so one longer than the window plus a minute is never seen.
+  const windowMs = $derived(METRIC_ALERT_WINDOW_MINUTES[windowValue as MetricAlertWindow] * 60_000);
+  const minDurationMs = $derived(numberOf(minDurationText));
+  const longMinDuration = $derived(minDurationMs !== null && Number.isFinite(minDurationMs) && minDurationMs > windowMs);
 
   /** The config the form describes; the threshold is null while empty. */
   const draftConfig = $derived.by(() => {
@@ -524,7 +530,8 @@
 
       <p class="text-xs text-muted-foreground">
         Checked every minute over the {(WINDOW_OPTIONS.find((w) => w.value === windowValue)?.label ?? 'window').toLowerCase()}, ending one minute ago
-        because spans arrive when they end (a span longer than that is counted in the window after it ends). The alert
+        because spans arrive when they end. A span is counted in the window it started in, so one longer than the window plus
+        a minute is never seen: use a longer window for long operations. The alert
         fires after the condition holds for the given number of checks in a row and resolves on the first check where it
         does not.
         {#if showMinSpans}
@@ -640,6 +647,12 @@
           </div>
         </div>
         {#if reason('duration')}<p class="text-xs text-destructive-text" role="alert">{reason('duration')}</p>{/if}
+        {#if longMinDuration}
+          <p class="text-xs text-warning-text" role="status" data-testid="long-span-warning">
+            The minimum duration is longer than the window, so spans this long are mostly never seen. Choose a longer
+            window.
+          </p>
+        {/if}
       </fieldset>
 
       <div class="min-w-0 space-y-1" data-testid="span-group-by">

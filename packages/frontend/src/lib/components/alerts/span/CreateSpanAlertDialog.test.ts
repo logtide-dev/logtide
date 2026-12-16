@@ -446,3 +446,24 @@ describe('CreateSpanAlertDialog layout (DG04)', () => {
     expect(body.contains(screen.getByRole('button', { name: 'Cancel' }))).toBe(false);
   });
 });
+
+describe('CreateSpanAlertDialog long spans (FW01)', () => {
+  it('says a span counts in the window it started in and long ones are not seen', () => {
+    render(CreateSpanAlertDialog, { props: base });
+    const help = screen.getByText(/Checked every minute/).textContent ?? '';
+    expect(help).toMatch(/counted in the window it started in/);
+    expect(help).toMatch(/longer than the window plus a minute is never seen/);
+    expect(help).toMatch(/longer window/);
+    expect(help).not.toMatch(/window after it ends/);
+  });
+
+  it('warns when the minimum duration is longer than the window', () => {
+    render(CreateSpanAlertDialog, { props: { ...base, seed: { ...seed, filters: { minDurationMs: 600_000 } } } });
+    expect(screen.getByTestId('long-span-warning')).toHaveTextContent(/longer than the window/);
+  });
+
+  it('shows no warning for a short minimum duration', () => {
+    render(CreateSpanAlertDialog, { props: { ...base, seed: { ...seed, filters: { minDurationMs: 1000 } } } });
+    expect(screen.queryByTestId('long-span-warning')).toBeNull();
+  });
+});
