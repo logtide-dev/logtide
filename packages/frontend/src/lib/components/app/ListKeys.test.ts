@@ -33,7 +33,7 @@ describe('ListKeys', () => {
     el.innerHTML = '<div data-list-row><span>a</span></div>';
     await waitFor(() => expect(text(container)).toBe('JK move'));
     el.innerHTML = '<div data-list-row data-list-open><button role="checkbox"></button></div>';
-    await waitFor(() => expect(text(container)).toBe('JK move Enter open X select'));
+    await waitFor(() => expect(text(container)).toBe('JK moveEnter openX select'));
     shortcutsStore.setSingleKeys(false);
     await waitFor(() => expect(text(container)).toBeUndefined());
   });

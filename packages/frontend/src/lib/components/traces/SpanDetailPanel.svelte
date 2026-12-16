@@ -1,6 +1,7 @@
 <script lang="ts">
   import X from '@lucide/svelte/icons/x';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import JsonView from '$lib/components/app/JsonView.svelte';
   import KeyValueTable from '$lib/components/app/KeyValueTable.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -187,6 +188,7 @@
       <Tabs.Trigger value="events" class={tabTrigger}>Events {@render count(events.length)}</Tabs.Trigger>
       <Tabs.Trigger value="links" class={tabTrigger}>Links {@render count(linkCount)}</Tabs.Trigger>
       <Tabs.Trigger value="logs" class={tabTrigger}>Logs</Tabs.Trigger>
+      <Tabs.Trigger value="json" class={tabTrigger}>Raw</Tabs.Trigger>
     </Tabs.List>
 
     <div class="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -344,6 +346,12 @@
           onSelectSpan={goToSpan}
           isKnown={(id) => tv.timings.has(id)}
         />
+      </Tabs.Content>
+
+      <Tabs.Content value="json" class="mt-0 h-full data-[state=active]:flex">
+        {#if activeTab === 'json'}
+          <JsonView value={span} filename="span-{span.span_id}" label="Span as JSON" />
+        {/if}
       </Tabs.Content>
 
       <Tabs.Content value="logs" class="mt-0 px-3.5 py-2">

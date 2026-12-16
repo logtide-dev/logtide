@@ -131,7 +131,7 @@
 <div
   bind:this={track}
   data-minimap
-  class="relative h-[34px] overflow-hidden rounded bg-muted/50"
+  class="relative mx-4 h-[34px] overflow-hidden rounded bg-muted/50"
 >
   {#each lines as line (line.id)}
     <i

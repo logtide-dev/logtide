@@ -369,3 +369,14 @@ describe('SpanDetailPanel conversation', () => {
     expect(screen.getByText(text)).toBeInTheDocument();
   });
 });
+
+describe('SpanDetailPanel raw span', () => {
+  it('shows the whole span as the API sent it', async () => {
+    setup({ attributes: { 'http.route': '/a' } });
+    await openTab('Raw');
+    const raw = JSON.parse(screen.getByLabelText('Span as JSON').textContent!);
+    expect(raw.attributes).toEqual({ 'http.route': '/a' });
+    expect(raw.trace_id).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download as .json' })).toBeInTheDocument();
+  });
+});

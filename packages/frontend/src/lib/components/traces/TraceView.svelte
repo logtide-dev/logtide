@@ -24,6 +24,8 @@
   import TraceFlameGraph from './TraceFlameGraph.svelte';
   import TraceStatsTab from './TraceStatsTab.svelte';
   import SpanDetailPanel from './SpanDetailPanel.svelte';
+  import DockResizer from './DockResizer.svelte';
+  import { clampDockWidth, readDockWidth, saveDockWidth } from './dock-width';
   import { createTraceViewState, type TraceViewMode } from './trace-view-state.svelte';
   import { createSpanRanks } from './span-rank.svelte';
   import { createLatest } from '$lib/utils/latest';
@@ -108,6 +110,40 @@
       () => trace?.start_time ?? '',
     );
   });
+
+  let areaEl = $state<HTMLElement | null>(null);
+  let areaWidth = $state(0);
+  /** From the top of the area to the bottom of the window with nothing scrolled: the panel beside it ends on screen. */
+  let areaRoom = $state(0);
+  const AREA_MARGIN = 16;
+
+  function scrollParent(el: HTMLElement): Element {
+    for (let at = el.parentElement; at; at = at.parentElement) {
+      if (/auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
+    }
+    return document.scrollingElement ?? document.documentElement;
+  }
+
+  $effect(() => {
+    const el = areaEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      areaWidth = el.clientWidth;
+      const top = el.getBoundingClientRect().top + scrollParent(el).scrollTop;
+      areaRoom = Math.round(window.innerHeight - top - (embedded ? 0 : AREA_MARGIN));
+    };
+    // The header above changes height when its facts wrap or arrive late.
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.previousElementSibling) observer.observe(el.previousElementSibling);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  });
+
+  let dockWidth = $state(readDockWidth());
 
   // ---- keyboard shortcuts ----
   // Registered in the 'traces' scope. The global `?` opens the shared help
@@ -458,10 +494,17 @@
       {/if}
     {/snippet}
 
-    <div class={embedded ? 'overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
+    <!-- shrink-0: inside the peek's flex column it would give up height and cut its own end off. -->
+    <div class={embedded ? 'shrink-0 overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
       <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} logsHref={traceLogsUrl(trace, projectId)} />
 
-      <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
+      <!-- With the panel on the right the area reaches the bottom of the window, however few spans the trace has. -->
+      <div
+        bind:this={areaEl}
+        data-testid="trace-area"
+        class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[max(480px,var(--area-room))]' : ''}"
+        style="--area-room: {areaRoom}px"
+      >
         <div class="flex min-w-0 flex-1 flex-col">
           <TraceToolbar state={vs} />
           {#if vs.view !== 'stats'}
@@ -512,8 +555,15 @@
           <div
             data-testid="span-dock"
             data-dock="right"
-            class="relative h-[60dvh] w-full shrink-0 lg:h-auto lg:w-[380px]"
+            class="relative h-[60dvh] w-full shrink-0 lg:h-auto lg:w-[var(--dock-width)]"
+            style="--dock-width: {clampDockWidth(dockWidth, areaWidth)}px"
           >
+            <DockResizer
+              width={clampDockWidth(dockWidth, areaWidth)}
+              available={areaWidth}
+              onResize={(w) => (dockWidth = w)}
+              onCommit={() => saveDockWidth(dockWidth)}
+            />
             <div class="absolute inset-0">
               {@render panel('right')}
             </div>
