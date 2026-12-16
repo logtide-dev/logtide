@@ -160,10 +160,10 @@
             {/if}
           </div>
           <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:text-left" data-testid="duration-a">
-            {#if row.a}<span class="text-muted-foreground md:hidden">A </span>{formatDuration(row.a.durationMs)}{/if}
+            {#if row.a}<span class="mr-1 text-muted-foreground md:hidden">A</span>{formatDuration(row.a.durationMs)}{/if}
           </div>
           <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:text-left" data-testid="duration-b">
-            {#if row.b}<span class="text-muted-foreground md:hidden">B </span>{formatDuration(row.b.durationMs)}{/if}
+            {#if row.b}<span class="mr-1 text-muted-foreground md:hidden">B</span>{formatDuration(row.b.durationMs)}{/if}
           </div>
           <div class="w-[4.5rem] shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:ml-auto {deltaTone(row)}" data-testid="delta">
             {row.durationDeltaMs === null ? '' : formatDelta(row.durationDeltaMs)}
@@ -173,7 +173,7 @@
             class="flex w-[34%] shrink-0 gap-2 max-md:w-full max-md:flex-col max-md:gap-0.5"
           >
             {#each [['a', row.a], ['b', row.b]] as const as [which, side] (which)}
-              <div class="relative h-3 flex-1 rounded-sm bg-muted/50 max-md:h-2">
+              <div class="relative h-3 flex-1 rounded-sm bg-muted/50 max-md:h-2 max-md:flex-none">
                 {#if side}
                   {@const g = barGeometry(side, scaleMs)}
                   <button
