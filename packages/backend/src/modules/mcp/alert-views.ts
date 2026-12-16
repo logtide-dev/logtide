@@ -27,6 +27,14 @@ export interface McpAlertRuleView {
       operator: string;
       threshold: number;
     } | null;
+    span: {
+      measure: string;
+      operator: string;
+      threshold: number;
+      window: string;
+      groupBy: string[];
+      minSpans: number;
+    } | null;
   };
   channels: McpChannelView[];
   state: string;
@@ -68,12 +76,27 @@ function metricCondition(rule: AlertRule): McpAlertRuleView['condition']['metric
   return { metricName, aggregation, operator: config.condition, threshold: config.threshold };
 }
 
+function spanCondition(rule: AlertRule): McpAlertRuleView['condition']['span'] {
+  const config = rule.spanConfig;
+  if (!config) return null;
+  // Filters are not copied: their values (operation names, attribute clauses) are the owner's data.
+  return {
+    measure: config.measure,
+    operator: config.condition,
+    threshold: config.threshold,
+    window: config.window,
+    groupBy: [...config.groupBy],
+    minSpans: config.minSpans,
+  };
+}
+
 export function toAlertRuleView(
   rule: AlertRule,
   ctx: McpAccessContext,
   channels: McpChannelView[] = [],
 ): McpAlertRuleView {
   const metric = metricCondition(rule);
+  const span = spanCondition(rule);
   const projectName = rule.projectId
     ? (ctx.projects.find((p) => p.id === rule.projectId)?.name ?? null)
     : null;
@@ -88,10 +111,11 @@ export function toAlertRuleView(
     condition: {
       service: rule.service ?? null,
       level: rule.level?.length ? [...rule.level] : null,
-      threshold: metric ? null : rule.threshold,
-      timeWindowMinutes: metric ? null : rule.timeWindow,
+      threshold: metric || span ? null : rule.threshold,
+      timeWindowMinutes: metric || span ? null : rule.timeWindow,
       query: rule.query ?? null,
       metric,
+      span,
     },
     channels,
     state: rule.state,
@@ -117,10 +141,11 @@ export function toAlertHistoryView(row: AlertHistoryRowWithOrg, ctx: McpAccessCo
     Array.isArray(queryIds) && queryIds.length > 0 && queryIds.every((id) => reachable.has(id));
   const aggregatesOrganization = orgWide || (row.alertType === 'metric' && !metricWithinContext);
   const redacted = aggregatesOrganization && !ctx.fullOrganizations.has(row.organizationId);
-  // Metric rows store log_count 0 and the rule threshold column is neutral:
-  // the observed value and the real threshold live in metricMetadata. Only
-  // those two numbers are read from it (no labels, no group key).
-  const isMetric = row.alertType === 'metric';
+  // Metric and span rows store log_count 0 and the rule threshold column is
+  // neutral: the observed value and the real threshold live in metricMetadata.
+  // Only those two numbers are read from it (no labels, no group key). A span
+  // rule belongs to one project, so its row is never organization-wide.
+  const isMetric = row.alertType === 'metric' || row.alertType === 'span';
   const meta =
     isMetric && row.metricMetadata && typeof row.metricMetadata === 'object'
       ? (row.metricMetadata as unknown as Record<string, unknown>)

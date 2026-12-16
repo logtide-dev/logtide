@@ -6,6 +6,7 @@ import { db } from '../../database/index.js';
 import { hooks } from '../../hooks/index.js';
 import { accessTokensService } from '../../modules/access-tokens/service.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
+import { alertsService } from '../../modules/alerts/service.js';
 import { ACCESS_TOKEN_SCOPES, ACCESS_TOKEN_WRITABLE_SCOPES } from '@logtide/shared';
 import {
   truncateAllTables,
@@ -1177,6 +1178,104 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         expect(wide.isError, tool).toBe(true);
         expect(wide.text, tool).toBe(unknown.text);
       }
+    });
+  });
+
+  describe('span alert rules', () => {
+    const spanRuleOf = (organizationId: string, projectId: string, key: string) =>
+      alertsService.createAlertRule({
+        organizationId,
+        projectId,
+        name: `ZZSPANRULE${key}`,
+        level: [],
+        threshold: 0,
+        timeWindow: 5,
+        emailRecipients: [],
+        alertType: 'span',
+        spanConfig: {
+          measure: 'p95Ms',
+          filters: { operation: `ZZSPANOP${key}`, attr: `zz.attr:ZZSPANATTR${key}` },
+          groupBy: [],
+          condition: 'above',
+          threshold: 500,
+          window: '5m',
+          forEvaluations: 2,
+          severity: 'high',
+          minSpans: 10,
+        },
+      });
+
+    it('MR05 a foreign span rule, one of an unreachable project and a random id read the same', async () => {
+      const t = await seedTenants();
+      const own = await spanRuleOf(t.orgA.id, t.A1.id, 'OWN');
+      const sameOrg = await spanRuleOf(t.orgA.id, t.A2.id, 'SAMEORG');
+      const foreign = await spanRuleOf(t.orgB.id, t.B1.id, 'FOREIGN');
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const before = await snapshot(t.orgA.id);
+      const beforeB = await snapshot(t.orgB.id);
+
+      for (const [tool, extra] of [
+        ['update_alert_rule', { name: 'ZZRENAMED' }],
+        ['update_alert_rule', { enabled: false }],
+        ['snooze_alert_rule', { until: inAnHour() }],
+      ] as const) {
+        const unknown = await call(headers, tool, { ruleId: randomUUID(), ...extra });
+        expect(unknown.isError, tool).toBe(true);
+        for (const id of [foreign.id, sameOrg.id]) {
+          const r = await call(headers, tool, { ruleId: id, ...extra });
+          expect(r.isError, tool).toBe(true);
+          expect(r.text, tool).toBe(unknown.text);
+        }
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
+      expect(await snapshot(t.orgB.id)).toBe(beforeB);
+
+      // Reads: only the reachable span rule is listed, and no filter value of any of them is shown.
+      const rules = await call(headers, 'list_alert_rules');
+      expect(rules.isError).toBe(false);
+      const ids = (rules.data.rules as { id: string }[]).map((r) => r.id);
+      expect(ids).toContain(own.id);
+      expect(ids).not.toContain(sameOrg.id);
+      expect(ids).not.toContain(foreign.id);
+      expect(rules.text).not.toMatch(/ZZSPANOP|ZZSPANATTR|ZZSPANRULESAMEORG|ZZSPANRULEFOREIGN/);
+
+      await db.insertInto('alert_history').values({ rule_id: foreign.id, triggered_at: new Date(), log_count: 0 }).execute();
+      await db.insertInto('alert_history').values({ rule_id: sameOrg.id, triggered_at: new Date(), log_count: 0 }).execute();
+      const history = await call(headers, 'get_alert_history', { limit: 100 });
+      expect(history.isError).toBe(false);
+      expect(history.text).not.toContain(foreign.id);
+      expect(history.text).not.toContain(sameOrg.id);
+
+      // Control: the reachable rule is writable, so the failures above are about the id.
+      const ok = await call(headers, 'update_alert_rule', { ruleId: own.id, name: 'ZZRENAMED' });
+      expect(ok.isError, ok.text).toBe(false);
+    });
+
+    it('a span rule cannot be created in a project the token does not reach, or without a project', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const before = await snapshot(t.orgA.id);
+      const config = { measure: 'count', condition: 'below', threshold: 1, window: '5m', forEvaluations: 1 };
+      for (const projectId of [t.A2.id, t.B1.id, randomUUID(), undefined]) {
+        const r = await call(headers, 'create_alert_rule', {
+          name: 'ZZSPAN',
+          alertType: 'span',
+          spanConfig: config,
+          ...(projectId ? { projectId } : {}),
+        });
+        expect(r.isError, String(projectId)).toBe(true);
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
     });
   });
 
