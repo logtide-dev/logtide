@@ -23,9 +23,9 @@
 	} = $props();
 
 	const sideClass: Record<Side, string> = {
-		right: "inset-y-0 right-0 h-full w-3/4 max-w-full border-l data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right sm:max-w-md",
-		left: "inset-y-0 left-0 h-full w-3/4 max-w-full border-r data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left sm:max-w-md",
-		bottom: "inset-x-0 bottom-0 max-h-[85dvh] w-full border-t data-[state=open]:slide-in-from-bottom data-[state=closed]:slide-out-to-bottom",
+		right: "inset-y-0 right-0 h-full w-3/4 max-w-full border-l sm:max-w-md",
+		left: "inset-y-0 left-0 h-full w-3/4 max-w-full border-r sm:max-w-md",
+		bottom: "inset-x-0 bottom-0 max-h-[85dvh] w-full border-t",
 	};
 
 	const nonModal = $derived(
@@ -46,8 +46,9 @@
 	{/if}
 	<DialogPrimitive.Content
 		bind:ref
+		data-sheet-side={side}
 		class={cn(
-			"data-[state=open]:animate-in data-[state=closed]:animate-out motion-reduce:animate-none bg-background fixed z-50 flex flex-col overflow-y-auto shadow-lg duration-300",
+			"bg-background fixed z-50 flex flex-col overflow-y-auto shadow-lg",
 			sideClass[side],
 			className
 		)}
@@ -57,3 +58,49 @@
 		{@render children?.()}
 	</DialogPrimitive.Content>
 </Dialog.Portal>
+
+<!-- Global: the content is rendered by bits-ui in a portal. It waits for the closing animation before it unmounts. -->
+<style>
+	:global([data-sheet-side]) {
+		--sheet-away: translateX(100%);
+	}
+	:global([data-sheet-side='left']) {
+		--sheet-away: translateX(-100%);
+	}
+	:global([data-sheet-side='bottom']) {
+		--sheet-away: translateY(100%);
+	}
+	:global([data-sheet-side][data-state='open']) {
+		animation: sheet-in 280ms cubic-bezier(0.16, 1, 0.3, 1);
+	}
+	:global([data-sheet-side][data-state='closed']) {
+		animation: sheet-out 200ms ease-in forwards;
+	}
+	:global([data-sheet-overlay][data-state='open']) {
+		animation: sheet-fade 280ms ease-out;
+	}
+	:global([data-sheet-overlay][data-state='closed']) {
+		animation: sheet-fade 200ms ease-in reverse forwards;
+	}
+	@keyframes -global-sheet-in {
+		from {
+			transform: var(--sheet-away);
+		}
+	}
+	@keyframes -global-sheet-out {
+		to {
+			transform: var(--sheet-away);
+		}
+	}
+	@keyframes -global-sheet-fade {
+		from {
+			opacity: 0;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		:global([data-sheet-side][data-state]),
+		:global([data-sheet-overlay][data-state]) {
+			animation: none;
+		}
+	}
+</style>
