@@ -12,6 +12,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createClient, type ClickHouseClient } from '@clickhouse/client';
+import { TRACES_ALWAYS_BY_HOUR } from './traces-by-hour.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 import { traceSpanMatchSql } from './apm-queries.js';
 import { CONFORMANCE_NAMESPACE_PATTERN, isConformanceRequired } from '../../conformance/targets.js';
@@ -186,10 +187,11 @@ describe('clickhouse query plans', () => {
     explainClient = createClient(connection);
     querySpy = vi.spyOn(client, 'query');
     engine = new ClickHouseEngine(PLANS_CONFIG, {
-      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { rowShare: Infinity, readWaitMs: 10_000 },
+      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR,
     });
     await engine.connect();
     await engine.initialize();
+    await engine.tracesByHourReady();
 
     const ingest = await engine.ingest(seedLogs());
     if (ingest.failed > 0) throw new Error(`Seeding logs failed: ${JSON.stringify(ingest.errors ?? [])}`);
@@ -215,7 +217,7 @@ describe('clickhouse query plans', () => {
     querySpy.mockClear();
     await run();
     // Without the state checks around a read of traces by hour.
-    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM (system\.|traces_by_hour_state)/.test(q.query));
+    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM (system\.|traces_hourly_state)/.test(q.query));
   }
 
   async function explain(call: RecordedQuery): Promise<{ text: string; steps: ReadStep[] }> {
@@ -386,10 +388,11 @@ describe('clickhouse query plans', () => {
       expect(calls.length).toBe(2);
       for (const call of calls) {
         const { text, steps } = await explain(call);
-        expect(steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`), text).toEqual([]);
-        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces_by_hour`);
-        expect(traces.length, text).toBe(1);
-        expect(traces[0].primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'hour']));
+        // Only traces a delete may have cut, by key.
+        for (const step of steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`)) expect(step.primaryKey, text).toContain('trace_id');
+        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces_hourly`);
+        expect(traces.length, text).toBeGreaterThan(0);
+        for (const step of traces) expect(step.primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'hour']));
       }
     });
 

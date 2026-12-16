@@ -15,6 +15,7 @@ import type { StorageEngine } from '../core/storage-engine.js';
 import type { EngineType, StorageConfig } from '../core/types.js';
 import { TimescaleEngine } from '../engines/timescale/timescale-engine.js';
 import { ClickHouseEngine } from '../engines/clickhouse/clickhouse-engine.js';
+import { TRACES_ALWAYS_BY_HOUR } from '../engines/clickhouse/traces-by-hour.js';
 import { MongoDBEngine } from '../engines/mongodb/mongodb-engine.js';
 
 export interface ConformanceTarget {
@@ -322,10 +323,10 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
     case 'clickhouse':
       // Short flush windows and synchronous trace summaries: the suite reads
       // its writes back immediately. Every trace range goes to the by-hour
-      // tables, also those that cover the few hours the suite stores.
+      // tables, also those of the past that cover the few hours the suite stores.
       return new ClickHouseEngine(
         { ...target.config },
-        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { rowShare: Infinity, readWaitMs: 10_000 } },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR },
       );
     case 'mongodb':
       return new MongoDBEngine({ ...target.config });
@@ -352,8 +353,10 @@ export async function createConformanceReservoir(
   const target = resolveConformanceTarget(engine, env);
   await probeConformanceTarget(target, options.probeTimeoutMs ?? 3000);
   await resetNamespace(target, options.resetTimeoutMs ?? 30_000);
-  const reservoir = Reservoir.fromEngine(constructEngine(target));
+  const storage = constructEngine(target);
+  const reservoir = Reservoir.fromEngine(storage);
   await reservoir.initialize();
+  if (storage instanceof ClickHouseEngine) await storage.tracesByHourReady();
   return reservoir;
 }
 

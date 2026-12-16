@@ -619,13 +619,13 @@ function traceConditionParts(params: TraceQueryParams, queryParams: Record<strin
 }
 
 /**
- * What the range reads of traces select from: `traces FINAL`, or with
- * `byHour` the same rows read by time range (see traces-by-hour.ts). The
+ * What the range reads of traces select from: `traces FINAL`, or with the
+ * `floor` of TracesByHour.read the same rows read by time range. The
  * predicates of traceConditionParts apply to either, and must be bound in
  * `queryParams` too.
  */
-export function traceSourceSql(params: TraceQueryParams, queryParams: Record<string, unknown>, byHour: boolean): string {
-  return byHour ? tracesOfRangeSql(params, Boolean(params.projectId), queryParams) : 'traces FINAL';
+export function traceSourceSql(params: TraceQueryParams, queryParams: Record<string, unknown>, floor: number | null): string {
+  return floor === null ? 'traces FINAL' : tracesOfRangeSql(params, Boolean(params.projectId), queryParams, floor);
 }
 
 /** WHERE predicates (ANDed) of queryTraces, getTraceVolume and getTraceStats over `traces FINAL`: every half of traceConditionParts. */
@@ -640,9 +640,9 @@ export function buildTraceConditions(params: TraceQueryParams, queryParams: Reco
  * `bucketSeconds`, `n` the traces and `e` those with `error` true; ascending.
  * Expects params validated by normalizeTraceVolumeParams; the size is bound.
  */
-export function traceVolumeSql(params: TraceVolumeParams, byHour = false): NativeQuery {
+export function traceVolumeSql(params: TraceVolumeParams, floor: number | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {};
-  const source = traceSourceSql(params, queryParams, byHour);
+  const source = traceSourceSql(params, queryParams, floor);
   const where = buildTraceConditions(params, queryParams).join(' AND ');
   queryParams.p_bsize = params.bucketSeconds;
   return {
@@ -654,9 +654,9 @@ export function traceVolumeSql(params: TraceVolumeParams, byHour = false): Nativ
 }
 
 /** getTraceStats: one row of totals over the `traces FINAL` rows matching buildTraceConditions, in one read. */
-export function traceStatsSql(params: TraceStatsParams, byHour = false): NativeQuery {
+export function traceStatsSql(params: TraceStatsParams, floor: number | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {};
-  const source = traceSourceSql(params, queryParams, byHour);
+  const source = traceSourceSql(params, queryParams, floor);
   const where = buildTraceConditions(params, queryParams).join(' AND ');
   return {
     query:
@@ -676,9 +676,9 @@ export function traceStatsSql(params: TraceStatsParams, byHour = false): NativeQ
  * bytes), at most `limit` rows. The limit applies to the status too, which
  * has two rows, so at least 2 are asked for: the caller cuts the lists.
  */
-export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number, byHour = false): NativeQuery {
+export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number, floor: number | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {};
-  const source = traceSourceSql(params, queryParams, byHour);
+  const source = traceSourceSql(params, queryParams, floor);
   const { common, own } = traceConditionParts(params, queryParams);
   const all = (...predicates: string[]): string => (predicates.length > 0 ? predicates.join(' AND ') : '1');
   const status = all(...own.services, ...own.operations);

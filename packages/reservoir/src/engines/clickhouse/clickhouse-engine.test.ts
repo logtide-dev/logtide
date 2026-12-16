@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { createClient, type ClickHouseClient } from '@clickhouse/client';
 import { ClickHouseEngine } from './clickhouse-engine.js';
-import { TRACE_HOURS, TRACES_ARRIVED, TRACES_BY_HOUR, TRACES_SPLIT } from './traces-by-hour.js';
 import type { LogRecord, SpanRecord, TraceRecord, StorageConfig, LogLevel } from '../../core/types.js';
 
 const TEST_CONFIG: StorageConfig = {
@@ -26,13 +25,6 @@ function makeLog(overrides: Partial<LogRecord> = {}): LogRecord {
     spanId: 'span-123',
     ...overrides,
   };
-}
-
-/** traces and the tables filled from it: a statement on traces alone does not reach them. */
-async function truncateTraces(client: ClickHouseClient): Promise<void> {
-  for (const table of ['traces', TRACES_BY_HOUR, TRACE_HOURS, TRACES_ARRIVED, TRACES_SPLIT]) {
-    await client.command({ query: `TRUNCATE TABLE IF EXISTS ${table}` });
-  }
 }
 
 describe('ClickHouseEngine (integration)', () => {
@@ -68,11 +60,7 @@ describe('ClickHouseEngine (integration)', () => {
       database: TEST_CONFIG.database,
     });
 
-    engine = new ClickHouseEngine(TEST_CONFIG, {
-      tableName: TABLE_NAME, insertFlushMs: 50, traceSummaryFlushMs: 0,
-      // Ranges of a past year: by hour on a new database, on `traces` when the database is left from another run.
-      tracesByHourOptions: { rowShare: Infinity, log: () => undefined },
-    });
+    engine = new ClickHouseEngine(TEST_CONFIG, { tableName: TABLE_NAME, insertFlushMs: 50, traceSummaryFlushMs: 0 });
     await engine.connect();
     await engine.initialize();
     available = true;
@@ -702,7 +690,7 @@ describe('ClickHouseEngine (integration)', () => {
   describe('ingestSpans', () => {
     beforeEach(async () => {
       await client.command({ query: 'TRUNCATE TABLE IF EXISTS spans' });
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
     });
 
     it('ingests a batch of spans', async () => {
@@ -752,7 +740,7 @@ describe('ClickHouseEngine (integration)', () => {
   describe('upsertTrace', () => {
     beforeEach(async () => {
       await client.command({ query: 'TRUNCATE TABLE IF EXISTS spans' });
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
     });
 
     it('inserts a new trace', async () => {
@@ -815,7 +803,7 @@ describe('ClickHouseEngine (integration)', () => {
   describe('querySpans', () => {
     beforeEach(async () => {
       await client.command({ query: 'TRUNCATE TABLE IF EXISTS spans' });
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
 
       const spans = [
         makeSpan({ spanId: 'span-q1', time: new Date('2025-01-15T10:00:00Z'), startTime: new Date('2025-01-15T10:00:00Z'), serviceName: 'api', kind: 'server' }),
@@ -904,7 +892,7 @@ describe('ClickHouseEngine (integration)', () => {
 
   describe('queryTraces', () => {
     beforeEach(async () => {
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
 
       await engine.upsertTrace(makeTrace({
         traceId: 'trace-qt1',
@@ -970,7 +958,7 @@ describe('ClickHouseEngine (integration)', () => {
 
   describe('getTraceById', () => {
     beforeEach(async () => {
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
 
       await engine.upsertTrace(makeTrace({ traceId: 'trace-get1' }));
 
@@ -997,7 +985,7 @@ describe('ClickHouseEngine (integration)', () => {
 
   describe('getTraceServices', () => {
     beforeEach(async () => {
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
       await engine.upsertTrace(makeTrace({ traceId: 't-svc-1', serviceName: 'api' }));
       await engine.upsertTrace(makeTrace({ traceId: 't-svc-2', serviceName: 'worker' }));
       await engine.upsertTrace(makeTrace({ traceId: 't-svc-3', serviceName: 'api' }));
@@ -1165,7 +1153,7 @@ describe('ClickHouseEngine (integration)', () => {
     beforeEach(async () => {
       await settle();
       await client.command({ query: 'TRUNCATE TABLE IF EXISTS spans' });
-      await truncateTraces(client);
+      await client.command({ query: 'TRUNCATE TABLE IF EXISTS traces' });
       await engine.ingest([
         makeLog({ time: new Date('2025-01-10T12:00:00Z') }),
         makeLog({ time: new Date('2025-01-11T12:00:00Z') }),
