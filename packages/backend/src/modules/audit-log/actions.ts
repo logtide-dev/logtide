@@ -17,6 +17,7 @@ export const AUDIT_ACTIONS = {
   // projects
   'project.created': 'config_change',
   'project.updated': 'config_change',
+  'project.trace_sampling_changed': 'config_change',
   'project.deleted': 'data_modification',
   'project.soft_delete': 'data_modification',
   'project.restored': 'data_modification',

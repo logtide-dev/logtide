@@ -123,6 +123,8 @@ export interface Project {
   description?: string;
   slug: string;
   statusPageVisibility: StatusPageVisibility;
+  /** Percent of the traces stored at ingest, 0.1 to 100; servers before 1.9 leave it out. */
+  traceSampleRate?: number;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date | null;

@@ -200,6 +200,8 @@ export interface ProjectsTable {
   has_logs_at: Timestamp | null;
   has_traces_at: Timestamp | null;
   has_metrics_at: Timestamp | null;
+  // Percent of the traces stored at ingest (migration 091); pg returns NUMERIC as text.
+  trace_sample_rate: ColumnType<string, number | undefined, number>;
   deleted_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
