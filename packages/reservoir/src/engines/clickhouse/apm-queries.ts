@@ -145,6 +145,9 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   status: 'status_code',
 };
 
+/** Start of the `p_bms` bucket holding `time`, in epoch milliseconds; the modulo is never negative, so it floors before 1970 too. */
+const BUCKET_MS_SQL = 'toUnixTimestamp64Milli(time) - positiveModulo(toUnixTimestamp64Milli(time), {p_bms:Int64}) AS bucket_ms';
+
 /** Order key expressions over the select aliases (ClickHouse resolves aliases inside expressions). */
 const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, string> = {
   count: 'n',
@@ -228,7 +231,7 @@ export function spanAggregateSeriesSql(
   queryParams.p_bms = params.bucketSeconds * 1000;
   return {
     query:
-      `SELECT ${[...dims, ''].join(', ')}intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms,` +
+      `SELECT ${[...dims, ''].join(', ')}${BUCKET_MS_SQL},` +
       " count() AS n, countIf(status_code = 'ERROR') AS error_count, quantiles(0.5, 0.95, 0.99)(duration_ms) AS p" +
       ` FROM spans WHERE ${where}${predicate} GROUP BY ${[...aliases, 'bucket_ms'].join(', ')} ORDER BY bucket_ms ASC`,
     parameters: [queryParams],
@@ -273,7 +276,7 @@ export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: numbe
   queryParams.p_bounds = [...LATENCY_HISTOGRAM_BOUNDS_MS];
   return {
     query:
-      'SELECT intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms,' +
+      `SELECT ${BUCKET_MS_SQL},` +
       ' arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx,' +
       " count() AS n, countIf(status_code = 'ERROR') AS e" +
       ` FROM spans WHERE ${where} GROUP BY bucket_ms, idx ORDER BY bucket_ms ASC, idx ASC`,

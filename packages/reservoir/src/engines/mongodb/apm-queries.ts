@@ -265,20 +265,29 @@ export function traceFacetPipeline(params: TraceQueryParams, facet: TraceFacetKi
 }
 
 /**
+ * Start of the bucket holding a date field, in epoch milliseconds. `$mod`
+ * keeps the sign of the date, so the remainder is made non-negative first:
+ * the start is never after the date, before 1970 too.
+ */
+function bucketStartMs(field: '$time' | '$start_time', bucketSeconds: number): Document {
+  const ms = { $toLong: field };
+  const size = bucketSeconds * 1000;
+  return { $subtract: [ms, { $mod: [{ $add: [{ $mod: [ms, size] }, size] }, size] }] };
+}
+
+/**
  * getTraceVolume over the traces matching `params` (traceBaseStages, run on
- * traceBaseCollection): grouped by `start_time` in epoch milliseconds minus
- * its remainder of `bucketSeconds * 1000`, so buckets start at multiples of
+ * traceBaseCollection): grouped by bucketStartMs of `start_time`, so buckets start at multiples of
  * the size since the Unix epoch. `_id` is that bucket start in milliseconds,
  * `n` the traces and `e` those with `error` true; ascending. Expects params
  * validated by normalizeTraceVolumeParams.
  */
 export function traceVolumePipeline(params: TraceVolumeParams): Document[] {
-  const ms = { $toLong: '$start_time' };
   return [
     ...traceBaseStages(params),
     {
       $group: {
-        _id: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] },
+        _id: bucketStartMs('$start_time', params.bucketSeconds),
         n: { $sum: 1 },
         e: { $sum: { $cond: [{ $eq: ['$error', true] }, 1, 0] } },
       },
@@ -779,8 +788,7 @@ export function spanAggregateSeriesPipeline(
 ): Document[] {
   const dims = params.groupBy.map(spanGroupExpr);
   const stages: Document[] = [{ $match: buildSpanFilter(params) }, ...spanGroupsMatch(dims, groups)];
-  const ms = { $toLong: '$time' };
-  const id: Document = { t: { $toDate: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] } } };
+  const id: Document = { t: { $toDate: bucketStartMs('$time', params.bucketSeconds) } };
   dims.forEach((expr, i) => {
     id[`g${i}`] = expr;
   });
@@ -856,12 +864,11 @@ export function spanSeriesPoints(
  * then bucket. Expects normalizeSpanHeatmapParams.
  */
 export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: number }): Document[] {
-  const ms = { $toLong: '$time' };
   return [
     { $match: buildSpanFilter(params) },
     {
       $group: {
-        _id: { t: { $toDate: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] } }, b: bucketIndexExpr() },
+        _id: { t: { $toDate: bucketStartMs('$time', params.bucketSeconds) }, b: bucketIndexExpr() },
         n: { $sum: 1 },
         e: ERROR_COUNT,
       },

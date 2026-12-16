@@ -520,6 +520,26 @@ describe('mongodb specifics', () => {
         await engine.disconnect();
       }
     }, 60_000);
+
+    // Not in the shared suites: ClickHouse clamps range bounds to the epoch (toDateTime64), so older spans are out of reach there.
+    it('time buckets before 1970 start at or before their spans and traces', async () => {
+      const old = Date.UTC(1969, 5, 1, 12, 0, 0);
+      const projectId = '00000000-0000-4000-8000-0000000f1969';
+      const offsets = [30_000, 0, 90_000];
+      await subject().ingestSpans(offsets.map((ms, i): SpanRecord => ({
+        time: new Date(old + ms), spanId: `old-${i}`, traceId: `old-${i}`, projectId, serviceName: 's', operationName: 'o',
+        startTime: new Date(old + ms), endTime: new Date(old + ms + 3), durationMs: 3, kind: 'SERVER', statusCode: 'OK',
+      })));
+      await subject().upsertTraces(offsets.map((ms, i) => ({
+        traceId: `old-${i}`, organizationId: projectId, projectId, serviceName: 's',
+        startTime: new Date(old + ms), endTime: new Date(old + ms + 3), durationMs: 3, spanCount: 1, error: false,
+      })));
+      const params = { projectId, from: new Date(old - 60_000), to: new Date(old + 120_000), bucketSeconds: 60 };
+      const expected = [[old, 2], [old + 60_000, 1]];
+      expect((await subject().getSpanHeatmap(params)).cells.map((c) => [c.time.getTime(), c.count])).toEqual(expected);
+      expect((await subject().aggregateSpans(params)).groups[0].series!.map((p) => [p.time.getTime(), p.count])).toEqual(expected);
+      expect((await subject().getTraceVolume(params)).map((b) => [b.time.getTime(), b.total])).toEqual(expected);
+    });
   });
 
   describe('mongodb session specifics', () => {

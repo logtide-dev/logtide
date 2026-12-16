@@ -115,7 +115,7 @@ describe('clickhouse spanAggregateSeriesSql', () => {
     expect(q.query).not.toContain('gold');
     expect(Object.values(qp)).toEqual(expect.arrayContaining(['api', 'gold', 'web', 'tier']));
     expect(qp.p_bms).toBe(3_600_000);
-    expect(q.query).toContain('intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms');
+    expect(q.query).toContain('toUnixTimestamp64Milli(time) - positiveModulo(toUnixTimestamp64Milli(time), {p_bms:Int64}) AS bucket_ms');
     expect(q.query).toContain('ORDER BY bucket_ms ASC');
   });
 
@@ -131,7 +131,7 @@ describe('clickhouse spanHeatmapSql', () => {
     const q = spanHeatmapSql({ projectId: 'p1', from, to, bucketSeconds: 300, attributeFilters: [eq('route', "/x'; --")], minDurationMs: 5 });
     const qp = (q.parameters as Record<string, unknown>[])[0];
     expect(q.query).toContain('time >= {p_from:DateTime64(3)}');
-    expect(q.query).toContain('intDiv(toUnixTimestamp64Milli(time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms');
+    expect(q.query).toContain('toUnixTimestamp64Milli(time) - positiveModulo(toUnixTimestamp64Milli(time), {p_bms:Int64}) AS bucket_ms');
     expect(q.query).toContain('arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx');
     expect(q.query).toContain('ORDER BY bucket_ms ASC, idx ASC');
     expect(q.query).not.toContain("/x'");
