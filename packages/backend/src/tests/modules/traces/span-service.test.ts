@@ -31,7 +31,7 @@ describe('spansService', () => {
       groups: [
         {
           values: ['a'], count: 4, errorCount: 1, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 4,
-          series: [{ time: from, count: 4, errorCount: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 }],
+          series: [{ time: from, count: 4, errorCount: 1, stored: 2, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 }],
         },
       ],
       totalGroups: 1,
@@ -44,7 +44,7 @@ describe('spansService', () => {
     expect(withSeries.bucketSeconds).toBe(900);
     expect(withSeries.groups[0].errorRate).toBe(0.25);
     expect(withSeries.groups[0].series).toEqual([
-      { time: '2026-01-01T00:00:00.000Z', count: 4, errorCount: 1, errorRate: 0.25, p50Ms: 1, p95Ms: 2, p99Ms: 3 },
+      { time: '2026-01-01T00:00:00.000Z', count: 4, errorCount: 1, errorRate: 0.25, stored: 2, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 },
     ]);
 
     spy.mockClear();

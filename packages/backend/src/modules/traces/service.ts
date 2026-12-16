@@ -183,6 +183,7 @@ export interface ServiceHealthStats {
   error_rate: number;
   avg_latency_ms: number;
   p95_latency_ms: number | null;
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyNode {
@@ -193,6 +194,8 @@ export interface EnrichedServiceDependencyNode {
   avgLatencyMs: number;
   p95LatencyMs: number | null;
   totalCalls: number;
+  /** Present when the calls and error rate include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyEdge {
@@ -200,6 +203,8 @@ export interface EnrichedServiceDependencyEdge {
   target: string;
   callCount: number;
   type: 'span' | 'log_correlation';
+  /** Present when the calls include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencies {
@@ -573,6 +578,8 @@ export class TracesService {
 
     // Merge nodes: start from span-based, add log-only services
     const nodeMap = new Map<string, EnrichedServiceDependencyNode>();
+    // The calls of a node are the sum of its edges.
+    const estimatedByEdge = new Set(spanDeps.edges.filter(isEstimated).flatMap((e) => [e.source, e.target]));
 
     for (const node of spanDeps.nodes) {
       const health = healthMap.get(node.name);
@@ -584,6 +591,7 @@ export class TracesService {
         avgLatencyMs: health?.avg_latency_ms ?? 0,
         p95LatencyMs: health?.p95_latency_ms ?? null,
         totalCalls: health?.total_calls ?? node.callCount,
+        ...estimatedFlag(estimatedByEdge.has(node.name) || health?.estimated === true),
       });
     }
 
@@ -600,6 +608,7 @@ export class TracesService {
             avgLatencyMs: health?.avg_latency_ms ?? 0,
             p95LatencyMs: health?.p95_latency_ms ?? null,
             totalCalls: health?.total_calls ?? 0,
+            ...estimatedFlag(health?.estimated === true),
           });
         }
       }
@@ -615,6 +624,7 @@ export class TracesService {
         target: edge.target,
         callCount: edge.callCount,
         type: 'span',
+        ...estimatedFlag(isEstimated(edge)),
       });
     }
 
@@ -654,6 +664,7 @@ export class TracesService {
       error_rate: s.totalCalls > 0 ? s.totalErrors / s.totalCalls : 0,
       avg_latency_ms: s.avgLatencyMs,
       p95_latency_ms: s.p95LatencyMs,
+      ...estimatedFlag(isEstimated(s)),
     }));
   }
 

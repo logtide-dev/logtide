@@ -33,6 +33,9 @@ export interface SpanAggregateSeriesPointBody {
   count: number;
   errorCount: number;
   errorRate: number;
+  /** Spans stored in the bucket, whatever their weight. */
+  stored: number;
+  avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
@@ -132,6 +135,8 @@ export class SpansService {
                 count: p.count,
                 errorCount: p.errorCount,
                 errorRate: rate(p.errorCount, p.count),
+                stored: p.stored,
+                avgMs: p.avgMs,
                 p50Ms: p.p50Ms,
                 p95Ms: p.p95Ms,
                 p99Ms: p.p99Ms,
