@@ -984,6 +984,14 @@ describe('TracesExplorer shortcuts', () => {
     expect(api.getStats).toHaveBeenCalledTimes(1);
   });
 
+  it('Analyze opened directly shows no Operations count, since operations were never loaded', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    expect(api.getOperations).not.toHaveBeenCalled();
+    expect(screen.getByRole('tab', { name: 'Operations' })).toBeInTheDocument();
+  });
+
   it('r refreshes the Operations and Map tabs too', async () => {
     setPageUrl('?project=p1&range=24h&tab=operations');
     render(TracesExplorer);

@@ -119,7 +119,7 @@
       <ReadOnlyNotice what="the sampling rate" />
     {/if}
 
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start" data-testid="sampling-form">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end" data-testid="sampling-form">
       <div class="min-w-0 space-y-1.5">
         <Label for="trace-sample-rate">Keep this share of traces (percent)</Label>
         <div class="flex items-center gap-2">
@@ -139,7 +139,7 @@
         </div>
       </div>
       {#if canManage}
-        <Button class="sm:mt-6" disabled={!canSave} onclick={requestSave}>
+        <Button disabled={!canSave} onclick={requestSave}>
           {#if saving}<Spinner size="sm" />{/if}
           Save
         </Button>

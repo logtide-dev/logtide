@@ -241,6 +241,8 @@
 
   let operations = $state<OperationRow[]>([]);
   let operationsLoading = $state(false);
+  // False until a first answer: Analyze does not load operations, and "0" would be wrong there.
+  let operationsLoaded = $state(false);
   let operationsError = $state<string | null>(null);
 
   let histogram = $state<LatencyHistogramData | null>(null);
@@ -452,6 +454,7 @@
       });
       if (isCurrent()) {
         operations = rows;
+        operationsLoaded = true;
         noteServices(rows.map((o) => o.service));
       }
     } catch (e) {
@@ -1379,7 +1382,7 @@
 
   const tabs = $derived([
     { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
-    { id: 'operations' as const, label: 'Operations', count: operationsError || (operationsLoading && operations.length === 0) ? null : operations.length },
+    { id: 'operations' as const, label: 'Operations', count: operationsError || !operationsLoaded || (operationsLoading && operations.length === 0) ? null : operations.length },
     { id: 'map' as const, label: 'Map', count: null },
     { id: 'analyze' as const, label: 'Analyze', count: null },
   ]);
