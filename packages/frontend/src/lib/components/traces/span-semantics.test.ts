@@ -200,6 +200,19 @@ describe('spanBadges icons', () => {
     expect(legacy.icon?.title).toBe('Anthropic');
   });
 
+  it('sets a generic glyph, not a brand path, for a system without a licensed mark', () => {
+    const [badge] = spanBadges(span({ 'db.system': 'db2' }));
+    expect(badge.icon?.glyph).toBe('database');
+    expect(badge.label).toBe('db2');
+  });
+
+  it('sets the new brand icons from current and legacy attributes', () => {
+    expect(spanBadges(span({ 'db.system.name': 'microsoft.sql_server' }))[0].icon?.title).toBe('Microsoft SQL Server');
+    expect(spanBadges(span({ 'messaging.system': 'aws_sqs' }))[0].icon?.title).toBe('Amazon SQS');
+    const ai = span({ 'gen_ai.system': 'openai', 'gen_ai.operation.name': 'chat' });
+    expect(spanBadges(ai)[0].icon?.title).toBe('OpenAI');
+  });
+
   it('has no icon for an unknown db system, which keeps its text label', () => {
     const [badge] = spanBadges(span({ 'db.system': 'homegrown' }));
     expect(badge.icon).toBeUndefined();
