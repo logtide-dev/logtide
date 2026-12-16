@@ -54,6 +54,8 @@ export function createBaseReservoir(): Reservoir {
       ...(traceSummaryFlushMs !== undefined ? { traceSummaryFlushMs } : {}),
       // Escape hatch for the one-time move to daily partitions (1.6.3).
       ...(process.env.CLICKHOUSE_DAILY_PARTITIONS === 'false' ? { autoRepartition: false } : {}),
+      // Off switch of the trace summaries by start hour (1.9.0).
+      ...(process.env.CLICKHOUSE_TRACES_BY_HOUR === 'false' ? { tracesByHour: false } : {}),
     });
   }
   if (STORAGE_ENGINE === 'mongodb') {
