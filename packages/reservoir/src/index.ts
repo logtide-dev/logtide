@@ -179,6 +179,7 @@ export {
   SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_ATTRIBUTE_KEYS_MAX,
 } from './core/constants.js';
+export { conversationIdOf, isModelCall } from './core/conversation.js';
 export {
   normalizeSpanRecord,
   normalizeSpanFilterParams,
