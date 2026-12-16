@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { HardwareEvent, HardwareHostDetailResponse } from '@logtide/shared';
   import { organizationStore, currentOrganization } from '$lib/stores/organization';
   import { ProjectsAPI } from '$lib/api/projects';
@@ -182,7 +183,7 @@
         Forget host
       </Button>
     {/if}
-    <Button variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
+    <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
       <RefreshCw class="h-4 w-4" />
     </Button>
   </div>

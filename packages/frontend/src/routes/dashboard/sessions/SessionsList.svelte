@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -289,7 +290,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Sessions" description="Browser sessions recorded by the SDK">
     {#snippet actions()}
-      <Button
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
         type="button"
         variant="outline"
         size="sm"

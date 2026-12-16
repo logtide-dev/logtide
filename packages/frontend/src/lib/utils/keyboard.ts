@@ -69,6 +69,14 @@ export function isActivationTarget(event: KeyboardEvent): boolean {
   return el.closest(ACTIVATION_SELECTOR) !== null;
 }
 
+/** The dialog, menu or popover on top, when it keeps the rest of the page out of reach. */
+export function openLayer(): Element | null {
+  const layers = document.querySelectorAll(
+    '[role="dialog"][data-state="open"]:not([data-nonmodal]), [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"]',
+  );
+  return layers[layers.length - 1] ?? null;
+}
+
 /**
  * Format a shortcut for display.
  * e.g. formatKey('mod+k') => '⌘K' on Mac, 'Ctrl+K' on Windows
@@ -102,6 +110,9 @@ export function formatKey(combo: string): string {
         break;
       case 'escape':
         display.push('Esc');
+        break;
+      case 'enter':
+        display.push('Enter');
         break;
       case 'arrowup':
         display.push('\u2191');

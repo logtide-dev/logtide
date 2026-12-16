@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -218,7 +219,7 @@
   >
     {#snippet actions()}
       <ScopeBar mode="single" {projects} showTime={false} />
-      <Button variant="outline" size="sm" onclick={reloadMonitors} aria-label="Refresh">
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reloadMonitors} aria-label="Refresh">
         <RefreshCw class="h-4 w-4" />
       </Button>
     {/snippet}
@@ -258,7 +259,7 @@
 
       <div class="flex items-center gap-2">
         {#if activeTab === 'monitors' && projectId}
-          <Button size="sm" onclick={openCreate} disabled={atMonitorLimit}>
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
           </Button>

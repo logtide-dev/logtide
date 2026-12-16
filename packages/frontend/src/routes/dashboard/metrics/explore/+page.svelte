@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { page } from '$app/state';
@@ -225,7 +226,7 @@
       {#if !(projectsLoaded && projects.length === 0)}
         <ScopeBar mode="multi" {projects} hideZoneOnMobile />
         <div class="flex items-center">
-          <Button
+          <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
             type="button"
             variant="outline"
             size="sm"

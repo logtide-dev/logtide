@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { untrack } from 'svelte';
@@ -220,7 +221,7 @@
 		{/snippet}
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} presets={[...SCOPE_PRESETS]} hideZoneOnMobile />
-			<Button
+			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
 				variant="outline"
 				size="sm"
 				class="h-8 max-md:h-11 max-md:flex-1"

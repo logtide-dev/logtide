@@ -4,7 +4,9 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import type { FilterChip } from '$lib/utils/trace-filters';
+  import QuerySyntaxHelp from '$lib/components/search/QuerySyntaxHelp.svelte';
   import { validateAttr, removeAttrChip } from './attr';
+  import { ATTR_EXAMPLES, ATTR_NOTE } from './attr-help';
 
   interface Props {
     /** The committed attr string (from the URL). */
@@ -94,6 +96,13 @@
         </p>
       {/if}
     </div>
+
+    <QuerySyntaxHelp
+      class="max-md:size-11"
+      rows={ATTR_EXAMPLES}
+      intro={showTraceJump ? 'A trace matches when one of its spans satisfies every clause.' : 'A span matches when it satisfies every clause.'}
+      note={ATTR_NOTE}
+    />
 
     {#if showTraceJump}
     <div class="flex items-center gap-2 max-md:w-full">

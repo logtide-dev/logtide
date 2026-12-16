@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -227,7 +228,7 @@
         description="Every project across all organizations"
     >
         {#snippet actions()}
-            <Button variant="outline" size="sm" onclick={refresh} disabled={loading}>
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} disabled={loading}>
                 <RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" />
                 Refresh
             </Button>
@@ -268,7 +269,7 @@
                 aria-hidden="true"
             />
             <Input
-                type="search"
+                {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
                 aria-label="Search projects by name or description"
                 placeholder="Search by name or description"
                 bind:value={searchInput}

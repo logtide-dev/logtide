@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { onMount } from "svelte";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import SettingsSection from "$lib/components/app/SettingsSection.svelte";
@@ -182,7 +183,7 @@
             >
                 Discard
             </Button>
-            <Button
+            <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')}
                 size="sm"
                 disabled={!dirty[section] || savingSection !== null}
                 onclick={() => requestSave(section)}
@@ -200,7 +201,7 @@
         description="Sign-ups, authentication and update notifications for this instance"
     >
         {#snippet actions()}
-            <Button variant="outline" size="sm" onclick={onRefresh} disabled={loading}>
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={onRefresh} disabled={loading}>
                 <RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
                 Refresh
             </Button>

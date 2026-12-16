@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { getApiUrl } from '$lib/config';
@@ -151,7 +152,7 @@
           Delete
         </Button>
       {/if}
-      <Button variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
         <RefreshCw class="h-4 w-4" />
       </Button>
     {/snippet}

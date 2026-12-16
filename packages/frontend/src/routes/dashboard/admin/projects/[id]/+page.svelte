@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -206,7 +207,7 @@
         {/snippet}
         {#snippet actions()}
             {#if project}
-                <Button variant="outline" size="sm" onclick={loadProject} disabled={refreshing}>
+                <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={loadProject} disabled={refreshing}>
                     <RefreshCw class="mr-2 h-4 w-4 {refreshing ? 'animate-spin' : ''}" />
                     Refresh
                 </Button>

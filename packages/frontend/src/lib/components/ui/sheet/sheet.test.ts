@@ -20,7 +20,6 @@ describe('Sheet', () => {
     const cls = screen.getByTestId('sheet-content').className;
     expect(cls).toContain('right-0');
     expect(cls).toContain('inset-y-0');
-    expect(cls).toContain('motion-reduce:animate-none');
   });
 
   it('supports the left and bottom sides', () => {

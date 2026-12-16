@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { onMount, onDestroy, untrack, type Snippet } from "svelte";
     import { BrandIcon, engineBrand } from "$lib/components/brand";
     import { formatTimestamp } from "$lib/utils/datetime";
@@ -223,7 +224,7 @@
                     Updated {formatTimestamp(lastRefreshed, { precision: "second" })}
                 </span>
             {/if}
-            <Button variant="outline" size="sm" onclick={() => loadData()} disabled={refreshing}>
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => loadData()} disabled={refreshing}>
                 <RefreshCw class="mr-1.5 h-3.5 w-3.5 {refreshing ? 'animate-spin' : ''}" />
                 Refresh
             </Button>

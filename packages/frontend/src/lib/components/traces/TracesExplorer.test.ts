@@ -1577,18 +1577,19 @@ describe('TracesExplorer analyze tab', () => {
     expect(api.aggregateSpans).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the Traces shortcuts inactive', async () => {
+  it('keeps the trace list shortcuts inactive, with / on its own filter', async () => {
     setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     await settle();
     clearCalls();
     // (Refresh is the exception: it works on Analyze too.)
-    for (const id of ['traces:focus', 'traces:next', 'traces:errors', 'traces:facets', 'traces:open', 'traces:peek']) {
+    for (const id of ['traces:next', 'traces:errors', 'traces:facets', 'traces:open', 'traces:peek']) {
       action(id);
     }
     await settle();
-    expect(document.activeElement?.id).not.toBe('trace-query-input');
+    action('traces:focus');
+    expect(document.activeElement?.id).toBe('trace-query-input');
     expect(goto).not.toHaveBeenCalled();
     expect(api.getTraces).not.toHaveBeenCalled();
     expect(api.aggregateSpans).not.toHaveBeenCalled();

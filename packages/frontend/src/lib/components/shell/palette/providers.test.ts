@@ -177,8 +177,7 @@ describe('default palette providers', () => {
     nav = await group('navigation');
     expect(nav.items.find((i) => i.id === 'nav:logs')!.shortcut).toBe('g l');
     expect(nav.items.find((i) => i.id === 'nav:security-overview')!.label).toBe('Security overview');
-    // Rules has no shortcut at all
-    expect(nav.items.find((i) => i.id === 'nav:security-rules')!.shortcut).toBeUndefined();
+    expect(nav.items.find((i) => i.id === 'nav:security-rules')!.shortcut).toBe('g n');
   });
 
   it('navigation does not offer external links', async () => {

@@ -10,6 +10,7 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -341,7 +342,7 @@
         <LayoutDashboard class="mr-2 h-4 w-4" aria-hidden="true" />
         Customize
       </Button>
-      <Button variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
         <RefreshCw class="h-4 w-4" />
       </Button>
     {/snippet}

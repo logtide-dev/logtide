@@ -291,3 +291,10 @@
     --accent-foreground: 0 0% 100%;
   }
 }
+/* Rows moved through with J and K (see utils/page-shortcuts). */
+[data-list-row]:focus {
+  outline: none;
+}
+[data-list-row]:focus-visible {
+  box-shadow: inset 0 0 0 2px hsl(var(--ring));
+}

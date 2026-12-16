@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { keyboardList } from '$lib/utils/page-shortcuts';
 	import { onMount, onDestroy } from 'svelte';
 	import { SelectField } from '$lib/components/ui/select';
 	import { browser } from '$app/environment';
@@ -445,7 +446,7 @@
 					</div>
 				{:else}
 					<div class="overflow-x-auto">
-						<Table>
+						<Table {@attach keyboardList()}>
 							<TableHeader>
 								<TableRow>
 									<TableHead class="w-[30px]"></TableHead>
@@ -462,6 +463,8 @@
 									{@const catInfo = getCategoryInfo(entry.category)}
 									{@const isExpanded = expandedId === entry.id}
 									<TableRow
+										data-list-row
+										data-list-open
 										class="cursor-pointer hover:bg-muted/50"
 										role="button"
 										tabindex={0}

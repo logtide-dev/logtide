@@ -1200,8 +1200,10 @@
       label: 'Focus the attribute filter',
       scope: SHORTCUT_SCOPE,
       category: 'search',
+      when: () => isTracesTab || isAnalyzeTab,
+      shown: () => isTracesTab || isAnalyzeTab,
       action: () => {
-        if (isTracesTab) document.getElementById('trace-query-input')?.focus();
+        document.getElementById('trace-query-input')?.focus();
       },
     },
     {
@@ -1210,6 +1212,8 @@
       label: 'Next trace',
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
+      when: () => isTracesTab || (isAnalyzeTab && peekId !== null),
+      shown: () => isTracesTab || (isAnalyzeTab && peekId !== null),
       action: () => {
         if (isTracesTab || (isAnalyzeTab && peekId !== null)) moveFocus(1);
       },
@@ -1220,6 +1224,8 @@
       label: 'Previous trace',
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
+      when: () => isTracesTab || (isAnalyzeTab && peekId !== null),
+      shown: () => isTracesTab || (isAnalyzeTab && peekId !== null),
       action: () => {
         if (isTracesTab || (isAnalyzeTab && peekId !== null)) moveFocus(-1);
       },
@@ -1231,6 +1237,7 @@
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
       when: inRows,
+      shown: () => false,
       action: () => {
         if (isTracesTab) moveFocus(1);
       },
@@ -1242,6 +1249,7 @@
       scope: SHORTCUT_SCOPE,
       category: 'navigation',
       when: inRows,
+      shown: () => false,
       action: () => {
         if (isTracesTab) moveFocus(-1);
       },
@@ -1252,6 +1260,8 @@
       label: 'Peek at the focused trace',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
+      when: () => isTracesTab,
+      shown: () => isTracesTab,
       action: () => {
         const id = list.focusedId;
         if (isTracesTab && id) list.peek(id);
@@ -1263,6 +1273,8 @@
       label: 'Open the trace on its own page',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
+      when: () => isTracesTab,
+      shown: () => isTracesTab,
       action: () => {
         const id = list.peekId ?? list.focusedId;
         if (isTracesTab && id) openTrace(id);
@@ -1274,6 +1286,8 @@
       label: 'Show or hide the filters',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
+      when: () => isTracesTab,
+      shown: () => isTracesTab,
       action: () => {
         if (isTracesTab) toggleRail();
       },
@@ -1284,6 +1298,8 @@
       label: 'Show errors only',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
+      when: () => isTracesTab,
+      shown: () => isTracesTab,
       action: () => {
         if (isTracesTab) list.toggleStatus('errors');
       },
@@ -1294,6 +1310,8 @@
       label: 'Select the focused trace for a comparison',
       scope: SHORTCUT_SCOPE,
       category: 'actions',
+      when: () => isTracesTab,
+      shown: () => isTracesTab,
       action: () => {
         const id = list.focusedId;
         if (isTracesTab && id && !$isMobile) toggleSelect(id);

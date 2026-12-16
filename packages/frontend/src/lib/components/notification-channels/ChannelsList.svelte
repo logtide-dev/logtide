@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
 	import { organizationStore } from '$lib/stores/organization';
 	import { toastStore } from '$lib/stores/toast';
@@ -230,7 +231,7 @@
 		>
 			{#snippet actions()}
 				{#if canManage}
-					<Button onclick={() => (createOpen = true)} class="gap-2">
+					<Button {@attach shortcutKey(PAGE_KEYS.create, 'New channel')} onclick={() => (createOpen = true)} class="gap-2">
 						<Plus class="h-4 w-4" aria-hidden="true" />
 						Add destination
 					</Button>

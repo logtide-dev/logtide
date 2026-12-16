@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
@@ -111,7 +112,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Web vitals" description="Core Web Vitals reported by the browser SDK">
     {#snippet actions()}
-      <Button
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
         type="button"
         variant="outline"
         size="sm"

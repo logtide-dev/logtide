@@ -48,11 +48,12 @@ export interface NavSection {
 }
 
 /** A view of the traces page: one route, told apart by `tab`, so the filters survive a change of view. */
-function traceView(tab: 'operations' | 'map' | 'analyze', label: string, paletteLabel: string): NavItem {
+function traceView(tab: 'operations' | 'map' | 'analyze', label: string, paletteLabel: string, shortcut: string): NavItem {
   return {
     id: `traces-${tab}`,
     label,
     paletteLabel,
+    shortcut,
     href: `/dashboard/traces?tab=${tab}`,
     exact: true,
     activeQuery: { pathPrefix: '/dashboard/traces', param: 'tab', value: tab },
@@ -75,9 +76,9 @@ export const NAV_SECTIONS: NavSection[] = [
         href: '/dashboard/traces',
         children: [
           { id: 'traces-list', label: 'Trace list', paletteLabel: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
-          traceView('operations', 'Operations', 'Trace operations'),
-          traceView('map', 'Service map', 'Service map'),
-          traceView('analyze', 'Analyze', 'Analyze spans'),
+          traceView('operations', 'Operations', 'Trace operations', 'g o'),
+          traceView('map', 'Service map', 'Service map', 'g v'),
+          traceView('analyze', 'Analyze', 'Analyze spans', 'g y'),
         ],
       },
       {
@@ -94,8 +95,8 @@ export const NAV_SECTIONS: NavSection[] = [
             exact: true,
             activePrefixes: ['/dashboard/metrics/hosts/', '/dashboard/metrics/services/'],
           },
-          { id: 'metrics-explore', label: 'Explore', paletteLabel: 'Metrics explorer', href: '/dashboard/metrics/explore' },
-          { id: 'metrics-catalog', label: 'Catalog', paletteLabel: 'Metric catalog', href: '/dashboard/metrics/catalog' },
+          { id: 'metrics-explore', label: 'Explore', paletteLabel: 'Metrics explorer', href: '/dashboard/metrics/explore', shortcut: 'g q' },
+          { id: 'metrics-catalog', label: 'Catalog', paletteLabel: 'Metric catalog', href: '/dashboard/metrics/catalog', shortcut: 'g c' },
         ],
       },
       { id: 'errors', label: 'Errors', href: '/dashboard/errors', shortcut: 'g e' },
@@ -132,7 +133,7 @@ export const NAV_SECTIONS: NavSection[] = [
         shortcut: 'g r',
         exact: true,
       },
-      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules' },
+      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
     ],
   },
   {

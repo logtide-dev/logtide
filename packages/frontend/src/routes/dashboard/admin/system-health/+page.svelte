@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { onMount, onDestroy } from "svelte";
     import { BrandIcon, engineBrand } from "$lib/components/brand";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -288,7 +289,7 @@
             {#if updatedLabel}
                 <span class="text-xs text-muted-foreground">Updated {updatedLabel}</span>
             {/if}
-            <Button variant="outline" size="sm" onclick={() => loadAll(true)} disabled={manualRefreshing}>
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => loadAll(true)} disabled={manualRefreshing}>
                 <RefreshCw class="mr-1.5 h-3.5 w-3.5 {manualRefreshing ? 'animate-spin' : ''}" aria-hidden="true" />
                 Refresh
             </Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -313,7 +314,7 @@
 	<PageHeader title="Errors" description="Grouped exceptions from your logs">
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
-			<Button variant="outline" size="sm" class="max-md:h-11 max-md:w-full" onclick={refresh} disabled={loading}>
+			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" class="max-md:h-11 max-md:w-full" onclick={refresh} disabled={loading}>
 				<RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
 				Refresh
 			</Button>
@@ -324,7 +325,7 @@
 		<div class="relative min-w-[14rem] flex-1 max-md:w-full max-md:min-w-0 max-md:basis-full">
 			<Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
 			<Input
-				type="search"
+				{@attach shortcutKey(PAGE_KEYS.search, 'Search errors')} type="search"
 				placeholder="Search by exception type or message"
 				aria-label="Search errors"
 				class="pl-9 max-md:h-11"

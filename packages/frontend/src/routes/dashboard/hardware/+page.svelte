@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import type { HardwareHostSummary } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
@@ -163,7 +164,7 @@
   >
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} showTime={false} />
-      <Button variant="outline" size="sm" onclick={reload} aria-label="Refresh">
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reload} aria-label="Refresh">
         <RefreshCw class="h-4 w-4" />
       </Button>
     {/snippet}

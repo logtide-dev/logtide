@@ -47,6 +47,7 @@
 	<DialogPrimitive.Content
 		bind:ref
 		data-sheet-side={side}
+		data-nonmodal={modal ? undefined : ''}
 		class={cn(
 			"bg-background fixed z-50 flex flex-col overflow-y-auto shadow-lg",
 			sideClass[side],

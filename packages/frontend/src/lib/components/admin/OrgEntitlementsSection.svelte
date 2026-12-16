@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { adminAPI } from '$lib/api/admin';
   import {
     buildEntitlementRows,
@@ -222,7 +223,7 @@
       {/if}
 
       <div class="flex flex-wrap items-center gap-3">
-        <Button onclick={save} disabled={saving || !dirty}>
+        <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={save} disabled={saving || !dirty}>
           <Save class="mr-2 h-4 w-4" />
           {saving ? 'Saving...' : 'Save entitlements'}
         </Button>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -418,7 +419,7 @@
 </script>
 
 {#snippet createButton()}
-	<Button class="gap-2" onclick={openCreate}>
+	<Button {@attach shortcutKey(PAGE_KEYS.create, 'New alert rule')} class="gap-2" onclick={openCreate}>
 		<Plus class="w-4 h-4" aria-hidden="true" />
 		Create alert
 	</Button>

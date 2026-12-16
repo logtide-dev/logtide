@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy, onMount } from 'svelte';
   import { organizationStore } from '$lib/stores/organization';
   import { toastStore } from '$lib/stores/toast';
@@ -382,7 +383,7 @@
 
           <Separator />
 
-          <Button type="submit" disabled={!canManage || saving} class="gap-2">
+          <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={!canManage || saving} class="gap-2">
             <Save class="w-4 h-4" />
             {saving ? 'Saving...' : 'Save settings'}
           </Button>

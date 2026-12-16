@@ -1,4 +1,5 @@
 <script lang="ts" generics="T">
+  import { keyboardList } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -210,7 +211,7 @@
     {/if}
   </div>
 {:else}
-<div class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
+<div class={framed ? 'overflow-hidden rounded-md border' : 'contents'} {@attach keyboardList()}>
 <Table.Root>
   <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
@@ -274,6 +275,8 @@
       {#each rows as row (rowKey(row))}
         {@const key = rowKey(row)}
         <Table.Row
+          data-list-row
+          data-list-open={rowClickable ? '' : undefined}
           data-state={selectedSet.has(key) || rowActive?.(row) ? 'selected' : undefined}
           class={rowClickable ? 'cursor-pointer' : undefined}
           onclick={(e: MouseEvent) => openRow(e, row)}

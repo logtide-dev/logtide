@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount } from 'svelte';
   import {
     ACCESS_TOKEN_SCOPES,
@@ -367,7 +368,7 @@
 
 <div class="space-y-4">
   <div class="flex justify-end">
-    <Button onclick={openDialog} class="gap-2">
+    <Button {@attach shortcutKey(PAGE_KEYS.create, 'New access token')} onclick={openDialog} class="gap-2">
       <Plus class="h-4 w-4" aria-hidden="true" />
       Create access token
     </Button>

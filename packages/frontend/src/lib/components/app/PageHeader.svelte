@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
 
   interface Crumb {
@@ -36,7 +37,11 @@
           <!-- On phones the last crumb repeats the title right below it. -->
           <li class="flex items-center gap-1.5 {last && i > 0 ? 'max-md:hidden' : ''}">
             {#if crumb.href && !last}
-              <a href={crumb.href} class="hover:text-foreground hover:underline">{crumb.label}</a>
+              <a
+                href={crumb.href}
+                class="hover:text-foreground hover:underline"
+                {@attach i === breadcrumbs.length - 2 && shortcutKey(PAGE_KEYS.up, `Back to ${crumb.label}`)}
+              >{crumb.label}</a>
             {:else}
               <span aria-current={last ? 'page' : undefined} class={last ? 'text-foreground' : ''}>
                 {crumb.label}
