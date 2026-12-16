@@ -1722,6 +1722,7 @@
         paused={rangeNavigating}
         refreshKey={refreshTick}
         onRefresh={() => (refreshTick += 1)}
+        onUsePreset={(preset) => applyRange({ kind: 'preset', preset }, {})}
         onApplyRange={(from, to, patch) =>
           applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}
         onPeek={onAnalyzePeek}

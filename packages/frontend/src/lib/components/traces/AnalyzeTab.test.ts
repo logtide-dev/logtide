@@ -99,6 +99,7 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   let currentRange = range(days);
   const data = createAnalyzeData();
   const onApplyRange = vi.fn();
+  const onUsePreset = vi.fn();
   const onRefresh = vi.fn();
   let projectId = 'p1';
   let paused = false;
@@ -115,6 +116,7 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     serviceOrder: ['api'],
     data,
     onApplyRange,
+    onUsePreset,
     onRefresh,
     onPeek,
     ...over,
@@ -128,6 +130,7 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   return {
     list,
     onApplyRange,
+    onUsePreset,
     onRefresh,
     onPeek,
     data,
@@ -282,11 +285,9 @@ describe('AnalyzeTab', () => {
       await waitFor(() => expect(screen.getByText(/at most 7 days/i)).toBeInTheDocument());
       expect(calls().aggregate).toBe(0);
       await fireEvent.click(screen.getByRole('button', { name: /last 7 days/i }));
-      expect(m.onApplyRange).toHaveBeenCalledTimes(1);
-      const [from, end, patch] = m.onApplyRange.mock.calls[0];
-      expect(patch).toEqual({});
-      expect(end.getTime()).toBe(to.getTime());
-      expect(from.getTime()).toBe(to.getTime() - 7 * DAY);
+      // A relative range, so a later refresh moves it forward.
+      expect(m.onUsePreset).toHaveBeenCalledWith('7d');
+      expect(m.onApplyRange).not.toHaveBeenCalled();
     });
 
     it('allows 8 days without an attribute group by', async () => {

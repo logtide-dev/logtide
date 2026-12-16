@@ -85,6 +85,7 @@ vi.mock('$lib/api/traces', () => ({
 }));
 
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { get } from 'svelte/store';
 import { goto } from '$app/navigation';
 import { tracesAPI } from '$lib/api/traces';
@@ -1215,7 +1216,9 @@ describe('TracesExplorer live tail filters', () => {
     await fireEvent.click(liveSwitch());
     await waitFor(() => expect(es.onmessage).toBeTypeOf('function'));
     for (let i = 0; i < 250; i++) send(es, `live${i}`);
-    await waitFor(() => expect(row('live249')).not.toBeNull());
+    // Render before any timer can run: on a busy machine the 400 ms highlight could already be over.
+    flushSync();
+    expect(row('live249')).not.toBeNull();
     const fresh = () => document.querySelectorAll('[data-trace-row].animate-in').length;
     expect(fresh()).toBeGreaterThan(0);
     expect(fresh()).toBeLessThanOrEqual(100);

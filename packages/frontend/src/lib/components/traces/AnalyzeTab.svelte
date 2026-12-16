@@ -42,9 +42,10 @@
     serviceOrder: string[];
     /** Answers kept by the page, so leaving the tab and coming back asks for nothing that has not changed. */
     data?: AnalyzeData;
-    /** A heatmap drag or the "narrow the range" button: a custom range. */
+    /** The range is over the limit: go to the longest relative range that fits. */
+    onUsePreset: (preset: '7d' | '30d') => void;
     /**
-     * A heatmap drag or "use the last N days": the page makes one navigation of the range together with `patch`
+     * A heatmap drag: the page makes one navigation of the range together with `patch`
      * (page 1 included) and tells `paused` while it is under way.
      */
     onApplyRange: (from: Date, to: Date, patch: Partial<TraceUrlFilters>) => void;
@@ -56,7 +57,8 @@
     onPeek: (traceId: string, spanId: string) => void;
   }
 
-  let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange, paused = false, refreshKey = 0, onRefresh, onPeek }: Props = $props();
+  let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange,
+    onUsePreset, paused = false, refreshKey = 0, onRefresh, onPeek }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -163,10 +165,6 @@
     onApplyRange(sel.from, sel.to, analyze.heatmapPatch(sel, showErrors));
   }
 
-  function narrow(days: number) {
-    onApplyRange(new Date(range.to.getTime() - days * DAY_MS), range.to, {});
-  }
-
   const groups = $derived<SpanAggregateGroup[]>(aggregateData?.groups ?? []);
   const emptyRange = $derived(
     !!aggregateData && !aggregateSlot.loading && !aggregateSlot.error && groups.length === 0 && !filtersActive,
@@ -185,7 +183,9 @@
     <p class="max-w-md text-xs text-muted-foreground">
       This view reads at most {days} days{days === MAX_ATTRIBUTE_RANGE_DAYS ? ' when grouping by an attribute' : ''}.
     </p>
-    <Button variant="outline" size="sm" onclick={() => narrow(days)}>Use the last {days} days</Button>
+    <Button variant="outline" size="sm" onclick={() => onUsePreset(days === MAX_ATTRIBUTE_RANGE_DAYS ? '7d' : '30d')}>
+      Use the last {days === MAX_ATTRIBUTE_RANGE_DAYS ? 7 : 30} days
+    </Button>
   </div>
 {/snippet}
 
