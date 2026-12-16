@@ -30,6 +30,7 @@ import { describeMetadataPathConformance } from './suites/metadata-paths.js';
 import { describeTopValuesConformance } from './suites/top-values.js';
 import { describeMetricsConformance } from './suites/metrics.js';
 import { describeTraceUpsertConformance } from './suites/trace-upserts.js';
+import { describeTraceTimeRangeConformance } from './suites/trace-time-range.js';
 import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
@@ -293,6 +294,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTopValuesConformance(ctx);
     describeMetricsConformance(ctx);
     describeTraceUpsertConformance(ctx);
+    describeTraceTimeRangeConformance(ctx);
     describeSpanScopeConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);

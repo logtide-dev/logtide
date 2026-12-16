@@ -1,0 +1,798 @@
+// The by-hour trace tables against a live server: every range read must give
+// exactly what a read of `traces` gives, every delete must work and be
+// complete, and no insert into `traces` may fail because of them, whatever is
+// written, deleted, rebuilt, frozen or broken meanwhile.
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createClient, type ClickHouseClient } from '@clickhouse/client';
+import type { TraceQueryParams, TraceRecord } from '../../core/types.js';
+import { Reservoir } from '../../client.js';
+import { ClickHouseEngine, type ClickHouseEngineOptions } from './clickhouse-engine.js';
+import type { RepartitionRunner } from './repartition.js';
+import { tracesTableDdl } from './traces-table.js';
+import {
+  HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, traceHour, TRACES_ALWAYS_BY_HOUR, TracesByHour, type TracesByHourOptions,
+} from './traces-by-hour.js';
+
+const DATABASE = 'logtide_test_traces_by_hour';
+const CONFIG = { host: 'localhost', port: 18123, database: DATABASE, username: 'default', password: '' };
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+// Two days before a month change.
+const BASE = Date.UTC(2026, 9, 30, 0, 0, 0);
+const at = (ms: number): Date => new Date(BASE + ms);
+const ALL = { from: new Date(0), to: new Date('2100-01-01T00:00:00Z') };
+
+/** Ready at once. Audits run only where a test calls for one. */
+const FAST: TracesByHourOptions = { ...TRACES_ALWAYS_BY_HOUR, auditMs: 1e12, graceMs: 0, retryMs: 50, passMs: 50, staleMs: 600_000, log: () => undefined };
+/** A build on an existing install, complete from the second day of the test data on. */
+const UPGRADE: TracesByHourOptions = { ...FAST, settleMs: 100, firstHour: traceHour(BASE + DAY) };
+const DATA = [HOURLY, HOURLY_KEYS, HOURLY_NEW, HOURLY_SPLIT];
+const VIEWS = [HOURLY, HOURLY_KEYS, HOURLY_NEW].map((t) => `${t}_mv`);
+const COMPLETE = [...DATA, HOURLY_STATE, ...VIEWS].sort();
+
+function partial(traceId: string, from: number, to: number, extra: Partial<TraceRecord> = {}): TraceRecord {
+  return {
+    traceId, projectId: 'p1', organizationId: 'org', serviceName: 'api', startTime: at(from), endTime: at(to),
+    durationMs: to - from, spanCount: 1, error: false, ...extra,
+  };
+}
+
+/** Deterministic pseudo random numbers (mulberry32). */
+function random(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Partials of `traces` traces in any order: parts seconds, hours or days apart, of several services, some with more than one root. */
+function randomPartials(seed: number, traces: number): TraceRecord[] {
+  const r = random(seed);
+  const pick = <T>(list: T[]): T => list[Math.floor(r() * list.length)];
+  const out: { order: number; row: TraceRecord }[] = [];
+  for (let i = 0; i < traces; i++) {
+    const start = Math.floor(r() * 4 * DAY);
+    const count = r() < 0.5 ? 1 : 2 + Math.floor(r() * 4);
+    const gap = pick([2_000, 2_000, 20 * 60_000, 5 * HOUR, 2 * DAY]);
+    for (let k = 0; k < count; k++) {
+      const from = k === 0 ? start : Math.floor(start + r() * gap);
+      out.push({
+        order: r(),
+        row: partial(`s${seed}-t${i}`, from, from + Math.floor(r() * 5_000), {
+          projectId: i % 4 === 0 ? 'p2' : 'p1',
+          serviceName: pick(['api', 'db', 'queue']),
+          spanCount: 1 + Math.floor(r() * 9),
+          error: r() < 0.1,
+          ...(r() < 1 / count ? { rootServiceName: pick(['web', 'cron']), rootOperationName: pick(['GET /a', 'GET /b', 'job']) } : {}),
+        }),
+      });
+    }
+  }
+  return out.sort((a, b) => a.order - b.order).map((o) => o.row);
+}
+
+describe('ClickHouse traces by hour (integration)', () => {
+  let client: ClickHouseClient;
+  let available = false;
+  const engines: ClickHouseEngine[] = [];
+  const processes: TracesByHour[] = [];
+
+  const command = async (query: string, query_params?: Record<string, unknown>) => { await client.command({ query, query_params }); };
+  const rows = async <T>(query: string, query_params?: Record<string, unknown>) =>
+    (await (await client.query({ query, query_params, format: 'JSONEachRow' })).json()) as T[];
+  const runner = (over: Partial<RepartitionRunner> = {}): RepartitionRunner => ({ command, rows, ...over });
+  const count = async (table: string, where = '1'): Promise<number> => Number((await rows<{ n: string }>(`SELECT count() AS n FROM ${table} WHERE ${where}`))[0].n);
+  const tables = async (like = '%'): Promise<string[]> =>
+    (await rows<{ name: string }>(`SELECT name FROM system.tables WHERE database = currentDatabase() AND name LIKE '${like}' ORDER BY name`)).map((r) => r.name);
+
+  const byHour = (options: TracesByHourOptions = {}, run: RepartitionRunner = runner()) => {
+    const process = new TracesByHour(run, run, { ...FAST, ...options });
+    processes.push(process);
+    return process;
+  };
+  const usesByHour = (from: number, to: number, projectId = 'p1', options: TracesByHourOptions = {}) =>
+    byHour(options).read({ from: at(from), to: at(to), projectIds: [projectId] }, async (floor) => floor !== null);
+  /** One audit now, whoever did the last. */
+  const audit = async () => {
+    await command(`ALTER TABLE ${HOURLY_STATE} UPDATE at = at - 100 WHERE step = 'audit' SETTINGS mutations_sync = 2`);
+    await byHour({ auditMs: 0, graceMs: -1_000 }).pass();
+  };
+
+  /** A started engine, as one LogTide process. */
+  async function start(options: ClickHouseEngineOptions = {}): Promise<ClickHouseEngine> {
+    const engine = new ClickHouseEngine(CONFIG, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHourOptions: FAST, ...options });
+    engines.push(engine);
+    await engine.connect();
+    await engine.initialize();
+    if (options.tracesByHour !== false) await engine.tracesByHourReady();
+    return engine;
+  }
+  /** Reads `traces` only. */
+  async function plain(): Promise<ClickHouseEngine> {
+    const engine = new ClickHouseEngine(CONFIG, { skipInitialize: true, insertFlushMs: 50, traceSummaryFlushMs: 0 });
+    engines.push(engine);
+    await engine.connect();
+    return engine;
+  }
+  /** `traces` as 1.6.1 to 1.8 leave it. */
+  async function existingInstall(partials: TraceRecord[]): Promise<ClickHouseEngine> {
+    await command(tracesTableDdl('traces', true));
+    const old = await plain();
+    for (let i = 0; i < partials.length; i += 60) await old.upsertTraces(partials.slice(i, i + 60));
+    return old;
+  }
+  /** What a version without these tables runs for a purge. */
+  const oldPurge = (project: string) => command(`DELETE FROM traces WHERE project_id = '${project}'`);
+
+  const FILTERS: Partial<TraceQueryParams>[] = [
+    {}, { error: true }, { minDurationMs: 4_000 }, { maxDurationMs: 3_000 }, { rootServiceName: 'web' }, { operationExact: 'GET /a' }, { serviceName: 'db' },
+    { projectId: ['p1', 'p2'] }, { projectId: undefined, organizationId: 'org' }, { sortBy: 'duration', sortOrder: 'asc', offset: 3 },
+  ];
+  const RANGES: [number, number][] = [
+    [-DAY, 10 * DAY], [0, HOUR], [5 * HOUR + 1, 6 * HOUR - 1], [DAY, 2 * DAY], [47 * HOUR, 50 * HOUR], [3.5 * DAY, 5 * DAY], [25.5 * HOUR, 25.6 * HOUR],
+  ];
+  function everyRead(engine: ClickHouseEngine): Promise<unknown[]> {
+    const out: Promise<unknown>[] = [];
+    for (const [from, to] of RANGES) {
+      for (const filter of FILTERS) {
+        const params = { projectId: 'p1', from: at(from), to: at(to), limit: 25, ...filter };
+        const { sortBy: _s, sortOrder: _o, offset: _f, limit: _l, ...scope } = params;
+        out.push(
+          engine.queryTraces(params).then(({ traces, total, hasMore }) => ({ from, to, filter, traces, total, hasMore })),
+          engine.getTraceStats(scope), engine.getTraceFacets(scope), engine.getTraceVolume({ ...scope, bucketSeconds: 900 }),
+        );
+      }
+      out.push(engine.getTraceServices('p1', at(from), at(to)), engine.getTraceServices('p1', at(from)));
+    }
+    return Promise.all(out);
+  }
+  async function expectSameAsTraces(engine: ClickHouseEngine): Promise<void> {
+    expect(await everyRead(engine)).toEqual(await everyRead(await plain()));
+  }
+  /** The whole list of each range, for the tests that compare often. */
+  const everyTrace = (engine: ClickHouseEngine): Promise<unknown[]> => Promise.all(RANGES.map(async ([from, to]) =>
+    (await engine.queryTraces({ projectId: ['p1', 'p2'], from: at(from), to: at(to), limit: 500 })).traces));
+
+  /** Rows of a project in any table that names projects. */
+  async function leftOf(project: string): Promise<string[]> {
+    const present = await tables();
+    const out: string[] = [];
+    for (const table of ['traces', HOURLY, HOURLY_NEW, HOURLY_SPLIT]) if (present.includes(table) && (await count(table, `project_id = '${project}'`)) > 0) out.push(table);
+    return out;
+  }
+  /** An insert into traces works, and no view lacks its table. */
+  async function expectWritable(where = ''): Promise<void> {
+    await (await plain()).upsertTraces([partial('probe', 0, 1, { projectId: 'probe' })]);
+    const present = await tables();
+    for (const view of present.filter((t) => t.endsWith('_mv'))) expect(present, where).toContain(view.slice(0, -3));
+  }
+  /** Nothing pending, and no statement that depends on another table. */
+  async function expectCleanMutations(): Promise<void> {
+    const mutations = await rows<{ command: string; is_done: number; why: string }>(
+      'SELECT command, is_done, latest_fail_reason AS why FROM system.mutations WHERE database = currentDatabase()',
+    );
+    expect(mutations.filter((m) => !Number(m.is_done) || m.why !== '')).toEqual([]);
+    for (const m of mutations) expect(m.command).not.toMatch(/SELECT|traces/i);
+  }
+
+  async function empty(): Promise<void> {
+    const names = await tables();
+    for (const name of [...names.filter((n) => n.endsWith('_mv')), ...names.filter((n) => !n.endsWith('_mv'))]) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
+  }
+  const closeAll = async () => {
+    for (const process of processes.splice(0)) process.stop();
+    await Promise.all(engines.splice(0).map((e) => e.disconnect()));
+  };
+
+  beforeAll(async () => {
+    const probe = createClient({ url: 'http://localhost:18123', username: 'default', password: '' });
+    try {
+      await probe.command({ query: `DROP DATABASE IF EXISTS ${DATABASE} SYNC` });
+      await probe.command({ query: `CREATE DATABASE ${DATABASE}` });
+      available = true;
+    } catch {
+      console.warn('ClickHouse not available at localhost:18123 - skipping traces by hour tests');
+    } finally {
+      await probe.close();
+    }
+    if (available) client = createClient({ url: 'http://localhost:18123', username: 'default', password: '', database: DATABASE });
+  });
+  beforeEach(async ({ skip }) => {
+    if (!available) skip();
+    await empty();
+  });
+  afterEach(closeAll);
+  afterAll(async () => {
+    if (!available) return;
+    await client.command({ query: `DROP DATABASE IF EXISTS ${DATABASE} SYNC` });
+    await client.close();
+  });
+
+  // --------------------------------------------------------------------------
+  // Reads
+  // --------------------------------------------------------------------------
+
+  it('gives the results of the traces table for any partials, ranges and filters', async () => {
+    const engine = await start();
+    const partials = randomPartials(1, 300);
+    for (let i = 0; i < partials.length; i += 40) await engine.upsertTraces(partials.slice(i, i + 40));
+    // The same ids in two projects, split in one of them only.
+    for (let i = 0; i < 20; i++) {
+      await engine.upsertTraces([
+        partial(`both${i}`, (25 + i) * HOUR, (25 + i) * HOUR + 5), partial(`both${i}`, (26 + i) * HOUR, (26 + i) * HOUR + 5),
+        partial(`both${i}`, (25 + i * 2) * HOUR, (25 + i * 2) * HOUR + 9, { projectId: 'p2' }),
+      ]);
+    }
+    await expectSameAsTraces(engine);
+    expect(await usesByHour(DAY, 2 * DAY)).toBe(true);
+    expect(await count(`${HOURLY_SPLIT} FINAL`)).toBeGreaterThan(50);
+    for (const table of ['traces', ...DATA]) await command(`OPTIMIZE TABLE ${table} FINAL`);
+    await expectSameAsTraces(engine);
+  }, 60_000);
+
+  /** Rows read from `table` by the statements of this database while `call` runs. */
+  async function rowsRead(table: string, call: () => Promise<unknown>): Promise<number> {
+    const total = async () => {
+      await command('SYSTEM FLUSH LOGS');
+      const [row] = await rows<{ n: string }>(
+        `SELECT sum(read_rows) AS n FROM system.query_log WHERE type = 'QueryFinish' AND current_database = '${DATABASE}' AND has(tables, '${DATABASE}.${table}')`,
+      );
+      return Number(row.n);
+    };
+    const before = await total();
+    await call();
+    return (await total()) - before;
+  }
+  /** 30 days, 600,000 traces, one project. */
+  const fill = () => command(
+    `INSERT INTO traces (trace_id, project_id, service_name, start_time, end_time, span_count, error)
+     SELECT lower(hex(MD5(toString(number)))), 'p1', 'api', toDateTime64(${BASE / 1000}, 3) + toIntervalMillisecond(number * 4320) AS s,
+            s + toIntervalSecond(1), 1, 0 FROM numbers(600000)`,
+  );
+
+  it('a range reads what it holds, a range over most of the history reads traces', async () => {
+    const engine = await start({ tracesByHourOptions: { ...FAST, rowShare: 0.5 } });
+    await fill();
+    await byHour().settle();
+    const hour = { projectId: 'p1', from: at(10 * DAY), to: at(10 * DAY + HOUR) };
+    for (const [name, call] of [
+      ['list', () => engine.queryTraces(hour)], ['facets', () => engine.getTraceFacets(hour)], ['stats', () => engine.getTraceStats(hour)],
+      ['volume', () => engine.getTraceVolume({ ...hour, bucketSeconds: 60 })],
+    ] as [string, () => Promise<unknown>][]) {
+      // 833 traces an hour: a few granules of 8,192 for each of its (at most two) queries.
+      expect(await rowsRead(HOURLY, call), name).toBeLessThan(80_000);
+    }
+    expect((await engine.getTraceStats(hour)).total).toBe(834);
+    const [{ id }] = await rows<{ id: string }>('SELECT trace_id AS id FROM traces LIMIT 1');
+    expect(await rowsRead('traces', () => engine.getTraceById(id, 'p1'))).toBeLessThan(60_000);
+    expect(await usesByHour(0, DAY, 'p1', { rowShare: 0.5 })).toBe(true);
+    expect(await usesByHour(0, 29 * DAY, 'p1', { rowShare: 0.5 })).toBe(false);
+  }, 60_000);
+
+  it('reads by hour right after a flush with many split traces, without reading traces', async () => {
+    const engine = await start();
+    await fill();
+    await byHour().settle();
+    const flush = Array.from({ length: 2_000 }, (_, i) => [
+      partial(`f${i}`, 10 * DAY, 10 * DAY + 5), ...(i % 10 === 0 ? [partial(`f${i}`, 10 * DAY + 2 * HOUR, 10 * DAY + 2 * HOUR + 5)] : []),
+    ]).flat();
+    await engine.upsertTraces(flush);
+    const process = byHour({ readWaitMs: 1_000 });
+    const sources: boolean[] = [];
+    const read = () => process.read({ from: at(10 * DAY), to: at(11 * DAY), projectIds: ['p1'] }, async (floor) => { sources.push(floor !== null); });
+    expect(await rowsRead('traces', () => Promise.all([read(), read(), read()]))).toBe(0);
+    expect(sources).toEqual([true, true, true]);
+    const stats = await engine.getTraceStats({ projectId: 'p1', from: at(10 * DAY), to: at(10 * DAY + HOUR - 1) });
+    expect(stats).toMatchObject({ total: 834 + 2_000, spanCount: 834 + 2_200, maxDurationMs: 2 * HOUR + 5 });
+  }, 60_000);
+
+  it('a read does not wait for a slow settle: it answers from traces, and the waiting reads share one run', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10)]);
+    await engine.upsertTraces([partial('a', 5 * HOUR, 5 * HOUR + 10)]);
+    await engine.disconnect();
+    let runs = 0;
+    const slow = byHour({ readWaitMs: 200, graceMs: 60_000 }, runner({
+      command: async (query, params) => {
+        if (query.startsWith(`INSERT INTO ${HOURLY_SPLIT}`)) { runs++; await new Promise((r) => setTimeout(r, 2_000)); }
+        return command(query, params);
+      },
+    }));
+    const started = Date.now();
+    const read = () => slow.read({ from: at(0), to: at(HOUR), projectIds: ['p1'] }, async (floor) => floor !== null);
+    expect(await Promise.all(Array.from({ length: 20 }, read))).toEqual(Array(20).fill(false));
+    expect(Date.now() - started).toBeLessThan(1_500);
+    await slow.settle();
+    expect(runs).toBeLessThanOrEqual(2);
+  }, 30_000);
+
+  it('throws a result away when the tables changed while it was read', async () => {
+    await start();
+    for (const change of [
+      `INSERT INTO ${HOURLY_STATE} (step, name, value) VALUES ('gap', 'p1', ${traceHour(BASE + 2 * DAY)})`,
+      `INSERT INTO ${HOURLY_STATE} (step, name, value) VALUES ('floor', 'p1', ${traceHour(BASE + 9 * DAY)})`,
+      `TRUNCATE TABLE ${HOURLY_STATE}`,
+    ]) {
+      const [from, to] = change.includes('floor') ? [5 * DAY, 6 * DAY] : change.includes('gap') ? [2 * DAY, 3 * DAY] : [10 * DAY, 11 * DAY];
+      const sources: boolean[] = [];
+      await byHour().read({ from: at(from), to: at(to), projectIds: ['p1'] }, async (floor) => {
+        sources.push(floor !== null);
+        if (floor !== null) await command(change);
+      });
+      expect(sources, change).toEqual([true, false]);
+    }
+  }, 20_000);
+
+  // --------------------------------------------------------------------------
+  // Upgrade, crashes and the setting
+  // --------------------------------------------------------------------------
+
+  it('an existing install reads by hour from the build on, with writes going on all the time', async () => {
+    const old = await existingInstall([...randomPartials(2, 250), partial('future', 6 * DAY, 6 * DAY + 5)]);
+    const during = randomPartials(3, 150);
+    let building = true;
+    const writer = (async () => {
+      for (let n = 0; building; n++) {
+        // Late partials of old traces in the same, an earlier and a later hour, and new traces.
+        await old.upsertTraces([
+          partial('s2-t1', n * 1000, n * 1000 + 10), partial(`s2-t${10 + n}`, (30 - n) * HOUR, (30 - n) * HOUR + 10, { error: true }),
+          partial(`s2-t${100 + n}`, 4 * DAY + n * HOUR, 5 * DAY), ...during.splice(0, 10),
+        ]);
+      }
+    })();
+    const engine = await start({ tracesByHourOptions: UPGRADE });
+    building = false;
+    await writer;
+    await engine.upsertTraces([...during, partial('s2-t2', 7 * DAY, 7 * DAY + 1), partial('s2-t3', -HOUR, 0), partial('n', 7 * DAY, 7 * DAY + 1)]);
+    expect(await usesByHour(7 * DAY, 8 * DAY)).toBe(true);
+    expect(await usesByHour(DAY - 1, DAY + 1)).toBe(false);
+    // A trace stored before that starts after the build: only its hour is not used.
+    expect(await usesByHour(6 * DAY, 6 * DAY + 1)).toBe(false);
+    await expectSameAsTraces(engine);
+    expect((await engine.queryTraces({ projectId: 'p1', from: at(7 * DAY), to: at(8 * DAY) })).traces.map((t) => t.traceId)).toEqual(['n']);
+    expect(await tables('traces_%')).toEqual(COMPLETE);
+  }, 60_000);
+
+  it('the default first hour is the one after the build', async () => {
+    await existingInstall([partial('a', 0, 10)]);
+    const [before] = await rows<{ h: number }>('SELECT intDiv(toUnixTimestamp(now()), 3600) AS h');
+    expect(await byHour({ firstHour: undefined }).build()).toBe(true);
+    const [ready] = await rows<{ value: string }>(`SELECT value FROM ${HOURLY_STATE} WHERE step = 'ready'`);
+    expect(Number(ready.value) - Number(before.h)).toBeGreaterThanOrEqual(1);
+    expect(Number(ready.value) - Number(before.h)).toBeLessThanOrEqual(2);
+  });
+
+  /** Runs `act` in place of the n-th statement of a build that changes something; counts them. */
+  const interrupted = (n: number, act: () => Promise<void>) => {
+    const seen = { statements: 0 };
+    const run = runner({
+      command: async (query, params) => {
+        if (++seen.statements === n) await act();
+        return command(query, params);
+      },
+    });
+    return { seen, run };
+  };
+  const statementsOfBuild = async () => {
+    const whole = interrupted(-1, async () => undefined);
+    await byHour(UPGRADE, whole.run).build();
+    expect(whole.seen.statements).toBeGreaterThan(20);
+    return whole.seen.statements;
+  };
+
+  /** Every third statement, and each of the last six; a stride of 1 visits them all. */
+  const sweep = (statements: number) => Array.from({ length: statements }, (_, i) => i + 1).filter((n) => n % 3 === 1 || n > statements - 6);
+
+  it('a crash before any statement of a build stops no insert and no delete, and is recovered', async () => {
+    await existingInstall([partial('x', 0, 1)]);
+    const statements = await statementsOfBuild();
+    for (const n of sweep(statements)) {
+      const where = `before statement ${n} of ${statements}`;
+      await closeAll();
+      await empty();
+      const old = await existingInstall([...randomPartials(4, 20), partial('gone', 2 * DAY, 2 * DAY + 1, { projectId: 'purged' })]);
+      let dead = false;
+      const crash = () => { if (dead) throw new Error('crashed'); };
+      const dying = interrupted(n, async () => { dead = true; crash(); });
+      const build = byHour(UPGRADE, {
+        rows: async (query, params) => { crash(); return rows(query, params); },
+        command: async (query, params) => { crash(); return dying.run.command(query, params); },
+      });
+      await build.build().catch(() => undefined);
+      await expectWritable(where);
+      await byHour(UPGRADE).delete({ projectIds: ['purged'], ...ALL });
+      expect(await leftOf('purged'), where).toEqual([]);
+
+      const next = byHour({ ...UPGRADE, staleMs: -1 }); // the lock of a dead process is old by then
+      await next.pass();
+      expect(await next.ready(), where).toBe(true);
+      await old.upsertTraces(randomPartials(5, 20));
+      const engine = await start({ tracesByHourOptions: UPGRADE });
+      expect(await everyTrace(engine), where).toEqual(await everyTrace(old));
+      await engine.deleteSpansByTimeRange({ projectId: 'p1', ...ALL });
+      expect(await leftOf('p1'), where).toEqual([]);
+      expect((await tables('traces_%')).filter((t) => t !== HOURLY_LOCK), where).toEqual(COMPLETE);
+    }
+    await expectCleanMutations();
+  }, 400_000);
+
+  it('a builder frozen before any statement, overtaken by another build, leaves no view without a table and no wrong read', async () => {
+    const old = await existingInstall(randomPartials(6, 40));
+    const statements = await statementsOfBuild();
+    for (const n of sweep(statements)) {
+      const where = `frozen before statement ${n} of ${statements}`;
+      await command(`TRUNCATE TABLE ${HOURLY_STATE}`);
+      const frozen = interrupted(n, async () => {
+        const other = byHour({ ...UPGRADE, staleMs: -1 });
+        await other.build();
+        expect(await other.ready(), where).toBe(true);
+        await old.upsertTraces([partial(`z${n}`, 2 * DAY + n, 2 * DAY + n + 1), partial(`z${n}`, 3 * DAY, 3 * DAY + 1)]);
+      });
+      await byHour(UPGRADE, frozen.run).build().catch(() => undefined);
+      await expectWritable(where);
+      const engine = new ClickHouseEngine(CONFIG, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHourOptions: { ...UPGRADE, passMs: 1e9, build: false } });
+      engines.push(engine);
+      await engine.connect();
+      await engine.initialize();
+      expect(await everyTrace(engine), where).toEqual(await everyTrace(old));
+    }
+  }, 400_000);
+
+  it('a build that keeps failing leaves empty tables without views, spaces its attempts out and blocks nothing', async () => {
+    await existingInstall(randomPartials(7, 60));
+    let attempts = 0;
+    const failing = byHour({ ...UPGRADE, retryMs: 200 }, runner({
+      command: async (query, params) => {
+        if (query.includes(`INSERT INTO ${HOURLY_KEYS}`)) { attempts++; throw new Error('No space left on device'); }
+        return command(query, params);
+      },
+    }));
+    const running = failing.maintain();
+    await expect.poll(() => attempts, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    const before = attempts;
+    await byHour().delete({ projectIds: ['p2'], ...ALL });
+    expect(await leftOf('p2')).toEqual([]);
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(attempts - before).toBeLessThanOrEqual(3); // 200, 400, 800 ms and so on, not every pass
+    failing.stop();
+    await running;
+    expect(await tables('%_mv')).toEqual([]);
+    for (const table of DATA) expect(await count(table), table).toBe(0);
+    await expectWritable();
+    expect(await usesByHour(2 * DAY, 3 * DAY)).toBe(false);
+  }, 30_000);
+
+  it('a process that stops during a build cleans up after itself', async () => {
+    await existingInstall(randomPartials(23, 20));
+    const engine = new ClickHouseEngine(CONFIG, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHourOptions: { ...UPGRADE, settleMs: 60_000 } });
+    engines.push(engine);
+    await engine.connect();
+    await engine.initialize();
+    await expect.poll(() => tables('traces%_mv'), { timeout: 10_000 }).toEqual([...VIEWS].sort());
+    await engine.disconnect();
+    expect(await tables('traces%_mv')).toEqual([]);
+    expect(await tables(HOURLY_LOCK)).toEqual([]);
+    expect(await everyTrace(await start({ tracesByHourOptions: UPGRADE }))).toEqual(await everyTrace(await plain()));
+  }, 30_000);
+
+  it('several processes starting at once end with one build', async () => {
+    const old = await existingInstall(randomPartials(8, 100));
+    const started = Promise.all([1, 2, 3, 4].map(() => start({ tracesByHourOptions: UPGRADE })));
+    const during = randomPartials(9, 60);
+    while (during.length > 0) await old.upsertTraces(during.splice(0, 20));
+    for (const engine of await started) expect(await everyTrace(engine)).toEqual(await everyTrace(old));
+    expect(await count(HOURLY_STATE, "step = 'ready'")).toBe(1);
+  }, 60_000);
+
+  it('the setting only chooses the read path', async () => {
+    const off = await start({ tracesByHour: false });
+    await off.upsertTraces(randomPartials(10, 20));
+    expect(await tables('traces_%')).toEqual([]); // and creates nothing
+    const on = await start();
+    const id = async () => (await rows<{ name: string }>(`SELECT name FROM ${HOURLY_STATE} WHERE step = 'ready'`))[0]?.name;
+    const build = await id();
+    for (let i = 0; i < 3; i++) {
+      const again = await start({ tracesByHour: false });
+      await again.upsertTraces(randomPartials(11 + i, 20));
+      expect(await rowsRead(HOURLY, () => again.getTraceStats({ projectId: 'p1', from: at(0), to: at(DAY) }))).toBe(0);
+      expect(await everyTrace(on)).toEqual(await everyTrace(again));
+      await again.disconnect();
+    }
+    expect(await id()).toBe(build);
+    expect(await tables('traces_%')).toEqual(COMPLETE);
+    // Deletes of a process with the setting off reach them too.
+    await off.deleteSpansByTimeRange({ projectId: 'p2', ...ALL });
+    expect(await leftOf('p2')).toEqual([]);
+  }, 60_000);
+
+  it('drops what the unreleased first versions left', async () => {
+    await existingInstall([partial('a', 0, 10)]);
+    await command('CREATE TABLE traces_by_hour (project_id String) ENGINE = MergeTree ORDER BY project_id');
+    await command('CREATE MATERIALIZED VIEW traces_by_hour_mv TO traces_by_hour AS SELECT project_id FROM traces');
+    await command('CREATE TABLE traces_by_hour_snapshot AS traces');
+    await start();
+    expect(await tables('traces_by_hour%')).toEqual([]);
+    await expectWritable();
+  }, 20_000);
+
+  // --------------------------------------------------------------------------
+  // Lost writes
+  // --------------------------------------------------------------------------
+
+  it('start times over hundreds of months in one flush hide no trace of another project', async () => {
+    // The flush of a real install: both calls return before it, and end up in one insert.
+    const engine = await start({ traceSummaryFlushMs: 500 });
+    const months = Array.from({ length: 300 }, (_, i) => {
+      const startTime = new Date(Date.UTC(1990, i, 2));
+      return partial(`m${i}`, 0, 0, { projectId: 'evil', startTime, endTime: new Date(startTime.getTime() + 5) });
+    });
+    await Promise.all([engine.upsertTraces(months), engine.upsertTraces([partial('good', 0, 10, { projectId: 'p2' })])]);
+    await expect.poll(() => count('traces', "project_id = 'p2'"), { timeout: 10_000 }).toBe(1);
+    expect(await usesByHour(0, HOUR, 'p2')).toBe(true);
+    expect((await engine.getTraceStats({ projectId: 'p2', from: at(0), to: at(HOUR) })).total).toBe(1);
+    expect((await engine.getTraceStats({ projectId: 'evil', from: new Date(Date.UTC(1990, 0, 1)), to: new Date(Date.UTC(2020, 0, 1)) })).total).toBe(300);
+  }, 30_000);
+
+  it.each([HOURLY, HOURLY_KEYS, HOURLY_NEW])('a lost write of %s fails no insert, and the audit finds it', async (table) => {
+    const engine = await start();
+    await engine.upsertTraces([partial('split', 0, 10), partial('other', 0, 10, { projectId: 'p2' })]);
+    await audit();
+    const held = await count(table);
+    await command(`ALTER TABLE ${table} ADD CONSTRAINT broken CHECK 0`);
+    // The real path: no error reaches the writer.
+    await engine.upsertTraces([partial('new', 8 * HOUR, 8 * HOUR + 5), partial('split', 5 * HOUR, 5 * HOUR + 10, { error: true })]);
+    await command(`ALTER TABLE ${table} DROP CONSTRAINT broken`);
+    expect(await count('traces', "trace_id = 'new'")).toBe(1);
+    expect(await count(table)).toBeLessThanOrEqual(held);
+
+    await audit();
+    expect(await everyTrace(engine)).toEqual(await everyTrace(await plain()));
+    // The other hours and projects stay by hour.
+    expect(await usesByHour(0, HOUR, 'p2')).toBe(true);
+    expect(await usesByHour(20 * HOUR, 22 * HOUR)).toBe(true);
+    if (table !== HOURLY_NEW) expect([await usesByHour(0, HOUR), await usesByHour(8 * HOUR, 8 * HOUR + 1)]).toEqual([false, false]);
+  }, 30_000);
+
+  it('the nightly check finds a lost write that only extended known traces', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10, { spanCount: 9 }), partial('b', 2 * DAY, 2 * DAY + 10)]);
+    await command(`ALTER TABLE ${HOURLY} ADD CONSTRAINT broken CHECK 0`);
+    await engine.upsertTraces([partial('a', 5, 20)]);
+    await command(`ALTER TABLE ${HOURLY} DROP CONSTRAINT broken`);
+    await audit();
+    await engine.dropOlderThan(at(-30 * DAY));
+    expect(await usesByHour(0, HOUR)).toBe(false);
+    expect(await usesByHour(2 * DAY, 3 * DAY)).toBe(true);
+    expect(await everyTrace(engine)).toEqual(await everyTrace(await plain()));
+  }, 20_000);
+
+  it('the checks change nothing when everything is right', async () => {
+    const engine = await start();
+    const partials = randomPartials(14, 200);
+    while (partials.length > 0) await engine.upsertTraces(partials.splice(0, 50));
+    await audit();
+    await engine.dropOlderThan(at(-30 * DAY));
+    expect(await count(HOURLY_STATE, "step = 'gap'")).toBe(0);
+  }, 20_000);
+
+  it('an audit costs what arrived, not the table', async () => {
+    const engine = await start();
+    await fill();
+    await audit();
+    await engine.upsertTraces(Array.from({ length: 100 }, (_, i) => partial(`new-${i}`, 10 * DAY + i, 10 * DAY + i + 5)));
+    for (const table of ['traces', HOURLY]) {
+      const read = await rowsRead(table, async () => {
+        if (table === 'traces') await audit();
+        else await byHour({ auditMs: 0 }).audit(0); // a moment later: nobody asked for it, nothing new
+      });
+      expect(read, table).toBeLessThan(80_000); // a few granules per statement
+    }
+    // And one process does it for all.
+    const audited = async () => (await rows<{ at: string }>(`SELECT at FROM ${HOURLY_STATE} FINAL WHERE step = 'audit'`))[0].at;
+    const last = await audited();
+    await Promise.all([1, 2, 3].map(() => byHour({ auditMs: 60_000 }).pass()));
+    expect(await audited()).toBe(last);
+  }, 60_000);
+
+  it('a backlog too large to work off, or a replaced traces table, starts the tables again', async () => {
+    const engine = await start();
+    await engine.upsertTraces(randomPartials(15, 60));
+    await engine.disconnect();
+    const id = async () => (await rows<{ name: string }>(`SELECT name FROM ${HOURLY_STATE} WHERE step = 'ready'`))[0]?.name;
+    const first = await id();
+    await (await plain()).upsertTraces(randomPartials(16, 60));
+    await byHour({ maxBacklog: 10, firstHour: traceHour(BASE + 2 * DAY) }).pass();
+    const second = await id();
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    expect(await everyTrace(await start())).toEqual(await everyTrace(await plain()));
+
+    await command('TRUNCATE TABLE traces');
+    await audit();
+    expect(await id()).not.toBe(second);
+    for (const table of DATA) expect(await count(table), table).toBe(0);
+  }, 30_000);
+
+  // --------------------------------------------------------------------------
+  // Deletes
+  // --------------------------------------------------------------------------
+
+  it('a delete held back while the tables are rebuilt completes, and blocks no later one', async () => {
+    const engine = await start();
+    await engine.upsertTraces([...randomPartials(17, 40), partial('a', 0, 10, { projectId: 'purged' }), partial('a', 5 * HOUR, 6 * HOUR, { projectId: 'purged' })]);
+    await byHour().settle();
+    await engine.disconnect();
+    const pending = () => count('system.mutations', "database = currentDatabase() AND table = 'traces' AND NOT is_done");
+    let purge: Promise<unknown> = Promise.resolve();
+    try {
+      await command('SYSTEM STOP MERGES traces');
+      purge = byHour().delete({ projectIds: ['purged'], ...ALL });
+      await expect.poll(pending, { timeout: 5_000 }).toBe(1);
+      await byHour({ staleMs: -1 }).build();
+      await expectWritable();
+      expect(await pending()).toBe(1);
+    } finally {
+      await command('SYSTEM START MERGES traces');
+    }
+    await purge;
+    expect(await leftOf('purged')).toEqual([]);
+    await byHour().delete({ projectIds: ['p2'], ...ALL });
+    expect(await leftOf('p2')).toEqual([]);
+    await expectCleanMutations();
+    expect(await everyTrace(await start())).toEqual(await everyTrace(await plain()));
+  }, 30_000);
+
+  it('a delete that the server cannot finish fails in time, stops nothing after it and completes later', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10, { projectId: 'purged' }), partial('b', 0, 10, { projectId: 'p2' })]);
+    await engine.disconnect();
+    for (const table of ['traces', HOURLY]) {
+      try {
+        await command(`SYSTEM STOP MERGES ${table}`);
+        const started = Date.now();
+        await expect(byHour({ deleteWaitMs: 1_000 }).delete({ projectIds: ['purged'], ...ALL })).rejects.toThrow(`The delete on ${table} did not finish in time`);
+        expect(Date.now() - started).toBeLessThan(10_000);
+      } finally {
+        await command(`SYSTEM START MERGES ${table}`);
+      }
+      await expect.poll(() => count(table, "project_id = 'purged'"), { timeout: 15_000 }).toBe(0);
+    }
+    await byHour().delete({ projectIds: ['purged'], ...ALL });
+    expect(await leftOf('purged')).toEqual([]);
+    await expectCleanMutations();
+  }, 60_000);
+
+  it('the nightly check gives up in time', async () => {
+    const engine = await start();
+    await engine.upsertTraces(randomPartials(31, 10));
+    await engine.disconnect();
+    const never = runner({ rows: (query, params) => (query.includes('traces FINAL') ? new Promise(() => undefined) : rows(query, params)) });
+    await expect(byHour({ verifyMs: 300 }, never).verify()).rejects.toThrow('it took too long');
+  });
+
+  it('retention of a project leaves no id of a deleted split trace, and keeps one that goes on', async () => {
+    const engine = await start();
+    await engine.upsertTraces([
+      partial('gone', 0, 10), partial('gone', 5 * HOUR, 5 * HOUR + 10),
+      partial('on', 0, 10), partial('on', 3 * DAY, 3 * DAY + 10),
+      partial('other', 0, 10, { projectId: 'p2' }), partial('other', 5 * HOUR, 5 * HOUR + 10, { projectId: 'p2' }),
+    ]);
+    // The keys of what just arrived are looked at once more in the background; retention deletes traces long past that.
+    await engine.disconnect();
+    await byHour().settle();
+    await command(`TRUNCATE TABLE ${HOURLY_NEW} SYNC`);
+    expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBeGreaterThan(0);
+    await byHour().delete({ projectIds: ['p1'], from: new Date(0), to: at(2 * DAY) });
+    expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBe(0);
+    expect(await count(HOURLY_SPLIT, "trace_id = 'other'")).toBeGreaterThan(0);
+    await expectSameAsTraces(await start());
+  });
+
+  it('a trace older than the retention that goes on does not send other hours or projects to traces', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('old', 0, 10), partial('x', 3 * DAY, 3 * DAY + 10), partial('y', 3 * DAY, 3 * DAY + 10, { projectId: 'p2' })]);
+    await byHour().settle();
+    await engine.upsertTraces([partial('old', 3 * DAY, 3 * DAY + 10)]);
+    await command('OPTIMIZE TABLE traces FINAL');
+    await byHour().delete({ projectIds: ['p1'], from: new Date(0), to: at(2 * DAY) });
+    for (let i = 1; i <= 2; i++) {
+      await engine.upsertTraces([partial('old', 3 * DAY + i * 1_000, 3 * DAY + i * 1_000 + 5), partial(`z${i}`, 3 * DAY, 3 * DAY + 5, { projectId: 'p2' })]);
+      await command('OPTIMIZE TABLE traces FINAL');
+      await audit();
+    }
+    expect(await count(HOURLY_STATE, "step = 'gap'")).toBe(0);
+    expect(await usesByHour(3 * DAY, 3 * DAY + HOUR, 'p2')).toBe(true);
+    await expectSameAsTraces(engine);
+  });
+
+  it('a purge removes the project from every table, during a build too', async () => {
+    await existingInstall([...randomPartials(18, 60), ...randomPartials(19, 40).map((t) => ({ ...t, projectId: 'purged' }))]);
+    const building = byHour({ ...UPGRADE, settleMs: 1_500 }).build();
+    await expect.poll(() => tables('traces%_mv'), { timeout: 10_000 }).toEqual([...VIEWS].sort());
+    const reservoir = Reservoir.fromEngine(new ClickHouseEngine(CONFIG, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHourOptions: UPGRADE }));
+    await reservoir.initialize();
+    try {
+      await reservoir.upsertTraces([partial('late', 2 * DAY, 2 * DAY + 5, { projectId: 'purged' }), partial('late', 3 * DAY, 3 * DAY + 5, { projectId: 'purged' })]);
+      await reservoir.purgeProject('purged');
+      expect(await leftOf('purged')).toEqual([]);
+      await building;
+      expect(await leftOf('purged')).toEqual([]);
+    } finally {
+      await reservoir.close();
+    }
+    await expectCleanMutations();
+  }, 30_000);
+
+  it('a purge by a version without these tables is completed by the next nightly retention', async () => {
+    const engine = await start();
+    await engine.upsertTraces([...randomPartials(20, 40), ...randomPartials(21, 60).map((t) => ({ ...t, projectId: 'purged' }))]);
+    await byHour().settle();
+    await oldPurge('purged');
+    expect(await leftOf('purged')).toEqual(expect.arrayContaining([HOURLY, HOURLY_SPLIT]));
+    await engine.dropOlderThan(at(-30 * DAY));
+    expect(await leftOf('purged')).toEqual([]);
+    expect(await count(HOURLY_STATE, "step = 'gap'")).toBe(0);
+    expect(await everyTrace(engine)).toEqual(await everyTrace(await plain()));
+  }, 30_000);
+
+  it('retention of a project and of all keeps every range right', async () => {
+    const engine = await start();
+    const partials = randomPartials(22, 300);
+    while (partials.length > 0) await engine.upsertTraces(partials.splice(0, 60));
+    await engine.deleteSpansByTimeRange({ projectId: 'p1', from: new Date(0), to: at(1.3 * DAY) });
+    await expectSameAsTraces(engine);
+    expect([await usesByHour(DAY, 2 * DAY), await usesByHour(DAY, 2 * DAY, 'p2'), await usesByHour(2 * DAY, 3 * DAY)]).toEqual([false, true, true]);
+    await engine.deleteSpansByTimeRange({ projectId: 'p2', from: at(2 * DAY), to: at(2.2 * DAY) });
+    await engine.dropOlderThan(at(1.6 * DAY));
+    expect(await count(HOURLY_STATE, "step = 'gap'")).toBe(0);
+    await expectSameAsTraces(engine);
+    await engine.upsertTraces(randomPartials(22, 40)); // late partials of deleted and of kept traces
+    await expectSameAsTraces(engine);
+    expect(await usesByHour(3 * DAY, 4 * DAY)).toBe(true);
+    await engine.dropOlderThan(at(30 * DAY));
+    for (const table of ['traces', HOURLY, HOURLY_KEYS, HOURLY_SPLIT]) expect(await count(table), table).toBe(0);
+    await expectCleanMutations();
+  }, 60_000);
+
+  it('a delete succeeds while traces that end in its range keep arriving, and takes nothing newer', async () => {
+    const engine = await start();
+    await engine.upsertTraces(Array.from({ length: 50 }, (_, i) => partial(`old-${i}`, i, i + 10)));
+    // A trace with a partial on each side of the cutoff.
+    await engine.upsertTraces([partial('open', 0, 10, { spanCount: 2 })]);
+    await byHour().settle();
+    let writing = true;
+    let n = 0;
+    const writers = [1, 2, 3].map(async () => {
+      const writer = await plain();
+      while (writing) await writer.upsertTraces([partial(`late-${n++}`, 0, 10)]);
+    });
+    await engine.upsertTraces([partial('open', 3 * DAY, 3 * DAY + 10, { spanCount: 5 })]);
+    const retention = { projectId: 'p1', from: new Date(0), to: at(DAY) };
+    for (let i = 0; i < 5; i++) await expect(engine.deleteSpansByTimeRange(retention)).resolves.toBeDefined();
+    await expect(engine.dropOlderThan(at(DAY))).resolves.toBeDefined();
+    writing = false;
+    await Promise.all(writers);
+    expect(await count('traces', "trace_id LIKE 'old-%'")).toBe(0);
+    expect((await engine.getTraceById('open', 'p1'))!.spanCount).toBeGreaterThanOrEqual(5);
+    await expectSameAsTraces(engine);
+    await expectCleanMutations();
+  }, 60_000);
+
+  it('a delete that fails says so, and the next one completes it', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10, { projectId: 'purged' })]);
+    const broken = byHour({}, runner({
+      command: async (query, params) => {
+        if (query.startsWith(`DELETE FROM ${HOURLY}`)) throw new Error('connection lost');
+        return command(query, params);
+      },
+    }));
+    await expect(broken.delete({ projectIds: ['purged'], ...ALL })).rejects.toThrow('connection lost');
+    await byHour().delete({ projectIds: ['purged'], ...ALL });
+    expect(await leftOf('purged')).toEqual([]);
+  }, 20_000);
+});

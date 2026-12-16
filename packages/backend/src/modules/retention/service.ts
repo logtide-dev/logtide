@@ -279,8 +279,13 @@ export class RetentionService {
     return totalDeleted;
   }
 
-  /** Delete the spans, trace summaries and metrics of these projects older than cutoffDate. */
-  private async deleteSignalsBefore(projectIds: string[], cutoffDate: Date, retentionDays: number): Promise<void> {
+  /**
+   * Delete the spans, trace summaries and metrics of these projects older than
+   * cutoffDate. One failure does not hold back the others: the signals that
+   * failed are returned, for the result of the run.
+   */
+  private async deleteSignalsBefore(projectIds: string[], cutoffDate: Date, retentionDays: number): Promise<string | undefined> {
+    const failed: string[] = [];
     const range = { projectId: projectIds, from: new Date(0), to: cutoffDate };
     for (const [signal, run] of [
       ['spans', () => reservoir.deleteSpansByTimeRange(range)],
@@ -289,6 +294,9 @@ export class RetentionService {
       try {
         await run();
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        failed.push(`${signal}: ${message}`);
+        console.error(`[Retention] Failed ${signal} retention for the ${retentionDays}d group, the next run tries again:`, message);
         /* v8 ignore next 7 -- telemetry, disabled in tests */
         if (isInternalLoggingEnabled()) {
           hub.captureLog('error', `Failed ${signal} retention for ${retentionDays}d group`, {
@@ -298,6 +306,7 @@ export class RetentionService {
         }
       }
     }
+    return failed.length > 0 ? failed.join('; ') : undefined;
   }
 
   /**
@@ -331,7 +340,7 @@ export class RetentionService {
       }
 
       const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
-      await this.deleteSignalsBefore(projectIds, cutoffDate, retentionDays);
+      const signalsError = await this.deleteSignalsBefore(projectIds, cutoffDate, retentionDays);
 
       // Find oldest log to know where to start the batch window (reservoir: works with any engine)
       const oldestResult = await reservoir.query({
@@ -365,6 +374,7 @@ export class RetentionService {
         retentionDays,
         logsDeleted: totalDeleted,
         executionTimeMs,
+        ...(signalsError ? { error: signalsError } : {}),
       };
     } catch (error) {
       const executionTimeMs = Date.now() - startTime;
@@ -443,9 +453,12 @@ export class RetentionService {
     // where the engine has them: TimescaleDB chunks, ClickHouse partitions.
     // Before 1.6.3 this ran on TimescaleDB only, so ClickHouse and MongoDB kept
     // max-retention data (and every span and metric) forever.
+    let maxRetentionError: string | undefined;
     try {
       await reservoir.dropOlderThan(maxCutoff);
     } catch (err) {
+      maxRetentionError = err instanceof Error ? err.message : String(err);
+      console.error('[Retention] Max retention drop failed, the next run tries again:', maxRetentionError);
       /* v8 ignore next 4 -- telemetry, disabled in tests */
       if (logging) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -486,13 +499,17 @@ export class RetentionService {
       }
 
       const groupStart = Date.now();
+      let failuresCounted = false;
       const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
       try {
         // Spans (with their trace summaries) and metrics follow the org
         // retention too; before 1.6.3 only logs did. A failure here is logged
         // and retried next run without holding back the log deletes.
-        await this.deleteSignalsBefore(group.projectIds, cutoffDate, retentionDays);
+        const signalsError = await this.deleteSignalsBefore(group.projectIds, cutoffDate, retentionDays);
+        const outcome = signalsError ? { error: signalsError } : {};
+        if (signalsError) failedCount += group.orgs.length;
+        failuresCounted = signalsError !== undefined;
 
         // Find oldest log in this group to know where to start batching (reservoir: works with any engine)
         const oldestResult = await reservoir.query({
@@ -512,6 +529,7 @@ export class RetentionService {
               retentionDays,
               logsDeleted: 0,
               executionTimeMs: Date.now() - groupStart,
+              ...outcome,
             });
           }
           continue;
@@ -539,12 +557,13 @@ export class RetentionService {
             retentionDays,
             logsDeleted: deleted, // group total (not per-org, but accurate for billing/reporting)
             executionTimeMs: groupTime,
+            ...outcome,
           });
         }
       } catch (error) {
         const groupTime = Date.now() - groupStart;
         const errorMessage = error instanceof Error ? error.message : String(error);
-        failedCount += group.orgs.length;
+        if (!failuresCounted) failedCount += group.orgs.length;
 
         /* v8 ignore next 6 -- telemetry, disabled in tests */
         if (logging) {
@@ -577,7 +596,9 @@ export class RetentionService {
           retentionDays: org.retention_days,
           logsDeleted: 0,
           executionTimeMs: 0,
+          ...(maxRetentionError ? { error: maxRetentionError } : {}),
         });
+        if (maxRetentionError) failedCount++;
       }
     }
 

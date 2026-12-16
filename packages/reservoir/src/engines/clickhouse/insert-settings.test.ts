@@ -74,6 +74,8 @@ describe('ClickHouseEngine insert settings', () => {
       async_insert: 1,
       wait_for_async_insert: 0,
       async_insert_busy_timeout_ms: DEFAULT_TRACE_SUMMARY_FLUSH_MS,
+      // The views on traces are derived data: one that fails must not fail the insert.
+      materialized_views_ignore_errors: 1,
     });
   });
 
@@ -84,6 +86,7 @@ describe('ClickHouseEngine insert settings', () => {
       async_insert: 1,
       wait_for_async_insert: 1,
       async_insert_busy_timeout_ms: 50,
+      materialized_views_ignore_errors: 1,
     });
   });
 });
