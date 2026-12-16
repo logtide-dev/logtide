@@ -147,6 +147,26 @@ export function spanAlertFromView(input: {
   };
 }
 
+/**
+ * The trace list as a rule. The list filters whole traces and a rule filters spans: without an
+ * attribute filter the rule watches the entry spans, which is what the list shows one row for.
+ * A filter for errors or for a duration asks how many there are, anything else how slow they are.
+ */
+export function spanAlertFromTraceList(filters: TraceUrlFilters, projectId: string): SpanAlertSeed {
+  const byDuration = filters.minDuration !== undefined || filters.maxDuration !== undefined;
+  const operation = filters.rootOperation ?? filters.operation;
+  const seed = spanAlertFromView({
+    filters: { ...filters, operation, kinds: filters.attr ? [] : ['SERVER', 'CONSUMER'], spanStatuses: [] },
+    dims: [],
+    measure: filters.status === 'errors' || byDuration ? 'count' : 'p95',
+    projectId,
+  });
+  const notes = [...seed.notes];
+  if (filters.attr) notes.push('The list matches a trace when any of its spans has the attributes. The rule counts those spans, and every filter applies to the same span.');
+  else notes.push('Matches the entry spans (server and consumer kinds) of the traces in the list.');
+  return { ...seed, notes };
+}
+
 /** One row of the Operations tab: the entry spans of that operation, p95. */
 export function spanAlertFromOperation(row: OperationRow, projectId: string): SpanAlertSeed {
   return {

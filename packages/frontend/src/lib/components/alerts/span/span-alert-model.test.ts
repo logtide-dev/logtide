@@ -7,6 +7,7 @@ import {
   formatSpanAlertValue,
   spanAlertFromOperation,
   spanAlertFromTrace,
+  spanAlertFromTraceList,
   spanAlertFromView,
   suggestSpanThreshold,
   summarizeSpanRule,
@@ -16,6 +17,24 @@ import {
 
 const EM = String.fromCharCode(0x2014);
 const EN = String.fromCharCode(0x2013);
+
+describe('spanAlertFromTraceList', () => {
+  it('watches how slow the entry spans are', () => {
+    const seed = spanAlertFromTraceList(filters({ services: ['api'], rootOperation: 'GET /a' }), 'p1');
+    expect(seed.config).toEqual({ measure: 'p95Ms', groupBy: [], filters: { service: ['api'], operation: 'GET /a', kind: ['SERVER', 'CONSUMER'] } });
+  });
+
+  it('counts when the list is filtered by errors or by duration', () => {
+    expect(spanAlertFromTraceList(filters({ status: 'errors' }), 'p1').config).toMatchObject({ measure: 'count', filters: { status: ['ERROR'] } });
+    expect(spanAlertFromTraceList(filters({ minDuration: 500 }), 'p1').config).toMatchObject({ measure: 'count', filters: { minDurationMs: 500 } });
+  });
+
+  it('does not limit an attribute filter to the entry spans, and says what differs', () => {
+    const seed = spanAlertFromTraceList(filters({ attr: 'db.system.name:redis' }), 'p1');
+    expect(seed.config.filters).toEqual({ attr: 'db.system.name:redis' });
+    expect(seed.notes.join(' ')).toContain('any of its spans');
+  });
+});
 
 function filters(over: Partial<TraceUrlFilters> = {}): TraceUrlFilters {
   return {
