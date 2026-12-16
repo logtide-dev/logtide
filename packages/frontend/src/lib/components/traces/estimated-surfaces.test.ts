@@ -1,17 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ setOption: vi.fn(), handlers: {} as Record<string, (p: unknown) => void> }));
-vi.mock('echarts', () => ({
-  init: () => ({
-    setOption: h.setOption,
-    resize: vi.fn(),
-    dispose: vi.fn(),
-    getDataURL: vi.fn(),
-    on: (name: string, ...rest: unknown[]) => {
-      h.handlers[name] = rest[rest.length - 1] as (p: unknown) => void;
-    },
-  }),
-}));
 vi.mock('$app/environment', () => ({ browser: true }));
 vi.stubGlobal(
   'ResizeObserver',
@@ -51,29 +39,24 @@ function est(over: { nodeEstimated?: boolean; edgeEstimated?: boolean } = {}) {
 }
 
 describe('ServiceMap estimated marks (FW02)', () => {
-  beforeEach(() => h.setOption.mockClear());
+  const node = (name: string) => document.querySelector(`[data-map-node="${name}"]`)!;
 
-  it('rounds and marks edge labels and node values, and the tooltip says estimated', () => {
+  it('rounds and marks the counts of cards and edges, and says estimated', () => {
     render(ServiceMap, { props: { dependencies: est() } });
-    const opt = h.setOption.mock.calls[0][0];
-    const edge = opt.series[0].links[0];
-    expect(edge.label.formatter).toBe('~23');
-    const tip = opt.tooltip.formatter({ dataType: 'edge', data: { source: 'api', target: 'db', value: edge.value, estimated: true } });
-    expect(tip).toContain('Calls: ~23');
-    expect(tip).toContain('estimated');
-    expect(tip).not.toContain('23.3');
-    const nodeTip = opt.tooltip.formatter({ dataType: 'node', name: 'api', value: 23.333333333333332 });
-    expect(nodeTip).toContain('Calls: ~23');
-    expect(nodeTip).toContain('Error rate: ~20.0%');
-    const plain = opt.tooltip.formatter({ dataType: 'node', name: 'db', value: 7 });
-    expect(plain).toContain('Calls: 7');
-    expect(plain).not.toContain('~');
+    expect(document.querySelector('[data-map-count]')!.textContent).toBe('~23');
+    const edge = document.querySelector('[data-map-edge] title')!.textContent;
+    expect(edge).toContain('Calls: ~23');
+    expect(edge).toContain('estimated');
+    expect(node('api').textContent).toContain('~23 calls');
+    expect(node('api').getAttribute('aria-label')).toContain('Error rate: ~20.0%');
+    expect(node('db').textContent).toContain('7 calls');
+    expect(node('db').textContent).not.toContain('~');
+    expect(document.body.textContent).not.toContain('23.3');
   });
 
   it('leaves exact responses unmarked', () => {
     render(ServiceMap, { props: { dependencies: est({ nodeEstimated: false, edgeEstimated: false }) } });
-    const edge = h.setOption.mock.calls[0][0].series[0].links[0];
-    expect(edge.label.formatter).toBe('23');
+    expect(document.querySelector('[data-map-count]')!.textContent).toBe('23');
   });
 });
 
@@ -93,9 +76,9 @@ describe('ServiceMapPanel estimated marks (FW02)', () => {
     expect(screen.getByTestId('estimated-hint')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'What does estimated mean?' }));
     expect(screen.getByTestId('estimated-explanation')).toBeInTheDocument();
-    h.handlers.click({ dataType: 'node', name: 'api' });
-    expect(await screen.findByText('~20.0%')).toBeInTheDocument();
-    expect(screen.getAllByText('~23').length).toBe(2);
+    await fireEvent.click(document.querySelector('[data-map-node="api"]')!);
+    expect(await screen.findByText('~20.0%', { selector: 'p' })).toBeInTheDocument();
+    expect(screen.getAllByText('~23', { selector: 'p, span' }).length).toBe(2);
     expect(screen.queryByText(/23\.3/)).toBeNull();
   });
 

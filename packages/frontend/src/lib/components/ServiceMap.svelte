@@ -1,292 +1,247 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
-  import * as echarts from "echarts";
-  import type { ServiceDependencies, EnrichedServiceDependencies } from "$lib/api/traces";
-  import { themeStore } from "$lib/stores/theme";
-  import { getEChartsTheme, getTooltipStyle } from "$lib/utils/echarts-theme";
-  import { escapeHtml } from "$lib/utils/html";
-  import { levelTone, stateTone } from "$lib/utils/severity";
-  import { stableNodePositions } from "$lib/components/traces/service-map-layout";
-  import { formatCount, markEstimated } from "$lib/components/traces/estimated";
+  import Minus from '@lucide/svelte/icons/minus';
+  import Plus from '@lucide/svelte/icons/plus';
+  import Maximize from '@lucide/svelte/icons/maximize';
+  import type {
+    EnrichedServiceDependencies,
+    EnrichedServiceDependencyEdge,
+    EnrichedServiceDependencyNode,
+  } from '$lib/api/traces';
+  import Button from '$lib/components/ui/button/button.svelte';
+  import { levelTone, stateTone } from '$lib/utils/severity';
+  import { formatCount, markEstimated } from '$lib/components/traces/estimated';
+  import { formatDuration } from '$lib/components/traces/format';
+  import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, layoutServiceMap } from '$lib/components/traces/service-map-layout';
 
   interface Props {
-    dependencies: ServiceDependencies | EnrichedServiceDependencies;
-    width?: string;
-    height?: string;
+    dependencies: EnrichedServiceDependencies;
+    selected?: string | null;
     onNodeClick?: (nodeName: string) => void;
   }
 
-  let { dependencies, width = "100%", height = "400px", onNodeClick }: Props = $props();
+  let { dependencies, selected = null, onNodeClick }: Props = $props();
 
-  let chartContainer: HTMLDivElement;
-  let chart: echarts.ECharts | null = null;
+  const MIN_SCALE = 0.4;
+  const MAX_SCALE = 1.6;
+  /** Below this the card text is hard to read: the map scrolls instead. */
+  const MIN_FIT_SCALE = 0.7;
+  /** With more edges than this the counts show only on the highlighted ones. */
+  const MAX_LABELLED_EDGES = 12;
+  const NAME_CHARS = 22;
 
-  // Fallback palette for non-enriched nodes: the severity module's chart tones.
-  const colors = [
-    levelTone("info").chart,
-    stateTone("ok").chart,
-    levelTone("warn").chart,
-    levelTone("critical").chart,
-    levelTone("debug").chart,
+  let svg = $state<SVGSVGElement | undefined>();
+  let viewportWidth = $state(0);
+  let zoom = $state<number | null>(null);
+  let hovered = $state<string | null>(null);
+
+  const uid = $props.id();
+  const layout = $derived(layoutServiceMap(dependencies.nodes.map((n) => n.name), dependencies.edges));
+  const fitScale = $derived(
+    viewportWidth > 0 ? Math.min(1, Math.max(MIN_FIT_SCALE, viewportWidth / layout.width)) : 1,
+  );
+  const scale = $derived(zoom ?? fitScale);
+  const busiest = $derived(Math.max(1, ...dependencies.edges.map((e) => e.callCount)));
+  const focus = $derived(hovered ?? selected);
+  const nearFocus = $derived.by(() => {
+    if (focus === null) return null;
+    const near = new Set([focus]);
+    for (const e of dependencies.edges) {
+      if (e.source === focus) near.add(e.target);
+      if (e.target === focus) near.add(e.source);
+    }
+    return near;
+  });
+
+  function zoomBy(factor: number) {
+    zoom = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale * factor));
+  }
+
+  function toneOf(errorRate: number) {
+    if (errorRate >= 0.1) return stateTone('failed');
+    if (errorRate >= 0.01) return levelTone('warn');
+    return stateTone('ok');
+  }
+
+  const errorText = (n: EnrichedServiceDependencyNode) =>
+    markEstimated(`${(n.errorRate * 100).toFixed(1)}%`, n.estimated, n.errorRate);
+
+  function shortCount(value: number, estimated?: boolean): string {
+    if (value < 10_000) return formatCount(value, estimated);
+    const text = value.toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+    return markEstimated(text, estimated, value);
+  }
+
+  const shortName = (name: string) => (name.length > NAME_CHARS ? `${name.slice(0, NAME_CHARS - 1)}\u2026` : name);
+
+  function nodeLabel(n: EnrichedServiceDependencyNode): string {
+    const parts = [
+      n.name,
+      `Calls: ${formatCount(n.totalCalls, n.estimated)}`,
+      `Error rate: ${errorText(n)}`,
+      `Avg latency: ${formatDuration(n.avgLatencyMs)}`,
+    ];
+    if (n.p95LatencyMs != null) parts.push(`p95 latency: ${formatDuration(n.p95LatencyMs)}`);
+    if (n.estimated) parts.push('estimated');
+    return parts.join('\n');
+  }
+
+  function edgeLabel(e: EnrichedServiceDependencyEdge): string {
+    const notes = [e.type === 'log_correlation' ? 'log correlation' : '', e.estimated ? 'estimated' : ''].filter(Boolean);
+    return [`${e.source} to ${e.target}`, `Calls: ${formatCount(e.callCount, e.estimated)}`, ...notes].join('\n');
+  }
+
+  const edgeWidth = (calls: number) => 1 + 1.75 * (Math.log1p(calls) / Math.log1p(busiest));
+  const touchesFocus = (e: EnrichedServiceDependencyEdge) => e.source === focus || e.target === focus;
+
+  function onKeydown(event: KeyboardEvent, name: string) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    onNodeClick?.(name);
+  }
+
+  const STYLE_PROPS = [
+    'fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'opacity',
+    'font-family', 'font-size', 'font-weight', 'text-anchor',
   ];
 
-  function getServiceColor(serviceName: string): string {
-    const hash = serviceName.split("").reduce((acc, char) => {
-      return char.charCodeAt(0) + ((acc << 5) - acc);
-    }, 0);
-    return colors[Math.abs(hash) % colors.length];
-  }
-
-  // Health colours come from the tones: failed at 10 percent errors, amber at 1.
-  function getNodeColor(node: { name: string; errorRate?: number }): string {
-    if ('errorRate' in node && node.errorRate !== undefined) {
-      if (node.errorRate >= 0.1) return stateTone("failed").chart;
-      if (node.errorRate >= 0.01) return levelTone("warn").chart;
-      return stateTone("ok").chart;
-    }
-    return getServiceColor(node.name);
-  }
-
-  function isEnrichedNode(node: unknown): node is { errorRate: number; avgLatencyMs: number; totalCalls: number } {
-    return typeof node === 'object' && node !== null && 'errorRate' in node;
-  }
-
-  function isEnrichedEdge(edge: unknown): edge is { type: string } {
-    return typeof edge === 'object' && edge !== null && 'type' in edge;
-  }
-
-  function formatLatency(ms: number): string {
-    if (ms < 1) return "<1ms";
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(2)}s`;
-  }
-
-  function buildChartOptions() {
-    const theme = getEChartsTheme();
-    // echarts outlines graph labels in white by default, which is unreadable on the dark theme:
-    // text in the theme color with a halo of the panel behind it.
-    const labelStyle = (color: string) => ({
-      color,
-      textBorderColor: theme.tooltipBackground,
-      textBorderWidth: 2,
+  /** PNG data URL of the whole map at twice its size, or null when the browser cannot draw it. */
+  export async function exportPng(): Promise<string | null> {
+    if (!svg) return null;
+    const { width, height } = layout;
+    const copy = svg.cloneNode(true) as SVGSVGElement;
+    const originals = svg.querySelectorAll<SVGElement>('*');
+    // Classes mean nothing outside the page: write the resolved colors and fonts on the copy.
+    copy.querySelectorAll<SVGElement>('*').forEach((el, i) => {
+      const computed = getComputedStyle(originals[i]);
+      for (const prop of STYLE_PROPS) el.style.setProperty(prop, computed.getPropertyValue(prop));
     });
-    const tooltipStyle = getTooltipStyle();
+    copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    copy.setAttribute('width', String(width * 2));
+    copy.setAttribute('height', String(height * 2));
 
-    if (!dependencies || dependencies.nodes.length === 0) {
-      return {
-        title: {
-          text: "No service dependencies found",
-          left: "center",
-          top: "middle",
-          textStyle: {
-            color: theme.textColor,
-            fontSize: 14,
-          },
-        },
-      };
+    const image = new Image();
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(copy))}`;
+    try {
+      await image.decode();
+    } catch {
+      return null;
     }
-
-    // Find max call count for scaling
-    const maxCallCount = Math.max(
-      ...dependencies.nodes.map((n) => n.callCount),
-      1
-    );
-
-    const positions = stableNodePositions(
-      dependencies.nodes.map((n) => n.name),
-      chartContainer?.clientWidth || 800,
-      chartContainer?.clientHeight || 500
-    );
-
-    // Build nodes with sizes based on call count
-    const nodes = dependencies.nodes.map((node) => {
-      const hasErrors = isEnrichedNode(node) && node.errorRate >= 0.1;
-      const position = positions.get(node.name);
-      return {
-        name: node.name,
-        id: node.id,
-        x: position?.x,
-        y: position?.y,
-        symbolSize: 30 + (node.callCount / maxCallCount) * 40,
-        value: node.callCount,
-        itemStyle: {
-          color: getNodeColor(node),
-          borderColor: hasErrors ? stateTone("failed").chart : undefined,
-          borderWidth: hasErrors ? 2 : 0,
-        },
-        label: {
-          show: true,
-          position: "bottom" as const,
-          fontSize: 12,
-          ...labelStyle(theme.tooltipText),
-        },
-      };
-    });
-
-    // Find max edge call count for scaling
-    const maxEdgeCount = Math.max(
-      ...dependencies.edges.map((e) => e.callCount),
-      1
-    );
-
-    // Build edges with width based on call count
-    const edges = dependencies.edges.map((edge) => {
-      const isLogCorrelation = isEnrichedEdge(edge) && edge.type === 'log_correlation';
-      return {
-        source: edge.source,
-        target: edge.target,
-        value: edge.callCount,
-        lineStyle: {
-          width: 1 + (edge.callCount / maxEdgeCount) * 5,
-          curveness: 0.2,
-          type: isLogCorrelation ? 'dashed' as const : 'solid' as const,
-          opacity: isLogCorrelation ? 0.4 : 0.6,
-        },
-        label: {
-          show: true,
-          formatter: formatCount(edge.callCount, edge.estimated),
-          fontSize: 10,
-          ...labelStyle(theme.mutedText),
-        },
-      };
-    });
-
-    return {
-      tooltip: {
-        trigger: "item",
-        formatter: (params: any) => {
-          if (params.dataType === "node") {
-            const node = dependencies.nodes.find((n) => n.name === params.name);
-            let html = `<strong>${escapeHtml(params.name)}</strong><br/>Calls: ${formatCount(Number(params.value), node?.estimated)}`;
-            if (node?.estimated) html += `<br/><em>estimated</em>`;
-            if (node && isEnrichedNode(node)) {
-              html += `<br/>Error rate: ${markEstimated(`${(node.errorRate * 100).toFixed(1)}%`, node.estimated, node.errorRate)}`;
-              html += `<br/>Avg latency: ${formatLatency(node.avgLatencyMs)}`;
-            }
-            return html;
-          } else if (params.dataType === "edge") {
-            const edge = dependencies.edges.find(
-              (e) => e.source === params.data.source && e.target === params.data.target
-            );
-            let html = `${escapeHtml(params.data.source)} → ${escapeHtml(params.data.target)}<br/>Calls: ${formatCount(Number(params.data.value), params.data.estimated)}`;
-            if (params.data.estimated) html += `<br/><em>estimated</em>`;
-            if (edge && isEnrichedEdge(edge) && edge.type === 'log_correlation') {
-              html += `<br/><em>(log correlation)</em>`;
-            }
-            return html;
-          }
-          return "";
-        },
-        ...tooltipStyle
-      },
-      animationDuration: 1500,
-      animationEasingUpdate: "quinticInOut" as const,
-      series: [
-        {
-          type: "graph",
-          layout: "force",
-          roam: true,
-          draggable: true,
-          data: nodes,
-          links: edges,
-          categories: [],
-          force: {
-            layoutAnimation: false,
-            repulsion: 300,
-            edgeLength: [100, 200],
-            gravity: 0.1,
-          },
-          emphasis: {
-            focus: "adjacency",
-            lineStyle: {
-              width: 8,
-            },
-          },
-          edgeSymbol: ["none", "arrow"],
-          edgeSymbolSize: [0, 10],
-          lineStyle: {
-            color: "source",
-            opacity: 0.6,
-          },
-        },
-      ],
-    };
+    const canvas = document.createElement('canvas');
+    canvas.width = width * 2;
+    canvas.height = height * 2;
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    const card = svg.querySelector('[data-map-card]');
+    context.fillStyle = card ? getComputedStyle(card).fill : 'white';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0);
+    return canvas.toDataURL('image/png');
   }
-
-  function initChart() {
-    if (!chartContainer) return;
-
-    if (chart) {
-      chart.dispose();
-    }
-
-    chart = echarts.init(chartContainer);
-    const options = buildChartOptions();
-    chart.setOption(options);
-
-    if (onNodeClick) {
-      chart.on('click', 'series.graph', (params: any) => {
-        if (params.dataType === 'node') {
-          onNodeClick(params.name);
-        }
-      });
-    }
-  }
-
-  /** PNG data URL of the current graph, or null before the chart exists. */
-  export function exportPng(): string | null {
-    if (!chart) return null;
-    return chart.getDataURL({
-      type: "png",
-      pixelRatio: 2,
-      backgroundColor: getEChartsTheme().tooltipBackground,
-    });
-  }
-
-  let themeUnsubscribe: (() => void) | null = null;
-  let resizeObserver: ResizeObserver | null = null;
-
-  onMount(() => {
-    initChart();
-
-    resizeObserver = new ResizeObserver(() => chart?.resize());
-    resizeObserver.observe(chartContainer);
-
-    // Subscribe to theme changes
-    themeUnsubscribe = themeStore.subscribe(() => {
-      if (chart) {
-        initChart();
-      }
-    });
-  });
-
-  onDestroy(() => {
-    resizeObserver?.disconnect();
-    if (themeUnsubscribe) {
-      themeUnsubscribe();
-    }
-    if (chart) {
-      chart.dispose();
-      chart = null;
-    }
-  });
-
-  // Re-initialize when dependencies change
-  $effect(() => {
-    if (dependencies && chartContainer) {
-      initChart();
-    }
-  });
 </script>
 
-<div
-  bind:this={chartContainer}
-  style="width: {width}; height: {height};"
-  class="service-map"
-></div>
+<div class="relative">
+  <div class="absolute right-2 top-2 z-10 flex rounded-md border bg-card">
+    <Button variant="ghost" size="icon" class="size-8" aria-label="Zoom out" title="Zoom out" onclick={() => zoomBy(1 / 1.2)}>
+      <Minus class="size-4" aria-hidden="true" />
+    </Button>
+    <Button variant="ghost" size="icon" class="size-8" aria-label="Zoom in" title="Zoom in" onclick={() => zoomBy(1.2)}>
+      <Plus class="size-4" aria-hidden="true" />
+    </Button>
+    <Button variant="ghost" size="icon" class="size-8" aria-label="Fit to width" title="Fit to width" onclick={() => (zoom = null)}>
+      <Maximize class="size-4" aria-hidden="true" />
+    </Button>
+  </div>
 
-<style>
-  .service-map {
-    min-height: 300px;
-  }
-</style>
+  <div class="flex max-h-[70vh] min-h-[320px] overflow-auto pt-12" bind:clientWidth={viewportWidth}>
+    <svg
+      bind:this={svg}
+      class="m-auto block shrink-0"
+      width={layout.width * scale}
+      height={layout.height * scale}
+      viewBox="0 0 {layout.width} {layout.height}"
+      role="group"
+      aria-label="Services and the calls between them"
+    >
+      <defs>
+        {#each [{ id: 'base', fill: 'fill-muted-foreground' }, { id: 'focus', fill: 'fill-primary' }] as marker (marker.id)}
+          <marker id="{uid}-{marker.id}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+            <path d="M0,0.5 L8,4 L0,7.5 z" class={marker.fill} />
+          </marker>
+        {/each}
+      </defs>
+
+      {#each layout.edges as { edge, path } (`${edge.source}\n${edge.target}\n${edge.type}`)}
+        {@const lit = focus !== null && touchesFocus(edge)}
+        <g data-map-edge opacity={focus === null ? 0.55 : lit ? 1 : 0.12}>
+          <title>{edgeLabel(edge)}</title>
+          <path
+            d={path}
+            fill="none"
+            class={lit ? 'stroke-primary' : 'stroke-muted-foreground'}
+            stroke-width={edgeWidth(edge.callCount)}
+            stroke-dasharray={edge.type === 'log_correlation' ? '5 4' : undefined}
+            marker-end="url(#{uid}-{lit ? 'focus' : 'base'})"
+          />
+        </g>
+      {/each}
+
+      {#each dependencies.nodes as node (node.name)}
+        {@const at = layout.nodes.get(node.name)}
+        {@const tone = toneOf(node.errorRate)}
+        {#if at}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <g
+            data-map-node={node.name}
+            transform="translate({at.x},{at.y})"
+            class="group cursor-pointer outline-none transition-opacity"
+            opacity={nearFocus && !nearFocus.has(node.name) ? 0.35 : 1}
+            role="button"
+            tabindex="0"
+            aria-label={nodeLabel(node).split('\n').join(', ')}
+            aria-pressed={selected === node.name}
+            onclick={() => onNodeClick?.(node.name)}
+            onkeydown={(event) => onKeydown(event, node.name)}
+            onmouseenter={() => (hovered = node.name)}
+            onmouseleave={() => (hovered = null)}
+            onfocus={() => (hovered = node.name)}
+            onblur={() => (hovered = null)}
+          >
+            <title>{nodeLabel(node)}</title>
+            <rect
+              data-map-card
+              width={MAP_NODE_WIDTH}
+              height={MAP_NODE_HEIGHT}
+              rx="8"
+              class="fill-card {selected === node.name || hovered === node.name ? 'stroke-primary' : 'stroke-muted-foreground/40'}"
+              stroke-width={selected === node.name ? 2 : 1}
+            />
+            <circle cx="16" cy="21" r="4" fill={tone.chart} />
+            <text x="28" y="25.5" class="fill-foreground text-[13px] font-medium">{shortName(node.name)}</text>
+            <text x="12" y="46" class="fill-muted-foreground text-[11px] tabular-nums">{shortCount(node.totalCalls, node.estimated)} calls</text>
+            <text
+              x="115"
+              y="46"
+              text-anchor="end"
+              class="text-[11px] tabular-nums {node.errorRate >= 0.01 ? `fill-current font-medium ${tone.text}` : 'fill-muted-foreground'}"
+            >{errorText(node)}</text>
+            <text x={MAP_NODE_WIDTH - 12} y="46" text-anchor="end" class="fill-muted-foreground text-[11px] tabular-nums">
+              {node.p95LatencyMs != null ? `p95 ${formatDuration(node.p95LatencyMs)}` : `avg ${formatDuration(node.avgLatencyMs)}`}
+            </text>
+          </g>
+        {/if}
+      {/each}
+
+      <!-- Counts stay on top of the lines and of the cards. -->
+      {#each layout.edges as { edge, labelX, labelY } (`${edge.source}\n${edge.target}\n${edge.type}`)}
+        {#if focus !== null ? touchesFocus(edge) : layout.edges.length <= MAX_LABELLED_EDGES}
+          {@const text = shortCount(edge.callCount, edge.estimated)}
+          {@const width = text.length * 6.5 + 10}
+          <g data-map-count class="pointer-events-none">
+            <rect x={labelX - width / 2} y={labelY - 9} {width} height="18" rx="4" class="fill-card stroke-border" />
+            <text x={labelX} y={labelY + 4} text-anchor="middle" class="fill-foreground text-[11px] tabular-nums">{text}</text>
+          </g>
+        {/if}
+      {/each}
+    </svg>
+  </div>
+</div>

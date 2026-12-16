@@ -1,19 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
-const handlers: Record<string, (p: unknown) => void> = {};
-const getDataURL = vi.fn(() => 'data:image/png;base64,AAA');
-
-vi.mock('echarts', () => ({
-  init: () => ({
-    setOption: vi.fn(),
-    resize: vi.fn(),
-    dispose: vi.fn(),
-    getDataURL,
-    on: (name: string, ...rest: unknown[]) => {
-      handlers[name] = rest[rest.length - 1] as (p: unknown) => void;
-    },
-  }),
-}));
 vi.mock('$app/environment', () => ({ browser: true }));
 
 vi.stubGlobal(
@@ -54,13 +40,8 @@ function props(overrides: Record<string, unknown> = {}) {
 }
 
 async function clickNode(name: string) {
-  handlers.click({ dataType: 'node', name });
-  await Promise.resolve();
+  await fireEvent.click([...document.querySelectorAll('[data-map-node]')].find((n) => n.getAttribute('data-map-node') === name)!);
 }
-
-beforeEach(() => {
-  for (const k of Object.keys(handlers)) delete handlers[k];
-});
 
 describe('ServiceMapPanel', () => {
   it('node click shows View logs, View errors and View operations', async () => {
@@ -103,13 +84,27 @@ describe('ServiceMapPanel', () => {
     expect(url.searchParams.get('q')).toContain('a&b');
   });
 
-  it('exports a PNG through the chart instance', async () => {
+  it('a second click on the service closes its panel', async () => {
     render(ServiceMapPanel, props());
+    await clickNode('db');
+    expect(await screen.findByText('Healthy')).toBeInTheDocument();
+    await clickNode('db');
+    expect(screen.queryByText('Healthy')).toBeNull();
+  });
+
+  it('exports the drawn map as a PNG', async () => {
+    const drawImage = vi.fn();
+    const sources: string[] = [];
+    vi.stubGlobal('Image', class { set src(v: string) { sources.push(v); } decode() { return Promise.resolve(); } });
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ fillRect: vi.fn(), drawImage } as never);
+    const toUrl = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,AAA');
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    render(ServiceMapPanel, props());
     await fireEvent.click(screen.getByRole('button', { name: 'Export PNG' }));
-    expect(getDataURL).toHaveBeenCalled();
-    expect(click).toHaveBeenCalled();
-    click.mockRestore();
+    await vi.waitFor(() => expect(click).toHaveBeenCalled());
+    expect(drawImage).toHaveBeenCalled();
+    expect(decodeURIComponent(sources[0])).toContain('checkout api');
+    for (const spy of [context, toUrl, click]) spy.mockRestore();
   });
 
   it('shows the empty state', () => {
