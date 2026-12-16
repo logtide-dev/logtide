@@ -6,8 +6,10 @@ import type { SpanAggregateBody } from '../../traces/span-service.js';
 export const MAX_SPAN_ATTRIBUTES_JSON_CHARS = 2000;
 /** Longest service, operation or status text and group value an MCP tool returns. */
 export const MAX_SPAN_TEXT_CHARS = 500;
-/** Keys listed in place of an oversized attributes object. */
+/** Keys listed at most in place of an oversized attributes object. */
 const MAX_TRUNCATED_KEYS = 100;
+/** Attributes, events and links one get_trace answer returns, as JSON text over all its spans. */
+export const MAX_TRACE_DETAIL_JSON_CHARS = 200_000;
 /** Events and links kept on a span of get_trace. */
 const MAX_SPAN_EVENTS = 20;
 
@@ -18,11 +20,25 @@ function text(v: string | null | undefined): string | null {
   return v.length > MAX_SPAN_TEXT_CHARS ? `${v.slice(0, MAX_SPAN_TEXT_CHARS)}...` : v;
 }
 
-/** The value as stored, or its key list when its JSON is over the limit. */
+/**
+ * The value as stored, or its first keys when its JSON is over the limit: as
+ * many as fit the same limit, `moreKeys` counting the ones left out.
+ */
 export function capJson(value: Record<string, unknown> | null): Record<string, unknown> | null {
   if (value === null || value === undefined) return null;
   if (JSON.stringify(value).length <= MAX_SPAN_ATTRIBUTES_JSON_CHARS) return value;
-  return { _truncated: true, keys: Object.keys(value).slice(0, MAX_TRUNCATED_KEYS).map((k) => text(k) as string) };
+  const all = Object.keys(value);
+  const keys: string[] = [];
+  // Room for the wrapper around the keys.
+  let left = MAX_SPAN_ATTRIBUTES_JSON_CHARS - 60;
+  for (const key of all.slice(0, MAX_TRUNCATED_KEYS)) {
+    const shown = text(key) as string;
+    left -= JSON.stringify(shown).length + 1;
+    if (left < 0) break;
+    keys.push(shown);
+  }
+  const moreKeys = all.length - keys.length;
+  return { _truncated: true, keys, ...(moreKeys > 0 ? { moreKeys } : {}) };
 }
 
 function capList(value: Array<Record<string, unknown>> | null): Array<Record<string, unknown>> | { _truncated: true; count: number } | null {
@@ -50,6 +66,8 @@ export interface ViewSpan {
   scope_version: string | null;
   events?: ReturnType<typeof capList>;
   links?: ReturnType<typeof capList>;
+  /** Set when attributes, events and links were left out (viewSpans). */
+  detailsOmitted?: true;
 }
 
 type SpanInput = Omit<SpanRecord, 'events' | 'links'> & Partial<Pick<SpanRecord, 'events' | 'links'>>;
@@ -85,6 +103,26 @@ export function viewSpan(s: SpanInput, opts: { detail?: boolean } = {}): ViewSpa
   return out;
 }
 
+/**
+ * The spans of get_trace with their details, up to MAX_TRACE_DETAIL_JSON_CHARS
+ * of details in all. From the span that passes it on, attributes, events and
+ * links are null and the span is flagged; `omitted` counts those spans.
+ */
+export function viewSpans(spans: SpanInput[]): { spans: ViewSpan[]; omitted: number } {
+  let used = 0;
+  let omitted = 0;
+  const out = spans.map((s) => {
+    const view = viewSpan(s, { detail: true });
+    if (used <= MAX_TRACE_DETAIL_JSON_CHARS) {
+      used += JSON.stringify([view.attributes, view.resource_attributes, view.events, view.links]).length;
+      if (used <= MAX_TRACE_DETAIL_JSON_CHARS) return view;
+    }
+    omitted++;
+    return { ...view, attributes: null, resource_attributes: null, events: null, links: null, detailsOmitted: true as const };
+  });
+  return { spans: out, omitted };
+}
+
 /** Aggregate groups of aggregate_spans: numbers as computed, group values shortened. */
 export function viewSpanAggregate(r: SpanAggregateBody) {
   return {
@@ -109,6 +147,8 @@ const MAX_SLOWEST_SELF = 10;
 const MAX_CRITICAL_PATH_SPANS = 50;
 
 export interface TraceSummary {
+  /** How many spans the summary was computed from. */
+  spansCovered: number;
   services: Array<{ service: string; selfMs: number; percent: number }>;
   errorSpans: ViewSpan[];
   slowestBySelfTime: Array<{ span_id: string; service: string; operation: string; selfMs: number; durationMs: number }>;
@@ -119,7 +159,7 @@ export interface TraceSummary {
 }
 
 /**
- * Where a trace spent its time, from the spans a tool returns: self time per
+ * Where a trace spent its time, from all its spans: self time per
  * service, the error spans, the spans with the most self time and the critical
  * path (the same analysis the trace page shows).
  */
@@ -159,6 +199,7 @@ export function summarizeTrace(spans: SpanRecord[]): TraceSummary {
   for (const ms of path.time.values()) totalMs += ms;
 
   return {
+    spansCovered: spans.length,
     services: serviceShares(roots, timings).map((s) => ({
       service: text(s.service) as string,
       selfMs: s.selfMs,

@@ -4,7 +4,7 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 import { build } from '../../../server.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { tracesService, type SpanRecord, type OperationRow } from '../../../modules/traces/service.js';
-import { summarizeTrace } from '../../../modules/mcp/views/traces.js';
+import { MAX_TRACE_DETAIL_JSON_CHARS, capJson, summarizeTrace, viewSpans } from '../../../modules/mcp/views/traces.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { truncateAllTables, createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
 
@@ -273,6 +273,68 @@ describe('MCP trace and span tools', () => {
       expect(r.data.summary.services.map((x: any) => x.service).sort()).toEqual(['a', 'b']);
       expect(r.data.summary.errorSpans).toHaveLength(1);
       expect(r.data.summary.criticalPath.totalMs).toBeGreaterThan(0);
+      expect(r.data.summary.spansCovered).toBe(2);
+    });
+
+    it('covers every span of the trace, not only the 500 returned', async () => {
+      const t = await trace({ durationMs: 10_000 });
+      const root = await span({ traceId: t.trace_id, serviceName: 'front', operationName: 'root', durationMs: 10_000 });
+      const at = new Date(now + 1);
+      await reservoir.ingestSpans(Array.from({ length: 599 }, (_, i) => ({
+        time: new Date(at.getTime() + i), startTime: new Date(at.getTime() + i), endTime: new Date(at.getTime() + i + 1), durationMs: 1,
+        traceId: t.trace_id, spanId: `c${i}`, parentSpanId: root.span_id, projectId: ctx.project.id, organizationId: ctx.organization.id,
+        serviceName: 'mid', operationName: 'step', statusCode: 'OK' as const,
+      })));
+      await span({
+        traceId: t.trace_id, spanId: 'late-error', parentSpanId: root.span_id, serviceName: 'late', operationName: 'fails',
+        startTime: new Date(now + 1000), durationMs: 8000, statusCode: 'ERROR',
+      });
+      const r = await call('get_trace', { traceId: t.trace_id, includeLogs: false });
+      expect(r.data.spans).toHaveLength(500);
+      expect(r.data).toMatchObject({ spanCount: 601, spansTruncated: true });
+      expect(r.data.spans.some((s: any) => s.span_id === 'late-error')).toBe(false);
+      const summary = r.data.summary;
+      expect(summary.spansCovered).toBe(601);
+      expect(summary.errorSpans.map((s: any) => s.span_id)).toEqual(['late-error']);
+      expect(summary.services[0]).toMatchObject({ service: 'late', selfMs: 8000 });
+      expect(summary.slowestBySelfTime[0]).toMatchObject({ span_id: 'late-error', selfMs: 8000 });
+      expect(summary.criticalPath.spans.map((s: any) => s.span_id)).toContain('late-error');
+    });
+
+    it('leaves out the details of the spans past the total budget, and says so', async () => {
+      const t = await trace({});
+      await reservoir.ingestSpans(Array.from({ length: 300 }, (_, i) => ({
+        time: new Date(now + i), startTime: new Date(now + i), endTime: new Date(now + i + 1), durationMs: 1,
+        traceId: t.trace_id, spanId: `b${String(i).padStart(3, '0')}`, projectId: ctx.project.id, organizationId: ctx.organization.id,
+        serviceName: 'a', operationName: 'op', attributes: { pad: 'x'.repeat(1800) },
+      })));
+      const r = await call('get_trace', { traceId: t.trace_id, includeLogs: false });
+      expect(r.data.spans).toHaveLength(300);
+      expect(r.data.spans[0].attributes.pad).toHaveLength(1800);
+      expect(r.data.spans[0]).not.toHaveProperty('detailsOmitted');
+      expect(r.data.spans[299]).toMatchObject({ span_id: 'b299', attributes: null, detailsOmitted: true });
+      const omitted = r.data.spans.filter((s: any) => s.detailsOmitted).length;
+      expect(r.data.spanDetailsOmitted).toBe(omitted);
+      expect(omitted).toBeGreaterThan(150);
+      expect(r.text.length).toBeLessThan(MAX_TRACE_DETAIL_JSON_CHARS + 300 * 600);
+    });
+  });
+
+  describe('view limits', () => {
+    it('the key list of an oversized object stays under the limit too', () => {
+      const big = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`${i}-${'k'.repeat(480)}`, i]));
+      const capped = capJson(big) as { _truncated: boolean; keys: string[]; moreKeys: number };
+      expect(JSON.stringify(capped).length).toBeLessThanOrEqual(2000);
+      expect(capped._truncated).toBe(true);
+      expect(capped.keys.length).toBeGreaterThan(0);
+      expect(capped.keys.length + capped.moreKeys).toBe(100);
+    });
+
+    it('viewSpans keeps every detail under the budget', () => {
+      const s = { span_id: 'a', trace_id: 't', service_name: 's', operation_name: 'o', duration_ms: 1, attributes: { k: 'v' } } as unknown as SpanRecord;
+      const r = viewSpans([s, s]);
+      expect(r.omitted).toBe(0);
+      expect(r.spans.map((x) => x.attributes)).toEqual([{ k: 'v' }, { k: 'v' }]);
     });
   });
 
@@ -299,6 +361,43 @@ describe('MCP trace and span tools', () => {
 
       const byOp = await call('find_slow_traces', { operation: 'job' });
       expect(byOp.data.slowestTraces).toHaveLength(1);
+    });
+
+    it('finds a slow operation that is called rarely', async () => {
+      for (let i = 0; i < 25; i++) {
+        for (let j = 0; j < 2; j++) await span({ serviceName: 'api', operationName: `busy ${i}`, kind: 'SERVER', durationMs: 5 });
+      }
+      await span({ serviceName: 'api', operationName: 'monthly report', kind: 'SERVER', durationMs: 9000 });
+      const r = await call('find_slow_traces', { service: 'api' });
+      expect(r.data.operations).toHaveLength(20);
+      expect(r.data.operations[0]).toMatchObject({ service: 'api', operation: 'monthly report', count: 1, p95Ms: 9000 });
+    });
+
+    it('works for a service that is only called by others, and for client spans', async () => {
+      for (const [d, total] of [[300, 1000], [800, 900]]) {
+        const t = await trace({ durationMs: total, serviceName: 'web', rootServiceName: 'web' });
+        const root = await span({ traceId: t.trace_id, serviceName: 'web', operationName: 'GET /', kind: 'SERVER', durationMs: total });
+        await span({ traceId: t.trace_id, parentSpanId: root.span_id, serviceName: 'db', operationName: 'SELECT', kind: 'CLIENT', durationMs: d });
+        await span({ traceId: t.trace_id, parentSpanId: root.span_id, serviceName: 'db', operationName: 'SELECT', kind: 'CLIENT', durationMs: d - 100 });
+      }
+      for (const args of [{ service: 'db' }, { operation: 'SELECT' }]) {
+        const r = await call('find_slow_traces', args);
+        expect(r.data.operations).toHaveLength(1);
+        expect(r.data.operations[0]).toMatchObject({ service: 'db', operation: 'SELECT', count: 4 });
+        // One row per trace, ranked by its matching span and not by the trace.
+        expect(r.data.slowestTraces.map((t: any) => [t.duration_ms, t.matchedSpan.duration_ms, t.matchedSpan.service_name])).toEqual([
+          [900, 800, 'db'],
+          [1000, 300, 'db'],
+        ]);
+        expect(r.data.slowestTraces[0].trace_id).toBe(r.data.slowestTraces[0].matchedSpan.trace_id);
+      }
+    });
+
+    it('still names the trace when its summary is not stored yet', async () => {
+      const s = await span({ serviceName: 'lonely', operationName: 'x', durationMs: 50 });
+      const r = await call('find_slow_traces', { service: 'lonely' });
+      expect(r.data.slowestTraces).toHaveLength(1);
+      expect(r.data.slowestTraces[0]).toMatchObject({ trace_id: s.trace_id, matchedSpan: { duration_ms: 50 } });
     });
 
     it('refuses a 32 day window', async () => {
@@ -335,7 +434,9 @@ describe('MCP trace and span tools', () => {
       expect(x.p95Ms.percent).toBe(50);
       const win = r.data.current;
       expect(new Date(win.to).getTime() - new Date(win.from).getTime()).toBe(HOUR);
-      expect(r.data.baseline.to).toBe(win.from);
+      // Both ends are inclusive: the baseline stops 1 ms before the current window.
+      expect(new Date(r.data.baseline.to).getTime()).toBe(new Date(win.from).getTime() - 1);
+      expect(r.data.truncated).toBe(false);
       expect(new Date(r.data.baseline.to).getTime() - new Date(r.data.baseline.from).getTime()).toBe(HOUR);
     });
 
@@ -358,6 +459,23 @@ describe('MCP trace and span tools', () => {
       stubWindows(many, []);
       const r = await call('compare_periods', {});
       expect(r.data.rows).toHaveLength(50);
+    });
+
+    it('a span on the boundary counts once', async () => {
+      const boundary = new Date(now - 10 * 60_000);
+      await span({ serviceName: 'edge', operationName: 'op', kind: 'SERVER', startTime: boundary });
+      const r = await call('compare_periods', { service: 'edge', currentFrom: boundary.toISOString(), currentTo: new Date(now).toISOString() });
+      expect(r.data.rows).toHaveLength(1);
+      expect(r.data.rows[0].count).toMatchObject({ baseline: null, current: 1 });
+    });
+
+    it('says when a window has more operations than were read', async () => {
+      const many = Array.from({ length: 200 }, (_, i) => row('api', `op${i}`, 1000 - i));
+      stubWindows([row('api', 'op0', 5)], many);
+      expect((await call('compare_periods', {})).data.truncated).toBe(true);
+      vi.restoreAllMocks();
+      stubWindows(many.slice(1), many.slice(1));
+      expect((await call('compare_periods', {})).data.truncated).toBe(false);
     });
 
     it('refuses windows over 31 days and reversed windows', async () => {

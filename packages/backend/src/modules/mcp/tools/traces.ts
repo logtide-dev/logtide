@@ -10,15 +10,16 @@ import { parseAttrFilters } from '../../traces/attr-filters.js';
 import { SPAN_KINDS, SPAN_ORDER_BY, SPAN_STATUSES, parseGroupByParams } from '../../traces/span-params.js';
 import { spansService } from '../../traces/span-service.js';
 import { comparePeriods } from '../views/compare.js';
-import { summarizeTrace, viewSpan, viewSpanAggregate } from '../views/traces.js';
+import { summarizeTrace, viewSpan, viewSpanAggregate, viewSpans } from '../views/traces.js';
 import { fromArg, projectIdArg, resolveTimeRange, toArg } from './logs.js';
 
 /** Most spans get_trace returns; the rest are reported through spanCount and spansTruncated. */
 export const MAX_TRACE_SPANS = 500;
 
-/** Operations find_slow_traces returns, and traces it ranks. */
+/** Operations and traces find_slow_traces returns, and the slowest spans it picks the traces from. */
 const MAX_SLOW_OPERATIONS = 20;
 const SLOWEST_TRACES = 5;
+const SLOWEST_SPANS_READ = 100;
 /** Operations read per window by compare_periods (the busiest 50 rows are kept after the join). */
 const COMPARE_OPERATIONS_READ = 200;
 
@@ -108,7 +109,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     'get_trace',
     {
       description:
-        'Get one trace with its spans (durations in milliseconds). At most 500 spans are returned: spanCount is the total and spansTruncated tells whether some were left out. When includeLogs is true and the credential may read logs, ' +
+        'Get one trace with its spans (durations in milliseconds). At most 500 spans are returned: spanCount is the total and spansTruncated tells whether some were left out. ' +
+        'The summary covers all spans of the trace (spansCovered), returned or not. In a large trace the later spans come without attributes, events and links (detailsOmitted, counted by spanDetailsOmitted). When includeLogs is true and the credential may read logs, ' +
         'the logs carrying the trace id are included under "logs" (long messages shortened).',
       inputSchema: {
         projectId: projectIdArg,
@@ -128,12 +130,14 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
           const trace = await tracesService.getTrace(args.traceId, project.id);
           if (!trace) throw new McpToolError('Trace not found');
           const spans = await tracesService.getTraceSpans(args.traceId, project.id);
+          const view = viewSpans(spans.slice(0, MAX_TRACE_SPANS));
           const out: Record<string, unknown> = {
             trace,
-            spans: spans.slice(0, MAX_TRACE_SPANS).map((sp) => viewSpan(sp, { detail: true })),
-            summary: summarizeTrace(spans.slice(0, MAX_TRACE_SPANS)),
+            spans: view.spans,
+            summary: summarizeTrace(spans),
             spanCount: spans.length,
             spansTruncated: spans.length > MAX_TRACE_SPANS,
+            spanDetailsOmitted: view.omitted,
           };
           if (args.includeLogs && ctx.scopes.has('logs')) {
             const logs = await queryService.getLogsByTraceId(project.id, args.traceId);
@@ -254,8 +258,9 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     'find_slow_traces',
     {
       description:
-        'Find what is slow for a service or an operation (at least one is required): its operations with count, error rate and p50, p95, p99 in milliseconds (at most 20, slowest p95 first), ' +
-        'and its 5 slowest traces. Without from/to the last 1 hour is used; a range cannot exceed 31 days. Use get_trace on a returned trace_id.',
+        'Find what is slow for a service or an operation (at least one is required), over all its spans, also those called by other services: ' +
+        'its operations with count, error rate and p50, p95, p99 in milliseconds (the 20 with the slowest p95, slowest first), ' +
+        'and up to 5 traces, ranked by their slowest matching span (matchedSpan, picked from the 100 slowest spans) and not by the length of the trace. Without from/to the last 1 hour is used; a range cannot exceed 31 days. Use get_trace on a returned trace_id.',
       inputSchema: {
         projectId: projectIdArg,
         service: z.string().min(1).max(500).optional().describe('Service name.'),
@@ -273,28 +278,40 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         const range = resolveTimeRange(args.from, args.to);
         return inProject(base, project, () =>
           asToolError(async () => {
-            const [operations, slowest] = await Promise.all([
-              tracesService.getOperations({
-                projectId: project.id,
-                service: args.service,
-                operation: args.operation,
-                from: range.from,
-                to: range.to,
+            const scope = {
+              projectId: project.id,
+              service: args.service,
+              operation: args.operation,
+              from: range.from,
+              to: range.to,
+            };
+            const [grouped, slowest] = await Promise.all([
+              spansService.aggregate({
+                ...scope,
+                groupBy: [{ field: 'service' }, { field: 'operation' }],
+                orderBy: 'p95Ms',
                 limit: MAX_SLOW_OPERATIONS,
               }),
-              tracesService.listTraces({
-                projectId: project.id,
-                service: args.service,
-                operation: args.operation,
-                from: range.from,
-                to: range.to,
-                sortBy: 'duration',
-                sortOrder: 'desc',
-                limit: SLOWEST_TRACES,
-                offset: 0,
-              }),
+              spansService.search({ ...scope, sortBy: 'duration', sortOrder: 'desc', limit: SLOWEST_SPANS_READ, offset: 0 }),
             ]);
-            return { operations: operations.slice(0, MAX_SLOW_OPERATIONS), slowestTraces: slowest.traces };
+            const operations = viewSpanAggregate(grouped).groups.map(({ values: [service, operation], ...measures }) => ({
+              service,
+              operation,
+              ...measures,
+            }));
+            // Slowest first, so the first span of a trace is its slowest match.
+            const slowestOf = new Map<string, (typeof slowest.spans)[number]>();
+            for (const sp of slowest.spans) {
+              if (slowestOf.size === SLOWEST_TRACES) break;
+              if (!slowestOf.has(sp.trace_id)) slowestOf.set(sp.trace_id, sp);
+            }
+            const slowestTraces = [];
+            for (const [traceId, sp] of slowestOf) {
+              // The summary of a trace can be stored some seconds after its spans.
+              const trace = await tracesService.getTrace(traceId, project.id);
+              slowestTraces.push({ ...(trace ?? { trace_id: traceId }), matchedSpan: viewSpan(sp) });
+            }
+            return { operations, slowestTraces };
           }),
         );
       }),
@@ -305,7 +322,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'Compare the operations of a project between two windows: count, error rate (a fraction), p50 and p95 in milliseconds, each with baseline, current, absolute and percent change (percent is null without a baseline or when it is 0). ' +
-        'The current window defaults to the last 1 hour and the baseline to the window of the same length right before it. Each window is at most 31 days. At most 50 rows, the busiest first.',
+        'The current window defaults to the last 1 hour and the baseline to the window of the same length right before it. Each window is at most 31 days. At most 50 rows, the busiest first. ' +
+        'Only the 200 busiest operations of each window are compared: when truncated is true, an operation missing on one side may just be outside them.',
       inputSchema: {
         projectId: projectIdArg,
         service: z.string().min(1).max(500).optional().describe('Only operations of this service.'),
@@ -313,7 +331,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         currentFrom: isoDate.optional().describe('Start of the current window, ISO 8601. Defaults to 1 hour before currentTo.'),
         currentTo: isoDate.optional().describe('End of the current window, ISO 8601. Defaults to now.'),
         baselineFrom: isoDate.optional().describe('Start of the baseline window, ISO 8601. Defaults to one current window length before baselineTo.'),
-        baselineTo: isoDate.optional().describe('End of the baseline window, ISO 8601. Defaults to the start of the current window.'),
+        baselineTo: isoDate.optional().describe('End of the baseline window, ISO 8601. Defaults to 1 ms before the start of the current window (both ends are inclusive).'),
       },
       annotations: { readOnlyHint: true },
     },
@@ -323,7 +341,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         const project = pickProject(ctx, args.projectId);
         const current = resolveTimeRange(args.currentFrom, args.currentTo);
         const length = current.to.getTime() - current.from.getTime();
-        const baselineTo = args.baselineTo ? new Date(args.baselineTo) : current.from;
+        const baselineTo = args.baselineTo ? new Date(args.baselineTo) : new Date(current.from.getTime() - 1);
         const baselineFrom = args.baselineFrom ? new Date(args.baselineFrom) : new Date(baselineTo.getTime() - length);
         if (baselineFrom.getTime() > baselineTo.getTime()) throw new McpToolError('baselineFrom must be before baselineTo');
         if (baselineTo.getTime() - baselineFrom.getTime() > MAX_RANGE_MS) {
@@ -342,7 +360,10 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
                 limit: COMPARE_OPERATIONS_READ,
               });
             const [cur, bas] = await Promise.all([read(current), read(baseline)]);
-            return comparePeriods(cur, bas, current, baseline);
+            return {
+              ...comparePeriods(cur, bas, current, baseline),
+              truncated: cur.length >= COMPARE_OPERATIONS_READ || bas.length >= COMPARE_OPERATIONS_READ,
+            };
           }),
         );
       }),
