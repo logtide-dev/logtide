@@ -27,13 +27,17 @@ export function createAnalyzeState(input: AnalyzeStateInput) {
       input.patch(mode === 'view' ? { ...patch, spansOpen: true } : patch);
     },
 
-    /** The durations of a heatmap drag. The caller sets the time range, which is scope and not a filter. */
-    applyHeatmap(sel: HeatmapSelection): void {
-      input.patch({
+    /**
+     * The filters of a heatmap drag, for one navigation together with the time range (which is scope, not a
+     * filter). With the errors view on, the drag opens the error spans it plotted.
+     */
+    heatmapPatch(sel: HeatmapSelection, errorsOnly = false): Partial<TraceUrlFilters> {
+      return {
         minDuration: sel.minMs ?? undefined,
         maxDuration: sel.maxMs ?? undefined,
         spansOpen: true,
-      });
+        ...(errorsOnly ? { status: 'errors' as const } : {}),
+      };
     },
   };
 }

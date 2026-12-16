@@ -7,6 +7,13 @@ import {
   type SpanListItem,
 } from '$lib/api/traces';
 
+/** What a slot's data was asked for: a chart must be drawn on the range (and bucket size) it was answered for. */
+export interface SlotMeta {
+  projectId: string;
+  from: Date;
+  to: Date;
+}
+
 /** One area of the Analyze tab: its own data, error and request guard. */
 export interface Slot<T> {
   readonly data: T | null;
@@ -15,10 +22,12 @@ export interface Slot<T> {
   readonly timedOut: boolean;
   /** Signature of the request whose answer (or failure) the slot holds. */
   readonly signature: string | null;
+  /** The project and range the data in `data` was asked for. */
+  readonly meta: SlotMeta | null;
   /** Fetch unless the slot already holds, or is loading, this signature. */
-  ensure(signature: string, fetcher: () => Promise<T>): void;
+  ensure(signature: string, fetcher: () => Promise<T>, meta: SlotMeta): void;
   /** Fetch again whatever the signature is (the retry button). */
-  reload(signature: string, fetcher: () => Promise<T>): void;
+  reload(signature: string, fetcher: () => Promise<T>, meta: SlotMeta): void;
 }
 
 function createSlot<T>(): Slot<T> {
@@ -27,9 +36,10 @@ function createSlot<T>(): Slot<T> {
   let error = $state<string | null>(null);
   let timedOut = $state(false);
   let signature = $state<string | null>(null);
+  let meta = $state.raw<SlotMeta | null>(null);
   const guard = createLatest();
 
-  function run(next: string, fetcher: () => Promise<T>) {
+  function run(next: string, fetcher: () => Promise<T>, asked: SlotMeta) {
     signature = next;
     const current = guard.begin();
     loading = true;
@@ -39,11 +49,13 @@ function createSlot<T>(): Slot<T> {
       (result) => {
         if (!current()) return;
         data = result;
+        meta = asked;
         loading = false;
       },
       (e: unknown) => {
         if (!current()) return;
         data = null;
+        meta = null;
         loading = false;
         error = e instanceof Error && e.message ? e.message : 'The request failed';
         timedOut = (e as { timedOut?: boolean } | null)?.timedOut === true;
@@ -57,9 +69,10 @@ function createSlot<T>(): Slot<T> {
     get error() { return error; },
     get timedOut() { return timedOut; },
     get signature() { return signature; },
-    ensure(next, fetcher) {
+    get meta() { return meta; },
+    ensure(next, fetcher, asked) {
       if (signature === next) return;
-      run(next, fetcher);
+      run(next, fetcher, asked);
     },
     reload: run,
   };

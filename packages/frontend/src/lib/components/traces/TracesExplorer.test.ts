@@ -1569,7 +1569,8 @@ describe('TracesExplorer analyze tab', () => {
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     await settle();
     clearCalls();
-    for (const id of ['traces:focus', 'traces:next', 'traces:errors', 'traces:facets', 'traces:refresh', 'traces:open', 'traces:peek']) {
+    // (Refresh is the exception: it works on Analyze too.)
+    for (const id of ['traces:focus', 'traces:next', 'traces:errors', 'traces:facets', 'traces:open', 'traces:peek']) {
       action(id);
     }
     await settle();
@@ -1704,5 +1705,136 @@ describe('TracesExplorer compare selection', () => {
     render(TracesExplorer);
     await waitFor(() => expect(document.querySelector('[data-trace-link]')).not.toBeNull());
     expect(document.querySelector('[data-select-box]')).toBeNull();
+  });
+});
+
+describe('TracesExplorer analyze: final fix wave', () => {
+  const heatmapChart = () => charts.find((c) => c.el.getAttribute('data-testid') === 'span-heatmap');
+  const traceCalls = () => ({
+    list: api.getTraces.mock.calls.length,
+    stats: api.getStats.mock.calls.length,
+    ops: api.getOperations.mock.calls.length,
+  });
+
+  it('I3: loads no trace list, stats or operations while on Analyze', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(traceCalls()).toEqual({ list: 0, stats: 0, ops: 0 });
+  });
+
+  it('I3: filter, sort and page changes on Analyze do not reload them, and coming back loads only what is stale', async () => {
+    setPageUrl('?project=p1&range=24h');
+    render(TracesExplorer);
+    await loaded();
+    await settle();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    clearCalls();
+    const input = screen.getByLabelText('Attribute filter');
+    await fireEvent.input(input, { target: { value: 'http.route:/x' } });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(lastGotoUrl().searchParams.get('attr')).toBe('http.route:/x'));
+    await settle();
+    expect(traceCalls()).toEqual({ list: 0, stats: 0, ops: 0 });
+    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    await waitFor(() => expect(api.getTraces).toHaveBeenCalledTimes(1));
+    expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ attr: 'http.route:/x' }));
+    await settle();
+    expect(api.getStats).not.toHaveBeenCalled();
+    expect(api.getOperations).not.toHaveBeenCalled();
+  });
+
+  describe('I4: one navigation for a drag', () => {
+    const cells = [{ time: new Date(Date.now() - 3600_000).toISOString(), bucket: 3, count: 10, errorCount: 1 }];
+    beforeEach(() => {
+      api.getSpanHeatmap.mockResolvedValue({ bounds, cells, bucketSeconds: 300 });
+    });
+
+    it('carries range, durations, page 1 and spans open together, and asks for the heatmap once more', async () => {
+      setPageUrl('?project=p1&range=24h&tab=analyze&viz=heatmap&spans=1&page=3');
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const impl = vi.mocked(goto).getMockImplementation()!;
+      vi.mocked(goto).mockImplementation(async (url: any, opts: any) => {
+        await gate;
+        return impl(url, opts);
+      });
+      render(TracesExplorer);
+      await waitFor(() => expect(api.getSpanHeatmap).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(heatmapChart()?.handlers.brushSelected).toBeTypeOf('function'));
+      heatmapChart()!.handlers.brushSelected({ batch: [{ areas: [{ coordRange: [[1, 2], [3, 5]] }] }] });
+      await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledTimes(1));
+      await settle();
+      // While the navigation is pending nothing else navigates and nothing is requested.
+      expect(vi.mocked(goto)).toHaveBeenCalledTimes(1);
+      expect(api.getSpanHeatmap).toHaveBeenCalledTimes(1);
+      const url = new URL(String(vi.mocked(goto).mock.calls[0][0]), 'http://localhost');
+      expect(url.searchParams.has('from') && url.searchParams.has('to')).toBe(true);
+      expect(url.searchParams.has('range')).toBe(false);
+      expect(url.searchParams.get('minDuration')).not.toBeNull();
+      expect(url.searchParams.get('spans')).toBe('1');
+      expect(url.searchParams.has('page')).toBe(false);
+      release();
+      await waitFor(() => expect(api.getSpanHeatmap).toHaveBeenCalledTimes(2));
+      await settle();
+      expect(api.getSpanHeatmap).toHaveBeenCalledTimes(2);
+      expect(api.getSpanHeatmap.mock.calls[1][0].minDurationMs).toBeDefined();
+      vi.mocked(goto).mockImplementation(impl);
+    });
+
+    it('"Use the last N days" navigates once with the narrowed range and leaves nothing pending', async () => {
+      setPageUrl('?project=p1&range=30d&tab=analyze&viz=table&gb=attr:http.route');
+      render(TracesExplorer);
+      await fireEvent.click(await screen.findByRole('button', { name: /last 7 days/i }));
+      await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledTimes(1));
+      const url = lastGotoUrl();
+      expect(url.searchParams.has('from')).toBe(true);
+      await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+      // A later filter change does not bring a stale range back.
+      scopeStore.setRange({ kind: 'preset', preset: '1h' });
+      setPageUrl('?project=p1&range=1h&tab=analyze&viz=table&gb=attr:http.route');
+      vi.mocked(goto).mockClear();
+      const input = screen.getByLabelText('Attribute filter');
+      await fireEvent.input(input, { target: { value: 'a:b' } });
+      await fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalled());
+      expect(lastGotoUrl().searchParams.get('range')).toBe('1h');
+      expect(lastGotoUrl().searchParams.has('from')).toBe(false);
+    });
+  });
+
+  it('I10: Refresh and r recompute a relative range and reload the analysis', async () => {
+    setPageUrl('?project=p1&range=1h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
+    const first = api.aggregateSpans.mock.calls[0][0];
+    await new Promise((r) => setTimeout(r, 15));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(2));
+    expect(Date.parse(api.aggregateSpans.mock.calls[1][0].to)).toBeGreaterThan(Date.parse(first.to));
+    await new Promise((r) => setTimeout(r, 15));
+    action('traces:refresh');
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(3));
+    expect(traceCalls()).toEqual({ list: 0, stats: 0, ops: 0 });
+  });
+
+  it('I5: a status group opens exactly that status, and leaving Analyze drops it', async () => {
+    api.aggregateSpans.mockResolvedValue({
+      groups: [{ values: ['UNSET'], count: 9, errorCount: 0, errorRate: 0, avgMs: 1, p50Ms: 1, p95Ms: 1, p99Ms: 1, sumMs: 9 }],
+      totalGroups: 1,
+      percentiles: 'exact',
+      bucketSeconds: 3600,
+    });
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=status');
+    render(TracesExplorer);
+    await fireEvent.click(await screen.findByRole('button', { name: /View spans of UNSET/ }));
+    await waitFor(() => expect(lastGotoUrl().searchParams.getAll('spanStatus')).toEqual(['UNSET']));
+    await waitFor(() => expect(api.searchSpans).toHaveBeenCalled());
+    expect(api.searchSpans.mock.calls.at(-1)![0].status).toEqual(['UNSET']);
+    expect(screen.getByText('Span status: UNSET')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    await waitFor(() => expect(lastGotoUrl().searchParams.has('spanStatus')).toBe(false));
   });
 });

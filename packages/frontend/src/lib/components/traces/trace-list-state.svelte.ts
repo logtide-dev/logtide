@@ -58,7 +58,9 @@ export function createTraceListState(input: TraceListStateInput) {
     const keys = Object.keys(next);
     const isStepPage = keys.length === 1 && keys[0] === 'page' && next.page === pendingStep?.page;
     if (!isStepPage) pendingStep = null;
-    const withPage = 'page' in next ? next : { ...next, page: 1 };
+    // A coarse status replaces an exact span status of Analyze, so the two never disagree.
+    const base = 'status' in next && !('spanStatuses' in next) ? { ...next, spanStatuses: [] } : next;
+    const withPage = 'page' in base ? base : { ...base, page: 1 };
     input.navigate(writeTraceFilters(input.url(), withPage));
   }
 

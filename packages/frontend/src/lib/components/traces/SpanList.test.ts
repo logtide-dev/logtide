@@ -258,3 +258,21 @@ describe('SpanList on phones', () => {
     await waitFor(() => expect(screen.getByText('1.23s')).toBeInTheDocument());
   });
 });
+
+describe('SpanList sort (M11)', () => {
+  it('turns Start and Duration into sort buttons that show the active sort', async () => {
+    const p = props({ sortBy: 'duration', sortOrder: 'desc', onSort: vi.fn() });
+    render(SpanList, p);
+    expect(screen.getByRole('columnheader', { name: /Duration/ })).toHaveAttribute('aria-sort', 'descending');
+    expect(screen.getByRole('columnheader', { name: /Start/ })).toHaveAttribute('aria-sort', 'none');
+    await fireEvent.click(screen.getByRole('button', { name: /^Duration/ }));
+    expect(p.onSort).toHaveBeenCalledWith('duration', 'asc');
+    await fireEvent.click(screen.getByRole('button', { name: /^Start/ }));
+    expect(p.onSort).toHaveBeenCalledWith('start_time', 'desc');
+  });
+
+  it('keeps plain headers without onSort', () => {
+    render(SpanList, props());
+    expect(screen.queryByRole('button', { name: /^Duration/ })).toBeNull();
+  });
+});

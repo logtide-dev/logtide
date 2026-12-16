@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -33,6 +35,10 @@
     focusedId?: string | null;
     /** Project of the spans, for the full page links. */
     projectId: string;
+    /** The sort of the list; with `onSort` the Start and Duration headers become sort buttons. */
+    sortBy?: 'start_time' | 'duration';
+    sortOrder?: 'asc' | 'desc';
+    onSort?: (sortBy: 'start_time' | 'duration', sortOrder: 'asc' | 'desc') => void;
     onPageChange: (page: number) => void;
     /** A plain click or Enter on a row: the page opens the trace peek on that span. */
     onOpen: (span: SpanListItem) => void;
@@ -51,6 +57,9 @@
     serviceOrder,
     focusedId = null,
     projectId,
+    sortBy = 'start_time',
+    sortOrder = 'desc',
+    onSort,
     onPageChange,
     onOpen,
     onFocus,
@@ -192,6 +201,25 @@
   </span>
 {/snippet}
 
+{#snippet sortable(column: 'start_time' | 'duration', label: string, align: string)}
+  <div role="columnheader" aria-sort={onSort ? (column === sortBy ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none') : undefined} class={align}>
+    {#if onSort}
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onclick={() => onSort(column, column === sortBy ? (sortOrder === 'desc' ? 'asc' : 'desc') : 'desc')}
+      >
+        {label}
+        {#if column === sortBy}
+          {#if sortOrder === 'asc'}<ArrowUp class="size-3" aria-hidden="true" />{:else}<ArrowDown class="size-3" aria-hidden="true" />{/if}
+        {/if}
+      </button>
+    {:else}
+      {label}
+    {/if}
+  </div>
+{/snippet}
+
 {#if error}
   {#if timedOut}
     <AnalyzeError message={error} {timedOut} {onRetry} />
@@ -252,10 +280,10 @@
             role="row"
             class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground"
           >
-            <div role="columnheader">Start</div>
+            {@render sortable('start_time', 'Start', '')}
             <div role="columnheader">Service</div>
             <div role="columnheader">Operation</div>
-            <div role="columnheader" class="text-right">Duration</div>
+            {@render sortable('duration', 'Duration', 'text-right')}
             <div role="columnheader">Status</div>
           </div>
           <div role="rowgroup" class={loading && spans.length > 0 ? 'opacity-60 transition-opacity' : ''}>

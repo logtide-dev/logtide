@@ -66,6 +66,7 @@
     type FilterChip,
     type PageSize,
     type TraceTab,
+    type TraceUrlFilters,
   } from '$lib/utils/trace-filters';
   import { createLatest } from '$lib/utils/latest';
   import { compareUrl, traceDetailUrl } from '$lib/utils/trace-links';
@@ -131,16 +132,39 @@
   // same navigation as the filters it goes with, or the bar would restore the old range.
   let pendingRange: TimeRangeValue | null = null;
 
+  // The navigation in flight, so a range change can wait for its URL before the loaders look at the page again.
+  let lastNavigation: Promise<unknown> = Promise.resolve();
+
   function navigate(url: URL) {
     const next = pendingRange ? writeScopeToUrl(url, { range: pendingRange }) : url;
     pendingRange = null;
-    goto(next, { replaceState: true, keepFocus: true, noScroll: true });
+    lastNavigation = Promise.resolve(goto(next, { replaceState: true, keepFocus: true, noScroll: true }));
   }
 
   function setRange(range: TimeRangeValue) {
     pendingRange = range;
     scopeStore.setRange(range);
   }
+
+  // A new range and the filters that go with it are ONE navigation. Until its URL has landed the loaders and the
+  // scope effect stand still, so nothing asks for the new range with the old filters (or resets the page from
+  // the old URL and drops the drag), and the pending range cannot outlive the navigation.
+  let rangeNavigating = $state(false);
+
+  async function applyRange(range: TimeRangeValue, patch: Partial<TraceUrlFilters>) {
+    rangeNavigating = true;
+    try {
+      setRange(range);
+      list.patch({ ...patch, page: 1 });
+      await lastNavigation;
+    } finally {
+      pendingRange = null;
+      rangeNavigating = false;
+    }
+  }
+
+  // Bumped by a refresh: a relative range is resolved again, and the Analyze signatures carry it.
+  let refreshTick = $state(0);
 
   let traces = $state<TraceRecord[]>([]);
   let totalTraces = $state(0);
@@ -156,7 +180,10 @@
   const filters = $derived(list.filters);
   const projectId = $derived($scopeStore.projectIds[0] ?? null);
   const rangeKey = $derived(JSON.stringify($scopeStore.range));
-  const mapRange = $derived(resolveRange($scopeStore.range));
+  const mapRange = $derived.by(() => {
+    void refreshTick;
+    return resolveRange($scopeStore.range);
+  });
   const attrCheck = $derived(validateAttr(filters.attr));
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
@@ -529,6 +556,8 @@
   let listWasLive = false;
   $effect(() => {
     const signature = listSignature;
+    // Analyze has its own queries; coming back catches up through due().
+    if (isAnalyzeTab || rangeNavigating) return;
     if (liveTail) {
       listWasLive = true;
       return;
@@ -543,7 +572,7 @@
 
   $effect(() => {
     const signature = facetsSignature;
-    if (!isTracesTab) return;
+    if (!isTracesTab || rangeNavigating) return;
     untrack(() => {
       if (due('facets', signature)) loadFacets();
     });
@@ -551,7 +580,7 @@
 
   $effect(() => {
     const signature = volumeSignature;
-    if (!isTracesTab) return;
+    if (!isTracesTab || rangeNavigating) return;
     untrack(() => {
       if (due('volume', signature)) loadVolume();
     });
@@ -559,7 +588,7 @@
 
   $effect(() => {
     const signature = histogramSignature;
-    if (!isTracesTab) return;
+    if (!isTracesTab || rangeNavigating) return;
     untrack(() => {
       if (due('histogram', signature)) loadHistogram();
     });
@@ -567,6 +596,7 @@
 
   $effect(() => {
     const signature = statsSignature;
+    if (isAnalyzeTab || rangeNavigating) return;
     untrack(() => {
       if (due('stats', signature)) loadStats();
     });
@@ -574,6 +604,7 @@
 
   $effect(() => {
     const signature = operationsSignature;
+    if (isAnalyzeTab || rangeNavigating) return;
     untrack(() => {
       if (due('operations', signature)) loadOperations();
     });
@@ -581,7 +612,7 @@
 
   $effect(() => {
     const signature = mapSignature;
-    if (filters.tab !== 'map') return;
+    if (filters.tab !== 'map' || rangeNavigating) return;
     untrack(() => {
       if (due('map', signature)) loadMap();
     });
@@ -614,9 +645,11 @@
     lastScope = now;
     // The first project resolution (null to a project) is not a user switch.
     if (!before || !before.project) return;
+    // A range applied together with its filters (one navigation) already sets page 1.
+    if (untrack(() => rangeNavigating)) return;
     untrack(() => {
       if (before.project !== now.project) {
-        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId) {
+        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId || filters.spanStatuses.length > 0) {
           list.patch({
             services: [],
             opService: undefined,
@@ -625,6 +658,7 @@
             attr: undefined,
             peek: undefined,
             spanId: undefined,
+            spanStatuses: [],
           });
         }
       } else if (filters.page !== 1) {
@@ -926,8 +960,7 @@
 
   function onBrushTime(range: { from: Date; to: Date } | null) {
     if (!range) return;
-    setRange({ kind: 'custom', from: range.from.toISOString(), to: range.to.toISOString() });
-    list.patch({ page: 1 });
+    void applyRange({ kind: 'custom', from: range.from.toISOString(), to: range.to.toISOString() }, {});
   }
 
   function onClearChip(chip: FilterChip) {
@@ -950,7 +983,9 @@
   function setTab(tab: TraceTab) {
     // The scope of the Operations tab belongs to that tab only, and the page number of the traces list is not the span list's.
     const page = tab === 'analyze' || isAnalyzeTab ? 1 : filters.page;
-    list.patch(tab === 'operations' ? { tab, page } : { tab, page, opService: undefined });
+    // An exact span status belongs to Analyze: the other tabs would carry a filter they neither apply nor show.
+    const dropSpan = tab === 'analyze' ? {} : { spanStatuses: [] };
+    list.patch(tab === 'operations' ? { tab, page, ...dropSpan } : { tab, page, opService: undefined, ...dropSpan });
   }
 
   function onExpand(section: 'services' | 'operations', value: boolean) {
@@ -969,6 +1004,7 @@
   }
 
   function refreshAll() {
+    refreshTick += 1;
     requested.list = listSignature;
     requested.stats = statsSignature;
     requested.operations = operationsSignature;
@@ -1264,6 +1300,7 @@
       category: 'actions',
       action: () => {
         if (isTracesTab) refreshAll();
+        else if (isAnalyzeTab) refreshTick += 1;
       },
     },
   ];
@@ -1682,7 +1719,11 @@
         {list}
         {serviceOrder}
         data={analyzeData}
-        onSetRange={(from, to) => setRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() })}
+        paused={rangeNavigating}
+        refreshKey={refreshTick}
+        onRefresh={() => (refreshTick += 1)}
+        onApplyRange={(from, to, patch) =>
+          applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}
         onPeek={onAnalyzePeek}
       />
     {:else if projectId}

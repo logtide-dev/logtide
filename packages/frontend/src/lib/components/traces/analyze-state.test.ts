@@ -60,15 +60,27 @@ describe('createAnalyzeState', () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
-  it('applyHeatmap sets the durations and opens the list', () => {
+  it('heatmapPatch gives the durations and opens the list, without patching by itself', () => {
     const { state, patch } = setup();
-    state.applyHeatmap({ from: new Date(0), to: new Date(1), minMs: 51, maxMs: 100 });
-    expect(patch).toHaveBeenCalledWith({ minDuration: 51, maxDuration: 100, spansOpen: true });
+    expect(state.heatmapPatch({ from: new Date(0), to: new Date(1), minMs: 51, maxMs: 100 })).toEqual({
+      minDuration: 51,
+      maxDuration: 100,
+      spansOpen: true,
+    });
+    expect(patch).not.toHaveBeenCalled();
   });
 
-  it('applyHeatmap clears an open end', () => {
-    const { state, patch } = setup();
-    state.applyHeatmap({ from: new Date(0), to: new Date(1), minMs: null, maxMs: 5 });
-    expect(patch).toHaveBeenCalledWith({ minDuration: undefined, maxDuration: 5, spansOpen: true });
+  it('heatmapPatch clears an open end', () => {
+    const { state } = setup();
+    expect(state.heatmapPatch({ from: new Date(0), to: new Date(1), minMs: null, maxMs: 5 })).toEqual({
+      minDuration: undefined,
+      maxDuration: 5,
+      spansOpen: true,
+    });
+  });
+
+  it('heatmapPatch opens the error spans when the errors view is on', () => {
+    const { state } = setup();
+    expect(state.heatmapPatch({ from: new Date(0), to: new Date(1), minMs: 1, maxMs: 2 }, true).status).toBe('errors');
   });
 });

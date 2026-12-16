@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { SelectField } from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { tracesAPI, type SpanAggregateGroup } from '$lib/api/traces';
@@ -42,11 +43,20 @@
     /** Answers kept by the page, so leaving the tab and coming back asks for nothing that has not changed. */
     data?: AnalyzeData;
     /** A heatmap drag or the "narrow the range" button: a custom range. */
-    onSetRange: (from: Date, to: Date) => void;
+    /**
+     * A heatmap drag or "use the last N days": the page makes one navigation of the range together with `patch`
+     * (page 1 included) and tells `paused` while it is under way.
+     */
+    onApplyRange: (from: Date, to: Date, patch: Partial<TraceUrlFilters>) => void;
+    /** A range or refresh navigation is pending: load nothing until it lands, so no request mixes old and new state. */
+    paused?: boolean;
+    /** Bumped by the page on a refresh; the signatures carry it, so an unchanged range is asked for again. */
+    refreshKey?: number;
+    onRefresh: () => void;
     onPeek: (traceId: string, spanId: string) => void;
   }
 
-  let { projectId, range, filters, list, serviceOrder, data: given, onSetRange, onPeek }: Props = $props();
+  let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange, paused = false, refreshKey = 0, onRefresh, onPeek }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -64,39 +74,49 @@
   const heatmapQuery = $derived(projectId ? toHeatmapQuery(filters, range, projectId) : null);
   const listQuery = $derived(projectId ? toSpanListQuery(filters, range, projectId, filters.page) : null);
   const aggregateSlot = $derived(asSeries ? data.series : data.table);
+  const heatmapSlot = $derived(data.heatmap);
+  // Answers of another project (a switch while a request was out) are not shown: a click would open them under this one.
+  const own = <T,>(slot: { data: T | null; meta: { projectId: string } | null }): T | null =>
+    slot.meta?.projectId === projectId ? slot.data : null;
+  const aggregateData = $derived(own(aggregateSlot));
+  const heatmapData = $derived(own(heatmapSlot));
+
+  // The signature carries the refresh counter, so a refresh asks again even for an unchanged range.
+  const asked = () => ({ projectId: projectId ?? '', from: range.from, to: range.to });
+  const sigOf = (q: unknown) => `${JSON.stringify(q)}|${refreshKey}`;
 
   function loadAggregate(force = false) {
     const q = aggregateQuery;
     if (!q) return;
     const run = () => tracesAPI.aggregateSpans(q);
-    if (force) aggregateSlot.reload(JSON.stringify(q), run);
-    else aggregateSlot.ensure(JSON.stringify(q), run);
+    if (force) aggregateSlot.reload(sigOf(q), run, asked());
+    else aggregateSlot.ensure(sigOf(q), run, asked());
   }
   function loadHeatmap(force = false) {
     const q = heatmapQuery;
     if (!q) return;
     const run = () => tracesAPI.getSpanHeatmap(q);
-    if (force) data.heatmap.reload(JSON.stringify(q), run);
-    else data.heatmap.ensure(JSON.stringify(q), run);
+    if (force) data.heatmap.reload(sigOf(q), run, asked());
+    else data.heatmap.ensure(sigOf(q), run, asked());
   }
   function loadList(force = false) {
     const q = listQuery;
     if (!q) return;
     const run = () => tracesAPI.searchSpans(q);
-    if (force) data.list.reload(JSON.stringify(q), run);
-    else data.list.ensure(JSON.stringify(q), run);
+    if (force) data.list.reload(sigOf(q), run, asked());
+    else data.list.ensure(sigOf(q), run, asked());
   }
 
   $effect(() => {
-    if (viz === 'heatmap' || aggregateTooLong || !aggregateQuery) return;
+    if (paused || viz === 'heatmap' || aggregateTooLong || !aggregateQuery) return;
     untrack(() => loadAggregate());
   });
   $effect(() => {
-    if (viz !== 'heatmap' || wideTooLong || !heatmapQuery) return;
+    if (paused || viz !== 'heatmap' || wideTooLong || !heatmapQuery) return;
     untrack(() => loadHeatmap());
   });
   $effect(() => {
-    if (!filters.spansOpen || wideTooLong || !listQuery) return;
+    if (paused || !filters.spansOpen || wideTooLong || !listQuery) return;
     untrack(() => loadList());
   });
 
@@ -131,6 +151,7 @@
       services: [],
       operation: undefined,
       status: undefined,
+      spanStatuses: [],
       kinds: [],
       minDuration: undefined,
       maxDuration: undefined,
@@ -139,22 +160,21 @@
   }
 
   function onSelect(sel: HeatmapSelection) {
-    onSetRange(sel.from, sel.to);
-    analyze.applyHeatmap(sel);
+    onApplyRange(sel.from, sel.to, analyze.heatmapPatch(sel, showErrors));
   }
 
   function narrow(days: number) {
-    onSetRange(new Date(range.to.getTime() - days * DAY_MS), range.to);
+    onApplyRange(new Date(range.to.getTime() - days * DAY_MS), range.to, {});
   }
 
-  const groups = $derived<SpanAggregateGroup[]>(aggregateSlot.data?.groups ?? []);
+  const groups = $derived<SpanAggregateGroup[]>(aggregateData?.groups ?? []);
   const emptyRange = $derived(
-    !!aggregateSlot.data && !aggregateSlot.loading && !aggregateSlot.error && groups.length === 0 && !filtersActive,
+    !!aggregateData && !aggregateSlot.loading && !aggregateSlot.error && groups.length === 0 && !filtersActive,
   );
   const approximate = $derived(
-    aggregateSlot.data?.percentiles === 'approximate' && ['p50', 'p95', 'p99'].includes(analyze.measure),
+    aggregateData?.percentiles === 'approximate' && ['p50', 'p95', 'p99'].includes(analyze.measure),
   );
-  const listData = $derived(data.list.data);
+  const listData = $derived(own(data.list));
   const buttonClass =
     'h-9 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11';
 </script>
@@ -205,6 +225,9 @@
           Errors
         </Button>
       {/if}
+      <Button variant="outline" size="icon" class="size-9 shrink-0 max-md:size-11" aria-label="Refresh" title="Refresh" onclick={onRefresh}>
+        <RefreshCw class="size-4" aria-hidden="true" />
+      </Button>
       <div role="group" aria-label="View" class="inline-flex rounded-md border border-border">
         {#each VIEWS as v (v.id)}
           <button
@@ -229,12 +252,12 @@
           {@render tooLong(MAX_RANGE_DAYS)}
         {:else}
           <SpanHeatmap
-            data={data.heatmap.data}
+            data={heatmapData}
+            from={heatmapSlot.meta?.from ?? range.from}
+            to={heatmapSlot.meta?.to ?? range.to}
             loading={data.heatmap.loading}
             error={data.heatmap.error}
             timedOut={data.heatmap.timedOut}
-            from={range.from}
-            to={range.to}
             {showErrors}
             {onSelect}
             onRetry={() => loadHeatmap(true)}
@@ -248,25 +271,25 @@
         </p>
       {:else if viz === 'series'}
         <AnalyzeSeries
-          groups={aggregateSlot.data ? groups : []}
+          groups={aggregateData ? groups : []}
           measure={analyze.measure}
-          bucketSeconds={aggregateSlot.data?.bucketSeconds ?? 3600}
+          bucketSeconds={aggregateData?.bucketSeconds ?? 3600}
           dims={analyze.dims}
           {serviceOrder}
           loading={aggregateSlot.loading}
           error={aggregateSlot.error}
           timedOut={aggregateSlot.timedOut}
           {isolated}
-          from={range.from}
-          to={range.to}
+          from={aggregateSlot.meta?.from ?? range.from}
+          to={aggregateSlot.meta?.to ?? range.to}
           onIsolate={(key) => (isolated = key)}
           onRetry={() => loadAggregate(true)}
         />
       {:else}
         <AnalyzeTable
           {groups}
-          totalGroups={aggregateSlot.data?.totalGroups ?? 0}
-          percentiles={aggregateSlot.data?.percentiles ?? 'exact'}
+          totalGroups={aggregateData?.totalGroups ?? 0}
+          percentiles={aggregateData?.percentiles ?? 'exact'}
           measure={analyze.measure}
           dims={analyze.dims}
           loading={aggregateSlot.loading}
@@ -311,6 +334,9 @@
             {serviceOrder}
             focusedId={focusedSpanId}
             {projectId}
+            sortBy={filters.sortBy}
+            sortOrder={filters.sortOrder}
+            onSort={(sortBy, sortOrder) => list.patch({ sortBy, sortOrder })}
             onPageChange={(p) => list.patch({ page: p })}
             onOpen={(span) => onPeek(span.trace_id, span.span_id)}
             onFocus={(id) => (focusedSpanId = id)}
