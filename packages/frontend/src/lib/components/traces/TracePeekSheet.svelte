@@ -28,8 +28,13 @@
   let sheetEl = $state<HTMLElement | null>(null);
   // Kept while the sheet slides out, so the animation does not run on an empty body.
   let shownId = $state<string | null>(untrack(() => traceId));
+  // The span goes with it: clearing it on close would change the view's key and load the trace again while it slides out.
+  let shownSpanId = $state<string | null>(untrack(() => spanId));
   $effect(() => {
-    if (traceId) shownId = traceId;
+    if (traceId) {
+      shownId = traceId;
+      shownSpanId = spanId;
+    }
   });
 
   // Where focus was when the sheet opened; given back on close unless that element is gone.
@@ -158,14 +163,14 @@
 
     <div class="min-h-0 flex-1">
       {#if shownId}
-        {#key `${shownId}|${spanId ?? ''}`}
+        {#key shownId}
           <TraceView
             embedded
             traceId={shownId}
             {projectId}
             {onClose}
             {onFilterTraces}
-            initialSpanId={spanId ?? undefined}
+            initialSpanId={shownSpanId ?? undefined}
             onSpanChange={(id) => (openSpanId = id)}
           />
         {/key}

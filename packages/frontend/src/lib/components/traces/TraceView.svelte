@@ -284,6 +284,18 @@
     }
   }
 
+  // Embedded: another span asked for on the same trace is selected without loading the trace again.
+  $effect(() => {
+    const id = initialSpanId;
+    const vs = viewState;
+    if (!embedded || !vs || !urlReady || !id) return;
+    untrack(() => {
+      if (vs.selectedSpanId === id) return;
+      vs.reveal(id);
+      vs.select(id);
+    });
+  });
+
   /** Read ?view= and ?span= once the spans are in. An unknown span id stays unselected and the writer drops it. */
   function applyUrl() {
     const vs = viewState;

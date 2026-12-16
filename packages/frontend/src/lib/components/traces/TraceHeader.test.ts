@@ -234,3 +234,15 @@ describe('TraceHeader compare', () => {
     expect(screen.getByRole('button', { name: 'Compare' })).toBeInTheDocument();
   });
 });
+
+describe('TraceHeader rank (M2)', () => {
+  it('ranks the root span duration, the one the span panel ranks, not the trace duration', async () => {
+    // The trace lasts 842 ms because a child outlives the root, which itself took 300 ms.
+    setup([
+      span('a', null, 0, 300, { operation_name: 'POST /api/checkout' }),
+      span('b', 'a', 100, 742, { service_name: 'db', operation_name: 'late write' }),
+    ]);
+    await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
+    expect(getSpanRank.mock.calls[0][0]).toMatchObject({ operation: 'POST /api/checkout', durationMs: 300 });
+  });
+});

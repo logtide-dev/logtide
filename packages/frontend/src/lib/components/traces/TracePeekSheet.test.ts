@@ -19,6 +19,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/sve
 import { tracesAPI } from '$lib/api/traces';
 import { goto } from '$app/navigation';
 import TracePeekSheet from './TracePeekSheet.svelte';
+import Harness from './TracePeekSheet.harness.svelte';
 
 const api = vi.mocked(tracesAPI, true) as any;
 
@@ -116,6 +117,23 @@ describe('TracePeekSheet', () => {
     render(TracePeekSheet, props({ spanId: 's-kid' }));
     const panel = await screen.findByLabelText('Span details');
     expect(within(panel).getAllByText('charge').length).toBeGreaterThan(0);
+  });
+
+  it('M1: stepping to another span of the trace, and closing, load the trace only once', async () => {
+    const spans = [
+      makeSpan('s-root', 'trace-aaaa-1111', 'checkout'),
+      { ...makeSpan('s-kid', 'trace-aaaa-1111', 'charge'), parent_span_id: 's-root' },
+    ];
+    api.getTrace.mockResolvedValue(makeTrace('trace-aaaa-1111', 'checkout'));
+    api.getTraceSpans.mockResolvedValue({ spans, total: 2 });
+    render(Harness);
+    await screen.findByLabelText('Span details');
+    expect(api.getTrace).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'step to kid' }));
+    await waitFor(() => expect(within(screen.getByLabelText('Span details')).getAllByText('charge').length).toBeGreaterThan(0));
+    await fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(api.getTrace).toHaveBeenCalledTimes(1);
   });
 
   it('an unknown spanId leaves the span panel closed', async () => {

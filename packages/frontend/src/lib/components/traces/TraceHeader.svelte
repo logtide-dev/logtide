@@ -66,7 +66,7 @@
   const badges = $derived(root ? spanBadges(root) : []);
   const failed = $derived(root ? root.status_code === 'ERROR' : trace.error);
 
-  const rank = $derived(operation ? rankHelper.rankFor(service, operation, trace.duration_ms) : null);
+  const rank = $derived(operation ? rankHelper.rankFor(service, operation, root?.duration_ms ?? trace.duration_ms) : null);
 
   const loaded = $derived(view.timings.size);
   // The rows that are there; the summary total only when the trace was cut at the span cap.
