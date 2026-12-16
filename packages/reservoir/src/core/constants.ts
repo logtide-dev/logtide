@@ -63,6 +63,9 @@ export const SPAN_ANALYTICS_MAX_BUCKETS = 1000;
 /** Groups returned by aggregateSpans when `limit` is omitted, and the most it may ask for. */
 export const SPAN_AGGREGATE_DEFAULT_LIMIT = 20;
 export const SPAN_AGGREGATE_MAX_LIMIT = 100;
+/** Most groups `onlyGroups` of aggregateSpans may name, and the largest `minStored`. */
+export const SPAN_AGGREGATE_MAX_ONLY_GROUPS = 100;
+export const SPAN_AGGREGATE_MAX_MIN_STORED = 1_000_000;
 /** `totalGroups` of aggregateSpans counts at most this many groups (the cap means "at least"). */
 export const SPAN_AGGREGATE_TOTAL_GROUPS_CAP = 10_000;
 /** Longest attribute key of a span group-by dimension. */

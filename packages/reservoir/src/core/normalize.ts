@@ -22,6 +22,8 @@ import {
   SPAN_ATTRIBUTE_KEYS_MAX,
   SPAN_AGGREGATE_DEFAULT_LIMIT,
   SPAN_AGGREGATE_MAX_LIMIT,
+  SPAN_AGGREGATE_MAX_MIN_STORED,
+  SPAN_AGGREGATE_MAX_ONLY_GROUPS,
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
   SPAN_ANALYTICS_MAX_BUCKETS,
   SPAN_ANALYTICS_MAX_RANGE_MS,
@@ -493,6 +495,21 @@ export function normalizeSpanAttributeKeysParams(params: SpanAttributeKeysParams
   };
 }
 
+/** `onlyGroups` of aggregateSpans: 1 to SPAN_AGGREGATE_MAX_ONLY_GROUPS lists of text or null, one value per dimension; copied. */
+function normalizeOnlyGroups(groups: unknown, dimCount: number): Array<Array<string | null>> {
+  if (!Array.isArray(groups)) throw new RangeError('onlyGroups must be a list of group values');
+  if (dimCount === 0) throw new RangeError('onlyGroups needs a groupBy');
+  if (groups.length === 0 || groups.length > SPAN_AGGREGATE_MAX_ONLY_GROUPS) {
+    throw new RangeError(`onlyGroups takes 1 to ${fmt(SPAN_AGGREGATE_MAX_ONLY_GROUPS)} groups (got ${fmt(groups.length)})`);
+  }
+  return groups.map((values: unknown) => {
+    if (!Array.isArray(values) || values.length !== dimCount || values.some((v) => v !== null && typeof v !== 'string')) {
+      throw new RangeError('Each entry of onlyGroups is one string or null per groupBy dimension');
+    }
+    return [...values] as Array<string | null>;
+  });
+}
+
 /** The fields normalizeSpanAggregateParams always sets. */
 export type SpanAggregateDefaults = { groupBy: SpanGroupDimension[]; orderBy: SpanAggregateOrderBy; limit: number };
 /** aggregateSpans params as engines receive them. */
@@ -501,8 +518,9 @@ export type SpanAggregateScope = SpanAggregateParams & SpanAggregateDefaults;
 /**
  * aggregateSpans: the span filter rules, `groupBy` (default none), `orderBy`
  * (default `count`), `limit` defaulted to SPAN_AGGREGATE_DEFAULT_LIMIT and
- * clamped to 1..SPAN_AGGREGATE_MAX_LIMIT; an attribute dimension limits the
- * range to SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS.
+ * clamped to 1..SPAN_AGGREGATE_MAX_LIMIT, `orderDirection` (default `desc`),
+ * `minStored` and `onlyGroups` as documented on SpanAggregateParams; an
+ * attribute dimension limits the range to SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS.
  */
 export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanAggregateScope {
   const out = normalizeSpanFilterParams(params);
@@ -514,12 +532,21 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
   }
   const orderBy = params.orderBy ?? 'count';
   if (typeof orderBy !== 'string' || !SPAN_AGGREGATE_ORDERS.has(orderBy)) throw new RangeError(`Unknown orderBy ${String(orderBy)}`);
+  const orderDirection = params.orderDirection ?? 'desc';
+  if (!SORT_ORDERS.has(orderDirection)) throw new RangeError(`Unknown orderDirection ${String(orderDirection)} (use asc or desc)`);
+  const { minStored } = params;
+  if (minStored !== undefined && (!Number.isInteger(minStored) || minStored < 1 || minStored > SPAN_AGGREGATE_MAX_MIN_STORED)) {
+    throw new RangeError(`minStored must be an integer from 1 to ${fmt(SPAN_AGGREGATE_MAX_MIN_STORED)} (got ${String(minStored)})`);
+  }
   if (params.bucketSeconds !== undefined) checkSpanBuckets(params.from, params.to, params.bucketSeconds);
   return {
     ...out,
     ...(params.bucketSeconds !== undefined ? { bucketSeconds: params.bucketSeconds } : {}),
+    ...(minStored !== undefined ? { minStored } : {}),
+    ...(params.onlyGroups !== undefined ? { onlyGroups: normalizeOnlyGroups(params.onlyGroups, groupBy.length) } : {}),
     groupBy,
     orderBy,
+    orderDirection,
     limit: clampLimit(params.limit, SPAN_AGGREGATE_DEFAULT_LIMIT, SPAN_AGGREGATE_MAX_LIMIT, 'limit'),
   };
 }

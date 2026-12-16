@@ -427,7 +427,7 @@ export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
 export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
 
 /**
- * Order keys of aggregateSpans, always descending; `errorRate` (errorCount /
+ * Order keys of aggregateSpans; `errorRate` (errorCount /
  * count) is an order key only. All but the percentiles use the sample weights.
  */
 export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
@@ -438,6 +438,19 @@ export interface SpanAggregateParams extends SpanFilterParams {
   groupBy?: SpanGroupDimension[];
   /** Default `count`. Ties break by group values ascending in byte order, `null` last. */
   orderBy?: SpanAggregateOrderBy;
+  /** Default `desc`. Ties break the same way in both directions. */
+  orderDirection?: 'asc' | 'desc';
+  /**
+   * Leaves out the groups with fewer stored spans (an integer from 1 to
+   * SPAN_AGGREGATE_MAX_MIN_STORED) before order, limit and `totalGroups`.
+   */
+  minStored?: number;
+  /**
+   * Only these groups, 1 to SPAN_AGGREGATE_MAX_ONLY_GROUPS of them, each the
+   * values of a group aligned with `groupBy` (required); `totalGroups` counts
+   * the ones that exist.
+   */
+  onlyGroups?: Array<Array<string | null>>;
   /** 1 to SPAN_AGGREGATE_MAX_LIMIT groups, default SPAN_AGGREGATE_DEFAULT_LIMIT. */
   limit?: number;
   /**
@@ -690,7 +703,10 @@ export interface IngestSpansResult {
 export interface ServiceDependency {
   source: string;
   target: string;
+  /** Sum of the sample weights of the called spans. */
   callCount: number;
+  /** Set when a called span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Result of a service dependency query */
@@ -703,7 +719,8 @@ export interface ServiceDependencyResult {
  * Per-service health stats computed over a time window directly from raw spans.
  * p95LatencyMs is a true window percentile (approximate on engines whose native
  * quantile is approximate, e.g. MongoDB/ClickHouse t-digest), not a max of
- * per-bucket percentiles.
+ * per-bucket percentiles. Calls, errors and average are weighted by the sample
+ * weight, the percentile is over the stored spans.
  */
 export interface ServiceHealthStat {
   serviceName: string;
@@ -711,6 +728,8 @@ export interface ServiceHealthStat {
   totalErrors: number;
   avgLatencyMs: number;
   p95LatencyMs: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /**
@@ -752,11 +771,14 @@ export interface SpanTimeseriesBucket {
   time: Date;
   /** The service of the row; set only when `groupByService` is true. */
   serviceName?: string;
+  /** Sums of sample weights; the percentiles are over the stored spans. */
   spanCount: number;
   errorCount: number;
   p50: number | null;
   p95: number | null;
   p99: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Parameters for deleting spans by time range */
@@ -1221,13 +1243,17 @@ export interface OperationStatsParams {
 export interface OperationStat {
   service: string;
   operation: string;
+  /** Sum of the sample weights. */
   count: number;
-  /** Spans with status code ERROR. */
+  /** Sum of the sample weights of the spans with status code ERROR. */
   errorCount: number;
+  /** Weighted by the sample weight; the percentiles are over the stored spans. */
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Latency distribution of the same entry spans as getOperationStats. */
@@ -1243,10 +1269,12 @@ export interface LatencyHistogramResult {
   /** LATENCY_HISTOGRAM_BOUNDS_MS. */
   bounds: number[];
   /**
-   * `bounds.length + 1` counts, upper-inclusive: `counts[i]` holds spans with
+   * `bounds.length + 1` counts (sums of sample weights), upper-inclusive: `counts[i]` holds spans with
    * `bounds[i - 1] < duration <= bounds[i]`, the last one `> 60000` ms.
    */
   counts: number[];
+  /** Set when a counted span has a sample weight above 1. */
+  estimated?: true;
 }
 
 // ============================================================================

@@ -80,7 +80,6 @@ import type {
   ServiceHealthStat,
   SpanTimeseriesParams,
   SpanTimeseriesBucket,
-  ServiceDependency,
   DeleteSpansByTimeRangeParams,
   SpanKind,
   SpanStatusCode,
@@ -133,7 +132,7 @@ import {
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
-import { attachSpanSeries, decodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
 import {
   assembleFacets,
@@ -159,6 +158,8 @@ import {
   latencyHistogramSql,
   normalizeEntryParams,
   operationStatsSql,
+  serviceDependenciesSql,
+  serviceHealthSql,
   spanTimeseriesSql,
   spanAggregateSql,
   spanAggregateSeriesSql,
@@ -1646,59 +1647,13 @@ export class ClickHouseEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
-    const queryParams: Record<string, unknown> = { projectId };
-    let timeFilter = '';
-
-    if (from) {
-      timeFilter += ` AND child.start_time >= {p_from:DateTime64(3)}`;
-      queryParams.p_from = toDateTime64(from);
-    }
-    if (to) {
-      timeFilter += ` AND child.start_time <= {p_to:DateTime64(3)}`;
-      queryParams.p_to = toDateTime64(to);
-    }
-
-    const resultSet = await this.runQuery({
-      query: `
-        SELECT
-          parent.service_name AS source_service,
-          child.service_name AS target_service,
-          count() AS call_count
-        FROM spans AS child
-        INNER JOIN spans AS parent
-          ON child.parent_span_id = parent.span_id
-          AND child.trace_id = parent.trace_id
-        WHERE child.project_id = {projectId:String}
-          AND child.service_name != parent.service_name
-          ${timeFilter}
-        GROUP BY parent.service_name, child.service_name
-      `,
-      query_params: queryParams,
-      format: 'JSONEachRow',
-    });
-
-    const rows = await resultSet.json<{ source_service: string; target_service: string; call_count: string }>();
-
-    const serviceCallCounts = new Map<string, number>();
-    const edges: ServiceDependency[] = [];
-
-    for (const row of rows) {
-      const source = row.source_service;
-      const target = row.target_service;
-      const count = Number(row.call_count);
-
-      serviceCallCounts.set(source, (serviceCallCounts.get(source) || 0) + count);
-      serviceCallCounts.set(target, (serviceCallCounts.get(target) || 0) + count);
-      edges.push({ source, target, callCount: count });
-    }
-
-    const nodes = Array.from(serviceCallCounts.entries()).map(([name, callCount]) => ({
-      id: name,
-      name,
-      callCount,
-    }));
-
-    return { nodes, edges };
+    const rows = await this.runNative(serviceDependenciesSql(projectId, from, to), 'service-dependencies');
+    return buildServiceDependencies(rows.map((row) => ({
+      source: String(row.source_service),
+      target: String(row.target_service),
+      callCount: Number(row.call_count),
+      estimated: Number(row.estimated) === 1,
+    })));
   }
 
   async getServiceHealthStats(
@@ -1706,50 +1661,14 @@ export class ClickHouseEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
-    const queryParams: Record<string, unknown> = { projectId };
-    let timeFilter = '';
-
-    if (from) {
-      timeFilter += ` AND start_time >= {p_from:DateTime64(3)}`;
-      queryParams.p_from = toDateTime64(from);
-    }
-    if (to) {
-      timeFilter += ` AND start_time <= {p_to:DateTime64(3)}`;
-      queryParams.p_to = toDateTime64(to);
-    }
-
-    // True window p95 from raw spans via quantile() (approximate t-digest, over
-    // the whole window - not a max of per-bucket percentiles).
-    const resultSet = await this.runQuery({
-      query: `
-        SELECT
-          service_name,
-          count() AS total_calls,
-          countIf(status_code = 'ERROR') AS total_errors,
-          avg(duration_ms) AS avg_latency_ms,
-          quantile(0.95)(duration_ms) AS p95_latency_ms
-        FROM spans
-        WHERE project_id = {projectId:String}${timeFilter}
-        GROUP BY service_name
-      `,
-      query_params: queryParams,
-      format: 'JSONEachRow',
-    });
-
-    const rows = await resultSet.json<{
-      service_name: string;
-      total_calls: string;
-      total_errors: string;
-      avg_latency_ms: number;
-      p95_latency_ms: number | null;
-    }>();
-
+    const rows = await this.runNative(serviceHealthSql(projectId, from, to), 'service-health');
     return rows.map((r) => ({
-      serviceName: r.service_name,
+      serviceName: String(r.service_name),
       totalCalls: Number(r.total_calls),
       totalErrors: Number(r.total_errors),
       avgLatencyMs: Number(r.avg_latency_ms),
       p95LatencyMs: r.p95_latency_ms != null ? Number(r.p95_latency_ms) : null,
+      ...(Number(r.estimated) === 1 ? { estimated: true as const } : {}),
     }));
   }
 
@@ -1769,6 +1688,7 @@ export class ClickHouseEngine extends StorageEngine {
       p50: r.p50 != null ? Number(r.p50) : null,
       p95: r.p95 != null ? Number(r.p95) : null,
       p99: r.p99 != null ? Number(r.p99) : null,
+      ...(Number(r.estimated) === 1 ? { estimated: true as const } : {}),
     }));
   }
 

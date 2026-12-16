@@ -29,6 +29,7 @@ import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
   attachSpanSeries,
+  buildServiceDependencies,
   compareByteOrder,
   compareSpanGroupValues,
   countMetadataKeys,
@@ -92,6 +93,8 @@ import {
   type OperationStatsParams,
   type QueryParams,
   type QueryResult,
+  type ServiceDependencyResult,
+  type ServiceHealthStat,
   type SessionSummary,
   type SpanAggregateGroup,
   type SpanAggregateParams,
@@ -763,7 +766,9 @@ export class ReferenceEngine {
       }
       group.spans.push(span);
     }
-    const rows: SpanAggregateGroup[] = [...groups.values()].map((g) => {
+    const only = params.onlyGroups && new Set(params.onlyGroups.map((values) => JSON.stringify(values)));
+    const kept = [...groups].filter(([key, g]) => (!only || only.has(key)) && g.spans.length >= (params.minStored ?? 1));
+    const rows: SpanAggregateGroup[] = kept.map(([, g]) => {
       const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
       const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
@@ -781,7 +786,8 @@ export class ReferenceEngine {
     });
     const measure = (g: SpanAggregateGroup): number =>
       orderBy === 'errorRate' ? g.errorCount / g.count : g[orderBy];
-    rows.sort((a, b) => measure(b) - measure(a) || compareSpanGroupValues(a.values, b.values));
+    const direction = params.orderDirection === 'asc' ? -1 : 1;
+    rows.sort((a, b) => direction * (measure(b) - measure(a)) || compareSpanGroupValues(a.values, b.values));
     const top = rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT);
     return {
       groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
@@ -991,29 +997,30 @@ export class ReferenceEngine {
   }
 
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
-    const groups = new Map<string, { service: string; operation: string; durations: number[]; errorCount: number }>();
+    const groups = new Map<string, { service: string; operation: string; spans: SpanRecord[] }>();
     for (const span of this.entrySpans(params)) {
       if (params.operationExact !== undefined && span.operationName !== params.operationExact) continue;
       const key = JSON.stringify([span.serviceName, span.operationName]);
       let group = groups.get(key);
       if (!group) {
-        group = { service: span.serviceName, operation: span.operationName, durations: [], errorCount: 0 };
+        group = { service: span.serviceName, operation: span.operationName, spans: [] };
         groups.set(key, group);
       }
-      group.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') group.errorCount++;
+      group.spans.push(span);
     }
     const rows: OperationStat[] = [...groups.values()].map((g) => {
-      const sorted = [...g.durations].sort((a, b) => a - b);
+      const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
         service: g.service,
         operation: g.operation,
-        count: sorted.length,
-        errorCount: g.errorCount,
-        avgMs: sorted.reduce((sum, d) => sum + d, 0) / sorted.length,
+        count,
+        errorCount,
+        avgMs: sumMs / count,
         p50Ms: percentileCont(sorted, 0.5),
         p95Ms: percentileCont(sorted, 0.95),
         p99Ms: percentileCont(sorted, 0.99),
+        ...(estimated ? { estimated } : {}),
       };
     });
     rows.sort((a, b) => b.count - a.count || compareByteOrder(a.service, b.service) || compareByteOrder(a.operation, b.operation));
@@ -1039,7 +1046,7 @@ export class ReferenceEngine {
       return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours());
     };
     const byService = params.groupByService === true;
-    const groups = new Map<string, { time: number; service?: string; durations: number[]; errors: number }>();
+    const groups = new Map<string, { time: number; service?: string; spans: SpanRecord[] }>();
     for (const s of this.spans) {
       const start = s.startTime.getTime();
       if (!params.projectIds.includes(s.projectId)) continue;
@@ -1049,25 +1056,64 @@ export class ReferenceEngine {
       if (!spanFiltersMatch(s, params.attributeFilters)) continue;
       const time = bucketStart(start);
       const key = byService ? JSON.stringify([time, s.serviceName]) : String(time);
-      const group = groups.get(key) ?? { time, ...(byService ? { service: s.serviceName } : {}), durations: [], errors: 0 };
-      group.durations.push(s.durationMs);
-      if (s.statusCode === 'ERROR') group.errors++;
+      const group = groups.get(key) ?? { time, ...(byService ? { service: s.serviceName } : {}), spans: [] };
+      group.spans.push(s);
       groups.set(key, group);
     }
     return [...groups.values()]
       .sort((a, b) => a.time - b.time || compareByteOrder(a.service ?? '', b.service ?? ''))
       .map((g) => {
-        const sorted = [...g.durations].sort((a, b) => a - b);
+        const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+        const { count, errorCount, estimated } = weighSpans(g.spans);
         return {
           time: new Date(g.time),
           ...(g.service !== undefined ? { serviceName: g.service } : {}),
-          spanCount: sorted.length,
-          errorCount: g.errors,
+          spanCount: count,
+          errorCount,
           p50: percentileCont(sorted, 0.5),
           p95: percentileCont(sorted, 0.95),
           p99: percentileCont(sorted, 0.99),
+          ...(estimated ? { estimated } : {}),
         };
       });
+  }
+
+  /** Spans of the project starting inside `[from, to]` (each end optional). */
+  private spansStarted(projectId: string, from?: Date, to?: Date): SpanRecord[] {
+    return this.spans.filter((s) => s.projectId === projectId && (!from || s.startTime >= from) && (!to || s.startTime <= to));
+  }
+
+  async getServiceHealthStats(projectId: string, from?: Date, to?: Date): Promise<ServiceHealthStat[]> {
+    const services = new Map<string, SpanRecord[]>();
+    for (const s of this.spansStarted(projectId, from, to)) services.set(s.serviceName, [...(services.get(s.serviceName) ?? []), s]);
+    return [...services].map(([serviceName, spans]) => {
+      const { count, errorCount, sumMs, estimated } = weighSpans(spans);
+      return {
+        serviceName,
+        totalCalls: count,
+        totalErrors: errorCount,
+        avgLatencyMs: sumMs / count,
+        p95LatencyMs: percentileCont(spans.map((s) => s.durationMs).sort((a, b) => a - b), 0.95),
+        ...(estimated ? { estimated } : {}),
+      };
+    });
+  }
+
+  /** Calls between services: a span and its parent of another service, in the same trace and project, by the weight of the called span. */
+  async getServiceDependencies(projectId: string, from?: Date, to?: Date): Promise<ServiceDependencyResult> {
+    const calls = new Map<string, { source: string; target: string; spans: SpanRecord[] }>();
+    for (const child of this.spansStarted(projectId, from, to)) {
+      const parent = this.spans.find((s) => s.projectId === projectId && s.traceId === child.traceId && s.spanId === child.parentSpanId);
+      if (!parent || parent.serviceName === child.serviceName) continue;
+      const key = JSON.stringify([parent.serviceName, child.serviceName]);
+      const call = calls.get(key) ?? { source: parent.serviceName, target: child.serviceName, spans: [] };
+      call.spans.push(child);
+      calls.set(key, call);
+    }
+    return buildServiceDependencies([...calls.values()].map(({ source, target, spans }) => {
+      const { count, estimated } = weighSpans(spans);
+      return { source, target, callCount: count, estimated };
+    }));
   }
 
   // --------------------------------------------------------------------------
@@ -1230,11 +1276,10 @@ export class ReferenceEngine {
 
   async getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     const counts = Array.from({ length: LATENCY_HISTOGRAM_BOUNDS_MS.length + 1 }, () => 0);
-    for (const span of this.entrySpans(params)) {
-      if (params.operation !== undefined && span.operationName !== params.operation) continue;
-      counts[latencyBucketIndex(span.durationMs)]++;
-    }
-    return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts };
+    const spans = this.entrySpans(params).filter((s) => params.operation === undefined || s.operationName === params.operation);
+    for (const span of spans) counts[latencyBucketIndex(span.durationMs)] += span.sampleWeight ?? 1;
+    const { estimated } = weighSpans(spans);
+    return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts, ...(estimated ? { estimated } : {}) };
   }
 }
 

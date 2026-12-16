@@ -546,7 +546,9 @@ describe('bucketIndexExpr', () => {
     expect(pipeline[0]).toEqual({
       $match: { project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'api', kind: { $in: ['SERVER', 'CONSUMER'] }, operation_name: 'GET /x' },
     });
-    expect(pipeline[1]).toEqual({ $group: { _id: bucketIndexExpr(), n: { $sum: 1 } } });
+    expect(pipeline[1]).toEqual({
+      $group: { _id: bucketIndexExpr(), n: { $sum: { $ifNull: ['$sample_weight', 1] } }, weight: { $max: { $ifNull: ['$sample_weight', 1] } } },
+    });
   });
 });
 
@@ -584,23 +586,23 @@ describe('percentilesFromBuckets', () => {
 describe('assembleOperationStats', () => {
   it('maps native rows and orders by count, then service and operation in byte order', () => {
     const rows = [
-      { _id: { s: 'b', o: 'x' }, count: 2, errors: 0, avg: 5, p: [1, 2, 3] },
-      { _id: { s: 'a', o: 'y' }, count: 2, errors: 1, avg: 4, p: [4, 5, 6] },
-      { _id: { s: 'z', o: 'q' }, count: 9, errors: 0, avg: 1, p: [1, 1, 1] },
+      { _id: { s: 'b', o: 'x' }, count: 2, errors: 0, sum: 10, weight: 1, p: [1, 2, 3] },
+      { _id: { s: 'a', o: 'y' }, count: 2, errors: 1, sum: 8, weight: 1, p: [4, 5, 6] },
+      { _id: { s: 'z', o: 'q' }, count: 9, errors: 0, sum: 9, weight: 4, p: [1, 1, 1] },
     ];
     expect(assembleOperationStats(rows, 'native', 2)).toEqual([
-      { service: 'z', operation: 'q', count: 9, errorCount: 0, avgMs: 1, p50Ms: 1, p95Ms: 1, p99Ms: 1 },
+      { service: 'z', operation: 'q', count: 9, errorCount: 0, avgMs: 1, p50Ms: 1, p95Ms: 1, p99Ms: 1, estimated: true },
       { service: 'a', operation: 'y', count: 2, errorCount: 1, avgMs: 4, p50Ms: 4, p95Ms: 5, p99Ms: 6 },
     ]);
   });
 
   it('merges bucket rows per operation', () => {
     const rows = [
-      { _id: { s: 'api', o: 'GET', b: 1 }, n: 1, errors: 0, sum: 2, min: 2, max: 2 },
-      { _id: { s: 'api', o: 'GET', b: 3 }, n: 2, errors: 1, sum: 16, min: 7, max: 9 },
+      { _id: { s: 'api', o: 'GET', b: 1 }, n: 1, count: 1, errors: 0, sum: 2, weight: 1, min: 2, max: 2 },
+      { _id: { s: 'api', o: 'GET', b: 3 }, n: 2, count: 5, errors: 4, sum: 43, weight: 4, min: 7, max: 9 },
     ];
     const [stat] = assembleOperationStats(rows, 'buckets', 100);
-    expect(stat).toMatchObject({ service: 'api', operation: 'GET', count: 3, errorCount: 1, avgMs: 6 });
+    expect(stat).toMatchObject({ service: 'api', operation: 'GET', count: 6, errorCount: 4, avgMs: 7.5, estimated: true });
     expect(stat.p50Ms).toBeGreaterThanOrEqual(2);
     expect(stat.p99Ms).toBeLessThanOrEqual(9);
   });
@@ -623,7 +625,7 @@ describe('MongoDBEngine operation stats wiring', () => {
     };
     return { db: { collection: vi.fn(() => collection) }, pipelines, finds };
   }
-  const native = { _id: { s: 'web', o: 'page' }, count: 3, errors: 0, avg: 10, p: [10, 10, 10] };
+  const native = { _id: { s: 'web', o: 'page' }, count: 3, errors: 0, sum: 30, weight: 1, p: [10, 10, 10] };
 
   it('falls back to root spans when the scope has no entry span', async () => {
     const { db, pipelines } = fakeSpansDb([[], [native]]);
@@ -643,7 +645,7 @@ describe('MongoDBEngine operation stats wiring', () => {
   });
 
   it('limit clamps to 500 and the auto strategy without server info uses buckets', async () => {
-    const { db, pipelines } = fakeSpansDb([[{ _id: { s: 'a', o: 'b', b: 2 }, n: 1, errors: 0, sum: 3, min: 3, max: 3 }]]);
+    const { db, pipelines } = fakeSpansDb([[{ _id: { s: 'a', o: 'b', b: 2 }, n: 1, count: 1, errors: 0, sum: 3, weight: 1, min: 3, max: 3 }]]);
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const stats = await engine.getOperationStats({ ...statsBase, limit: 9999 });
     expect(JSON.stringify(pipelines[0])).not.toContain('$percentile');

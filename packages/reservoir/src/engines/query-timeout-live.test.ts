@@ -71,7 +71,7 @@ describe('the span and trace lists, the operation stats, trace facets and volume
       await admin.query(
         `CREATE VIEW ${LIVE_NAMESPACE}.spans AS SELECT '2026-01-01T10:00:00Z'::timestamptz AS time, 'p'::text AS project_id, 's'::text AS span_id,
            't'::text AS trace_id, 'a'::text AS service_name, 'o'::text AS operation_name, '2026-01-01T10:00:00Z'::timestamptz AS start_time,
-           1 AS duration_ms, 'SERVER'::text AS kind, 'OK'::text AS status_code FROM pg_sleep(60)`,
+           1 AS duration_ms, 'SERVER'::text AS kind, 'OK'::text AS status_code, NULL::float8 AS sample_weight FROM pg_sleep(60)`,
       );
       await admin.query(
         `CREATE VIEW ${LIVE_NAMESPACE}.traces AS SELECT 'p'::text AS project_id, 't'::text AS trace_id, 'a'::text AS service_name,
@@ -98,7 +98,7 @@ describe('the span and trace lists, the operation stats, trace facets and volume
       await admin.command({
         query: `CREATE VIEW ${LIVE_NAMESPACE}.spans AS SELECT fromUnixTimestamp64Milli(toInt64(1767261600000 + number % 1000)) AS time, 'p' AS project_id,
           toString(cityHash64(number)) AS span_id, 't' AS trace_id, 'a' AS service_name, 'o' AS operation_name, time AS start_time,
-          toUInt32(number % 500) AS duration_ms, 'SERVER' AS kind, 'OK' AS status_code FROM numbers(100000000000)`,
+          toUInt32(number % 500) AS duration_ms, 'SERVER' AS kind, 'OK' AS status_code, toFloat64(1) AS sample_weight FROM numbers(100000000000)`,
       });
       await admin.command({
         query: `CREATE VIEW ${LIVE_NAMESPACE}.traces AS SELECT 'p' AS project_id, toString(cityHash64(number)) AS trace_id, 'a' AS service_name,

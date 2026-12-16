@@ -344,8 +344,6 @@ export function bucketIndexExpr(bounds: readonly number[] = LATENCY_HISTOGRAM_BO
   return { $size: { $filter: { input: [...bounds], cond: { $lt: ['$$this', '$duration_ms'] } } } };
 }
 
-const ERROR_COUNT: Document = { $sum: { $cond: [{ $eq: ['$status_code', 'ERROR'] }, 1, 0] } };
-
 // `$group` accumulators that weigh every span by its sample weight, and the
 // largest weight (above 1 the weighted numbers are estimates).
 const WEIGHTED_COUNT: Document = { $sum: sampleWeightExpr() };
@@ -354,8 +352,8 @@ const WEIGHTED_SUM: Document = { $sum: { $multiply: [sampleWeightExpr(), '$durat
 const MAX_WEIGHT: Document = { $max: sampleWeightExpr() };
 
 /**
- * Per (service, operation) stats of the entry spans. Native: count, errors,
- * average and approximate `$percentile`, ordered by count desc, then service
+ * Per (service, operation) stats of the entry spans. Native: weighted count,
+ * errors and sum, largest weight and approximate `$percentile`, ordered by count desc, then service
  * and operation, limited on the server. Buckets: one row per (service,
  * operation, latency bucket) with min and max, assembled in TypeScript.
  */
@@ -372,9 +370,10 @@ export function operationStatsPipeline(
       {
         $group: {
           _id: { s: '$service_name', o: '$operation_name' },
-          count: { $sum: 1 },
-          errors: ERROR_COUNT,
-          avg: { $avg: '$duration_ms' },
+          count: WEIGHTED_COUNT,
+          errors: WEIGHTED_ERRORS,
+          sum: WEIGHTED_SUM,
+          weight: MAX_WEIGHT,
           p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
         },
       },
@@ -388,8 +387,10 @@ export function operationStatsPipeline(
       $group: {
         _id: { s: '$service_name', o: '$operation_name', b: bucketIndexExpr() },
         n: { $sum: 1 },
-        errors: ERROR_COUNT,
-        sum: { $sum: '$duration_ms' },
+        count: WEIGHTED_COUNT,
+        errors: WEIGHTED_ERRORS,
+        sum: WEIGHTED_SUM,
+        weight: MAX_WEIGHT,
         min: { $min: '$duration_ms' },
         max: { $max: '$duration_ms' },
       },
@@ -435,15 +436,19 @@ interface NativeStatRow {
   _id: { s: unknown; o: unknown };
   count: unknown;
   errors: unknown;
-  avg: unknown;
+  sum: unknown;
+  weight: unknown;
   p: unknown;
 }
 
 interface BucketStatRow {
   _id: { s: unknown; o: unknown; b: unknown };
+  /** Stored spans; `count`, `errors` and `sum` are weighted. */
   n: unknown;
+  count: unknown;
   errors: unknown;
   sum: unknown;
+  weight: unknown;
   min: unknown;
   max: unknown;
 }
@@ -451,9 +456,12 @@ interface BucketStatRow {
 interface BucketGroup {
   service: string;
   operation: string;
+  /** Stored spans per latency bucket. */
   counts: number[];
+  count: number;
   errors: number;
   sum: number;
+  weight: number;
   min: number;
   max: number;
 }
@@ -469,15 +477,17 @@ export function assembleOperationStats(rows: Document[], strategy: PercentileStr
   if (strategy === 'native') {
     const stats = (rows as NativeStatRow[]).map((r) => {
       const p: unknown[] = Array.isArray(r.p) ? r.p : [];
+      const count = toNumber(r.count);
       return {
         service: String(r._id.s),
         operation: String(r._id.o),
-        count: toNumber(r.count),
+        count,
         errorCount: toNumber(r.errors),
-        avgMs: toNumber(r.avg),
+        avgMs: toNumber(r.sum) / count,
         p50Ms: toNumber(p[0]),
         p95Ms: toNumber(p[1]),
         p99Ms: toNumber(p[2]),
+        ...(toNumber(r.weight) > 1 ? { estimated: true as const } : {}),
       };
     });
     return orderStats(stats, limit);
@@ -491,35 +501,47 @@ export function assembleOperationStats(rows: Document[], strategy: PercentileStr
     let g = groups.get(key);
     if (!g) {
       const counts = new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0);
-      g = { service, operation, counts, errors: 0, sum: 0, min: Infinity, max: -Infinity };
+      g = { service, operation, counts, count: 0, errors: 0, sum: 0, weight: 0, min: Infinity, max: -Infinity };
       groups.set(key, g);
     }
     g.counts[toNumber(r._id.b)] += toNumber(r.n);
+    g.count += toNumber(r.count);
     g.errors += toNumber(r.errors);
     g.sum += toNumber(r.sum);
+    g.weight = Math.max(g.weight, toNumber(r.weight));
     g.min = Math.min(g.min, toNumber(r.min));
     g.max = Math.max(g.max, toNumber(r.max));
   }
   const stats = [...groups.values()].map((g) => {
-    const count = g.counts.reduce((sum, c) => sum + c, 0);
     const [p50Ms, p95Ms, p99Ms] = percentilesFromBuckets(LATENCY_HISTOGRAM_BOUNDS_MS, g.counts, PERCENTILES, g.min, g.max);
-    return { service: g.service, operation: g.operation, count, errorCount: g.errors, avgMs: g.sum / count, p50Ms, p95Ms, p99Ms };
+    return {
+      service: g.service,
+      operation: g.operation,
+      count: g.count,
+      errorCount: g.errors,
+      avgMs: g.sum / g.count,
+      p50Ms,
+      p95Ms,
+      p99Ms,
+      ...(g.weight > 1 ? { estimated: true as const } : {}),
+    };
   });
   return orderStats(stats, limit);
 }
 
-/** Latency bucket counts of the entry spans (mode decided by the caller), filtered by operation. */
+/** Weighted latency bucket counts of the entry spans (mode decided by the caller), filtered by operation. */
 export function latencyHistogramPipeline(params: LatencyHistogramParams, mode: EntryMode): Document[] {
   const match = entrySpanMatch(params, mode, DEFAULT_OPERATION_KINDS);
   if (params.operation !== undefined) match.operation_name = params.operation;
-  return [{ $match: match }, { $group: { _id: bucketIndexExpr(), n: { $sum: 1 } } }];
+  return [{ $match: match }, { $group: { _id: bucketIndexExpr(), n: WEIGHTED_COUNT, weight: MAX_WEIGHT } }];
 }
 
 /** The fixed bounds and one count per bucket (zero-filled) from latencyHistogramPipeline rows. */
 export function assembleLatencyHistogram(rows: Document[]): LatencyHistogramResult {
   const counts = new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0);
   for (const r of rows) counts[toNumber(r._id)] += toNumber(r.n);
-  return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts };
+  const estimated = rows.some((r) => toNumber(r.weight) > 1);
+  return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts, ...(estimated ? { estimated } : {}) };
 }
 
 /**
@@ -556,8 +578,9 @@ export function spanTimeseriesPipeline(params: SpanTimeseriesParams): Document[]
     {
       $group: {
         _id: grouped ? { t: bucket, s: '$service_name' } : bucket,
-        span_count: { $sum: 1 },
-        error_count: ERROR_COUNT,
+        span_count: WEIGHTED_COUNT,
+        error_count: WEIGHTED_ERRORS,
+        weight: MAX_WEIGHT,
         p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
       },
     },
@@ -612,14 +635,20 @@ function spanGroupId(dims: unknown[], extra: Document = {}): Document | null {
   return Object.keys(id).length > 0 ? id : null;
 }
 
+/** A `$match` on the grouped `stored` count when `minStored` is set. */
+function minStoredMatch(params: Pick<SpanAggregateScope, 'minStored'>): Document[] {
+  return params.minStored !== undefined ? [{ $match: { stored: { $gte: params.minStored } } }] : [];
+}
+
 /**
  * aggregateSpans over `spans` (buildSpanFilter, `time` range): one `$group`
  * per group with the weighted count, errors and sum, the stored spans, the
  * largest weight and, with the native strategy, approximate `$percentile`; then the order key `k` and a null flag per
  * dimension (null sorts first in MongoDB, the contract puts it last), sorted
- * (strings compare by bytes under the simple collation) and cut to `limit`;
- * `total` counts the distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP
- * (null without dimensions). With the bucket strategy the rows carry no
+ * (descending unless `orderDirection` is `asc`; strings compare by bytes under
+ * the simple collation) and cut to `limit`; `total` counts the distinct groups
+ * up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without dimensions). Both keep
+ * to `onlyGroups` and to groups of at least `minStored` spans. With the bucket strategy the rows carry no
  * percentiles (spanAggregateBucketsPipeline reads those), so `orderBy` must
  * not be one.
  */
@@ -627,17 +656,17 @@ export function spanAggregatePipeline(
   params: SpanAggregateScope,
   strategy: PercentileStrategy,
 ): { top: Document[]; total: Document[] | null } {
-  const match: Document = { $match: buildSpanFilter(params) };
   const dims = params.groupBy.map(spanGroupExpr);
+  const match: Document[] = [{ $match: buildSpanFilter(params) }, ...(params.onlyGroups ? spanGroupsMatch(dims, params.onlyGroups) : [])];
   const flags: Document = { k: SPAN_AGGREGATE_ORDER_EXPR[params.orderBy] };
-  const sort: Document = { k: -1 };
+  const sort: Document = { k: params.orderDirection === 'asc' ? 1 : -1 };
   dims.forEach((_, i) => {
     flags[`n${i}`] = { $cond: [{ $lte: [`$_id.g${i}`, null] }, 1, 0] };
     sort[`n${i}`] = 1;
     sort[`_id.g${i}`] = 1;
   });
   const top = [
-    match,
+    ...match,
     {
       $group: {
         _id: spanGroupId(dims),
@@ -649,6 +678,7 @@ export function spanAggregatePipeline(
         ...(strategy === 'native' ? { p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } } } : {}),
       },
     },
+    ...minStoredMatch(params),
     { $addFields: flags },
     { $sort: sort },
     { $limit: params.limit },
@@ -656,7 +686,13 @@ export function spanAggregatePipeline(
   if (dims.length === 0) return { top, total: null };
   return {
     top,
-    total: [match, { $group: { _id: spanGroupId(dims) } }, { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }, { $count: 'n' }],
+    total: [
+      ...match,
+      { $group: { _id: spanGroupId(dims), ...(params.minStored !== undefined ? { stored: { $sum: 1 } } : {}) } },
+      ...minStoredMatch(params),
+      { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP },
+      { $count: 'n' },
+    ],
   };
 }
 
@@ -681,14 +717,16 @@ function spanGroupsMatch(dims: Document[], groups: Array<Array<string | null>>):
  * `$percentile`: one row per group with its non-empty `buckets` (`b` the
  * latency bucket index, `n` the stored spans), weighted count, errors and sum,
  * largest weight, min and max. `groups`
- * restricts it to those groups; null reads every group, at most one above
+ * restricts it to those groups; null reads every group (of `onlyGroups` when
+ * set) with at least `minStored` spans, at most one above
  * SPAN_BUCKET_GROUPS_CAP so the caller sees that there are more.
  */
 export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups: Array<Array<string | null>> | null): Document[] {
   const dims = params.groupBy.map(spanGroupExpr);
+  const only = groups ?? params.onlyGroups;
   return [
     { $match: buildSpanFilter(params) },
-    ...(groups ? spanGroupsMatch(dims, groups) : []),
+    ...(only ? spanGroupsMatch(dims, only) : []),
     {
       $group: {
         _id: spanGroupId(dims, { b: bucketIndexExpr() }),
@@ -705,6 +743,7 @@ export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups:
       $group: {
         _id: spanGroupId(dims.map((_, i) => `$_id.g${i}`)),
         buckets: { $push: { b: '$_id.b', n: '$n' } },
+        stored: { $sum: '$n' },
         count: { $sum: '$count' },
         errors: { $sum: '$errors' },
         sum: { $sum: '$sum' },
@@ -713,7 +752,7 @@ export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups:
         max: { $max: '$max' },
       },
     },
-    ...(groups ? [] : [{ $limit: SPAN_BUCKET_GROUPS_CAP + 1 }]),
+    ...(groups ? [] : [...minStoredMatch(params), { $limit: SPAN_BUCKET_GROUPS_CAP + 1 }]),
   ];
 }
 
@@ -796,6 +835,7 @@ export function assembleSpanBucketAggregate(
   dimCount: number,
   orderBy: 'p50Ms' | 'p95Ms' | 'p99Ms',
   limit: number,
+  direction: 'asc' | 'desc' = 'desc',
 ): SpanAggregateResult {
   if (rows.length > SPAN_BUCKET_GROUPS_CAP) {
     throw new RangeError(
@@ -804,7 +844,7 @@ export function assembleSpanBucketAggregate(
   }
   const groups = rows
     .map((r) => bucketRowGroup(r, dimCount))
-    .sort((a, b) => b[orderBy] - a[orderBy] || compareSpanGroupValues(a.values, b.values));
+    .sort((a, b) => (direction === 'asc' ? a[orderBy] - b[orderBy] : b[orderBy] - a[orderBy]) || compareSpanGroupValues(a.values, b.values));
   const top = groups.slice(0, limit);
   return { groups: top, totalGroups: groups.length, percentiles: 'approximate', estimated: top.some((g) => g.estimated) };
 }
@@ -990,5 +1030,26 @@ export function spanAttributeKeysPipeline(
     { $group: { _id: '$kv', n: { $sum: 1 } } },
     { $sort: { n: -1, '_id.k': 1, '_id.s': -1 } },
     { $limit: limit },
+  ];
+}
+
+/**
+ * getServiceHealthStats over the spans of `match`: per service the weighted
+ * calls, errors and summed duration, and the approximate p95 of the stored
+ * spans over the whole window (`$percentile`, MongoDB 7.0+).
+ */
+export function serviceHealthPipeline(match: Document): Document[] {
+  return [
+    { $match: match },
+    {
+      $group: {
+        _id: '$service_name',
+        total_calls: WEIGHTED_COUNT,
+        total_errors: WEIGHTED_ERRORS,
+        sum: WEIGHTED_SUM,
+        weight: MAX_WEIGHT,
+        p95_latency_ms: { $percentile: { input: '$duration_ms', p: [0.95], method: 'approximate' } },
+      },
+    },
   ];
 }

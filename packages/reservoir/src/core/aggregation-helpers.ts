@@ -14,6 +14,8 @@ import type {
   LogFacetField,
   LogFacet,
   MetadataKeyOccurrence,
+  ServiceDependency,
+  ServiceDependencyResult,
   SpanAggregateGroup,
   SpanAggregateOrderBy,
   SpanAggregateSeriesPoint,
@@ -79,6 +81,22 @@ export function attachSpanSeries(
     ...g,
     series: byKey.get(JSON.stringify(g.values))!.sort((a, b) => a.time.getTime() - b.time.getTime()),
   }));
+}
+
+/**
+ * The service map from its grouped calls: one edge per (source, target),
+ * marked when estimated, and a node per service with the calls it makes and
+ * receives.
+ */
+export function buildServiceDependencies(
+  calls: Array<{ source: string; target: string; callCount: number; estimated: boolean }>,
+): ServiceDependencyResult {
+  const nodeCalls = new Map<string, number>();
+  const edges = calls.map(({ source, target, callCount, estimated }): ServiceDependency => {
+    for (const service of [source, target]) nodeCalls.set(service, (nodeCalls.get(service) ?? 0) + callCount);
+    return { source, target, callCount, ...(estimated ? { estimated } : {}) };
+  });
+  return { nodes: [...nodeCalls].map(([name, callCount]) => ({ id: name, name, callCount })), edges };
 }
 
 // ----------------------------------------------------------------------------

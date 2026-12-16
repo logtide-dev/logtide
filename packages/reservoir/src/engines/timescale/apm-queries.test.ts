@@ -65,6 +65,16 @@ describe('spanAggregateSql', () => {
     expect(total).toBeNull();
   });
 
+  it('minStored, onlyGroups and the direction apply to both queries, every value bound', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'region' }], { orderDirection: 'asc', minStored: 7, onlyGroups: [['api', null], ['web', EVIL]] });
+    for (const q of [top, total!]) {
+      expect(q.query).toMatch(/WHERE \(\(g0 = \$\d+ AND g1 IS NULL\) OR \(g0 = \$\d+ AND g1 = \$\d+\)\) GROUP BY g0, g1 HAVING COUNT\(\*\) >= \$\d+::bigint/);
+      expect(q.query).not.toContain('DROP');
+      expect(q.parameters!.slice(-5, -1)).toEqual(['api', 'web', EVIL, 7]);
+    }
+    expect(top.query).toMatch(/ORDER BY SUM\(w\) ASC, g0 COLLATE "C" ASC NULLS LAST/);
+  });
+
   it.each(['count', 'errorCount', 'errorRate', 'avgMs', 'sumMs'] as const)('ordered by %s the top groups query sorts no durations', (orderBy) => {
     expect(agg([{ field: 'service' }], { orderBy }).top.query).not.toContain('percentile_cont');
   });
@@ -334,7 +344,7 @@ describe('entry span queries', () => {
   it('stats use exact percentiles and order by count then names in byte order', () => {
     const sql = operationStatsSql('public', { ...scope, limit: 100 }, 'kinds').query as string;
     expect(sql).toContain('percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms)');
-    expect(sql).toContain("COUNT(*) FILTER (WHERE status_code = 'ERROR')");
+    expect(sql).toContain("COALESCE(SUM(COALESCE(sample_weight, 1)) FILTER (WHERE status_code = 'ERROR'), 0) AS error_count");
     expect(sql).toContain('GROUP BY service_name, operation_name');
     expect(sql).toMatch(/ORDER BY cnt DESC, service_name COLLATE "C" ASC, operation_name COLLATE "C" ASC LIMIT \$\d+$/);
   });
@@ -407,7 +417,7 @@ describe('spanTimeseriesSql', () => {
   it('groupByService selects, groups and orders by service_name in byte order', () => {
     const native = spanTimeseriesSql('public', { ...tsBase, bucketSeconds: 300, serviceName: ['api', 'worker'], groupByService: true });
     const sql = native.query as string;
-    expect(sql).toContain('AS bucket_s, service_name, COUNT(*)::int AS span_count');
+    expect(sql).toContain('AS bucket_s, service_name, SUM(COALESCE(sample_weight, 1)) AS span_count');
     expect(sql).toMatch(/GROUP BY 1, service_name ORDER BY 1 ASC, service_name COLLATE "C" ASC$/);
     expect(native.parameters).toEqual([['p1', 'p2'], from, to, ['api', 'worker'], 300]);
     const plain = spanTimeseriesSql('public', { ...tsBase, bucket: 'hour' }).query as string;

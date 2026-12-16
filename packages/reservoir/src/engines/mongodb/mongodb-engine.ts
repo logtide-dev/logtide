@@ -52,7 +52,6 @@ import type {
   ServiceHealthStat,
   SpanTimeseriesParams,
   SpanTimeseriesBucket,
-  ServiceDependency,
   DeleteSpansByTimeRangeParams,
   SpanKind,
   SpanStatusCode,
@@ -118,7 +117,7 @@ import {
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
-import { attachSpanSeries, decodeSessionCursor, isPercentileOrder } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, isPercentileOrder } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
   DEFAULT_OPERATION_KINDS,
@@ -154,6 +153,7 @@ import {
   isTraceSpanMatchActive,
   latencyHistogramPipeline,
   operationStatsPipeline,
+  serviceHealthPipeline,
   spanSort,
   spanTimeseriesPipeline,
   spanAggregatePipeline,
@@ -1117,7 +1117,7 @@ export class MongoDBEngine extends StorageEngine {
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
-    const { groupBy, orderBy, limit, bucketSeconds } = normalized;
+    const { groupBy, orderBy, orderDirection, limit, bucketSeconds } = normalized;
     const strategy = await this.percentileStrategy();
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
@@ -1125,7 +1125,7 @@ export class MongoDBEngine extends StorageEngine {
 
     let result: SpanAggregateResult;
     if (strategy === 'buckets' && isPercentileOrder(orderBy)) {
-      result = assembleSpanBucketAggregate(await run(spanAggregateBucketsPipeline(normalized, null)), groupBy.length, orderBy, limit);
+      result = assembleSpanBucketAggregate(await run(spanAggregateBucketsPipeline(normalized, null)), groupBy.length, orderBy, limit, orderDirection);
     } else {
       const { top, total } = spanAggregatePipeline(normalized, strategy);
       const [rows, totalRows] = await Promise.all([run(top), total ? run(total) : Promise.resolve(null)]);
@@ -1249,11 +1249,11 @@ export class MongoDBEngine extends StorageEngine {
     const allSpans = await col
       .find(filter, {
         ...ctxOpts(),
-        projection: { span_id: 1, parent_span_id: 1, service_name: 1, trace_id: 1, _id: 0 },
+        projection: { parent_span_id: 1, service_name: 1, trace_id: 1, sample_weight: 1, _id: 0 },
       })
       .toArray();
 
-    // Also fetch parent spans to build the spanId → serviceName map
+    // Also fetch parent spans to build the (trace id, span id) -> service name map
     const parentSpanIds = [...new Set(allSpans.map((s) => s.parent_span_id).filter(Boolean))];
     if (parentSpanIds.length === 0) {
       return { nodes: [], edges: [] };
@@ -1262,42 +1262,29 @@ export class MongoDBEngine extends StorageEngine {
     const parentSpans = await col
       .find(
         { project_id: projectId, span_id: { $in: parentSpanIds } },
-        { ...ctxOpts(), projection: { span_id: 1, service_name: 1, _id: 0 } },
+        { ...ctxOpts(), projection: { trace_id: 1, span_id: 1, service_name: 1, _id: 0 } },
       )
       .toArray();
 
+    // Span ids are only unique inside their trace.
+    const spanKey = (traceId: unknown, spanId: unknown): string => JSON.stringify([String(traceId), String(spanId)]);
     const spanToService = new Map<string, string>();
-    for (const s of parentSpans) {
-      spanToService.set(String(s.span_id), String(s.service_name));
-    }
+    for (const s of parentSpans) spanToService.set(spanKey(s.trace_id, s.span_id), String(s.service_name));
 
-    // Count cross-service edges
-    const edgeMap = new Map<string, number>();
+    // Cross-service calls, by the weight of the called span
+    const calls = new Map<string, { source: string; target: string; callCount: number; estimated: boolean }>();
     for (const span of allSpans) {
-      const parentService = spanToService.get(String(span.parent_span_id));
-      const childService = String(span.service_name);
-      if (parentService && parentService !== childService) {
-        const key = `${parentService}→${childService}`;
-        edgeMap.set(key, (edgeMap.get(key) ?? 0) + 1);
-      }
+      const source = spanToService.get(spanKey(span.trace_id, span.parent_span_id));
+      const target = String(span.service_name);
+      if (!source || source === target) continue;
+      const key = JSON.stringify([source, target]);
+      const call = calls.get(key) ?? { source, target, callCount: 0, estimated: false };
+      const weight = toNumber(span.sample_weight ?? 1);
+      call.callCount += weight;
+      if (weight > 1) call.estimated = true;
+      calls.set(key, call);
     }
-
-    const serviceCallCounts = new Map<string, number>();
-    const edges: ServiceDependency[] = [];
-    for (const [key, callCount] of edgeMap) {
-      const [source, target] = key.split('→');
-      serviceCallCounts.set(source, (serviceCallCounts.get(source) ?? 0) + callCount);
-      serviceCallCounts.set(target, (serviceCallCounts.get(target) ?? 0) + callCount);
-      edges.push({ source, target, callCount });
-    }
-
-    const nodes = Array.from(serviceCallCounts.entries()).map(([name, callCount]) => ({
-      id: name,
-      name,
-      callCount,
-    }));
-
-    return { nodes, edges };
+    return buildServiceDependencies([...calls.values()]);
   }
 
   async getServiceHealthStats(
@@ -1315,31 +1302,18 @@ export class MongoDBEngine extends StorageEngine {
       match.start_time = timeFilter;
     }
 
-    // True window p95 from raw spans via $percentile (approximate t-digest, over
-    // the whole window - not a max of per-bucket percentiles). Requires Mongo 7.0+.
-    const pipeline: Document[] = [
-      { $match: match },
-      {
-        $group: {
-          _id: '$service_name',
-          total_calls: { $sum: 1 },
-          total_errors: { $sum: { $cond: [{ $eq: ['$status_code', 'ERROR'] }, 1, 0] } },
-          avg_latency_ms: { $avg: '$duration_ms' },
-          p95_latency_ms: { $percentile: { input: '$duration_ms', p: [0.95], method: 'approximate' } },
-        },
-      },
-    ];
-
-    const rows = await col.aggregate(pipeline, { ...ctxOpts() }).toArray();
+    const rows = await col.aggregate(serviceHealthPipeline(match), { ...ctxOpts() }).toArray();
 
     return rows.map((r) => {
+      const totalCalls = toNumber(r.total_calls);
       const p95 = Array.isArray(r.p95_latency_ms) ? r.p95_latency_ms[0] : r.p95_latency_ms;
       return {
         serviceName: String(r._id),
-        totalCalls: Number(r.total_calls ?? 0),
-        totalErrors: Number(r.total_errors ?? 0),
-        avgLatencyMs: Number(r.avg_latency_ms ?? 0),
+        totalCalls,
+        totalErrors: toNumber(r.total_errors),
+        avgLatencyMs: toNumber(r.sum) / totalCalls,
         p95LatencyMs: p95 != null ? Number(p95) : null,
+        ...(toNumber(r.weight) > 1 ? { estimated: true as const } : {}),
       };
     });
   }
@@ -1363,6 +1337,7 @@ export class MongoDBEngine extends StorageEngine {
         p50: p[0] != null ? Number(p[0]) : null,
         p95: p[1] != null ? Number(p[1]) : null,
         p99: p[2] != null ? Number(p[2]) : null,
+        ...(Number(r.weight ?? 1) > 1 ? { estimated: true as const } : {}),
       };
     });
   }
