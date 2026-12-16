@@ -9,32 +9,35 @@
 //
 //   traces_by_hour   the same partial summaries, sorted by (project, hour of
 //                    the partial's start, trace). FINAL merges the partials of
-//                    one trace that start in the same hour, which for nearly
-//                    every trace is all of them.
+//                    one trace that start in the same hour.
 //   trace_hours      first and last hour of every trace by key hash, in small
 //                    granules: tells whether a trace has partials in several
-//                    hours without reading `traces`.
+//                    hours, or from before the views, without reading `traces`.
 //   traces_arrived   the keys of the partials not looked at yet.
-//   traces_split     a merged copy, taken from `traces`, of each trace with
-//                    partials in several hours (about 0.1% of them). Those are
-//                    left out of traces_by_hour and read from here.
+//   traces_split     a merged copy, taken from `traces`, of each trace that
+//                    traces_by_hour does not hold in one row. Those are left
+//                    out of traces_by_hour and read from here.
 //
-// settle() turns traces_arrived into traces_split, before each range read and
-// now and then while writing. It is idempotent, so any number of processes can
-// run it, and a part of traces_arrived is dropped only after it was handled.
+// settle() turns traces_arrived into traces_split. A read waits for it only a
+// moment, then goes to `traces`.
 //
-// A range over most of the stored history saves nothing here, so it still reads
-// `traces` (narrows).
+// An existing install starts with empty tables. Old summaries are not copied:
+// the state holds the first hour the tables are complete from, and a range that
+// starts before it reads `traces`. So a build is short, needs little disk,
+// blocks no delete, and "drop everything and start again" is always a correct
+// answer to a problem. It is the only recovery there is: no step is resumed.
 //
-// Filling the tables of an existing install (build) never blocks or changes
-// `traces`: the views take the partials from a cut instant on, a snapshot of
-// `traces` (hard links, no copy) gives those before it, and the reads stay on
-// `traces` until everything is in place. Every step can be repeated: copied
-// summaries go to `base_spans`, merged with max, so the same row twice counts
-// once. A process of an older version only writes to `traces`, which is enough.
+// Nothing here is trusted without a check:
+//   - a read compares the build id in the state before and after, so it never
+//     returns what it read from tables that were removed or replaced meanwhile;
+//   - audit() compares the traces written lately with `traces`, copies those
+//     that differ (a view that failed after `traces` was written), and removes
+//     what `traces` no longer has (a purge by a version without these tables);
+//   - any error sends the read to `traces`.
 
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { QueryTimeoutError } from '../../core/errors.js';
 import type { RepartitionRunner } from './repartition.js';
 
 export const TRACES_BY_HOUR = 'traces_by_hour';
@@ -43,25 +46,26 @@ export const TRACES_ARRIVED = 'traces_arrived';
 export const TRACES_SPLIT = 'traces_split';
 export const TRACES_BY_HOUR_STATE = 'traces_by_hour_state';
 export const TRACES_BY_HOUR_LOCK = 'traces_by_hour_lock';
-export const TRACES_SNAPSHOT = 'traces_by_hour_snapshot';
 
-/** Every table this file owns. */
+/** Every table this file owns, in the order they are dropped: without the state nobody reads the others. */
 export const TRACES_BY_HOUR_TABLES = [
-  TRACES_BY_HOUR, TRACE_HOURS, TRACES_ARRIVED, TRACES_SPLIT, TRACES_BY_HOUR_STATE, TRACES_BY_HOUR_LOCK, TRACES_SNAPSHOT,
+  TRACES_BY_HOUR_STATE, TRACES_BY_HOUR, TRACE_HOURS, TRACES_ARRIVED, TRACES_SPLIT, TRACES_BY_HOUR_LOCK,
 ] as const;
-const VIEWS = [`${TRACES_BY_HOUR}_mv`, `${TRACE_HOURS}_mv`, `${TRACES_ARRIVED}_mv`];
+export const TRACES_BY_HOUR_VIEWS = [`${TRACES_BY_HOUR}_mv`, `${TRACE_HOURS}_mv`, `${TRACES_ARRIVED}_mv`] as const;
 
 const HOUR_MS = 3_600_000;
 const HOUR_SQL = `toInt32(intDiv(toUnixTimestamp64Milli(start_time), ${HOUR_MS}))`;
 const KEY_HASH_SQL = 'sipHash64(project_id, trace_id)';
-/** Month of an hour number; only needs to be the same for the same hour. */
-const MONTH_OF_HOUR = (hour: string): string => `toYYYYMM(toDateTime(${hour} * 3600, 'UTC'))`;
+const FIRST_HOUR = -2_147_483_648;
 
 /** The hour number of an instant, as HOUR_SQL computes it. */
 export function traceHour(ms: number): number {
-  return Math.max(-2_147_483_648, Math.min(2_147_483_647, Math.trunc(ms / HOUR_MS)));
+  return Math.max(FIRST_HOUR, Math.min(2_147_483_647, Math.trunc(ms / HOUR_MS)));
 }
 
+// No partition key: ClickHouse refuses an insert block that touches more than
+// 100 partitions, and one flush carries the traces of every project, whatever
+// start times their clients sent.
 const TABLE_DDL: Record<string, string> = {
   [TRACES_BY_HOUR]: `(
       project_id String,
@@ -74,16 +78,16 @@ const TABLE_DDL: Record<string, string> = {
       start_time SimpleAggregateFunction(min, DateTime64(3)),
       end_time SimpleAggregateFunction(max, DateTime64(3)),
       span_count SimpleAggregateFunction(sum, UInt64),
-      base_spans SimpleAggregateFunction(max, UInt64),
       error SimpleAggregateFunction(max, UInt8)
-    ) ENGINE = AggregatingMergeTree PARTITION BY ${MONTH_OF_HOUR('hour')} ORDER BY (project_id, hour, trace_id)`,
+    ) ENGINE = AggregatingMergeTree ORDER BY (project_id, hour, trace_id)`,
   [TRACE_HOURS]: `(
       key_hash UInt64,
       first_hour SimpleAggregateFunction(min, Int32),
       last_hour SimpleAggregateFunction(max, Int32),
-      end_time SimpleAggregateFunction(max, DateTime64(3))
+      end_time SimpleAggregateFunction(max, DateTime64(3)),
+      before_views SimpleAggregateFunction(max, UInt8)
     ) ENGINE = AggregatingMergeTree ORDER BY key_hash SETTINGS index_granularity = 128`,
-  [TRACES_ARRIVED]: `(project_id String, trace_id String) ENGINE = MergeTree ORDER BY (project_id, trace_id)`,
+  [TRACES_ARRIVED]: '(project_id String, trace_id String) ENGINE = MergeTree ORDER BY (project_id, trace_id)',
   [TRACES_SPLIT]: `(
       project_id String,
       trace_id String,
@@ -96,22 +100,19 @@ const TABLE_DDL: Record<string, string> = {
       span_count UInt64,
       error UInt8
     ) ENGINE = ReplacingMergeTree(span_count) ORDER BY (project_id, trace_id)`,
-  [TRACES_BY_HOUR_STATE]: `(step String, value String, at DateTime64(3)) ENGINE = MergeTree ORDER BY (step, at)`,
+  [TRACES_BY_HOUR_STATE]: '(step String, value String, at DateTime64(3)) ENGINE = MergeTree ORDER BY (step, at)',
 };
 
 const SUMMARY = 'organization_id, service_name, root_service_name, root_operation_name, start_time, end_time';
+const KEY = '(project_id, trace_id)';
 
-/** Views on inserts into `traces`; `cut` (epoch seconds) leaves earlier partials to the copy. */
-function viewDdl(cut: number | null): string[] {
-  const where = cut === null ? '' : ` WHERE updated_at >= toDateTime(${cut})`;
-  const view = (target: string, columns: string): string =>
-    `CREATE MATERIALIZED VIEW IF NOT EXISTS ${target}_mv TO ${target} AS SELECT ${columns} FROM traces${where}`;
-  return [
-    view(TRACES_BY_HOUR, `project_id, ${HOUR_SQL} AS hour, trace_id, ${SUMMARY}, span_count, toUInt64(0) AS base_spans, error`),
-    view(TRACE_HOURS, `${KEY_HASH_SQL} AS key_hash, ${HOUR_SQL} AS first_hour, ${HOUR_SQL} AS last_hour, end_time`),
-    view(TRACES_ARRIVED, 'project_id, trace_id'),
-  ];
-}
+const viewSql = (target: string, columns: string): string =>
+  `CREATE MATERIALIZED VIEW ${target}_mv TO ${target} AS SELECT ${columns} FROM traces`;
+const VIEW_DDL = [
+  viewSql(TRACES_BY_HOUR, `project_id, ${HOUR_SQL} AS hour, trace_id, ${SUMMARY}, span_count, error`),
+  viewSql(TRACE_HOURS, `${KEY_HASH_SQL} AS key_hash, ${HOUR_SQL} AS first_hour, ${HOUR_SQL} AS last_hour, end_time, 0 AS before_views`),
+  viewSql(TRACES_ARRIVED, 'project_id, trace_id'),
+];
 
 /**
  * Copies the current merged summary of the traces whose (project_id, trace_id)
@@ -122,36 +123,35 @@ function viewDdl(cut: number | null): string[] {
 function copySplitSql(keys: string): string {
   return `INSERT INTO ${TRACES_SPLIT} (project_id, trace_id, ${SUMMARY}, span_count, error)
     SELECT project_id, trace_id, ${SUMMARY}, span_count, error
-    FROM traces FINAL WHERE (project_id, trace_id) IN (${keys})`;
+    FROM traces FINAL WHERE ${KEY} IN (${keys})`;
 }
 
-const ARRIVED_KEYS = `SELECT project_id, trace_id FROM ${TRACES_ARRIVED}`;
-/** Arrived traces with partials in several hours, or already read from their merged copy. */
+const ARRIVED_KEYS = `SELECT project_id, trace_id FROM ${TRACES_ARRIVED} WHERE _part IN {parts:Array(String)}`;
+/** Arrived traces that traces_by_hour does not hold in one row, or that are already read from their merged copy. */
 const ARRIVED_SPLIT_KEYS =
-  `${ARRIVED_KEYS} WHERE ${KEY_HASH_SQL} IN (` +
-  `SELECT key_hash FROM ${TRACE_HOURS} WHERE key_hash IN (SELECT ${KEY_HASH_SQL} FROM ${TRACES_ARRIVED})` +
-  ` GROUP BY key_hash HAVING min(first_hour) < max(last_hour))` +
-  ` OR (project_id, trace_id) IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT} WHERE (project_id, trace_id) IN (${ARRIVED_KEYS}))`;
+  `${ARRIVED_KEYS} AND (${KEY_HASH_SQL} IN (` +
+  `SELECT key_hash FROM ${TRACE_HOURS} WHERE key_hash IN (SELECT ${KEY_HASH_SQL} FROM ${TRACES_ARRIVED} WHERE _part IN {parts:Array(String)})` +
+  ' GROUP BY key_hash HAVING min(first_hour) < max(last_hour) OR max(before_views) = 1)' +
+  ` OR ${KEY} IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT} WHERE ${KEY} IN (${ARRIVED_KEYS})))`;
 
 /**
  * The rows of `traces FINAL` whose merged start is inside the range bound as
- * p_from and p_to, read by hour: the source of every range read once the
- * tables are complete. Binds p_from_hour and p_to_hour; `projects` scopes the
- * read to the projects bound as p_pids.
+ * p_from and p_to, read by hour: the source of the range reads that
+ * TracesByHour.read() sends here. Binds p_from_hour and p_to_hour; `projects`
+ * scopes the read to the projects bound as p_pids.
  */
 export function tracesOfRangeSql(range: { from: Date; to: Date }, projects: boolean, queryParams: Record<string, unknown>): string {
   queryParams.p_from_hour = traceHour(range.from.getTime());
   queryParams.p_to_hour = traceHour(range.to.getTime());
   const project = projects ? 'project_id IN {p_pids:Array(String)}' : '1';
   const started = 'start_time >= {p_from:DateTime64(3)} AND start_time <= {p_to:DateTime64(3)}';
-  const columns = `project_id, trace_id, ${SUMMARY}`;
+  const columns = `project_id, trace_id, ${SUMMARY}, span_count, error`;
   return (
-    `(SELECT ${columns}, spans AS span_count, error,` +
-    ` toUInt32(greatest(0, dateDiff('millisecond', start_time, end_time))) AS duration_ms FROM (` +
-    `SELECT ${columns}, span_count + base_spans AS spans, error FROM ${TRACES_BY_HOUR} FINAL` +
+    `(SELECT ${columns}, toUInt32(greatest(0, dateDiff('millisecond', start_time, end_time))) AS duration_ms FROM (` +
+    `SELECT ${columns} FROM ${TRACES_BY_HOUR} FINAL` +
     ` WHERE ${project} AND hour >= {p_from_hour:Int32} AND hour <= {p_to_hour:Int32} AND ${started}` +
-    ` AND (project_id, trace_id) NOT IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT} WHERE ${project})` +
-    ` UNION ALL SELECT ${columns}, span_count AS spans, error FROM ${TRACES_SPLIT} FINAL WHERE ${project} AND ${started}))`
+    ` AND ${KEY} NOT IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT} WHERE ${project})` +
+    ` UNION ALL SELECT ${columns} FROM ${TRACES_SPLIT} FINAL WHERE ${project} AND ${started}))`
   );
 }
 
@@ -159,68 +159,87 @@ export interface TracesByHourOptions {
   heartbeatMs?: number;
   /** A lock whose heartbeat is older than this belongs to a dead process. */
   staleMs?: number;
-  /** How far ahead the cut is: the views must exist in every insert that starts after it. */
-  cutDelayMs?: number;
-  /** Wait after the cut, so inserts that started before it are in the snapshot. */
+  /** Wait after the views are created, so inserts that started before are stored. */
   settleMs?: number;
-  /** Pause between two attempts, and between two looks at another process's progress. */
+  /** Pause between two maintenance passes. */
+  passMs?: number;
+  /** Pause after a failed build, doubled each time up to an hour. */
   retryMs?: number;
+  /** Shortest time between two audits, all processes together. */
+  auditMs?: number;
   /** An arrived part is done once it was handled at this age (its insert has reached every table). */
   arrivedGraceMs?: number;
-  /** A range over at least this share of the stored hours reads `traces`; Infinity never does. */
-  historyShare?: number;
-  /** Free space needed, as a multiple of the traces table size on disk. */
-  freeSpaceFactor?: number;
+  /** How long a read waits for settle() before it reads `traces`. */
+  readWaitMs?: number;
+  /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
+  rowShare?: number;
+  /** More arrived keys than this are not worked off: the tables start again. */
+  maxBacklog?: number;
+  /** First complete hour of a build (test seam); default the hour after the current one. */
+  firstHour?: number;
   log?: (message: string) => void;
-  /** Test seam: runs after each named step of the build. */
-  afterStep?: (step: string) => Promise<void>;
 }
 
 const DEFAULTS = {
-  heartbeatMs: 5_000, staleMs: 60_000, cutDelayMs: 30_000, settleMs: 30_000, retryMs: 60_000, arrivedGraceMs: 5_000, historyShare: 0.5, freeSpaceFactor: 2.5,
+  heartbeatMs: 5_000, staleMs: 60_000, settleMs: 30_000, passMs: 30_000, retryMs: 60_000, auditMs: 5 * 60_000,
+  arrivedGraceMs: 1_000, readWaitMs: 300, rowShare: 0.5, maxBacklog: 20_000_000,
 };
-/** While only writes happen, traces_arrived is handled at most this often. */
-const WRITE_SETTLE_MS = 30_000;
+const MAX_RETRY_MS = 60 * 60_000;
+/** Arrived keys handled by one statement. */
+const SETTLE_ROWS = 500_000;
+/** An audit may take at most this share of the time. */
+const AUDIT_SHARE = 1 / 50;
+/** An audit looks back this far behind the previous one: updated_at is set a moment before a row is stored. */
+const AUDIT_OVERLAP_MS = 120_000;
+/** Keys removed by one statement of an audit. */
+const ORPHAN_BATCH = 5_000;
+const DELETE_ATTEMPTS = 3;
+/** How often a delete starts over because a table was removed under it. */
+const DELETE_RESTARTS = 20;
 
-// One month at a time in blocks of about 64 MiB, so the copy stays small in
-// memory and makes few parts (see traces-table.ts).
-const COPY_SETTINGS = 'max_threads = 2, max_block_size = 8192, min_insert_block_size_rows = 1048576, min_insert_block_size_bytes = 67108864';
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 const errorText = (err: unknown) => String((err as Error)?.message ?? err);
+const isMissingTable = (err: unknown) =>
+  (err as { type?: string })?.type === 'UNKNOWN_TABLE' || /UNKNOWN_TABLE|Table .* (does not|doesn't) exist|is dropped|TABLE_IS_DROPPED/i.test(errorText(err));
+
+/** A build as the state names it; a new one has a new id. */
+interface Build {
+  id: string;
+  firstHour: number;
+}
+
+class BacklogError extends Error {}
+
+/** What to delete from the trace summaries: `where` uses project_id and end_time only, `scope` project_id only. */
+export interface TraceDelete {
+  where: string;
+  scope: string;
+  params: Record<string, unknown>;
+  /** Everything older goes, for every project: the key hashes too. */
+  expired?: boolean;
+}
+
+type Range = { from: Date; to: Date; projectIds?: string[] };
 
 /** The by-hour tables of one database, as one process sees them. */
 export class TracesByHour {
   private readonly o: typeof DEFAULTS & TracesByHourOptions;
   private readonly owner = `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`.replace(/[^A-Za-z0-9._:-]/g, '_');
-  private complete = false;
   private stopped = false;
-  private settling: Promise<void> = Promise.resolve();
-  private lastSettle = 0;
+  private currentSettle: Promise<void> | null = null;
+  private nextSettle: Promise<void> | null = null;
+  private failures = 0;
+  private buildNotBefore = 0;
+  private auditNotBefore = 0;
   private lastMessage = '';
 
-  /** `run` serves settle() and the state checks; build() gets its own, without time limits. */
-  constructor(private readonly run: RepartitionRunner, options: TracesByHourOptions = {}) {
+  /** `run` serves the checks of the reads, `long` (no time limit) everything that copies or deletes. */
+  constructor(
+    private readonly run: RepartitionRunner,
+    private readonly long: RepartitionRunner = run,
+    options: TracesByHourOptions = {},
+  ) {
     this.o = { ...DEFAULTS, ...options };
-  }
-
-  /** True once the range reads can use the by-hour tables. */
-  get ready(): boolean {
-    return this.complete;
-  }
-
-  /**
-   * Whether reading [from, to] by hour is cheaper than `traces`: not when the
-   * range holds most of the stored hours, because leaving the split traces out
-   * row by row costs more than it saves then. min and max come from the part
-   * metadata. Rejects when another process removed the tables.
-   */
-  async narrows(from: Date, to: Date): Promise<boolean> {
-    if (this.o.historyShare === Infinity) return true;
-    const [row] = await this.run.rows<{ a: number; b: number }>(`SELECT min(hour) AS a, max(hour) AS b FROM ${TRACES_BY_HOUR}`);
-    const [first, last] = [Number(row.a), Number(row.b)];
-    const hours = Math.min(last, traceHour(to.getTime())) - Math.max(first, traceHour(from.getTime())) + 1;
-    return hours < (last - first + 1) * this.o.historyShare;
   }
 
   stop(): void {
@@ -237,245 +256,299 @@ export class TracesByHour {
   // State and lock
   // --------------------------------------------------------------------------
 
-  private async exists(run: RepartitionRunner, table: string): Promise<boolean> {
-    const rows = await run.rows('SELECT 1 AS one FROM system.tables WHERE database = currentDatabase() AND name = {name:String}', { name: table });
-    return rows.length > 0;
+  /** The given tables that exist, with their uuid: a table that was dropped and created again has another one. */
+  private async present(names: readonly string[]): Promise<Map<string, string>> {
+    const rows = await this.long.rows<{ name: string; uuid: string }>(
+      'SELECT name, toString(uuid) AS uuid FROM system.tables WHERE database = currentDatabase() AND name IN {names:Array(String)}',
+      { names: [...names] },
+    );
+    return new Map(rows.map((r) => [r.name, r.uuid]));
   }
 
-  private async steps(run: RepartitionRunner): Promise<Map<string, string>> {
-    if (!(await this.exists(run, TRACES_BY_HOUR_STATE))) return new Map();
-    const rows = await run.rows<{ step: string; value: string }>(`SELECT step, argMax(value, at) AS value FROM ${TRACES_BY_HOUR_STATE} GROUP BY step`);
-    return new Map(rows.map((r) => [r.step, r.value]));
-  }
-
-  private async mark(run: RepartitionRunner, step: string, value = ''): Promise<void> {
-    await run.command(`INSERT INTO ${TRACES_BY_HOUR_STATE} (step, value, at) SELECT {step:String}, {value:String}, now64(3)`, { step, value });
-    await this.o.afterStep?.(step);
-  }
-
-  /** True while the tables are being filled, by any process: rows deleted from `traces` now would come back with the copy. */
-  async building(): Promise<boolean> {
-    if (await this.exists(this.run, TRACES_BY_HOUR_LOCK)) return true;
-    const done = await this.steps(this.run);
-    return done.has('cut') && !done.has('ready');
-  }
-
-  /** Looks again whether another process completed the tables. */
-  async refresh(run: RepartitionRunner = this.run): Promise<boolean> {
-    if (!this.complete) this.complete = (await this.steps(run)).has('ready');
-    return this.complete;
-  }
-
-  private beat(run: RepartitionRunner): Promise<void> {
-    return run.command(`INSERT INTO ${TRACES_BY_HOUR_LOCK} (owner, beat_at) SELECT {owner:String}, now64(3)`, { owner: this.owner });
-  }
-
-  /** Takes the lock, also from a holder whose heartbeat stopped. */
-  private async acquire(run: RepartitionRunner): Promise<boolean> {
-    if (await this.exists(run, TRACES_BY_HOUR_LOCK)) {
-      const [age] = await run.rows<{ ms: string | number }>(
-        `SELECT dateDiff('millisecond', greatest((SELECT max(beat_at) FROM ${TRACES_BY_HOUR_LOCK}), toDateTime64(metadata_modification_time, 3)), now64(3)) AS ms
-         FROM system.tables WHERE database = currentDatabase() AND name = {name:String}`,
-        { name: TRACES_BY_HOUR_LOCK },
-      ).catch(() => []);
-      if (!age || Number(age.ms) <= this.o.staleMs) return false;
-      await run.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`);
-    }
+  private async step(step: string): Promise<string | null> {
     try {
-      await run.command(`CREATE TABLE ${TRACES_BY_HOUR_LOCK} (owner String, beat_at DateTime64(3)) ENGINE = MergeTree ORDER BY beat_at`);
+      const [row] = await this.run.rows<{ value: string }>(
+        `SELECT value FROM ${TRACES_BY_HOUR_STATE} WHERE step = {step:String} ORDER BY at DESC LIMIT 1`, { step },
+      );
+      return row?.value ?? null;
+    } catch (err) {
+      if (isMissingTable(err)) return null;
+      throw err;
+    }
+  }
+
+  private mark(step: string, value: string): Promise<void> {
+    return this.long.command(`INSERT INTO ${TRACES_BY_HOUR_STATE} (step, value, at) SELECT {step:String}, {value:String}, now64(3)`, { step, value });
+  }
+
+  /** The complete build, asked every time: another process may have removed or replaced it. */
+  async build(): Promise<Build | null> {
+    const [id, firstHour] = (await this.step('ready'))?.split('|') ?? [];
+    return id ? { id, firstHour: Number(firstHour) } : null;
+  }
+
+  private beat(): Promise<void> {
+    return this.long.command(`INSERT INTO ${TRACES_BY_HOUR_LOCK} (owner, beat_at) SELECT {owner:String}, now64(3)`, { owner: this.owner });
+  }
+
+  /** Drops a lock whose holder is dead. True when there is no lock afterwards. */
+  private async clearStaleLock(): Promise<boolean> {
+    const [lock] = await this.long.rows<{ age: string | number }>(
+      `SELECT dateDiff('millisecond', toDateTime64(metadata_modification_time, 3), now64(3)) AS age
+       FROM system.tables WHERE database = currentDatabase() AND name = {name:String}`,
+      { name: TRACES_BY_HOUR_LOCK },
+    );
+    if (!lock) return true;
+    if (Number(lock.age) <= this.o.staleMs) return false;
+    const [beat] = await this.long.rows<{ ms: string | number }>(
+      `SELECT dateDiff('millisecond', max(beat_at), now64(3)) AS ms FROM ${TRACES_BY_HOUR_LOCK}`,
+    ).catch(() => []);
+    if (!beat || Number(beat.ms) <= this.o.staleMs) return false;
+    await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`);
+    return true;
+  }
+
+  private async acquire(): Promise<boolean> {
+    if (!(await this.clearStaleLock())) return false;
+    try {
+      await this.long.command(`CREATE TABLE ${TRACES_BY_HOUR_LOCK} (owner String, beat_at DateTime64(3)) ENGINE = MergeTree ORDER BY beat_at`);
     } catch (err) {
       if (/already exists/i.test(errorText(err))) return false;
       throw err;
     }
-    await this.beat(run);
+    await this.beat();
     return true;
   }
 
   /** Two processes can take over the same dead lock: the first owner in the table keeps it. */
-  private async assertOwner(run: RepartitionRunner): Promise<void> {
-    const [row] = await run.rows<{ owner: string }>(`SELECT argMin(owner, beat_at) AS owner FROM ${TRACES_BY_HOUR_LOCK}`);
-    if (row?.owner !== this.owner) throw new Error('another process took over the by-hour trace tables');
+  private async owns(): Promise<boolean> {
+    const [row] = await this.long.rows<{ owner: string }>(`SELECT argMin(owner, beat_at) AS owner FROM ${TRACES_BY_HOUR_LOCK}`);
+    return row?.owner === this.owner;
+  }
+
+  private async checkOwner(): Promise<void> {
+    if (this.stopped) throw new Error('the process is stopping');
+    if (!(await this.owns())) throw new Error('another process took over the by-hour trace tables');
   }
 
   // --------------------------------------------------------------------------
   // Build
   // --------------------------------------------------------------------------
 
-  /** Drops the views first: a view without its target would fail the inserts into `traces`. */
-  private async dropTables(run: RepartitionRunner, tables: readonly string[]): Promise<void> {
-    for (const view of VIEWS) await run.command(`DROP VIEW IF EXISTS ${view} SYNC`);
-    for (const table of tables) await run.command(`DROP TABLE IF EXISTS ${table} SYNC`);
+  /** The state goes first, so no read uses the rest; then the views, which would fail the inserts into `traces` without their tables. */
+  private async drop(): Promise<void> {
+    await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_STATE} SYNC`);
+    for (const view of TRACES_BY_HOUR_VIEWS) await this.long.command(`DROP VIEW IF EXISTS ${view} SYNC`);
+    for (const table of TRACES_BY_HOUR_TABLES) {
+      if (table !== TRACES_BY_HOUR_LOCK) await this.long.command(`DROP TABLE IF EXISTS ${table} SYNC`);
+    }
   }
 
   /** Removes everything this file created; the reads go back to `traces`. */
-  async remove(run: RepartitionRunner = this.run): Promise<void> {
-    this.complete = false;
-    await this.dropTables(run, TRACES_BY_HOUR_TABLES);
+  async remove(): Promise<void> {
+    await this.drop();
+    await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`);
   }
 
-  private async createTables(run: RepartitionRunner): Promise<void> {
-    for (const [name, ddl] of Object.entries(TABLE_DDL)) await run.command(`CREATE TABLE IF NOT EXISTS ${name} ${ddl}`);
+  private async createTables(): Promise<void> {
+    for (const [name, ddl] of Object.entries(TABLE_DDL)) await this.long.command(`CREATE TABLE ${name} ${ddl}`);
+  }
+
+  private async serverNow(): Promise<number> {
+    const [row] = await this.long.rows<{ ms: string | number }>('SELECT toUnixTimestamp64Milli(now64(3)) AS ms');
+    return Number(row.ms);
   }
 
   /**
    * Creates the traces table (`createTraces`) together with the by-hour tables
-   * when the database has none yet, so a new install never needs the copy. On
-   * an existing one it only runs `createTraces` and looks at the state.
+   * when the database has none yet: those are complete from the start then. On
+   * an existing install it only runs `createTraces`; maintain() does the rest.
    */
   async initialize(createTraces: () => Promise<void>): Promise<void> {
-    const fresh = !(await this.exists(this.run, 'traces')) && (await this.acquire(this.run));
-    if (fresh) {
-      try {
-        // Leftovers without a traces table belong to a dropped one.
-        await this.dropTables(this.run, TRACES_BY_HOUR_TABLES.filter((t) => t !== TRACES_BY_HOUR_LOCK));
-        await this.createTables(this.run);
-        await this.mark(this.run, 'fresh');
-        await createTraces();
-        for (const ddl of viewDdl(null)) await this.run.command(ddl);
-        // An older process may have created and written the table meanwhile.
-        const [any] = await this.run.rows('SELECT 1 AS one FROM traces LIMIT 1');
-        if (any) await this.dropTables(this.run, [TRACES_BY_HOUR_STATE]);
-        else await this.mark(this.run, 'ready');
-      } finally {
-        await this.run.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`);
-      }
-    } else {
+    let fresh = !(await this.present(['traces'])).has('traces') && (await this.acquire());
+    if (fresh && (await this.present(['traces'])).has('traces')) {
+      // Another process went through all of this between the two looks.
+      await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`);
+      fresh = false;
+    }
+    if (!fresh) {
       await createTraces();
       // Another process is creating a new install: its views must exist before this one writes.
-      for (let waited = 0; waited < this.o.staleMs && !(await this.refresh()); waited += 50) {
-        if (!(await this.building()) || !(await this.steps(this.run)).has('fresh')) break;
+      const until = Date.now() + this.o.staleMs;
+      while (Date.now() < until && (await this.present([TRACES_BY_HOUR_LOCK])).size > 0) {
+        if ((await this.step('fresh').catch(() => '')) === null || (await this.build().catch(() => null))) break;
         await sleep(50);
       }
+      return;
     }
-    await this.refresh();
-  }
-
-  /**
-   * Builds the tables if they are not complete and retries until they are, by
-   * this process or another one. Never rejects; the reads use `traces`
-   * meanwhile. `open` gives a runner without time limits for one attempt.
-   */
-  async buildInBackground(open: () => { run: RepartitionRunner; close: () => Promise<void> }): Promise<void> {
-    while (!this.stopped && !this.complete) {
-      const { run, close } = open();
-      try {
-        if (await this.build(run)) return;
-      } catch (err) {
-        if (!this.stopped) this.log(`Building the by-hour trace tables stopped, it resumes by itself: ${errorText(err)}`);
-      } finally {
-        await close().catch(() => undefined);
-      }
-      for (let waited = 0; waited < this.o.retryMs && !this.stopped; waited += 250) {
-        await new Promise((resolve) => { setTimeout(resolve, Math.min(250, this.o.retryMs)).unref(); });
-      }
-    }
-  }
-
-  private async serverNow(run: RepartitionRunner): Promise<number> {
-    const [row] = await run.rows<{ ms: string | number }>('SELECT toUnixTimestamp64Milli(now64(3)) AS ms');
-    return Number(row.ms);
-  }
-
-  private async enoughSpace(run: RepartitionRunner): Promise<boolean> {
-    const [size] = await run.rows<{ b: string | number; free: string | number }>(
-      `SELECT sum(bytes_on_disk) AS b, (SELECT min(free_space) FROM system.disks WHERE name IN (
-         SELECT DISTINCT disk_name FROM system.parts WHERE database = currentDatabase() AND table = 'traces' AND active)) AS free
-       FROM system.parts WHERE database = currentDatabase() AND table = 'traces' AND active`,
-    );
-    const need = Number(size?.b ?? 0) * this.o.freeSpaceFactor;
-    if (need === 0 || Number(size.free) >= need) return true;
-    const gib = (n: number) => (n / 2 ** 30).toFixed(1);
-    this.log(
-      `Not building the by-hour trace tables yet: they need about ${gib(need)} GiB free, the disk has ${gib(Number(size.free))} GiB. ` +
-      'Trace lists keep reading the whole traces table until there is room.',
-    );
-    return false;
-  }
-
-  /**
-   * One attempt at filling the tables of an existing install. Returns true
-   * when they are complete, false when another process is at it or the disk is
-   * too small. An attempt that stops keeps its lock, so a later one continues.
-   */
-  async build(run: RepartitionRunner): Promise<boolean> {
-    if (await this.refresh(run)) return true;
-    if (!(await this.acquire(run))) return false;
-    const timer = setInterval(() => { this.beat(run).catch(() => undefined); }, this.o.heartbeatMs);
-    let release = false;
-    /** Between two steps: stop with the process, and never work next to another builder. */
-    const check = async () => {
-      if (this.stopped) throw new Error('the process is stopping');
-      await this.assertOwner(run);
-    };
     try {
-      await check();
-      if (await this.refresh(run)) { release = true; return true; }
-      let done = await this.steps(run);
-
-      if (!done.has('cut')) {
-        // Nothing read from an attempt that died this early: start over.
-        await this.dropTables(run, TRACES_BY_HOUR_TABLES.filter((t) => t !== TRACES_BY_HOUR_LOCK));
-        if (!(await this.enoughSpace(run))) { release = true; return false; }
-        await this.createTables(run);
-        const cut = Math.ceil(((await this.serverNow(run)) + this.o.cutDelayMs) / 1000);
-        for (const ddl of viewDdl(cut)) await run.command(ddl);
-        if ((await this.serverNow(run)) >= cut * 1000) throw new Error('the views were created too slowly');
-        this.log('Building the by-hour trace tables in the background (one-time, 1.9.0); traces stay readable and writable');
-        await this.mark(run, 'cut', String(cut));
-        done = await this.steps(run);
+      await this.drop(); // leftovers without a traces table belong to a dropped one
+      await this.createTables();
+      await this.mark('fresh', '');
+      await createTraces();
+      for (const ddl of VIEW_DDL) await this.long.command(ddl);
+      // An older process may have created and written the table meanwhile.
+      const [written] = await this.long.rows('SELECT 1 AS one FROM traces LIMIT 1');
+      if (written) {
+        await this.drop();
+      } else {
+        await this.mark('audited', String(await this.serverNow()));
+        await this.mark('ready', `${randomUUID()}|${FIRST_HOUR}`);
       }
-      const cut = Number(done.get('cut'));
+    } finally {
+      await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`).catch(() => undefined);
+    }
+  }
 
-      if (!done.has('snapshot')) {
-        for (;;) {
-          await check();
-          const left = cut * 1000 + this.o.settleMs - (await this.serverNow(run));
-          // A delete still running would be missing from the snapshot.
-          const deleting = await run.rows(
-            "SELECT 1 AS one FROM system.mutations WHERE database = currentDatabase() AND table = 'traces' AND NOT is_done AND latest_fail_reason = '' LIMIT 1",
-          );
-          if (left <= 0 && deleting.length === 0) break;
-          await sleep(Math.max(50, Math.min(left, 1_000)));
-        }
-        await run.command(`DROP TABLE IF EXISTS ${TRACES_SNAPSHOT} SYNC`);
-        await run.command(`CREATE TABLE ${TRACES_SNAPSHOT} AS traces`);
-        await run.command(`ALTER TABLE ${TRACES_SNAPSHOT} ATTACH PARTITION ID 'all' FROM traces`);
-        await this.mark(run, 'snapshot');
-      }
+  /**
+   * Creates empty tables on an existing install and marks the hour they are
+   * complete from. Always starts from nothing. False when another process is
+   * at it. A failure removes everything again.
+   */
+  async rebuild(): Promise<boolean> {
+    if (!(await this.acquire())) return false;
+    const timer = setInterval(() => { this.beat().catch(() => undefined); }, this.o.heartbeatMs);
+    try {
+      await this.checkOwner();
+      await this.drop();
+      await this.createTables();
+      for (const ddl of VIEW_DDL) await this.long.command(ddl);
+      const created = await this.present([...TRACES_BY_HOUR_TABLES, ...TRACES_BY_HOUR_VIEWS]);
 
-      // A trace written before the cut only is copied as one row. One with a
-      // partial after the cut may be merged with it already, and the view has
-      // that partial: those get a merged copy below instead.
-      const month = MONTH_OF_HOUR(HOUR_SQL);
-      const months = (await run.rows<{ m: string | number }>(`SELECT DISTINCT ${month} AS m FROM ${TRACES_SNAPSHOT} ORDER BY m DESC`)).map((r) => Number(r.m));
-      for (const m of months) {
-        if (done.has(`month ${m}`)) continue;
-        await check();
-        const from = `FROM ${TRACES_SNAPSHOT} FINAL WHERE updated_at < toDateTime(${cut}) AND ${month} = ${m} SETTINGS ${COPY_SETTINGS}`;
-        await run.command(
-          `INSERT INTO ${TRACES_BY_HOUR} (project_id, hour, trace_id, ${SUMMARY}, span_count, base_spans, error)
-           SELECT project_id, ${HOUR_SQL}, trace_id, ${SUMMARY}, 0, span_count, error ${from}`,
-        );
-        await run.command(
-          `INSERT INTO ${TRACE_HOURS} (key_hash, first_hour, last_hour, end_time) SELECT ${KEY_HASH_SQL}, ${HOUR_SQL}, ${HOUR_SQL}, end_time ${from}`,
-        );
-        await this.mark(run, `month ${m}`);
+      // Inserts that started without the views must be stored before the keys are read.
+      const until = (await this.serverNow()) + this.o.settleMs;
+      for (let left = this.o.settleMs; left > 0; left = until - (await this.serverNow())) {
+        await this.checkOwner();
+        await sleep(Math.min(left, 1_000));
       }
 
-      await check();
-      await run.command(copySplitSql(`SELECT project_id, trace_id FROM ${TRACES_SNAPSHOT} FINAL WHERE updated_at >= toDateTime(${cut})`));
-      await this.mark(run, 'split');
-      await check();
-      await this.mark(run, 'ready');
-      release = true;
-      this.complete = true;
-      await run.command(`DROP TABLE IF EXISTS ${TRACES_SNAPSHOT} SYNC`);
-      this.log('The by-hour trace tables are complete; trace lists now read only their time range');
+      // Every trace stored by now may have partials the views never saw: when
+      // more of it arrives it is read from a merged copy. Hashes and hours only.
+      await this.checkOwner();
+      const now = await this.serverNow();
+      await this.long.command(
+        `INSERT INTO ${TRACE_HOURS} (key_hash, first_hour, last_hour, end_time, before_views)
+         SELECT ${KEY_HASH_SQL}, ${HOUR_SQL}, ${HOUR_SQL}, end_time, 1 FROM traces SETTINGS max_threads = 2`,
+      );
+      // Clients with a wrong clock: traces stored already that start in the complete hours.
+      const firstHour = this.o.firstHour ?? traceHour(now) + 1;
+      await this.long.command(copySplitSql(`SELECT project_id, trace_id FROM traces WHERE ${HOUR_SQL} >= ${firstHour}`));
+
+      // Another process that took over, or removed the tables, left others in their place.
+      await this.checkOwner();
+      const present = await this.present([...TRACES_BY_HOUR_TABLES, ...TRACES_BY_HOUR_VIEWS]);
+      for (const [name, uuid] of created) {
+        if (present.get(name) !== uuid) throw new Error(`${name} was replaced by another process`);
+      }
+      await this.mark('audited', String(now + AUDIT_OVERLAP_MS));
+      await this.mark('ready', `${randomUUID()}|${firstHour}`);
+      this.log('Trace summaries are kept by start hour from the next hour on; ranges that start earlier read the whole traces table');
       return true;
+    } catch (err) {
+      if (await this.owns().catch(() => false)) await this.drop().catch(() => undefined);
+      throw err;
     } finally {
       clearInterval(timer);
-      if (release) await run.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`).catch(() => undefined);
+      // Left behind when this fails: the next pass of any process removes it once it is stale.
+      if (await this.owns().catch(() => false)) {
+        await this.long.command(`DROP TABLE IF EXISTS ${TRACES_BY_HOUR_LOCK} SYNC`).catch(() => undefined);
+      }
     }
+  }
+
+  /** Runs passes until stop(). Never rejects. */
+  async maintain(): Promise<void> {
+    while (!this.stopped) {
+      await this.pass().catch((err) => {
+        if (!this.stopped) this.log(`Maintaining the by-hour trace tables failed, a later pass tries again: ${errorText(err)}`);
+      });
+      const until = Date.now() + this.o.passMs;
+      while (!this.stopped && Date.now() < until) {
+        await new Promise((resolve) => { setTimeout(resolve, Math.min(250, this.o.passMs)).unref(); });
+      }
+    }
+  }
+
+  /** Builds when there is no build, otherwise cleans up, settles and audits. */
+  async pass(): Promise<void> {
+    if (!(await this.build())) {
+      if (Date.now() < this.buildNotBefore) return;
+      await this.tryRebuild();
+      return;
+    }
+    await this.clearStaleLock(); // its holder died after the last step
+    try {
+      await this.settle();
+      await this.audit();
+    } catch (err) {
+      if (!(err instanceof BacklogError)) throw err;
+      this.log(`${err.message}; starting the by-hour trace tables again`);
+      await this.tryRebuild();
+    }
+  }
+
+  private async tryRebuild(): Promise<void> {
+    try {
+      await this.rebuild();
+      this.failures = 0;
+    } catch (err) {
+      this.buildNotBefore = Date.now() + Math.min(MAX_RETRY_MS, this.o.retryMs * 2 ** this.failures);
+      this.failures++;
+      throw err;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Reads
+  // --------------------------------------------------------------------------
+
+  /**
+   * Runs `query` by hour when that is correct and cheaper for traces starting
+   * in the range, otherwise on `traces`. Only a time limit of the query itself
+   * is passed on: after any other trouble the answer comes from `traces`.
+   */
+  async read<T>(range: Range, query: (byHour: boolean) => Promise<T>): Promise<T> {
+    const build = await this.usable(range).catch((err) => {
+      this.log(`Reading the whole traces table, the by-hour trace tables cannot be used: ${errorText(err)}`);
+      return null;
+    });
+    if (build) {
+      try {
+        const result = await query(true);
+        if ((await this.build())?.id === build.id) return result;
+      } catch (err) {
+        if (err instanceof QueryTimeoutError) throw err;
+        this.log(`Reading the whole traces table, the by-hour trace tables failed: ${errorText(err)}`);
+      }
+    }
+    return query(false);
+  }
+
+  private async usable(range: Range): Promise<Build | null> {
+    const narrows = this.narrows(range).catch(() => false); // fails without the tables
+    const build = await this.build();
+    if (!build || traceHour(range.from.getTime()) < build.firstHour || !(await narrows)) return null;
+    // After the look at the build: what is settled must belong to it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), this.o.readWaitMs); });
+    try {
+      return (await Promise.race([this.settle().then(() => true), late])) ? build : null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Whether the range reads much less by hour than `traces` does, by the row counts of the two primary indexes. */
+  private async narrows(range: Range): Promise<boolean> {
+    if (this.o.rowShare === Infinity) return true;
+    const project = range.projectIds ? 'project_id IN {pids:Array(String)}' : '1';
+    const estimate = (table: string, where: string) =>
+      `(SELECT sum(rows) FROM (EXPLAIN ESTIMATE SELECT count() FROM ${table} WHERE ${where}))`;
+    const [row] = await this.run.rows<{ by_hour: string | number; whole: string | number }>(
+      `SELECT ${estimate(TRACES_BY_HOUR, `${project} AND hour >= {a:Int32} AND hour <= {b:Int32}`)} AS by_hour, ${estimate('traces', project)} AS whole`,
+      { pids: range.projectIds ?? [], a: traceHour(range.from.getTime()), b: traceHour(range.to.getTime()) },
+    );
+    return Number(row.by_hour) < Number(row.whole) * this.o.rowShare;
   }
 
   // --------------------------------------------------------------------------
@@ -483,38 +556,205 @@ export class TracesByHour {
   // --------------------------------------------------------------------------
 
   /**
-   * Takes the merged copy of every newly arrived trace that needs one. A range
-   * read awaits it first. Runs one at a time: a read that waited for another
-   * one looks again and normally finds nothing left.
+   * Takes the merged copy of every trace that arrived before the call and
+   * needs one. Callers that wait share one run: the one after the current,
+   * because that one may have looked before their traces arrived.
    */
   settle(): Promise<void> {
-    const next = this.settling.catch(() => undefined).then(() => this.settleArrived());
-    this.settling = next.catch(() => undefined);
-    return next;
+    if (!this.nextSettle) {
+      const next = (async () => {
+        await this.currentSettle?.catch(() => undefined);
+        this.nextSettle = null;
+        this.currentSettle = this.settleArrived();
+        await this.currentSettle;
+      })();
+      next.catch(() => undefined); // a read may have stopped waiting
+      this.nextSettle = next;
+    }
+    return this.nextSettle;
   }
 
-  /** settle() for the write path: not awaited, at most every WRITE_SETTLE_MS. */
-  settleAfterWrite(): void {
-    if (!this.complete || Date.now() - this.lastSettle < WRITE_SETTLE_MS) return;
-    this.lastSettle = Date.now();
-    this.settle().catch((err) => this.log(`Could not settle the by-hour trace tables: ${errorText(err)}`));
+  private arrivedParts(): Promise<{ name: string; rows: string | number; age: string | number }[]> {
+    return this.long.rows(
+      `SELECT name, rows, dateDiff('millisecond', toDateTime64(modification_time, 3), now64(3)) AS age FROM system.parts
+       WHERE database = currentDatabase() AND table = {t:String} AND active ORDER BY min_block_number`,
+      { t: TRACES_ARRIVED },
+    );
   }
 
   private async settleArrived(): Promise<void> {
-    const parts = await this.run.rows<{ name: string; age: string | number }>(
-      `SELECT name, dateDiff('millisecond', toDateTime64(modification_time, 3), now64(3)) AS age FROM system.parts
-       WHERE database = currentDatabase() AND table = {t:String} AND active`,
-      { t: TRACES_ARRIVED },
-    );
-    if (parts.length === 0) return;
-    this.lastSettle = Date.now();
-    await this.run.command(copySplitSql(ARRIVED_SPLIT_KEYS));
-    // The tables of one insert are committed one after the other, so a young
-    // part is handled again by the next call. modification_time is in seconds.
-    const old = parts.filter((p) => Number(p.age) >= this.o.arrivedGraceMs + 1_000 && /^[A-Za-z0-9_-]+$/.test(p.name));
-    for (const { name } of old) {
-      // Merged or dropped by another process meanwhile: nothing to do here.
-      await this.run.command(`ALTER TABLE ${TRACES_ARRIVED} DROP PART '${name}'`).catch(() => undefined);
+    const handled = new Set<string>();
+    let todo = await this.arrivedParts();
+    const backlog = todo.reduce((sum, p) => sum + Number(p.rows), 0);
+    if (backlog > this.o.maxBacklog) throw new BacklogError(`${backlog} arrived traces are waiting`);
+
+    for (let round = 0; todo.length > 0; round++) {
+      if (round === 10) throw new Error('the arrived traces keep being merged');
+      for (let i = 0; i < todo.length;) {
+        const batch = [todo[i++]];
+        for (let n = Number(batch[0].rows); i < todo.length && n + Number(todo[i].rows) <= SETTLE_ROWS; i++) {
+          n += Number(todo[i].rows);
+          batch.push(todo[i]);
+        }
+        await this.long.command(copySplitSql(ARRIVED_SPLIT_KEYS), { parts: batch.map((p) => p.name) });
+      }
+      // A part that was merged meanwhile may not have been read: its rows are in a new one.
+      const now = await this.arrivedParts();
+      const active = new Set(now.map((p) => p.name));
+      const unsure = todo.some((p) => !active.has(p.name));
+      for (const p of todo) {
+        if (!active.has(p.name)) continue;
+        handled.add(p.name);
+        // The tables of one insert are committed one after the other, so a young
+        // part is handled again by the next run. modification_time is in seconds.
+        if (Number(p.age) < this.o.arrivedGraceMs + 1_000 || !/^[A-Za-z0-9_-]+$/.test(p.name)) continue;
+        await this.long.command(`ALTER TABLE ${TRACES_ARRIVED} DROP PART '${p.name}'`).catch(() => undefined);
+      }
+      todo = unsure ? now.filter((p) => !handled.has(p.name)) : [];
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Audit
+  // --------------------------------------------------------------------------
+
+  /**
+   * Compares the by-hour tables with `traces`: copies every trace written
+   * since the last audit whose summary differs, and removes the traces and
+   * projects that `traces` no longer has. Skipped when some process did it a
+   * moment ago; a slow one spaces the next ones out.
+   */
+  async audit(): Promise<void> {
+    if (Date.now() < this.auditNotBefore) return;
+    const now = await this.serverNow();
+    const last = Number(await this.step('audited'));
+    if (now - last < this.o.auditMs) return;
+    const started = Date.now();
+    await this.repairSince(last, now);
+    await this.removeOrphans();
+    // Not later than what was already marked by a build: its first audit starts there.
+    await this.mark('audited', String(Math.max(last, now)));
+    this.auditNotBefore = Date.now() + Math.max(this.o.auditMs, (Date.now() - started) / AUDIT_SHARE);
+  }
+
+  private async repairSince(last: number, now: number): Promise<void> {
+    const written =
+      `updated_at >= toDateTime(${Math.floor(Math.max(0, last - AUDIT_OVERLAP_MS) / 1000)})` +
+      ` AND updated_at <= toDateTime(${Math.floor((now - this.o.arrivedGraceMs) / 1000)})`;
+    const [size] = await this.long.rows<{ n: string | number }>(`SELECT count() AS n FROM traces WHERE ${written}`);
+    if (Number(size.n) === 0) return;
+    if (Number(size.n) > this.o.maxBacklog) throw new BacklogError(`${size.n} traces were written since the last audit`);
+    const keys = `SELECT project_id, trace_id FROM traces WHERE ${written}`;
+    const columns = 'project_id, trace_id, start_time, end_time, span_count, error';
+    const different =
+      `SELECT project_id, trace_id FROM traces FINAL WHERE ${KEY} IN (${keys})` +
+      ` AND (${columns}) NOT IN (SELECT ${columns} FROM ${TRACES_BY_HOUR} FINAL` +
+      ` WHERE hour IN (SELECT DISTINCT ${HOUR_SQL} FROM traces WHERE ${written}) AND ${KEY} IN (${keys})` +
+      ` AND ${KEY} NOT IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT}))` +
+      ` AND (${columns}) NOT IN (SELECT ${columns} FROM ${TRACES_SPLIT} FINAL WHERE ${KEY} IN (${keys}))`;
+    const [found] = await this.long.rows<{ n: string | number }>(`SELECT count() AS n FROM (${different})`);
+    if (Number(found.n) === 0) return;
+    await this.long.command(copySplitSql(different));
+    this.log(`Repaired ${found.n} trace summaries missing from the by-hour trace tables`);
+  }
+
+  /** A purge by a process that does not know these tables leaves its rows here; so would a copy that ran next to a delete. */
+  private async removeOrphans(): Promise<void> {
+    const projects = () => this.long.rows<{ project_id: string }>(
+      `SELECT DISTINCT project_id FROM (SELECT DISTINCT project_id FROM ${TRACES_BY_HOUR} UNION ALL SELECT DISTINCT project_id FROM ${TRACES_SPLIT})
+       WHERE project_id NOT IN (SELECT DISTINCT project_id FROM traces)`,
+    );
+    const suspects = new Set((await projects()).map((r) => r.project_id));
+    if (suspects.size > 0) {
+      // The first traces of a new project can be here a moment before they are in `traces`.
+      await sleep(this.o.arrivedGraceMs);
+      const gone = (await projects()).map((r) => r.project_id).filter((id) => suspects.has(id));
+      for (const table of gone.length > 0 ? [TRACES_BY_HOUR, TRACES_SPLIT] : []) {
+        await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone });
+      }
+    }
+
+    const keys = () => this.long.rows<{ p: string; t: string }>(
+      `SELECT DISTINCT project_id AS p, trace_id AS t FROM ${TRACES_SPLIT}
+       WHERE ${KEY} NOT IN (SELECT project_id, trace_id FROM traces WHERE ${KEY} IN (SELECT project_id, trace_id FROM ${TRACES_SPLIT}))
+       LIMIT ${ORPHAN_BATCH}`,
+    );
+    for (let batch = await keys(); batch.length > 0; batch = batch.length < ORPHAN_BATCH ? [] : await keys()) {
+      const params = { ps: batch.map((r) => r.p), ts: batch.map((r) => r.t) };
+      // traces_by_hour first: without the copy its rows would be read.
+      for (const table of [TRACES_BY_HOUR, TRACES_SPLIT]) {
+        await this.long.command(`DELETE FROM ${table} WHERE ${KEY} IN (SELECT arrayJoin(arrayZip({ps:Array(String)}, {ts:Array(String)})))`, params);
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Deletes
+  // --------------------------------------------------------------------------
+
+  /**
+   * Deletes trace summaries from `traces` and from whatever by-hour tables
+   * exist, in any state, then checks that nothing is left and repeats. Throws
+   * when rows remain, so the caller does not take it for done.
+   *
+   * Partial rows go by their own end time, except those of a split trace: it
+   * goes or stays as a whole, by its merged end.
+   */
+  async delete({ where, scope, params, expired }: TraceDelete): Promise<void> {
+    if ((await this.present([TRACES_SPLIT])).size > 0) {
+      // Current copies know the merged ends; without them the delete is still complete.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, 30_000); });
+      await Promise.race([this.settle(), late]).catch(() => undefined);
+      clearTimeout(timer);
+    }
+    let restarts = 0;
+    for (let attempt = 1; ; attempt++) {
+      let left: string[];
+      try {
+        left = await this.deleteOnce(where, scope, params, expired === true);
+      } catch (err) {
+        // A build that starts or gives up right now removes its tables: look again at which there are.
+        if (!isMissingTable(err) || ++restarts > DELETE_RESTARTS) throw err;
+        attempt--;
+        await sleep(100);
+        continue;
+      }
+      if (left.length === 0) return;
+      if (attempt === DELETE_ATTEMPTS) {
+        throw new Error(`[ClickHouse] Trace summaries to delete are still in ${left.join(', ')}; the delete has to run again`);
+      }
+    }
+  }
+
+  private async deleteOnce(where: string, scope: string, params: Record<string, unknown>, expired: boolean): Promise<string[]> {
+    const tables = await this.present(TRACES_BY_HOUR_TABLES);
+    const split = `SELECT project_id, trace_id FROM ${TRACES_SPLIT} FINAL WHERE ${scope}`;
+    const rows = tables.has(TRACES_SPLIT) ? `(((${where}) AND ${KEY} NOT IN (${split})) OR ${KEY} IN (${split} AND (${where})))` : where;
+    const targets: [string, string][] = [['traces', rows]];
+    if (tables.has(TRACES_BY_HOUR)) targets.push([TRACES_BY_HOUR, rows]);
+    if (tables.has(TRACES_SPLIT)) targets.push([TRACES_SPLIT, where]);
+    if (expired && tables.has(TRACE_HOURS)) targets.push([TRACE_HOURS, where]);
+    const hit = async (table: string, condition: string) =>
+      (await this.long.rows(`SELECT 1 AS one FROM ${table} WHERE ${condition} LIMIT 1`, params)).length > 0;
+
+    for (const [table, condition] of targets) {
+      if (await hit(table, condition)) await this.long.command(`DELETE FROM ${table} WHERE ${condition}`, params);
+    }
+    // A copy that read `traces` before the delete may still be writing.
+    const started = Date.now();
+    while (tables.has(TRACES_SPLIT)) {
+      const waited = (Date.now() - started) / 1000;
+      const copying = await this.long.rows(
+        `SELECT 1 AS one FROM system.processes
+         WHERE current_database = currentDatabase() AND elapsed >= ${waited} AND query LIKE 'INSERT INTO ${TRACES_SPLIT}%' LIMIT 1`,
+      );
+      if (copying.length === 0) break;
+      if (waited > 300) return [TRACES_SPLIT];
+      await sleep(50);
+    }
+    const left: string[] = [];
+    for (const [table, condition] of targets) if (await hit(table, condition)) left.push(table);
+    return left;
   }
 }

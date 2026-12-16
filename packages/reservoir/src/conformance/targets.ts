@@ -325,7 +325,7 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
       // tables, also those that cover the few hours the suite stores.
       return new ClickHouseEngine(
         { ...target.config },
-        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { historyShare: Infinity } },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { rowShare: Infinity, readWaitMs: 10_000 } },
       );
     case 'mongodb':
       return new MongoDBEngine({ ...target.config });

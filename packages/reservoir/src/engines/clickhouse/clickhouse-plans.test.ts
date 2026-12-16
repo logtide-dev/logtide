@@ -186,7 +186,7 @@ describe('clickhouse query plans', () => {
     explainClient = createClient(connection);
     querySpy = vi.spyOn(client, 'query');
     engine = new ClickHouseEngine(PLANS_CONFIG, {
-      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { historyShare: Infinity },
+      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { rowShare: Infinity, readWaitMs: 10_000 },
     });
     await engine.connect();
     await engine.initialize();
@@ -214,8 +214,8 @@ describe('clickhouse query plans', () => {
   async function recorded(run: () => Promise<unknown>): Promise<RecordedQuery[]> {
     querySpy.mockClear();
     await run();
-    // Without the looks at system tables that come before a read.
-    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM system\./.test(q.query));
+    // Without the state checks around a read of traces by hour.
+    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM (system\.|traces_by_hour_state)/.test(q.query));
   }
 
   async function explain(call: RecordedQuery): Promise<{ text: string; steps: ReadStep[] }> {

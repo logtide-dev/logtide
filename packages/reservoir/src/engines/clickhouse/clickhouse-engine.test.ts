@@ -70,12 +70,11 @@ describe('ClickHouseEngine (integration)', () => {
 
     engine = new ClickHouseEngine(TEST_CONFIG, {
       tableName: TABLE_NAME, insertFlushMs: 50, traceSummaryFlushMs: 0,
-      // The database outlives a run: a leftover traces table is brought up to date like an existing install.
-      tracesByHourOptions: { staleMs: 1_000, heartbeatMs: 200, cutDelayMs: 500, settleMs: 200, retryMs: 100, log: () => undefined },
+      // Ranges of a past year: by hour on a new database, on `traces` when the database is left from another run.
+      tracesByHourOptions: { rowShare: Infinity, log: () => undefined },
     });
     await engine.connect();
     await engine.initialize();
-    await engine.tracesByHourSettled();
     available = true;
   }, 30_000);
 
@@ -1245,8 +1244,8 @@ describe('ClickHouseEngine (integration)', () => {
         await expect(
           engine.deleteByTimeRange({ projectId: 'proj-1', from: new Date(0), to: new Date('2100-01-01T00:00:00Z') }),
         ).rejects.toThrow(/paused/);
-        // The max-retention drop skips that table instead of failing.
-        await engine.dropOlderThan(new Date('2025-01-12T00:00:00Z'));
+        // The max-retention drop does the other tables and reports this one.
+        await expect(engine.dropOlderThan(new Date('2025-01-12T00:00:00Z'))).rejects.toThrow(new RegExp(`Nothing was dropped from ${TABLE_NAME} `));
         expect(await logCount()).toBe(4);
       } finally {
         await client.command({ query: `DROP TABLE IF EXISTS ${TABLE_NAME}_repartition_lock` });
