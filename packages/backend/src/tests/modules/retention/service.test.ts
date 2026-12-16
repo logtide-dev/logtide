@@ -538,6 +538,52 @@ describe('RetentionService', () => {
     });
   });
 
+  describe('deletes that could not run', () => {
+    const paused = new Error('[ClickHouse] Deletes on spans are paused');
+
+    it('a failed span delete is an error of the organization, and the other signals still run', async () => {
+      const ctx = await createTestContext();
+      await db.updateTable('organizations').set({ retention_days: 10 }).where('id', '=', ctx.organization.id).execute();
+      const other = await createTestContext();
+      await db.updateTable('organizations').set({ retention_days: 300 }).where('id', '=', other.organization.id).execute();
+      await createTestLog({ projectId: ctx.project.id, time: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000) });
+      const spans = vi.spyOn(reservoir, 'deleteSpansByTimeRange').mockRejectedValue(paused);
+      const metrics = vi.spyOn(reservoir, 'deleteMetricsByTimeRange');
+      try {
+        const summary = await service.executeRetentionForAllOrganizations();
+        const result = summary.results.find((r) => r.organizationId === ctx.organization.id)!;
+        expect(result.error).toContain('Deletes on spans are paused');
+        expect(summary.failedOrganizations).toBe(1);
+        expect(summary.successfulOrganizations).toBe(summary.totalOrganizations - 1);
+        expect(metrics).toHaveBeenCalled();
+        expect(summary.totalLogsDeleted).toBe(1);
+        expect((await service.executeRetentionForOrganization(ctx.organization.id, 10, 'x')).error).toContain('paused');
+
+        // Nothing is remembered as done: the next run asks again, and then it is fine.
+        spans.mockRestore();
+        const next = await service.executeRetentionForAllOrganizations();
+        expect(next.failedOrganizations).toBe(0);
+        expect(next.results.every((r) => r.error === undefined)).toBe(true);
+      } finally {
+        spans.mockRestore();
+        metrics.mockRestore();
+      }
+    });
+
+    it('a failed max retention drop is an error of the organizations it covers', async () => {
+      const ctx = await createTestContext();
+      const spy = vi.spyOn(reservoir, 'dropOlderThan').mockRejectedValue(paused);
+      try {
+        const summary = await service.executeRetentionForAllOrganizations();
+        expect(summary.results.find((r) => r.organizationId === ctx.organization.id)!.error).toContain('paused');
+        expect(summary.failedOrganizations).toBeGreaterThan(0);
+        expect(summary.successfulOrganizations).toBe(summary.totalOrganizations - summary.failedOrganizations);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
   describe('updateOrganizationRetention - logging', () => {
     it('should not log when retention value unchanged', async () => {
       const ctx = await createTestContext();
