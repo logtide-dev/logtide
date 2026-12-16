@@ -165,6 +165,7 @@ import {
   spanConversationsSql,
   spanConversationTurnsSql,
   toSpanConversation,
+  toSpanConversationSummary,
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
@@ -1213,8 +1214,9 @@ export class TimescaleEngine extends StorageEngine {
     const { turns, total } = spanConversationTurnsSql(this.schema, normalizeSpanConversationTurnsParams(params));
     return this.withTimedClient(async (query) => {
       const rows = (await query(turns.query as string, turns.parameters ?? [])).rows;
-      const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
-      return { turns: rows.map(toSpanConversationTurn), total: Number(count?.n ?? 0) };
+      const [row] = (await query(total.query as string, total.parameters ?? [])).rows;
+      const summary = toSpanConversationSummary(row);
+      return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
     });
   }
 

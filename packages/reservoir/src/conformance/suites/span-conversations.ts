@@ -310,6 +310,10 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       const alpha = await mainTurns('alpha');
       expect(alpha).toEqual({
         total: 2,
+        summary: {
+          turns: 2, calls: 3, inputTokens: 60, outputTokens: 20, errors: 1,
+          firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 30)), sampled: false,
+        },
         turns: [
           { traceId: 'cv-a1', startedAt: new Date(T(10, 0)), calls: 2, inputTokens: 30, outputTokens: 12, errors: 1, sampled: false },
           { traceId: 'cv-a2', startedAt: new Date(T(10, 30)), calls: 1, inputTokens: 30, outputTokens: 8, errors: 0, sampled: false },
@@ -326,8 +330,8 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect((await mainTurns(SPECIAL.unicode)).total).toBe(1);
       expect((await mainTurns('100%')).total).toBe(0);
       expect((await mainTurns('ALPHA')).total).toBe(0);
-      expect(await mainTurns('nothing here')).toEqual({ turns: [], total: 0 });
-      expect(await mainTurns('alpha', { from: new Date(T(12, 0)), to: new Date(T(12, 30)) })).toEqual({ turns: [], total: 0 });
+      expect(await mainTurns('nothing here')).toEqual({ turns: [], total: 0, summary: null });
+      expect(await mainTurns('alpha', { from: new Date(T(12, 0)), to: new Date(T(12, 30)) })).toEqual({ turns: [], total: 0, summary: null });
     });
 
     it('SC11 more turns than the limit: the last ones, ascending, with the real total', async () => {
@@ -338,6 +342,11 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect(huge.total).toBe(HUGE);
       expect(huge.turns).toHaveLength(1000);
       expect(huge.turns[0].traceId).toBe('ht-0005');
+      // The summary covers every turn, not only the thousand returned.
+      expect(huge.summary).toEqual({
+        turns: HUGE, calls: HUGE, inputTokens: HUGE, outputTokens: HUGE, errors: 0,
+        firstAt: new Date(T(11, 0)), lastAt: new Date(T(11, 0) + (HUGE - 1) * 1000), sampled: false,
+      });
       expect(huge.turns[999].traceId).toBe(`ht-${HUGE - 1}`);
       expect((await turnsOf('c8', C8_SPANS, C8, 'huge', { limit: 2000 })).turns).toHaveLength(1000);
       expect((await turnsOf('c8', C8_SPANS, C8, 'huge', { limit: 1 })).turns.map((t) => t.traceId)).toEqual([`ht-${HUGE - 1}`]);
@@ -348,6 +357,10 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       for (const c of r.conversations) {
         const turns = await mainTurns(c.id);
         expect(turns.total, c.id).toBe(c.turns);
+        expect(turns.summary, c.id).toEqual({
+          turns: c.turns, calls: c.calls, inputTokens: c.inputTokens, outputTokens: c.outputTokens, errors: c.errors,
+          firstAt: c.firstAt, lastAt: c.lastAt, sampled: c.sampled,
+        });
         expect(turns.turns.reduce((n, t) => n + t.calls, 0), c.id).toBe(c.calls);
         expect(turns.turns.reduce((n, t) => n + t.inputTokens, 0), c.id).toBe(c.inputTokens);
         expect(turns.turns.reduce((n, t) => n + t.outputTokens, 0), c.id).toBe(c.outputTokens);

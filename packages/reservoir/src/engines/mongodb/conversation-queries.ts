@@ -18,7 +18,7 @@ import {
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationTurn } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
 import { buildSpanFilter, sampleWeightExpr } from './apm-queries.js';
 import { toNumber } from './bson-number.js';
 import { escapeRegex } from './text-query.js';
@@ -99,6 +99,9 @@ const SUMS = {
 /** Per turn (conversation and trace): the sums, the first and the last span time. */
 const TURN_GROUP: Document = { _id: { c: '$cid', t: '$trace_id' }, ...SUMS, first: { $min: '$time' }, last: { $max: '$time' } };
 
+/** Per trace of one conversation: the sums, the first and the last span time. */
+const TURN_GROUP_OF_TRACE: Document = { _id: '$trace_id', ...SUMS, first: { $min: '$time' }, last: { $max: '$time' } };
+
 /** The sums of turns as the sums of the conversation. */
 const CONVERSATION_GROUP: Document = {
   _id: '$_id.c',
@@ -160,7 +163,8 @@ export function toSpanConversation(doc: Document): SpanConversation {
 
 /**
  * getSpanConversationTurns: `turns`, the last `limit` traces of the
- * conversation (newest first inside, ascending out), and `total`, all of them.
+ * conversation (newest first inside, ascending out), and `total`, the summary
+ * of all of them (one document, none without a span).
  */
 export function spanConversationTurnsPipeline(params: SpanConversationTurnsScope): { turns: Document[]; total: Document[] } {
   const stages = spanStages(params, { $eq: params.conversationId });
@@ -172,7 +176,23 @@ export function spanConversationTurnsPipeline(params: SpanConversationTurnsScope
       { $limit: params.limit },
       { $sort: { started: 1, _id: 1 } },
     ],
-    total: [...stages, { $group: { _id: '$trace_id' } }, { $count: 'n' }],
+    total: [
+      ...stages,
+      { $group: TURN_GROUP_OF_TRACE },
+      {
+        $group: {
+          _id: null,
+          turns: { $sum: 1 },
+          calls: { $sum: '$calls' },
+          tin: { $sum: '$tin' },
+          tout: { $sum: '$tout' },
+          errors: { $sum: '$errors' },
+          maxw: { $max: '$maxw' },
+          first: { $min: '$first' },
+          last: { $max: '$last' },
+        },
+      },
+    ],
   };
 }
 
@@ -185,6 +205,21 @@ export function toSpanConversationTurn(doc: Document): SpanConversationTurn {
     inputTokens: toNumber(doc.tin),
     outputTokens: toNumber(doc.tout),
     errors: toNumber(doc.errors),
+    sampled: toNumber(doc.maxw) > 1,
+  };
+}
+
+/** The summary document of a conversation; null when it has no span. */
+export function toSpanConversationSummary(doc: Document | undefined): SpanConversationSummary | null {
+  if (!doc) return null;
+  return {
+    turns: toNumber(doc.turns),
+    calls: toNumber(doc.calls),
+    inputTokens: toNumber(doc.tin),
+    outputTokens: toNumber(doc.tout),
+    errors: toNumber(doc.errors),
+    firstAt: new Date(doc.first as Date),
+    lastAt: new Date(doc.last as Date),
     sampled: toNumber(doc.maxw) > 1,
   };
 }

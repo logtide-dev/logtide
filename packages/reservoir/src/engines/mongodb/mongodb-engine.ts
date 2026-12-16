@@ -186,6 +186,7 @@ import {
   spanConversationsPipeline,
   spanConversationTurnsPipeline,
   toSpanConversation,
+  toSpanConversationSummary,
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
@@ -1168,8 +1169,9 @@ export class MongoDBEngine extends StorageEngine {
     const { turns, total } = spanConversationTurnsPipeline(normalizeSpanConversationTurnsParams(params));
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
-    const [rows, [count]] = await Promise.all([run(turns), run(total)]);
-    return { turns: rows.map(toSpanConversationTurn), total: toNumber(count?.n ?? 0) };
+    const [rows, [doc]] = await Promise.all([run(turns), run(total)]);
+    const summary = toSpanConversationSummary(doc);
+    return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
   }
 
   /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */

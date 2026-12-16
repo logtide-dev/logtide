@@ -184,6 +184,7 @@ import {
   spanConversationsSql,
   spanConversationTurnsSql,
   toSpanConversation,
+  toSpanConversationSummary,
   toSpanConversationTurn,
 } from './conversation-queries.js';
 
@@ -1597,11 +1598,12 @@ export class ClickHouseEngine extends StorageEngine {
   /** The turns of one conversation and their count in parallel under the analytics time limit (runNativeTimed); filters on `time`. */
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
     const { turns, total } = spanConversationTurnsSql(normalizeSpanConversationTurnsParams(params));
-    const [rows, [count]] = await Promise.all([
+    const [rows, [row]] = await Promise.all([
       this.runNativeTimed(turns, 'span-conversation-turns'),
-      this.runNativeTimed(total, 'span-conversation-turns-total'),
+      this.runNativeTimed(total, 'span-conversation-summary'),
     ]);
-    return { turns: rows.map(toSpanConversationTurn), total: Number(count?.n ?? 0) };
+    const summary = toSpanConversationSummary(row);
+    return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
   }
 
   /** Heatmap cells under the analytics time limit (runNativeTimed); filters on `time`. */

@@ -62,6 +62,7 @@ export type {
   SpanConversation,
   SpanConversationTurnsParams,
   SpanConversationTurnsResult,
+  SpanConversationSummary,
   SpanConversationTurn,
   SpanAggregateGroup,
   SpanAggregateSeriesPoint,

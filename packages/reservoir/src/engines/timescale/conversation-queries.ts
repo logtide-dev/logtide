@@ -16,7 +16,7 @@ import {
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationTurn } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
 
 /** Binds values in order and hands out their `$n` placeholders. */
 class Binder {
@@ -146,7 +146,7 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
 /**
  * getSpanConversationTurns: `turns`, the last `limit` traces of the
  * conversation (newest first in the inner read, ascending out), and `total`,
- * all of them. Each query binds its own parameters.
+ * the summary of all of them in one pass. Each query binds its own parameters.
  */
 export function spanConversationTurnsSql(schema: string, params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
   const source = (b: Binder): string =>
@@ -161,7 +161,7 @@ export function spanConversationTurnsSql(schema: string, params: SpanConversatio
     `SELECT * FROM (SELECT trace_id, MIN(time) AS started_at, ${TOTALS} FROM (${source(tb)}) s GROUP BY trace_id` +
     ` ORDER BY MIN(time) DESC, trace_id COLLATE "C" DESC LIMIT ${tb.bind(params.limit)}) t ORDER BY started_at ASC, trace_id COLLATE "C" ASC`;
   const nb = new Binder();
-  const total = `SELECT COUNT(DISTINCT trace_id)::int AS n FROM (${source(nb)}) s`;
+  const total = `SELECT COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at FROM (${source(nb)}) s`;
   return { turns: { query: turns, parameters: tb.values }, total: { query: total, parameters: nb.values } };
 }
 
@@ -174,6 +174,21 @@ export function toSpanConversationTurn(row: Record<string, unknown>): SpanConver
     inputTokens: Number(row.input_tokens),
     outputTokens: Number(row.output_tokens),
     errors: Number(row.errors),
+    sampled: row.sampled === true,
+  };
+}
+
+/** The summary row of a conversation; null when it has no span. */
+export function toSpanConversationSummary(row: Record<string, unknown> | undefined): SpanConversationSummary | null {
+  if (!row || Number(row.turns) === 0) return null;
+  return {
+    turns: Number(row.turns),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    firstAt: new Date(row.first_at as Date),
+    lastAt: new Date(row.last_at as Date),
     sampled: row.sampled === true,
   };
 }

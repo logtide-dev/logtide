@@ -589,11 +589,26 @@ export interface SpanConversationTurn {
   sampled: boolean;
 }
 
+/** The whole conversation in the range, whatever the limit of the turns read. */
+export interface SpanConversationSummary {
+  turns: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  /** Earliest and latest span `time` of the conversation. */
+  firstAt: Date;
+  lastAt: Date;
+  sampled: boolean;
+}
+
 /** Result of getSpanConversationTurns: ascending by start, then trace id; the last `limit` turns when there are more. */
 export interface SpanConversationTurnsResult {
   turns: SpanConversationTurn[];
   /** Turns of the conversation in the range, before the limit. */
   total: number;
+  /** Sums over every turn, not only the ones returned; null when the conversation has no span in the range. */
+  summary: SpanConversationSummary | null;
 }
 
 /** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */

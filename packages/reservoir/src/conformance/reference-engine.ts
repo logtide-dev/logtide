@@ -892,7 +892,20 @@ export class ReferenceEngine {
       };
     });
     turns.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime() || compareByteOrder(a.traceId, b.traceId));
-    return { turns: turns.slice(-(params.limit ?? SPAN_CONVERSATION_TURNS_MAX_LIMIT)), total: turns.length };
+    const spans = [...byTrace.values()].flat();
+    return {
+      turns: turns.slice(-(params.limit ?? SPAN_CONVERSATION_TURNS_MAX_LIMIT)),
+      total: turns.length,
+      summary: spans.length === 0
+        ? null
+        : {
+            turns: turns.length,
+            ...conversationTotals(spans),
+            firstAt: new Date(Math.min(...spans.map((s) => s.time.getTime()))),
+            lastAt: new Date(Math.max(...spans.map((s) => s.time.getTime()))),
+            sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+          },
+    };
   }
 
   /** Cells per (epoch multiple of `bucketSeconds` the span `time` falls in, upper-inclusive latency bucket). */

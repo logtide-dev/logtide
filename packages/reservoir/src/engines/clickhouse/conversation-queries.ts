@@ -20,7 +20,7 @@ import {
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationTurn } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
 import { toDateTime64 } from './query-translator.js';
 
 /** The value of an attribute as a number: a JSON number, or a string of 1 to 16 digits; NULL for anything else. */
@@ -126,7 +126,8 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
 
 /**
  * getSpanConversationTurns: `turns`, the last `limit` traces of the
- * conversation (newest first inside, ascending out), and `total`, all of them.
+ * conversation (newest first inside, ascending out), and `total`, the summary
+ * of all of them in one pass.
  */
 export function spanConversationTurnsSql(params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
   const queryParams: Record<string, unknown> = { p_conv: params.conversationId };
@@ -139,7 +140,9 @@ export function spanConversationTurnsSql(params: SpanConversationTurnsScope): { 
       parameters: [{ ...queryParams, p_limit: params.limit }],
     },
     total: {
-      query: `SELECT uniqExact(trace_id) AS n FROM (${source})`,
+      query:
+        `SELECT uniqExact(trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
+        ` toUnixTimestamp64Milli(max(time)) AS last_ms FROM (${source})`,
       parameters: [queryParams],
     },
   };
@@ -154,6 +157,21 @@ export function toSpanConversationTurn(row: Record<string, unknown>): SpanConver
     inputTokens: Number(row.input_tokens),
     outputTokens: Number(row.output_tokens),
     errors: Number(row.errors),
+    sampled: Number(row.sampled) === 1,
+  };
+}
+
+/** The summary row of a conversation; null when it has no span (the read still returns one row of zeros). */
+export function toSpanConversationSummary(row: Record<string, unknown> | undefined): SpanConversationSummary | null {
+  if (!row || Number(row.turns) === 0) return null;
+  return {
+    turns: Number(row.turns),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    firstAt: new Date(Number(row.first_ms)),
+    lastAt: new Date(Number(row.last_ms)),
     sampled: Number(row.sampled) === 1,
   };
 }
