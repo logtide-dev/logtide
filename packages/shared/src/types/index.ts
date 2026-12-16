@@ -34,6 +34,9 @@ export * from './time-range.js';
 // Re-export metric alert rule types (1.8)
 export * from './metric-alert.js';
 
+// Re-export span alert rule types (1.9)
+export * from './span-alert.js';
+
 // Re-export schema types
 export type { LogInput, IngestRequest, AlertRuleInput } from '../schemas/index.js';
 export type { MetadataFilter, MetadataFilterInput, MetadataFilterOp } from '../schemas/metadata-filter.js';

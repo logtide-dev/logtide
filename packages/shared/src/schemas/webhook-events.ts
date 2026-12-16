@@ -19,6 +19,19 @@ export type WebhookEventType = z.infer<typeof webhookEventTypeSchema>;
 
 const organizationRefSchema = z.object({ id: z.string().guid(), name: z.string() });
 
+/** Span alert rules (1.9): the span part of a metric alert instance. */
+export const spanAlertInstanceContextSchema = z
+  .object({
+    measure: z.enum(['count', 'throughput', 'errorRate', 'avgMs', 'p50Ms', 'p95Ms', 'p99Ms']),
+    stored: z.number(),
+    estimated: z.boolean(),
+    groups_capped: z.boolean(),
+    window_from: z.string(),
+    window_to: z.string(),
+    analyze_query: z.string(),
+  })
+  .passthrough();
+
 /**
  * Metric alert instance (1.8, alert_type 'metric'): the watched query or
  * formula, the window value of the group and its labels. Absent on log rules.
@@ -36,6 +49,8 @@ export const metricAlertInstanceDataSchema = z
     labels: z.record(z.string(), z.string()),
     group_key: z.string(),
     reason: z.enum(['recovered', 'no_data']).optional(),
+    // Span alert rules (1.9) only.
+    span: spanAlertInstanceContextSchema.optional(),
   })
   .passthrough();
 export type MetricAlertInstanceData = z.infer<typeof metricAlertInstanceDataSchema>;
@@ -63,7 +78,7 @@ export const alertTriggeredDataSchema = z
     firing_since: z.string().datetime().optional(),
     incident_id: z.string().guid().nullable().optional(),
     // 1.8 metric alert rules only.
-    alert_type: z.enum(['threshold', 'rate_of_change', 'metric']).optional(),
+    alert_type: z.enum(['threshold', 'rate_of_change', 'metric', 'span']).optional(),
     metric: metricAlertInstanceDataSchema.optional(),
   })
   .passthrough();
@@ -76,7 +91,7 @@ export const alertResolvedDataSchema = z
   .object({
     alert_rule_id: z.string().guid(),
     alert_name: z.string(),
-    alert_type: z.enum(['threshold', 'rate_of_change', 'metric']),
+    alert_type: z.enum(['threshold', 'rate_of_change', 'metric', 'span']),
     title: z.string(),
     message: z.string(),
     log_count: z.number(),
