@@ -18,7 +18,7 @@
   import SpanExceptions from './SpanExceptions.svelte';
   import SpanLogsTab from './SpanLogsTab.svelte';
   import SpanLinksTab from './SpanLinksTab.svelte';
-  import { spanConversation } from './conversation';
+  import { spanConversation } from '@logtide/shared';
   import { createSpanRanks } from './span-rank.svelte';
   import { genAiSummary, spanBadges } from './span-semantics';
   import type { TraceViewState } from './trace-view-state.svelte';

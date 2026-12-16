@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { spanConversation } from './conversation';
+import { spanConversation } from './conversation.js';
 
 const read = (attributes: Record<string, unknown>, events: unknown[] = []) =>
   spanConversation({ attributes, events } as never);

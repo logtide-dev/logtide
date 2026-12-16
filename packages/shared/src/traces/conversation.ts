@@ -1,4 +1,8 @@
-import type { SpanRecord } from '$lib/api/traces';
+/** The parts of a span a conversation is read from. */
+export interface ConversationSpan {
+  attributes: Record<string, unknown> | null | undefined;
+  events: unknown;
+}
 
 export type ConversationRole = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -185,8 +189,8 @@ function firstWithContent(...sources: Array<() => ConversationMessage[]>): Conve
 }
 
 /** The chat recorded on a span, from the common instrumentations; null when it has none. */
-export function spanConversation(span: Pick<SpanRecord, 'attributes' | 'events'>): Conversation | null {
-  const events: SpanEvent[] = (Array.isArray(span.events) ? (span.events as unknown[]) : [])
+export function spanConversation(span: ConversationSpan): Conversation | null {
+  const events: SpanEvent[] = (Array.isArray(span.events) ? span.events : [])
     .filter(isDict)
     .map((e) => ({ name: str(e.name) ?? '', attributes: isDict(e.attributes) ? e.attributes : e }));
   // Newer instrumentations may put the same attributes on an event instead of the span.

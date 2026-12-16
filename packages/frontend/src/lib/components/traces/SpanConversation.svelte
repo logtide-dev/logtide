@@ -2,7 +2,7 @@
   import Wrench from '@lucide/svelte/icons/wrench';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import { Button } from '$lib/components/ui/button';
-  import type { Conversation, ConversationMessage } from './conversation';
+  import type { Conversation, ConversationMessage } from '@logtide/shared';
 
   interface Props {
     conversation: Conversation;
