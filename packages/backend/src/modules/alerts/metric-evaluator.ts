@@ -106,6 +106,14 @@ export interface MetricWindowResult {
 export const METRIC_NO_DATA_MAX_EVALUATIONS = 10;
 export const METRIC_NO_DATA_MAX_MINUTES = 60;
 
+/**
+ * Rule kinds whose lifecycle lives in alert_metric_instances (one instance per
+ * group): metric and span rules.
+ */
+export function usesInstances(alertType: string | null | undefined): boolean {
+  return alertType === 'metric' || alertType === 'span';
+}
+
 export interface MetricInstanceRow {
   group_key: string;
   labels: Record<string, string>;
@@ -512,7 +520,7 @@ async function whileRuleEnabled<T>(
 
 /** Notification / webhook payload of one instance. */
 export function metricInstancePayload(
-  config: MetricAlertConfig,
+  config: Pick<MetricAlertConfig, 'condition' | 'threshold' | 'window' | 'forEvaluations'>,
   window: Pick<MetricWindowResult, 'queryId' | 'source' | 'unit'>,
   instance: { groupKey: string; labels: Record<string, string>; value: number | null },
   reason?: MetricAlertResolveReason

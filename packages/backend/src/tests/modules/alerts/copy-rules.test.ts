@@ -22,6 +22,7 @@ const OWNED = [
   'src/tests/queue/jobs/alert-evaluation.test.ts',
   'migrations/065_alert_rule_lifecycle.sql',
   'migrations/083_metric_alert_rules.sql',
+  'migrations/090_span_alerts.sql',
   '../shared/src/types/metric-alert.ts',
   '../shared/src/schemas/webhook-events.ts',
   '../../docs/webhooks.md',

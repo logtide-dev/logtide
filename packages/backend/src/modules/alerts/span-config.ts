@@ -8,9 +8,11 @@ import {
   SPAN_ALERT_DEFAULT_MIN_SPANS,
   SPAN_ALERT_MAX_MIN_SPANS,
   SPAN_ALERT_MEASURES,
+  type SpanAlertConfig,
   SPAN_KINDS,
   SPAN_STATUS_CODES,
 } from '@logtide/shared';
+import { AlertRuleInputError } from './validation.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { parseGroupByParams } from '../traces/span-params.js';
 
@@ -91,3 +93,27 @@ export const spanAlertConfigSchema = z
   });
 
 export type SpanAlertConfigInput = z.infer<typeof spanAlertConfigSchema>;
+
+/**
+ * Re-check a span alert definition that already went through a schema (the
+ * REST body or an MCP tool input). Throws AlertRuleInputError, with the
+ * `position` of an attribute grammar error, so both entry points answer the
+ * same plain 400.
+ */
+export function assertValidSpanConfig(config: SpanAlertConfig): void {
+  const result = spanAlertConfigSchema.safeParse(config);
+  if (result.success) return;
+  const issue = result.error.issues[0];
+  const params = (issue as { params?: { position?: unknown } }).params;
+  const position = typeof params?.position === 'number' ? params.position : undefined;
+  const path = issue.path.length > 0 ? `${issue.path.join('.')}: ` : '';
+  throw new AlertRuleInputError(`${path}${issue.message}`, position);
+}
+
+/**
+ * Parse and validate a span alert definition from raw input. Shape errors
+ * propagate as ZodError; the cross-field rules are part of the schema.
+ */
+export function parseSpanAlertConfig(raw: unknown): SpanAlertConfig {
+  return spanAlertConfigSchema.parse(raw) as unknown as SpanAlertConfig;
+}

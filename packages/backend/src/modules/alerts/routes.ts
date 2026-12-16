@@ -18,11 +18,12 @@ import { projectsService } from '../projects/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { auditLogService } from '../audit-log/index.js';
 import { metricAlertConfigSchema } from './metric-config.js';
+import { spanAlertConfigSchema } from './span-config.js';
 
 const organizationsService = new OrganizationsService();
 
 const levelEnum = z.enum(LOG_LEVELS);
-const alertTypeEnum = z.enum(['threshold', 'rate_of_change', 'metric']);
+const alertTypeEnum = z.enum(['threshold', 'rate_of_change', 'metric', 'span']);
 const baselineTypeEnum = z.enum(['same_time_yesterday', 'same_day_last_week', 'rolling_7d_avg', 'percentile_p95']);
 
 const createAlertRuleSchema = z.object({
@@ -48,6 +49,7 @@ const createAlertRuleSchema = z.object({
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
   metricConfig: metricAlertConfigSchema.optional(),
+  spanConfig: spanAlertConfigSchema.optional(),
 }).refine(
   (data) => {
     if (data.alertType === 'rate_of_change') {
@@ -57,6 +59,19 @@ const createAlertRuleSchema = z.object({
   },
   { message: 'Rate-of-change alerts require baselineType and deviationMultiplier' }
 ).superRefine((data, ctx) => {
+  if (data.alertType === 'span') {
+    // The project and the log-only fields are checked by createAlertRuleChecked.
+    if (!data.spanConfig) {
+      ctx.addIssue({ code: 'custom', message: 'Span alerts require spanConfig', path: ['spanConfig'] });
+    }
+    if (data.metricConfig !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'metricConfig is only supported on metric alerts', path: ['metricConfig'] });
+    }
+    return;
+  }
+  if (data.spanConfig !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'spanConfig is only supported on span alerts', path: ['spanConfig'] });
+  }
   if (data.alertType === 'metric') {
     if (!data.metricConfig) {
       ctx.addIssue({ code: 'custom', message: 'Metric alerts require metricConfig', path: ['metricConfig'] });
@@ -97,6 +112,7 @@ const updateAlertRuleSchema = z.object({
   query: z.string().max(2000).optional().nullable(),
   renotifyMinutes: z.number().int().min(5).max(1440).optional().nullable(),
   metricConfig: metricAlertConfigSchema.optional(),
+  spanConfig: spanAlertConfigSchema.optional(),
 }).refine(
   (data) => {
     if (data.alertType === 'rate_of_change') {
@@ -248,6 +264,16 @@ async function setSnooze(
   return reply.send({ alertRule: enrichedRule });
 }
 
+/** 400 body of a schema failure; an attribute grammar error also carries its `position`. */
+function validationErrorBody(error: z.ZodError): { error: string; details: z.ZodIssue[]; position?: number } {
+  const positioned = error.issues
+    .map((issue) => (issue as { params?: { position?: unknown } }).params?.position)
+    .find((p): p is number => typeof p === 'number');
+  return positioned !== undefined
+    ? { error: 'Validation error', details: error.issues, position: positioned }
+    : { error: 'Validation error', details: error.issues };
+}
+
 function inputErrorBody(error: AlertRuleInputError): { error: string; position?: number } {
   return error.position !== undefined
     ? { error: error.message, position: error.position }
@@ -281,7 +307,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         organizationId: body.organizationId,
         metadata: {
           name: alertRule.name,
-          threshold: alertRule.metricConfig ? alertRule.metricConfig.threshold : alertRule.threshold,
+          threshold: (alertRule.metricConfig ?? alertRule.spanConfig)?.threshold ?? alertRule.threshold,
           alertType: alertRule.alertType,
         },
       });
@@ -290,10 +316,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       return reply.status(201).send({ alertRule: { ...enrichedRule, triggersLast24h: 0 } });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return reply.status(400).send({
-          error: 'Validation error',
-          details: error.issues,
-        });
+        return reply.status(400).send(validationErrorBody(error));
       }
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
@@ -402,10 +425,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       return reply.send({ preview });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return reply.status(400).send({
-          error: 'Validation error',
-          details: error.issues,
-        });
+        return reply.status(400).send(validationErrorBody(error));
       }
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
@@ -539,10 +559,7 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       return reply.send({ alertRule: enrichedRule });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return reply.status(400).send({
-          error: 'Validation error',
-          details: error.issues,
-        });
+        return reply.status(400).send(validationErrorBody(error));
       }
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
