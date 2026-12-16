@@ -61,6 +61,47 @@ export function parseRootServiceParam(raw: RawServices): string | string[] | und
 }
 
 /**
+ * Resolves and authorizes the projects of a request: the API key boundary,
+ * then access for every session project id (403 on the first denied). Sends
+ * the 400/403 itself and returns null when the request must stop.
+ */
+export async function resolveScopeProjects(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  rawProjectId: string | undefined
+): Promise<string[] | null> {
+  const resolved = await resolveQueryProjectId(request, reply, rawProjectId);
+  if (resolved === null) return null; // 403 already sent
+
+  if (!resolved) {
+    reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
+    return null;
+  }
+
+  const projectIds: string[] = Array.isArray(resolved)
+    ? (resolved as string[])
+    : String(resolved).split(',').map((s) => s.trim()).filter(Boolean);
+
+  if (projectIds.length === 0) {
+    reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
+    return null;
+  }
+
+  const user = (request as any).user;
+  if (user?.id) {
+    for (const pid of projectIds) {
+      const hasAccess = await verifyProjectAccess(pid, user.id);
+      if (!hasAccess) {
+        reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
+        return null;
+      }
+    }
+  }
+
+  return projectIds;
+}
+
+/**
  * Resolves the scope of a list, facets or volume request: attribute filters
  * (400 with `position`), projects (API key boundary, then access for every
  * session project id, 403 on the first denied) and the plain filters. Sends
@@ -90,33 +131,8 @@ export async function parseListScope(
     return null;
   }
 
-  const resolved = await resolveQueryProjectId(request, reply, query.projectId);
-  if (resolved === null) return null; // 403 already sent
-
-  if (!resolved) {
-    reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
-    return null;
-  }
-
-  const projectIds: string[] = Array.isArray(resolved)
-    ? (resolved as string[])
-    : String(resolved).split(',').map((s) => s.trim()).filter(Boolean);
-
-  if (projectIds.length === 0) {
-    reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
-    return null;
-  }
-
-  const user = (request as any).user;
-  if (user?.id) {
-    for (const pid of projectIds) {
-      const hasAccess = await verifyProjectAccess(pid, user.id);
-      if (!hasAccess) {
-        reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
-        return null;
-      }
-    }
-  }
+  const projectIds = await resolveScopeProjects(request, reply, query.projectId);
+  if (!projectIds) return null;
 
   return {
     projectIds,

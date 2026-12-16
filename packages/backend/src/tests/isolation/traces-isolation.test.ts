@@ -311,3 +311,112 @@ describe('Tenant isolation - traces APM API', () => {
     });
   });
 });
+
+// ----------------------------------------------------------------------------
+// Span analytics routes
+// ----------------------------------------------------------------------------
+describe('Tenant isolation - span analytics API', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    app = await build();
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(async () => {
+    await truncateAllTables();
+  });
+
+  const window = () => ({
+    from: new Date(Date.now() - 3600_000).toISOString(),
+    to: new Date(Date.now() + 3600_000).toISOString(),
+  });
+
+  /** One marker span in B1 and a plain span in A1, the key of A1 asks. */
+  async function seed() {
+    const t = await createIsolatedTenants();
+    const a1Id = t.orgA.projects[0].id;
+    const b1Id = t.orgB.projects[0].id;
+    await createTestSpan({
+      projectId: a1Id,
+      serviceName: 'svc-a1',
+      operationName: 'op-a1',
+      attributes: { 'a1.key': 'v' },
+    });
+    await createTestSpan({
+      projectId: b1Id,
+      serviceName: 'marker-b1',
+      operationName: 'marker-op',
+      durationMs: 777,
+      attributes: { 'marker.key': 'marker-value' },
+      resourceAttributes: { 'marker.resource': 'x' },
+    });
+    return { t, a1Id, b1Id, a1Key: t.orgA.projects[0].apiKey.key, b1Key: t.orgB.projects[0].apiKey.key };
+  }
+
+  const routes: Array<[string, Record<string, unknown>]> = [
+    ['', {}],
+    ['/aggregate', { groupBy: ['service', 'operation'] }],
+    ['/heatmap', {}],
+    ['/attribute-keys', {}],
+    ['/rank', { service: 'marker-b1', operation: 'marker-op', durationMs: 100 }],
+  ];
+
+  it('the key of A1 gets 403 for B1, and the body never carries the marker', async () => {
+    const { b1Id, a1Key } = await seed();
+    for (const [path, extra] of routes) {
+      const res = await request(app.server)
+        .get(`/api/v1/spans${path}`)
+        .query({ projectId: b1Id, ...window(), ...extra })
+        .set('x-api-key', a1Key);
+      expect(res.status, path).toBe(403);
+      expect(JSON.stringify(res.body)).not.toContain('marker');
+    }
+  });
+
+  it('without a projectId the key of A1 sees only A1', async () => {
+    const { a1Key } = await seed();
+    for (const [path, extra] of routes) {
+      const res = await request(app.server)
+        .get(`/api/v1/spans${path}`)
+        .query({ ...window(), ...extra })
+        .set('x-api-key', a1Key);
+      expect(res.status, path).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('marker');
+    }
+    const agg = await request(app.server)
+      .get('/api/v1/spans/aggregate')
+      .query({ ...window(), groupBy: 'service' })
+      .set('x-api-key', a1Key)
+      .expect(200);
+    expect(agg.body.groups.map((g: any) => g.values[0])).toEqual(['svc-a1']);
+  });
+
+  it('a list of projects with a foreign one is refused', async () => {
+    const { a1Id, b1Id, a1Key } = await seed();
+    for (const [path, extra] of routes) {
+      const res = await request(app.server)
+        .get(`/api/v1/spans${path}`)
+        .query({ projectId: `${a1Id},${b1Id}`, ...window(), ...extra })
+        .set('x-api-key', a1Key);
+      expect([400, 403], path).toContain(res.status);
+      expect(JSON.stringify(res.body)).not.toContain('marker');
+    }
+  });
+
+  it('the key of B1 sees its marker on every route', async () => {
+    const { b1Id, b1Key } = await seed();
+    const body = async (path: string, extra: Record<string, unknown>) =>
+      (await request(app.server).get(`/api/v1/spans${path}`).query({ projectId: b1Id, ...window(), ...extra }).set('x-api-key', b1Key).expect(200)).body;
+
+    expect((await body('', {})).spans[0].service_name).toBe('marker-b1');
+    expect((await body('/aggregate', { groupBy: 'service' })).groups[0].values).toEqual(['marker-b1']);
+    expect((await body('/heatmap', {})).cells).toHaveLength(1);
+    expect((await body('/attribute-keys', {})).keys.map((k: any) => k.key)).toContain('marker.key');
+    expect((await body('/rank', { service: 'marker-b1', operation: 'marker-op', durationMs: 100 })).total).toBe(1);
+  });
+});

@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { sendQueryError } from './query-errors.js';
 import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -14,13 +15,6 @@ const TRACE_LIST_MAX_LIMIT = 200;
 /** Facet values per list: default, and the cap larger requests are clamped to. */
 const TRACE_FACETS_DEFAULT_LIMIT = 20;
 const TRACE_FACETS_MAX_LIMIT = 100;
-
-/** Reservoir and service RangeErrors are bad requests: 400 with the message. */
-function sendRangeError(reply: FastifyReply, err: unknown): boolean {
-  if (!(err instanceof RangeError)) return false;
-  reply.code(400).send({ error: err.message });
-  return true;
-}
 
 /**
  * Single-project scope for the APM read endpoints: API-key boundary via
@@ -116,7 +110,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           offset: offset || 0,
         });
       } catch (err) {
-        if (sendRangeError(reply, err)) return;
+        if (sendQueryError(reply, err)) return;
         throw err;
       }
     },
@@ -162,7 +156,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           limit: Math.min(limit ?? TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT),
         });
       } catch (err) {
-        if (sendRangeError(reply, err)) return;
+        if (sendQueryError(reply, err)) return;
         throw err;
       }
     },
@@ -204,7 +198,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           attributeFilters: scope.attributeFilters,
         });
       } catch (err) {
-        if (sendRangeError(reply, err)) return;
+        if (sendQueryError(reply, err)) return;
         throw err;
       }
     },
@@ -568,14 +562,17 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const stats = await tracesService.getStats(
-        projectId,
-        from ? new Date(from) : undefined,
-        to ? new Date(to) : undefined,
-        { service: service || undefined, operation: operation || undefined }
-      );
-
-      return stats;
+      try {
+        return await tracesService.getStats(
+          projectId,
+          from ? new Date(from) : undefined,
+          to ? new Date(to) : undefined,
+          { service: service || undefined, operation: operation || undefined }
+        );
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
     },
   });
 

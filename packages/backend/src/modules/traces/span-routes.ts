@@ -1,0 +1,197 @@
+import type { FastifyPluginAsync } from 'fastify';
+import type { SpanAggregateOrderBy } from '@logtide/reservoir';
+import { requireFullAccess } from '../auth/guards.js';
+import { sendQueryError } from './query-errors.js';
+import {
+  SPAN_FILTER_QUERY_PROPERTIES,
+  SPAN_GROUP_BY_MAX,
+  SPAN_ORDER_BY,
+  parseGroupByParams,
+  parseSpanScope,
+} from './span-params.js';
+import { spansService } from './span-service.js';
+
+const SPAN_LIST_MAX_LIMIT = 200;
+const SPAN_LIST_MAX_OFFSET = 10_000;
+const SPAN_AGGREGATE_MAX_LIMIT = 100;
+const SPAN_RANK_PROPERTIES = {
+  projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+  from: SPAN_FILTER_QUERY_PROPERTIES.from,
+  to: SPAN_FILTER_QUERY_PROPERTIES.to,
+  service: { type: 'string', minLength: 1, maxLength: 500 },
+  operation: { type: 'string', minLength: 1, maxLength: 500 },
+  durationMs: { type: 'number', minimum: 0 },
+} as const;
+
+const spanRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.get('/api/v1/spans', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...SPAN_FILTER_QUERY_PROPERTIES,
+          sortBy: { type: 'string', enum: ['start_time', 'duration'] },
+          sortOrder: { type: 'string', enum: ['asc', 'desc'] },
+          limit: { type: 'integer', minimum: 1, maximum: SPAN_LIST_MAX_LIMIT, default: 50 },
+          offset: { type: 'integer', minimum: 0, maximum: SPAN_LIST_MAX_OFFSET, default: 0 },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { sortBy, sortOrder, limit, offset } = request.query;
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await spansService.search({ ...scope, sortBy, sortOrder, limit: limit ?? 50, offset: offset ?? 0 });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/spans/aggregate', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...SPAN_FILTER_QUERY_PROPERTIES,
+          groupBy: { type: 'array', items: { type: 'string', maxLength: 210 }, maxItems: SPAN_GROUP_BY_MAX },
+          orderBy: { type: 'string', enum: SPAN_ORDER_BY },
+          limit: { type: 'integer', minimum: 1, maximum: SPAN_AGGREGATE_MAX_LIMIT },
+          series: { type: 'boolean' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { groupBy, orderBy, limit, series } = request.query as {
+        groupBy?: string[];
+        orderBy?: SpanAggregateOrderBy;
+        limit?: number;
+        series?: boolean;
+      };
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      const dimensions = parseGroupByParams(groupBy);
+      if (!dimensions.ok) return reply.code(400).send({ error: dimensions.error });
+
+      try {
+        return await spansService.aggregate({
+          ...scope,
+          groupBy: dimensions.dimensions,
+          orderBy,
+          limit,
+          series: series === true,
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/spans/heatmap', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: { ...SPAN_FILTER_QUERY_PROPERTIES },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await spansService.heatmap(scope);
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/spans/attribute-keys', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+          from: SPAN_FILTER_QUERY_PROPERTIES.from,
+          to: SPAN_FILTER_QUERY_PROPERTIES.to,
+          service: { type: 'string', maxLength: 500 },
+          limit: { type: 'integer', minimum: 1, maximum: 200 },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { service, limit } = request.query as { service?: string; limit?: number };
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        const keys = await spansService.attributeKeys({
+          projectId: scope.projectId,
+          from: scope.from,
+          to: scope.to,
+          service,
+          limit,
+        });
+        return { keys };
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/spans/rank', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: { ...SPAN_RANK_PROPERTIES },
+        required: ['from', 'to', 'service', 'operation', 'durationMs'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { service, operation, durationMs } = request.query as {
+        service: string;
+        operation: string;
+        durationMs: number;
+      };
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await spansService.rank({
+          projectId: scope.projectId,
+          service,
+          operation,
+          durationMs,
+          from: scope.from,
+          to: scope.to,
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+};
+
+export default spanRoutes;

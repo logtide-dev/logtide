@@ -30,7 +30,7 @@ import { incidentsRoutes } from './modules/incidents/routes.js';
 import { adminRoutes } from './modules/admin/index.js';
 import { publicAuthRoutes, authenticatedAuthRoutes, adminAuthRoutes } from './modules/auth/external-routes.js';
 import { otlpRoutes, otlpTraceRoutes, otlpMetricRoutes } from './modules/otlp/index.js';
-import { tracesRoutes } from './modules/traces/index.js';
+import { tracesRoutes, spanRoutes } from './modules/traces/index.js';
 import { metricsRoutes } from './modules/metrics/index.js';
 import { onboardingRoutes } from './modules/onboarding/index.js';
 import { exceptionsRoutes } from './modules/exceptions/index.js';
@@ -274,6 +274,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(otlpTraceRoutes, { prefix: '/api' });
   await fastify.register(otlpMetricRoutes, { prefix: '/api' });
   await fastify.register(tracesRoutes);
+  await fastify.register(spanRoutes);
   await fastify.register(metricsRoutes, { prefix: '/api/v1/metrics' });
   await fastify.register(sessionsRoutes, { prefix: '/api/v1/sessions' });
   await fastify.register(webVitalsRoutes, { prefix: '/api/v1/web-vitals' });
