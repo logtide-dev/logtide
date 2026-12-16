@@ -16,7 +16,6 @@ describe('timescale conversation queries', () => {
     const t = timescaleTurns('public', turns);
     for (const q of [l, total, t.turns, t.total]) {
       expect(q.query).not.toContain('DROP TABLE');
-      expect(q.query).not.toContain('gen_ai');
       const used = new Set([...(q.query as string).matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
       expect([...used].sort((a, b) => a - b)).toEqual(Array.from({ length: q.parameters!.length }, (_, i) => i + 1));
     }
@@ -26,8 +25,8 @@ describe('timescale conversation queries', () => {
 
   it('reads one project and range, sorts by the key then the id in byte order', () => {
     const { list: l, total } = timescaleList('public', list);
-    expect(l.query).toContain('project_id = $1');
-    expect(l.query).toMatch(/time >= \$2 AND time <= \$3/);
+    expect(l.query).toContain('s.project_id = $1');
+    expect(l.query).toMatch(/s.time >= \$2 AND s.time <= \$3/);
     expect(l.query).toContain('ORDER BY (input_tokens + output_tokens) DESC, cid COLLATE "C" ASC');
     expect(total.query).toContain('GROUP BY cid LIMIT');
     expect(l.query).not.toContain('SELECT *, attributes');

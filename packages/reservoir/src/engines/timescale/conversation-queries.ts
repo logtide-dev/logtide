@@ -27,38 +27,55 @@ class Binder {
   }
 }
 
-/** A token of the attribute bound as `key`: numeric, NULL when the value is not usable. */
-function tokenExpr(key: string, max: string): string {
-  const v = `attributes->${key}`;
-  const text = `attributes->>${key}`;
+/** A column name of a fixed attribute key, quoted; the keys are constants of this package, never input. */
+function column(key: string): string {
+  if (!/^[a-z0-9_.]+$/.test(key)) throw new Error('Unsupported attribute key');
+  return `x."${key}"`;
+}
+
+/** A token from the jsonb value `v`: numeric, NULL when the value is not usable. */
+function tokenExpr(v: string, max: string): string {
+  const text = `(${v} #>> '{}')`;
   return (
     `CASE jsonb_typeof(${v})` +
     ` WHEN 'number' THEN CASE WHEN (${v})::numeric >= 0 AND (${v})::numeric <= ${max} THEN (${v})::numeric END` +
-    ` WHEN 'string' THEN CASE WHEN ${text} ~ '^[0-9]{1,16}$' THEN CASE WHEN (${text})::numeric <= ${max} THEN (${text})::numeric END END` +
+    ` WHEN 'string' THEN CASE WHEN ${text} ~ '^[0-9]{1,16}$' THEN CASE WHEN ${text}::numeric <= ${max} THEN ${text}::numeric END END` +
     ' END'
   );
 }
 
-/** The per-span columns every conversation read needs, over the spans of `where`. */
-function spanSource(schema: string, b: Binder, where: string[], idFilter: ((key: string) => string) | null): string {
+const ATTRIBUTES = [
+  SPAN_CONVERSATION_ATTRIBUTE,
+  'gen_ai.operation.name',
+  ...SPAN_CONVERSATION_TOKEN_KEYS.input,
+  ...SPAN_CONVERSATION_TOKEN_KEYS.output,
+];
+
+/**
+ * The per-span columns every conversation read needs. The attributes of a
+ * span can hold whole prompts, which Postgres stores out of line and
+ * decompresses on every access; jsonb_to_record reads the few keys needed in
+ * one pass (the `?` test keeps spans without the id from reaching it).
+ */
+function spanSource(schema: string, b: Binder, where: string[], idFilter: ((id: string) => string) | null): string {
   const key = b.bind(SPAN_CONVERSATION_ATTRIBUTE, '::text');
-  const op = b.bind('gen_ai.operation.name', '::text');
   const calls = b.bind([...SPAN_CONVERSATION_CALL_OPERATIONS], '::text[]');
   const max = b.bind(SPAN_CONVERSATION_MAX_TOKEN_VALUE, '::numeric');
-  const side = (keys: readonly string[]): string =>
-    `COALESCE(${keys.map((k) => tokenExpr(b.bind(k, '::text'), max)).join(', ')}, 0)`;
-  const input = side(SPAN_CONVERSATION_TOKEN_KEYS.input);
-  const output = side(SPAN_CONVERSATION_TOKEN_KEYS.output);
+  const id = column(SPAN_CONVERSATION_ATTRIBUTE);
+  const side = (keys: readonly string[]): string => `COALESCE(${keys.map((k) => tokenExpr(column(k), max)).join(', ')}, 0)`;
   const conditions = [
     ...where,
-    `jsonb_typeof(attributes->${key}) = 'string'`,
-    `attributes->>${key} <> ''`,
-    ...(idFilter ? [idFilter(key)] : []),
+    `s.attributes ? ${key}`,
+    `jsonb_typeof(${id}) = 'string'`,
+    `${id} #>> '{}' <> ''`,
+    ...(idFilter ? [idFilter(`(${id} #>> '{}')`)] : []),
   ];
   return (
-    `SELECT attributes->>${key} AS cid, trace_id, time, status_code, COALESCE(sample_weight, 1) AS w,` +
-    ` COALESCE(attributes->>${op} = ANY(${calls}), false) AS call, ${input} AS tin, ${output} AS tout` +
-    ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`
+    `SELECT ${id} #>> '{}' AS cid, s.trace_id, s.time, s.status_code, COALESCE(s.sample_weight, 1) AS w,` +
+    ` COALESCE(${column('gen_ai.operation.name')} #>> '{}' = ANY(${calls}), false) AS call,` +
+    ` ${side(SPAN_CONVERSATION_TOKEN_KEYS.input)} AS tin, ${side(SPAN_CONVERSATION_TOKEN_KEYS.output)} AS tout` +
+    ` FROM ${schema}.spans s, LATERAL jsonb_to_record(s.attributes) AS x(${ATTRIBUTES.map((k) => `"${k}" jsonb`).join(', ')})` +
+    ` WHERE ${conditions.join(' AND ')}`
   );
 }
 
@@ -87,10 +104,10 @@ const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
 export function spanConversationsSql(schema: string, params: SpanConversationsScope): { list: NativeQuery; total: NativeQuery } {
   const grouped = (b: Binder): { source: string; search: string } => {
     const where = [
-      `project_id = ${b.bind(params.projectId)}`,
-      `time >= ${b.bind(params.from)}`,
-      `time <= ${b.bind(params.to)}`,
-      ...(params.service ? [`service_name = ANY(${b.bind(params.service, '::text[]')})`] : []),
+      `s.project_id = ${b.bind(params.projectId)}`,
+      `s.time >= ${b.bind(params.from)}`,
+      `s.time <= ${b.bind(params.to)}`,
+      ...(params.service ? [`s.service_name = ANY(${b.bind(params.service, '::text[]')})`] : []),
     ];
     const search = params.search ? ` WHERE strpos(lower(cid), lower(${b.bind(params.search, '::text')})) > 0` : '';
     return { source: spanSource(schema, b, where, null), search };
@@ -136,8 +153,8 @@ export function spanConversationTurnsSql(schema: string, params: SpanConversatio
     spanSource(
       schema,
       b,
-      [`project_id = ${b.bind(params.projectId)}`, `time >= ${b.bind(params.from)}`, `time <= ${b.bind(params.to)}`],
-      (key) => `attributes->>${key} = ${b.bind(params.conversationId, '::text')}`,
+      [`s.project_id = ${b.bind(params.projectId)}`, `s.time >= ${b.bind(params.from)}`, `s.time <= ${b.bind(params.to)}`],
+      (id) => `${id} = ${b.bind(params.conversationId, '::text')}`,
     );
   const tb = new Binder();
   const turns =
