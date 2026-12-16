@@ -1,0 +1,159 @@
+// ============================================================================
+// ClickHouse conversation queries (1.9 conversations)
+// ============================================================================
+// The conversation rules of core/conversation.ts as SQL over `spans`: the id
+// is the string `gen_ai.conversation.id` attribute (the literal key, as in
+// the other engines; JSONExtractString alone would return the text of a
+// number or a list, so the JSON type is checked), model calls are decided by `gen_ai.operation.name`, a
+// token is a number or a string of digits within range. Every key, bound and
+// value is a query parameter. `attributes` is one JSON string, so a span row
+// is first rejected by a plain substring test of the quoted key, before any
+// JSON is parsed; the rows left are read for the few keys needed, never
+// returned.
+
+import type { NativeQuery } from '../../core/query-translator.js';
+import type { SpanConversationsScope, SpanConversationTurnsScope } from '../../core/normalize.js';
+import {
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_CONVERSATION_ATTRIBUTE,
+  SPAN_CONVERSATION_CALL_OPERATIONS,
+  SPAN_CONVERSATION_MAX_TOKEN_VALUE,
+  SPAN_CONVERSATION_TOKEN_KEYS,
+} from '../../core/constants.js';
+import type { SpanConversation, SpanConversationTurn } from '../../core/types.js';
+import { toDateTime64 } from './query-translator.js';
+
+/** The value of an attribute as a number: a JSON number, or a string of 1 to 16 digits; NULL for anything else. */
+function numberOf(param: string): string {
+  const raw = `JSONExtractRaw(attributes, {${param}:String})`;
+  const text = `JSONExtractString(attributes, {${param}:String})`;
+  return `if(startsWith(${raw}, '"'), if(match(${text}, '^[0-9]{1,16}$'), toFloat64OrNull(${text}), NULL), toFloat64OrNull(${raw}))`;
+}
+
+/** `n` when it is within the token range, else NULL. */
+const usable = (n: string): string => `if(${n} >= 0 AND ${n} <= {p_max:Float64}, ${n}, NULL)`;
+
+/**
+ * The spans of the conversations read: id `cid`, trace, time, status, weight
+ * `w`, `call` and the tokens `tin`, `tout` (0 when unreadable), over the
+ * project, range and `extra` predicates.
+ */
+function spanSource(params: { projectId: string; from: Date; to: Date; service?: string[] }, extra: string[], queryParams: Record<string, unknown>): string {
+  queryParams.p_from = toDateTime64(params.from);
+  queryParams.p_to = toDateTime64(params.to);
+  queryParams.p_pid = params.projectId;
+  queryParams.p_key = SPAN_CONVERSATION_ATTRIBUTE;
+  queryParams.p_needle = JSON.stringify(SPAN_CONVERSATION_ATTRIBUTE);
+  queryParams.p_op = 'gen_ai.operation.name';
+  queryParams.p_calls = [...SPAN_CONVERSATION_CALL_OPERATIONS];
+  queryParams.p_max = SPAN_CONVERSATION_MAX_TOKEN_VALUE;
+  const keys = [...SPAN_CONVERSATION_TOKEN_KEYS.input, ...SPAN_CONVERSATION_TOKEN_KEYS.output];
+  keys.forEach((key, i) => { queryParams[`p_tk${i}`] = key; });
+  const where = [
+    'project_id = {p_pid:String}',
+    'time >= {p_from:DateTime64(3)}',
+    'time <= {p_to:DateTime64(3)}',
+    ...(params.service ? ['service_name IN {p_svc:Array(String)}'] : []),
+    'position(attributes, {p_needle:String}) > 0',
+    "cid != ''",
+    ...extra,
+  ];
+  if (params.service) queryParams.p_svc = params.service;
+  const side = (from: number): string => `coalesce(${usable(`n${from}`)}, ${usable(`n${from + 1}`)}, 0)`;
+  return (
+    'SELECT cid, trace_id, time, status_code, w, call, ' +
+    `${side(0)} AS tin, ${side(2)} AS tout FROM (` +
+    "SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid, trace_id, time, status_code, sample_weight AS w," +
+    ' JSONExtractString(attributes, {p_op:String}) IN {p_calls:Array(String)} AS call,' +
+    ` ${keys.map((_, i) => `${numberOf(`p_tk${i}`)} AS n${i}`).join(', ')}` +
+    ` FROM spans WHERE ${where.join(' AND ')})`
+  );
+}
+
+/** The aggregates every conversation and turn row carries. */
+const TOTALS =
+  'countIf(call) AS calls, sumIf(tin, call) AS input_tokens, sumIf(tout, call) AS output_tokens,' +
+  " countIf(status_code = 'ERROR') AS errors, max(w) > 1 AS sampled";
+
+const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
+  lastAt: 'last_ms',
+  turns: 'turns',
+  tokens: 'input_tokens + output_tokens',
+  errors: 'errors',
+};
+
+/**
+ * getSpanConversations: `list`, the conversations ordered by the sort key,
+ * then the id (String compares bytes), paged; `total`, the groups up to
+ * SPAN_AGGREGATE_TOTAL_GROUPS_CAP.
+ */
+export function spanConversationsSql(params: SpanConversationsScope): { list: NativeQuery; total: NativeQuery } {
+  const queryParams: Record<string, unknown> = {};
+  if (params.search) queryParams.p_search = params.search;
+  const source = spanSource(params, params.search ? ['positionCaseInsensitiveUTF8(cid, {p_search:String}) > 0'] : [], queryParams);
+  const direction = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
+  return {
+    list: {
+      query:
+        `SELECT cid, uniqExact(trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
+        ' toUnixTimestamp64Milli(max(time)) AS last_ms, argMin(trace_id, (time, trace_id)) AS first_trace' +
+        ` FROM (${source}) GROUP BY cid ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid ASC` +
+        ' LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}',
+      parameters: [{ ...queryParams, p_limit: params.limit, p_offset: params.offset }],
+    },
+    total: {
+      query: `SELECT count() AS n FROM (SELECT cid FROM (${source}) GROUP BY cid LIMIT {p_cap:UInt32})`,
+      parameters: [{ ...queryParams, p_cap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
+    },
+  };
+}
+
+/** One list row as a conversation. */
+export function toSpanConversation(row: Record<string, unknown>): SpanConversation {
+  return {
+    id: String(row.cid),
+    turns: Number(row.turns),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    firstAt: new Date(Number(row.first_ms)),
+    lastAt: new Date(Number(row.last_ms)),
+    firstTraceId: String(row.first_trace),
+    sampled: Number(row.sampled) === 1,
+  };
+}
+
+/**
+ * getSpanConversationTurns: `turns`, the last `limit` traces of the
+ * conversation (newest first inside, ascending out), and `total`, all of them.
+ */
+export function spanConversationTurnsSql(params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
+  const queryParams: Record<string, unknown> = { p_conv: params.conversationId };
+  const source = spanSource(params, ['cid = {p_conv:String}'], queryParams);
+  return {
+    turns: {
+      query:
+        `SELECT * FROM (SELECT trace_id, toUnixTimestamp64Milli(min(time)) AS started_ms, ${TOTALS} FROM (${source})` +
+        ' GROUP BY trace_id ORDER BY started_ms DESC, trace_id DESC LIMIT {p_limit:UInt32}) ORDER BY started_ms ASC, trace_id ASC',
+      parameters: [{ ...queryParams, p_limit: params.limit }],
+    },
+    total: {
+      query: `SELECT uniqExact(trace_id) AS n FROM (${source})`,
+      parameters: [queryParams],
+    },
+  };
+}
+
+/** One turns row as a turn. */
+export function toSpanConversationTurn(row: Record<string, unknown>): SpanConversationTurn {
+  return {
+    traceId: String(row.trace_id),
+    startedAt: new Date(Number(row.started_ms)),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    sampled: Number(row.sampled) === 1,
+  };
+}

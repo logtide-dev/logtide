@@ -65,6 +65,10 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -126,6 +130,8 @@ import {
   normalizeListSessionsParams,
   normalizeSpanTimeseriesParams,
   normalizeTraceVolumeParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -174,6 +180,13 @@ import {
   traceOrderSql,
   type EntryMode,
 } from './apm-queries.js';
+import {
+  spanConversationsSql,
+  spanConversationTurnsSql,
+  toSpanConversation,
+  toSpanConversationTurn,
+} from './conversation-queries.js';
+
 import { ensureAggregatingTracesTable } from './traces-table.js';
 import {
   ensureDailyPartitions,
@@ -1568,6 +1581,27 @@ export class ClickHouseEngine extends StorageEngine {
     const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values));
     const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series', spill);
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length)) };
+  }
+
+  /** The page and the group count in parallel under the analytics time limit (runNativeTimed), free to spill to disk; filters on `time`. */
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    const { list, total } = spanConversationsSql(normalizeSpanConversationsParams(params));
+    const spill = { max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) };
+    const [rows, [count]] = await Promise.all([
+      this.runNativeTimed(list, 'span-conversations', spill),
+      this.runNativeTimed(total, 'span-conversations-total', spill),
+    ]);
+    return { conversations: rows.map(toSpanConversation), total: Number(count?.n ?? 0) };
+  }
+
+  /** The turns of one conversation and their count in parallel under the analytics time limit (runNativeTimed); filters on `time`. */
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    const { turns, total } = spanConversationTurnsSql(normalizeSpanConversationTurnsParams(params));
+    const [rows, [count]] = await Promise.all([
+      this.runNativeTimed(turns, 'span-conversation-turns'),
+      this.runNativeTimed(total, 'span-conversation-turns-total'),
+    ]);
+    return { turns: rows.map(toSpanConversationTurn), total: Number(count?.n ?? 0) };
   }
 
   /** Heatmap cells under the analytics time limit (runNativeTimed); filters on `time`. */
