@@ -181,6 +181,55 @@ describe('span rule lifecycle', () => {
     expect(await run(rule.id, 7)).toMatchObject([{ kind: 'triggered', metric: { value: 0, labels: { service: 'web' } } }]);
   });
 
+  it('a group that is gone pages once, closes with no data and stays closed until it is back', async () => {
+    const { rule, scope } = await spanRule(
+      spanConfig({ measure: 'count', condition: 'below', threshold: 10, groupBy: ['service'], window: '1h' })
+    );
+    const alive = (minutes: number) => ({ service: 'api', at: inside(minutes), count: 30 });
+    await seedSpans(scope, [{ service: 'old-pod', at: inside(0), count: 30 }, ...Array.from({ length: 40 }, (_, i) => alive(i * 10))]);
+    const kinds: Array<[number, string, string | undefined]> = [];
+    for (let minute = 0; minute <= 240; minute++) {
+      for (const r of await run(rule.id, minute)) {
+        expect(r.metric?.labels).toEqual({ service: 'old-pod' });
+        kinds.push([minute, r.kind, r.metric?.reason]);
+      }
+    }
+    // The last span leaves the window after 59 minutes; one hour without any closes the instance.
+    expect(kinds).toEqual([
+      [59, 'triggered', undefined],
+      [119, 'resolved', 'no_data'],
+    ]);
+    expect(await ruleInstances(rule)).toEqual([]);
+    expect((await getRuleRow(rule.id)).state).toBe('ok');
+
+    // It is back, and stops again.
+    await seedSpans(scope, [{ service: 'old-pod', at: inside(241), count: 30 }]);
+    expect(await run(rule.id, 241)).toEqual([]);
+    expect(await run(rule.id, 301)).toMatchObject([{ kind: 'triggered', metric: { value: 0, labels: { service: 'old-pod' } } }]);
+  }, 60_000);
+
+  it('the ungrouped rule keeps firing while there is no traffic', async () => {
+    const { rule } = await spanRule(spanConfig({ measure: 'count', condition: 'below', threshold: 5 }));
+    expect(await run(rule.id, 0)).toHaveLength(1);
+    for (let i = 1; i <= 15; i++) expect(await run(rule.id, i * 10)).toEqual([]);
+    expect((await getRuleRow(rule.id)).state).toBe('firing');
+  });
+
+  it('says so when a breaching group found no room', async () => {
+    const { rule, scope } = await spanRule(spanConfig({ measure: 'count', threshold: 5, groupBy: ['service'] }));
+    const names = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ service: `g${from + i}`, at: inside(0), count: 9 }));
+    await seedSpans(scope, names(0, 49));
+    expect(await run(rule.id, 0)).toHaveLength(49);
+    await clearSpans(scope.projectId);
+    // 49 known groups without spans hold their place for this run; 2 new ones compete for the last.
+    await seedSpans(scope, names(100, 2));
+    const fired = (await run(rule.id, 1)).filter((r) => r.kind === 'triggered');
+    expect(fired).toHaveLength(1);
+    expect(fired[0].metric?.span?.groups_capped).toBe(true);
+    const row = (await history(rule.id)).at(-1)!;
+    expect(row.metric_metadata).toMatchObject({ span: { groups_capped: true } });
+  }, 60_000);
+
   it('SE08 snooze mutes firing and re-notify but never the resolve; renotify follows its interval', async () => {
     const { rule, scope } = await spanRule(spanConfig(), { renotifyMinutes: 15 });
     const breach = (m: number) => seedSpans(scope, [{ at: inside(m), count: 12, durationMs: 600 }]);
@@ -222,7 +271,9 @@ describe('span rule lifecycle', () => {
 
   it('a group-by edit holds the old groups instead of reading them as 0', async () => {
     const cfg = spanConfig({ measure: 'count', condition: 'below', threshold: 50, groupBy: ['service'] });
-    const { rule, scope } = await firing(cfg);
+    const { rule, scope } = await spanRule(cfg);
+    await seedSpans(scope, [-5, 0].map((m) => ({ at: inside(m), count: 12 })));
+    expect(await run(rule.id, 0)).toHaveLength(1);
     await alertsService.updateAlertRule(rule.id, scope.organizationId, { spanConfig: { ...cfg, groupBy: ['operation', 'kind'] } });
     expect(await run(rule.id, 10)).toEqual([]);
     expect(await ruleInstances(rule)).toMatchObject([{ group_key: '["api"]', state: 'firing', no_data_evaluations: 1 }]);

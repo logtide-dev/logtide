@@ -2,6 +2,7 @@ import type { Selectable, Transaction } from 'kysely';
 import {
   METRIC_ALERT_MAX_GROUPS,
   METRIC_ALERT_WINDOW_MINUTES,
+  metricAlertBreaches,
   SPAN_ALERT_DELAY_MINUTES,
   SPAN_ALERT_MEASURE_LABELS,
   spanAlertAnalyzeQuery,
@@ -17,7 +18,7 @@ import type { AlertRulesTable, Database } from '../../database/types.js';
 import { reservoir } from '../../database/reservoir.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { parseGroupByParams } from '../traces/span-params.js';
-import { evaluateInstances, loadInstances, metricInstancePayload } from './metric-evaluator.js';
+import { breachingGroupsLeftOut, evaluateInstances, loadInstances, metricInstancePayload } from './metric-evaluator.js';
 import type { AlertEvaluationResult } from './types.js';
 
 /**
@@ -26,11 +27,20 @@ import type { AlertEvaluationResult } from './types.js';
  * metric rules (metric-evaluator.ts).
  *
  * - Window: whole minutes ending one minute in the past, because a span is
- *   stored when it ends. `[from, end - 1 ms]`, so a span on a boundary belongs
- *   to exactly one window.
+ *   stored when it ends. `[from, end - 1 ms]` over the START of the spans, so a
+ *   span on a boundary belongs to exactly one window. A span longer than the
+ *   window plus that minute arrives after the last window it belongs to and is
+ *   never evaluated (spanAlertMaxDurationMs); neither is one whose sender clock
+ *   is off by more than the window.
  * - `count` and `throughput`: no traffic is the value 0. For a grouped rule
  *   that holds for groups the rule knows (an instance) and, on `below`, for
  *   groups that had spans right before the window.
+ * - `below` on traffic judges a group only when it had spans before the window
+ *   or already has an instance: the count of a group that just appeared covers
+ *   a part of the window only.
+ * - A group without any span fires such a rule once and is closed with reason
+ *   `no_data` on the no data bound (10 checks and 60 minutes). It is judged
+ *   again when it is back.
  * - Error rate, average and percentiles: fewer than `minSpans` STORED spans is
  *   no value (no data). Counts and averages are weighted estimates.
  */
@@ -72,6 +82,14 @@ export function spanAlertWindowRange(
     end: new Date(end),
     queryTo: new Date(end - 1),
   };
+}
+
+/**
+ * Longest span a rule can see: it ends before the last window that holds its
+ * start is read. The preview leaves longer ones out, they are in the storage by then.
+ */
+export function spanAlertMaxDurationMs(window: MetricAlertWindow): number {
+  return METRIC_ALERT_WINDOW_MINUTES[window] * MINUTE_MS + SPAN_ALERT_DELAY_MS;
 }
 
 /** Measures where no span means 0 instead of no value; `minSpans` does not apply to them. */
@@ -146,6 +164,8 @@ export interface SpanWindowGroup {
   value: number | null;
   stored: number;
   estimated: boolean;
+  /** A group of a traffic rule that reads 0 because it has no span. */
+  empty: boolean;
 }
 
 export interface SpanWindowResult {
@@ -207,7 +227,8 @@ async function isProjectLive(rule: { organization_id: string; project_id: string
 /**
  * Value of every group the rule has to look at over its last window: the top
  * groups in the breaching direction, the groups that already have an instance
- * and, for `below` on traffic, the groups that stopped. One to three queries.
+ * and, for `below` on traffic, the groups that stopped but not those that just
+ * appeared. One to four queries.
  */
 export async function computeSpanWindow(
   rule: { id: string; organization_id: string; project_id: string },
@@ -240,6 +261,7 @@ export async function computeSpanWindow(
       value: spanMeasureValue(config, spans),
       stored: spans?.stored ?? 0,
       estimated: spans?.estimated ?? false,
+      empty: spans === undefined && values.length > 0,
     });
   };
 
@@ -264,16 +286,34 @@ export async function computeSpanWindow(
 
     if (traffic && config.condition === 'below') {
       const lookBack = Math.max(queryTo.getTime() + 1 - from.getTime(), MIN_REFERENCE_MS);
-      const before = await reservoir.aggregateSpans({
+      const earlier = {
         ...query,
-        orderBy: 'count',
-        orderDirection: 'desc',
+        orderBy: 'count' as const,
+        orderDirection: 'desc' as const,
         from: new Date(from.getTime() - lookBack),
         to: new Date(from.getTime() - 1),
-        limit: METRIC_ALERT_MAX_GROUPS,
-      });
-      if (before.totalGroups > before.groups.length) groupsCapped = true;
+      };
+      const before = await reservoir.aggregateSpans({ ...earlier, limit: METRIC_ALERT_MAX_GROUPS });
+      const beforeCapped = before.totalGroups > before.groups.length;
+      if (beforeCapped) groupsCapped = true;
       for (const g of before.groups) want(g.values);
+
+      // Breaching groups the rule does not follow yet and that had no span
+      // before the window just appeared: their partial count says nothing.
+      const judged = new Set([
+        ...instances.map((i) => i.group_key),
+        ...before.groups.map((g) => JSON.stringify(g.values)),
+      ]);
+      const appeared = [...groups.values()].filter(
+        (g) =>
+          !judged.has(g.groupKey) && g.value !== null && metricAlertBreaches(config.condition, g.value, config.threshold)
+      );
+      if (beforeCapped && appeared.length > 0) {
+        const onlyGroups = appeared.map((g) => g.values);
+        const named = await reservoir.aggregateSpans({ ...earlier, onlyGroups, limit: onlyGroups.length });
+        for (const g of named.groups) judged.add(JSON.stringify(g.values));
+      }
+      for (const g of appeared) if (!judged.has(g.groupKey)) groups.delete(g.groupKey);
     }
 
     // When the top list was cut, a group missing from it may still have spans:
@@ -364,6 +404,7 @@ export async function evaluateSpanRule(
   const window = await computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now);
   const byKey = new Map(window.groups.map((g) => [g.groupKey, g]));
   const source = spanAlertSource(config);
+  const groupsCapped = window.groupsCapped || breachingGroupsLeftOut(config, window.groups, instances);
 
   return evaluateInstances(
     rule,
@@ -377,7 +418,7 @@ export async function evaluateSpanRule(
         span: spanInstanceContext(config, projectId, now, {
           stored: group?.stored ?? 0,
           estimated: group?.estimated ?? false,
-          groupsCapped: window.groupsCapped,
+          groupsCapped,
         }),
       };
     },

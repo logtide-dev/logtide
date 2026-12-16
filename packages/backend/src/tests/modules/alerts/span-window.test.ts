@@ -74,10 +74,11 @@ describe('span alert window', () => {
   });
 
   it('WN06 a below rule keeps the lowest groups when there are too many', async () => {
-    const { compute } = await setup(ladder(60));
+    const { compute } = await setup([...ladder(60), ...ladder(60).map((s) => ({ ...s, count: 1, at: BEFORE }))]);
     const result = await compute(spanConfig({ measure: 'count', condition: 'below', groupBy: ['service'] }));
     expect(result.groupsCapped).toBe(true);
-    expect(result.groups.map((g) => g.value).sort((a, b) => a! - b!)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+    // Earlier groups outside the list are read by name on top of it.
+    expect(result.groups.map((g) => g.value).sort((a, b) => a! - b!).slice(0, 50)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
   });
 
   it('WN07 a known group outside the cap is read by name', async () => {
@@ -93,6 +94,7 @@ describe('span alert window', () => {
     const { compute } = await setup([
       { service: 'web', at: BEFORE, count: 20 },
       { service: 'api', at: IN, count: 5 },
+      { service: 'api', at: BEFORE, count: 5 },
       { service: 'old', at: new Date('2026-12-16T09:40:00.000Z'), count: 5 },
     ]);
     const cfg = spanConfig({ measure: 'count', condition: 'below', groupBy: ['service'] });
@@ -108,6 +110,27 @@ describe('span alert window', () => {
     const result = await compute(spanConfig({ measure: 'count', condition: 'below', groupBy: ['service'] }));
     expect(result.groups.find((g) => g.labels.service === 'g60')?.value).toBe(60);
     expect(result.groups.every((g) => g.value! > 0)).toBe(true);
+  });
+
+  it('a group that just appeared is not judged by a below rule on traffic', async () => {
+    const { compute, scope } = await setup([
+      { service: 'new', at: IN, count: 3 },
+      { service: 'api', at: IN, count: 3 },
+      { service: 'api', at: BEFORE, count: 3 },
+    ]);
+    const cfg = spanConfig({ measure: 'count', condition: 'below', groupBy: ['service'] });
+    const names = async (c: SpanAlertConfig, known: string[] = []) =>
+      (await compute(c, known.map(instance))).groups.map((g) => g.labels.service).sort();
+    expect(await names(cfg)).toEqual(['api']);
+    expect(await names({ ...cfg, measure: 'throughput' })).toEqual(['api']);
+    // One the rule already follows stays followed, and above rules look at every group.
+    expect(await names(cfg, ['new'])).toEqual(['api', 'new']);
+    expect(await names({ ...cfg, condition: 'above', threshold: 1 })).toEqual(['api', 'new']);
+
+    // More earlier groups than one query returns: the candidate is asked for by name.
+    await seedSpans(scope, Array.from({ length: 55 }, (_, i) => ({ service: `busy${i}`, at: BEFORE, count: 5 })));
+    const many = (await compute(cfg)).groups.filter((g) => g.value! > 0);
+    expect(many.map((g) => g.labels.service)).toEqual(['api']);
   });
 
   it('a 1 minute window still finds a group that stopped a few minutes ago', async () => {

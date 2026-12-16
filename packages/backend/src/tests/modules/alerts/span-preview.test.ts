@@ -77,6 +77,25 @@ describe('span alert preview', () => {
     expect((await preview(cfg)).wouldFire).toBe(1);
   });
 
+  it('the first bucket of a group is partial and no reason to fire', async () => {
+    const { preview } = await setup([
+      { service: 'web', at: before10(12), count: 2 },
+      ...[10, 5, 0].map((m) => ({ service: 'web', at: before10(m), count: 20 })),
+    ]);
+    const cfg = spanConfig({ measure: 'count', condition: 'below', threshold: 5, groupBy: ['service'] });
+    expect((await preview(cfg)).wouldFire).toBe(0);
+  });
+
+  it('leaves out spans that ended after their last window was read', async () => {
+    const { preview } = await setup([{ at: before10(30), count: 12, durationMs: 150_000 }]);
+    const cfg = spanConfig({ threshold: 100_000, window: '1m' });
+    expect(await preview(cfg)).toMatchObject({ wouldFire: 0, groups: [] });
+    // A 5 minute window is still open when they end.
+    expect((await preview({ ...cfg, window: '5m' })).wouldFire).toBe(1);
+    // The rule's own limit stays when it is lower.
+    expect((await preview({ ...cfg, window: '5m', filters: { maxDurationMs: 1000 } })).groups).toEqual([]);
+  });
+
   it('keeps 5 groups and one query', async () => {
     const { preview, scope } = await setup(
       Array.from({ length: 7 }, (_, i) => ({ service: `s${i}`, at: before10(5), count: i + 1 }))

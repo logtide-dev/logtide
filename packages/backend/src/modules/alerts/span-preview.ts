@@ -2,7 +2,13 @@ import { METRIC_ALERT_WINDOW_MINUTES, metricAlertBreaches, type SpanAlertConfig 
 import type { SpanAggregateSeriesPoint } from '@logtide/reservoir';
 import { reservoir } from '../../database/reservoir.js';
 import { METRIC_NO_DATA_MAX_MINUTES } from './metric-evaluator.js';
-import { isTrafficMeasure, SPAN_ALERT_DELAY_MS, spanAlertQuery, spanMeasureValue } from './span-evaluator.js';
+import {
+  isTrafficMeasure,
+  SPAN_ALERT_DELAY_MS,
+  spanAlertMaxDurationMs,
+  spanAlertQuery,
+  spanMeasureValue,
+} from './span-evaluator.js';
 
 const HOUR_SECONDS = 3600;
 /** 24 hours; 6 for 1 minute windows, which would not fit the bucket limit of one query. */
@@ -54,7 +60,8 @@ export function countPreviewFirings(
 /**
  * The measure of a span rule over the last hours, one bucket per window, for
  * the top groups in the breaching direction. Read only, one bounded query, with
- * the query and the value function of the evaluation.
+ * the query and the value function of the evaluation. Spans that ended too late
+ * for the rule to see them are left out.
  */
 export async function previewSpanAlert(
   projectId: string,
@@ -70,6 +77,7 @@ export async function previewSpanAlert(
 
   const result = await reservoir.aggregateSpans({
     ...spanAlertQuery(projectId, config),
+    maxDurationMs: Math.min(config.filters.maxDurationMs ?? Infinity, spanAlertMaxDurationMs(config.window)),
     from: new Date(from),
     to: new Date(to - 1),
     bucketSeconds,
@@ -91,8 +99,10 @@ export async function previewSpanAlert(
       points.push({ time: new Date(t).toISOString(), value: spanMeasureValue(config, spans), stored: spans?.stored ?? 0 });
     }
     // The rule learns about a group from its first span: no traffic before it is no breach.
-    const first = grouped ? points.findIndex((p) => p.stored > 0) : 0;
-    wouldFire += countPreviewFirings(config, points.slice(Math.max(0, first)).map((p) => p.value), bucketSeconds);
+    // A `below` rule on traffic also skips the window it appears in, which it fills in part only.
+    const first = grouped ? Math.max(0, points.findIndex((p) => p.stored > 0)) : 0;
+    const judgedFrom = grouped && traffic && config.condition === 'below' ? first + 1 : first;
+    wouldFire += countPreviewFirings(config, points.slice(judgedFrom).map((p) => p.value), bucketSeconds);
     return { values, points };
   });
 

@@ -67,6 +67,9 @@ import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
  *   cleared. Before that, a firing instance only resolves when data comes
  *   back on the good side of the threshold, or when a user disables or
  *   deletes the rule.
+ *   A span group that reads 0 because it has no span (`empty`) breaches a
+ *   `below` rule and fires, and closes on the same bound: a host or pod that
+ *   is gone for good must not fire forever and take the place of a live one.
  *
  * State: one alert_metric_instances row per instance that is firing or
  * counting breaches; ok instances without breaches have no row. The rule's
@@ -85,6 +88,11 @@ export interface MetricGroupValue {
   groupKey: string;
   labels: Record<string, string>;
   value: number | null;
+  /**
+   * Span rules: the value is 0 because the group had no span at all. It is
+   * evaluated like any other, but a firing instance closes on the no data bound.
+   */
+  empty?: boolean;
 }
 
 export interface MetricWindowResult {
@@ -242,6 +250,19 @@ export async function computeMetricWindow(
   return groupsFromResponse(config, response, window.from);
 }
 
+/** Whether breaching groups without an instance are more than the rule has room for. */
+export function breachingGroupsLeftOut(
+  config: Pick<MetricAlertConfig, 'condition' | 'threshold'>,
+  groups: MetricGroupValue[],
+  instances: Array<Pick<MetricInstanceRow, 'group_key'>>
+): boolean {
+  const known = new Set(instances.map((i) => i.group_key));
+  const breaching = groups.filter(
+    (g) => !known.has(g.groupKey) && g.value !== null && metricAlertBreaches(config.condition, g.value, config.threshold)
+  );
+  return breaching.length > Math.max(0, METRIC_ALERT_MAX_GROUPS - known.size);
+}
+
 /**
  * Groups this run evaluates: every group that already has an instance (with
  * its value, or no data when it is absent), plus the new breaching groups,
@@ -290,17 +311,27 @@ export function planMetricInstances(
   now: Date,
   options: { partial?: boolean } = {}
 ): MetricInstancePlan[] {
-  const byKey = new Map<string, { labels: Record<string, string>; value: number | null; absent: boolean }>();
-  for (const g of groups) byKey.set(g.groupKey, { labels: g.labels, value: g.value, absent: false });
+  const byKey = new Map<
+    string,
+    { labels: Record<string, string>; value: number | null; absent: boolean; empty: boolean }
+  >();
+  for (const g of groups) {
+    byKey.set(g.groupKey, { labels: g.labels, value: g.value, absent: false, empty: g.empty === true });
+  }
   for (const i of instances) {
-    if (!byKey.has(i.group_key)) byKey.set(i.group_key, { labels: i.labels, value: null, absent: true });
+    if (!byKey.has(i.group_key)) byKey.set(i.group_key, { labels: i.labels, value: null, absent: true, empty: false });
   }
   const previousByKey = new Map(instances.map((i) => [i.group_key, i]));
 
   const plans: MetricInstancePlan[] = [];
-  for (const [groupKey, { labels, value, absent }] of byKey) {
+  for (const [groupKey, { labels, value, absent, empty }] of byKey) {
     const previous = previousByKey.get(groupKey) ?? null;
-    if (value === null) {
+    const evaluations = (previous?.no_data_evaluations ?? 0) + 1;
+    const since = previous?.no_data_since ?? now;
+    const expired =
+      evaluations >= METRIC_NO_DATA_MAX_EVALUATIONS &&
+      now.getTime() - since.getTime() >= METRIC_NO_DATA_MAX_MINUTES * MINUTE_MS;
+    if (value === null || (empty && expired && previous?.state === 'firing')) {
       if (!previous) {
         plans.push({ groupKey, labels, value: null, decision: { type: 'none' }, previous, next: null });
         continue;
@@ -311,11 +342,6 @@ export function planMetricInstances(
         plans.push({ groupKey, labels, value: null, decision: { type: 'none' }, previous, next: held });
         continue;
       }
-      const evaluations = previous.no_data_evaluations + 1;
-      const since = previous.no_data_since ?? now;
-      const expired =
-        evaluations >= METRIC_NO_DATA_MAX_EVALUATIONS &&
-        now.getTime() - since.getTime() >= METRIC_NO_DATA_MAX_MINUTES * MINUTE_MS;
       if (expired) {
         // Bounded no data: close the instance. A firing one goes through the
         // normal resolve decision (snooze never suppresses it), a pending one
@@ -407,8 +433,8 @@ export function planMetricInstances(
             last_value: value,
             last_triggered_at: lastTriggeredAt,
             last_notified_at: lastNotifiedAt,
-            no_data_since: null,
-            no_data_evaluations: 0,
+            no_data_since: empty ? since : null,
+            no_data_evaluations: empty ? evaluations : 0,
           }
         : null,
     });
