@@ -763,7 +763,9 @@ export class ReferenceEngine {
       }
       group.spans.push(span);
     }
-    const rows: SpanAggregateGroup[] = [...groups.values()].map((g) => {
+    const only = params.onlyGroups && new Set(params.onlyGroups.map((values) => JSON.stringify(values)));
+    const kept = [...groups].filter(([key, g]) => (!only || only.has(key)) && g.spans.length >= (params.minStored ?? 1));
+    const rows: SpanAggregateGroup[] = kept.map(([, g]) => {
       const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
       const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
@@ -781,7 +783,8 @@ export class ReferenceEngine {
     });
     const measure = (g: SpanAggregateGroup): number =>
       orderBy === 'errorRate' ? g.errorCount / g.count : g[orderBy];
-    rows.sort((a, b) => measure(b) - measure(a) || compareSpanGroupValues(a.values, b.values));
+    const direction = params.orderDirection === 'asc' ? -1 : 1;
+    rows.sort((a, b) => direction * (measure(b) - measure(a)) || compareSpanGroupValues(a.values, b.values));
     const top = rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT);
     return {
       groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),

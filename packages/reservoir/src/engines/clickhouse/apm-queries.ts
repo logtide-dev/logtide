@@ -197,14 +197,10 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
 }
 
 /**
- * aggregateSpans as two queries over the same predicates (buildSpanConditions,
- * `time` range): `top`, the groups ordered by the measure descending then
- * the group values (String compares bytes) with NULL last, cut to `limit`;
- * `total`, the distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null
- * without dimensions). An attribute dimension is the scalar text of its key
+ * The span predicates and the dimension selects (`<expr> AS g<i>`) of a span
+ * aggregate read. An attribute dimension is the scalar text of its key
  * (`p_g<i>` parameters), NULL when the span has none.
  */
-/** The span predicates and the dimension selects (`<expr> AS g<i>`) of a span aggregate read. */
 function spanGroupSelect(params: SpanAggregateScope): { queryParams: Record<string, unknown>; where: string; dims: string[]; aliases: string[] } {
   const queryParams: Record<string, unknown> = {};
   const where = buildSpanConditions(params, queryParams).join(' AND ');
@@ -216,22 +212,54 @@ function spanGroupSelect(params: SpanAggregateScope): { queryParams: Record<stri
   return { queryParams, where, dims, aliases: params.groupBy.map((_, i) => `g${i}`) };
 }
 
+/**
+ * ` AND (...)` keeping the rows of `groups` (values aligned with the
+ * dimensions; per dimension `g = {<prefix><group>_<dim>}`, or `g IS NULL` for
+ * a null value; groups ORed), empty without dimensions.
+ */
+function spanGroupsPredicate(
+  aliases: string[],
+  groups: Array<Array<string | null>>,
+  queryParams: Record<string, unknown>,
+  prefix: string,
+): string {
+  if (aliases.length === 0) return '';
+  const one = (g: Array<string | null>, gi: number): string =>
+    `(${aliases.map((a, i) => {
+      if (g[i] === null) return `${a} IS NULL`;
+      queryParams[`${prefix}${gi}_${i}`] = g[i];
+      return `${a} = {${prefix}${gi}_${i}:String}`;
+    }).join(' AND ')})`;
+  return ` AND (${groups.map(one).join(' OR ')})`;
+}
+
+/**
+ * aggregateSpans as two queries over the same predicates (buildSpanConditions,
+ * `time` range): `top`, the groups ordered by the measure (descending unless
+ * `orderDirection` is `asc`) then the group values (String compares bytes)
+ * with NULL last, cut to `limit`; `total`, the distinct groups up to
+ * SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without dimensions). Both keep to
+ * `onlyGroups` (`p_og` parameters) and to groups of at least `minStored` spans.
+ */
 export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
-  const { queryParams, where, dims, aliases } = spanGroupSelect(params);
+  const { queryParams, where: spanWhere, dims, aliases } = spanGroupSelect(params);
+  const where = spanWhere + (params.onlyGroups ? spanGroupsPredicate(aliases, params.onlyGroups, queryParams, 'p_og') : '');
+  const having = params.minStored !== undefined ? ' HAVING count() >= {p_minstored:UInt32}' : '';
+  if (params.minStored !== undefined) queryParams.p_minstored = params.minStored;
   const groupBy = aliases.length > 0 ? ` GROUP BY ${aliases.join(', ')}` : '';
-  const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
+  const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} ${params.orderDirection === 'asc' ? 'ASC' : 'DESC'}`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
   const top: NativeQuery = {
     query:
       `SELECT ${[...dims, ''].join(', ')}${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS error_count,` +
       ` count() AS stored, ${WEIGHTED_CH.estimated} AS estimated,` +
       ` ${WEIGHTED_CH.avgMs} AS avg_ms, ${WEIGHTED_CH.sumMs} AS sum_ms,` +
       ' quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
-      ` FROM spans WHERE ${where}${groupBy} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
+      ` FROM spans WHERE ${where}${groupBy}${having} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
     parameters: [{ ...queryParams, p_glimit: params.limit }],
   };
   if (aliases.length === 0) return { top, total: null };
   const total: NativeQuery = {
-    query: `SELECT count() AS n FROM (SELECT ${dims.join(', ')} FROM spans WHERE ${where}${groupBy} LIMIT {p_gcap:UInt32})`,
+    query: `SELECT count() AS n FROM (SELECT ${dims.join(', ')} FROM spans WHERE ${where}${groupBy}${having} LIMIT {p_gcap:UInt32})`,
     parameters: [{ ...queryParams, p_gcap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
   };
   return { top, total };
@@ -239,8 +267,7 @@ export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery
 
 /**
  * The series of the top groups: the same predicates restricted to `groups`
- * (values aligned with `groupBy`; per dimension `g = {p_sv<group>_<dim>}`,
- * or `g IS NULL` for a null value; groups ORed), grouped by the dimensions
+ * (spanGroupsPredicate, `p_sv` parameters), grouped by the dimensions
  * and `bucket_ms`, the bucket start in epoch milliseconds (a multiple of
  * `bucketSeconds` since the Unix epoch), ascending.
  */
@@ -249,15 +276,7 @@ export function spanAggregateSeriesSql(
   groups: Array<Array<string | null>>,
 ): NativeQuery {
   const { queryParams, where, dims, aliases } = spanGroupSelect(params);
-  const predicate = aliases.length > 0
-    ? ` AND (${groups
-      .map((g, gi) => `(${aliases.map((a, i) => {
-        if (g[i] === null) return `${a} IS NULL`;
-        queryParams[`p_sv${gi}_${i}`] = g[i];
-        return `${a} = {p_sv${gi}_${i}:String}`;
-      }).join(' AND ')})`)
-      .join(' OR ')})`
-    : '';
+  const predicate = spanGroupsPredicate(aliases, groups, queryParams, 'p_sv');
   queryParams.p_bms = params.bucketSeconds * 1000;
   return {
     query:

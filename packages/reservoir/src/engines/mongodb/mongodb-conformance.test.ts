@@ -488,6 +488,24 @@ describe('mongodb specifics', () => {
         const numbers = (r: Awaited<ReturnType<typeof engine.aggregateSpans>>) =>
           r.groups.map((g) => [g.values[0], g.count, g.stored, g.estimated, g.errorCount, g.sumMs]).sort();
         expect(numbers(await engine.aggregateSpans(byP95))).toEqual(numbers(await subject().aggregateSpans(byP95)));
+
+        // Direction, stored minimum and pinned groups mean the same with either strategy.
+        for (const orderBy of ['sumMs', 'p95Ms'] as const) {
+          const order = async (extra: object) => {
+            const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }], orderBy, ...extra };
+            const [b, n] = [await engine.aggregateSpans(params), await subject().aggregateSpans(params)];
+            // The approximate percentiles of the two strategies may order close groups differently.
+            const seen = (r: typeof b) => (orderBy === 'p95Ms' ? r.groups.map((g) => String(g.values[0])).sort() : r.groups.map((g) => String(g.values[0])));
+            expect([seen(b), b.totalGroups], orderBy).toEqual([seen(n), n.totalGroups]);
+            return b.groups.map((g) => g.values[0]);
+          };
+          const desc = await order({});
+          expect(desc).toHaveLength(3);
+          expect(await order({ orderDirection: 'asc' })).toEqual([...desc].reverse());
+          // 15 spans without a tier, 15 gold, 30 silver.
+          expect(await order({ minStored: 16 })).toEqual(['silver']);
+          expect((await order({ onlyGroups: [[null], ['gold']] })).sort()).toEqual([null, 'gold'].sort());
+        }
       } finally {
         await engine.disconnect();
       }

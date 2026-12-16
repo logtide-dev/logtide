@@ -427,7 +427,7 @@ export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
 export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
 
 /**
- * Order keys of aggregateSpans, always descending; `errorRate` (errorCount /
+ * Order keys of aggregateSpans; `errorRate` (errorCount /
  * count) is an order key only. All but the percentiles use the sample weights.
  */
 export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
@@ -438,6 +438,19 @@ export interface SpanAggregateParams extends SpanFilterParams {
   groupBy?: SpanGroupDimension[];
   /** Default `count`. Ties break by group values ascending in byte order, `null` last. */
   orderBy?: SpanAggregateOrderBy;
+  /** Default `desc`. Ties break the same way in both directions. */
+  orderDirection?: 'asc' | 'desc';
+  /**
+   * Leaves out the groups with fewer stored spans (an integer from 1 to
+   * SPAN_AGGREGATE_MAX_MIN_STORED) before order, limit and `totalGroups`.
+   */
+  minStored?: number;
+  /**
+   * Only these groups, 1 to SPAN_AGGREGATE_MAX_ONLY_GROUPS of them, each the
+   * values of a group aligned with `groupBy` (required); `totalGroups` counts
+   * the ones that exist.
+   */
+  onlyGroups?: Array<Array<string | null>>;
   /** 1 to SPAN_AGGREGATE_MAX_LIMIT groups, default SPAN_AGGREGATE_DEFAULT_LIMIT. */
   limit?: number;
   /**

@@ -55,6 +55,44 @@ describe('legacySearchToTextQuery', () => {
   });
 });
 
+describe('normalizeSpanAggregateParams: order direction, minStored and onlyGroups', () => {
+  const groupBy = [{ field: 'service' as const }, { attribute: 'region' }];
+  const run = (extra: Record<string, unknown>) => normalizeSpanAggregateParams({ ...base, groupBy, ...extra } as never);
+
+  it('keeps what is set, copies the groups, adds nothing otherwise', () => {
+    const onlyGroups = [['api', null], ['web', 'eu']];
+    const out = run({ orderDirection: 'asc', minStored: 10, onlyGroups });
+    expect(out).toMatchObject({ orderDirection: 'asc', minStored: 10, onlyGroups });
+    expect(out.onlyGroups).not.toBe(onlyGroups);
+    expect(out.onlyGroups![0]).not.toBe(onlyGroups[0]);
+    const plain = run({});
+    expect(plain.orderDirection).toBe('desc');
+    expect(plain).not.toHaveProperty('minStored');
+    expect(plain).not.toHaveProperty('onlyGroups');
+  });
+
+  it.each([
+    ['minStored 0', { minStored: 0 }],
+    ['minStored 1.5', { minStored: 1.5 }],
+    ['minStored above 1,000,000', { minStored: 1_000_001 }],
+    ['minStored as text', { minStored: '3' }],
+    ['an unknown direction', { orderDirection: 'up' }],
+    ['101 groups', { onlyGroups: Array.from({ length: 101 }, (_, i) => [`s${i}`, null]) }],
+    ['no group', { onlyGroups: [] }],
+    ['a group of the wrong length', { onlyGroups: [['api', null], ['web']] }],
+    ['a group value that is no text', { onlyGroups: [['api', 5]] }],
+    ['groups that are no list', { onlyGroups: 'api' }],
+    ['onlyGroups without groupBy', { groupBy: undefined, onlyGroups: [[]] }],
+  ])('refuses %s', (_label, extra) => {
+    expect(() => run(extra)).toThrow(RangeError);
+  });
+
+  it('accepts the limits themselves', () => {
+    expect(run({ minStored: 1_000_000 }).minStored).toBe(1_000_000);
+    expect(run({ onlyGroups: Array.from({ length: 100 }, (_, i) => [`s${i}`, null]) }).onlyGroups).toHaveLength(100);
+  });
+});
+
 describe('normalizeSpanRecord', () => {
   const span: SpanRecord = {
     time: new Date(0), spanId: 's', traceId: 't', projectId: 'p', serviceName: 'api', operationName: 'op',
@@ -492,7 +530,7 @@ describe('span analytics params are copied field by field', () => {
   it('only the documented fields reach the engine', () => {
     expect(normalizeSpanFilterParams({ ...filters, ...stray } as never)).toEqual(filters);
     expect(normalizeSpanHeatmapParams({ ...filters, ...stray, bucketSeconds: 60 } as never)).toEqual({ ...filters, bucketSeconds: 60 });
-    expect(normalizeSpanAggregateParams({ ...filters, ...stray } as never)).toEqual({ ...filters, groupBy: [], orderBy: 'count', limit: 20 });
+    expect(normalizeSpanAggregateParams({ ...filters, ...stray } as never)).toEqual({ ...filters, groupBy: [], orderBy: 'count', orderDirection: 'desc', limit: 20 });
     const rank = { ...range, serviceName: 's', operationName: 'o', durationMs: 5 };
     expect(normalizeSpanDurationRankParams({ ...rank, ...stray, kind: 'SERVER' } as never)).toEqual(rank);
   });

@@ -612,14 +612,20 @@ function spanGroupId(dims: unknown[], extra: Document = {}): Document | null {
   return Object.keys(id).length > 0 ? id : null;
 }
 
+/** A `$match` on the grouped `stored` count when `minStored` is set. */
+function minStoredMatch(params: Pick<SpanAggregateScope, 'minStored'>): Document[] {
+  return params.minStored !== undefined ? [{ $match: { stored: { $gte: params.minStored } } }] : [];
+}
+
 /**
  * aggregateSpans over `spans` (buildSpanFilter, `time` range): one `$group`
  * per group with the weighted count, errors and sum, the stored spans, the
  * largest weight and, with the native strategy, approximate `$percentile`; then the order key `k` and a null flag per
  * dimension (null sorts first in MongoDB, the contract puts it last), sorted
- * (strings compare by bytes under the simple collation) and cut to `limit`;
- * `total` counts the distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP
- * (null without dimensions). With the bucket strategy the rows carry no
+ * (descending unless `orderDirection` is `asc`; strings compare by bytes under
+ * the simple collation) and cut to `limit`; `total` counts the distinct groups
+ * up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without dimensions). Both keep
+ * to `onlyGroups` and to groups of at least `minStored` spans. With the bucket strategy the rows carry no
  * percentiles (spanAggregateBucketsPipeline reads those), so `orderBy` must
  * not be one.
  */
@@ -627,17 +633,17 @@ export function spanAggregatePipeline(
   params: SpanAggregateScope,
   strategy: PercentileStrategy,
 ): { top: Document[]; total: Document[] | null } {
-  const match: Document = { $match: buildSpanFilter(params) };
   const dims = params.groupBy.map(spanGroupExpr);
+  const match: Document[] = [{ $match: buildSpanFilter(params) }, ...(params.onlyGroups ? spanGroupsMatch(dims, params.onlyGroups) : [])];
   const flags: Document = { k: SPAN_AGGREGATE_ORDER_EXPR[params.orderBy] };
-  const sort: Document = { k: -1 };
+  const sort: Document = { k: params.orderDirection === 'asc' ? 1 : -1 };
   dims.forEach((_, i) => {
     flags[`n${i}`] = { $cond: [{ $lte: [`$_id.g${i}`, null] }, 1, 0] };
     sort[`n${i}`] = 1;
     sort[`_id.g${i}`] = 1;
   });
   const top = [
-    match,
+    ...match,
     {
       $group: {
         _id: spanGroupId(dims),
@@ -649,6 +655,7 @@ export function spanAggregatePipeline(
         ...(strategy === 'native' ? { p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } } } : {}),
       },
     },
+    ...minStoredMatch(params),
     { $addFields: flags },
     { $sort: sort },
     { $limit: params.limit },
@@ -656,7 +663,13 @@ export function spanAggregatePipeline(
   if (dims.length === 0) return { top, total: null };
   return {
     top,
-    total: [match, { $group: { _id: spanGroupId(dims) } }, { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }, { $count: 'n' }],
+    total: [
+      ...match,
+      { $group: { _id: spanGroupId(dims), ...(params.minStored !== undefined ? { stored: { $sum: 1 } } : {}) } },
+      ...minStoredMatch(params),
+      { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP },
+      { $count: 'n' },
+    ],
   };
 }
 
@@ -681,14 +694,16 @@ function spanGroupsMatch(dims: Document[], groups: Array<Array<string | null>>):
  * `$percentile`: one row per group with its non-empty `buckets` (`b` the
  * latency bucket index, `n` the stored spans), weighted count, errors and sum,
  * largest weight, min and max. `groups`
- * restricts it to those groups; null reads every group, at most one above
+ * restricts it to those groups; null reads every group (of `onlyGroups` when
+ * set) with at least `minStored` spans, at most one above
  * SPAN_BUCKET_GROUPS_CAP so the caller sees that there are more.
  */
 export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups: Array<Array<string | null>> | null): Document[] {
   const dims = params.groupBy.map(spanGroupExpr);
+  const only = groups ?? params.onlyGroups;
   return [
     { $match: buildSpanFilter(params) },
-    ...(groups ? spanGroupsMatch(dims, groups) : []),
+    ...(only ? spanGroupsMatch(dims, only) : []),
     {
       $group: {
         _id: spanGroupId(dims, { b: bucketIndexExpr() }),
@@ -705,6 +720,7 @@ export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups:
       $group: {
         _id: spanGroupId(dims.map((_, i) => `$_id.g${i}`)),
         buckets: { $push: { b: '$_id.b', n: '$n' } },
+        stored: { $sum: '$n' },
         count: { $sum: '$count' },
         errors: { $sum: '$errors' },
         sum: { $sum: '$sum' },
@@ -713,7 +729,7 @@ export function spanAggregateBucketsPipeline(params: SpanAggregateScope, groups:
         max: { $max: '$max' },
       },
     },
-    ...(groups ? [] : [{ $limit: SPAN_BUCKET_GROUPS_CAP + 1 }]),
+    ...(groups ? [] : [...minStoredMatch(params), { $limit: SPAN_BUCKET_GROUPS_CAP + 1 }]),
   ];
 }
 
@@ -796,6 +812,7 @@ export function assembleSpanBucketAggregate(
   dimCount: number,
   orderBy: 'p50Ms' | 'p95Ms' | 'p99Ms',
   limit: number,
+  direction: 'asc' | 'desc' = 'desc',
 ): SpanAggregateResult {
   if (rows.length > SPAN_BUCKET_GROUPS_CAP) {
     throw new RangeError(
@@ -804,7 +821,7 @@ export function assembleSpanBucketAggregate(
   }
   const groups = rows
     .map((r) => bucketRowGroup(r, dimCount))
-    .sort((a, b) => b[orderBy] - a[orderBy] || compareSpanGroupValues(a.values, b.values));
+    .sort((a, b) => (direction === 'asc' ? a[orderBy] - b[orderBy] : b[orderBy] - a[orderBy]) || compareSpanGroupValues(a.values, b.values));
   const top = groups.slice(0, limit);
   return { groups: top, totalGroups: groups.length, percentiles: 'approximate', estimated: top.some((g) => g.estimated) };
 }

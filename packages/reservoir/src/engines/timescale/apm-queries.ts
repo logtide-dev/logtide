@@ -201,9 +201,11 @@ const PERCENTILES_SQL = 'percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (O
 
 /**
  * aggregateSpans as queries over the same bound conditions: `top`, the
- * groups ordered by the measure descending then the group values in byte
- * order (`COLLATE "C"`) with NULL last, cut to `limit`; `total`, the number
- * of distinct groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without
+ * groups ordered by the measure (descending unless `orderDirection` is `asc`)
+ * then the group values in byte order (`COLLATE "C"`) with NULL last, cut to
+ * `limit`; `total`, the number of distinct groups up to
+ * SPAN_AGGREGATE_TOTAL_GROUPS_CAP. Both keep to `onlyGroups` and to groups of
+ * at least `minStored` spans (`total` is null without
  * dimensions: the top query returns the one group, or none when no span
  * matches, through HAVING). `percentile_cont` sorts every duration of every
  * group, so `top` carries the percentiles (`p`) only when it needs them to
@@ -216,9 +218,15 @@ export function spanAggregateSql(
 ): { top: NativeQuery; total: NativeQuery | null; percentilesIncluded: boolean } {
   const source = spanGroupSource(schema, params);
   const percentilesIncluded = source.dims.length === 0 || isPercentileOrder(params.orderBy);
+  const values = [...source.values];
+  const bind = (value: unknown): string => `$${values.push(value)}`;
+  const where = params.onlyGroups ? spanGroupsWhere(source.dims, params.onlyGroups, bind) : '';
   const groupBy = source.dims.length > 0 ? ` GROUP BY ${source.dims.join(', ')}` : '';
+  // Without dimensions the HAVING drops the one row of no span at all.
+  const having = params.minStored !== undefined ? ` HAVING COUNT(*) >= ${bind(params.minStored)}::bigint` : '';
+  const limitIdx = values.length + 1;
   const order = [
-    `${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`,
+    `${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} ${params.orderDirection === 'asc' ? 'ASC' : 'DESC'}`,
     ...source.dims.map((d) => `${d} COLLATE "C" ASC NULLS LAST`),
   ].join(', ');
   const top: NativeQuery = {
@@ -226,14 +234,14 @@ export function spanAggregateSql(
       `SELECT ${[...source.dims, ''].join(', ')}${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count,` +
       ` COUNT(*)::bigint AS stored, ${GROUP_WEIGHTED.estimated} AS estimated,` +
       ` ${GROUP_WEIGHTED.avgMs} AS avg_ms, ${GROUP_WEIGHTED.sumMs} AS sum_ms${percentilesIncluded ? `, ${PERCENTILES_SQL}` : ''}` +
-      ` FROM (${source.sql}) s${groupBy} HAVING COUNT(*) > 0 ORDER BY ${order} LIMIT $${source.nextIdx}`,
-    parameters: [...source.values, params.limit],
+      ` FROM (${source.sql}) s${where}${groupBy}${having || ' HAVING COUNT(*) > 0'} ORDER BY ${order} LIMIT $${limitIdx}`,
+    parameters: [...values, params.limit],
   };
   if (source.dims.length === 0) return { top, total: null, percentilesIncluded };
   const total: NativeQuery = {
     query:
-      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${source.sql}) s${groupBy} LIMIT $${source.nextIdx}) t`,
-    parameters: [...source.values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
+      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${source.sql}) s${where}${groupBy}${having} LIMIT $${limitIdx}) t`,
+    parameters: [...values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
   };
   return { top, total, percentilesIncluded };
 }

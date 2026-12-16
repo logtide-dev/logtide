@@ -82,6 +82,16 @@ describe('clickhouse spanAggregateSql', () => {
     expect(top.query).toContain('time >= {p_from:DateTime64(3)}');
   });
 
+  it('minStored, onlyGroups and the direction apply to both queries, every value bound', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'region' }], { orderDirection: 'asc', minStored: 7, onlyGroups: [['api', null], ['web', EVIL]] });
+    for (const q of [top, total!]) {
+      expect(q.query).toContain('((g0 = {p_og0_0:String} AND g1 IS NULL) OR (g0 = {p_og1_0:String} AND g1 = {p_og1_1:String}))');
+      expect(q.query).toContain('GROUP BY g0, g1 HAVING count() >= {p_minstored:UInt32}');
+      expect((q.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_og0_0: 'api', p_og1_0: 'web', p_og1_1: EVIL, p_minstored: 7 });
+    }
+    expect(top.query).toContain('ORDER BY n ASC, g0 ASC NULLS LAST');
+  });
+
   it('zero dimensions: no GROUP BY and no total query', () => {
     const { top, total } = agg([]);
     expect(top.query).not.toContain('GROUP BY');

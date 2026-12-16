@@ -1117,7 +1117,7 @@ export class MongoDBEngine extends StorageEngine {
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
-    const { groupBy, orderBy, limit, bucketSeconds } = normalized;
+    const { groupBy, orderBy, orderDirection, limit, bucketSeconds } = normalized;
     const strategy = await this.percentileStrategy();
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
@@ -1125,7 +1125,7 @@ export class MongoDBEngine extends StorageEngine {
 
     let result: SpanAggregateResult;
     if (strategy === 'buckets' && isPercentileOrder(orderBy)) {
-      result = assembleSpanBucketAggregate(await run(spanAggregateBucketsPipeline(normalized, null)), groupBy.length, orderBy, limit);
+      result = assembleSpanBucketAggregate(await run(spanAggregateBucketsPipeline(normalized, null)), groupBy.length, orderBy, limit, orderDirection);
     } else {
       const { top, total } = spanAggregatePipeline(normalized, strategy);
       const [rows, totalRows] = await Promise.all([run(top), total ? run(total) : Promise.resolve(null)]);

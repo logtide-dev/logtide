@@ -136,6 +136,23 @@ const P7_SPANS: SpanRecord[] = [
   span(P7, 'n2', T(10, 5), { serviceName: 'n', durationMs: 160 }),
 ];
 
+/** Groups by service of 5, 3, 2, 1 and 1 spans. */
+const AP = '00000000-0000-4000-8000-0000000f0806';
+const AP_SPANS: SpanRecord[] = Object.entries({ a: 5, b: 3, c: 2, d: 1, e: 1 }).flatMap(([serviceName, n]) =>
+  Array.from({ length: n }, (_, i) => span(AP, `ap-${serviceName}${i}`, T(10, i), { serviceName, durationMs: 10 })));
+/** `w` stores 3 spans that stand for 30, `v` stores 10. */
+const AW = '00000000-0000-4000-8000-0000000f0807';
+const AW_SPANS: SpanRecord[] = [
+  ...[1, 2, 3].map((i) => span(AW, `aw-w${i}`, T(10, i), { serviceName: 'w', sampleWeight: 10 })),
+  ...Array.from({ length: 10 }, (_, i) => span(AW, `aw-v${i}`, T(10, i), { serviceName: 'v' })),
+];
+const AR = '00000000-0000-4000-8000-0000000f0808';
+const AR_SPANS: SpanRecord[] = [
+  span(AR, 'ar1', T(10, 1), { attributes: { region: 'eu' } }),
+  span(AR, 'ar2', T(11, 2), { attributes: { region: 'eu' } }),
+  span(AR, 'ar3', T(10, 3), { attributes: { zone: 'x' } }),
+];
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 const H10 = iso(T(10, 0));
 const H11 = iso(T(11, 0));
@@ -534,6 +551,79 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       expect(m.groups[0].series).toHaveLength(1);
       expectMs(m.groups[0].series![0].avgMs, 175, 1e-9, 'm avgMs');
       expectMs(m.groups[0].series![0].count, 2, 1e-9, 'm count');
+    });
+
+    const BY_SERVICE = [{ field: 'service' as const }];
+    const pinned = async (params: Partial<SpanAggregateParams>): Promise<SpanAggregateResult> => {
+      await seed('ap', AP_SPANS);
+      await seed('aw', AW_SPANS);
+      await seed('ar', AR_SPANS);
+      return ctx.subject().aggregateSpans({ projectId: AP, ...DAY_RANGE, groupBy: BY_SERVICE, ...params } as SpanAggregateParams);
+    };
+    const names = (r: SpanAggregateResult): string => r.groups.map((g) => String(g.values[0])).join(' ');
+
+    it('AP01 orderDirection asc reverses the measure, ties stay in value order', async () => {
+      expect(names(await pinned({}))).toBe('a b c d e');
+      expect(names(await pinned({ orderDirection: 'desc' }))).toBe('a b c d e');
+      const asc = await pinned({ orderDirection: 'asc' });
+      expect([names(asc), asc.totalGroups]).toEqual(['d e c b a', 5]);
+    });
+
+    it('AP02 the limit cuts the ascending order', async () => {
+      const r = await pinned({ orderDirection: 'asc', limit: 2 });
+      expect([names(r), r.totalGroups]).toEqual(['d e', 5]);
+    });
+
+    it('AP03 minStored leaves small groups out before order, limit and totalGroups', async () => {
+      const r = await pinned({ orderDirection: 'asc', limit: 2, minStored: 2 });
+      expect([names(r), r.totalGroups]).toEqual(['c b', 3]);
+      const one = await pinned({ groupBy: [], minStored: 12 });
+      expect(rows(one)).toEqual([{ values: [], count: 12 }]);
+      expect(await pinned({ groupBy: [], minStored: 13 })).toMatchObject({ groups: [], totalGroups: 0 });
+    });
+
+    it('AP04 onlyGroups restricts the groups and their total', async () => {
+      const r = await pinned({ onlyGroups: [['b'], ['e']] });
+      expect([rows(r), r.totalGroups]).toEqual([[{ values: ['b'], count: 3 }, { values: ['e'], count: 1 }], 2]);
+      const filtered = await pinned({ onlyGroups: [['b'], ['e']], minStored: 2 });
+      expect([names(filtered), filtered.totalGroups]).toEqual(['b', 1]);
+    });
+
+    it('AP05 a group that does not exist gives no group', async () => {
+      expect(await pinned({ onlyGroups: [['zzz']] })).toMatchObject({ groups: [], totalGroups: 0 });
+      // The values are bound, never part of the query.
+      expect(await pinned({ onlyGroups: [["a') OR 1=1 --"]] })).toMatchObject({ groups: [], totalGroups: 0 });
+    });
+
+    it('AP06 onlyGroups names the null group of an attribute, two dimensions pair their values', async () => {
+      const region = (onlyGroups: Array<Array<string | null>>, extra: Partial<SpanAggregateParams> = {}) =>
+        pinned({ projectId: AR, groupBy: [{ attribute: 'region' }], onlyGroups, ...extra });
+      expect(rows(await region([[null]]))).toEqual([{ values: [null], count: 1 }]);
+      const eu = await region([['eu']], { bucketSeconds: 3600 });
+      expect(rows(eu)).toEqual([{ values: ['eu'], count: 2 }]);
+      expect(points(eu.groups[0].series)).toEqual([[H10, 1, 0], [H11, 1, 0]]);
+      const two = await pinned({
+        projectId: AR, groupBy: [{ field: 'service' }, { attribute: 'region' }], onlyGroups: [['api', null], ['eu', 'api']],
+      });
+      expect(rows(two)).toEqual([{ values: ['api', null], count: 1 }]);
+      expect(two.totalGroups).toBe(1);
+    });
+
+    it('AP07 ascending by a percentile is the descending order reversed', async () => {
+      const params = { groupBy: BY_SERVICE, orderBy: 'p95Ms' as const };
+      const desc = await agg(params);
+      const asc = await agg({ ...params, orderDirection: 'asc' });
+      expect(names(desc)).toBe('worker api bulk web');
+      expect(asc.groups).toEqual([...desc.groups].reverse());
+      const pinnedAsc = await agg({ ...params, orderDirection: 'asc', onlyGroups: [['api'], ['web'], ['worker']], minStored: 3 });
+      expect([names(pinnedAsc), pinnedAsc.totalGroups]).toEqual(['api', 1]);
+    });
+
+    it('AP08 minStored counts stored spans, not what they stand for', async () => {
+      const all = await pinned({ projectId: AW });
+      expect(all.groups.map((g) => [g.values[0], g.count, g.stored])).toEqual([['w', 30, 3], ['v', 10, 10]]);
+      const r = await pinned({ projectId: AW, minStored: 10 });
+      expect([names(r), r.totalGroups, r.estimated]).toEqual(['v', 1, false]);
     });
 
     it('SA15 spans without a status form the UNSET group, which its filter selects exactly', async () => {

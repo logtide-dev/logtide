@@ -65,6 +65,16 @@ describe('spanAggregateSql', () => {
     expect(total).toBeNull();
   });
 
+  it('minStored, onlyGroups and the direction apply to both queries, every value bound', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'region' }], { orderDirection: 'asc', minStored: 7, onlyGroups: [['api', null], ['web', EVIL]] });
+    for (const q of [top, total!]) {
+      expect(q.query).toMatch(/WHERE \(\(g0 = \$\d+ AND g1 IS NULL\) OR \(g0 = \$\d+ AND g1 = \$\d+\)\) GROUP BY g0, g1 HAVING COUNT\(\*\) >= \$\d+::bigint/);
+      expect(q.query).not.toContain('DROP');
+      expect(q.parameters!.slice(-5, -1)).toEqual(['api', 'web', EVIL, 7]);
+    }
+    expect(top.query).toMatch(/ORDER BY SUM\(w\) ASC, g0 COLLATE "C" ASC NULLS LAST/);
+  });
+
   it.each(['count', 'errorCount', 'errorRate', 'avgMs', 'sumMs'] as const)('ordered by %s the top groups query sorts no durations', (orderBy) => {
     expect(agg([{ field: 'service' }], { orderBy }).top.query).not.toContain('percentile_cont');
   });
