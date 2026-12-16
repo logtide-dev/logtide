@@ -438,6 +438,13 @@ export class AlertsService {
       updateData.time_window = METRIC_ALERT_WINDOW_MINUTES[input.spanConfig.window];
     }
 
+    if (input.spanConfig || input.enabled !== undefined) {
+      // The recorded error and its pause belong to the earlier definition.
+      updateData.last_error = null;
+      updateData.last_error_at = null;
+      updateData.consecutive_timeouts = 0;
+    }
+
     if (input.enabled === false) {
       // A disabled rule is no longer evaluated (row A1): it is flipped to
       // disabled and ok under the rule row lock, then its incident is
@@ -766,13 +773,13 @@ export class AlertsService {
   }
 
   /**
-   * Evaluate every enabled span rule once (see span-pass.ts). A run that finds
+   * Evaluate the enabled span rules that are due (see span-pass.ts). A run that finds
    * another worker's pass in progress evaluates nothing.
    */
   async checkSpanAlertRules(
     options: { now?: Date; deliver?: DeliverAlertResults } = {}
   ): Promise<AlertEvaluationResult[]> {
-    return runSpanAlertPass({ now: options.now ?? new Date(), deliver: options.deliver });
+    return runSpanAlertPass(options);
   }
 
   /**

@@ -1553,6 +1553,8 @@ export interface AlertRulesTable {
   span_config: ColumnType<SpanAlertConfig | null, string | null, string | null>;
   last_error: string | null;
   last_error_at: Timestamp | null;
+  /** Migration 092: timeouts in a row, 0 after a success or an edit. */
+  consecutive_timeouts: Generated<number>;
 }
 
 export interface AlertHistoryTable {

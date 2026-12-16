@@ -707,7 +707,14 @@ export async function evaluateInstances(
       last_notified_at?: Date;
       last_error: null;
       last_error_at: null;
-    } = { state: anyFiring ? 'firing' : 'ok', last_evaluated_at: now, last_error: null, last_error_at: null };
+      consecutive_timeouts: number;
+    } = {
+      state: anyFiring ? 'firing' : 'ok',
+      last_evaluated_at: now,
+      last_error: null,
+      last_error_at: null,
+      consecutive_timeouts: 0,
+    };
     if (anyFiring && !wasFiring) ruleSet.last_triggered_at = now;
     if (notified) ruleSet.last_notified_at = now;
     await trx
