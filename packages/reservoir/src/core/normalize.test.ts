@@ -465,6 +465,21 @@ describe('normalizeSpanAggregateParams', () => {
   });
 });
 
+describe('span analytics params are copied field by field', () => {
+  const range = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+  const filters = { ...range, serviceName: 's', operationName: 'o', kind: 'SERVER' as const, statusCode: 'ERROR' as const, minDurationMs: 1, maxDurationMs: 2 };
+  // Span query fields the analytics methods do not document; engines would apply them silently.
+  const stray = { traceId: 't', operation: 'x', fromExclusive: true, toExclusive: true, offset: 3, organizationId: 'org', sortBy: 'duration' };
+
+  it('only the documented fields reach the engine', () => {
+    expect(normalizeSpanFilterParams({ ...filters, ...stray } as never)).toEqual(filters);
+    expect(normalizeSpanHeatmapParams({ ...filters, ...stray, bucketSeconds: 60 } as never)).toEqual({ ...filters, bucketSeconds: 60 });
+    expect(normalizeSpanAggregateParams({ ...filters, ...stray } as never)).toEqual({ ...filters, groupBy: [], orderBy: 'count', limit: 20 });
+    const rank = { ...range, serviceName: 's', operationName: 'o', durationMs: 5 };
+    expect(normalizeSpanDurationRankParams({ ...rank, ...stray, kind: 'SERVER' } as never)).toEqual(rank);
+  });
+});
+
 describe('normalizeSpanHeatmapParams', () => {
   const DAY = 86_400_000;
   const sh = { projectId: 'p', from: new Date(0), to: new Date(3_600_000), bucketSeconds: 60 };

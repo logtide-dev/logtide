@@ -322,20 +322,30 @@ function normalizeNameFilter<T extends string>(value: T | T[] | undefined, name:
   return value === '' ? undefined : value;
 }
 
+/** The optional fields of SpanFilterParams. */
+const SPAN_FILTER_KEYS = [
+  'serviceName', 'operationName', 'kind', 'statusCode', 'attributeFilters', 'minDurationMs', 'maxDurationMs',
+] as const satisfies readonly (keyof SpanFilterParams)[];
+
 /**
  * The span filters of every span analytics method: a valid range of at
  * most SPAN_ANALYTICS_MAX_RANGE_MS, at least one project, known span kinds,
  * duration bounds (finite, >= 0, min <= max); empty name filters and empty
- * attribute filter lists are dropped, lists are copied. Never mutates its
- * input.
+ * attribute filter lists are dropped, lists are copied. Only the fields of
+ * SpanFilterParams are kept: the engines' span filters also read other span
+ * query fields (traceId, fromExclusive), which a caller must not smuggle in.
+ * Never mutates its input.
  */
-export function normalizeSpanFilterParams<T extends SpanFilterParams>(params: T): T {
+export function normalizeSpanFilterParams(params: SpanFilterParams): SpanFilterParams {
   assertTimeRange(params.from, params.to);
   const span = params.to.getTime() - params.from.getTime();
   if (span > SPAN_ANALYTICS_MAX_RANGE_MS) {
     throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_MAX_RANGE_MS / 86_400_000)} days`);
   }
-  const out: SpanFilterParams = { ...params };
+  const out: SpanFilterParams = { projectId: params.projectId, from: params.from, to: params.to };
+  for (const key of SPAN_FILTER_KEYS) {
+    if (params[key] !== undefined) (out as Record<string, unknown>)[key] = params[key];
+  }
   const projects = Array.isArray(out.projectId) ? out.projectId : [out.projectId];
   if (projects.length === 0 || projects.some((p) => typeof p !== 'string' || p === '')) {
     throw new RangeError('projectId must name at least one project');
@@ -357,7 +367,7 @@ export function normalizeSpanFilterParams<T extends SpanFilterParams>(params: T)
     else out.attributeFilters = [...out.attributeFilters];
   }
   checkDurationBounds(out.minDurationMs, out.maxDurationMs);
-  return out as T;
+  return out;
 }
 
 const SPAN_GROUP_FIELDS = new Set<string>(['service', 'operation', 'kind', 'status'] satisfies SpanGroupField[]);
@@ -424,17 +434,17 @@ export function checkSpanBuckets(from: Date, to: Date, bucketSeconds: unknown): 
 }
 
 /** getSpanHeatmap: the span filter rules and a required bucketSeconds (checkSpanBuckets). */
-export function normalizeSpanHeatmapParams<T extends SpanHeatmapParams>(params: T): T {
-  const out = normalizeSpanFilterParams({ ...params });
+export function normalizeSpanHeatmapParams(params: SpanHeatmapParams): SpanHeatmapParams {
+  const out = normalizeSpanFilterParams(params);
   checkSpanBuckets(params.from, params.to, params.bucketSeconds);
-  return out;
+  return { ...out, bucketSeconds: params.bucketSeconds };
 }
 
 /**
  * getSpanDurationRank: one project, one service and one operation (non-empty
  * strings), a finite duration >= 0 and the span analytics range rules.
  */
-export function normalizeSpanDurationRankParams<T extends SpanDurationRankParams>(params: T): T {
+export function normalizeSpanDurationRankParams(params: SpanDurationRankParams): SpanDurationRankParams {
   for (const key of ['projectId', 'serviceName', 'operationName'] as const) {
     const value: unknown = params[key];
     if (typeof value !== 'string' || value === '') throw new RangeError(`${key} must be a non-empty string`);
@@ -443,7 +453,9 @@ export function normalizeSpanDurationRankParams<T extends SpanDurationRankParams
   if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
     throw new RangeError(`durationMs must be a finite number of milliseconds >= 0 (got ${String(d)})`);
   }
-  return normalizeSpanFilterParams({ ...params });
+  const { projectId, serviceName, operationName, from, to, durationMs } = params;
+  normalizeSpanFilterParams({ projectId, from, to });
+  return { projectId, serviceName, operationName, from, to, durationMs };
 }
 
 /**
@@ -455,7 +467,10 @@ export function normalizeSpanAttributeKeysParams(params: SpanAttributeKeysParams
   const { projectId, from, to, serviceName } = params;
   if (serviceName !== undefined && typeof serviceName !== 'string') throw new RangeError('serviceName must be a string');
   return {
-    ...normalizeSpanFilterParams({ projectId, from, to, ...(serviceName ? { serviceName } : {}) }),
+    projectId: normalizeSpanFilterParams({ projectId, from, to }).projectId,
+    from,
+    to,
+    ...(serviceName ? { serviceName } : {}),
     limit: clampLimit(params.limit, SPAN_ATTRIBUTE_KEYS_MAX, SPAN_ATTRIBUTE_KEYS_MAX, 'limit'),
   };
 }
@@ -471,8 +486,8 @@ export type SpanAggregateScope = SpanAggregateParams & SpanAggregateDefaults;
  * clamped to 1..SPAN_AGGREGATE_MAX_LIMIT; an attribute dimension limits the
  * range to SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS.
  */
-export function normalizeSpanAggregateParams<T extends SpanAggregateParams>(params: T): T & SpanAggregateDefaults {
-  const out = normalizeSpanFilterParams({ ...params });
+export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanAggregateScope {
+  const out = normalizeSpanFilterParams(params);
   const groupBy = normalizeGroupBy(params.groupBy);
   if (groupBy.some((d) => 'attribute' in d) && params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS) {
     throw new RangeError(
@@ -482,9 +497,9 @@ export function normalizeSpanAggregateParams<T extends SpanAggregateParams>(para
   const orderBy = params.orderBy ?? 'count';
   if (typeof orderBy !== 'string' || !SPAN_AGGREGATE_ORDERS.has(orderBy)) throw new RangeError(`Unknown orderBy ${String(orderBy)}`);
   if (params.bucketSeconds !== undefined) checkSpanBuckets(params.from, params.to, params.bucketSeconds);
-  else delete (out as SpanAggregateParams).bucketSeconds;
   return {
     ...out,
+    ...(params.bucketSeconds !== undefined ? { bucketSeconds: params.bucketSeconds } : {}),
     groupBy,
     orderBy,
     limit: clampLimit(params.limit, SPAN_AGGREGATE_DEFAULT_LIMIT, SPAN_AGGREGATE_MAX_LIMIT, 'limit'),
