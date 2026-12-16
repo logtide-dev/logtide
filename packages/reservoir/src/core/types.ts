@@ -426,7 +426,10 @@ export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
  */
 export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
 
-/** Order keys of aggregateSpans, always descending; `errorRate` (errorCount / count) is an order key only. */
+/**
+ * Order keys of aggregateSpans, always descending; `errorRate` (errorCount /
+ * count) is an order key only. All but the percentiles use the sample weights.
+ */
 export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
 
 /** Parameters of aggregateSpans. */
@@ -458,12 +461,20 @@ export interface SpanAggregateSeriesPoint {
 /** One group of aggregateSpans; `values` is aligned with `groupBy`. */
 export interface SpanAggregateGroup {
   values: Array<string | null>;
+  /** Sum of the sample weights: the spans there were before sampling, so it may be fractional. */
   count: number;
+  /** Sum of the sample weights of the spans with status ERROR. */
   errorCount: number;
+  /** Spans stored, whatever their weight; the percentiles are computed on these. */
+  stored: number;
+  /** A span of the group has a sample weight above 1: count, errors, average and sum are estimates. */
+  estimated: boolean;
+  /** Average duration weighted by the sample weight, `sumMs / count`. */
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Sum of duration times sample weight. */
   sumMs: number;
   /** With `bucketSeconds` only: the group's non-empty buckets, ascending. */
   series?: SpanAggregateSeriesPoint[];
@@ -477,6 +488,8 @@ export interface SpanAggregateResult {
   totalGroups: number;
   /** Whether the percentiles are exact or approximate on this engine for this answer. */
   percentiles: 'exact' | 'approximate';
+  /** Whether a returned group is `estimated`. */
+  estimated: boolean;
 }
 
 /** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */

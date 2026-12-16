@@ -454,6 +454,19 @@ function page<T>(rows: T[], limit: number | undefined, offset: number | undefine
   return { rows: slice, total: rows.length, hasMore: o + slice.length < rows.length, limit: l, offset: o };
 }
 
+/** Counts, errors and summed duration of spans by their sample weight (1 when absent). */
+function weighSpans(spans: SpanRecord[]): { count: number; errorCount: number; sumMs: number; estimated: boolean } {
+  const out = { count: 0, errorCount: 0, sumMs: 0, estimated: false };
+  for (const s of spans) {
+    const weight = s.sampleWeight ?? 1;
+    out.count += weight;
+    out.sumMs += weight * s.durationMs;
+    if (s.statusCode === 'ERROR') out.errorCount += weight;
+    if (weight > 1) out.estimated = true;
+  }
+  return out;
+}
+
 export class ReferenceEngine {
   private logs: StoredLogRecord[] = [];
   private spans: SpanRecord[] = [];
@@ -739,30 +752,31 @@ export class ReferenceEngine {
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const groupBy = params.groupBy ?? [];
     const orderBy = params.orderBy ?? 'count';
-    const groups = new Map<string, { values: Array<string | null>; durations: number[]; errors: number }>();
+    const groups = new Map<string, { values: Array<string | null>; spans: SpanRecord[] }>();
     for (const span of this.matchSpans(params)) {
       const values = groupBy.map((dim) => spanGroupValue(span, dim));
       const key = JSON.stringify(values);
       let group = groups.get(key);
       if (!group) {
-        group = { values, durations: [], errors: 0 };
+        group = { values, spans: [] };
         groups.set(key, group);
       }
-      group.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') group.errors++;
+      group.spans.push(span);
     }
     const rows: SpanAggregateGroup[] = [...groups.values()].map((g) => {
-      const sorted = [...g.durations].sort((a, b) => a - b);
-      const sum = sorted.reduce((acc, d) => acc + d, 0);
+      const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
         values: g.values,
-        count: sorted.length,
-        errorCount: g.errors,
-        avgMs: sum / sorted.length,
+        count,
+        errorCount,
+        stored: g.spans.length,
+        estimated,
+        avgMs: sumMs / count,
         p50Ms: percentileCont(sorted, 0.5),
         p95Ms: percentileCont(sorted, 0.95),
         p99Ms: percentileCont(sorted, 0.99),
-        sumMs: sum,
+        sumMs,
       };
     });
     const measure = (g: SpanAggregateGroup): number =>
@@ -773,6 +787,7 @@ export class ReferenceEngine {
       groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
       totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
       percentiles: 'exact',
+      estimated: top.some((g) => g.estimated),
     };
   }
 

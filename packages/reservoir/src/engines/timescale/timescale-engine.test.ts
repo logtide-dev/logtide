@@ -1878,7 +1878,7 @@ describe('TimescaleEngine.aggregateSpans', () => {
         if (sql.includes('AS n FROM')) return { rows: [{ n: 2 }], rowCount: 1 };
         if (!sql.includes('GROUP BY g0')) return { rows: [], rowCount: 0 };
         const p = sql.includes('percentile_cont') ? { p: [200, 480, 496] } : {};
-        const counts = sql.includes('AS cnt') ? { cnt: '4', error_count: '2', avg_ms: 237.5, sum_ms: 950 } : {};
+        const counts = sql.includes('AS cnt') ? { cnt: 4, error_count: 2, stored: '4', estimated: false, avg_ms: 237.5, sum_ms: 950 } : {};
         return { rows: [{ g0: 'api', ...counts, ...p }], rowCount: 1 };
       }),
       release,
@@ -1888,9 +1888,10 @@ describe('TimescaleEngine.aggregateSpans', () => {
   }
   const params = { projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' as const }], limit: 20 };
   const expected = {
-    groups: [{ values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
+    groups: [{ values: ['api'], count: 4, errorCount: 2, stored: 4, estimated: false, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
     totalGroups: 2,
     percentiles: 'exact',
+    estimated: false,
   };
 
   it('ordered by count: top groups and group count, then the percentiles of those groups, all inside runTimed', async () => {

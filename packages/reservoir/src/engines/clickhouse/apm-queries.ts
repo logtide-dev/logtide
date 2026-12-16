@@ -160,6 +160,19 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   status: "ifNull(status_code, 'UNSET')",
 };
 
+/**
+ * Aggregates over span rows: counts, errors, sum and average weigh every span
+ * by its sample weight; `estimated` tells whether one stands for more than
+ * itself.
+ */
+const WEIGHTED_CH = {
+  count: `sum(${SAMPLE_WEIGHT_CH})`,
+  errors: `sumIf(${SAMPLE_WEIGHT_CH}, status_code = 'ERROR')`,
+  sumMs: `sum(${SAMPLE_WEIGHT_CH} * duration_ms)`,
+  avgMs: `sum(${SAMPLE_WEIGHT_CH} * duration_ms) / sum(${SAMPLE_WEIGHT_CH})`,
+  estimated: `max(${SAMPLE_WEIGHT_CH}) > 1`,
+} as const;
+
 /** Start of the `p_bms` bucket holding `time`, in epoch milliseconds; the modulo is never negative, so it floors before 1970 too. */
 const BUCKET_MS_SQL = 'toUnixTimestamp64Milli(time) - positiveModulo(toUnixTimestamp64Milli(time), {p_bms:Int64}) AS bucket_ms';
 
@@ -209,8 +222,10 @@ export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery
   const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} DESC`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
   const top: NativeQuery = {
     query:
-      `SELECT ${[...dims, ''].join(', ')}count() AS n, countIf(status_code = 'ERROR') AS error_count,` +
-      ' avg(duration_ms) AS avg_ms, sum(duration_ms) AS sum_ms, quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
+      `SELECT ${[...dims, ''].join(', ')}${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS error_count,` +
+      ` count() AS stored, ${WEIGHTED_CH.estimated} AS estimated,` +
+      ` ${WEIGHTED_CH.avgMs} AS avg_ms, ${WEIGHTED_CH.sumMs} AS sum_ms,` +
+      ' quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
       ` FROM spans WHERE ${where}${groupBy} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
     parameters: [{ ...queryParams, p_glimit: params.limit }],
   };
@@ -346,8 +361,8 @@ export function spanAttributeKeysSql({ limit, ...scope }: SpanAttributeKeysParam
 
 /**
  * spanAggregateSql rows to the contract shape. A no-dimension query over no
- * span returns one row with `n` 0: no group. Percentiles are exact when
- * every returned group has at most CLICKHOUSE_EXACT_QUANTILE_MAX spans.
+ * span returns one row with `stored` 0: no group. Percentiles are exact when
+ * every returned group has at most CLICKHOUSE_EXACT_QUANTILE_MAX stored spans.
  */
 export function assembleSpanAggregate(
   rows: Record<string, unknown>[],
@@ -355,7 +370,7 @@ export function assembleSpanAggregate(
   dimCount: number,
 ): SpanAggregateResult {
   const groups: SpanAggregateGroup[] = rows
-    .filter((row) => Number(row.n) > 0)
+    .filter((row) => Number(row.stored) > 0)
     .map((row) => {
       const p = Array.isArray(row.p) ? row.p.map(Number) : [];
       return {
@@ -365,6 +380,8 @@ export function assembleSpanAggregate(
         }),
         count: Number(row.n),
         errorCount: Number(row.error_count),
+        stored: Number(row.stored),
+        estimated: Number(row.estimated) === 1,
         avgMs: Number(row.avg_ms),
         p50Ms: p[0] ?? 0,
         p95Ms: p[1] ?? 0,
@@ -373,8 +390,8 @@ export function assembleSpanAggregate(
       };
     });
   const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
-  const exact = groups.every((g) => g.count <= CLICKHOUSE_EXACT_QUANTILE_MAX);
-  return { groups, totalGroups, percentiles: exact ? 'exact' : 'approximate' };
+  const exact = groups.every((g) => g.stored <= CLICKHOUSE_EXACT_QUANTILE_MAX);
+  return { groups, totalGroups, percentiles: exact ? 'exact' : 'approximate', estimated: groups.some((g) => g.estimated) };
 }
 
 const SPAN_SORT_COLUMNS: ReadonlyMap<string, string> = new Map([

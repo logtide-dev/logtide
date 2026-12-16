@@ -104,6 +104,38 @@ const P5_SPANS: SpanRecord[] = [
   span(P5, 'e1', T(10, 6), { statusCode: 'ERROR', durationMs: 60 }),
 ];
 
+/**
+ * Sampled spans. Stored and weighted numbers disagree on purpose: `a` and `b`
+ * both have one error in two stored spans, 1 in 10 and 1 in 2 weighted. The
+ * first three `web` spans carry no weight field, the others weight 1.
+ */
+const P6 = project(6);
+const P6_SPANS: SpanRecord[] = [
+  span(P6, 'w1', T(10, 10), { statusCode: 'OK', durationMs: 100, sampleWeight: 1 }),
+  span(P6, 'w2', T(10, 20), { statusCode: 'ERROR', durationMs: 300, sampleWeight: 1 }),
+  span(P6, 'w3', T(11, 5), { statusCode: 'ERROR', durationMs: 200, sampleWeight: 10, attributes: { region: 'eu' } }),
+  ...[10, 20, 30, 40, 50].map((durationMs, i) =>
+    span(P6, `web${i + 1}`, T(10, 30 + i), { serviceName: 'web', statusCode: 'OK', durationMs, ...(i >= 3 ? { sampleWeight: 1 } : {}) })),
+  span(P6, 'a-err', T(10, 40), { serviceName: 'a', statusCode: 'ERROR', durationMs: 5, sampleWeight: 1 }),
+  span(P6, 'a-ok', T(10, 40), { serviceName: 'a', statusCode: 'OK', durationMs: 5, sampleWeight: 9 }),
+  span(P6, 'b-err', T(10, 40), { serviceName: 'b', statusCode: 'ERROR', durationMs: 5, sampleWeight: 1 }),
+  span(P6, 'b-ok', T(10, 40), { serviceName: 'b', statusCode: 'OK', durationMs: 5, sampleWeight: 1 }),
+];
+
+/** The spans of P6 without their weights: what the percentiles of P6 must be. */
+const P8 = project(8);
+const P8_SPANS: SpanRecord[] = P6_SPANS.map(({ sampleWeight: _weight, ...s }) => ({ ...s, projectId: P8, spanId: `${s.spanId}-plain` }));
+
+/** Fractional weights; by stored spans `n` would have the higher average and sum. */
+const P7 = project(7);
+const P7_SPANS: SpanRecord[] = [
+  span(P7, 'f1', T(10, 1), { serviceName: 'half', durationMs: 10, sampleWeight: 2.5 }),
+  span(P7, 'm1', T(10, 2), { serviceName: 'm', durationMs: 100, sampleWeight: 0.5 }),
+  span(P7, 'm2', T(10, 3), { serviceName: 'm', durationMs: 200, sampleWeight: 1.5 }),
+  span(P7, 'n1', T(10, 4), { serviceName: 'n', durationMs: 160 }),
+  span(P7, 'n2', T(10, 5), { serviceName: 'n', durationMs: 160 }),
+];
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 const H10 = iso(T(10, 0));
 const H11 = iso(T(11, 0));
@@ -404,6 +436,86 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       ]);
       expect(await run('$x')).toEqual([{ values: [null], count: 2 }, { values: ['dollar'], count: 1 }]);
       expect(await run('x')).toEqual([{ values: [null], count: 2 }, { values: ['plain'], count: 1 }]);
+    });
+
+    const weighted = async (params: Partial<SpanAggregateParams>): Promise<SpanAggregateResult> => {
+      await seed('p6', P6_SPANS);
+      return ctx.subject().aggregateSpans({ projectId: P6, ...DAY_RANGE, ...params } as SpanAggregateParams);
+    };
+
+    it('SW10 counts, errors, sum and average are weighted, percentiles and stored are not', async () => {
+      const r = await weighted({ groupBy: [{ field: 'service' }] });
+      expect(r.groups.map((g) => [g.values[0], g.count, g.stored, g.errorCount, g.sumMs, g.estimated])).toEqual([
+        ['api', 12, 3, 11, 2400, true],
+        ['a', 10, 2, 1, 50, true],
+        ['web', 5, 5, 0, 150, false],
+        ['b', 2, 2, 1, 10, false],
+      ]);
+      const [api, , web] = r.groups;
+      expectMs(api.avgMs, 200, 1e-9, 'api avgMs');
+      expectMs(web.avgMs, 30, 1e-9, 'web avgMs');
+      // Over the stored durations 100, 200 and 300; an engine with approximate
+      // percentiles does not interpolate between so few values.
+      if (r.percentiles === 'exact') [api.p50Ms, api.p95Ms, api.p99Ms].forEach((p, i) => expectMs(p, [200, 290, 298][i], 1e-6, `api percentile ${i}`));
+      await seed('p8', P8_SPANS);
+      const plain = await ctx.subject().aggregateSpans({ projectId: P8, ...DAY_RANGE, groupBy: [{ field: 'service' }] });
+      const percentiles = (x: SpanAggregateResult) => Object.fromEntries(x.groups.map((g) => [g.values[0], [g.p50Ms, g.p95Ms, g.p99Ms]]));
+      expect(percentiles(r)).toEqual(percentiles(plain));
+      expect(r.percentiles).toBe(ctx.engine === 'mongodb' ? 'approximate' : 'exact');
+      expect(plain.groups.map((g) => [g.values[0], g.count, g.stored, g.estimated])).toEqual([
+        ['web', 5, 5, false], ['api', 3, 3, false], ['a', 2, 2, false], ['b', 2, 2, false],
+      ]);
+    });
+
+    it('SW11 orderBy errorRate uses the weighted rate', async () => {
+      const r = await weighted({ groupBy: [{ field: 'service' }], orderBy: 'errorRate' });
+      expect(r.groups.map((g) => g.values[0])).toEqual(['api', 'b', 'a', 'web']);
+      [11 / 12, 0.5, 0.1, 0].forEach((rate, i) => expectMs(r.groups[i].errorCount / r.groups[i].count, rate, 1e-6, `rate ${i}`));
+      const byErrors = await weighted({ groupBy: [{ field: 'service' }], orderBy: 'errorCount' });
+      expect(byErrors.groups.map((g) => [g.values[0], g.errorCount])).toEqual([['api', 11], ['a', 1], ['b', 1], ['web', 0]]);
+    });
+
+    it('SW12 the null group, two dimensions, an attribute and no dimension weigh the same way', async () => {
+      const shape = (r: SpanAggregateResult) => r.groups.map((g) => [g.values, g.count, g.stored, g.errorCount, g.estimated]);
+      expect(shape(await weighted({ groupBy: [{ attribute: 'region' }] }))).toEqual([
+        [[null], 19, 11, 3, true],
+        [['eu'], 10, 1, 10, true],
+      ]);
+      expect(shape(await weighted({ groupBy: [{ field: 'service' }, { field: 'status' }], serviceName: ['api', 'a'] }))).toEqual([
+        [['api', 'ERROR'], 11, 2, 11, true],
+        [['a', 'OK'], 9, 1, 0, true],
+        [['a', 'ERROR'], 1, 1, 1, false],
+        [['api', 'OK'], 1, 1, 0, false],
+      ]);
+      expect(shape(await weighted({}))).toEqual([[[], 29, 12, 13, true]]);
+    });
+
+    it('SW13 fractional weights, and the average and sum orders are weighted', async () => {
+      await seed('p7', P7_SPANS);
+      const run = (orderBy: SpanAggregateParams['orderBy']) =>
+        ctx.subject().aggregateSpans({ projectId: P7, ...DAY_RANGE, groupBy: [{ field: 'service' }], orderBy });
+      const byCount = await run('count');
+      expect(byCount.groups.map((g) => [g.values[0], g.stored])).toEqual([['half', 1], ['m', 2], ['n', 2]]);
+      expectMs(byCount.groups[0].count, 2.5, 1e-9, 'half count');
+      expectMs(byCount.groups[1].count, 2, 1e-9, 'm count');
+      const byAvg = await run('avgMs');
+      expect(byAvg.groups.map((g) => g.values[0])).toEqual(['m', 'n', 'half']);
+      expectMs(byAvg.groups[0].avgMs, 175, 1e-9, 'm avgMs');
+      const bySum = await run('sumMs');
+      expect(bySum.groups.map((g) => g.values[0])).toEqual(['m', 'n', 'half']);
+      [350, 320, 25].forEach((sum, i) => expectMs(bySum.groups[i].sumMs, sum, 1e-9, `sum ${i}`));
+    });
+
+    it('SW14 the result is estimated when a returned group is', async () => {
+      expect((await weighted({ groupBy: [{ field: 'service' }] })).estimated).toBe(true);
+      expect((await weighted({ groupBy: [{ field: 'service' }], serviceName: ['web'] })).estimated).toBe(false);
+      expect((await weighted({ serviceName: 'nobody' }))).toMatchObject({ groups: [], estimated: false });
+    });
+
+    it('SW15 totalGroups counts every group', async () => {
+      const r = await weighted({ groupBy: [{ field: 'service' }], limit: 1 });
+      expect(r.groups.map((g) => g.values[0])).toEqual(['api']);
+      expect(r.totalGroups).toBe(4);
     });
 
     it('SA15 spans without a status form the UNSET group, which its filter selects exactly', async () => {
