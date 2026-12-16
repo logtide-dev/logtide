@@ -5,6 +5,7 @@ import { createTestContext, createTestTrace, createTestSpan } from '../../helper
 import { db } from '../../../database/index.js';
 import { tracesService } from '../../../modules/traces/service.js';
 import crypto from 'crypto';
+import { QueryTimeoutError } from '@logtide/reservoir';
 
 async function createSession(userId: string) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -1058,6 +1059,12 @@ describe('Traces APM routes', () => {
   describe('GET /api/v1/traces/operations', () => {
     it('returns 401 without auth', async () => {
       await request(app.server).get('/api/v1/traces/operations').expect(401);
+    });
+
+    it('maps a query timeout to 504', async () => {
+      vi.spyOn(tracesService, 'getOperations').mockRejectedValueOnce(new QueryTimeoutError(30_000));
+      const res = await request(app.server).get('/api/v1/traces/operations').set('x-api-key', apiKey).expect(504);
+      expect(res.body.error).toContain('took too long');
     });
 
     it('returns 400 without projectId', async () => {

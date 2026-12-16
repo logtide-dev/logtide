@@ -324,17 +324,22 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, from, to);
       if (!window) return;
 
-      const operations = await tracesService.getOperations({
-        projectId,
-        service: service || undefined,
-        operation: operation || undefined,
-        allKinds: kinds === 'all',
-        from: window.from,
-        to: window.to,
-        limit: limit || 50,
-      });
+      try {
+        const operations = await tracesService.getOperations({
+          projectId,
+          service: service || undefined,
+          operation: operation || undefined,
+          allKinds: kinds === 'all',
+          from: window.from,
+          to: window.to,
+          limit: limit || 50,
+        });
 
-      return { operations };
+        return { operations };
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
     },
   });
 

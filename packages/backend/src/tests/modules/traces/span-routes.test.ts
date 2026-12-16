@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import crypto from 'crypto';
+import { sql } from 'kysely';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { build } from '../../../server.js';
 import { createTestContext, createTestSpan } from '../../helpers/index.js';
@@ -60,6 +61,42 @@ describe('Span routes', () => {
       await request(app.server).get('/api/v1/spans').query(win()).expect(401);
     });
 
+    it('answers 504 when the database stops the query at the time limit', async () => {
+      const options = (reservoir as any).engine.options as { analyticsTimeoutMs?: number };
+      const before = options.analyticsTimeoutMs;
+      options.analyticsTimeoutMs = 200;
+      try {
+        // A locked table: the query waits until the limit ends it.
+        await db.transaction().execute(async (trx) => {
+          await sql`LOCK TABLE spans IN ACCESS EXCLUSIVE MODE`.execute(trx);
+          for (const path of ['', '/aggregate']) {
+            expect((await get(path, win()).expect(504)).body).toEqual({ error: TIMEOUT_MESSAGE });
+          }
+        });
+      } finally {
+        options.analyticsTimeoutMs = before;
+      }
+      await get('', win()).expect(200);
+    });
+
+    it('the list and the aggregate agree on every status; a span without one is UNSET', async () => {
+      await span({ serviceName: 'ok', statusCode: 'OK' });
+      await span({ serviceName: 'error', statusCode: 'ERROR' });
+      await span({ serviceName: 'unset', statusCode: 'UNSET' });
+      await span({ serviceName: 'none' });
+      const groups = (await get('/aggregate', win({ groupBy: 'status' })).expect(200)).body.groups;
+      expect(groups.map((g: any) => [g.values[0], g.count])).toEqual([['UNSET', 2], ['ERROR', 1], ['OK', 1]]);
+      for (const [status, names] of [
+        ['OK', ['ok']], ['ERROR', ['error']], ['UNSET', ['none', 'unset']], [['OK', 'UNSET'], ['none', 'ok', 'unset']],
+        [['OK', 'ERROR', 'UNSET'], ['error', 'none', 'ok', 'unset']],
+      ] as const) {
+        const list = (await get('', win({ status })).expect(200)).body;
+        expect(list.spans.map((s: any) => s.service_name).sort()).toEqual(names);
+        expect(list.total).toBe(names.length);
+        expect((await get('/aggregate', win({ status })).expect(200)).body.groups[0].count).toBe(names.length);
+      }
+    });
+
     it('filters by service, operation, kind, status and durations', async () => {
       await span({ serviceName: 'a', operationName: 'op1', kind: 'SERVER', statusCode: 'OK', durationMs: 10 });
       await span({ serviceName: 'b', operationName: 'op2', kind: 'CLIENT', statusCode: 'ERROR', durationMs: 500 });
@@ -73,6 +110,7 @@ describe('Span routes', () => {
       expect(await names({ operation: 'op2' })).toEqual(['b']);
       expect(await names({ kind: ['SERVER', 'CLIENT'] })).toEqual(['a', 'b']);
       expect(await names({ status: ['ERROR', 'UNSET'] })).toEqual(['b', 'c']);
+      expect(await names({ status: 'OK' })).toEqual(['a']);
       expect(await names({ minDurationMs: 50 })).toEqual(['b', 'c']);
       expect(await names({ maxDurationMs: 100 })).toEqual(['a', 'c']);
     });
