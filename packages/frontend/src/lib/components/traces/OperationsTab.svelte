@@ -147,7 +147,7 @@
 {#snippet operationCell(r: OperationRow)}
   <button
     type="button"
-    class="inline-flex max-w-[32rem] items-center gap-1.5 rounded px-1 text-left font-mono text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    class="inline-flex max-w-[32rem] items-center gap-1.5 rounded px-1 text-left font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     title={r.operation}
     onclick={() => onOpen(r)}
     onkeydown={(e) => onKey(e, r)}
@@ -183,13 +183,13 @@
 {#snippet alertCell(r: OperationRow)}
   <button
     type="button"
-    class="inline-flex size-8 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed [tr:focus-within_&]:opacity-100 [tr:hover_&]:opacity-100"
+    class="inline-flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed [tr:focus-within_&]:opacity-100 [tr:hover_&]:opacity-100"
     aria-label="Create alert for {r.operation}"
     title={alertProjectId ? 'Create alert' : ALERT_REASON}
     disabled={!alertProjectId}
     onclick={(e) => createAlert(e, r)}
   >
-    <BellPlus class="size-4" aria-hidden="true" />
+    <BellPlus class="size-3.5" aria-hidden="true" />
   </button>
 {/snippet}
 
@@ -242,6 +242,7 @@
     onRowClick={onOpen}
     mobileRow={mobileSnippet}
     dense
+    framed
     {loading}
     bind:sort
     empty={emptySnippet}

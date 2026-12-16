@@ -34,6 +34,8 @@
     rowActive?: (row: T) => boolean;
     /** Tight rows and headers (36px or less per row) for dense lists. */
     dense?: boolean;
+    /** Rounded border and a tinted header, for a table inside a results card (as the logs table). */
+    framed?: boolean;
   }
 
   let {
@@ -52,6 +54,7 @@
     onRowClick,
     rowActive,
     dense = false,
+    framed = false,
   }: Props = $props();
 
   const rowClickable = $derived(!!rowHref || !!onRowClick);
@@ -207,8 +210,9 @@
     {/if}
   </div>
 {:else}
+<div class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
 <Table.Root>
-  <Table.Header>
+  <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
       {#if selectable}
         <Table.Head class="w-10">
@@ -222,7 +226,7 @@
         </Table.Head>
       {/if}
       {#each columns as col (col.key)}
-        <Table.Head class="{dense ? 'h-8 px-3' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
+        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
               type="button"
@@ -294,4 +298,5 @@
     {/if}
   </Table.Body>
 </Table.Root>
+</div>
 {/if}

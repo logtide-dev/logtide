@@ -219,7 +219,7 @@ describe('TracesExplorer on a phone', () => {
     render(TracesExplorer);
     await waitFor(() => expect(screen.getByTestId('traces-stats')).toBeInTheDocument());
     expect(screen.queryByRole('tablist', { name: 'Trace views' })).toBeNull();
-    expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Export');
+    expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('More');
     expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Live tail');
     expect(screen.getByTestId('scope-zone')).toHaveClass('hidden');
     expect(screen.getByTestId('traces-stats')).toHaveTextContent('errors');

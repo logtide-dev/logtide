@@ -66,10 +66,10 @@ async function click(el: HTMLElement, init: MouseEventInit = {}): Promise<boolea
 const rows = () => document.querySelectorAll('[data-trace-row]');
 
 describe('TraceTable', () => {
-  it('renders 32px rows with method badge, operation, root service and counts', () => {
+  it('renders 36px rows with method badge, operation, root service and counts', () => {
     render(TraceTable, props({ traces: [trace('t1', { root_operation_name: 'POST /api/checkout' })] }));
     const row = rows()[0] as HTMLElement;
-    expect(row.className).toContain('h-8');
+    expect(row.className).toContain('h-9');
     expect(within(row).getByText('POST')).toBeInTheDocument();
     expect(within(row).getByText('/api/checkout')).toBeInTheDocument();
     expect(within(row).getByText('api')).toBeInTheDocument();
@@ -120,7 +120,7 @@ describe('TraceTable', () => {
     render(TraceTable, p);
     await fireEvent.click(screen.getByRole('button', { name: /Duration/ }));
     expect(p.onSort).toHaveBeenLastCalledWith('duration', 'desc');
-    await fireEvent.click(screen.getByRole('button', { name: /Start/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /^Time/ }));
     expect(p.onSort).toHaveBeenLastCalledWith('start_time', 'asc');
   });
 
@@ -134,9 +134,9 @@ describe('TraceTable', () => {
   it('aria-sort follows the props', async () => {
     const { rerender } = render(TraceTable, props({ sortBy: 'duration', sortOrder: 'asc' }));
     expect(screen.getByRole('columnheader', { name: /Duration/ })).toHaveAttribute('aria-sort', 'ascending');
-    expect(screen.getByRole('columnheader', { name: /Start/ })).toHaveAttribute('aria-sort', 'none');
+    expect(screen.getByRole('columnheader', { name: /^Time/ })).toHaveAttribute('aria-sort', 'none');
     await rerender(props({ sortBy: 'start_time', sortOrder: 'desc' }));
-    expect(screen.getByRole('columnheader', { name: /Start/ })).toHaveAttribute('aria-sort', 'descending');
+    expect(screen.getByRole('columnheader', { name: /^Time/ })).toHaveAttribute('aria-sort', 'descending');
   });
 
   it('marks the focused and the peeked row', () => {

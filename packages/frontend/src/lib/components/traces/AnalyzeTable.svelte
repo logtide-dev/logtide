@@ -273,6 +273,7 @@
   <div class="min-w-0 space-y-1.5">
     <DataTable
       dense
+      framed
       {columns}
       {rows}
       rowKey={(g: SpanAggregateGroup) => groupKey(g.values)}

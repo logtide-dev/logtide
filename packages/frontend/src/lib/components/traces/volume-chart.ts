@@ -30,7 +30,7 @@ export function volumeOption(buckets: TraceVolumeBucket[], bucketSeconds: number
   return {
     backgroundColor: theme.backgroundColor,
     toolbox: { show: false },
-    grid: { left: 8, right: 8, top: 6, bottom: 16, containLabel: false },
+    grid: { left: 8, right: 8, top: 8, bottom: 4, containLabel: true },
     tooltip: {
       ...getTooltipStyle(),
       trigger: 'axis',
@@ -65,7 +65,13 @@ export function volumeOption(buckets: TraceVolumeBucket[], bucketSeconds: number
       axisTick: { show: false },
       axisLabel: { ...axis.axisLabel, fontSize: 10, hideOverlap: true },
     },
-    yAxis: { type: 'value', show: false, minInterval: 1 },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      splitNumber: 2,
+      axisLabel: { ...axis.axisLabel, formatter: (value: number) => value.toLocaleString('en-US') },
+      splitLine: axis.splitLine,
+    },
     series: [
       { name: 'OK', type: 'bar', stack: 'traces', data: ok, itemStyle: { color: okColor }, barCategoryGap: '20%' },
       { name: 'Errors', type: 'bar', stack: 'traces', data: errors, itemStyle: { color: errorColor } },

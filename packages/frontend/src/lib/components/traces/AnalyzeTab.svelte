@@ -183,6 +183,11 @@
     aggregateData?.percentiles === 'approximate' && ['p50', 'p95', 'p99'].includes(analyze.measure),
   );
   const listData = $derived(own(data.list));
+  const headCount = $derived.by(() => {
+    if (viz === 'heatmap' || !aggregateData) return null;
+    const n = aggregateData.totalGroups;
+    return `${n.toLocaleString('en-US')} ${n === 1 ? 'group' : 'groups'}`;
+  });
 
   function createAlert() {
     if (!alertProjectId || !onCreateAlert) return;
@@ -205,9 +210,8 @@
   </div>
 {/snippet}
 
-<div class="space-y-1.5">
-  <div class="flex flex-wrap items-start gap-2">
-    <div class="min-w-0 flex-1 basis-[20rem]">
+<div class="space-y-4">
+  <div>
       <TraceQueryBar
         attr={filters.attr ?? ''}
         {chips}
@@ -217,65 +221,70 @@
         onJumpToTrace={() => {}}
         showTraceJump={false}
       />
-    </div>
-    <div class="flex flex-wrap items-center gap-2 max-md:w-full">
-      <GroupByPicker value={filters.groupBy} {loadKeys} onChange={analyze.setGroupBy} />
-      {#if viz !== 'heatmap'}
-        <SelectField
-          class="h-9 w-[7.5rem] max-md:h-11"
-          aria-label="Measure"
-          value={analyze.measure}
-          onValueChange={(v) => {
-            if (isMeasureId(v)) analyze.setMeasure(v);
-          }}
-          options={MEASURES.map((m) => ({ value: m.id, label: m.label }))}
-        />
-      {:else}
-        <Button
-          variant={showErrors ? 'secondary' : 'outline'}
-          size="sm"
-          class="max-md:h-11"
-          aria-pressed={showErrors}
-          onclick={() => (showErrors = !showErrors)}
-        >
-          Errors
-        </Button>
-      {/if}
-      <Button variant="outline" size="icon" class="size-9 shrink-0 max-md:size-11" aria-label="Refresh" title="Refresh" onclick={onRefresh}>
-        <RefreshCw class="size-4" aria-hidden="true" />
-      </Button>
-      {#if onCreateAlert}
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-9 gap-1.5 max-md:h-11"
-          disabled={!alertProjectId}
-          title={alertProjectId ? undefined : 'Alerts watch one project at a time'}
-          onclick={createAlert}
-        >
-          <BellPlus class="size-4" aria-hidden="true" />
-          Create alert
-        </Button>
-      {/if}
-      <div role="group" aria-label="View" class="inline-flex rounded-md border border-border">
-        {#each VIEWS as v (v.id)}
-          <button
-            type="button"
-            class="{buttonClass} {viz === v.id ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}"
-            aria-pressed={viz === v.id}
-            onclick={() => analyze.setViz(v.id)}
-          >
-            {v.label}
-          </button>
-        {/each}
-      </div>
-    </div>
   </div>
 
   {#if !projectId}
     <p class="py-24 text-center text-muted-foreground">Select a project to analyze its spans</p>
   {:else}
-    <section aria-label="Analysis" class="min-w-0">
+    <section aria-label="Analysis" class="min-w-0 rounded-lg border bg-card text-card-foreground">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+        <div class="flex min-h-8 items-center gap-x-3 text-sm">
+          {#if headCount}<span class="font-medium tabular-nums">{headCount}</span>{/if}
+          <Button variant="ghost" size="icon" class="size-7" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
+            <RefreshCw class="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 max-md:w-full" data-testid="analyze-controls">
+          <GroupByPicker value={filters.groupBy} {loadKeys} onChange={analyze.setGroupBy} />
+          {#if viz !== 'heatmap'}
+            <SelectField
+              class="h-9 w-[7.5rem] max-md:h-11"
+              aria-label="Measure"
+              value={analyze.measure}
+              onValueChange={(v) => {
+                if (isMeasureId(v)) analyze.setMeasure(v);
+              }}
+              options={MEASURES.map((m) => ({ value: m.id, label: m.label }))}
+            />
+          {:else}
+            <Button
+              variant={showErrors ? 'secondary' : 'outline'}
+              size="sm"
+              class="max-md:h-11"
+              aria-pressed={showErrors}
+              onclick={() => (showErrors = !showErrors)}
+            >
+              Errors
+            </Button>
+          {/if}
+          {#if onCreateAlert}
+            <Button
+              variant="outline"
+              size="sm"
+              class="h-9 gap-1.5 max-md:h-11"
+              disabled={!alertProjectId}
+              title={alertProjectId ? undefined : 'Alerts watch one project at a time'}
+              onclick={createAlert}
+            >
+              <BellPlus class="size-4" aria-hidden="true" />
+              Create alert
+            </Button>
+          {/if}
+          <div role="group" aria-label="View" class="inline-flex rounded-md border border-border">
+            {#each VIEWS as v (v.id)}
+              <button
+                type="button"
+                class="{buttonClass} {viz === v.id ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground'}"
+                aria-pressed={viz === v.id}
+                onclick={() => analyze.setViz(v.id)}
+              >
+                {v.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+      </div>
+      <div class="p-3">
       {#if viz === 'heatmap'}
         {#if wideTooLong}
           {@render tooLong(MAX_RANGE_DAYS)}
@@ -336,22 +345,21 @@
       {#if viz === 'series' && approximate}
         <p class="mt-1 text-xs text-muted-foreground">Percentiles are approximate on this storage engine.</p>
       {/if}
+      </div>
     </section>
 
     {#if filters.spansOpen}
-      <section aria-label="Spans" class="min-w-0 space-y-1.5">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-sm font-medium">
-            Spans
-            {#if listData}
-              <span class="font-mono text-xs tabular-nums text-muted-foreground">{listData.total.toLocaleString('en-US')}</span>
-            {/if}
+      <section aria-label="Spans" class="min-w-0 rounded-lg border bg-card text-card-foreground">
+        <div class="flex min-h-8 items-center justify-between gap-2 border-b px-3 py-2">
+          <h2 class="text-sm font-medium tabular-nums">
+            {listData ? `${listData.total.toLocaleString('en-US')} ${listData.total === 1 ? 'span' : 'spans'}` : 'Spans'}
           </h2>
           <Button variant="ghost" size="sm" class="gap-1" onclick={() => list.patch({ spansOpen: false })}>
             <X class="size-3.5" aria-hidden="true" />
             Hide spans
           </Button>
         </div>
+        <div class="p-3">
         {#if wideTooLong}
           {@render tooLong(MAX_RANGE_DAYS)}
         {:else}
@@ -374,6 +382,7 @@
             onRetry={() => loadList(true)}
           />
         {/if}
+        </div>
       </section>
     {/if}
   {/if}

@@ -18,7 +18,7 @@
     loading: boolean;
     selection: { minMs: number | null; maxMs: number | null };
     onBrush: (range: { minMs: number; maxMs: number | null } | null) => void;
-    /** 48px tall strip variant: tight grid, no y axis, smaller header. */
+    /** Strip variant, as tall as the log volume histogram. */
     compact?: boolean;
   }
 
@@ -51,7 +51,7 @@
       backgroundColor: theme.backgroundColor,
       toolbox: { show: false },
       grid: compact
-        ? { left: 8, right: 8, top: 6, bottom: 16 }
+        ? { left: 8, right: 8, top: 8, bottom: 4, containLabel: true }
         : { left: 44, right: 16, top: 16, bottom: 40 },
       tooltip: {
         ...getTooltipStyle(),
@@ -84,7 +84,13 @@
         ...(compact ? { axisTick: { show: false } } : {}),
       },
       yAxis: compact
-        ? { type: 'value', show: false, minInterval: 1 }
+        ? {
+            type: 'value',
+            minInterval: 1,
+            splitNumber: 2,
+            axisLabel: { ...axis.axisLabel, formatter: (value: number) => value.toLocaleString('en-US') },
+            splitLine: axis.splitLine,
+          }
         : { type: 'value', minInterval: 1, ...axis },
       series: [{ type: 'bar', data: items, barCategoryGap: '15%' }],
     };
@@ -147,33 +153,27 @@
   }
 </script>
 
-<div class={compact ? 'space-y-0.5' : 'space-y-2'}>
-  <div class="flex items-center justify-between gap-2">
-    {#if compact}
-      <h3 class="text-xs font-medium text-muted-foreground">Latency distribution</h3>
-    {:else}
-      <h3 class="text-sm font-medium">Latency distribution</h3>
-    {/if}
+<div class={compact ? '' : 'space-y-2'}>
+  <div class="flex items-center justify-between gap-2 {compact ? 'h-5' : ''}">
+    <h3 class="text-sm font-medium">Latency distribution</h3>
     {#if hasSelection}
-      <Button variant="ghost" size="sm" class={compact ? 'h-4 px-1.5 text-xs' : ''} onclick={clearSelection}>Clear selection</Button>
-    {:else if total > 0 && !compact}
-      <span class="text-xs text-muted-foreground">Drag across the bars to filter by duration</span>
+      <Button variant="ghost" size="sm" class={compact ? 'h-5 px-1.5 text-xs' : ''} onclick={clearSelection}>Clear selection</Button>
+    {:else if total > 0}
+      <span class="text-xs text-muted-foreground">{compact ? 'Drag to filter by duration' : 'Drag across the bars to filter by duration'}</span>
     {/if}
   </div>
   {#if loading && !data}
-    <Skeleton height={compact ? '48px' : '12rem'} width="100%" />
+    <div class="{compact ? 'h-20 md:h-24' : 'h-48'} py-2"><Skeleton class="h-full w-full" /></div>
   {:else if !data || total === 0}
     {#if compact}
-      <div class="flex h-[48px] items-center justify-center text-xs text-muted-foreground">
-        No requests in this range
-      </div>
+      <div class="flex h-20 items-center justify-center text-sm text-muted-foreground md:h-24">No requests in this range</div>
     {:else}
       <EmptyState variant="no-data" title="No requests in this range" />
     {/if}
   {:else}
     <div
       bind:this={container}
-      class="{compact ? 'h-[48px]' : 'h-48'} w-full"
+      class="{compact ? 'h-20 cursor-crosshair md:h-24' : 'h-48'} w-full"
       data-testid="latency-histogram"
     ></div>
     {#if data.estimated && !compact}

@@ -306,18 +306,12 @@ describe('FacetRail states', () => {
     expect(h.onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('collapses a section on its own', async () => {
-    setup();
-    const header = screen.getByRole('button', { name: 'Service' });
-    expect(header.getAttribute('aria-expanded')).toBe('true');
-    await fireEvent.click(header);
-    expect(header.getAttribute('aria-expanded')).toBe('false');
+  it('collapses to its button, and keeps the choice with the page', async () => {
+    const { container, rerender } = setup();
+    expect(screen.getByRole('button', { name: 'Collapse facets' }).getAttribute('aria-expanded')).toBe('true');
+    await rerender({ collapsed: true });
+    expect(container.firstElementChild?.className).toContain('w-10');
+    expect(screen.getByRole('button', { name: 'Expand facets' }).getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: /^api/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /job\.run/ })).toBeTruthy();
-  });
-
-  it('is 240px wide', () => {
-    const { container } = setup();
-    expect(container.firstElementChild?.className).toContain('w-[240px]');
   });
 });

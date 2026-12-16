@@ -38,7 +38,8 @@
   import Radio from '@lucide/svelte/icons/radio';
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import PanelLeft from '@lucide/svelte/icons/panel-left';
+  import Ellipsis from '@lucide/svelte/icons/ellipsis';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import OperationsTab from './OperationsTab.svelte';
   import ServiceMapPanel from './ServiceMapPanel.svelte';
   import FacetRail from './FacetRail.svelte';
@@ -1373,7 +1374,14 @@
   });
 
   const VIEW_TITLES: Record<TraceTab, string> = { traces: 'Traces', operations: 'Operations', map: 'Service map', analyze: 'Analyze' };
+  const VIEW_DESCRIPTIONS: Record<TraceTab, string> = {
+    traces: 'Search, filter and tail the traces of a project',
+    operations: 'Requests, errors and latency of every operation',
+    map: 'Which services call each other, and how healthy they are',
+    analyze: 'Group spans by any attribute to find what is slow or failing',
+  };
   const viewTitle = $derived(VIEW_TITLES[filters.tab]);
+  const countLabel = (n: number, one: string, many: string) => `${fmt(n)} ${n === 1 ? one : many}`;
 </script>
 
 <svelte:head>
@@ -1395,6 +1403,9 @@
     {serviceOrder}
     {durationPresets}
     {expanded}
+    embedded={$isMobile}
+    collapsed={!$isMobile && railCollapsed}
+    onToggleCollapsed={toggleRail}
     onToggleService={list.toggleService}
     onExcludeService={(value) =>
       list.excludeService(value, (facets?.services ?? []).map((s) => s.value))}
@@ -1406,90 +1417,114 @@
   />
 {/snippet}
 
+{#snippet viewsMenu()}
+    {#if $currentOrganization}
+      <TraceViewsMenu
+        organizationId={$currentOrganization.id}
+        currentUserId={userId}
+        currentState={viewStateFromPage(filters, $scopeStore.range)}
+        openViewId={filters.viewId ?? null}
+        onOpen={applyView}
+        onSaved={(view) => {
+          appliedViewId = view.id;
+          list.patch({ viewId: view.id, page: filters.page });
+        }}
+        onDeleted={(id) => {
+          if (id === filters.viewId) dropView();
+        }}
+        onDiscard={discardView}
+      />
+    {/if}
+{/snippet}
+
+{#snippet moreMenu()}
+  <Popover.Root>
+    <Popover.Trigger>
+      {#snippet child({ props })}
+        <Button {...props} variant="outline" size="icon" class="size-9 max-md:h-11 max-md:w-auto max-md:gap-1.5 max-md:px-3" aria-label="More actions" title="More actions">
+          <Ellipsis class="size-4" aria-hidden="true" />
+          <span class="md:hidden">More</span>
+        </Button>
+      {/snippet}
+    </Popover.Trigger>
+    <Popover.Content class="w-48 p-1" align="end">
+      <div class="flex flex-col">
+        {#each [{ label: 'Export JSON', run: exportJson }, { label: 'Export CSV', run: exportCsv }] as a (a.label)}
+          <button
+            type="button"
+            class="flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+            disabled={liveTail || traces.length === 0}
+            onclick={a.run}
+          >
+            <Download class="size-4 text-muted-foreground" aria-hidden="true" />
+            {a.label}
+          </button>
+        {/each}
+      </div>
+    </Popover.Content>
+  </Popover.Root>
+{/snippet}
+
+{#snippet listActions()}
+  <div data-testid="traces-toolbar" class="flex flex-wrap items-center gap-2 max-md:w-full">
+    <div
+      class="flex min-h-9 items-center gap-2 max-md:h-11 max-md:rounded-md max-md:border max-md:bg-background max-md:px-3"
+      title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
+    >
+      <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
+        <Radio
+          class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
+          aria-hidden="true"
+        />
+        Live tail
+      </Label>
+      <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
+      {#if liveTail}
+        <SelectField
+          class="w-auto max-md:ml-auto"
+          aria-label="Live tail limit"
+          value={String(liveTailLimit)}
+          onValueChange={setLiveLimit}
+          options={[50, 100, 200, 500, 1000].map((n) => ({ value: String(n), label: fmt(n) }))}
+        />
+      {/if}
+    </div>
+    {@render viewsMenu()}
+    {@render moreMenu()}
+  </div>
+{/snippet}
+
+<!-- The head of a results card: what it holds, as of when, and the numbers behind it. -->
+{#snippet resultsHead(count: string | null)}
+  <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="traces-stats">
+    {#if count}<span class="font-medium tabular-nums">{count}</span>{/if}
+    {#if !liveTail}
+      <Button variant="ghost" size="icon" class="size-7" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
+        <RefreshCw class="size-3.5" aria-hidden="true" />
+      </Button>
+    {:else}
+      <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>
+    {/if}
+    {#if statsLine}
+      <p class="flex flex-wrap items-center gap-x-3 tabular-nums text-muted-foreground">
+        {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
+        {#if statsLine.p95 !== null}<span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>{/if}
+        {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
+      </p>
+    {/if}
+    {#if statsError && statsSameSet}
+      <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
+        <span>Could not load stats: {statsError}</span>
+        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
+      </p>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  <PageHeader title={viewTitle} compact>
+  <PageHeader title={viewTitle} description={VIEW_DESCRIPTIONS[filters.tab]}>
     {#snippet actions()}
       <ScopeBar mode="single" {projects} timeDisabled={liveTail} hideZoneOnMobile />
-      <div
-        data-testid="traces-toolbar"
-        class="flex w-full flex-wrap items-center gap-2 md:contents"
-      >
-        {#if $currentOrganization && !isAnalyzeTab}
-          <TraceViewsMenu
-            organizationId={$currentOrganization.id}
-            currentUserId={userId}
-            currentState={viewStateFromPage(filters, $scopeStore.range)}
-            openViewId={filters.viewId ?? null}
-            onOpen={applyView}
-            onSaved={(view) => {
-              appliedViewId = view.id;
-              list.patch({ viewId: view.id, page: filters.page });
-            }}
-            onDeleted={(id) => {
-              if (id === filters.viewId) dropView();
-            }}
-            onDiscard={discardView}
-          />
-        {/if}
-        {#if isTracesTab}
-          <Popover.Root>
-            <Popover.Trigger>
-              {#snippet child({ props })}
-                <Button
-                  {...props}
-                  variant="outline"
-                  size="sm"
-                  class="gap-2 max-md:h-11"
-                  disabled={liveTail || traces.length === 0}
-                >
-                  <Download class="size-4" aria-hidden="true" />
-                  <span>Export</span>
-                </Button>
-              {/snippet}
-            </Popover.Trigger>
-            <Popover.Content class="w-[180px] max-w-[90vw] p-1.5" align="end">
-              <div class="space-y-0.5">
-                <button
-                  type="button"
-                  class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
-                  onclick={exportJson}
-                >
-                  Export JSON
-                </button>
-                <button
-                  type="button"
-                  class="w-full rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
-                  onclick={exportCsv}
-                >
-                  Export CSV
-                </button>
-              </div>
-            </Popover.Content>
-          </Popover.Root>
-          <div
-            class="flex items-center gap-2 max-md:h-11 max-md:rounded-md max-md:border max-md:bg-background max-md:px-3"
-            title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
-          >
-            <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
-              <Radio
-                class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
-                aria-hidden="true"
-              />
-              Live tail
-            </Label>
-            <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
-            {#if liveTail}
-              <SelectField
-                class="w-auto max-md:ml-auto"
-                aria-label="Live tail limit"
-                value={String(liveTailLimit)}
-                onValueChange={setLiveLimit}
-                options={[50, 100, 200, 500, 1000].map((n) => ({ value: String(n), label: fmt(n) }))}
-              />
-            {/if}
-          </div>
-        {/if}
-      </div>
     {/snippet}
   </PageHeader>
 
@@ -1506,31 +1541,6 @@
       {/snippet}
     </EmptyState>
   {:else}
-    <!-- The views are entries of the sidebar; this line keeps its height while the numbers load. -->
-    {#if !isAnalyzeTab}
-    <div class="mb-1.5 flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1">
-      {#if statsLine}
-        <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
-          {#if statsLine.traces !== null}<span>{fmt(statsLine.traces)} traces</span>{/if}
-          {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
-          {#if statsLine.p95 !== null}
-            <span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>
-          {/if}
-          {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
-        </p>
-      {/if}
-      {#if statsError && statsSameSet}
-        <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
-          <span>Could not load stats: {statsError}</span>
-          <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
-        </p>
-      {/if}
-      {#if filters.tab === 'operations' && multiService}
-        <p class="text-xs text-muted-foreground" data-testid="operations-all-services">All services: the service filter does not apply here</p>
-      {/if}
-    </div>
-    {/if}
-
     {#if filters.tab === 'traces'}
       {#if showEmptyTraces}
         <EmptyTraces />
@@ -1560,37 +1570,20 @@
           </Sheet.Root>
         {/if}
 
-        <div class="flex items-start gap-3">
-          {#if !$isMobile && !railCollapsed}
-            {@render rail()}
-          {/if}
-          <div class="min-w-0 flex-1 space-y-1.5">
-            <div class="flex items-start gap-2">
-              {#if !$isMobile}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="size-8 shrink-0"
-                  aria-label={railCollapsed ? 'Show filters' : 'Hide filters'}
-                  aria-pressed={!railCollapsed}
-                  title="{railCollapsed ? 'Show' : 'Hide'} filters (F)"
-                  onclick={toggleRail}
-                >
-                  <PanelLeft class="size-4" aria-hidden="true" />
-                </Button>
-              {/if}
-              <div class="min-w-0 flex-1">
-                <TraceQueryBar
-                  attr={filters.attr ?? ''}
-                  {chips}
-                  onAttr={(attr) => list.patch({ attr: attr || undefined })}
-                  {onClearChip}
-                  onClearAll={list.clearFilters}
-                  onJumpToTrace={jumpToTrace}
-                />
-              </div>
-            </div>
+        <div class="mb-4">
+          <TraceQueryBar
+            attr={filters.attr ?? ''}
+            {chips}
+            onAttr={(attr) => list.patch({ attr: attr || undefined })}
+            {onClearChip}
+            onClearAll={list.clearFilters}
+            onJumpToTrace={jumpToTrace}
+          >
+            {#snippet actions()}{@render listActions()}{/snippet}
+          </TraceQueryBar>
+        </div>
 
+        <div class="mb-4 space-y-2">
             {#if volumeError}
               <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
                 <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
@@ -1619,11 +1612,22 @@
               volume={{ buckets: volume, loading: volumeLoading, bucketSeconds }}
               histogram={{ data: histogram, loading: histogramLoading }}
               selection={{ minMs: filters.minDuration ?? null, maxMs: filters.maxDuration ?? null }}
+              total={hasLoadedOnce ? totalTraces : null}
               {onBrushTime}
               {onBrushDuration}
             />
             {/if}
+        </div>
 
+        <div class="grid items-start gap-4 {$isMobile ? '' : railCollapsed ? 'grid-cols-[2.5rem_minmax(0,1fr)]' : 'lg:grid-cols-[16rem_minmax(0,1fr)]'}">
+          {#if !$isMobile}
+            {@render rail()}
+          {/if}
+          <section aria-label="Results" class="min-w-0 rounded-lg border bg-card text-card-foreground max-md:overflow-hidden">
+            <div class="flex items-center justify-between gap-2 border-b px-3 py-2">
+              {@render resultsHead(hasLoadedOnce ? countLabel(totalTraces, 'trace', 'traces') : null)}
+            </div>
+            <div class="p-3">
             <TraceTable
               {traces}
               projectId={projectId ?? ''}
@@ -1654,6 +1658,7 @@
               onClearFilters={list.clearFilters}
               onRetry={loadTraces}
             />
+            </div>
             <!-- Floating, so it takes no room in the list: the rows never move when the first one is picked. The region is always there so a screen reader announces the count politely. -->
             <div role="status" aria-live="polite" class="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
               {#if selectedOrder.length > 0 && !$isMobile}
@@ -1678,11 +1683,20 @@
                 </div>
               {/if}
             </div>
-          </div>
+          </section>
         </div>
       {/if}
     {:else if filters.tab === 'operations'}
       {#if projectId}
+        <section aria-label="Results" class="min-w-0 rounded-lg border bg-card text-card-foreground">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+          {@render resultsHead(operationsLoaded ? countLabel(operations.length, 'operation', 'operations') : null)}
+          {@render viewsMenu()}
+        </div>
+        <div class="p-3">
+        {#if multiService}
+          <p class="mb-2 text-xs text-muted-foreground" data-testid="operations-all-services">All services: the service filter does not apply here</p>
+        {/if}
         {#if filters.opService}
           <div data-testid="operations-scope" class="mb-2 flex items-center gap-2 text-sm text-muted-foreground">
             <span>Operations of <span class="font-mono text-foreground">{filters.opService}</span></span>
@@ -1701,6 +1715,8 @@
           onCreateAlert={$currentOrganization ? openAlert : undefined}
           {alertProjectId}
         />
+        </div>
+        </section>
       {:else}
         <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
       {/if}
@@ -1731,7 +1747,9 @@
         range={mapRange}
         onRetry={loadMap}
         onViewTraces={viewOperationsForService}
-      />
+      >
+        {#snippet actions()}{@render viewsMenu()}{/snippet}
+      </ServiceMapPanel>
     {:else}
       <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
     {/if}

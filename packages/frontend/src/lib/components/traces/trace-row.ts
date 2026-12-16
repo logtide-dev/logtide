@@ -1,8 +1,8 @@
 import { formatTimestamp, getDisplayZoneLabel } from '$lib/utils/datetime';
 import { methodTone, type SpanBadgeInfo } from './span-semantics';
 
-/** Fixed row height of the trace table (Tailwind `h-8`); windowing relies on it. */
-export const TRACE_ROW_HEIGHT = 32;
+/** Fixed row height of the trace table (Tailwind `h-9`, as the logs table); windowing relies on it. */
+export const TRACE_ROW_HEIGHT = 36;
 
 const HTTP_METHOD = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (.+)$/;
 
@@ -24,17 +24,9 @@ export function durationBarPercent(durationMs: number, maxMs: number): number {
   return Math.min(100, Math.max(2, (durationMs / maxMs) * 100));
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Start column text: the clock with milliseconds, plus the date when the trace did not
- * start on the same day as `now` in the display zone. The title is the full timestamp.
- */
-export function startLabel(start: string, now: Date = new Date()): { text: string; title: string } {
+/** Time column text, date and clock with milliseconds as in the logs table; the title adds the zone. */
+export function startLabel(start: string): { text: string; title: string } {
   const d = new Date(start);
-  const title = `${formatTimestamp(d, { precision: 'ms' })} ${getDisplayZoneLabel(d)}`;
-  const sameDay =
-    formatTimestamp(d, { dateOnly: true }) === formatTimestamp(now, { dateOnly: true }) &&
-    Math.abs(now.getTime() - d.getTime()) < 2 * DAY_MS;
-  return { text: formatTimestamp(d, { precision: 'ms', withDate: !sameDay }), title };
+  const text = formatTimestamp(d, { precision: 'ms' });
+  return { text, title: `${text} ${getDisplayZoneLabel(d)}` };
 }

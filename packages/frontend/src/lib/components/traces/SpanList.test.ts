@@ -61,7 +61,7 @@ describe('SpanList', () => {
   it('renders the fields of each span with en-US numbers', () => {
     render(SpanList, props({ spans: [span('a', { duration_ms: 1234, operation_name: 'POST /checkout' })], total: 9876 }));
     const row = rows()[0];
-    expect(row.classList.contains('h-8')).toBe(true);
+    expect(row.classList.contains('h-9')).toBe(true);
     expect(within(row).getByText('POST /checkout')).toBeInTheDocument();
     expect(within(row).getByText('api')).toBeInTheDocument();
     expect(within(row).getByText('1.23s')).toBeInTheDocument();

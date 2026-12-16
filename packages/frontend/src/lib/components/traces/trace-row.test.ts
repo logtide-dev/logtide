@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { TRACE_ROW_HEIGHT, parseHttpMethod, methodBadgeFor, durationBarPercent, startLabel } from './trace-row';
 
 describe('TRACE_ROW_HEIGHT', () => {
-  it('is 32px', () => {
-    expect(TRACE_ROW_HEIGHT).toBe(32);
+  it('is 36px, as the logs table', () => {
+    expect(TRACE_ROW_HEIGHT).toBe(36);
   });
 });
 
@@ -56,21 +56,12 @@ describe('durationBarPercent', () => {
 });
 
 describe('startLabel', () => {
-  const now = new Date('2026-10-22T12:00:00.000Z');
-
-  it('hides the date for a trace of today', () => {
-    const label = startLabel('2026-10-22T10:00:00.123Z', now);
-    expect(label.text).not.toMatch(/Oct/);
-    expect(label.text).toMatch(/\.123/);
-  });
-
-  it('shows the date for yesterday', () => {
-    const label = startLabel('2026-10-21T10:00:00.123Z', now);
-    expect(label.text).toMatch(/Oct 21/);
+  it('always has the date and the milliseconds, as the logs table', () => {
+    expect(startLabel('2026-10-22T10:00:00.123Z').text).toMatch(/^Oct 22.*\.123$/);
   });
 
   it('puts the full millisecond timestamp with the zone in the title', () => {
-    const label = startLabel('2026-10-22T10:00:00.123Z', now);
+    const label = startLabel('2026-10-22T10:00:00.123Z');
     expect(label.title).toMatch(/Oct 22/);
     expect(label.title).toMatch(/\.123/);
     expect(label.title).toMatch(/UTC/);

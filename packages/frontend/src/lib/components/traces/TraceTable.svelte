@@ -17,7 +17,8 @@
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import { serviceColorVar } from '$lib/utils/trace-tree';
   import { isMobile } from '$lib/stores/media-query';
-  import { formatRelative } from '$lib/utils/datetime';
+  import { formatRelative, getDisplayZoneLabel } from '$lib/utils/datetime';
+  import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatDuration } from './format';
   import SpanBadge from './SpanBadge.svelte';
   import {
@@ -91,10 +92,11 @@
   const anySelected = $derived((selectedIds?.size ?? 0) > 0);
   const COLUMNS = $derived(
     selectable
-      ? 'grid-cols-[1.25rem_6.75rem_minmax(0,1fr)_11rem_5rem_5rem]'
-      : 'grid-cols-[6.75rem_minmax(0,1fr)_11rem_5rem_5rem]',
+      ? 'grid-cols-[1rem_9.25rem_9.25rem_minmax(0,1fr)_7rem_2.5rem_4.75rem]'
+      : 'grid-cols-[9.25rem_9.25rem_minmax(0,1fr)_7rem_2.5rem_4.75rem]',
   );
   const SKELETON_ROWS = 12;
+  const zoneLabel = $derived(getDisplayZoneLabel(new Date(), $displayPreferences));
 
   const SORT_OPTIONS = [
     { value: 'start_time:desc', label: 'Newest first' },
@@ -202,9 +204,9 @@
   {@const parsed = parseHttpMethod(t.root_operation_name)}
   {#if parsed}
     <SpanBadge badge={methodBadgeFor(parsed.method)} />
-    <span class="truncate font-mono text-[13px]">{parsed.path}</span>
+    <span class="truncate font-mono text-xs">{parsed.path}</span>
   {:else}
-    <span class="truncate font-mono text-[13px]">{t.root_operation_name ?? t.trace_id}</span>
+    <span class="truncate font-mono text-xs">{t.root_operation_name ?? t.trace_id}</span>
   {/if}
 {/snippet}
 
@@ -224,7 +226,7 @@
   <div role="columnheader" aria-sort={ariaSort(column)} class={align}>
     <button
       type="button"
-      class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class="flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onclick={() => onSortColumn(column)}
     >
       {label}
@@ -298,18 +300,19 @@
       <div
         bind:this={scroller}
         data-testid="trace-scroller"
-        class="rounded-lg border bg-card {windowedMode ? 'max-h-[70vh] overflow-y-auto' : 'overflow-x-auto'}"
+        class="rounded-md border {windowedMode ? 'max-h-[70vh] overflow-y-auto' : 'overflow-x-auto'}"
         onscroll={onScroll}
       >
-        <div role="table" aria-label="Traces" aria-busy={loading} class="min-w-[44rem]">
+        <div role="table" aria-label="Traces" aria-busy={loading} class="min-w-[50rem]">
           <div
             bind:this={header}
             role="row"
-            class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-0.5"
+            class="sticky top-0 z-10 grid h-9 {COLUMNS} items-center gap-2 border-b bg-muted px-3"
           >
             {#if selectable}<div role="columnheader"><span class="sr-only">Select</span></div>{/if}
-            {@render sortHeader('start_time', 'Start', '')}
-            <div role="columnheader" class="text-xs font-medium text-muted-foreground">Root</div>
+            {@render sortHeader('start_time', `Time (${zoneLabel})`, '')}
+            <div role="columnheader" class="text-xs font-medium text-muted-foreground">Service</div>
+            <div role="columnheader" class="text-xs font-medium text-muted-foreground">Operation</div>
             {@render sortHeader('duration', 'Duration', '')}
             <div role="columnheader" class="text-right text-xs font-medium text-muted-foreground">Spans</div>
             <div role="columnheader" class="text-xs font-medium text-muted-foreground">Status</div>
@@ -317,8 +320,9 @@
           <div role="rowgroup" class={loading && traces.length > 0 ? 'opacity-60 transition-opacity' : ''}>
             {#if loading && traces.length === 0}
               {#each Array.from({ length: SKELETON_ROWS }, (_, i) => i) as i (i)}
-                <div data-skeleton-row class="grid h-8 {COLUMNS} items-center gap-3 border-b px-3 last:border-b-0">
+                <div data-skeleton-row class="grid h-9 {COLUMNS} items-center gap-2 border-b px-3 last:border-b-0">
                   {#if selectable}<div></div>{/if}
+                  <div class="h-3 w-32 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-24 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-2/3 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-24 animate-pulse rounded bg-muted"></div>
@@ -340,7 +344,7 @@
                   data-trace-id={t.trace_id}
                   data-focused={focusedId === t.trace_id ? '' : undefined}
                   data-peeked={peekId === t.trace_id ? '' : undefined}
-                  class="group grid h-8 {COLUMNS} cursor-default items-center gap-3 border-b px-3 text-sm last:border-b-0 hover:bg-muted/50 data-[focused]:bg-muted/60 data-[focused]:ring-1 data-[focused]:ring-inset data-[focused]:ring-ring data-[peeked]:bg-accent {freshIds?.has(t.trace_id)
+                  class="group grid h-9 {COLUMNS} cursor-pointer items-center gap-2 border-b px-3 text-sm transition-colors last:border-b-0 hover:bg-muted/50 data-[focused]:bg-muted/60 data-[focused]:ring-1 data-[focused]:ring-inset data-[focused]:ring-ring data-[peeked]:bg-accent {freshIds?.has(t.trace_id)
                     ? 'animate-in slide-in-from-top-1 fade-in duration-300 motion-reduce:animate-none'
                     : ''}"
                   onclick={(e) => onRowClick(e, t.trace_id)}
@@ -367,8 +371,16 @@
                       />
                     </div>
                   {/if}
-                  <div role="cell" class="truncate font-mono text-xs tabular-nums text-muted-foreground" title={start.title}>
+                  <div role="cell" class="truncate font-mono text-xs tabular-nums" title={start.title}>
                     {start.text}
+                  </div>
+                  <div role="cell" class="flex min-w-0 items-center gap-2" title={rootService(t)}>
+                    <span
+                      class="inline-block size-2 shrink-0 rounded-full"
+                      style="background-color: {serviceColorVar(rootService(t), serviceOrder)}"
+                      aria-hidden="true"
+                    ></span>
+                    <span class="truncate">{rootService(t)}</span>
                   </div>
                   <div role="cell" class="relative flex min-w-0 items-center gap-2">
                     <a
@@ -380,14 +392,6 @@
                     >
                       {@render operation(t)}
                     </a>
-                    <span class="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                      <span
-                        class="inline-block size-2 shrink-0 rounded-full {t.error ? 'bg-destructive' : ''}"
-                        style={color ? `background-color: ${color}` : undefined}
-                        aria-hidden="true"
-                      ></span>
-                      <span class="max-w-[8rem] truncate">{rootService(t)}</span>
-                    </span>
                     <span
                       class="pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 items-center rounded bg-card opacity-0 shadow-sm transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
                     >
@@ -420,7 +424,7 @@
                     </span>
                   </div>
                   <div role="cell" class="flex items-center gap-2">
-                    <span class="w-14 shrink-0 text-right tabular-nums">{formatDuration(t.duration_ms)}</span>
+                    <span class="w-[3.25rem] shrink-0 text-right tabular-nums">{formatDuration(t.duration_ms)}</span>
                     <span class="h-1.5 flex-1 rounded-full bg-muted" aria-hidden="true">
                       <span
                         data-duration-bar

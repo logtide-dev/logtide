@@ -120,19 +120,16 @@ describe('list layout', () => {
     return sources[file as string];
   };
 
-  it('keeps the facet rail 240px wide', () => {
-    expect(source('/FacetRail.svelte')).toContain('w-[240px]');
-  });
-
-  it('keeps the charts strip 48px high', () => {
-    expect(source('/TraceVolumeChart.svelte')).toContain('h-[48px]');
-    expect(source('/TraceChartsStrip.svelte')).toContain('trace-charts-strip');
+  it('follows the log search page: rail width and chart height', () => {
+    expect(source('/TracesExplorer.svelte')).toContain('lg:grid-cols-[16rem_minmax(0,1fr)]');
+    expect(source('/TraceVolumeChart.svelte')).toContain('h-20');
+    expect(source('/TraceVolumeChart.svelte')).toContain('md:h-24');
   });
 
   it('lays the page out as the rail beside the main column, with the charts strip above the table', () => {
     const page = source('/TracesExplorer.svelte');
     expect(page.indexOf('<TraceChartsStrip')).toBeGreaterThan(-1);
     expect(page.indexOf('<TraceChartsStrip')).toBeLessThan(page.indexOf('<TraceTable'));
-    expect(page).toContain('min-w-0 flex-1');
+    expect(page.indexOf('{@render rail()}')).toBeLessThan(page.indexOf('<TraceTable'));
   });
 });

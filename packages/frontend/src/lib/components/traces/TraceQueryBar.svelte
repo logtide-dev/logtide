@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -16,9 +17,11 @@
     onJumpToTrace: (traceId: string) => void;
     /** The trace id box; the Analyze tab leaves it out to keep its controls on one row. */
     showTraceJump?: boolean;
+    /** Page controls that share the row, as on the logs page. */
+    actions?: Snippet;
   }
 
-  let { attr, chips, onAttr, onClearChip, onClearAll, onJumpToTrace, showTraceJump = true }: Props = $props();
+  let { attr, chips, onAttr, onClearChip, onClearAll, onJumpToTrace, showTraceJump = true, actions }: Props = $props();
 
   let draft = $state('');
   let traceIdDraft = $state('');
@@ -97,15 +100,16 @@
       <Input
         id="trace-id-input"
         type="text"
-        class="h-9 font-mono text-xs max-md:h-11 max-md:flex-1 md:w-56"
+        class="h-9 font-mono text-xs max-md:h-11 max-md:flex-1 md:w-40"
         placeholder="Trace id"
         aria-label="Trace id"
         bind:value={traceIdDraft}
         onkeydown={onTraceKeydown}
       />
-      <Button variant="outline" size="sm" class="max-md:h-11" onclick={jump}>Go</Button>
+      <Button variant="outline" size="sm" class="h-9 max-md:h-11" onclick={jump}>Go</Button>
     </div>
     {/if}
+    {@render actions?.()}
   </div>
 
   {#if hasChips}

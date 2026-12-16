@@ -336,7 +336,7 @@ describe('TracesExplorer tabs and stats', () => {
     await loaded();
     expect(await screen.findByText(/Could not load stats/)).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry stats' }));
-    await waitFor(() => expect(screen.getByTestId('traces-stats')).toHaveTextContent('43 traces'));
+    await waitFor(() => expect(screen.getByTestId('traces-stats')).toHaveTextContent('20,767 spans'));
   });
 
   it('an invalid attr in the URL shows the inline error and does not request the list with it', async () => {
@@ -949,14 +949,15 @@ describe('TracesExplorer shortcuts', () => {
     await loaded();
     expect(screen.getByLabelText('Trace filters')).toBeInTheDocument();
     action('traces:facets');
-    await waitFor(() => expect(screen.queryByLabelText('Trace filters')).toBeNull());
+    expect(await screen.findByRole('button', { name: 'Expand facets' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Service' })).toBeNull();
     expect(localStorage.getItem('logtide_traces_rail')).toBeTruthy();
     first.unmount();
     render(TracesExplorer);
     await loaded();
-    expect(screen.queryByLabelText('Trace filters')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Show filters' }));
-    expect(await screen.findByLabelText('Trace filters')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Service' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand facets' }));
+    expect(await screen.findByRole('heading', { name: 'Service' })).toBeInTheDocument();
   });
 
   it('unregisters the keys the peek view shares while a peek is open and registers them again after', async () => {
@@ -1018,7 +1019,7 @@ describe('TracesExplorer export', () => {
     try {
       render(TracesExplorer);
       await loaded();
-      await fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
       await fireEvent.click(await screen.findByText('Export JSON'));
       await fireEvent.click(await screen.findByText('Export CSV'));
       expect(blobs).toHaveLength(2);
@@ -1293,8 +1294,7 @@ describe('TracesExplorer stats line', () => {
     setPageUrl('?project=p1&range=24h&tab=operations');
     render(TracesExplorer);
     const line = await screen.findByTestId('traces-stats');
-    await waitFor(() => expect(line).toHaveTextContent('43 traces'));
-    expect(line).toHaveTextContent('20,767 spans');
+    await waitFor(() => expect(line).toHaveTextContent('20,767 spans'));
     expect(api.getTraceFacets).not.toHaveBeenCalled();
   });
 });
@@ -1308,8 +1308,6 @@ describe('TracesExplorer service map and operations click-through', () => {
     vi.unstubAllGlobals();
   });
 
-  const nodeClick = () => charts.find((c) => c.handlers.click)!.handlers.click;
-
   it('View operations on the map opens the Operations tab scoped to that service, with no root service filter', async () => {
     setPageUrl('?project=p1&range=24h&tab=map');
     api.getServiceMap.mockResolvedValue({
@@ -1317,8 +1315,7 @@ describe('TracesExplorer service map and operations click-through', () => {
       edges: [],
     });
     render(TracesExplorer);
-    await waitFor(() => expect(charts.some((c) => c.handlers.click)).toBe(true));
-    nodeClick()({ dataType: 'node', name: 'payments-worker' });
+    await fireEvent.click(await screen.findByRole('button', { name: /^payments-worker/ }));
     await fireEvent.click(await screen.findByRole('button', { name: 'View operations' }));
     const url = lastGotoUrl();
     expect(url.searchParams.get('tab')).toBe('operations');
@@ -1902,14 +1899,12 @@ describe('TracesExplorer create alert (EP05)', () => {
     });
   });
 
-  it('the create actions are disabled while no project is selected', async () => {
+  it('offers no alert while no project is selected', async () => {
     api.getServices.mockResolvedValue([]);
     scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
     setPageUrl('?range=24h&tab=analyze&viz=table');
     render(TracesExplorer);
     await screen.findByText('Select a project to analyze its spans');
-    const button = screen.getByRole('button', { name: 'Create alert' });
-    expect(button).toBeDisabled();
-    expect(button).toHaveAttribute('title', 'Alerts watch one project at a time');
+    expect(screen.queryByRole('button', { name: 'Create alert' })).toBeNull();
   });
 });

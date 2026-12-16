@@ -50,7 +50,7 @@ describe('TraceVolumeChart', () => {
     const opt = setOption.mock.calls[setOption.mock.calls.length - 1][0];
     expect(opt.series).toHaveLength(2);
     expect(opt.toolbox).toEqual({ show: false });
-    expect(screen.getByTestId('trace-volume-chart').className).toContain('h-[48px]');
+    expect(screen.getByTestId('trace-volume-chart').className).toContain('md:h-24');
   });
 
   it('disposes the chart on unmount', () => {
@@ -64,7 +64,7 @@ describe('TraceVolumeChart', () => {
     expect(dispose).toHaveBeenCalled();
   });
 
-  it('shows a 48px skeleton and no spinner while loading', () => {
+  it('shows a skeleton of the same height and no spinner while loading', () => {
     const { container } = render(TraceVolumeChart, {
       buckets: [],
       loading: true,
@@ -73,7 +73,7 @@ describe('TraceVolumeChart', () => {
     });
     const skeleton = container.querySelector('.skeleton') as HTMLElement;
     expect(skeleton).toBeTruthy();
-    expect(skeleton.style.height).toBe('48px');
+    expect(skeleton.parentElement?.className).toContain('md:h-24');
     expect(container.querySelector('.animate-spin')).toBeNull();
     expect(screen.queryByTestId('trace-volume-chart')).toBeNull();
   });

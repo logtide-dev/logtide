@@ -19,7 +19,7 @@
   /** The span search stops at offset 10,000 (50 per page, so page 200). */
   const MAX_SPANS = 10_000;
   const SKELETON_ROWS = 12;
-  const COLUMNS = 'grid-cols-[9.5rem_9rem_minmax(0,1fr)_11rem_5rem]';
+  const COLUMNS = 'grid-cols-[9.25rem_10rem_minmax(0,1fr)_10.5rem_5rem]';
 
   interface Props {
     spans: SpanListItem[];
@@ -206,7 +206,7 @@
     {#if onSort}
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="flex items-center gap-1 rounded-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onclick={() => onSort(column, column === sortBy ? (sortOrder === 'desc' ? 'asc' : 'desc') : 'desc')}
       >
         {label}
@@ -271,14 +271,14 @@
       <div
         bind:this={scroller}
         data-testid="span-scroller"
-        class="rounded-lg border bg-card {windowedMode ? 'max-h-[70vh] overflow-y-auto' : 'overflow-x-auto'}"
+        class="rounded-md border {windowedMode ? 'max-h-[70vh] overflow-y-auto' : 'overflow-x-auto'}"
         onscroll={onScroll}
       >
         <div role="table" aria-label="Spans" aria-busy={loading} class="min-w-[44rem]">
           <div
             bind:this={header}
             role="row"
-            class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground"
+            class="sticky top-0 z-10 grid h-9 {COLUMNS} items-center gap-3 border-b bg-muted px-3 text-xs font-medium text-muted-foreground"
           >
             {@render sortable('start_time', 'Start', '')}
             <div role="columnheader">Service</div>
@@ -289,7 +289,7 @@
           <div role="rowgroup" class={loading && spans.length > 0 ? 'opacity-60 transition-opacity' : ''}>
             {#if loading && spans.length === 0}
               {#each Array.from({ length: SKELETON_ROWS }, (_, i) => i) as i (i)}
-                <div data-skeleton-row class="grid h-8 {COLUMNS} items-center gap-3 border-b px-3 last:border-b-0">
+                <div data-skeleton-row class="grid h-9 {COLUMNS} items-center gap-3 border-b px-3 last:border-b-0">
                   <div class="h-3 w-24 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-16 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-2/3 animate-pulse rounded bg-muted"></div>
@@ -309,7 +309,7 @@
                   tabindex={tabStopId === s.span_id ? 0 : -1}
                   data-span-row
                   data-span-id={s.span_id}
-                  class="grid h-8 {COLUMNS} cursor-default items-center gap-3 border-b px-3 text-sm last:border-b-0 hover:bg-muted/50 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                  class="grid h-9 {COLUMNS} cursor-pointer items-center gap-3 border-b px-3 text-sm last:border-b-0 hover:bg-muted/50 focus-visible:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                   onclick={(e) => onRowClick(e, s)}
                   onkeydown={(e) => onRowKeydown(e, s, win.start + i)}
                   onfocus={(e) => {
@@ -333,7 +333,7 @@
                     <a
                       href={spanHref(s)}
                       title={s.operation_name}
-                      class="block truncate rounded-sm font-mono text-[13px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      class="block truncate rounded-sm font-mono text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onclick={(e) => onLinkClick(e, s)}>{s.operation_name}</a
                     >
                   </div>

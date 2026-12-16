@@ -11,10 +11,12 @@
     buckets: TraceVolumeBucket[];
     loading: boolean;
     bucketSeconds: number;
+    /** Traces matching the filters, the title of the chart; null while unknown. */
+    total?: number | null;
     onBrush: (range: { from: Date; to: Date } | null) => void;
   }
 
-  let { buckets, loading, bucketSeconds, onBrush }: Props = $props();
+  let { buckets, loading, bucketSeconds, total = null, onBrush }: Props = $props();
 
   let container = $state<HTMLDivElement | null>(null);
   let chart = $state.raw<echarts.ECharts | null>(null);
@@ -79,15 +81,16 @@
   });
 </script>
 
-<div class="space-y-0.5">
-  <h3 class="text-xs font-medium text-muted-foreground">Traces over time</h3>
+<div>
+  <div class="flex h-5 items-center justify-between gap-2">
+    <h3 class="text-sm font-medium tabular-nums">{total === null ? 'Traces over time' : `${total.toLocaleString('en-US')} ${total === 1 ? 'trace' : 'traces'}`}</h3>
+    {#if hasData}<p class="text-xs text-muted-foreground">Drag to zoom</p>{/if}
+  </div>
   {#if loading && buckets.length === 0}
-    <Skeleton height="48px" width="100%" />
+    <div class="h-20 py-2 md:h-24"><Skeleton class="h-full w-full" /></div>
   {:else if !hasData}
-    <div class="flex h-[48px] items-center justify-center text-xs text-muted-foreground">
-      No traces in this range
-    </div>
+    <div class="flex h-20 items-center justify-center text-sm text-muted-foreground md:h-24">No traces in this range</div>
   {:else}
-    <div bind:this={container} class="h-[48px] w-full" data-testid="trace-volume-chart"></div>
+    <div bind:this={container} class="h-20 w-full cursor-crosshair md:h-24" data-testid="trace-volume-chart"></div>
   {/if}
 </div>
