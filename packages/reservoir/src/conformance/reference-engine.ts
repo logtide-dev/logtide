@@ -23,8 +23,12 @@ import {
   SPAN_ATTRIBUTE_KEYS_SAMPLE,
   SPAN_AGGREGATE_DEFAULT_LIMIT,
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_CONVERSATION_TURNS_MAX_LIMIT,
+  SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
+import { callTokens, conversationIdOf, isModelCall } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
@@ -96,6 +100,12 @@ import {
   type ServiceDependencyResult,
   type ServiceHealthStat,
   type SessionSummary,
+  type SpanConversation,
+  type SpanConversationsParams,
+  type SpanConversationsResult,
+  type SpanConversationTurn,
+  type SpanConversationTurnsParams,
+  type SpanConversationTurnsResult,
   type SpanAggregateGroup,
   type SpanAggregateParams,
   type SpanAggregateResult,
@@ -470,6 +480,23 @@ function weighSpans(spans: SpanRecord[]): { count: number; errorCount: number; s
   return out;
 }
 
+/** Spans ordered by `time`, then trace id in byte order. */
+const spanOrder = (a: SpanRecord, b: SpanRecord): number =>
+  a.time.getTime() - b.time.getTime() || compareByteOrder(a.traceId, b.traceId);
+
+/** Model calls, their tokens and the error spans of the spans of a conversation. */
+function conversationTotals(spans: SpanRecord[]): { calls: number; inputTokens: number; outputTokens: number; errors: number } {
+  const out = { calls: 0, inputTokens: 0, outputTokens: 0, errors: 0 };
+  for (const s of spans) {
+    if (s.statusCode === 'ERROR') out.errors += 1;
+    if (!isModelCall(s.attributes)) continue;
+    out.calls += 1;
+    out.inputTokens += callTokens(s.attributes, 'input');
+    out.outputTokens += callTokens(s.attributes, 'output');
+  }
+  return out;
+}
+
 export class ReferenceEngine {
   private logs: StoredLogRecord[] = [];
   private spans: SpanRecord[] = [];
@@ -795,6 +822,77 @@ export class ReferenceEngine {
       percentiles: 'exact',
       estimated: top.some((g) => g.estimated),
     };
+  }
+
+  /** The spans of a conversation read, by conversation id: project, `time` range and services as in the engines. */
+  private conversationSpans(
+    params: { projectId: string; from: Date; to: Date; service?: string[] },
+  ): Array<{ id: string; span: SpanRecord }> {
+    const out: Array<{ id: string; span: SpanRecord }> = [];
+    for (const span of this.spans) {
+      if (span.projectId !== params.projectId || !inRange(span.time.getTime(), params)) continue;
+      if (params.service && !params.service.includes(span.serviceName)) continue;
+      const id = conversationIdOf(span.attributes);
+      if (id !== null) out.push({ id, span });
+    }
+    return out;
+  }
+
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    const sortBy = params.sortBy ?? 'lastAt';
+    const needle = params.search?.toLowerCase();
+    const groups = new Map<string, SpanRecord[]>();
+    for (const { id, span } of this.conversationSpans({ ...params, service: asList(params.service) })) {
+      if (needle && !id.toLowerCase().includes(needle)) continue;
+      const list = groups.get(id);
+      if (list) list.push(span);
+      else groups.set(id, [span]);
+    }
+    const rows: SpanConversation[] = [...groups].map(([id, spans]) => {
+      const first = spans.reduce((a, b) => (spanOrder(b, a) < 0 ? b : a));
+      return {
+        id,
+        turns: new Set(spans.map((s) => s.traceId)).size,
+        ...conversationTotals(spans),
+        firstAt: new Date(first.time.getTime()),
+        lastAt: new Date(Math.max(...spans.map((s) => s.time.getTime()))),
+        firstTraceId: first.traceId,
+        sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+      };
+    });
+    const measure = (c: SpanConversation): number =>
+      sortBy === 'lastAt' ? c.lastAt.getTime() : sortBy === 'tokens' ? c.inputTokens + c.outputTokens : c[sortBy];
+    const direction = params.sortOrder === 'asc' ? 1 : -1;
+    rows.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
+    const offset = params.offset ?? 0;
+    return {
+      conversations: rows.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
+      total: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+    };
+  }
+
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    const byTrace = new Map<string, SpanRecord[]>();
+    for (const { id, span } of this.conversationSpans(params)) {
+      if (id !== params.conversationId) continue;
+      const list = byTrace.get(span.traceId);
+      if (list) list.push(span);
+      else byTrace.set(span.traceId, [span]);
+    }
+    const turns: SpanConversationTurn[] = [...byTrace].map(([traceId, spans]) => {
+      const { calls, inputTokens, outputTokens, errors } = conversationTotals(spans);
+      return {
+        traceId,
+        startedAt: new Date(Math.min(...spans.map((s) => s.time.getTime()))),
+        calls,
+        inputTokens,
+        outputTokens,
+        errors,
+        sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+      };
+    });
+    turns.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime() || compareByteOrder(a.traceId, b.traceId));
+    return { turns: turns.slice(-(params.limit ?? SPAN_CONVERSATION_TURNS_MAX_LIMIT)), total: turns.length };
   }
 
   /** Cells per (epoch multiple of `bucketSeconds` the span `time` falls in, upper-inclusive latency bucket). */
