@@ -25,7 +25,6 @@ const OWNED = [
   'migrations/090_span_alerts.sql',
   '../shared/src/types/metric-alert.ts',
   '../shared/src/schemas/webhook-events.ts',
-  '../../docs/webhooks.md',
 ];
 
 /** Backend sources whose string literals reach users (API errors, notifications, incidents). */

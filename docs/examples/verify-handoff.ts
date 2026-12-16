@@ -5,7 +5,7 @@
  * The HMAC is computed over the base64url-encoded payload string, not the decoded JSON.
  * Returns the payload, or null for any malformed, tampered or expired token.
  *
- * Only depends on Node's built-in crypto. See docs/cloud-seams.md.
+ * Only depends on Node's built-in crypto. See https://logtide.dev/docs/hosting/.
  */
 import crypto from 'node:crypto';
 

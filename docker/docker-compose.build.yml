@@ -40,7 +40,7 @@ x-backend-env: &backend-env
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
-  # Hosting seams: empty = inert (see docs/cloud-seams.md)
+  # Hosting seams: empty = inert (see https://logtide.dev/docs/hosting/)
   CAPABILITY_DEFAULTS_JSON: ${CAPABILITY_DEFAULTS_JSON:-}
   LOGTIDE_ADMIN_SERVICE_TOKEN: ${LOGTIDE_ADMIN_SERVICE_TOKEN:-}
   LOGTIDE_UPGRADE_URL: ${LOGTIDE_UPGRADE_URL:-}

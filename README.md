@@ -159,6 +159,8 @@ We host it for you. Perfect for testing. [**Sign up at logtide.dev**](https://lo
 * 📜 **Audit Logs:** Track all user and system actions for SOC2/GDPR compliance.
 * 🔗 **Event Correlation:** Trace logs across services using `trace_id`, `session_id`, or custom correlation keys.
 
+Every feature is documented at [logtide.dev/docs](https://logtide.dev/docs/).
+
 ---
 
 ## 📦 SDKs & Integrations
