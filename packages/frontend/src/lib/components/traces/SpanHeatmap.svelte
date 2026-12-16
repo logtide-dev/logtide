@@ -5,6 +5,7 @@
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import AnalyzeError from './AnalyzeError.svelte';
+  import { armBrush } from './chart-brush';
   import { bucketStarts, heatmapOption, selectionToFilters, type HeatmapSelection } from './heatmap-model';
 
   interface Props {
@@ -60,11 +61,6 @@
     if (!el) return;
     const instance = echarts.init(el);
     instance.on('brushSelected', onBrushSelected);
-    instance.dispatchAction({
-      type: 'takeGlobalCursor',
-      key: 'brush',
-      brushOption: { brushType: 'rect', brushMode: 'single' },
-    });
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => instance.resize());
@@ -85,6 +81,7 @@
     const instance = chart;
     if (!instance || !data || !hasData) return;
     instance.setOption(heatmapOption({ data, from, to, showErrors }), true);
+    armBrush(instance, 'rect');
   });
 
   // New data means the old rectangle no longer maps to anything.

@@ -31,7 +31,7 @@ const cell = (hours: number, bucket: number, count: number, errorCount = 0) => (
 
 describe('heatmap option with the real echarts', () => {
   it('renders normal data and keeps a colour per cell', () => {
-    const svg = render(heatmapOption({ data: heat([cell(0, 3, 100), cell(1, 4, 2), cell(2, 5, 40, 5)]), from, to, showErrors: false }));
+    const svg = render(heatmapOption({ data: heat([cell(0, 3, 100), cell(1, 4, 1), cell(2, 5, 12, 5)]), from, to, showErrors: false }));
     expect(svg).toContain('<svg');
     // Each cell keeps its own opacity (a visualMap must exist, but it must not recolour the cells).
     const cells = svg.match(/<path[^>]*ecmeta_series_index="0"[^>]*>/g) ?? [];

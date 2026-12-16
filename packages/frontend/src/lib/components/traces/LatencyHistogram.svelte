@@ -8,6 +8,7 @@
   import { getEChartsTheme, getTooltipStyle, getAxisStyle } from '$lib/utils/echarts-theme';
   import { levelTone } from '$lib/utils/severity';
   import { escapeHtml } from '$lib/utils/html';
+  import { armBrush } from './chart-brush';
   import { bucketAxisLabel, bucketInSelection, bucketLabel, brushToRange } from './histogram';
 
   interface Props {
@@ -101,11 +102,6 @@
       lastEmitted = key;
       onBrush(mapped);
     });
-    instance.dispatchAction({
-      type: 'takeGlobalCursor',
-      key: 'brush',
-      brushOption: { brushType: 'lineX', brushMode: 'single' },
-    });
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => instance.resize());
@@ -125,6 +121,7 @@
     const instance = chart;
     if (!instance || !data) return;
     instance.setOption(buildOption());
+    armBrush(instance, 'lineX');
   });
 
   // When the selection is removed from outside (duration chip, clear all, URL change),

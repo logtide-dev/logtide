@@ -50,6 +50,14 @@ describe('SpanHeatmap', () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
   });
 
+  // echarts ignores the brush cursor when it comes before the option, so a drag would do nothing.
+  it('arms the brush after the option is set', () => {
+    render(SpanHeatmap, props() as never);
+    const i = dispatchAction.mock.calls.map((c) => c[0].type).lastIndexOf('takeGlobalCursor');
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(dispatchAction.mock.invocationCallOrder[i]).toBeGreaterThan(setOption.mock.invocationCallOrder.at(-1)!);
+  });
+
   it('draws the heatmap with no toolbox', () => {
     render(SpanHeatmap, props() as never);
     const opt = setOption.mock.calls.at(-1)![0];

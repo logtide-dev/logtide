@@ -69,9 +69,9 @@ function withAlpha(color: string, alpha: number): string {
   return `rgba(${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}, ${alpha})`;
 }
 
-/** Alpha in five steps, on a square root scale so a quiet cell stays visible next to a busy one. */
+/** Alpha in five steps, on a log scale so one burst does not flatten every other cell. */
 function alphaFor(count: number, max: number): number {
-  const fraction = max > 0 ? Math.sqrt(count / max) : 0;
+  const fraction = max > 0 ? Math.log1p(count) / Math.log1p(max) : 0;
   const step = Math.min(ALPHA_STEPS, Math.max(1, Math.ceil(fraction * ALPHA_STEPS)));
   return step / ALPHA_STEPS;
 }

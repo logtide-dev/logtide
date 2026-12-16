@@ -37,6 +37,14 @@ describe('TraceVolumeChart', () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
   });
 
+  // echarts ignores the brush cursor when it comes before the option, so a drag would do nothing.
+  it('arms the brush after the option is set', () => {
+    render(TraceVolumeChart, { buckets, loading: false, bucketSeconds: BUCKET, onBrush: () => {} });
+    const i = dispatchAction.mock.calls.map((c) => c[0].type).lastIndexOf('takeGlobalCursor');
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(dispatchAction.mock.invocationCallOrder[i]).toBeGreaterThan(setOption.mock.invocationCallOrder.at(-1)!);
+  });
+
   it('draws two stacked series with no toolbox', () => {
     render(TraceVolumeChart, { buckets, loading: false, bucketSeconds: BUCKET, onBrush: () => {} });
     const opt = setOption.mock.calls[setOption.mock.calls.length - 1][0];

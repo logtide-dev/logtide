@@ -4,6 +4,7 @@
   import type { TraceVolumeBucket } from '$lib/api/traces';
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
+  import { armBrush } from './chart-brush';
   import { volumeOption, brushToTimeRange } from './volume-chart';
 
   interface Props {
@@ -48,11 +49,6 @@
       lastEmitted = key;
       onBrush(mapped);
     });
-    instance.dispatchAction({
-      type: 'takeGlobalCursor',
-      key: 'brush',
-      brushOption: { brushType: 'lineX', brushMode: 'single' },
-    });
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => instance.resize());
@@ -73,6 +69,7 @@
     const instance = chart;
     if (!instance || !hasData) return;
     instance.setOption(volumeOption(buckets, bucketSeconds), true);
+    armBrush(instance, 'lineX');
   });
 
   // New data means the old brushed area no longer maps to anything.

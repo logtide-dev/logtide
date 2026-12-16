@@ -36,6 +36,14 @@ describe('LatencyHistogram', () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
   });
 
+  // echarts ignores the brush cursor when it comes before the option, so a drag would do nothing.
+  it('arms the brush after the option is set', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    const i = dispatchAction.mock.calls.map((c) => c[0].type).lastIndexOf('takeGlobalCursor');
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(dispatchAction.mock.invocationCallOrder[i]).toBeGreaterThan(setOption.mock.invocationCallOrder.at(-1)!);
+  });
+
   it('passes one bar series with counts to echarts', () => {
     render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
     const opt = lastOption();
