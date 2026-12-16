@@ -42,7 +42,8 @@
   import SourceRelatedList from './SourceRelatedList.svelte';
   import SourceLogsTab from './SourceLogsTab.svelte';
   import SourceTracesTab from './SourceTracesTab.svelte';
-  import { RED_MISSING_HINT, formatRequestRate, buildExploreHref, catalogHrefForSource, redSourceLabel } from './source-model';
+  import { RED_MISSING_HINT, requestRateText, signalText, buildExploreHref, catalogHrefForSource, redSourceLabel } from './source-model';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
@@ -286,8 +287,8 @@
     }
     if (service) {
       return [
-        { id: 'rate', label: 'Requests', value: service.redSource ? formatRequestRate(service.requestRate.value) : 'n/a', hint: redSourceLabel(service.redSource) ?? undefined },
-        { id: 'errors', label: 'Errors', value: service.redSource ? fmt(service.errorRate) : 'n/a', tone: service.redSource ? percentTone(service.errorRate.value, SERVICE_ERROR_THRESHOLDS) : undefined },
+        { id: 'rate', label: 'Requests', value: service.redSource ? requestRateText(service.requestRate.value, service.requestRate.estimated) : 'n/a', hint: redSourceLabel(service.redSource) ?? undefined },
+        { id: 'errors', label: 'Errors', value: service.redSource ? signalText(service.errorRate) : 'n/a', tone: service.redSource ? percentTone(service.errorRate.value, SERVICE_ERROR_THRESHOLDS) : undefined },
         { id: 'p95', label: 'p95 latency', value: service.redSource ? fmt(service.p95) : 'n/a' },
         { id: 'hosts', label: 'Hosts', value: String(service.hosts.length) },
         { id: 'metrics', label: 'Metrics', value: service.metricNames.length.toLocaleString('en-US') },
@@ -395,6 +396,9 @@
             </div>
           {/each}
         </div>
+        {#if service?.redSource && (service.requestRate.estimated || service.errorRate.estimated)}
+          <EstimatedHint />
+        {/if}
         {#if service && !service.redSource}
           <p class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground" data-testid="red-hint">{RED_MISSING_HINT}</p>
         {/if}

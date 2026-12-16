@@ -37,7 +37,8 @@
     filterByStatus,
     filterHostRows,
     filterServiceRows,
-    formatRequestRate,
+    requestRateText,
+    signalText,
     hostHardwareHref,
     parseKind,
     parseStatusFilter,
@@ -338,12 +339,12 @@
 {/snippet}
 
 {#snippet requestRateCell(s: ServiceSourceSummary)}
-  <SourceMeterCell signal={s.redSource ? s.requestRate : null} label="Requests per second" format={(v) => formatRequestRate(v)} />
+  <SourceMeterCell signal={s.redSource ? s.requestRate : null} label="Requests per second" format={(v) => requestRateText(v, s.requestRate.estimated)} />
 {/snippet}
 
 {#snippet errorRateCell(s: ServiceSourceSummary)}
   {#if s.redSource && s.errorRate.value !== null}
-    <span class="text-sm tabular-nums {errorTone(s.errorRate.value)}">{formatMetricValue(s.errorRate.value, s.errorRate.unit)}</span>
+    <span class="text-sm tabular-nums {errorTone(s.errorRate.value)}">{signalText(s.errorRate)}</span>
   {:else}
     <span class="text-muted-foreground" aria-label="Errors: no data">-</span>
   {/if}
@@ -384,8 +385,8 @@
     <a class="font-medium" href={serviceHref(s)}>{s.name}</a>
   </div>
   <div class="mt-2 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
-    <span>Req <b class="text-foreground">{formatRequestRate(s.requestRate.value)}</b></span>
-    <span>Err <b class="text-foreground">{formatMetricValue(s.errorRate.value, s.errorRate.unit)}</b></span>
+    <span>Req <b class="text-foreground">{requestRateText(s.requestRate.value, s.requestRate.estimated)}</b></span>
+    <span>Err <b class="text-foreground">{signalText(s.errorRate)}</b></span>
     <span>p95 <b class="text-foreground">{formatMetricValue(s.p95.value, s.p95.unit)}</b></span>
   </div>
 {/snippet}

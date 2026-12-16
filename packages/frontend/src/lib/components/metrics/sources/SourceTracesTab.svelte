@@ -28,6 +28,8 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import SourceTraceChart from './SourceTraceChart.svelte';
   import { errorRate, sourceTraceAttr, sourceTracesHref } from './source-traces';
+  import { formatCount, markEstimated } from '$lib/components/traces/estimated';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 
   interface Props {
     kind: MetricSourceKind;
@@ -196,8 +198,8 @@
       <h3 class="text-sm font-medium">Traces {kind === 'host' ? 'on' : 'of'} {name}</h3>
       {#if series && totals.requests > 0}
         <p class="text-xs text-muted-foreground" data-testid="trace-totals">
-          {totals.requests.toLocaleString('en-US')} requests
-          {#if errPct !== null}· {errPct < 10 ? errPct.toFixed(1) : Math.round(errPct)}% errors{/if}
+          {formatCount(totals.requests, series.estimated)} requests
+          {#if errPct !== null}· {markEstimated(`${errPct < 10 ? errPct.toFixed(1) : Math.round(errPct)}%`, series.estimated, errPct)} errors{/if}
           {#if worstP95 !== null}· p95 peak {formatDuration(worstP95)}{/if}
         </p>
       {/if}
@@ -218,7 +220,7 @@
         <div class="rounded-lg border bg-card px-3 pt-2 pb-1">
           <p class="text-xs font-medium text-muted-foreground">Requests and errors</p>
           {#if series}
-            <SourceTraceChart variant="requests" buckets={series.buckets} bucketSeconds={series.bucketSeconds} />
+            <SourceTraceChart variant="requests" buckets={series.buckets} bucketSeconds={series.bucketSeconds} estimated={series.estimated === true} />
           {:else}
             <div class="h-36 animate-pulse rounded bg-muted/40" role="status" aria-label="Loading"></div>
           {/if}
@@ -232,6 +234,10 @@
           {/if}
         </div>
       </div>
+    {/if}
+
+    {#if series?.estimated === true && !noActivity}
+      <EstimatedHint />
     {/if}
 
     {#if noActivity && total === 0 && !listLoading && !filtersActive}

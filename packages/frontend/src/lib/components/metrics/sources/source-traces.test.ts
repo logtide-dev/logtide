@@ -68,3 +68,26 @@ describe('trace activity charts', () => {
     expect(option.series[0].data.map((d) => d[1])).toEqual([120, null]);
   });
 });
+
+describe('estimated requests chart (FW04)', () => {
+  const buckets = [{ time: '2026-11-26T10:00:00.000Z', requests: 23.333333333333332, errors: 0.4, p95: 80 }];
+  const input = {
+    buckets,
+    bucketSeconds: 300,
+    colors: { ok: '#0f0', error: '#f00', latency: '#00f' },
+    formatAxis: (ms: number) => String(ms),
+  };
+
+  it('rounds and marks the tooltip values of an estimated series', () => {
+    const option = buildRequestsOption({ ...input, estimated: true }) as unknown as {
+      tooltip: { valueFormatter: (v: unknown) => string };
+    };
+    expect(option.tooltip.valueFormatter(23.333333333333332)).toBe('~23');
+    expect(option.tooltip.valueFormatter(0.4)).toBe('~1');
+  });
+
+  it('keeps stored series plain', () => {
+    const option = buildRequestsOption(input) as unknown as { tooltip: { valueFormatter: (v: unknown) => string } };
+    expect(option.tooltip.valueFormatter(1234)).toBe('1,234');
+  });
+});

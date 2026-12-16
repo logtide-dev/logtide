@@ -10,6 +10,7 @@ import {
   type SourceSignalValue,
 } from '@logtide/shared';
 import type { DataTableSort } from '$lib/components/app/data-table';
+import { markEstimated } from '$lib/components/traces/estimated';
 import { defaultExplorerQuery, writeExplorerQuery } from '$lib/utils/metrics-explorer-url';
 
 // Pure helpers of the Metrics Sources pages: kind filter, sorting, filtering
@@ -40,6 +41,17 @@ export function formatRequestRate(perSecond: number | null | undefined): string 
   if (perMinute >= 0.1) return `${formatPlainNumber(perMinute, 1)}/min`;
   const perHour = perSecond * 3600;
   return perHour >= 0.1 ? `${formatPlainNumber(perHour, 1)}/h` : '<0.1/h';
+}
+
+/** A request rate with the `~` of an estimate (a zero or a "<" text stays plain). */
+export function requestRateText(perSecond: number | null | undefined, estimated?: boolean): string {
+  return markEstimated(formatRequestRate(perSecond), estimated, perSecond ?? 0);
+}
+
+/** A headline value as text, marked when it is estimated from sampled spans. */
+export function signalText(signal: SourceSignalValue): string {
+  if (signal.value === null) return 'n/a';
+  return markEstimated(formatMetricValue(signal.value, signal.unit), signal.estimated, signal.value);
 }
 
 /** Where a service's RED numbers come from, as shown in the UI. */

@@ -123,3 +123,27 @@ describe('SourceTracesTab', () => {
     await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
   });
 });
+
+describe('SourceTracesTab estimated totals (FW04)', () => {
+  it('marks and rounds the totals of an estimated series and explains it', async () => {
+    h.getSourceTraces.mockResolvedValue({
+      bucketSeconds: 300,
+      buckets: [{ time: FROM, requests: 23.333333333333332, errors: 1, p95: 80 }],
+      totals: { requests: 23.333333333333332, errors: 1 },
+      estimated: true,
+    });
+    renderTab();
+    const totals = await screen.findByTestId('trace-totals');
+    expect(totals.textContent).toContain('~23 requests');
+    expect(totals.textContent).toContain('~4.3% errors');
+    expect(totals.textContent).not.toContain('23.3');
+    expect(screen.getByTestId('estimated-hint')).toBeInTheDocument();
+  });
+
+  it('a stored series has no mark and no hint', async () => {
+    renderTab();
+    const totals = await screen.findByTestId('trace-totals');
+    expect(totals.textContent).not.toContain('~');
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+});
