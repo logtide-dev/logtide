@@ -94,13 +94,13 @@ Every delivery body is a JSON object with a top-level envelope. The `data` field
 | `threshold` | yes | `number` | Configured threshold value. |
 | `time_window` | yes | `number` | Evaluation window in minutes. |
 | `baseline_metadata` | yes | `object \| null` | Non-null for anomaly/rate-of-change detections. Contains `baseline_value`, `current_value`, `deviation_ratio`, `baseline_type`, and `evaluation_time`. |
-| `link` | yes | `string` | Incident page when an incident exists, otherwise the alerts page. |
+| `link` | yes | `string` | Incident page when an incident exists, otherwise the alerts page. On span alert rules: the Analyze tab of the traces page with the filters of the rule and the evaluated window (`incident_id` still names the incident). |
 | `alert_rule_id` | no | `string (UUID)` | Alert rule id. Present on alert rule notifications since 1.6; absent on Sigma detections and older payloads. |
 | `renotify` | no | `boolean` | `true` when this is a repeat notification for a rule that is still firing (`renotify_minutes`), `false` on the first notification of an episode. |
 | `firing_since` | no | `string (ISO 8601)` | When the current firing episode started. Stays the same across re-notifications of one episode. |
 | `incident_id` | no | `string (UUID) \| null` | Incident opened or updated for this alert episode, or `null` when none could be opened. |
-| `alert_type` | no | `string` | `metric` on metric alert rules (1.8); absent on log rules. |
-| `metric` | no | `object` | Metric alert rules only: the alert instance, see below. |
+| `alert_type` | no | `string` | `metric` on metric alert rules (1.8), `span` on span alert rules (1.9); absent on log rules. |
+| `metric` | no | `object` | Metric and span alert rules only: the alert instance, see below. |
 
 **`alert.resolved`**
 
@@ -108,7 +108,7 @@ Every delivery body is a JSON object with a top-level envelope. The `data` field
 | --- | --- | --- | --- |
 | `alert_rule_id` | yes | `string (UUID)` | Alert rule id. |
 | `alert_name` | yes | `string` | Name of the alert rule. |
-| `alert_type` | yes | `string` | `threshold`, `rate_of_change` or `metric`. |
+| `alert_type` | yes | `string` | `threshold`, `rate_of_change`, `metric` or `span`. |
 | `title` | yes | `string` | Short notification title. |
 | `message` | yes | `string` | Human-readable summary. |
 | `log_count` | yes | `number` | Matching log events in the window at the evaluation that resolved the rule (current hourly rate for rate-of-change rules). |
@@ -118,8 +118,8 @@ Every delivery body is a JSON object with a top-level envelope. The `data` field
 | `resolved_at` | yes | `string (ISO 8601)` | When the rule was evaluated back to OK. |
 | `duration_seconds` | yes | `number` | Whole seconds between `firing_since` and `resolved_at`. |
 | `incident_id` | yes | `string (UUID) \| null` | Incident resolved together with the alert, or `null`. |
-| `link` | yes | `string` | Incident page when an incident exists, otherwise the alerts page. |
-| `metric` | no | `object` | Metric alert rules only: the alert instance that resolved, see below. |
+| `link` | yes | `string` | Incident page when an incident exists, otherwise the alerts page. On span alert rules: the Analyze tab of the traces page with the filters of the rule and the evaluated window (`incident_id` still names the incident). |
+| `metric` | no | `object` | Metric and span alert rules only: the alert instance that resolved, see below. |
 
 **Metric alert instance (`data.metric`)**
 
@@ -138,6 +138,29 @@ Metric alert rules watch one query or formula of a metrics query. When the query
 | `labels` | `object` | Group labels (`{"host.name": "web-1"}`), `{}` when ungrouped. |
 | `group_key` | `string` | Stable instance key, `""` when ungrouped. |
 | `reason` | `string` | `alert.resolved` only: `recovered` (back on the good side, or the rule was disabled or deleted) or `no_data` (resolved because the group had no data for 10 checks and 60 minutes). Absent on `alert.triggered`. |
+
+**Span alert instance (`data.metric` with `alert_type` `span`)**
+
+Span alert rules watch one measure of the spans of one project. They use the same `data.metric` object and the same per-group lifecycle as metric rules, with these differences:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `query_id` | `string` | The measure: `count`, `throughput`, `errorRate`, `avgMs`, `p50Ms`, `p95Ms` or `p99Ms`. |
+| `source` | `string` | The measure in words, e.g. `p95 duration`. |
+| `threshold`, `value` | `number` | In `unit`. Error rates are percent (0 to 100). The value covers the whole window, it is not an average of buckets. |
+| `unit` | `string` | `spans`, `spans/min`, `%` or `ms`. |
+| `labels` | `object` | Keyed by group-by dimension (`service`, `operation`, `kind`, `status`, `attr:<key>`). A missing value reads `(not set)`. |
+| `group_key` | `string` | JSON list of the group values, with `null` for a missing one: `["api"]`, `[]` when ungrouped. |
+| `span.measure` | `string` | Same as `query_id`. |
+| `span.stored` | `number` | Stored spans behind the value. |
+| `span.estimated` | `boolean` | `true` when some of those spans were sampled, so counts, rates and averages are estimates. |
+| `span.groups_capped` | `boolean` | `true` when more groups exist than the 50 the rule evaluates. |
+| `span.window_from`, `span.window_to` | `string (ISO 8601)` | Evaluated window, end excluded. It ends one minute before the check, because spans are stored when they end. |
+| `span.analyze_query` | `string` | Query string of the Analyze tab for that window, also used in `data.link`. |
+
+No traffic counts as `0` for `count` and `throughput`, so a `below` rule fires when traffic stops and an `above` rule resolves. For the other measures a group with fewer stored spans than the rule's minimum has no value and follows the no-data handling described above. When a rule is disabled or deleted while firing, `span` describes the window of the last notification.
+
+Group labels come from your telemetry (operation names, attribute values): treat them as untrusted text. Slack, Discord, Teams, email and PagerDuty messages carry them on one line, cut at 200 characters per value, with markup escaped and markdown links disabled. `labels` and `group_key` in the JSON body are unchanged.
 
 **`incident.created`**
 

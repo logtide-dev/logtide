@@ -1,7 +1,14 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
-import type { LogLevel, MetadataFilter, MetricAlertConfig, SpanAlertConfig } from '@logtide/shared';
-import { METRIC_ALERT_WINDOW_MINUTES, SPAN_ALERT_MEASURE_LABELS, spanAlertUnit } from '@logtide/shared';
+import type {
+  LogLevel,
+  MetadataFilter,
+  MetricAlertConfig,
+  MetricAlertInstancePayload,
+  SpanAlertConfig,
+  SpanAlertInstanceContext,
+} from '@logtide/shared';
+import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
 import type {
   AlertRulesTable,
   AlertType,
@@ -34,6 +41,7 @@ import {
   usesInstances,
   type MetricInstanceRow,
 } from './metric-evaluator.js';
+import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -570,8 +578,9 @@ export class AlertsService {
         const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
         // A span rule has no query to describe: the watched item is its measure.
         const window = spanConfig
-          ? { queryId: spanConfig.measure, source: SPAN_ALERT_MEASURE_LABELS[spanConfig.measure], unit: spanAlertUnit(spanConfig.measure) }
+          ? spanAlertSource(spanConfig)
           : metricWindowFromConfig(rule.metric_config as MetricAlertConfig);
+        const spanContexts = spanConfig ? await this.lastSpanContexts(rule, notified) : null;
         const results: AlertEvaluationResult[] = notified.map((i) => ({
           kind: 'resolved',
           rule_id: rule.id,
@@ -586,7 +595,20 @@ export class AlertsService {
           resolved_at: now.toISOString(),
           incident_id: incidentId,
           ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
-          metric: metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),
+          metric: {
+            ...metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),
+            ...(spanConfig && rule.project_id
+              ? {
+                  span:
+                    spanContexts?.get(i.group_key) ??
+                    spanInstanceContext(spanConfig, rule.project_id, i.last_notified_at ?? now, {
+                      stored: 0,
+                      estimated: false,
+                      groupsCapped: false,
+                    }),
+                }
+              : {}),
+          },
         }));
         const { createQueue } = await import('../../queue/connection.js');
         const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
@@ -595,6 +617,33 @@ export class AlertsService {
     } catch (error) {
       console.error(`[Alerts] Failed to queue the resolve of metric rule ${rule.id}:`, error);
     }
+  }
+
+  /**
+   * Span context of the last notification of every given instance (the window
+   * that breached), from the rule's history. No query runs on disable or delete.
+   */
+  private async lastSpanContexts(
+    rule: { id: string; organization_id: string },
+    instances: MetricInstanceRow[]
+  ): Promise<Map<string, SpanAlertInstanceContext>> {
+    const rows = await db
+      .selectFrom('alert_history')
+      .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
+      .select('alert_history.metric_metadata')
+      .distinctOn(sql`alert_history.metric_metadata->>'group_key'`)
+      .where('alert_history.rule_id', '=', rule.id)
+      .where('alert_rules.organization_id', '=', rule.organization_id)
+      .where(sql<string>`alert_history.metric_metadata->>'group_key'`, 'in', instances.map((i) => i.group_key))
+      .orderBy(sql`alert_history.metric_metadata->>'group_key'`)
+      .orderBy('alert_history.triggered_at', 'desc')
+      .execute();
+    const contexts = new Map<string, SpanAlertInstanceContext>();
+    for (const row of rows) {
+      const metric = row.metric_metadata as MetricAlertInstancePayload | null;
+      if (metric?.span) contexts.set(metric.group_key, metric.span);
+    }
+    return contexts;
   }
 
   /**

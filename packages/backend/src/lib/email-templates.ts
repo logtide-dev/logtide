@@ -173,7 +173,7 @@ export interface MetricAlertEmailData {
   value: string;
   threshold: string;
   condition: 'above' | 'below';
-  /** "5 minutes" */
+  /** "averaged over the last 5 minutes", "over the last 5 minutes" for spans. */
   window: string;
   /** "host.name=web-1" or '' when ungrouped. */
   labels: string;
@@ -187,7 +187,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
   const rows = [
     { key: 'metric', value: data.source },
     { key: 'condition', value: `${data.condition} ${data.threshold}` },
-    { key: 'window', value: data.window },
+    { key: 'window', value: data.window.replace(/^(averaged )?over the /, '') },
     ...(data.labels ? [{ key: 'group', value: data.labels }] : []),
   ];
 
@@ -198,7 +198,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
     body:
       ui.pill('Alert triggered', 'error') +
       ui.title(data.ruleName) +
-      ui.bigNumber(data.value, `${data.source}, averaged over the last ${data.window}`, 'error') +
+      ui.bigNumber(data.value, `${data.source}, ${data.window}`, 'error') +
       ui.logBlock(rows) +
       ui.button('View alert', data.link),
     footer: { kind: 'notifications' },
@@ -208,7 +208,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
 Alert triggered: ${data.ruleName}
 ${'='.repeat(50)}
 
-${data.source} is ${data.value} averaged over the last ${data.window}, ${data.condition} the threshold of ${data.threshold}.
+${data.source} is ${data.value} ${data.window}, ${data.condition} the threshold of ${data.threshold}.
 
 Details
 -------

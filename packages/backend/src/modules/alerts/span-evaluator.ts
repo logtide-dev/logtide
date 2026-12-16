@@ -1,18 +1,24 @@
+import type { Selectable, Transaction } from 'kysely';
 import {
   METRIC_ALERT_MAX_GROUPS,
   METRIC_ALERT_WINDOW_MINUTES,
   SPAN_ALERT_DELAY_MINUTES,
   SPAN_ALERT_MEASURE_LABELS,
+  spanAlertAnalyzeQuery,
   spanAlertUnit,
   type MetricAlertWindow,
   type SpanAlertConfig,
+  type SpanAlertInstanceContext,
   type SpanAlertMeasure,
 } from '@logtide/shared';
 import type { SpanAggregateGroup, SpanAggregateOrderBy, SpanAggregateParams } from '@logtide/reservoir';
 import { db } from '../../database/connection.js';
+import type { AlertRulesTable, Database } from '../../database/types.js';
 import { reservoir } from '../../database/reservoir.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { parseGroupByParams } from '../traces/span-params.js';
+import { evaluateInstances, loadInstances, metricInstancePayload } from './metric-evaluator.js';
+import type { AlertEvaluationResult } from './types.js';
 
 /**
  * Span alert rules (alert_type 'span', 1.9): the value source. The per-group
@@ -290,4 +296,91 @@ export async function computeSpanWindow(
     stored: list.reduce((sum, g) => sum + g.stored, 0),
     projectLive: true,
   };
+}
+
+/** Span part of an instance payload for the window evaluated at `now`. */
+export function spanInstanceContext(
+  config: SpanAlertConfig,
+  projectId: string,
+  now: Date,
+  sample: { stored: number; estimated: boolean; groupsCapped: boolean }
+): SpanAlertInstanceContext {
+  const { from, end } = spanAlertWindowRange(config.window, now);
+  return {
+    measure: config.measure,
+    stored: sample.stored,
+    estimated: sample.estimated,
+    groups_capped: sample.groupsCapped,
+    window_from: from.toISOString(),
+    window_to: end.toISOString(),
+    analyze_query: spanAlertAnalyzeQuery(config, projectId, { from, to: end }),
+  };
+}
+
+/** The watched item of a span rule: its measure. */
+export function spanAlertSource(config: SpanAlertConfig): { queryId: string; source: string; unit: string } {
+  return {
+    queryId: config.measure,
+    source: SPAN_ALERT_MEASURE_LABELS[config.measure],
+    unit: spanAlertUnit(config.measure),
+  };
+}
+
+/**
+ * Whether the project of a rule is live. The share lock makes a running
+ * deletion and the caller's transaction wait for each other.
+ */
+export async function lockLiveProject(
+  trx: Transaction<Database>,
+  rule: { organization_id: string; project_id: string | null }
+): Promise<boolean> {
+  if (!rule.project_id) return false;
+  const row = await trx
+    .selectFrom('projects')
+    .select('id')
+    .where('id', '=', rule.project_id)
+    .where('organization_id', '=', rule.organization_id)
+    .where('deleted_at', 'is', null)
+    .forShare()
+    .executeTakeFirst();
+  return row !== undefined;
+}
+
+/**
+ * Evaluate one span rule at `now` and apply the instance lifecycle. Throws
+ * when the span query fails, with every state untouched. A rule whose project
+ * was already deleted has no data; one whose project is deleted while the
+ * query runs applies nothing.
+ */
+export async function evaluateSpanRule(
+  rule: Selectable<AlertRulesTable>,
+  now: Date
+): Promise<AlertEvaluationResult[]> {
+  const config = rule.span_config as SpanAlertConfig | null;
+  const projectId = rule.project_id;
+  if (!config || !projectId) throw new Error('Span rule without span_config or project');
+
+  const instances = await loadInstances(db, rule);
+  const window = await computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now);
+  const byKey = new Map(window.groups.map((g) => [g.groupKey, g]));
+  const source = spanAlertSource(config);
+
+  return evaluateInstances(
+    rule,
+    config,
+    window,
+    now,
+    (instance, reason) => {
+      const group = byKey.get(instance.groupKey);
+      return {
+        ...metricInstancePayload(config, source, instance, reason),
+        span: spanInstanceContext(config, projectId, now, {
+          stored: group?.stored ?? 0,
+          estimated: group?.estimated ?? false,
+          groupsCapped: window.groupsCapped,
+        }),
+      };
+    },
+    window.projectLive ? (trx) => lockLiveProject(trx, rule) : undefined
+  );
 }
