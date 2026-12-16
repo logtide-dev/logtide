@@ -107,7 +107,8 @@ let lastDecision: SpanDecision | null = null;
 
 /**
  * keep = randomness >= rateToThreshold(percent); weight = max(100 / percent,
- * 2^56 / (2^56 - th)) (th null counts as 1). Only the project threshold
+ * 2^56 / (2^56 - th)) (th null counts as 1, and so does a th above the randomness
+ * of the span: no sampler with that threshold kept it). Only the project threshold
  * decides keep, so spans of one trace never split on differing th. The result
  * of the previous call is returned again for the same inputs (spans of a
  * trace arrive together); treat it as read only.
@@ -124,8 +125,9 @@ export function decideSpan(span: { traceId: string; traceState?: string }, perce
 
   const threshold = rateToThreshold(percent);
   const { th, rv } = parseTraceState(span.traceState);
-  const keep = traceRandomness(span.traceId, rv) >= threshold;
-  const upstream = th === null ? 1 : SPACE_NUMBER / Number(SPACE - th);
+  const randomness = traceRandomness(span.traceId, rv);
+  const keep = randomness >= threshold;
+  const upstream = th === null || randomness < th ? 1 : SPACE_NUMBER / Number(SPACE - th);
   const decision: SpanDecision = { keep, weight: Math.max(100 / percent, upstream) };
 
   lastTraceId = span.traceId;

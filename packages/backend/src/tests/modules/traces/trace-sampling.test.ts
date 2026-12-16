@@ -133,6 +133,16 @@ describe('trace sampling decision', () => {
     }
   });
 
+  it('TS10 a threshold the span could not have passed is not believed', () => {
+    const w = (tail: string, traceState: string) => decideSpan({ traceId: id(tail), traceState }, 100).weight;
+    expect(w('fffffffffffffe', 'ot=th:ffffffffffffff')).toBe(1);
+    expect(w('7fffffffffffff', 'ot=th:8')).toBe(1);
+    expect(w('80000000000000', 'ot=th:8')).toBe(2);
+    // The randomness the sender declares decides, as for keep.
+    expect(w('ffffffffffffff', 'ot=th:8;rv:00000000000000')).toBe(1);
+    expect(w('00000000000000', 'ot=th:8;rv:90000000000000')).toBe(2);
+  });
+
   it('weight without upstream threshold is 100 / percent', () => {
     expect(decideSpan({ traceId: id('ffffffffffffff') }, 25).weight).toBe(4);
     expect(decideSpan({ traceId: id('ffffffffffffff') }, 100).weight).toBe(1);
