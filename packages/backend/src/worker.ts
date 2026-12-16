@@ -6,7 +6,7 @@ import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend }
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
-import { enqueueAlertNotifications } from './queue/jobs/alert-evaluation.js';
+import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -404,79 +404,41 @@ receiverEventsWorker.on('failed', (job, err) => {
   }
 });
 
-// Lock to prevent overlapping alert checks (race condition protection)
-let isCheckingAlerts = false;
-
-// Schedule alert checking every minute
-async function checkAlerts() {
-  await context.runAsSystem('cron:check-alerts', async () => {
-    // CRITICAL: Skip if already checking (prevent race condition)
-    if (isCheckingAlerts) {
-      console.warn('Alert check already in progress, skipping...');
-      return;
-    }
-
-    isCheckingAlerts = true;
-    const checkStartTime = Date.now();
-
+// Log and metric alert rules, every minute. singleFlight skips a run while the
+// previous one is still going (race condition protection).
+const checkAlerts = singleFlight('Alert check', () =>
+  context.runAsSystem('cron:check-alerts', async () => {
+    const startedAt = Date.now();
     try {
-
-      const triggeredAlerts = await alertsService.checkAlertRules();
-      const checkDuration = Date.now() - checkStartTime;
-
-      if (triggeredAlerts.length > 0) {
-        const byKind = { triggered: 0, renotify: 0, resolved: 0 };
-        for (const alert of triggeredAlerts) byKind[alert.kind]++;
-
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog('warn', `${triggeredAlerts.length} alert notification(s): ${byKind.triggered} triggered, ${byKind.renotify} renotify, ${byKind.resolved} resolved`, {
-            alertCount: triggeredAlerts.length,
-            triggeredCount: byKind.triggered,
-            renotifyCount: byKind.renotify,
-            resolvedCount: byKind.resolved,
-            alertRuleIds: triggeredAlerts.map((a) => a.rule_id),
-            checkDuration_ms: checkDuration,
-          });
-        }
-
-        // Add notification jobs to queue (one key per notification, see alert-evaluation.ts)
-        const { createQueue } = await import('./queue/connection.js');
-        const notificationQueue = createQueue<AlertNotificationJobData>('alert-notifications');
-        const queued = await enqueueAlertNotifications(triggeredAlerts, notificationQueue);
-
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog(queued === triggeredAlerts.length ? 'info' : 'error', `${queued} of ${triggeredAlerts.length} alert notification(s) queued`, {
-            queuedCount: queued,
-            alertCount: triggeredAlerts.length,
-          });
-        }
-      } else {
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog('debug', `Alert check completed, no alerts triggered`, {
-            checkDuration_ms: checkDuration,
-          });
-        }
-      }
+      await queueAlertResults(await alertsService.checkAlertRules(), Date.now() - startedAt);
     } catch (error) {
-      console.error('Error checking alerts:', error);
-
-      if (isInternalLoggingEnabled()) {
-        hub.captureLog('error', `Failed to check alert rules: ${(error as Error).message}`, {
-          error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : { message: String(error) },
-        });
-      }
-    } finally {
-      // CRITICAL: Always release lock
-      isCheckingAlerts = false;
+      logAlertCheckFailure(error);
     }
-  });
-}
+  })
+);
 
-// Run alert check every minute
 setInterval(checkAlerts, 60000);
 
 // Run immediately on start
 checkAlerts();
+
+// Span alert rules, on a timer of their own: a slow span query never delays
+// the rules above. Notifications are queued rule by rule.
+const checkSpanAlerts = singleFlight('Span alert check', () =>
+  context.runAsSystem('cron:check-span-alerts', async () => {
+    const startedAt = Date.now();
+    try {
+      await alertsService.checkSpanAlertRules({
+        deliver: (results) => queueAlertResults(results, Date.now() - startedAt),
+      });
+    } catch (error) {
+      logAlertCheckFailure(error);
+    }
+  })
+);
+
+setInterval(checkSpanAlerts, 60000);
+checkSpanAlerts();
 
 // Lock to prevent overlapping auto-grouping (race condition protection)
 let isAutoGrouping = false;

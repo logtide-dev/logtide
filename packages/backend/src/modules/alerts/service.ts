@@ -41,11 +41,13 @@ import {
   usesInstances,
   type MetricInstanceRow,
 } from './metric-evaluator.js';
+import { hookAllowsEvaluation } from './evaluation-hook.js';
+import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import { hooks, HookRejectionError } from '../../hooks/index.js';
+import { hooks } from '../../hooks/index.js';
 
 // Preview types
 export type { LogLevel } from '@logtide/shared';
@@ -692,7 +694,7 @@ export class AlertsService {
   }
 
   /**
-   * Evaluate every enabled rule once and apply the lifecycle state machine
+   * Evaluate every enabled log and metric rule once and apply the lifecycle state machine
    * (`lifecycle.ts`). Returns the notifications to enqueue: `triggered` and
    * `renotify` (one alert_history row each) and `resolved`. Steady firing,
    * snoozed transitions and lost compare-and-sets return nothing.
@@ -713,6 +715,8 @@ export class AlertsService {
       .selectFrom('alert_rules')
       .selectAll()
       .where('enabled', '=', true)
+      // Span rules have their own pass (checkSpanAlertRules).
+      .where('alert_type', '!=', 'span')
       .execute();
 
     if (rules.length === 0) {
@@ -740,28 +744,7 @@ export class AlertsService {
     const evaluated: Array<{ id: string; organization_id: string }> = [];
 
     for (const rule of rules) {
-      // Span rules are evaluated by their own pass (never as a log rule): skipped
-      // here without a hook call and without a last_evaluated_at.
-      if (rule.alert_type === 'span') continue;
-
-      // Lifecycle hook (#216): rejection (or a broken hook) skips THIS rule
-      // and the batch continues - a hook must never kill the whole cron run.
-      if (hooks.hasHandlers('beforeAlertEvaluation')) {
-        try {
-          await hooks.run('beforeAlertEvaluation', {
-            organizationId: rule.organization_id,
-            ruleId: rule.id,
-            ruleType: rule.alert_type,
-          });
-        } catch (err) {
-          if (err instanceof HookRejectionError) {
-            console.log(`[Alerts] Rule ${rule.id} skipped by hook: ${err.code}`);
-          } else {
-            console.error(`[Alerts] Rule ${rule.id} skipped, hook failed:`, err);
-          }
-          continue;
-        }
-      }
+      if (!(await hookAllowsEvaluation(rule))) continue;
 
       try {
         if (rule.alert_type === 'metric') {
@@ -780,6 +763,16 @@ export class AlertsService {
     await this.markEvaluated(evaluated, now);
 
     return results;
+  }
+
+  /**
+   * Evaluate every enabled span rule once (see span-pass.ts). A run that finds
+   * another worker's pass in progress evaluates nothing.
+   */
+  async checkSpanAlertRules(
+    options: { now?: Date; deliver?: DeliverAlertResults } = {}
+  ): Promise<AlertEvaluationResult[]> {
+    return runSpanAlertPass({ now: options.now ?? new Date(), deliver: options.deliver });
   }
 
   /**

@@ -78,7 +78,7 @@ export interface BeforeQueryContext {
 export interface BeforeAlertEvaluationContext {
   readonly organizationId: string;
   readonly ruleId: string;
-  readonly ruleType: 'threshold' | 'rate_of_change';
+  readonly ruleType: 'threshold' | 'rate_of_change' | 'metric' | 'span';
 }
 ```
 
