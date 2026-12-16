@@ -1,10 +1,12 @@
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
-import { recordSpanIngestion, metering } from '../metering/index.js';
+import { recordSpanIngestion, recordSpansSampledOut, metering } from '../metering/index.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { createSkewTracker } from '../ingestion/skew.js';
-import type { TransformedSpan, AggregatedTrace } from '../otlp/trace-transformer.js';
+import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
+import { decideSpan } from './trace-sampling.js';
+import { estimatedFlag, isEstimated } from './estimated.js';
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
@@ -59,11 +61,15 @@ export interface OperationRow {
   p95Ms: number;
   p99Ms: number;
   throughputPerMin: number;
+  /** Present when the counts and rates include sampled spans. */
+  estimated?: true;
 }
 
 export interface LatencyHistogramData {
   bounds: number[];
   counts: number[];
+  /** Present when the counts include sampled spans. */
+  estimated?: true;
 }
 
 /**
@@ -98,6 +104,38 @@ export interface IngestSpansOutcome {
   stored: number;
   /** Spans dropped before storage because PII masking failed (fail-closed). */
   maskingDropped: number;
+  /** Spans left out by the trace sampling rate: accepted, not rejected. */
+  sampledOut: number;
+}
+
+export interface IngestSpansOptions {
+  /** Percent of the traces to store (the project setting), 100 when left out. */
+  traceSampleRate?: number;
+  /**
+   * Runs once, after sampling, when at least one span is going to be stored;
+   * a throw stops the request before anything is masked, stored or counted.
+   */
+  beforeStore?: () => Promise<void>;
+}
+
+/**
+ * Applies the sampling rate: the spans to store with the weight of each, null
+ * when every span counts as one. A request at 100 percent without upstream
+ * sampling (no `ot` tracestate entry) gets its own array back.
+ */
+function sampleSpans(spans: TransformedSpan[], percent: number): { kept: TransformedSpan[]; weights: number[] | null } {
+  if (percent === 100 && !spans.some((s) => s.trace_state !== undefined && s.trace_state.includes('ot='))) {
+    return { kept: spans, weights: null };
+  }
+  const kept: TransformedSpan[] = [];
+  const weights: number[] = [];
+  for (const span of spans) {
+    const decision = decideSpan({ traceId: span.trace_id, traceState: span.trace_state }, percent);
+    if (!decision.keep) continue;
+    kept.push(span);
+    weights.push(decision.weight);
+  }
+  return { kept, weights };
 }
 
 export interface TraceListResult {
@@ -145,6 +183,7 @@ export interface ServiceHealthStats {
   error_rate: number;
   avg_latency_ms: number;
   p95_latency_ms: number | null;
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyNode {
@@ -155,6 +194,8 @@ export interface EnrichedServiceDependencyNode {
   avgLatencyMs: number;
   p95LatencyMs: number | null;
   totalCalls: number;
+  /** Present when the calls and error rate include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyEdge {
@@ -162,6 +203,8 @@ export interface EnrichedServiceDependencyEdge {
   target: string;
   callCount: number;
   type: 'span' | 'log_correlation';
+  /** Present when the calls include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencies {
@@ -180,11 +223,24 @@ export class TracesService {
     spans: TransformedSpan[],
     traces: Map<string, AggregatedTrace>,
     projectId: string,
-    organizationId: string
+    organizationId: string,
+    options: IngestSpansOptions = {}
   ): Promise<IngestSpansOutcome> {
-    if (spans.length === 0) return { stored: 0, maskingDropped: 0 };
+    if (spans.length === 0) return { stored: 0, maskingDropped: 0, sampledOut: 0 };
 
-    const reservoirSpans: ReservoirSpanRecord[] = spans.map((span) => ({
+    // Sampling comes first: a span it drops costs no masking, quota or
+    // metering and is in no trace summary, which are rebuilt without it.
+    const { kept, weights } = sampleSpans(spans, options.traceSampleRate ?? 100);
+    const sampledOut = spans.length - kept.length;
+    if (kept.length === 0) {
+      recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+      return { stored: 0, maskingDropped: 0, sampledOut };
+    }
+    const keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
+
+    await options.beforeStore?.();
+
+    const reservoirSpans: ReservoirSpanRecord[] = kept.map((span) => ({
       time: new Date(span.start_time),
       spanId: span.span_id,
       traceId: span.trace_id,
@@ -206,6 +262,11 @@ export class TracesService {
       scopeName: span.scope_name || undefined,
       scopeVersion: span.scope_version || undefined,
     }));
+    if (weights) {
+      for (let i = 0; i < weights.length; i++) {
+        if (weights[i] > 1) reservoirSpans[i].sampleWeight = weights[i];
+      }
+    }
 
     // PII masking (fail-closed): mask span attributes in place and drop any
     // span whose masking fails, so unmasked attributes (request/response bodies,
@@ -264,13 +325,14 @@ export class TracesService {
     if (organizationId) {
       recordSpanIngestion({ spanCount: result.ingested, organizationId, projectId, spans: spansToStore });
     }
+    recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
 
     // One write for every trace summary of the request (issue #309): the
     // engines merge partial summaries, so this is correct whichever request
     // carries the root span and whether or not the spans above are still in
     // the async buffer.
     await reservoir.upsertTraces(
-      [...traces.values()].map((trace) => ({
+      [...keptTraces.values()].map((trace) => ({
         traceId: trace.trace_id,
         organizationId,
         projectId,
@@ -288,7 +350,7 @@ export class TracesService {
     // Mark the project as having traces (debounced, fire-and-forget)
     projectsService.markHasData(projectId, 'traces').catch(() => {});
 
-    return { stored: result.ingested, maskingDropped: failedIdx.length };
+    return { stored: result.ingested, maskingDropped: failedIdx.length, sampledOut };
   }
 
   async listTraces(query: TraceListQuery): Promise<TraceListResult> {
@@ -400,6 +462,7 @@ export class TracesService {
         p95Ms: s.p95Ms,
         p99Ms: s.p99Ms,
         throughputPerMin: windowMinutes > 0 ? s.count / windowMinutes : 0,
+        ...estimatedFlag(isEstimated(s)),
       }))
       .sort((a, b) => b.p95Ms - a.p95Ms);
   }
@@ -420,7 +483,7 @@ export class TracesService {
       from,
       to,
     });
-    return { bounds: result.bounds, counts: result.counts };
+    return { bounds: result.bounds, counts: result.counts, ...estimatedFlag(isEstimated(result)) };
   }
 
   /**
@@ -515,6 +578,8 @@ export class TracesService {
 
     // Merge nodes: start from span-based, add log-only services
     const nodeMap = new Map<string, EnrichedServiceDependencyNode>();
+    // The calls of a node are the sum of its edges.
+    const estimatedByEdge = new Set(spanDeps.edges.filter(isEstimated).flatMap((e) => [e.source, e.target]));
 
     for (const node of spanDeps.nodes) {
       const health = healthMap.get(node.name);
@@ -526,6 +591,7 @@ export class TracesService {
         avgLatencyMs: health?.avg_latency_ms ?? 0,
         p95LatencyMs: health?.p95_latency_ms ?? null,
         totalCalls: health?.total_calls ?? node.callCount,
+        ...estimatedFlag(estimatedByEdge.has(node.name) || health?.estimated === true),
       });
     }
 
@@ -542,6 +608,7 @@ export class TracesService {
             avgLatencyMs: health?.avg_latency_ms ?? 0,
             p95LatencyMs: health?.p95_latency_ms ?? null,
             totalCalls: health?.total_calls ?? 0,
+            ...estimatedFlag(health?.estimated === true),
           });
         }
       }
@@ -557,6 +624,7 @@ export class TracesService {
         target: edge.target,
         callCount: edge.callCount,
         type: 'span',
+        ...estimatedFlag(isEstimated(edge)),
       });
     }
 
@@ -596,6 +664,7 @@ export class TracesService {
       error_rate: s.totalCalls > 0 ? s.totalErrors / s.totalCalls : 0,
       avg_latency_ms: s.avgLatencyMs,
       p95_latency_ms: s.p95LatencyMs,
+      ...estimatedFlag(isEstimated(s)),
     }));
   }
 

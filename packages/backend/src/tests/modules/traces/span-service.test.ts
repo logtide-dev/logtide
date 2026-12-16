@@ -31,7 +31,7 @@ describe('spansService', () => {
       groups: [
         {
           values: ['a'], count: 4, errorCount: 1, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 4,
-          series: [{ time: from, count: 4, errorCount: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 }],
+          series: [{ time: from, count: 4, errorCount: 1, stored: 2, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 }],
         },
       ],
       totalGroups: 1,
@@ -44,7 +44,7 @@ describe('spansService', () => {
     expect(withSeries.bucketSeconds).toBe(900);
     expect(withSeries.groups[0].errorRate).toBe(0.25);
     expect(withSeries.groups[0].series).toEqual([
-      { time: '2026-01-01T00:00:00.000Z', count: 4, errorCount: 1, errorRate: 0.25, p50Ms: 1, p95Ms: 2, p99Ms: 3 },
+      { time: '2026-01-01T00:00:00.000Z', count: 4, errorCount: 1, errorRate: 0.25, stored: 2, avgMs: 1, p50Ms: 1, p95Ms: 2, p99Ms: 3 },
     ]);
 
     spy.mockClear();
@@ -77,13 +77,14 @@ describe('spansService', () => {
 
   it('heatmap uses the shared bucket rule', async () => {
     const spy = vi.spyOn(reservoir, 'getSpanHeatmap').mockResolvedValue({
-      bounds: [1], cells: [{ time: from, bucket: 0, count: 2, errorCount: 1 }],
+      bounds: [1], cells: [{ time: from, bucket: 0, count: 2, errorCount: 1 }], estimated: true,
     });
     const res = await spansService.heatmap(scope);
     expect(spy.mock.calls[0][0].bucketSeconds).toBe(900);
     expect(res).toEqual({
       bounds: [1],
       cells: [{ time: '2026-01-01T00:00:00.000Z', bucket: 0, count: 2, errorCount: 1 }],
+      estimated: true,
       bucketSeconds: 900,
     });
   });

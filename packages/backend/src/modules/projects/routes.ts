@@ -18,6 +18,8 @@ import {
   getProjectHealthDetail,
   getProjectSummary,
 } from './stats.js';
+import { getTraceSamplingInfo, setTraceSampleRate } from './trace-sampling.js';
+import { rateToThreshold } from '../traces/trace-sampling.js';
 import { isCheckKey, setMute, updateProjectHealthSettings } from '../project-health/index.js';
 import {
   PROJECT_HEALTH_SILENT_MAX_MINUTES,
@@ -41,6 +43,19 @@ const updateProjectSchema = z.object({
 const projectIdSchema = z.object({
   id: z.string().guid('Invalid project ID format'),
 });
+
+const traceSamplingSchema = z.object(
+  {
+    rate: z.number('Sampling rate must be a number').superRefine((rate, ctx) => {
+      try {
+        rateToThreshold(rate);
+      } catch (error) {
+        ctx.addIssue({ code: 'custom', message: (error as Error).message });
+      }
+    }),
+  },
+  'Sampling rate must be a number',
+);
 
 const orgQuerySchema = z.object({
   organizationId: z.string().guid('organizationId must be a valid uuid'),
@@ -257,6 +272,37 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       silentMinutes: settings.silentMinutes,
       healthChannelIds: settings.healthChannelIds,
     });
+  });
+
+  // Trace sampling rate: every member reads it, owners and admins change it.
+  fastify.get('/:id/trace-sampling', async (request: any, reply) => {
+    const project = await readableProject(request, reply);
+    if (!project) return;
+    return reply.send(await getTraceSamplingInfo(project.organizationId, project.id, project.traceSampleRate ?? 100));
+  });
+
+  fastify.put('/:id/trace-sampling', async (request: any, reply) => {
+    const body = traceSamplingSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.status(400).send({ error: body.error.issues[0].message });
+    }
+    const project = await adminProject(request, reply);
+    if (!project) return;
+    const change = project.deletedAt
+      ? null
+      : await setTraceSampleRate(project.organizationId, project.id, body.data.rate);
+    if (!change) {
+      return reply.status(409).send({ error: 'Cannot update a deleted project' });
+    }
+    if (change.from !== change.to) {
+      await auditLogService.record({
+        action: 'project.trace_sampling_changed',
+        target: { type: 'project', id: project.id },
+        organizationId: project.organizationId,
+        metadata: { from: change.from, to: change.to },
+      });
+    }
+    return reply.send(await getTraceSamplingInfo(project.organizationId, project.id, change.to));
   });
 
   // First signal received by a project (any signal type)

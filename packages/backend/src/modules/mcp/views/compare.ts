@@ -1,3 +1,4 @@
+import { estimatedFlag } from '../../traces/estimated.js';
 import type { OperationRow } from '../../traces/service.js';
 
 /** Rows compare_periods returns. */
@@ -19,6 +20,8 @@ export interface CompareRow {
   errorRate: Delta;
   p50Ms: Delta;
   p95Ms: Delta;
+  /** Present when the counts of either window include sampled spans. */
+  estimated?: true;
 }
 
 export interface CompareWindow {
@@ -66,6 +69,7 @@ export function comparePeriods(
       errorRate: delta(b?.errorRate, c?.errorRate),
       p50Ms: delta(b?.p50Ms, c?.p50Ms),
       p95Ms: delta(b?.p95Ms, c?.p95Ms),
+      ...estimatedFlag(c?.estimated === true || b?.estimated === true),
     };
     return { row, weight: Math.max(c?.count ?? 0, b?.count ?? 0) };
   });

@@ -42,6 +42,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { sql } from 'kysely';
 import { parseGeoPlace } from '../log-pipeline/geo-place.js';
 import { COUNTRY_CENTROIDS } from './geo-centroids.js';
+import { isEstimated } from '../traces/estimated.js';
 import {
   GEO_IP_SAMPLE_LIMIT,
   IP_FIELD_PATTERN,
@@ -168,6 +169,8 @@ export interface TraceLatencyData {
     errorRate: number;
   }>;
   serviceName: string | null;
+  /** Whether the counts and rates include sampled spans. */
+  estimated: boolean;
 }
 
 export interface TraceVolumePanelData {
@@ -176,6 +179,8 @@ export interface TraceVolumePanelData {
     total: number;
     errors: number;
   }>;
+  /** Whether the counts include sampled spans. */
+  estimated: boolean;
   serviceName: string | null;
   timeRange: string;
   bucket: 'hour' | 'day';
@@ -892,7 +897,7 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
       : await resolveProjectIdsForOrg(ctx.organizationId);
 
     if (projectIds.length === 0) {
-      return { series: [], serviceName: config.serviceName };
+      return { series: [], serviceName: config.serviceName, estimated: false };
     }
 
     const now = new Date();
@@ -912,6 +917,7 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
 
     return {
       serviceName: config.serviceName,
+      estimated: rows.some(isEstimated),
       series: rows.map((r) => ({
         time: r.time.toISOString(),
         p50: r.p50,
@@ -937,6 +943,7 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
     if (projectIds.length === 0) {
       return {
         series: [],
+        estimated: false,
         serviceName: config.serviceName,
         timeRange: config.timeRange,
         bucket,
@@ -962,6 +969,7 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
         total: r.spanCount,
         errors: r.errorCount,
       })),
+      estimated: rows.some(isEstimated),
       serviceName: config.serviceName,
       timeRange: config.timeRange,
       bucket,

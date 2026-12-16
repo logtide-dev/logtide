@@ -129,6 +129,8 @@ export function viewSpanAggregate(r: SpanAggregateBody) {
     groups: r.groups.map((g) => ({
       values: g.values.map((v) => (v === null ? null : (text(v) as string))),
       count: g.count,
+      stored: g.stored,
+      estimated: g.estimated,
       errorCount: g.errorCount,
       errorRate: g.errorRate,
       avgMs: g.avgMs,
@@ -139,6 +141,7 @@ export function viewSpanAggregate(r: SpanAggregateBody) {
     })),
     totalGroups: r.totalGroups,
     percentiles: r.percentiles,
+    estimated: r.estimated,
   };
 }
 

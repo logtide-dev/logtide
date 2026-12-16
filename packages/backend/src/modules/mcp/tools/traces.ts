@@ -200,7 +200,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
       description:
         'Group spans of one project and measure them: count, error count and rate, average, p50, p95, p99 and total duration in milliseconds. ' +
         'groupBy takes up to 2 of service, operation, kind, status or attr:<attribute key>; spans without the attribute fall in the group with value null. ' +
-        'Without from/to the last 1 hour is used; a range cannot exceed 31 days, and 7 days with an attr: group-by. percentiles says whether p50 to p99 are exact or approximate.',
+        'Without from/to the last 1 hour is used; a range cannot exceed 31 days, and 7 days with an attr: group-by. percentiles says whether p50 to p99 are exact or approximate. ' +
+        'When estimated is true some spans were sampled: count and error count are estimates of the real traffic, stored is how many spans were measured.',
       inputSchema: {
         projectId: projectIdArg,
         groupBy: z
@@ -259,7 +260,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
     {
       description:
         'Find what is slow for a service or an operation (at least one is required), over all its spans, also those called by other services: ' +
-        'its operations with count, error rate and p50, p95, p99 in milliseconds (the 20 with the slowest p95, slowest first), ' +
+        'its operations with count (an estimate when estimated is true, from stored spans), error rate and p50, p95, p99 in milliseconds (the 20 with the slowest p95, slowest first), ' +
         'and up to 5 traces, ranked by their slowest matching span (matchedSpan, picked from the 100 slowest spans) and not by the length of the trace. Without from/to the last 1 hour is used; a range cannot exceed 31 days. Use get_trace on a returned trace_id.',
       inputSchema: {
         projectId: projectIdArg,
@@ -323,7 +324,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
       description:
         'Compare the operations of a project between two windows: count, error rate (a fraction), p50 and p95 in milliseconds, each with baseline, current, absolute and percent change (percent is null without a baseline or when it is 0). ' +
         'The current window defaults to the last 1 hour and the baseline to the window of the same length right before it. Each window is at most 31 days. At most 50 rows, the busiest first. ' +
-        'Only the 200 busiest operations of each window are compared: when truncated is true, an operation missing on one side may just be outside them.',
+        'Only the 200 busiest operations of each window are compared: when truncated is true, an operation missing on one side may just be outside them. ' +
+        'A row with estimated true counts sampled spans: its count and error rate are estimates.',
       inputSchema: {
         projectId: projectIdArg,
         service: z.string().min(1).max(500).optional().describe('Only operations of this service.'),

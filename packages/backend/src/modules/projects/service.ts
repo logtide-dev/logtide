@@ -107,6 +107,7 @@ const PROJECT_COLUMNS = [
   'description',
   'slug',
   'status_page_visibility',
+  'trace_sample_rate',
   'deleted_at',
   'created_at',
   'updated_at',
@@ -119,6 +120,7 @@ function mapProject(p: {
   description: string | null;
   slug: string;
   status_page_visibility: StatusPageVisibility;
+  trace_sample_rate: string;
   deleted_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -130,6 +132,7 @@ function mapProject(p: {
     description: p.description || undefined,
     slug: p.slug,
     statusPageVisibility: p.status_page_visibility,
+    traceSampleRate: Number(p.trace_sample_rate),
     deletedAt: p.deleted_at ? new Date(p.deleted_at) : null,
     createdAt: new Date(p.created_at),
     updatedAt: new Date(p.updated_at),
@@ -301,6 +304,7 @@ export class ProjectsService {
         'projects.description',
         'projects.slug',
         'projects.status_page_visibility',
+        'projects.trace_sample_rate',
         'projects.deleted_at',
         'projects.created_at',
         'projects.updated_at',

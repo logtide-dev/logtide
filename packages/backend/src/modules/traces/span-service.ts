@@ -33,6 +33,9 @@ export interface SpanAggregateSeriesPointBody {
   count: number;
   errorCount: number;
   errorRate: number;
+  /** Spans stored in the bucket, whatever their weight. */
+  stored: number;
+  avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
@@ -47,12 +50,16 @@ export interface SpanAggregateBody {
   groups: SpanAggregateGroupBody[];
   totalGroups: number;
   percentiles: 'exact' | 'approximate';
+  /** Whether a returned group counts sampled spans: its counts are estimates. */
+  estimated: boolean;
   bucketSeconds: number | null;
 }
 
 export interface SpanHeatmapBody {
   bounds: SpanHeatmap['bounds'];
   cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
+  /** Whether a cell counts sampled spans. */
+  estimated: boolean;
   bucketSeconds: number;
 }
 
@@ -128,6 +135,8 @@ export class SpansService {
                 count: p.count,
                 errorCount: p.errorCount,
                 errorRate: rate(p.errorCount, p.count),
+                stored: p.stored,
+                avgMs: p.avgMs,
                 p50Ms: p.p50Ms,
                 p95Ms: p.p95Ms,
                 p99Ms: p.p99Ms,
@@ -137,6 +146,7 @@ export class SpansService {
       })),
       totalGroups: result.totalGroups,
       percentiles: result.percentiles,
+      estimated: result.estimated,
       bucketSeconds,
     };
   }
@@ -152,6 +162,7 @@ export class SpansService {
         count: c.count,
         errorCount: c.errorCount,
       })),
+      estimated: result.estimated,
       bucketSeconds,
     };
   }

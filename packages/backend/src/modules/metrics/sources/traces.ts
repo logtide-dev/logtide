@@ -5,6 +5,7 @@
 
 import type { MetricSourceKind, SourceTraceBucket, SourceTraceSeries, SpanKind } from '@logtide/shared';
 import { reservoir } from '../../../database/reservoir.js';
+import { estimatedFlag, isEstimated } from '../../traces/estimated.js';
 import type { SourcesContext } from './service.js';
 
 /** A request is an entry span: one per call the source handled. */
@@ -68,5 +69,5 @@ export async function getSourceTraceSeries(
     (acc, b) => ({ requests: acc.requests + b.requests, errors: acc.errors + b.errors }),
     { requests: 0, errors: 0 },
   );
-  return { bucketSeconds, buckets, totals };
+  return { bucketSeconds, buckets, totals, ...estimatedFlag(rows.some(isEstimated)) };
 }
