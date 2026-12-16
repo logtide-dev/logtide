@@ -79,6 +79,7 @@ export const NAV_SECTIONS: NavSection[] = [
           traceView('operations', 'Operations', 'Trace operations', 'g o'),
           traceView('map', 'Service map', 'Service map', 'g v'),
           traceView('analyze', 'Analyze', 'Analyze spans', 'g y'),
+          { id: 'traces-conversations', label: 'Conversations', paletteLabel: 'AI conversations', href: '/dashboard/traces/conversations', shortcut: 'g b' },
         ],
       },
       {
@@ -196,6 +197,11 @@ export function isNavItemActive(item: NavItem, pathname: string, search = ''): b
     (other) => other !== item && matchesActiveQuery(other, pathname, search),
   );
   if (claimed) return false;
+  // A page with an entry of its own does not light up the entry above it too.
+  const ownEntry = flatNavItems().some(
+    (other) => other.href.startsWith(item.href + '/') && (pathname === other.href || pathname.startsWith(other.href + '/')),
+  );
+  if (ownEntry) return false;
   if (item.exact) return pathname === item.href || (item.activePrefixes ?? []).some((p) => pathname.startsWith(p));
   const base = item.activePath ?? item.href;
   return pathname === base || pathname.startsWith(base + '/') || pathname === item.href;

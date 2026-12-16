@@ -145,6 +145,15 @@
 
   let dockWidth = $state(readDockWidth());
 
+  /** The first span that names the conversation this trace is a turn of. */
+  const conversationId = $derived.by(() => {
+    for (const span of spans) {
+      const id = span.attributes?.['gen_ai.conversation.id'];
+      if (typeof id === 'string' && id !== '') return id;
+    }
+    return null;
+  });
+
   // ---- keyboard shortcuts ----
   // Registered in the 'traces' scope. The global `?` opens the shared help
   // modal, which lists these by label and category; Escape is the global
@@ -496,7 +505,7 @@
 
     <!-- shrink-0: inside the peek's flex column it would give up height and cut its own end off. -->
     <div class={embedded ? 'shrink-0 overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
-      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} {conversationId} logsHref={traceLogsUrl(trace, projectId)} />
 
       <!-- With the panel on the right the area reaches the bottom of the window, however few spans the trace has. -->
       <div

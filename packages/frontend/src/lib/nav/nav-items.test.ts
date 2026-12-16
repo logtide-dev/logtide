@@ -27,6 +27,7 @@ describe('nav-items', () => {
       'Operations',
       'Service map',
       'Analyze',
+      'Conversations',
       'Hosts & services',
       'Explore',
       'Catalog',
@@ -130,8 +131,9 @@ describe('nav-items', () => {
     expect(activeIds('/dashboard/traces', '?tab=analyze&gb=service')).toEqual(['traces-analyze']);
     expect(activeIds('/dashboard/traces/abc')).toEqual(['traces-list']);
     expect(activeIds('/dashboard/traces/compare', '?a=1&b=2')).toEqual(['traces-list']);
+    expect(activeIds('/dashboard/traces/conversations', '?id=c1')).toEqual(['traces-conversations']);
     const traces = NAV_SECTIONS.find((s) => s.id === 'explore')!.items.find((i) => i.id === 'traces')!;
-    expect(traces.children?.map((c) => c.label)).toEqual(['Trace list', 'Operations', 'Service map', 'Analyze']);
+    expect(traces.children?.map((c) => c.label)).toEqual(['Trace list', 'Operations', 'Service map', 'Analyze', 'Conversations']);
   });
 
   it('a group covers its area and is current through its children', () => {

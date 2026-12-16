@@ -268,6 +268,59 @@ export interface SpanRankResponse {
   total: number;
 }
 
+export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+
+interface ConversationCounts {
+  turns: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  firstAt: string;
+  lastAt: string;
+  /** The project samples its traces: some turns were never stored. */
+  sampled: boolean;
+}
+
+export interface ConversationRow extends ConversationCounts {
+  id: string;
+  /** Start of the first user message; null when none was recorded. */
+  preview: string | null;
+}
+
+/** One trace of a conversation. */
+export interface ConversationTurn {
+  /** 1-based place in the conversation. */
+  index: number;
+  traceId: string;
+  startedAt: string;
+  durationMs: number;
+  service: string;
+  operation: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  models: string[];
+  tools: Array<{ name: string; durationMs: number; error: boolean }>;
+  question: string | null;
+  answer: string | null;
+  questionTruncated: boolean;
+  answerTruncated: boolean;
+  /** The model call that gave the answer. */
+  spanId: string | null;
+  sampled: boolean;
+}
+
+export interface ConversationTurnsResponse {
+  id: string;
+  total: number;
+  summary: ConversationCounts;
+  /** Every turn in order, the last 1,000 when there are more. */
+  traceIds: string[];
+  turns: ConversationTurn[];
+}
+
 /** A failed span query. A 504 sets `timedOut`; the message is the body's `error` when there is one. */
 export class SpanQueryError extends Error {
   status: number;
@@ -703,6 +756,34 @@ export class TracesAPI {
     if (p.limit != null) params.append('limit', String(p.limit));
     if (p.series) params.append('series', 'true');
     return this.getSpanJson<SpanAggregateResponse>('/aggregate', params);
+  }
+
+  getConversations(p: {
+    projectId: string;
+    from: string;
+    to: string;
+    q?: string;
+    sortBy?: ConversationSortBy;
+    sortOrder?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }): Promise<{ conversations: ConversationRow[]; total: number }> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    return this.getSpanJson('/conversations', params);
+  }
+
+  getConversationTurns(p: {
+    projectId: string;
+    id: string;
+    from: string;
+    to: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ConversationTurnsResponse> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    return this.getSpanJson('/conversations/turns', params);
   }
 
   getSpanHeatmap(f: SpanFilters): Promise<SpanHeatmapResponse> {

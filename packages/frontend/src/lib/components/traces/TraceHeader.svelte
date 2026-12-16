@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TurnPosition from './conversations/TurnPosition.svelte';
   import { goto } from '$app/navigation';
   import type { TraceRecord } from '$lib/api/traces';
   import { compareUrl } from '$lib/utils/trace-links';
@@ -34,9 +35,11 @@
     embedded?: boolean;
     /** Opens the span alert dialog for the root operation; without it the header offers no alert. */
     onCreateAlert?: (seed: CreateAlertSeed) => void;
+    /** The AI conversation this trace is a turn of. */
+    conversationId?: string | null;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false, onCreateAlert }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false, onCreateAlert, conversationId = null }: Props = $props();
 
   let compareOpen = $state(false);
 
@@ -175,6 +178,10 @@
       <dd class="font-mono text-[13px] font-semibold tabular-nums"><Timestamp value={trace.start_time} precision="ms" /></dd>
     </div>
   </dl>
+
+  {#if conversationId && projectId}
+    <TurnPosition {conversationId} {projectId} traceId={trace.trace_id} startTime={trace.start_time} />
+  {/if}
 
   {#if view.truncated}
     <p class="mt-3 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-text" role="status">
