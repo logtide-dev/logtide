@@ -462,6 +462,19 @@ describe('CreateSpanAlertDialog long spans (FW01)', () => {
     expect(screen.getByTestId('long-span-warning')).toHaveTextContent(/longer than the window/);
   });
 
+  it('warns when a duration threshold is longer than the window, only for above', async () => {
+    const long: typeof seed = { ...seed, measure: 'p95Ms', window: '5m' };
+    const type = () => fireEvent.input(screen.getByLabelText('Threshold'), { target: { value: '600000' } });
+    const view = render(CreateSpanAlertDialog, { props: { ...base, seed: { ...long, condition: 'above' } } });
+    expect(screen.queryByTestId('long-threshold-warning')).toBeNull();
+    await type();
+    expect(screen.getByTestId('long-threshold-warning')).toHaveTextContent(/never seen/);
+    view.unmount();
+    render(CreateSpanAlertDialog, { props: { ...base, seed: { ...long, condition: 'below' } } });
+    await type();
+    expect(screen.queryByTestId('long-threshold-warning')).toBeNull();
+  });
+
   it('shows no warning for a short minimum duration', () => {
     render(CreateSpanAlertDialog, { props: { ...base, seed: { ...seed, filters: { minDurationMs: 1000 } } } });
     expect(screen.queryByTestId('long-span-warning')).toBeNull();

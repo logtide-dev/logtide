@@ -249,12 +249,12 @@ export function validateSpanAlert(draft: SpanAlertDraft): SpanAlertValidation {
   return { ok: true };
 }
 
-/** Display text of one measure value in the rule's unit; a small non-zero value never reads as 0. */
-/** Measures that sampling scales up; percentiles and averages come from stored spans. */
+/** Measures computed from the span weights of a sampled project; percentiles come from stored spans. */
 export function isScaledSpanMeasure(measure: SpanAlertMeasure): boolean {
-  return measure === 'count' || measure === 'throughput' || measure === 'errorRate';
+  return measure === 'count' || measure === 'throughput' || measure === 'errorRate' || measure === 'avgMs';
 }
 
+/** Display text of one measure value in the rule's unit; a small non-zero value never reads as 0. */
 export function formatSpanAlertValue(value: number, measure: SpanAlertMeasure): string {
   if (!Number.isFinite(value)) return 'n/a';
   switch (spanAlertUnit(measure)) {

@@ -167,6 +167,9 @@
   const minDurationMs = $derived(numberOf(minDurationText));
   const longMinDuration = $derived(minDurationMs !== null && Number.isFinite(minDurationMs) && minDurationMs > windowMs);
 
+  const thresholdMs = $derived(unit === 'ms' && condition === 'above' ? numberOf(thresholdText) : null);
+  const longThreshold = $derived(thresholdMs !== null && Number.isFinite(thresholdMs) && thresholdMs >= windowMs);
+
   /** The config the form describes; the threshold is null while empty. */
   const draftConfig = $derived.by(() => {
     const min = numberOf(minDurationText);
@@ -522,6 +525,13 @@
           </div>
         {/if}
       </div>
+
+      {#if longThreshold}
+        <p class="text-xs text-warning-text" role="status" data-testid="long-threshold-warning">
+          The threshold is as long as the window. Spans longer than the window plus a minute are never seen, so this
+          rule may not fire. Choose a longer window.
+        </p>
+      {/if}
 
       <div class="min-w-0 space-y-1 sm:w-1/2 sm:pr-1.5">
         <Label for="span-alert-renotify">Re-notify while firing</Label>
