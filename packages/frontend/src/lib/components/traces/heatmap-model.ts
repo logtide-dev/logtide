@@ -4,23 +4,11 @@ import { getAxisStyle, getEChartsTheme, getTooltipStyle } from '$lib/utils/echar
 import { escapeHtml } from '$lib/utils/html';
 import { levelTone } from '$lib/utils/severity';
 import { bucketLabel } from './series-option';
+import { bucketStarts } from './buckets';
 
-/** Guards the axis against a range and width that would produce an absurd column count. */
-const MAX_COLUMNS = 20_000;
 const ALPHA_STEPS = 5;
 
-/** Epoch multiples of the bucket width, from the bucket holding `from` to the one holding `to`. */
-export function bucketStarts(from: Date, to: Date, bucketSeconds: number): number[] {
-  const width = bucketSeconds * 1000;
-  const a = from.getTime();
-  const b = to.getTime();
-  if (!Number.isFinite(a) || !Number.isFinite(b) || !(width > 0) || b < a) return [];
-  const first = Math.floor(a / width) * width;
-  const last = Math.floor(b / width) * width;
-  const out: number[] = [];
-  for (let t = first; t <= last && out.length < MAX_COLUMNS; t += width) out.push(t);
-  return out;
-}
+export { bucketStarts };
 
 type Unit = { value: number; unit: string };
 
@@ -135,6 +123,17 @@ export function heatmapOption(input: {
           `<b>${escapeHtml(cell.errorCount.toLocaleString('en-US'))}</b> with errors`
         );
       },
+    },
+    // A heatmap series throws without a visualMap. This one is never drawn: the colours are set per cell
+    // (five alpha steps), the map only has to exist and cover the counts.
+    visualMap: {
+      show: false,
+      type: 'continuous',
+      min: 0,
+      max: Math.max(max, 1),
+      dimension: 2,
+      seriesIndex: 0,
+      inRange: { color: [withAlpha(tone, 1 / ALPHA_STEPS), tone] },
     },
     brush: {
       toolbox: [],

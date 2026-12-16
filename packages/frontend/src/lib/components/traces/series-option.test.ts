@@ -145,3 +145,60 @@ describe('bucketLabel', () => {
     expect(new Set(labels).size).toBe(36);
   });
 });
+
+describe('seriesColors collisions', () => {
+  const root = document.documentElement;
+  beforeEach(() => {
+    for (let i = 1; i <= 8; i++) root.style.setProperty(`--trace-${i}`, `${i * 10} 50% 50%`);
+  });
+  afterEach(() => {
+    for (let i = 1; i <= 8; i++) root.style.removeProperty(`--trace-${i}`);
+  });
+
+  it('keeps stable colours while they do not collide', () => {
+    const order = ['a', 'b', 'c'];
+    expect(seriesColors([group(['c']), group(['a'])], true, order)).toEqual(['hsl(30 50% 50%)', 'hsl(10 50% 50%)']);
+  });
+
+  it('gives a colliding series the first palette colour still free, so eight series are distinct', () => {
+    // Services 0 and 8 share a palette slot (index modulo eight).
+    const order = Array.from({ length: 12 }, (_, i) => `s${i}`);
+    const names = ['s0', 's8', 's1', 's9', 's2', 's3', 's4', 's5'];
+    const colors = seriesColors(names.map((n) => group([n])), true, order);
+    expect(new Set(colors).size).toBe(8);
+    expect(colors[0]).toBe('hsl(10 50% 50%)');
+    // s8 collides with s0 and takes the first free palette colour.
+    expect(colors[1]).toBe('hsl(20 50% 50%)');
+    // s1 then wants slot 2, which s8 took: it moves on to the next free one.
+    expect(colors[2]).toBe('hsl(30 50% 50%)');
+  });
+});
+
+describe('seriesOption range', () => {
+  const from = new Date('2026-12-15T10:00:00.000Z');
+  const to = new Date('2026-12-15T14:59:59.000Z');
+  const point: Array<[string, number]> = [['2026-12-15T12:00:00.000Z', 5]];
+  const run = (measure: 'count' | 'p95') =>
+    seriesOption({ groups: [group(['api'], point)], measure, bucketSeconds: 3600, colors: ['red'], isolated: null, from, to }) as any;
+
+  it('spans the whole range, not the first bucket with data', () => {
+    const opt = run('count');
+    expect(opt.xAxis.data).toHaveLength(5);
+    expect(opt.series[0].data).toEqual([0, 0, 5, 0, 0]);
+  });
+
+  it('leaves a gap, not a zero, for a latency measure', () => {
+    expect(run('p95').series[0].data).toEqual([null, null, 10, null, null]);
+  });
+
+  it('keeps the last label inside the chart', () => {
+    const opt = run('count');
+    expect(opt.xAxis.axisLabel.alignMaxLabel).toBe('right');
+    expect(opt.xAxis.axisLabel.alignMinLabel).toBe('left');
+  });
+
+  it('follows the data when no range is given', () => {
+    const opt = seriesOption({ groups: [group(['api'], point)], measure: 'count', bucketSeconds: 3600, colors: ['red'], isolated: null }) as any;
+    expect(opt.xAxis.data).toHaveLength(1);
+  });
+});

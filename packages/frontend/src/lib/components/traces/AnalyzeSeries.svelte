@@ -20,6 +20,9 @@
     timedOut?: boolean;
     /** Key of the isolated group (`groupKey`), or null. */
     isolated: string | null;
+    /** The selected range: the axis spans it. */
+    from?: Date;
+    to?: Date;
     onIsolate: (key: string | null) => void;
     onRetry?: () => void;
   }
@@ -34,6 +37,8 @@
     error = null,
     timedOut = false,
     isolated,
+    from,
+    to,
     onIsolate,
     onRetry,
   }: Props = $props();
@@ -69,7 +74,7 @@
     const instance = chart;
     if (!instance || !hasPoints) return;
     // The theme store has switched the root class by now, so the tokens resolve to the new theme.
-    instance.setOption(seriesOption({ groups, measure, bucketSeconds, colors, isolated }), true);
+    instance.setOption(seriesOption({ groups, measure, bucketSeconds, colors, isolated, from, to }), true);
   });
 
   function toggle(key: string) {

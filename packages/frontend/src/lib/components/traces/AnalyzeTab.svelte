@@ -257,6 +257,8 @@
           error={aggregateSlot.error}
           timedOut={aggregateSlot.timedOut}
           {isolated}
+          from={range.from}
+          to={range.to}
           onIsolate={(key) => (isolated = key)}
           onRetry={() => loadAggregate(true)}
         />

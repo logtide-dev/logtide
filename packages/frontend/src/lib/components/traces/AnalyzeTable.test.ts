@@ -39,6 +39,20 @@ function props(over: Record<string, unknown> = {}) {
 
 const dataRows = () => screen.getAllByRole('row').slice(1);
 
+describe('AnalyzeTable measure bar', () => {
+  it('keeps the bar at the left edge of the cell and the number at the right edge', () => {
+    render(AnalyzeTable, props({ groups: [g(['a'], 5), g(['b'], 1_234_567)] }) as never);
+    const cells = document.querySelectorAll<HTMLElement>('[data-measure-cell]');
+    const withBar = [...cells].filter((c) => c.querySelector('[data-testid="measure-bar"]'));
+    expect(withBar).toHaveLength(2);
+    for (const cell of withBar) {
+      expect(cell.className).toContain('flex');
+      expect(cell.firstElementChild!.querySelector('[data-testid="measure-bar"]')).not.toBeNull();
+      expect(cell.lastElementChild!.className).toContain('ml-auto');
+    }
+  });
+});
+
 describe('AnalyzeTable', () => {
   it('renders one row per group with every measure, en-US', () => {
     render(AnalyzeTable, props() as never);
@@ -180,6 +194,19 @@ describe('AnalyzeTable', () => {
     const realMatchMedia = window.matchMedia;
     afterEach(() => {
       window.matchMedia = realMatchMedia;
+    });
+
+    it('shows the service colour dot on each card, like the table', () => {
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('max-width'),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia;
+      render(AnalyzeTable, props() as never);
+      expect(screen.getAllByTestId('service-dot')).toHaveLength(3);
+      render(AnalyzeTable, props({ dims: [{ field: 'operation' }] }) as never);
+      expect(screen.getAllByTestId('service-dot')).toHaveLength(3);
     });
 
     it('renders cards with the same actions', async () => {

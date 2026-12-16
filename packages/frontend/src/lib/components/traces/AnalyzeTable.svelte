@@ -156,13 +156,14 @@
 {#snippet dim1Cell(group: SpanAggregateGroup)}{@render dimValue(group, 1)}{/snippet}
 
 {#snippet measureValueCell(group: SpanAggregateGroup, id: MeasureId)}
-  <span class="inline-flex items-center justify-end gap-2">
+  <!-- The bar sits at the left edge of the cell and the number at the right edge, so the bar does not move with the width of the number. -->
+  <span class="flex items-center gap-2" data-measure-cell>
     {#if id === measure}
-      <span class="hidden h-1.5 w-14 overflow-hidden rounded-full bg-muted sm:inline-block" aria-hidden="true">
+      <span class="hidden h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-muted sm:inline-block" aria-hidden="true">
         <span data-testid="measure-bar" class="block h-full rounded-full bg-primary" style="width: {barPercent(group)}%"></span>
       </span>
     {/if}
-    <span>{formatMeasure(measureValue(group, id), id)}</span>
+    <span class="ml-auto">{formatMeasure(measureValue(group, id), id)}</span>
   </span>
 {/snippet}
 
@@ -213,7 +214,17 @@
 {#snippet mobileRow(group: SpanAggregateGroup)}
   {@const name = groupName(group.values)}
   <div class="min-w-0 space-y-1.5">
-    <p class="truncate text-sm font-medium" title={name}>{name}</p>
+    <p class="flex min-w-0 items-center gap-2 text-sm font-medium" title={name}>
+      {#if dims[0] && 'field' in dims[0] && dims[0].field === 'service' && typeof group.values[0] === 'string'}
+        <span
+          class="size-2.5 shrink-0 rounded-full"
+          style="background-color: {serviceColorVar(group.values[0], serviceOrder)}"
+          aria-hidden="true"
+          data-testid="service-dot"
+        ></span>
+      {/if}
+      <span class="min-w-0 truncate">{name}</span>
+    </p>
     <dl class="grid grid-cols-3 gap-x-3 gap-y-1 text-xs">
       {#each MEASURES as m (m.id)}
         <div class="min-w-0">
