@@ -337,6 +337,12 @@ export interface SpanRecord {
   scopeName?: string;
   /** Version of that instrumentation scope (OTLP `scope.version`). */
   scopeVersion?: string;
+  /**
+   * How many spans this one stands for, 1 / the probability it was sampled
+   * with: a positive finite number, absent means 1. Always set on spans read
+   * back (1 when stored without one).
+   */
+  sampleWeight?: number;
 }
 
 /** A trace record (aggregated from spans) */

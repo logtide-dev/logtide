@@ -676,7 +676,7 @@ export class ReferenceEngine {
   // --------------------------------------------------------------------------
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    for (const span of spans) this.spans.push(structuredClone(span));
+    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1 });
     return { ingested: spans.length, failed: 0, durationMs: 0 };
   }
 

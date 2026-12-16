@@ -40,6 +40,9 @@ import { toNumber } from './bson-number.js';
 
 const RESOURCE_PREFIX = 'resource.';
 
+/** The sample weight of a span document: how many spans it stands for, 1 when stored without one. */
+export const sampleWeightExpr = (): Document => ({ $ifNull: ['$sample_weight', 1] });
+
 const list = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 const eqOrIn = (values: unknown[]): unknown => (values.length === 1 ? values[0] : { $in: values });
 

@@ -39,6 +39,7 @@ import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
 import { describeSpanRankConformance } from './suites/span-rank.js';
 import { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
 import { describeTraceStatsConformance } from './suites/trace-stats.js';
+import { describeSpanWeightConformance } from './suites/span-weight.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -296,5 +297,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanRankConformance(ctx);
     describeSpanAttributeKeysConformance(ctx);
     describeTraceStatsConformance(ctx);
+    describeSpanWeightConformance(ctx);
   });
 }

@@ -38,6 +38,9 @@ export interface SqlConditions {
 
 const RESOURCE_PREFIX = 'resource.';
 
+/** The sample weight of a span row: how many spans it stands for, 1 when stored without one. */
+export const SAMPLE_WEIGHT_SQL = 'COALESCE(sample_weight, 1)';
+
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
 /**

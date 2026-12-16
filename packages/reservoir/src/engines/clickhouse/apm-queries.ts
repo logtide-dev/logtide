@@ -42,6 +42,9 @@ import { toDateTime64 } from './query-translator.js';
 
 const RESOURCE_PREFIX = 'resource.';
 
+/** The sample weight of a span row: how many spans it stands for (the column defaults to 1). */
+export const SAMPLE_WEIGHT_CH = 'sample_weight';
+
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? [...value] : [value]);
 
 /**

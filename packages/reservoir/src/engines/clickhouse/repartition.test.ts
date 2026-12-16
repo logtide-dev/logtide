@@ -234,22 +234,25 @@ describe('ClickHouse move to daily partitions (integration)', () => {
     expect(await rows('SELECT span_id FROM spans ORDER BY span_id')).toEqual([{ span_id: 's1' }, { span_id: 's2' }]);
   });
 
-  it('finishes a move left by an older version whose new spans table lacks the scope columns', async () => {
+  it('finishes a move left by an older version whose new spans table lacks the columns of 1.9.0', async () => {
     // 1.6.3 to 1.8.x: the move was interrupted during the copy, so spans_repartition_new
-    // exists with the daily layout of that time (no scope columns). 1.9.0 then added
-    // the scope columns to the live spans table on start.
+    // exists with the daily layout of that time (no scope or weight columns). 1.9.0
+    // then added them to the live spans table on start.
     await client.command({ query: LEGACY_SPANS });
     await client.command({
-      query: 'ALTER TABLE spans ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL',
+      query: `INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+              VALUES ('2026-10-01 09:00:00.000', 's0', 't0', 'p1', 'api', 'op', '2026-10-01 09:00:00.000', '2026-10-01 09:00:00.000', 1)`,
     });
+    for (const query of spansTableUpgrades('spans')) await client.command({ query });
     const staleDdl = spansTableDdl('spans_repartition_new')
       .replace(/\s*scope_name Nullable\(String\) DEFAULT NULL,/, '')
-      .replace(/\s*scope_version Nullable\(String\) DEFAULT NULL,/, '');
-    expect(staleDdl).not.toContain('scope_');
+      .replace(/\s*scope_version Nullable\(String\) DEFAULT NULL,/, '')
+      .replace(/\s*sample_weight Float64 DEFAULT 1,/, '');
+    expect(staleDdl).not.toMatch(/scope_|sample_weight/);
     await client.command({ query: staleDdl });
     await client.command({
-      query: `INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms, scope_name, scope_version)
-              VALUES ('2026-10-01 10:00:00.000', 's1', 't1', 'p1', 'api', 'op', '2026-10-01 10:00:00.000', '2026-10-01 10:00:00.000', 1, 'io.opentelemetry.http', '1.2.0')`,
+      query: `INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms, scope_name, scope_version, sample_weight)
+              VALUES ('2026-10-01 10:00:00.000', 's1', 't1', 'p1', 'api', 'op', '2026-10-01 10:00:00.000', '2026-10-01 10:00:00.000', 1, 'io.opentelemetry.http', '1.2.0', 2.5)`,
     });
 
     expect(await ensureDailyPartitions(run(), SPANS_WITH_UPGRADE, FAST)).toBe(true);
@@ -257,8 +260,9 @@ describe('ClickHouse move to daily partitions (integration)', () => {
     expect(isDaily(await keyOf('spans'))).toBe(true);
     expect(await repartitionPending(run(), 'spans')).toBe(false);
     expect(await tables()).toEqual(['spans']);
-    expect(await rows('SELECT span_id, scope_name, scope_version FROM spans')).toEqual([
-      { span_id: 's1', scope_name: 'io.opentelemetry.http', scope_version: '1.2.0' },
+    expect(await rows('SELECT span_id, scope_name, scope_version, sample_weight FROM spans ORDER BY span_id')).toEqual([
+      { span_id: 's0', scope_name: null, scope_version: null, sample_weight: 1 },
+      { span_id: 's1', scope_name: 'io.opentelemetry.http', scope_version: '1.2.0', sample_weight: 2.5 },
     ]);
   });
 });

@@ -161,6 +161,7 @@ export {
   SPAN_ATTRIBUTE_KEYS_MAX,
 } from './core/constants.js';
 export {
+  normalizeSpanRecord,
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,

@@ -502,7 +502,7 @@ export class ClickHouseEngine extends StorageEngine {
       });
     } catch { /* index may already exist */ }
 
-    // Instrumentation scope (1.9.0): spans tables created before it lack the columns.
+    // Instrumentation scope and sample weight (1.9.0): spans tables created before lack the columns.
     for (const query of spansTableUpgrades('spans')) await this.runCommand({ query });
 
     // Same full-copy projection as on logs (see above).
@@ -1327,6 +1327,7 @@ export class ClickHouseEngine extends StorageEngine {
         resource_attributes: span.resourceAttributes ? JSON.stringify(span.resourceAttributes) : '{}',
         scope_name: span.scopeName ?? null,
         scope_version: span.scopeVersion ?? null,
+        sample_weight: span.sampleWeight ?? 1,
       }));
 
       await this.runInsert({ table: 'spans', values, format: 'JSONEachRow' }, 'ingest-spans');
@@ -2758,6 +2759,7 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
     resourceAttributes: parseJsonField(row.resource_attributes),
     scopeName: row.scope_name ? String(row.scope_name) : undefined,
     scopeVersion: row.scope_version ? String(row.scope_version) : undefined,
+    sampleWeight: Number(row.sample_weight ?? 1),
   };
 }
 

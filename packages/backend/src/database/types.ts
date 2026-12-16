@@ -385,6 +385,8 @@ export interface SpansTable {
   // OTLP instrumentation scope (migration 087); optional on insert.
   scope_name: ColumnType<string | null, string | null | undefined, string | null>;
   scope_version: ColumnType<string | null, string | null | undefined, string | null>;
+  // How many spans this one stands for (migration 089); null reads as 1.
+  sample_weight: ColumnType<number | null, number | null | undefined, number | null>;
   created_at: Generated<Timestamp>;
 }
 
