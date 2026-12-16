@@ -126,17 +126,20 @@ export function appendClause(attr: string | undefined, clause: string): string {
   return base === '' ? clause : `${base} ${clause}`;
 }
 
-/**
- * Patch that narrows (mode 'filter') or excludes (mode 'exclude') one group; null when the
- * grammar cannot express it. Built-in dimensions only filter (their URL filters have no
- * negation), attribute dimensions go through the query grammar.
- */
-export function groupFilterPatch(
+const SPAN_STATUSES = ['OK', 'ERROR', 'UNSET'];
+
+type GroupFilter = { patch: Partial<TraceUrlFilters> } | { reason: string };
+
+function groupFilter(
   filters: Pick<TraceUrlFilters, 'attr'>,
   dims: GroupDim[],
   values: Array<string | null>,
   mode: 'filter' | 'exclude'
-): Partial<TraceUrlFilters> | null {
+): GroupFilter {
+  // "Not both" cannot be written: the grammar would drop every span with either value.
+  if (mode === 'exclude' && dims.length > 1) {
+    return { reason: 'Excluding a group of two fields is not possible: it would drop every span with either value.' };
+  }
   const patch: Partial<TraceUrlFilters> = {};
   let attr = filters.attr ?? '';
   let attrTouched = false;
@@ -144,17 +147,23 @@ export function groupFilterPatch(
     const dim = dims[i];
     const value = values[i] ?? null;
     if ('field' in dim) {
-      if (mode === 'exclude' || value === null) return null;
-      if (dim.field === 'service') patch.services = [value];
-      else if (dim.field === 'operation') patch.operation = value;
-      else if (dim.field === 'kind') patch.kinds = [value];
-      else if (value === 'ERROR') patch.status = 'errors';
-      else if (value === 'OK') patch.status = 'ok';
-      else return null;
+      if (mode === 'exclude') return { reason: 'Service, operation, kind and status can only be filtered, not excluded.' };
+      if (value === null) return { reason: `This group has no ${dim.field}, so there is nothing to filter on.` };
+      if (dim.field === 'service' || dim.field === 'operation') {
+        if (value === '') return { reason: `The filters cannot match an empty ${dim.field}.` };
+        if (dim.field === 'service') patch.services = [value];
+        else patch.operation = value;
+      } else if (dim.field === 'kind') patch.kinds = [value];
+      else if (SPAN_STATUSES.includes(value)) patch.spanStatuses = [value as 'OK' | 'ERROR' | 'UNSET'];
+      else return { reason: 'This status cannot be filtered.' };
       continue;
     }
     const key = dim.attribute;
-    if (resolveFieldKey(key) === null) return null;
+    const ref = resolveFieldKey(key);
+    if (ref === null) return { reason: 'This attribute key cannot be used in a filter.' };
+    if (!('metadata' in ref)) {
+      return { reason: `"${key}" is a reserved name in the filter grammar, so it cannot be filtered or excluded here.` };
+    }
     attr =
       value === null
         ? appendClause(attr, mode === 'filter' ? `-${key}:*` : `${key}:*`)
@@ -162,10 +171,35 @@ export function groupFilterPatch(
     attrTouched = true;
   }
   if (attrTouched) patch.attr = attr;
-  return patch;
+  return { patch };
 }
 
-/** Whether a group can be narrowed or excluded at all (used to hide row actions). */
+/**
+ * Patch that narrows (mode 'filter') or excludes (mode 'exclude') one group; null when the filters
+ * cannot express it exactly. Built-in dimensions only filter (their URL filters have no negation),
+ * attribute dimensions go through the query grammar.
+ */
+export function groupFilterPatch(
+  filters: Pick<TraceUrlFilters, 'attr'>,
+  dims: GroupDim[],
+  values: Array<string | null>,
+  mode: 'filter' | 'exclude'
+): Partial<TraceUrlFilters> | null {
+  const result = groupFilter(filters, dims, values, mode);
+  return 'patch' in result ? result.patch : null;
+}
+
+/** Why an action on a group is not available (tooltip of the disabled button), or null when it is. */
+export function groupBlockReason(
+  dims: GroupDim[],
+  values: Array<string | null>,
+  mode: 'filter' | 'exclude'
+): string | null {
+  const result = groupFilter({}, dims, values, mode);
+  return 'reason' in result ? result.reason : null;
+}
+
+/** Whether a group can be narrowed or excluded at all. */
 export function canExpressGroup(dims: GroupDim[], values: Array<string | null>, mode: 'filter' | 'exclude'): boolean {
-  return groupFilterPatch({}, dims, values, mode) !== null;
+  return groupBlockReason(dims, values, mode) === null;
 }

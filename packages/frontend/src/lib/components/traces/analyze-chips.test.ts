@@ -21,6 +21,16 @@ describe('activeAnalyzeChips', () => {
     ]);
   });
 
+  it('says Without errors for ok, since the span query also takes UNSET', () => {
+    expect(activeAnalyzeChips(parse('&status=ok')).map((c) => c.label)).toEqual(['Without errors']);
+  });
+
+  it('names an exact span status and clears one at a time', () => {
+    const chips = activeAnalyzeChips(parse('&spanStatus=UNSET&spanStatus=OK'));
+    expect(chips.map((c) => c.label)).toEqual(['Span status: UNSET', 'Span status: OK']);
+    expect(chips[0].clear).toEqual({ spanStatuses: ['OK'] });
+  });
+
   it('gives no chip to the root operation or the Operations scope', () => {
     expect(activeAnalyzeChips(parse('&rootOperation=a&opService=b'))).toEqual([]);
   });

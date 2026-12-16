@@ -108,16 +108,54 @@ describe('AnalyzeTable', () => {
     expect(p.onViewSpans).toHaveBeenCalledWith(p.groups[1]);
   });
 
-  it('Exclude is absent for built-in dimensions', () => {
-    render(AnalyzeTable, props() as never);
-    expect(screen.queryByRole('button', { name: /^Exclude/ })).toBeNull();
+  it('Exclude is disabled with a reason for built-in dimensions', async () => {
+    const p = props();
+    render(AnalyzeTable, p as never);
+    const buttons = screen.getAllByRole('button', { name: /^Exclude/ });
+    expect(buttons).toHaveLength(3);
+    for (const b of buttons) {
+      expect(b).toBeDisabled();
+      expect(b.getAttribute('title')).toMatch(/only be filtered/);
+    }
+    await fireEvent.click(buttons[0]);
+    expect(p.onExclude).not.toHaveBeenCalled();
     expect(screen.getAllByRole('button', { name: /^Filter to/ })).toHaveLength(3);
   });
 
-  it('Exclude is absent for the null group, which renders as (not set)', () => {
+  it('I6 I7: actions the filters cannot express exactly are disabled with a reason, and never called', async () => {
+    const p = props({
+      dims: [{ attribute: 'host' }],
+      groups: [g(['h1'], 5)],
+    });
+    render(AnalyzeTable, p as never);
+    for (const name of [/^Filter to/, /^Exclude/, /^View spans/]) {
+      const b = screen.getByRole('button', { name });
+      expect(b).toBeDisabled();
+      expect(b.getAttribute('title')).toMatch(/host/);
+    }
+    await fireEvent.click(within(dataRows()[0]).getByText('h1'));
+    expect(p.onViewSpans).not.toHaveBeenCalled();
+  });
+
+  it('I7: an empty service group cannot be filtered or opened', () => {
+    render(AnalyzeTable, props({ groups: [g([''], 5)] }) as never);
+    expect(screen.getByRole('button', { name: /^Filter to/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^View spans/ })).toBeDisabled();
+  });
+
+  it('I6: excluding a two attribute group is disabled', () => {
+    render(AnalyzeTable, props({ dims: [{ attribute: 'a.b' }, { attribute: 'c.d' }], groups: [g(['1', '2'], 5)] }) as never);
+    expect(screen.getByRole('button', { name: /^Exclude/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Filter to/ })).toBeEnabled();
+  });
+
+  it('Exclude of the null group is disabled, and the group renders as (not set) with an explanation', () => {
     render(AnalyzeTable, props({ dims: [{ attribute: 'http.route' }], groups: [g(['/users'], 5), g([null], 3)] }) as never);
-    expect(screen.getAllByRole('button', { name: /^Exclude/ })).toHaveLength(1);
+    // Excluding the group that lacks the attribute is not offered (the exists clause would also match object values).
+    expect(screen.getAllByRole('button', { name: /^Exclude/ })[1]).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: /^Exclude/ })[0]).toBeEnabled();
     expect(screen.getByText('(not set)')).toBeInTheDocument();
+    expect(screen.getByText('(not set)').getAttribute('title')).toMatch(/object|array/);
   });
 
   it('an empty string value is distinct from the null group', () => {

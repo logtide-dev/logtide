@@ -65,7 +65,12 @@ export interface TraceUrlFilters {
   spanId?: string;
   /** Span list below the Analyze chart is open, URL `spans=1`. */
   spansOpen: boolean;
+  /** Analyze only: exact span statuses, repeated `spanStatus`. They replace `status` in the span queries. */
+  spanStatuses: SpanStatus[];
 }
+
+export type SpanStatus = 'OK' | 'ERROR' | 'UNSET';
+const SPAN_STATUS_VALUES: readonly string[] = ['OK', 'ERROR', 'UNSET'];
 
 export const DEFAULT_TRACE_SORT_BY: TraceUrlFilters['sortBy'] = 'start_time';
 export const DEFAULT_TRACE_SORT_ORDER: TraceUrlFilters['sortOrder'] = 'desc';
@@ -146,6 +151,7 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
     viz: isVizId(p.get('viz')) ? (p.get('viz') as VizId) : DEFAULT_VIZ,
     kinds: cleanServices(p.getAll('kind')),
     spansOpen: p.get('spans') === '1',
+    spanStatuses: [...new Set(p.getAll('spanStatus').filter((v) => SPAN_STATUS_VALUES.includes(v)))] as SpanStatus[],
   };
 
   const spanId = text(p.get('span'));
@@ -221,6 +227,10 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
   }
   if ('spanId' in filters) setOrDelete(p, 'span', filters.spanId);
   if ('spansOpen' in filters) setOrDelete(p, 'spans', filters.spansOpen ? 1 : undefined);
+  if ('spanStatuses' in filters) {
+    p.delete('spanStatus');
+    for (const v of new Set(filters.spanStatuses ?? [])) if (SPAN_STATUS_VALUES.includes(v)) p.append('spanStatus', v);
+  }
 
   if ('viewId' in filters) {
     // Clearing a view id must not drop a legacy view=map.
@@ -326,7 +336,9 @@ export function toSpanQuery(
   if (filters.services.length > 0) query.service = filters.services;
   if (filters.operation) query.operation = filters.operation;
   if (filters.kinds.length > 0) query.kind = filters.kinds;
-  if (filters.status === 'errors') query.status = ['ERROR'];
+  // An exact span status (a clicked status group) wins over the coarse errors / ok filter.
+  if (filters.spanStatuses.length > 0) query.status = [...filters.spanStatuses];
+  else if (filters.status === 'errors') query.status = ['ERROR'];
   else if (filters.status === 'ok') query.status = ['OK', 'UNSET'];
   if (filters.attr) query.attr = filters.attr;
   if (filters.minDuration !== undefined) query.minDurationMs = filters.minDuration;

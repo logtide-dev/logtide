@@ -44,6 +44,7 @@ describe('trace filters url state', () => {
       viz: 'series',
       kinds: [],
       spansOpen: false,
+      spanStatuses: [],
     });
   });
 
@@ -73,6 +74,7 @@ describe('trace filters url state', () => {
       viz: 'series',
       kinds: [],
       spansOpen: false,
+      spanStatuses: [],
     });
   });
 
@@ -487,5 +489,29 @@ describe('analyze url state', () => {
   it('rememberTraceListState keeps gb and drops span', () => {
     rememberTraceListState('?tab=analyze&gb=service&span=abc&peek=t1');
     expect(readTraceListState()).toBe('?tab=analyze&gb=service');
+  });
+});
+
+describe('spanStatus (Analyze exact status)', () => {
+  const u = (q: string) => new URL(`http://localhost/dashboard/traces${q}`);
+  const r = { from: new Date('2026-12-15T10:00:00.000Z'), to: new Date('2026-12-15T11:00:00.000Z') };
+
+  it('round trips repeated values and drops unknown ones', () => {
+    const f = parseTraceFilters(u('?tab=analyze&spanStatus=OK&spanStatus=UNSET&spanStatus=bogus&spanStatus=OK'));
+    expect(f.spanStatuses).toEqual(['OK', 'UNSET']);
+    const back = writeTraceFilters(u('?tab=analyze'), { spanStatuses: ['ERROR', 'UNSET'] });
+    expect(back.searchParams.getAll('spanStatus')).toEqual(['ERROR', 'UNSET']);
+    expect(writeTraceFilters(back, { spanStatuses: [] }).searchParams.has('spanStatus')).toBe(false);
+  });
+
+  it('replaces the coarse status in the span queries, exactly', () => {
+    const f = parseTraceFilters(u('?status=ok&spanStatus=UNSET'));
+    expect(toSpanQuery(f, r, 'p1').status).toEqual(['UNSET']);
+    expect(toSpanQuery(parseTraceFilters(u('?spanStatus=OK')), r, 'p1').status).toEqual(['OK']);
+  });
+
+  it('does not touch the trace list query', () => {
+    const f = parseTraceFilters(u('?spanStatus=ERROR'));
+    expect(toListQuery(f, r, 'p1').error).toBeUndefined();
   });
 });

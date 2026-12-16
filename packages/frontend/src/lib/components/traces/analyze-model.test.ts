@@ -7,6 +7,7 @@ import {
   measureValue,
   formatMeasure,
   groupFilterPatch,
+  groupBlockReason,
   appendClause,
   groupKey,
   groupName,
@@ -118,10 +119,12 @@ describe('groupFilterPatch', () => {
     expect(patch([{ field: 'kind' }], ['SERVER'], 'filter')).toEqual({ kinds: ['SERVER'] });
   });
 
-  it('status maps ERROR and OK and refuses the rest', () => {
-    expect(patch([{ field: 'status' }], ['ERROR'], 'filter')).toEqual({ status: 'errors' });
-    expect(patch([{ field: 'status' }], ['OK'], 'filter')).toEqual({ status: 'ok' });
-    expect(patch([{ field: 'status' }], ['UNSET'], 'filter')).toBeNull();
+  it('a status group filters exactly that status, UNSET included', () => {
+    expect(patch([{ field: 'status' }], ['ERROR'], 'filter')).toEqual({ spanStatuses: ['ERROR'] });
+    expect(patch([{ field: 'status' }], ['OK'], 'filter')).toEqual({ spanStatuses: ['OK'] });
+    expect(patch([{ field: 'status' }], ['UNSET'], 'filter')).toEqual({ spanStatuses: ['UNSET'] });
+    expect(patch([{ field: 'status' }], ['weird'], 'filter')).toBeNull();
+    expect(patch([{ field: 'status' }], [null], 'filter')).toBeNull();
   });
 
   it('an attribute dimension appends key:value, negated for exclude', () => {
@@ -163,12 +166,41 @@ describe('groupFilterPatch', () => {
 
   it('one inexpressible dimension makes the whole patch null', () => {
     expect(patch([{ field: 'service' }, { attribute: 'http.route' }], ['api', '/users'], 'exclude')).toBeNull();
-    expect(patch([{ field: 'status' }, { attribute: 'k' }], ['UNSET', 'v'], 'filter')).toBeNull();
+    expect(patch([{ field: 'status' }, { attribute: 'k' }], ['weird', 'v'], 'filter')).toBeNull();
   });
 
   it('returns null for an invalid attribute key', () => {
     expect(patch([{ attribute: 'bad key' }], ['v'], 'filter')).toBeNull();
     expect(patch([{ attribute: 'bad key' }], [null], 'filter')).toBeNull();
+  });
+
+  it('refuses to exclude a combination of two attribute values (it would drop every span with either)', () => {
+    expect(patch([{ attribute: 'a.b' }, { attribute: 'c.d' }], ['1', '2'], 'exclude')).toBeNull();
+    expect(patch([{ attribute: 'a.b' }, { attribute: 'c.d' }], [null, '2'], 'exclude')).toBeNull();
+    expect(patch([{ attribute: 'a.b' }, { attribute: 'c.d' }], ['1', '2'], 'filter')).not.toBeNull();
+  });
+
+  it('refuses attribute keys that the API reads as built-in log fields', () => {
+    for (const key of ['host', 'hostname', 'level', 'service', 'session', 'session_id', 'trace', 'trace_id', 'span', 'span_id']) {
+      expect(patch([{ attribute: key }], ['v'], 'filter'), key).toBeNull();
+      expect(patch([{ attribute: key }], [null], 'filter'), key).toBeNull();
+    }
+    expect(patch([{ attribute: 'http.host' }], ['v'], 'filter')).not.toBeNull();
+  });
+
+  it('refuses an empty service or operation instead of widening the list', () => {
+    expect(patch([{ field: 'service' }], [''], 'filter')).toBeNull();
+    expect(patch([{ field: 'operation' }], [''], 'filter')).toBeNull();
+  });
+
+  it('groupBlockReason says why, and is null when the action works', () => {
+    expect(groupBlockReason([{ field: 'service' }], ['api'], 'filter')).toBeNull();
+    expect(groupBlockReason([{ field: 'service' }], ['api'], 'exclude')).toMatch(/only be filtered/);
+    expect(groupBlockReason([{ attribute: 'a.b' }, { attribute: 'c.d' }], ['1', '2'], 'exclude')).toMatch(/two fields/);
+    expect(groupBlockReason([{ attribute: 'host' }], ['h'], 'filter')).toMatch(/host/);
+    expect(groupBlockReason([{ field: 'service' }], [''], 'filter')).toMatch(/empty/);
+    expect(groupBlockReason([{ field: 'kind' }], [null], 'filter')).toMatch(/no kind|no value/);
+    expect(groupBlockReason([{ attribute: 'bad key' }], ['v'], 'filter')).toMatch(/key/);
   });
 
   it('canExpressGroup mirrors the patch', () => {

@@ -29,8 +29,15 @@ export function activeAnalyzeChips(filters: TraceUrlFilters): FilterChip[] {
   if (filters.status) {
     chips.push({
       id: 'status',
-      label: filters.status === 'errors' ? 'Error spans only' : 'OK spans only',
+      label: filters.status === 'errors' ? 'Error spans only' : 'Without errors',
       clear: { status: undefined },
+    });
+  }
+  for (const value of filters.spanStatuses) {
+    chips.push({
+      id: `span-status:${value}`,
+      label: `Span status: ${value}`,
+      clear: { spanStatuses: filters.spanStatuses.filter((v) => v !== value) },
     });
   }
   const { minDuration, maxDuration } = filters;

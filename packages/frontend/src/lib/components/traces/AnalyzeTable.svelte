@@ -9,7 +9,7 @@
   import AnalyzeError from './AnalyzeError.svelte';
   import {
     MEASURES,
-    canExpressGroup,
+    groupBlockReason,
     formatMeasure,
     groupKey,
     groupLabel,
@@ -82,15 +82,24 @@
     return Math.max(2, Math.round((value / maxMeasure) * 1000) / 10);
   }
 
-  const canFilter = (g: SpanAggregateGroup) => canExpressGroup(dims, g.values, 'filter');
-  // Excluding the group that lacks the attribute would need the exists clause, which the table does not offer.
-  const canExclude = (g: SpanAggregateGroup) =>
-    !g.values.includes(null) && canExpressGroup(dims, g.values, 'exclude');
+  // Why an action is not available (the tooltip of the disabled button); null when it works. Nothing is sent for a
+  // group the filters cannot express exactly, and no filter is dropped silently.
+  const filterReason = (g: SpanAggregateGroup) => groupBlockReason(dims, g.values, 'filter');
+  const excludeReason = (g: SpanAggregateGroup) =>
+    // The group that lacks the attribute would need the exists clause, which also matches object values.
+    g.values.includes(null) && dims.some((d) => 'attribute' in d)
+      ? 'Spans without the attribute cannot be excluded here.'
+      : groupBlockReason(dims, g.values, 'exclude');
+  const openSpans = (g: SpanAggregateGroup) => {
+    if (filterReason(g) === null) onViewSpans(g);
+  };
 
   const measureLabel = (id: MeasureId) => MEASURES.find((m) => m.id === id)?.label ?? id;
   const headerFor = (id: MeasureId) =>
     percentiles === 'approximate' && PERCENTILES.includes(id) ? `${measureLabel(id)} (approximate)` : measureLabel(id);
 
+  const ACTION_CLASS =
+    'inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground';
   const NUMBER_CLASS = 'w-px whitespace-nowrap text-right tabular-nums';
   const TEXT_CLASS = 'w-full max-w-0 min-w-[7rem]';
 
@@ -146,7 +155,7 @@
         aria-hidden="true"
       ></span>
     {/if}
-    <span class="min-w-0 truncate {value === null || value === '' ? 'italic text-muted-foreground' : ''}" title={valueText(value)}>
+    <span class="min-w-0 truncate {value === null || value === '' ? 'italic text-muted-foreground' : ''}" title={value === null && dims[index] && 'attribute' in dims[index] ? 'Spans without this attribute, and spans whose value is an object, an array or null' : valueText(value)}>
       {valueText(value)}
     </span>
   </span>
@@ -177,34 +186,33 @@
 {#snippet actionsCell(group: SpanAggregateGroup)}
   {@const name = groupName(group.values)}
   <span class="-my-0.5 inline-flex items-center gap-0.5">
-    {#if canFilter(group)}
-      <button
-        type="button"
-        class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label="Filter to {name}"
-        title="Filter to this"
-        onclick={() => onFilter(group)}
-      >
-        <ListFilter class="size-3.5" aria-hidden="true" />
-      </button>
-    {/if}
-    {#if canExclude(group)}
-      <button
-        type="button"
-        class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        aria-label="Exclude {name}"
-        title="Exclude"
-        onclick={() => onExclude(group)}
-      >
-        <Ban class="size-3.5" aria-hidden="true" />
-      </button>
-    {/if}
     <button
       type="button"
-      class="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      class={ACTION_CLASS}
+      aria-label="Filter to {name}"
+      title={filterReason(group) ?? 'Filter to this'}
+      disabled={filterReason(group) !== null}
+      onclick={() => filterReason(group) === null && onFilter(group)}
+    >
+      <ListFilter class="size-3.5" aria-hidden="true" />
+    </button>
+    <button
+      type="button"
+      class={ACTION_CLASS}
+      aria-label="Exclude {name}"
+      title={excludeReason(group) ?? 'Exclude'}
+      disabled={excludeReason(group) !== null}
+      onclick={() => excludeReason(group) === null && onExclude(group)}
+    >
+      <Ban class="size-3.5" aria-hidden="true" />
+    </button>
+    <button
+      type="button"
+      class={ACTION_CLASS}
       aria-label="View spans of {name}"
-      title="View spans"
-      onclick={() => onViewSpans(group)}
+      title={filterReason(group) ?? 'View spans'}
+      disabled={filterReason(group) !== null}
+      onclick={() => openSpans(group)}
     >
       <List class="size-3.5" aria-hidden="true" />
     </button>
@@ -234,13 +242,9 @@
       {/each}
     </dl>
     <div class="flex flex-wrap gap-2 pt-1">
-      {#if canFilter(group)}
-        <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onFilter(group)}>Filter to this</button>
-      {/if}
-      {#if canExclude(group)}
-        <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onExclude(group)}>Exclude</button>
-      {/if}
-      <button type="button" class="h-9 rounded-md border px-3 text-xs" onclick={() => onViewSpans(group)}>View spans</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={filterReason(group) ?? undefined} disabled={filterReason(group) !== null} onclick={() => filterReason(group) === null && onFilter(group)}>Filter to this</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={excludeReason(group) ?? undefined} disabled={excludeReason(group) !== null} onclick={() => excludeReason(group) === null && onExclude(group)}>Exclude</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={filterReason(group) ?? undefined} disabled={filterReason(group) !== null} onclick={() => openSpans(group)}>View spans</button>
     </div>
   </div>
 {/snippet}
@@ -261,7 +265,7 @@
       empty={emptyRows as never}
       mobileRow={mobileRow as never}
       rowLabel={(g: SpanAggregateGroup) => groupName(g.values)}
-      onRowClick={onViewSpans}
+      onRowClick={openSpans}
     />
     {#if footer && !loading}
       <p class="px-1 text-xs text-muted-foreground">{footer}</p>
