@@ -50,7 +50,7 @@ describe('MCP alert write tools', () => {
 
   async function token(
     ctx: Awaited<ReturnType<typeof createTestContext>>,
-    over: { writeScopes?: 'alerts'[]; allProjects?: boolean; projectIds?: string[]; scopes?: ('logs' | 'alerts' | 'metrics')[] } = {},
+    over: { writeScopes?: 'alerts'[]; allProjects?: boolean; projectIds?: string[]; scopes?: ('logs' | 'traces' | 'alerts' | 'metrics')[] } = {},
   ) {
     const { token: plain } = await accessTokensService.create({
       ownerType: 'organization',
@@ -374,6 +374,118 @@ describe('MCP alert write tools', () => {
     const wide = await call(h, 'create_alert_rule', metricRule(null, { name: 'All hosts' }));
     expect(wide.isError).toBe(false);
     expect(wide.data.rule.scope).toBe('organization');
+  });
+
+  describe('span rules', () => {
+    const spanConfig = (o: Record<string, unknown> = {}) => ({
+      measure: 'p95Ms',
+      filters: { service: ['api'] },
+      groupBy: ['operation'],
+      condition: 'above',
+      threshold: 500,
+      window: '5m',
+      forEvaluations: 2,
+      severity: 'high',
+      minSpans: 10,
+      ...o,
+    });
+    const spanRule = (projectId: string | undefined, extra: Record<string, unknown> = {}) => ({
+      name: 'Slow API',
+      alertType: 'span',
+      ...(projectId ? { projectId } : {}),
+      spanConfig: spanConfig(),
+      ...extra,
+    });
+
+    const ALL = ['logs', 'traces', 'alerts', 'metrics'] as ('logs' | 'traces' | 'alerts' | 'metrics')[];
+
+    it('MR01 creates a span rule with traces read and alerts write, and audits it', async () => {
+      const ctx = await createTestContext();
+      const h = await token(ctx, { scopes: ['traces', 'alerts'] });
+      const res = await call(h, 'create_alert_rule', spanRule(ctx.project.id));
+      expect(res.isError, res.text).toBe(false);
+      expect(res.data.rule).toMatchObject({
+        alertType: 'span',
+        scope: 'project',
+        projectId: ctx.project.id,
+        condition: { metric: null, threshold: null, span: { measure: 'p95Ms', operator: 'above', threshold: 500 } },
+      });
+      const row = await db.selectFrom('alert_rules').select(['time_window', 'span_config']).where('id', '=', res.data.rule.id).executeTakeFirstOrThrow();
+      expect(row.time_window).toBe(5);
+      expect(row.span_config).toMatchObject({ measure: 'p95Ms', minSpans: 10 });
+      const audit = await db.selectFrom('audit_log').selectAll().where('action', '=', 'rule.created').executeTakeFirstOrThrow();
+      expect(audit.metadata).toMatchObject({ via: 'mcp', alertType: 'span', threshold: 500 });
+    });
+
+    it('MR01 needs the traces data kind, on create and update', async () => {
+      const ctx = await createTestContext();
+      const noTraces = await token(ctx, { scopes: ['logs', 'alerts', 'metrics'] });
+      const full = await token(ctx, { scopes: ['logs', 'traces', 'alerts', 'metrics'] });
+      const msg = 'This credential needs the traces data kind to manage this type of alert rule';
+      const refused = await call(noTraces, 'create_alert_rule', spanRule(ctx.project.id));
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toBe(msg);
+      expect(await ruleCount(ctx.organization.id)).toBe(0);
+
+      const created = await call(full, 'create_alert_rule', spanRule(ctx.project.id));
+      const update = await call(noTraces, 'update_alert_rule', { ruleId: created.data.rule.id, enabled: false });
+      expect(update.text).toBe(msg);
+      const row = await db.selectFrom('alert_rules').select('enabled').where('id', '=', created.data.rule.id).executeTakeFirstOrThrow();
+      expect(row.enabled).toBe(true);
+      // The kind of the rule decides: a log rule needs logs, not traces.
+      const logRule = await call(full, 'create_alert_rule', rule({ projectId: ctx.project.id }));
+      const onlyTraces = await token(ctx, { scopes: ['traces', 'alerts'] });
+      expect((await call(onlyTraces, 'update_alert_rule', { ruleId: logRule.data.rule.id, enabled: false })).text).toBe(
+        'This credential needs the logs data kind to manage this type of alert rule',
+      );
+    });
+
+    it('MR02 a missing or unreachable project is refused and creates nothing', async () => {
+      const { ctx, a, b, c } = await partialReach();
+      const partial = await token(ctx, { allProjects: false, projectIds: [a.id, b.id], scopes: ALL });
+      const none = await call(partial, 'create_alert_rule', spanRule(undefined));
+      expect(none.isError).toBe(true);
+      expect(none.text).toContain('Project not found or not accessible');
+      const unreachable = await call(partial, 'create_alert_rule', spanRule(c.id));
+      expect(unreachable.isError).toBe(true);
+      expect(unreachable.text).toContain('Project not found or not accessible');
+      expect(await ruleCount(ctx.organization.id)).toBe(0);
+    });
+
+    it('refuses a bad spanConfig, a missing one and log fields, creating nothing', async () => {
+      const ctx = await createTestContext();
+      const h = await token(ctx, { scopes: ALL });
+      const bad = await call(h, 'create_alert_rule', spanRule(ctx.project.id, { spanConfig: spanConfig({ measure: 'p90Ms' }) }));
+      expect(bad.isError).toBe(true);
+      const three = await call(h, 'create_alert_rule', spanRule(ctx.project.id, { spanConfig: spanConfig({ groupBy: ['service', 'operation', 'kind'] }) }));
+      expect(three.isError).toBe(true);
+      const missing = await call(h, 'create_alert_rule', { name: 'x', alertType: 'span', projectId: ctx.project.id });
+      expect(missing.isError).toBe(true);
+      expect(missing.text).toContain('Span alerts require spanConfig');
+      const logField = await call(h, 'create_alert_rule', spanRule(ctx.project.id, { level: ['error'] }));
+      expect(logField.isError).toBe(true);
+      const unknownKey = await call(h, 'create_alert_rule', spanRule(ctx.project.id, { spanConfig: { ...spanConfig(), extra: 1 } }));
+      expect(unknownKey.isError).toBe(true);
+      const onLog = await call(h, 'create_alert_rule', rule({ projectId: ctx.project.id, spanConfig: spanConfig() }));
+      expect(onLog.isError).toBe(true);
+      expect(await ruleCount(ctx.organization.id)).toBe(0);
+    });
+
+    it('updates the config, keeps the project and type, and refuses a type change', async () => {
+      const ctx = await createTestContext();
+      const h = await token(ctx, { scopes: ALL });
+      const created = await call(h, 'create_alert_rule', spanRule(ctx.project.id));
+      const id = created.data.rule.id;
+      const res = await call(h, 'update_alert_rule', { ruleId: id, spanConfig: spanConfig({ window: '15m', threshold: 800 }) });
+      expect(res.isError, res.text).toBe(false);
+      expect(res.data.rule).toMatchObject({ projectId: ctx.project.id, condition: { span: { window: '15m', threshold: 800 } } });
+      const row = await db.selectFrom('alert_rules').select('time_window').where('id', '=', id).executeTakeFirstOrThrow();
+      expect(row.time_window).toBe(15);
+
+      const toLog = await call(h, 'update_alert_rule', { ruleId: id, alertType: 'threshold' });
+      expect(toLog.isError).toBe(true);
+      expect(toLog.text).toContain('A rule cannot be changed to or from a metric or span alert');
+    });
   });
 
   it('refuses an update with a channel of another organization and keeps the rule channels', async () => {

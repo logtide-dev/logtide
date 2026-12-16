@@ -2,6 +2,7 @@ import type { ColumnType } from 'kysely';
 import type {
   LogLevel,
   MetricAlertConfig,
+  SpanAlertConfig,
   MetricAlertInstancePayload,
   OrgRole,
   SpanKind,
@@ -241,7 +242,7 @@ export interface AccessTokenProjectsTable {
   project_id: string;
 }
 
-export type AlertType = 'threshold' | 'rate_of_change' | 'metric';
+export type AlertType = 'threshold' | 'rate_of_change' | 'metric' | 'span';
 export type BaselineType = 'same_time_yesterday' | 'same_day_last_week' | 'rolling_7d_avg' | 'percentile_p95';
 
 export interface BaselineMetadata {
@@ -1543,6 +1544,13 @@ export interface AlertRulesTable {
 // 1.8 metric alert rules, migration 083. Declaration merging extends the tables above.
 export interface AlertRulesTable {
   metric_config: ColumnType<MetricAlertConfig | null, string | null, string | null>;
+}
+
+// 1.9 span alert rules, migration 090. Declaration merging extends the table above.
+export interface AlertRulesTable {
+  span_config: ColumnType<SpanAlertConfig | null, string | null, string | null>;
+  last_error: string | null;
+  last_error_at: Timestamp | null;
 }
 
 export interface AlertHistoryTable {

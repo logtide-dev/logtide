@@ -4,6 +4,7 @@ import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { alertsService, type AlertRule } from '../../alerts/service.js';
 import { metricAlertConfigSchema } from '../../alerts/metric-config.js';
+import { spanAlertConfigSchema } from '../../alerts/span-config.js';
 import {
   createAlertRuleChecked,
   snoozeAlertRuleChecked,
@@ -135,10 +136,10 @@ const ruleFields = {
   name: z.string().min(1).max(200),
   enabled: z.boolean().optional(),
   service: z.string().max(100).nullable().optional(),
-  level: z.array(z.enum(LOG_LEVELS)).min(1).optional().describe('Log rules: levels to count. Required unless alertType is metric.'),
-  threshold: z.number().int().min(1).optional().describe('Log rules: count that fires the alert. Required unless alertType is metric.'),
-  timeWindow: z.number().int().min(1).optional().describe('Log rules: window in minutes. Required unless alertType is metric.'),
-  alertType: z.enum(['threshold', 'rate_of_change', 'metric']).optional().describe('Default threshold. A metric rule needs metricConfig.'),
+  level: z.array(z.enum(LOG_LEVELS)).min(1).optional().describe('Log rules: levels to count. Required unless alertType is metric or span.'),
+  threshold: z.number().int().min(1).optional().describe('Log rules: count that fires the alert. Required unless alertType is metric or span.'),
+  timeWindow: z.number().int().min(1).optional().describe('Log rules: window in minutes. Required unless alertType is metric or span.'),
+  alertType: z.enum(['threshold', 'rate_of_change', 'metric', 'span']).optional().describe('Default threshold. A metric rule needs metricConfig, a span rule needs spanConfig and a projectId.'),
   baselineType: z.enum(['same_time_yesterday', 'same_day_last_week', 'rolling_7d_avg', 'percentile_p95']).nullable().optional(),
   deviationMultiplier: z.number().min(1.5).max(20).nullable().optional(),
   minBaselineValue: z.number().int().min(0).nullable().optional(),
@@ -150,6 +151,7 @@ const ruleFields = {
   query: z.string().max(2000).nullable().optional(),
   renotifyMinutes: z.number().int().min(5).max(1440).nullable().optional(),
   metricConfig: metricAlertConfigSchema.optional().describe('Metric rules only.'),
+  spanConfig: spanAlertConfigSchema.optional().describe('Span rules only: measure, filters, groupBy, condition, threshold, window, forEvaluations, severity, minSpans.'),
 };
 
 // Strict: webhookUrl, emailRecipients and any other unknown key are rejected, not ignored.
@@ -177,9 +179,9 @@ const snoozeRuleInput = z
   })
   .strict();
 
-/** A rule never gives access to a data kind the credential lacks: metric rules need metrics, log based rules need logs. */
+/** A rule never gives access to a data kind the credential lacks: metric rules need metrics, span rules traces, log based rules logs. */
 function requireRuleKind(ctx: McpAccessContext, alertType: string | undefined): void {
-  const kind = alertType === 'metric' ? 'metrics' : 'logs';
+  const kind = alertType === 'metric' ? 'metrics' : alertType === 'span' ? 'traces' : 'logs';
   if (!ctx.scopes.has(kind)) {
     throw new McpToolError(`This credential needs the ${kind} data kind to manage this type of alert rule`);
   }
@@ -195,6 +197,7 @@ function assertRuleShape(
     baselineType?: unknown;
     deviationMultiplier?: unknown;
     metricConfig?: unknown;
+    spanConfig?: unknown;
   },
   creating: boolean,
 ): void {
@@ -206,6 +209,12 @@ function assertRuleShape(
     if (!input.metricConfig) throw new McpToolError('Metric alerts require metricConfig');
     return;
   }
+  if (input.alertType === 'span') {
+    if (!input.spanConfig) throw new McpToolError('Span alerts require spanConfig');
+    if (input.metricConfig !== undefined) throw new McpToolError('metricConfig is only supported on metric alerts');
+    return;
+  }
+  if (input.spanConfig !== undefined) throw new McpToolError('spanConfig is only supported on span alerts');
   if (input.metricConfig !== undefined) throw new McpToolError('metricConfig is only supported on metric alerts');
   if (!input.level || input.level.length === 0) throw new McpToolError('At least one level is required');
   if (input.threshold === undefined) throw new McpToolError('threshold is required');
@@ -273,6 +282,10 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         const metric = args.metricConfig as MetricAlertConfig | undefined;
         // The project the rule will be stored under: a metric rule follows its query, not projectId.
         let projectId: string | undefined = args.projectId;
+        if (args.alertType === 'span' && projectId === undefined) {
+          // A span rule belongs to one project: it is never organization-wide.
+          throw new McpToolError('Project not found or not accessible');
+        }
         if (metric) {
           const stored = storedMetricProject(metric) ?? undefined;
           if (args.projectId !== undefined && args.projectId !== stored) {
@@ -313,7 +326,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
           resourceId: rule.id,
           metadata: {
             name: rule.name,
-            threshold: rule.metricConfig ? rule.metricConfig.threshold : rule.threshold,
+            threshold: (rule.metricConfig ?? rule.spanConfig)?.threshold ?? rule.threshold,
             alertType: rule.alertType,
           },
         });
@@ -327,7 +340,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
       description:
         'Change an alert rule: only the fields you send are changed. Includes enabled and channelIds ' +
         "(channelIds replaces the rule's channels). Disabling a rule (enabled false) resolves its open incident and sends the resolve notifications. " +
-        'Webhook URLs and email recipients cannot be set here. Metric rules need the metrics data kind, log based rules the logs data kind.',
+        'Webhook URLs and email recipients cannot be set here. Metric rules need the metrics data kind, span rules the traces data kind, log based rules the logs data kind.',
       inputSchema: updateRuleInput,
       annotations,
     },

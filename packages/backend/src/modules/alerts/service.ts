@@ -1,7 +1,7 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
-import type { LogLevel, MetadataFilter, MetricAlertConfig } from '@logtide/shared';
-import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
+import type { LogLevel, MetadataFilter, MetricAlertConfig, SpanAlertConfig } from '@logtide/shared';
+import { METRIC_ALERT_WINDOW_MINUTES, SPAN_ALERT_MEASURE_LABELS, spanAlertUnit } from '@logtide/shared';
 import type {
   AlertRulesTable,
   AlertType,
@@ -31,6 +31,7 @@ import {
   metricInstancePayload,
   metricWindowFromConfig,
   takeMetricInstances,
+  usesInstances,
   type MetricInstanceRow,
 } from './metric-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
@@ -142,6 +143,11 @@ export interface AlertRule {
   renotifyMinutes: number | null;
   /** 1.8 metric rules (alertType 'metric'): the rule definition; null on log rules. */
   metricConfig: MetricAlertConfig | null;
+  /** 1.9 span rules (alertType 'span'): the rule definition; null on other rules. */
+  spanConfig: SpanAlertConfig | null;
+  /** Why the last evaluation failed (span rules); null when it succeeded. */
+  lastError: string | null;
+  lastErrorAt: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -170,6 +176,8 @@ export interface CreateAlertRuleInput {
   renotifyMinutes?: number | null;
   /** Metric rules only (alertType 'metric'). */
   metricConfig?: MetricAlertConfig | null;
+  /** Span rules only (alertType 'span'); projectId is required there. */
+  spanConfig?: SpanAlertConfig | null;
 }
 
 export interface UpdateAlertRuleInput {
@@ -191,6 +199,7 @@ export interface UpdateAlertRuleInput {
   query?: string | null;
   renotifyMinutes?: number | null;
   metricConfig?: MetricAlertConfig | null;
+  spanConfig?: SpanAlertConfig | null;
 }
 
 function toDateOrNull(value: Date | string | null | undefined): Date | null {
@@ -217,6 +226,7 @@ export class AlertsService {
    */
   async createAlertRule(input: CreateAlertRuleInput): Promise<AlertRule> {
     if (input.alertType === 'metric') return this.createMetricAlertRule(input);
+    if (input.alertType === 'span') return this.createSpanAlertRule(input);
     const alertRule = await db
       .insertInto('alert_rules')
       .values({
@@ -273,6 +283,40 @@ export class AlertsService {
         metadata_filters: sql`'[]'::jsonb`,
         renotify_minutes: input.renotifyMinutes ?? null,
         metric_config: JSON.stringify(config),
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return this.mapAlertRule(alertRule);
+  }
+
+  /**
+   * Create a span rule: the definition lives in span_config and the rule
+   * belongs to its project (NOT NULL by CHECK); the log columns get neutral
+   * values (no levels, threshold 0, time_window = the evaluation window in
+   * minutes).
+   */
+  private async createSpanAlertRule(input: CreateAlertRuleInput): Promise<AlertRule> {
+    const config = input.spanConfig;
+    if (!config) throw new AlertRuleInputError('Span alerts require a span configuration');
+    if (!input.projectId) throw new AlertRuleInputError('A span alert belongs to one project');
+    const alertRule = await db
+      .insertInto('alert_rules')
+      .values({
+        organization_id: input.organizationId,
+        project_id: input.projectId,
+        name: input.name,
+        enabled: input.enabled ?? true,
+        service: null,
+        level: [],
+        threshold: 0,
+        time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
+        alert_type: 'span',
+        email_recipients: input.emailRecipients,
+        webhook_url: input.webhookUrl || null,
+        metadata_filters: sql`'[]'::jsonb`,
+        renotify_minutes: input.renotifyMinutes ?? null,
+        span_config: JSON.stringify(config),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -378,6 +422,11 @@ export class AlertsService {
       const ids = input.metricConfig.query.projectIds;
       updateData.project_id = ids && ids.length === 1 ? ids[0] : null;
     }
+    if (input.spanConfig !== undefined && input.spanConfig !== null) {
+      // The project never changes: only the definition and its window do.
+      updateData.span_config = JSON.stringify(input.spanConfig);
+      updateData.time_window = METRIC_ALERT_WINDOW_MINUTES[input.spanConfig.window];
+    }
 
     if (input.enabled === false) {
       // A disabled rule is no longer evaluated (row A1): it is flipped to
@@ -453,13 +502,13 @@ export class AlertsService {
   private async resolveFiringRule(
     rule: Pick<
       Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'last_triggered_at' | 'last_notified_at' | 'metric_config'
+      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
     >,
     firingInstances: MetricInstanceRow[]
   ): Promise<void> {
     const now = new Date();
     const incidentId = await resolveAlertIncident(rule, 'manual', now);
-    if (rule.alert_type === 'metric') {
+    if (usesInstances(rule.alert_type)) {
       await this.resolveFiringMetricInstances(rule, firingInstances, incidentId, now);
       return;
     }
@@ -502,12 +551,15 @@ export class AlertsService {
    * from scratch).
    */
   private async resolveFiringMetricInstances(
-    rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'metric_config'>,
+    rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'metric_config' | 'span_config'>,
     firing: MetricInstanceRow[],
     incidentId: string | null,
     now: Date
   ): Promise<void> {
-    const config = rule.metric_config as MetricAlertConfig | null;
+    const alertType = rule.alert_type === 'span' ? 'span' : 'metric';
+    const spanConfig = alertType === 'span' ? (rule.span_config as SpanAlertConfig | null) : null;
+    const config: Pick<MetricAlertConfig, 'condition' | 'threshold' | 'window' | 'forEvaluations'> | null =
+      alertType === 'span' ? spanConfig : (rule.metric_config as MetricAlertConfig | null);
     try {
       const notified = firing.filter(
         (i) =>
@@ -516,14 +568,17 @@ export class AlertsService {
       );
       if (config && notified.length > 0) {
         const channels = await notificationChannelsService.getAlertRuleChannels(rule.id, rule.organization_id);
-        const window = metricWindowFromConfig(config);
+        // A span rule has no query to describe: the watched item is its measure.
+        const window = spanConfig
+          ? { queryId: spanConfig.measure, source: SPAN_ALERT_MEASURE_LABELS[spanConfig.measure], unit: spanAlertUnit(spanConfig.measure) }
+          : metricWindowFromConfig(rule.metric_config as MetricAlertConfig);
         const results: AlertEvaluationResult[] = notified.map((i) => ({
           kind: 'resolved',
           rule_id: rule.id,
           rule_name: rule.name,
           organization_id: rule.organization_id,
           project_id: rule.project_id ?? null,
-          alert_type: 'metric',
+          alert_type: alertType,
           log_count: 0,
           threshold: config.threshold,
           time_window: METRIC_ALERT_WINDOW_MINUTES[config.window],
@@ -558,7 +613,7 @@ export class AlertsService {
   ): Promise<{
     previous: Pick<
       Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config'
+      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
     >;
     firingInstances: MetricInstanceRow[];
     row: Selectable<AlertRulesTable>;
@@ -566,7 +621,7 @@ export class AlertsService {
     return db.transaction().execute(async (trx) => {
       const previous = await trx
         .selectFrom('alert_rules')
-        .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config'])
+        .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config', 'span_config'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .forUpdate()
@@ -574,7 +629,7 @@ export class AlertsService {
       if (!previous) return null;
 
       // Pending breach counters of a disabled rule start over when re-enabled.
-      const firingInstances = previous.alert_type === 'metric' ? await takeMetricInstances(trx, previous) : [];
+      const firingInstances = usesInstances(previous.alert_type) ? await takeMetricInstances(trx, previous) : [];
 
       const row = await trx
         .updateTable('alert_rules')
@@ -617,7 +672,7 @@ export class AlertsService {
 
     // PERFORMANCE: Pre-fetch all org->projects mappings in one query
     // instead of querying per rule (N+1 fix)
-    const orgIds = [...new Set(rules.filter(r => !r.project_id && r.alert_type !== 'metric').map(r => r.organization_id))];
+    const orgIds = [...new Set(rules.filter(r => !r.project_id && !usesInstances(r.alert_type)).map(r => r.organization_id))];
     const orgProjectsMap = new Map<string, string[]>();
 
     if (orgIds.length > 0) {
@@ -636,6 +691,10 @@ export class AlertsService {
     const evaluated: Array<{ id: string; organization_id: string }> = [];
 
     for (const rule of rules) {
+      // Span rules are evaluated by their own pass (never as a log rule): skipped
+      // here without a hook call and without a last_evaluated_at.
+      if (rule.alert_type === 'span') continue;
+
       // Lifecycle hook (#216): rejection (or a broken hook) skips THIS rule
       // and the batch continues - a hook must never kill the whole cron run.
       if (hooks.hasHandlers('beforeAlertEvaluation')) {
@@ -1779,6 +1838,9 @@ export class AlertsService {
       snoozedUntil: toDateOrNull(row.snoozed_until),
       renotifyMinutes: row.renotify_minutes != null ? Number(row.renotify_minutes) : null,
       metricConfig: row.metric_config ?? null,
+      spanConfig: row.span_config ?? null,
+      lastError: row.last_error ?? null,
+      lastErrorAt: row.last_error_at ? new Date(row.last_error_at).toISOString() : null,
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
     };

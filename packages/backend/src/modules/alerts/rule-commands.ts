@@ -3,6 +3,7 @@ import { context } from '@logtide/shared/context';
 import { alertsService, type AlertRule, type CreateAlertRuleInput, type UpdateAlertRuleInput } from './service.js';
 import { AlertRuleInputError, assertValidRuleCriteria } from './validation.js';
 import { assertValidMetricConfig } from './metric-config.js';
+import { assertValidSpanConfig } from './span-config.js';
 import { projectsService } from '../projects/service.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { hub } from '@logtide/core';
@@ -59,8 +60,23 @@ async function assertChannelsInOrg(channelIds: string[] | undefined, organizatio
   }
 }
 
+/** Fields that only exist on log rules: a span rule refuses them instead of ignoring them. */
+const LOG_RULE_FIELDS = ['level', 'threshold', 'timeWindow', 'service', 'baselineType', 'deviationMultiplier', 'minBaselineValue', 'cooldownMinutes', 'sustainedMinutes'] as const;
+
+function assertNoLogFields(input: Record<string, unknown>): void {
+  const found = LOG_RULE_FIELDS.find((key) => {
+    const value = input[key];
+    return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null;
+  });
+  if (found) throw new AlertRuleInputError(`${found} is not supported on span alerts`);
+  const filters = input.metadataFilters;
+  if (Array.isArray(filters) && filters.length > 0) {
+    throw new AlertRuleInputError('metadataFilters is not supported on span alerts');
+  }
+}
+
 export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput): Promise<AlertRule> {
-  const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, metricConfig, level, threshold, timeWindow, ...alertData } = input;
+  const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, metricConfig, spanConfig, level, threshold, timeWindow, ...alertData } = input;
   const organizationId = input.organizationId;
 
   // Org membership alone does not authorize an arbitrary projectId.
@@ -71,6 +87,16 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
   if (metricConfig) {
     assertValidMetricConfig(metricConfig);
     if (!(await metricProjectsBelongToOrg(metricConfig, organizationId))) throw new AlertRuleProjectError();
+  }
+
+  if (alertType === 'span') {
+    // A span rule belongs to exactly one project of the organization (checked above).
+    if (!input.projectId) throw new AlertRuleInputError('A span alert belongs to one project');
+    if (!spanConfig) throw new AlertRuleInputError('Span alerts require spanConfig');
+    assertNoLogFields({ ...input });
+    assertValidSpanConfig(spanConfig);
+  } else if (spanConfig) {
+    throw new AlertRuleInputError('spanConfig is only supported on span alerts');
   }
 
   // Lifecycle criteria: query on threshold rules only, renotify on threshold
@@ -103,6 +129,7 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
       threshold: threshold ?? 0,
       timeWindow: timeWindow ?? 0,
       metricConfig: metricConfig ?? null,
+      spanConfig: spanConfig ?? null,
       alertType: alertType || 'threshold',
       baselineType: baselineType || null,
       deviationMultiplier: deviationMultiplier ?? null,
@@ -142,11 +169,21 @@ export async function updateAlertRuleChecked(
   const existing = await alertsService.getAlertRule(id, organizationId);
   if (!existing) return null;
 
-  const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, metricConfig, ...updateData } = patch;
+  const { channelIds, alertType, baselineType, deviationMultiplier, minBaselineValue, cooldownMinutes, sustainedMinutes, metadataFilters, metricConfig, spanConfig, ...updateData } = patch;
 
   const nextType = alertType ?? existing.alertType;
-  if ((existing.alertType === 'metric') !== (nextType === 'metric')) {
-    throw new AlertRuleInputError('A rule cannot be changed to or from a metric alert');
+  if (
+    (existing.alertType === 'metric') !== (nextType === 'metric') ||
+    (existing.alertType === 'span') !== (nextType === 'span')
+  ) {
+    throw new AlertRuleInputError('A rule cannot be changed to or from a metric or span alert');
+  }
+  if (spanConfig !== undefined && nextType !== 'span') {
+    throw new AlertRuleInputError('spanConfig is only supported on span alerts');
+  }
+  if (nextType === 'span') {
+    assertNoLogFields({ ...patch });
+    if (spanConfig) assertValidSpanConfig(spanConfig);
   }
   if (metricConfig !== undefined && nextType !== 'metric') {
     throw new AlertRuleInputError('metricConfig is only supported on metric alerts');
@@ -175,6 +212,7 @@ export async function updateAlertRuleChecked(
   if (sustainedMinutes !== undefined) rateOfChangeFields.sustainedMinutes = sustainedMinutes;
   if (metadataFilters !== undefined) rateOfChangeFields.metadataFilters = metadataFilters;
   if (metricConfig !== undefined) rateOfChangeFields.metricConfig = metricConfig;
+  if (spanConfig !== undefined) rateOfChangeFields.spanConfig = spanConfig;
 
   const alertRule = await alertsService.updateAlertRule(id, organizationId, {
     ...updateData,

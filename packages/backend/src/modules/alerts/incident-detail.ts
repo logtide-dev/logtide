@@ -1,15 +1,18 @@
 import {
   INCIDENT_ACTIVE_STATUSES,
   metricAlertGroupKey,
+  SPAN_ALERT_MEASURE_LABELS,
+  spanAlertUnit,
   type IncidentMetricAlertDetail,
   type IncidentMetricAlertGroup,
   type IncidentSourceEvent,
   type IncidentStatus,
   type MetricAlertConfig,
   type MetricAlertInstancePayload,
+  type SpanAlertConfig,
 } from '@logtide/shared';
 import { db } from '../../database/connection.js';
-import { metricWindowFromConfig } from './metric-evaluator.js';
+import { metricWindowFromConfig, usesInstances } from './metric-evaluator.js';
 
 /**
  * Metric view of an alert incident (incident detail payload): the rule, its
@@ -34,7 +37,7 @@ interface IncidentRef {
 
 function metricOf(event: IncidentSourceEvent): MetricAlertInstancePayload | null {
   const detail = event.detail as { alertType?: unknown; metric?: unknown } | undefined;
-  if (!detail || detail.alertType !== 'metric' || !detail.metric || typeof detail.metric !== 'object') return null;
+  if (!detail || !usesInstances(typeof detail.alertType === 'string' ? detail.alertType : null) || !detail.metric || typeof detail.metric !== 'object') return null;
   const m = detail.metric as MetricAlertInstancePayload;
   return m.labels && typeof m.labels === 'object' ? m : null;
 }
@@ -54,18 +57,20 @@ export async function metricIncidentDetail(
   const rule = incident.alertRuleId
     ? await db
         .selectFrom('alert_rules')
-        .select(['id', 'organization_id', 'name', 'alert_type', 'metric_config'])
+        .select(['id', 'organization_id', 'name', 'alert_type', 'metric_config', 'span_config'])
         .where('id', '=', incident.alertRuleId)
         .where('organization_id', '=', incident.organizationId)
         .executeTakeFirst()
     : undefined;
   const config = rule?.alert_type === 'metric' ? (rule.metric_config as MetricAlertConfig | null) : null;
+  // A span rule has no metric config: its condition, threshold and window come from span_config.
+  const spanConfig = rule?.alert_type === 'span' ? (rule.span_config as SpanAlertConfig | null) : null;
 
   // Source events are newest first.
   const events = sourceEvents
     .map((e) => ({ time: e.time, metric: metricOf(e) }))
     .filter((e): e is { time: string; metric: MetricAlertInstancePayload } => e.metric !== null);
-  if (!config && events.length === 0) return null;
+  if (!config && !spanConfig && events.length === 0) return null;
 
   const groups = new Map<string, IncidentMetricAlertGroup>();
   for (const { time, metric } of events) {
@@ -86,7 +91,7 @@ export async function metricIncidentDetail(
   }
 
   const active = (INCIDENT_ACTIVE_STATUSES as readonly string[]).includes(incident.status);
-  if (rule && config && active) {
+  if (rule && (config || spanConfig) && active) {
     const firing = await db
       .selectFrom('alert_metric_instances')
       .select(['group_key', 'labels', 'last_value', 'last_triggered_at'])
@@ -107,7 +112,7 @@ export async function metricIncidentDetail(
 
   const latest = events[0]?.metric ?? null;
   const watched = config ? metricWindowFromConfig(config) : null;
-  const condition = config?.condition ?? latest?.condition ?? 'above';
+  const condition = config?.condition ?? spanConfig?.condition ?? latest?.condition ?? 'above';
   const direction = condition === 'above' ? -1 : 1;
   const sorted = [...groups.values()].sort((a, b) => {
     if (a.state !== b.state) return a.state === 'firing' ? -1 : 1;
@@ -122,12 +127,12 @@ export async function metricIncidentDetail(
     ruleName: rule?.name ?? incident.title,
     config,
     queryId: watched?.queryId ?? latest?.query_id ?? 'A',
-    source: watched?.source ?? latest?.source ?? '',
+    source: watched?.source ?? (spanConfig ? SPAN_ALERT_MEASURE_LABELS[spanConfig.measure] : null) ?? latest?.source ?? '',
     condition,
-    threshold: config?.threshold ?? latest?.threshold ?? 0,
+    threshold: config?.threshold ?? spanConfig?.threshold ?? latest?.threshold ?? 0,
     // The evaluator's unit (catalog or override) when an event carries it.
-    unit: latest?.unit ?? config?.unit ?? null,
-    window: config?.window ?? latest?.window ?? '5m',
+    unit: latest?.unit ?? config?.unit ?? (spanConfig ? spanAlertUnit(spanConfig.measure) : null),
+    window: config?.window ?? spanConfig?.window ?? latest?.window ?? '5m',
     groups: sorted,
   };
 }
