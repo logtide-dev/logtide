@@ -1,14 +1,18 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import type { TraceRecord } from '$lib/api/traces';
+  import { compareUrl } from '$lib/utils/trace-links';
   import { missingParentIds } from '$lib/utils/trace-analysis';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import IconTip from '$lib/components/app/IconTip.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import GitCompare from '@lucide/svelte/icons/git-compare';
   import FileText from '@lucide/svelte/icons/file-text';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import SpanBadge from './SpanBadge.svelte';
+  import CompareDialog from './CompareDialog.svelte';
   import ServiceStrip from './ServiceStrip.svelte';
   import { spanBadges } from './span-semantics';
   import { formatDuration } from './format';
@@ -29,6 +33,13 @@
   }
 
   let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false }: Props = $props();
+
+  let compareOpen = $state(false);
+
+  function compareWith(otherId: string) {
+    compareOpen = false;
+    void goto(compareUrl(trace.trace_id, otherId, projectId));
+  }
 
   const ownRanks = createSpanRanks(
     () => projectId,
@@ -99,6 +110,10 @@
         <FileText class="size-4" aria-hidden="true" />
         View logs
       </Button>
+      <Button variant="outline" size="sm" class="max-md:h-11" onclick={() => (compareOpen = true)}>
+        <GitCompare class="size-4" aria-hidden="true" />
+        Compare
+      </Button>
       <CopyButton value={shareLink} label="Copy link" class="max-md:h-11 max-md:border" />
     </div>
   </div>
@@ -146,3 +161,5 @@
 
   <ServiceStrip state={view} />
 </header>
+
+<CompareDialog open={compareOpen} {projectId} {trace} onClose={() => (compareOpen = false)} onCompare={compareWith} />

@@ -367,3 +367,76 @@ describe('TraceTable scroller observation', () => {
     });
   });
 });
+
+describe('TraceTable selection', () => {
+  const boxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('[data-select-box]'));
+  const selectable = (over: Record<string, unknown> = {}) =>
+    props({ selectedIds: new Set<string>(), onToggleSelect: vi.fn(), ...over });
+
+  it('has no selection column unless the page asks for one', () => {
+    render(TraceTable, props());
+    expect(boxes()).toHaveLength(0);
+    expect(document.querySelector('[data-select-cell]')).toBeNull();
+  });
+
+  it('gives each row a labelled checkbox that is hidden until hover, focus or a selection', () => {
+    render(TraceTable, selectable());
+    expect(boxes()).toHaveLength(2);
+    expect(boxes()[0]).toHaveAccessibleName('Select trace GET /t1');
+    const cell = boxes()[0].closest('[data-select-cell]') as HTMLElement;
+    expect(cell.className).toContain('opacity-0');
+    expect(cell.className).toContain('group-hover:opacity-100');
+    expect(cell.className).toContain('group-focus-within:opacity-100');
+    expect(cell.className).toContain('group-data-[focused]:opacity-100');
+  });
+
+  it('shows every checkbox once anything is selected', () => {
+    render(TraceTable, selectable({ selectedIds: new Set(['t2']) }));
+    for (const box of boxes()) {
+      expect((box.closest('[data-select-cell]') as HTMLElement).className).toContain('opacity-100');
+      expect((box.closest('[data-select-cell]') as HTMLElement).className).not.toContain('opacity-0');
+    }
+    expect(boxes().map((b) => b.checked)).toEqual([false, true]);
+  });
+
+  it('keeps the row layout whether or not anything is selected', () => {
+    const { unmount } = render(TraceTable, selectable());
+    const grid = (document.querySelector('[data-trace-row]') as HTMLElement).className.match(/grid-cols-\[[^\]]+\]/)![0];
+    const header = (document.querySelector('[role="row"]') as HTMLElement).className.match(/grid-cols-\[[^\]]+\]/)![0];
+    expect(header).toBe(grid);
+    unmount();
+    render(TraceTable, selectable({ selectedIds: new Set(['t1', 't2']) }));
+    expect((document.querySelector('[data-trace-row]') as HTMLElement).className).toContain(grid);
+  });
+
+  it('toggles from the checkbox without peeking or focusing the row', async () => {
+    const p = selectable();
+    render(TraceTable, p);
+    await fireEvent.click(boxes()[1]);
+    expect(p.onToggleSelect).toHaveBeenCalledWith('t2');
+    expect(p.onPeek).not.toHaveBeenCalled();
+    expect(p.onFocus).not.toHaveBeenCalled();
+  });
+
+  it('still peeks on a plain click of the row', async () => {
+    const p = selectable();
+    render(TraceTable, p);
+    await fireEvent.click(document.querySelector('[data-trace-id="t1"]')!);
+    expect(p.onPeek).toHaveBeenCalledWith('t1');
+    expect(p.onToggleSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the checkboxes out of the tab order, the row is the one tab stop', () => {
+    render(TraceTable, selectable());
+    for (const box of boxes()) expect(box).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('works with windowed rows: only the rendered rows carry boxes, selected ones are checked', async () => {
+    render(TraceTable, selectable({ traces: many(200), total: 200, pageSize: 200, selectedIds: new Set(['t0', 't199']) }));
+    expect(boxes().length).toBeGreaterThan(0);
+    expect(boxes().length).toBeLessThan(200);
+    const first = boxes().find((b) => b.closest('[data-trace-row]')?.getAttribute('data-trace-id') === 't0')!;
+    expect(first.checked).toBe(true);
+    expect(boxes().some((b) => b.closest('[data-trace-row]')?.getAttribute('data-trace-id') === 't199')).toBe(false);
+  });
+});

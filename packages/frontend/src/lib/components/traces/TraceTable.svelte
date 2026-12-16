@@ -41,6 +41,8 @@
     focusedId: string | null;
     peekId: string | null;
     freshIds?: Set<string>;
+    /** Rows picked for a comparison, in the order they were picked. */
+    selectedIds?: Set<string>;
     filtersActive: boolean;
     onSort: (sortBy: 'start_time' | 'duration', sortOrder: 'asc' | 'desc') => void;
     onPageChange: (page: number) => void;
@@ -49,6 +51,8 @@
     onPeek: (id: string) => void;
     onOpen: (id: string) => void;
     onCopyId: (id: string) => void;
+    /** Shows the selection column (desktop only); without it the table has none. */
+    onToggleSelect?: (id: string) => void;
     onClearFilters: () => void;
     onRetry?: () => void;
   }
@@ -67,6 +71,7 @@
     focusedId,
     peekId,
     freshIds,
+    selectedIds,
     filtersActive,
     onSort,
     onPageChange,
@@ -75,11 +80,19 @@
     onPeek,
     onOpen,
     onCopyId,
+    onToggleSelect,
     onClearFilters,
     onRetry,
   }: Props = $props();
 
-  const COLUMNS = 'grid-cols-[10.5rem_minmax(0,1fr)_11rem_5rem_5rem]';
+  // The selection column is always there once the page can select, so a checkbox appearing moves nothing.
+  const selectable = $derived(!!onToggleSelect);
+  const anySelected = $derived((selectedIds?.size ?? 0) > 0);
+  const COLUMNS = $derived(
+    selectable
+      ? 'grid-cols-[1.25rem_10.5rem_minmax(0,1fr)_11rem_5rem_5rem]'
+      : 'grid-cols-[10.5rem_minmax(0,1fr)_11rem_5rem_5rem]',
+  );
   const SKELETON_ROWS = 12;
 
   const SORT_OPTIONS = [
@@ -172,7 +185,7 @@
   // A plain click on the row, outside its links and buttons, focuses it and opens the peek.
   function onRowClick(e: MouseEvent, id: string) {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    if (e.target instanceof Element && e.target.closest('a, button')) return;
+    if (e.target instanceof Element && e.target.closest('a, button, input')) return;
     onFocus(id);
     onPeek(id);
   }
@@ -293,6 +306,7 @@
             role="row"
             class="sticky top-0 z-10 grid {COLUMNS} items-center gap-3 border-b bg-card px-3 py-0.5"
           >
+            {#if selectable}<div role="columnheader"><span class="sr-only">Select</span></div>{/if}
             {@render sortHeader('start_time', 'Start', '')}
             <div role="columnheader" class="text-xs font-medium text-muted-foreground">Root</div>
             {@render sortHeader('duration', 'Duration', '')}
@@ -303,6 +317,7 @@
             {#if loading && traces.length === 0}
               {#each Array.from({ length: SKELETON_ROWS }, (_, i) => i) as i (i)}
                 <div data-skeleton-row class="grid h-8 {COLUMNS} items-center gap-3 border-b px-3 last:border-b-0">
+                  {#if selectable}<div></div>{/if}
                   <div class="h-3 w-24 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-2/3 animate-pulse rounded bg-muted"></div>
                   <div class="h-3 w-24 animate-pulse rounded bg-muted"></div>
@@ -332,6 +347,29 @@
                     if (e.target === e.currentTarget) onFocus(t.trace_id);
                   }}
                 >
+                  {#if selectable}
+                    {@const picked = selectedIds?.has(t.trace_id) ?? false}
+                    <div
+                      role="cell"
+                      data-select-cell
+                      class="flex items-center {anySelected || picked
+                        ? 'opacity-100'
+                        : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[focused]:opacity-100'}"
+                    >
+                      <input
+                        type="checkbox"
+                        data-select-box
+                        tabindex="-1"
+                        class="size-3.5 cursor-pointer accent-primary"
+                        checked={picked}
+                        aria-label="Select trace {t.root_operation_name ?? t.trace_id}"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          onToggleSelect?.(t.trace_id);
+                        }}
+                      />
+                    </div>
+                  {/if}
                   <div role="cell" class="truncate font-mono text-xs tabular-nums text-muted-foreground" title={start.title}>
                     {start.text}
                   </div>

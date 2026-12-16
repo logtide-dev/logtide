@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import type { SpanRecord, TraceRecord } from '$lib/api/traces';
 
 const getSpanRank = vi.hoisted(() => vi.fn());
-vi.mock('$lib/api/traces', () => ({ tracesAPI: { getSpanRank } }));
+const getTraces = vi.hoisted(() => vi.fn());
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/traces', () => ({ tracesAPI: { getSpanRank, getTraces } }));
+vi.mock('$app/navigation', () => ({ goto }));
 
 import TraceHeader from './TraceHeader.svelte';
 import { createTraceViewState } from './trace-view-state.svelte';
@@ -78,6 +81,9 @@ beforeEach(() => {
   localStorage.clear();
   getSpanRank.mockReset();
   getSpanRank.mockResolvedValue({ below: 0, equal: 0, total: 0 });
+  getTraces.mockReset();
+  getTraces.mockResolvedValue({ traces: [{ ...trace, trace_id: 'other-trace' }], total: 1 });
+  goto.mockReset();
 });
 
 describe('TraceHeader', () => {
@@ -196,5 +202,35 @@ describe('TraceHeader', () => {
     setup(fixture());
     expect(screen.queryByText(/Showing the first/)).toBeNull();
     expect(screen.queryByText(/refer to a parent/)).toBeNull();
+  });
+});
+
+describe('TraceHeader compare', () => {
+  it('has a Compare button that opens the dialog', async () => {
+    setup(fixture());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    await waitFor(() => expect(getTraces).toHaveBeenCalledTimes(1));
+    expect(getTraces.mock.calls[0][0]).toMatchObject({ projectId: 'p1', operationExact: 'POST /api/checkout' });
+  });
+
+  it('goes to the compare page with the trace as A and the choice as B', async () => {
+    setup(fixture());
+    await fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    const candidate = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-compare-candidate] button');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await fireEvent.click(candidate);
+    expect(goto).toHaveBeenCalledWith(
+      '/dashboard/traces/compare?a=4bf92f3577b34da6a3ce929d0e0e4736&b=other-trace&project=p1',
+    );
+  });
+
+  it('keeps the Compare button inside the peek sheet too', () => {
+    setup(fixture(), 3, { embedded: true });
+    expect(screen.getByRole('button', { name: 'Compare' })).toBeInTheDocument();
   });
 });

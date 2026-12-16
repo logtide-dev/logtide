@@ -68,7 +68,7 @@
     type TraceTab,
   } from '$lib/utils/trace-filters';
   import { createLatest } from '$lib/utils/latest';
-  import { traceDetailUrl } from '$lib/utils/trace-links';
+  import { compareUrl, traceDetailUrl } from '$lib/utils/trace-links';
   import { resolveTraceProject } from '$lib/utils/trace-resolve';
   import { stateTone } from '$lib/utils/severity';
 
@@ -86,9 +86,10 @@
     'traces:facets',
     'traces:errors',
     'traces:refresh',
+    'traces:select',
   ];
   // The embedded trace view of the peek sheet sits over this page; these keys stay off while it is open.
-  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh'];
+  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh', 'traces:select'];
   // Live tail: the highlight of a new row plays for 300 ms; the id is dropped a little after, and at most this many are kept.
   const FRESH_MS = 400;
   const FRESH_CAP = 100;
@@ -872,6 +873,32 @@
     );
   }
 
+  // ─── Compare selection ─────────────────────────────────────────────────
+  // Rows picked for a comparison, in the order they were picked. The ids are not tied to the rows on
+  // screen, so the selection follows a sort or a page change and is dropped with the filters it was made under.
+  const selected = new SvelteSet<string>();
+  const selectedOrder = $derived([...selected]);
+  const canCompare = $derived(selectedOrder.length === 2);
+
+  function toggleSelect(id: string) {
+    if (selected.has(id)) selected.delete(id);
+    else selected.add(id);
+  }
+
+  let selectionScope: string | null = null;
+  $effect(() => {
+    const scope = `${projectId}|${list.facetsKey}|${filters.pageSize}`;
+    const before = selectionScope;
+    selectionScope = scope;
+    if (before !== null && before !== scope) untrack(() => selected.clear());
+  });
+
+  function compareSelected() {
+    if (!projectId || !canCompare) return;
+    rememberTraceListState(page.url.search);
+    goto(compareUrl(selectedOrder[0], selectedOrder[1], projectId));
+  }
+
   function onPageSizeChange(size: PageSize) {
     try {
       localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size));
@@ -1219,6 +1246,17 @@
       },
     },
     {
+      id: 'traces:select',
+      combo: 'x',
+      label: 'Select the focused trace for a comparison',
+      scope: SHORTCUT_SCOPE,
+      category: 'actions',
+      action: () => {
+        const id = list.focusedId;
+        if (isTracesTab && id && !$isMobile) toggleSelect(id);
+      },
+    },
+    {
       id: 'traces:refresh',
       combo: 'r',
       label: 'Refresh results',
@@ -1558,6 +1596,25 @@
             />
             {/if}
 
+            {#if selectedOrder.length > 0 && !$isMobile}
+              <div data-testid="compare-bar" class="flex items-center gap-2 text-xs">
+                <span class="tabular-nums text-muted-foreground">{fmt(selectedOrder.length)} selected</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2 text-xs"
+                  disabled={!canCompare}
+                  title={canCompare ? undefined : 'Select exactly two traces'}
+                  onclick={compareSelected}
+                >
+                  Compare
+                </Button>
+                <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" onclick={() => selected.clear()}>
+                  Clear selection
+                </Button>
+              </div>
+            {/if}
+
             <TraceTable
               {traces}
               projectId={projectId ?? ''}
@@ -1572,6 +1629,8 @@
               focusedId={list.focusedId}
               {peekId}
               {freshIds}
+              selectedIds={selected}
+              onToggleSelect={$isMobile ? undefined : toggleSelect}
               {filtersActive}
               onSort={(sortBy, sortOrder) => list.patch({ sortBy, sortOrder })}
               onPageChange={(p) => list.patch({ page: p })}
@@ -1653,7 +1712,7 @@
           data-testid="traces-hints"
           class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
         >
-          {#each [['/', 'search'], ['J', 'next'], ['K', 'previous'], ['Enter', 'peek'], ['O', 'open'], ['F', 'filters'], ['E', 'errors'], ['R', 'refresh']] as [key, text] (key)}
+          {#each [['/', 'search'], ['J', 'next'], ['K', 'previous'], ['Enter', 'peek'], ['O', 'open'], ['F', 'filters'], ['E', 'errors'], ['R', 'refresh'], ['X', 'select']] as [key, text] (key)}
             <span class="inline-flex items-center gap-1">
               <kbd class="rounded border border-b-2 border-border bg-muted px-1 font-mono text-[10px]">{key}</kbd>
               {text}

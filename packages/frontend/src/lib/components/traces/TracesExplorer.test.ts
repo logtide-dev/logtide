@@ -111,6 +111,7 @@ const ALL_IDS = [
   'traces:facets',
   'traces:errors',
   'traces:refresh',
+  'traces:select',
 ];
 
 function trace(id: string, op = `GET /${id}`) {
@@ -943,7 +944,7 @@ describe('TracesExplorer shortcuts', () => {
     await loaded();
     await fireEvent.click(row('t1')!.querySelector('a[data-trace-link]')!);
     await screen.findByTestId('trace-peek-sheet');
-    for (const id of ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh']) {
+    for (const id of ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh', 'traces:select']) {
       expect(registeredIds()).not.toContain(id);
     }
     for (const id of ['traces:next', 'traces:prev', 'traces:peek', 'traces:open']) {
@@ -1586,3 +1587,107 @@ describe('TracesExplorer analyze tab', () => {
   });
 });
 
+describe('TracesExplorer compare selection', () => {
+  const box = (id: string) => row(id)!.querySelector<HTMLInputElement>('[data-select-box]')!;
+  const compareButton = () => screen.getByRole('button', { name: 'Compare' });
+
+  it('a checkbox click selects the row and does not open the peek', async () => {
+    render(TracesExplorer);
+    await loaded();
+    vi.mocked(goto).mockClear();
+    await fireEvent.click(box('t2'));
+    expect(box('t2').checked).toBe(true);
+    expect(screen.getByTestId('compare-bar')).toHaveTextContent('1 selected');
+    expect(goto).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('trace-peek-sheet')).toBeNull();
+  });
+
+  it('a plain row click still opens the peek', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(row('t2')!.querySelector('a[data-trace-link]')!);
+    expect(lastGotoUrl().searchParams.get('peek')).toBe('t2');
+  });
+
+  it('enables Compare for exactly two rows and goes to the compare page in selection order', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(box('t3'));
+    expect(compareButton()).toBeDisabled();
+    await fireEvent.click(box('t1'));
+    expect(screen.getByTestId('compare-bar')).toHaveTextContent('2 selected');
+    expect(compareButton()).toBeEnabled();
+    await fireEvent.click(compareButton());
+    await waitFor(() => expect(lastGotoUrl().pathname).toBe('/dashboard/traces/compare'));
+    const url = lastGotoUrl();
+    expect(url.searchParams.get('a')).toBe('t3');
+    expect(url.searchParams.get('b')).toBe('t1');
+    expect(url.searchParams.get('project')).toBe('p1');
+  });
+
+  it('disables Compare for three rows and says why', async () => {
+    render(TracesExplorer);
+    await loaded();
+    for (const id of ['t1', 't2', 't3']) await fireEvent.click(box(id));
+    expect(compareButton()).toBeDisabled();
+    expect(compareButton()).toHaveAttribute('title', 'Select exactly two traces');
+  });
+
+  it('x toggles the focused row', async () => {
+    render(TracesExplorer);
+    await loaded();
+    action('traces:next');
+    await waitFor(() => expect(row('t1')).toHaveAttribute('data-focused'));
+    action('traces:select');
+    await waitFor(() => expect(box('t1').checked).toBe(true));
+    action('traces:select');
+    await waitFor(() => expect(box('t1').checked).toBe(false));
+  });
+
+  it('does not register x while a peek is open', async () => {
+    setPageUrl('?project=p1&range=24h&peek=t1');
+    render(TracesExplorer);
+    await screen.findByTestId('trace-peek-sheet');
+    expect(registeredIds()).not.toContain('traces:select');
+  });
+
+  it('keeps the selection across a sort', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(box('t2'));
+    await fireEvent.click(within(screen.getByRole('table', { name: 'Traces' })).getByRole('button', { name: 'Duration' }));
+    await waitFor(() => expect(lastGotoUrl().searchParams.get('sortBy')).toBe('duration'));
+    expect(box('t2').checked).toBe(true);
+  });
+
+  it('clears the selection when a filter changes', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(box('t2'));
+    action('traces:errors');
+    await waitFor(() => expect(screen.queryByTestId('compare-bar')).toBeNull());
+  });
+
+  it('clears the selection when the page size changes', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(box('t2'));
+    await chooseSelectOption(screen.getByRole('combobox', { name: 'Rows per page' }), '100');
+    await waitFor(() => expect(screen.queryByTestId('compare-bar')).toBeNull());
+  });
+
+  it('clears the selection when the project changes', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(box('t2'));
+    scopeStore.setProjects(['p2']);
+    await waitFor(() => expect(screen.queryByTestId('compare-bar')).toBeNull());
+  });
+
+  it('has no selection column on a phone', async () => {
+    phone(true);
+    render(TracesExplorer);
+    await waitFor(() => expect(document.querySelector('[data-trace-link]')).not.toBeNull());
+    expect(document.querySelector('[data-select-box]')).toBeNull();
+  });
+});
