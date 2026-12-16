@@ -116,6 +116,7 @@ function createReservoir(engine: EngineType, pgPool?: pg.Pool): Reservoir {
       pool: pgPool,
       tableName: 'logs',
       skipInitialize: true,
+      projectIdType: 'uuid',
       analyticsTimeoutMs,
     });
   }
