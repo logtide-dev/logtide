@@ -194,18 +194,19 @@ describe('span rule lifecycle', () => {
         kinds.push([minute, r.kind, r.metric?.reason]);
       }
     }
-    // The last span leaves the window after 59 minutes; one hour without any closes the instance.
-    expect(kinds).toEqual([
-      [59, 'triggered', undefined],
-      [119, 'resolved', 'no_data'],
-    ]);
+    // The last span leaves the window after 59 minutes. A service that is down stays firing: only a day
+    // without any span says that the group is gone for good.
+    expect(kinds).toEqual([[59, 'triggered', undefined]]);
+    expect(await run(rule.id, 59 + 24 * 60 - 1)).toEqual([]);
+    expect((await getRuleRow(rule.id)).state).toBe('firing');
+    expect(await run(rule.id, 59 + 24 * 60)).toMatchObject([{ kind: 'resolved', metric: { reason: 'no_data' } }]);
     expect(await ruleInstances(rule)).toEqual([]);
     expect((await getRuleRow(rule.id)).state).toBe('ok');
 
     // It is back, and stops again.
-    await seedSpans(scope, [{ service: 'old-pod', at: inside(241), count: 30 }]);
-    expect(await run(rule.id, 241)).toEqual([]);
-    expect(await run(rule.id, 301)).toMatchObject([{ kind: 'triggered', metric: { value: 0, labels: { service: 'old-pod' } } }]);
+    await seedSpans(scope, [{ service: 'old-pod', at: inside(1501), count: 30 }]);
+    expect(await run(rule.id, 1501)).toEqual([]);
+    expect(await run(rule.id, 1561)).toMatchObject([{ kind: 'triggered', metric: { value: 0, labels: { service: 'old-pod' } } }]);
   }, 60_000);
 
   it('the ungrouped rule keeps firing while there is no traffic', async () => {

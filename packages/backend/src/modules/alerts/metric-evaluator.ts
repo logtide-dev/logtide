@@ -68,8 +68,9 @@ import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
  *   back on the good side of the threshold, or when a user disables or
  *   deletes the rule.
  *   A span group that reads 0 because it has no span (`empty`) breaches a
- *   `below` rule and fires, and closes on the same bound: a host or pod that
- *   is gone for good must not fire forever and take the place of a live one.
+ *   `below` rule and fires, and closes after EMPTY_GROUP_MAX_MINUTES (a day):
+ *   a host or pod that is gone for good must not fire forever and take the
+ *   place of a live one, and an outage must not read as resolved.
  *
  * State: one alert_metric_instances row per instance that is firing or
  * counting breaches; ok instances without breaches have no row. The rule's
@@ -90,7 +91,7 @@ export interface MetricGroupValue {
   value: number | null;
   /**
    * Span rules: the value is 0 because the group had no span at all. It is
-   * evaluated like any other, but a firing instance closes on the no data bound.
+   * evaluated like any other, but a firing instance closes after EMPTY_GROUP_MAX_MINUTES.
    */
   empty?: boolean;
 }
@@ -113,6 +114,11 @@ export interface MetricWindowResult {
 /** No-data streak bounds: both must be reached before an instance is closed. */
 export const METRIC_NO_DATA_MAX_EVALUATIONS = 10;
 export const METRIC_NO_DATA_MAX_MINUTES = 60;
+/**
+ * For a span group that fires because its traffic stopped. "No span" is what the rule watches, so an outage
+ * longer than an hour must not read as resolved; after a day the group is taken as gone for good.
+ */
+export const EMPTY_GROUP_MAX_MINUTES = 24 * 60;
 
 /**
  * Rule kinds whose lifecycle lives in alert_metric_instances (one instance per
@@ -330,7 +336,7 @@ export function planMetricInstances(
     const since = previous?.no_data_since ?? now;
     const expired =
       evaluations >= METRIC_NO_DATA_MAX_EVALUATIONS &&
-      now.getTime() - since.getTime() >= METRIC_NO_DATA_MAX_MINUTES * MINUTE_MS;
+      now.getTime() - since.getTime() >= (empty ? EMPTY_GROUP_MAX_MINUTES : METRIC_NO_DATA_MAX_MINUTES) * MINUTE_MS;
     if (value === null || (empty && expired && previous?.state === 'firing')) {
       if (!previous) {
         plans.push({ groupKey, labels, value: null, decision: { type: 'none' }, previous, next: null });

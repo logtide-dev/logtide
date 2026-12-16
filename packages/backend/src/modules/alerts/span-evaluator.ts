@@ -39,7 +39,7 @@ import type { AlertEvaluationResult } from './types.js';
  *   or already has an instance: the count of a group that just appeared covers
  *   a part of the window only.
  * - A group without any span fires such a rule once and is closed with reason
- *   `no_data` on the no data bound (10 checks and 60 minutes). It is judged
+ *   `no_data` after a day without spans (EMPTY_GROUP_MAX_MINUTES). It is judged
  *   again when it is back.
  * - Error rate, average and percentiles: fewer than `minSpans` STORED spans is
  *   no value (no data). Counts and averages are weighted estimates.
