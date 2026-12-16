@@ -13,6 +13,8 @@
   import { levelTone, stateTone } from '$lib/utils/severity';
   import { serviceErrorsUrl, serviceLogsUrl } from '$lib/utils/trace-links';
   import { formatDuration } from './format';
+  import { formatCount, markEstimated } from './estimated';
+  import EstimatedHint from './EstimatedHint.svelte';
 
   interface Props {
     projectId: string;
@@ -40,6 +42,10 @@
     if (errorRate >= 0.01) return { label: 'Degraded', tone: levelTone('warn') };
     return { label: 'Healthy', tone: stateTone('ok') };
   }
+
+  const anyEstimated = $derived(
+    !!data && (data.nodes.some((n) => n.estimated === true) || data.edges.some((e) => e.estimated === true)),
+  );
 
   function pct(rate: number): string {
     return `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
@@ -110,6 +116,9 @@
         {/if}
       </CardContent>
     </Card>
+    {#if anyEstimated}
+      <div class="mt-2"><EstimatedHint /></div>
+    {/if}
   </div>
 
   {#if selectedNode}
@@ -137,7 +146,7 @@
           <div class="grid grid-cols-2 gap-3">
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Error rate</p>
-              <p class="text-lg font-bold {health.tone.text}">{pct(selectedNode.errorRate)}</p>
+              <p class="text-lg font-bold {health.tone.text}">{markEstimated(pct(selectedNode.errorRate), selectedNode.estimated, selectedNode.errorRate)}</p>
             </div>
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Avg latency</p>
@@ -151,7 +160,7 @@
             </div>
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Total calls</p>
-              <p class="text-lg font-bold">{selectedNode.totalCalls.toLocaleString('en-US')}</p>
+              <p class="text-lg font-bold">{formatCount(selectedNode.totalCalls, selectedNode.estimated)}</p>
             </div>
           </div>
 
@@ -166,7 +175,7 @@
                   <div class="flex items-center justify-between text-sm">
                     <span class="truncate font-medium">{edge.target}</span>
                     <div class="flex shrink-0 items-center gap-2">
-                      <span class="tabular-nums text-muted-foreground">{edge.callCount.toLocaleString('en-US')}</span>
+                      <span class="tabular-nums text-muted-foreground">{formatCount(edge.callCount, edge.estimated)}</span>
                       {#if edge.type === 'log_correlation'}
                         <Badge variant="outline" class="px-1 py-0 text-[10px]">log</Badge>
                       {/if}
@@ -188,7 +197,7 @@
                   <div class="flex items-center justify-between text-sm">
                     <span class="truncate font-medium">{edge.source}</span>
                     <div class="flex shrink-0 items-center gap-2">
-                      <span class="tabular-nums text-muted-foreground">{edge.callCount.toLocaleString('en-US')}</span>
+                      <span class="tabular-nums text-muted-foreground">{formatCount(edge.callCount, edge.estimated)}</span>
                       {#if edge.type === 'log_correlation'}
                         <Badge variant="outline" class="px-1 py-0 text-[10px]">log</Badge>
                       {/if}

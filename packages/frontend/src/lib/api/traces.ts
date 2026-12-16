@@ -135,12 +135,15 @@ export interface ServiceDependencyNode {
   id: string;
   name: string;
   callCount: number;
+  /** True when sampling made the numbers estimates. */
+  estimated?: boolean;
 }
 
 export interface ServiceDependencyEdge {
   source: string;
   target: string;
   callCount: number;
+  estimated?: boolean;
 }
 
 export interface ServiceDependencies {
@@ -157,6 +160,7 @@ export interface EnrichedServiceDependencyNode {
   avgLatencyMs: number;
   p95LatencyMs: number | null;
   totalCalls: number;
+  estimated?: boolean;
 }
 
 export interface EnrichedServiceDependencyEdge {
@@ -164,6 +168,7 @@ export interface EnrichedServiceDependencyEdge {
   target: string;
   callCount: number;
   type: 'span' | 'log_correlation';
+  estimated?: boolean;
 }
 
 export interface EnrichedServiceDependencies {

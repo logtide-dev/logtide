@@ -7,6 +7,7 @@
   import { escapeHtml } from "$lib/utils/html";
   import { levelTone, stateTone } from "$lib/utils/severity";
   import { stableNodePositions } from "$lib/components/traces/service-map-layout";
+  import { formatCount, markEstimated } from "$lib/components/traces/estimated";
 
   interface Props {
     dependencies: ServiceDependencies | EnrichedServiceDependencies;
@@ -135,7 +136,7 @@
         },
         label: {
           show: true,
-          formatter: `${edge.callCount}`,
+          formatter: formatCount(edge.callCount, edge.estimated),
           fontSize: 10,
         },
       };
@@ -147,9 +148,10 @@
         formatter: (params: any) => {
           if (params.dataType === "node") {
             const node = dependencies.nodes.find((n) => n.name === params.name);
-            let html = `<strong>${escapeHtml(params.name)}</strong><br/>Calls: ${params.value}`;
+            let html = `<strong>${escapeHtml(params.name)}</strong><br/>Calls: ${formatCount(Number(params.value), node?.estimated)}`;
+            if (node?.estimated) html += `<br/><em>estimated</em>`;
             if (node && isEnrichedNode(node)) {
-              html += `<br/>Error rate: ${(node.errorRate * 100).toFixed(1)}%`;
+              html += `<br/>Error rate: ${markEstimated(`${(node.errorRate * 100).toFixed(1)}%`, node.estimated, node.errorRate)}`;
               html += `<br/>Avg latency: ${formatLatency(node.avgLatencyMs)}`;
             }
             return html;
@@ -157,7 +159,8 @@
             const edge = dependencies.edges.find(
               (e) => e.source === params.data.source && e.target === params.data.target
             );
-            let html = `${escapeHtml(params.data.source)} → ${escapeHtml(params.data.target)}<br/>Calls: ${params.data.value}`;
+            let html = `${escapeHtml(params.data.source)} → ${escapeHtml(params.data.target)}<br/>Calls: ${formatCount(Number(params.data.value), params.data.estimated)}`;
+            if (params.data.estimated) html += `<br/><em>estimated</em>`;
             if (edge && isEnrichedEdge(edge) && edge.type === 'log_correlation') {
               html += `<br/><em>(log correlation)</em>`;
             }

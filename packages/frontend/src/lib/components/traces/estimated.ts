@@ -35,3 +35,14 @@ export function storedTotal(groups: Array<{ stored?: number }>): number | null {
   }
   return groups.length > 0 ? sum : null;
 }
+
+/**
+ * A count for a label or tooltip: whole number, en-US grouping, never 0 for a non-zero value, and a `~` when it is
+ * an estimate (estimates are fractions, as a weight is not a whole number of spans).
+ */
+export function formatCount(value: number, estimated?: boolean): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = value > 0 ? Math.max(1, Math.round(value)) : Math.round(value);
+  const text = rounded.toLocaleString('en-US');
+  return estimated === true && value > 0 ? `~${text}` : text;
+}
