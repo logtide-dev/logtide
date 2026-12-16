@@ -179,7 +179,10 @@ export interface SpanAlertDraft {
   config: Omit<SpanAlertConfig, 'threshold'> & { threshold: number | null };
 }
 
-export type SpanAlertValidation = { ok: true } | { ok: false; field: string; message: string };
+// The first branch lists field and message as optional so they can be read without narrowing.
+export type SpanAlertValidation =
+  | { ok: true; field?: undefined; message?: undefined }
+  | { ok: false; field: string; message: string };
 
 const fail = (field: string, message: string): SpanAlertValidation => ({ ok: false, field, message });
 

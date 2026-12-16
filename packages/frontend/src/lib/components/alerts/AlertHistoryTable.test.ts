@@ -252,6 +252,47 @@ describe('AlertHistoryTable', () => {
     expect(links).toContain('/dashboard/alerts?edit=r1');
   });
 
+  it('span rows are labelled Span, show the value in its unit and link to Analyze', () => {
+    mount({
+      alerts: [
+        hist({
+          alertType: 'span',
+          ruleName: 'Slow api',
+          logCount: 0,
+          metricMetadata: {
+            query_id: 'p95Ms',
+            source: 'p95 duration',
+            condition: 'above',
+            threshold: 500,
+            value: 1234,
+            unit: 'ms',
+            window: '5m',
+            for_evaluations: 2,
+            labels: { service: 'api' },
+            group_key: '["api"]',
+            span: {
+              measure: 'p95Ms',
+              stored: 40,
+              estimated: false,
+              groups_capped: false,
+              window_from: '2026-12-16T09:55:00.000Z',
+              window_to: '2026-12-16T10:00:00.000Z',
+              analyze_query: 'tab=analyze&project=p1&service=api',
+            },
+          },
+        }),
+      ],
+      rules: [rule({ alertType: 'span' })],
+    });
+    expect(screen.getByText('Span')).toBeInTheDocument();
+    expect(screen.getByText('Slow api (service=api)')).toBeInTheDocument();
+    expect(screen.getByTestId('metric-value')).toHaveTextContent('1,234 ms (above 500 ms)');
+    const links = hrefs();
+    expect(links).toContain('/dashboard/traces?tab=analyze&project=p1&service=api');
+    expect(links).toContain('/dashboard/alerts?edit=r1');
+    expect(links.some((h) => h.startsWith('/dashboard/logs'))).toBe(false);
+  });
+
   it('the explorer link of a metric row carries the rule projects as the scope', () => {
     const metricConfig = {
       query: {

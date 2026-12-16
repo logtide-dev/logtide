@@ -13,6 +13,7 @@
 		metricAlertRangeAround,
 	} from '$lib/components/alerts/metric/metric-alert-model';
 	import { formatMetricValue, METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
+	import { formatSpanAlertValue } from '$lib/components/alerts/span/span-alert-model';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
 	import { stateTone } from '$lib/utils/severity';
 	import Button from '$lib/components/ui/button/button.svelte';
@@ -65,6 +66,7 @@
 	function sourceLabel(r: Row): string {
 		if (r.kind === 'detection') return capitalize(r.data.category);
 		if (r.data.alertType === 'metric') return 'Metric';
+		if (r.data.alertType === 'span') return 'Span';
 		return r.data.alertType === 'rate_of_change' ? 'Anomaly' : 'Alert';
 	}
 
@@ -78,6 +80,10 @@
 	function metricValueOf(h: AlertHistory): string {
 		const m = h.metricMetadata;
 		if (!m) return '';
+		if (m.span) {
+			if (m.value === null) return '';
+			return `${formatSpanAlertValue(m.value, m.span.measure)} (${m.condition} ${formatSpanAlertValue(m.threshold, m.span.measure)})`;
+		}
 		const name = m.source;
 		return `${formatMetricValue(m.value, m.unit, name)} (${m.condition} ${formatMetricValue(m.threshold, m.unit, name)})`;
 	}
@@ -190,7 +196,15 @@
 
 {#snippet linksCell(r: Row)}
 	<span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-		{#if r.kind === 'alert' && r.data.alertType === 'metric'}
+		{#if r.kind === 'alert' && r.data.alertType === 'span'}
+			{@const query = r.data.metricMetadata?.span?.analyze_query}
+			{#if query}
+				<a class="text-primary hover:underline" href="/dashboard/traces?{query}">Open in Analyze</a>
+			{/if}
+			{#if ruleById.has(r.data.ruleId)}
+				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+			{/if}
+		{:else if r.kind === 'alert' && r.data.alertType === 'metric'}
 			{@const href = exploreHref(r.data)}
 			{#if href}
 				<a class="text-primary hover:underline" href={href}>Open in Explore</a>

@@ -28,6 +28,7 @@
 	import AlertRulesTable from '$lib/components/alerts/AlertRulesTable.svelte';
 	import AlertHistoryTable from '$lib/components/alerts/AlertHistoryTable.svelte';
 	import CreateMetricAlertDialog from '$lib/components/alerts/metric/CreateMetricAlertDialog.svelte';
+	import CreateSpanAlertDialog from '$lib/components/alerts/span/CreateSpanAlertDialog.svelte';
 	import Package from '@lucide/svelte/icons/package';
 	import Plus from '@lucide/svelte/icons/plus';
 
@@ -67,6 +68,16 @@
 		metricRule = rule;
 		metricMode = mode;
 		showMetric = true;
+	}
+	// Span rules (1.9) open theirs.
+	let showSpan = $state(false);
+	let spanRule = $state<AlertRule | null>(null);
+	let spanMode = $state<'create' | 'edit'>('edit');
+
+	function openSpan(rule: AlertRule, mode: 'create' | 'edit') {
+		spanRule = rule;
+		spanMode = mode;
+		showSpan = true;
 	}
 	let showDelete = $state(false);
 	let ruleToDelete = $state<AlertRule | null>(null);
@@ -264,6 +275,8 @@
 				const rule = rules.find((r) => r.id === parsed.editRuleId);
 				if (rule?.alertType === 'metric') {
 					openMetric(rule, 'edit');
+				} else if (rule?.alertType === 'span') {
+					openSpan(rule, 'edit');
 				} else if (rule) {
 					ruleToEdit = rule;
 					showEdit = true;
@@ -283,6 +296,10 @@
 	function duplicate(rule: AlertRule) {
 		if (rule.alertType === 'metric') {
 			openMetric(rule, 'create');
+			return;
+		}
+		if (rule.alertType === 'span') {
+			openSpan(rule, 'create');
 			return;
 		}
 		createPrefill = {
@@ -309,6 +326,10 @@
 	function edit(rule: AlertRule) {
 		if (rule.alertType === 'metric') {
 			openMetric(rule, 'edit');
+			return;
+		}
+		if (rule.alertType === 'span') {
+			openSpan(rule, 'edit');
 			return;
 		}
 		ruleToEdit = rule;
@@ -524,6 +545,13 @@
 		organizationId={orgId}
 		rule={metricRule}
 		mode={metricMode}
+		onSaved={reloadRules}
+	/>
+	<CreateSpanAlertDialog
+		bind:open={showSpan}
+		organizationId={orgId}
+		rule={spanRule}
+		mode={spanMode}
 		onSaved={reloadRules}
 	/>
 {/if}
