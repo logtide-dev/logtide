@@ -52,8 +52,9 @@ export interface RepartitionSpec {
 }
 
 export interface RepartitionRunner {
-  command(query: string, params?: Record<string, unknown>): Promise<void>;
-  rows<T>(query: string, params?: Record<string, unknown>): Promise<T[]>;
+  /** `signal` ends the wait, not what the server already does. */
+  command(query: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<void>;
+  rows<T>(query: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T[]>;
 }
 
 export interface RepartitionOptions {

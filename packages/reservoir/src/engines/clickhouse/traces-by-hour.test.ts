@@ -589,7 +589,7 @@ describe('ClickHouse traces by hour (integration)', () => {
         if (table === 'traces') await audit();
         else await byHour({ auditMs: 0 }).audit(0); // a moment later: nobody asked for it, nothing new
       });
-      expect(read, table).toBeLessThan(50_000);
+      expect(read, table).toBeLessThan(80_000); // a few granules per statement
     }
     // And one process does it for all.
     const audited = async () => (await rows<{ at: string }>(`SELECT at FROM ${HOURLY_STATE} FINAL WHERE step = 'audit'`))[0].at;
@@ -645,6 +645,66 @@ describe('ClickHouse traces by hour (integration)', () => {
     await expectCleanMutations();
     expect(await everyTrace(await start())).toEqual(await everyTrace(await plain()));
   }, 30_000);
+
+  it('a delete that the server cannot finish fails in time, stops nothing after it and completes later', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10, { projectId: 'purged' }), partial('b', 0, 10, { projectId: 'p2' })]);
+    await engine.disconnect();
+    for (const table of ['traces', HOURLY]) {
+      try {
+        await command(`SYSTEM STOP MERGES ${table}`);
+        const started = Date.now();
+        await expect(byHour({ deleteWaitMs: 1_000 }).delete({ projectIds: ['purged'], ...ALL })).rejects.toThrow(`The delete on ${table} did not finish in time`);
+        expect(Date.now() - started).toBeLessThan(10_000);
+      } finally {
+        await command(`SYSTEM START MERGES ${table}`);
+      }
+      await expect.poll(() => count(table, "project_id = 'purged'"), { timeout: 15_000 }).toBe(0);
+    }
+    await byHour().delete({ projectIds: ['purged'], ...ALL });
+    expect(await leftOf('purged')).toEqual([]);
+    await expectCleanMutations();
+  }, 60_000);
+
+  it('the nightly check gives up in time', async () => {
+    const engine = await start();
+    await engine.upsertTraces(randomPartials(31, 10));
+    await engine.disconnect();
+    const never = runner({ rows: (query, params) => (query.includes('traces FINAL') ? new Promise(() => undefined) : rows(query, params)) });
+    await expect(byHour({ verifyMs: 300 }, never).verify()).rejects.toThrow('it took too long');
+  });
+
+  it('retention of a project leaves no id of a deleted split trace, and keeps one that goes on', async () => {
+    const engine = await start();
+    await engine.upsertTraces([
+      partial('gone', 0, 10), partial('gone', 5 * HOUR, 5 * HOUR + 10),
+      partial('on', 0, 10), partial('on', 3 * DAY, 3 * DAY + 10),
+      partial('other', 0, 10, { projectId: 'p2' }), partial('other', 5 * HOUR, 5 * HOUR + 10, { projectId: 'p2' }),
+    ]);
+    await byHour().settle();
+    expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBeGreaterThan(0);
+    await byHour().delete({ projectIds: ['p1'], from: new Date(0), to: at(2 * DAY) });
+    expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBe(0);
+    expect(await count(HOURLY_SPLIT, "trace_id = 'other'")).toBeGreaterThan(0);
+    await expectSameAsTraces(engine);
+  });
+
+  it('a trace older than the retention that goes on does not send other hours or projects to traces', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('old', 0, 10), partial('x', 3 * DAY, 3 * DAY + 10), partial('y', 3 * DAY, 3 * DAY + 10, { projectId: 'p2' })]);
+    await byHour().settle();
+    await engine.upsertTraces([partial('old', 3 * DAY, 3 * DAY + 10)]);
+    await command('OPTIMIZE TABLE traces FINAL');
+    await byHour().delete({ projectIds: ['p1'], from: new Date(0), to: at(2 * DAY) });
+    for (let i = 1; i <= 2; i++) {
+      await engine.upsertTraces([partial('old', 3 * DAY + i * 1_000, 3 * DAY + i * 1_000 + 5), partial(`z${i}`, 3 * DAY, 3 * DAY + 5, { projectId: 'p2' })]);
+      await command('OPTIMIZE TABLE traces FINAL');
+      await audit();
+    }
+    expect(await count(HOURLY_STATE, "step = 'gap'")).toBe(0);
+    expect(await usesByHour(3 * DAY, 3 * DAY + HOUR, 'p2')).toBe(true);
+    await expectSameAsTraces(engine);
+  });
 
   it('a purge removes the project from every table, during a build too', async () => {
     await existingInstall([...randomPartials(18, 60), ...randomPartials(19, 40).map((t) => ({ ...t, projectId: 'purged' }))]);

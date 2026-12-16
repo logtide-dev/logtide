@@ -1150,9 +1150,9 @@ export class ClickHouseEngine extends StorageEngine {
   /** Runner of the daily-partition move and its checks, on a given client. */
   private repartitionRunner(client: ClickHouseClient): RepartitionRunner {
     return {
-      command: async (query, params) => { await client.command({ query, query_params: params }); },
-      rows: async <T>(query: string, params?: Record<string, unknown>) => {
-        const rs = await client.query({ query, query_params: params, format: 'JSONEachRow' });
+      command: async (query, params, signal) => { await client.command({ query, query_params: params, abort_signal: signal }); },
+      rows: async <T>(query: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+        const rs = await client.query({ query, query_params: params, format: 'JSONEachRow', abort_signal: signal });
         return (await rs.json()) as T[];
       },
     };

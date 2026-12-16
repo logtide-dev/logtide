@@ -151,6 +151,10 @@ export interface TracesByHourOptions {
   readWaitMs?: number;
   /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
   rowShare?: number;
+  /** How long a delete waits for one statement before it fails. The server goes on with it. */
+  deleteWaitMs?: number;
+  /** How long the nightly check may take. */
+  verifyMs?: number;
   /** With more unseen keys than this the tables start again. */
   maxBacklog?: number;
   /** First complete hour of a build (test seam); default the hour after it. */
@@ -160,7 +164,7 @@ export interface TracesByHourOptions {
 
 const DEFAULTS = {
   build: true, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 1_000, rowShare: 0.5, maxBacklog: 20_000_000,
+  readWaitMs: 1_000, rowShare: 0.5, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200 };
@@ -169,6 +173,21 @@ const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
+/** Waits for `work` up to `ms`. Aborts its statements then, so that none keeps a connection busy. */
+async function within<T>(ms: number, message: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { reject(new Error(message)); abort.abort(); }, ms);
+  });
+  const running = work(abort.signal);
+  running.catch(() => undefined); // it fails by itself after the abort
+  try {
+    return await Promise.race([running, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const errorText = (err: unknown) => String((err as Error)?.message ?? err);
 
 interface Part { name: string; rows: number; lo: number; hi: number; ageMs: number }
@@ -493,11 +512,15 @@ export class TracesByHour {
     await this.recordSplits('traces', [part]); // in case the keys did not reach traces_hourly_new
     const rows = 'FROM traces WHERE _part = {part:String}';
     const params = { part: part.name };
+    // Hours a delete reached are gone here, while a trace that goes on may still start in one of them in `traces`.
+    const floors = `SELECT name, value FROM ${HOURLY_STATE} FINAL WHERE step = 'floor'`;
     const lost = await this.long.rows<{ s: string | number }>(
-      `SELECT DISTINCT toUnixTimestamp(updated_at) AS s ${rows} AND ${HOUR_SQL} >= ${first} AND (
-         (project_id, ${HOUR_SQL}, trace_id) NOT IN (SELECT project_id, hour, trace_id FROM ${HOURLY}
+      `SELECT DISTINCT s FROM (SELECT project_id, trace_id, toUnixTimestamp(updated_at) AS s, ${HOUR_SQL} AS h, ${HASH_SQL} AS key ${rows}) AS flushed
+       LEFT JOIN (${floors}) AS f ON f.name = flushed.project_id
+       WHERE h >= greatest(${first}, f.value, (SELECT max(value) FROM (${floors} AND name = '*'))) AND (
+         (project_id, h, trace_id) NOT IN (SELECT project_id, hour, trace_id FROM ${HOURLY}
             WHERE (project_id, hour, trace_id) IN (SELECT project_id, ${HOUR_SQL}, trace_id ${rows}))
-         OR (${HASH_SQL}, ${HOUR_SQL}) NOT IN (SELECT key_hash, hour FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} ${rows})))
+         OR (key, h) NOT IN (SELECT key_hash, hour FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} ${rows})))
        LIMIT ${MAX_GAPS} SETTINGS max_threads = 2`, params,
     );
     if (lost.length === 0) return;
@@ -518,13 +541,18 @@ export class TracesByHour {
    * `traces` no longer has (purged by a version without these tables) go.
    */
   async verify(): Promise<void> {
+    await within(this.o.verifyMs, 'it took too long', (signal) => this.check(signal));
+  }
+
+  private async check(signal: AbortSignal): Promise<void> {
     if (!(await this.exists(HOURLY_STATE))) return;
-    const state = await this.long.rows<{ step: string; name: string; value: string }>(`SELECT step, name, value FROM ${HOURLY_STATE} FINAL WHERE step IN ('ready', 'floor')`);
+    const state = await this.long.rows<{ step: string; name: string; value: string }>(`SELECT step, name, value FROM ${HOURLY_STATE} FINAL WHERE step IN ('ready', 'floor')`, {}, signal);
     const ready = state.find((s) => s.step === 'ready');
     if (!ready) return;
     const floors = new Map(state.filter((s) => s.step === 'floor').map((s) => [s.name, Number(s.value)]));
     const orphans = async () => (await this.long.rows<{ p: string }>(
-      `SELECT DISTINCT project_id AS p FROM ${HOURLY} WHERE project_id NOT IN (SELECT DISTINCT project_id FROM traces) SETTINGS max_threads = 2`,
+      `SELECT DISTINCT project_id AS p FROM (SELECT DISTINCT project_id FROM ${HOURLY} UNION ALL SELECT DISTINCT project_id FROM ${HOURLY_SPLIT})
+       WHERE project_id NOT IN (SELECT DISTINCT project_id FROM traces) SETTINGS max_threads = 2`, {}, signal,
     )).map((r) => r.p);
     const differing = async () => {
       await this.settle();
@@ -536,7 +564,7 @@ export class TracesByHour {
         `SELECT project_id AS p, h FROM (
            SELECT project_id, ${HOUR_SQL} AS h, 1 AS n, toInt64(span_count) AS s FROM traces FINAL WHERE ${range}
            UNION ALL SELECT project_id, ${HOUR_SQL} AS h, -1 AS n, -toInt64(span_count) AS s FROM ${tracesOfRangeSql({ from, to }, false, params, Math.max(0, ...floors.values()))})
-         GROUP BY p, h HAVING sum(n) != 0 OR sum(s) != 0 LIMIT ${MAX_GAPS + 1} SETTINGS max_threads = 2`, params,
+         GROUP BY p, h HAVING sum(n) != 0 OR sum(s) != 0 LIMIT ${MAX_GAPS + 1} SETTINGS max_threads = 2`, params, signal,
       );
       return new Map(rows.filter((r) => Number(r.h) >= Math.max(floors.get('*') ?? 0, floors.get(r.p) ?? 0)).map((r) => [`${r.p}|${r.h}`, r]));
     };
@@ -546,12 +574,12 @@ export class TracesByHour {
     const still = gone.length > 0 ? (await orphans()).filter((p) => gone.includes(p)) : [];
     for (let i = 0; i < still.length; i += 500) {
       for (const table of [HOURLY, HOURLY_NEW, HOURLY_SPLIT]) {
-        await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone: still.slice(i, i + 500) });
+        await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone: still.slice(i, i + 500) }, signal);
       }
     }
     if (before.size === 0) return;
     const gaps = [...(await differing())].filter(([key, r]) => before.has(key) && !still.includes(r.p)).map(([, r]) => r);
-    if (gaps.length === 0) return;
+    if (gaps.length === 0 || signal.aborted) return;
     this.log(`Trace summaries by hour differ from traces in ${gaps.length} hours; those are read from traces`);
     if (before.size > MAX_GAPS) {
       await this.tryBuild();
@@ -583,7 +611,9 @@ export class TracesByHour {
     const remove = async (table: string, where: string) => {
       if (table !== 'traces' && !(await this.exists(table))) return;
       if ((await this.long.rows(`SELECT 1 AS one FROM ${table} WHERE ${where} LIMIT 1`, params)).length === 0) return;
-      await this.long.command(`DELETE FROM ${table} WHERE ${where}`, params);
+      // Without room on the disk, or with the merges busy, a delete waits: the retention of everyone else must not wait with it.
+      await within(this.o.deleteWaitMs, `The delete on ${table} did not finish in time; ClickHouse goes on with it, check its free disk space and its merges`,
+        (signal) => this.long.command(`DELETE FROM ${table} WHERE ${where}`, params, signal));
     };
     const now = Date.now();
     if (await this.exists(HOURLY_STATE)) {
@@ -597,6 +627,8 @@ export class TracesByHour {
     } else if (to.getTime() >= now) {
       await remove(HOURLY_NEW, project);
       await remove(HOURLY_SPLIT, project);
+    } else {
+      await remove(HOURLY_SPLIT, `${project} AND hour < ${traceHour(to.getTime())}`);
     }
   }
 }
