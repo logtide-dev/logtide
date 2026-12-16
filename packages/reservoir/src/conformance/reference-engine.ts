@@ -795,7 +795,8 @@ export class ReferenceEngine {
   async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
     const size = params.bucketSeconds * 1000;
     const cells = new Map<string, SpanHeatmapCell>();
-    for (const span of this.matchSpans(params)) {
+    const spans = this.matchSpans(params);
+    for (const span of spans) {
       const time = Math.floor(span.time.getTime() / size) * size;
       const bucket = latencyBucketIndex(span.durationMs);
       const key = `${time}|${bucket}`;
@@ -804,12 +805,14 @@ export class ReferenceEngine {
         cell = { time: new Date(time), bucket, count: 0, errorCount: 0 };
         cells.set(key, cell);
       }
-      cell.count++;
-      if (span.statusCode === 'ERROR') cell.errorCount++;
+      const weight = span.sampleWeight ?? 1;
+      cell.count += weight;
+      if (span.statusCode === 'ERROR') cell.errorCount += weight;
     }
     return {
       bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
       cells: [...cells.values()].sort((a, b) => a.time.getTime() - b.time.getTime() || a.bucket - b.bucket),
+      estimated: weighSpans(spans).estimated,
     };
   }
 
@@ -842,27 +845,29 @@ export class ReferenceEngine {
     bucketSeconds: number,
   ): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
     const size = bucketSeconds * 1000;
-    const cells = new Map<string, { values: Array<string | null>; time: number; durations: number[]; errors: number }>();
+    const cells = new Map<string, { values: Array<string | null>; time: number; spans: SpanRecord[] }>();
     for (const span of this.matchSpans(params)) {
       const values = groupBy.map((dim) => spanGroupValue(span, dim));
       const time = Math.floor(span.time.getTime() / size) * size;
       const key = JSON.stringify([values, time]);
       let cell = cells.get(key);
       if (!cell) {
-        cell = { values, time, durations: [], errors: 0 };
+        cell = { values, time, spans: [] };
         cells.set(key, cell);
       }
-      cell.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') cell.errors++;
+      cell.spans.push(span);
     }
     return [...cells.values()].map((c) => {
-      const sorted = [...c.durations].sort((a, b) => a - b);
+      const sorted = c.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs } = weighSpans(c.spans);
       return {
         values: c.values,
         point: {
           time: new Date(c.time),
-          count: sorted.length,
-          errorCount: c.errors,
+          count,
+          errorCount,
+          stored: c.spans.length,
+          avgMs: sumMs / count,
           p50Ms: percentileCont(sorted, 0.5),
           p95Ms: percentileCont(sorted, 0.95),
           p99Ms: percentileCont(sorted, 0.99),

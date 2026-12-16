@@ -518,6 +518,24 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       expect(r.totalGroups).toBe(4);
     });
 
+    it('SW20 series points are weighted, carry the weighted average and the stored spans, and add up to the group', async () => {
+      const r = await weighted({ groupBy: [{ field: 'service' }], bucketSeconds: 3600 });
+      const of = (service: string) => r.groups.find((g) => g.values[0] === service)!;
+      const api = of('api').series!;
+      expect(api.map((p) => [p.time.toISOString(), p.count, p.stored, p.errorCount])).toEqual([[H10, 2, 2, 1], [H11, 10, 1, 10]]);
+      api.forEach((p, i) => expectMs(p.avgMs, 200, 1e-9, `api point ${i} avgMs`));
+      expect(api.reduce((sum, p) => sum + p.count, 0)).toBe(12);
+      // Percentiles of the stored spans of the point.
+      expect([api[1].p50Ms, api[1].p95Ms, api[1].p99Ms]).toEqual([200, 200, 200]);
+      expect(of('a').series!.map((p) => [p.time.toISOString(), p.count, p.stored, p.errorCount, p.avgMs])).toEqual([[H10, 10, 2, 1, 5]]);
+      // Mixed weights in one point: 100 ms at 0.5 and 200 ms at 1.5.
+      await seed('p7', P7_SPANS);
+      const m = await ctx.subject().aggregateSpans({ projectId: P7, ...DAY_RANGE, serviceName: 'm', bucketSeconds: 3600 });
+      expect(m.groups[0].series).toHaveLength(1);
+      expectMs(m.groups[0].series![0].avgMs, 175, 1e-9, 'm avgMs');
+      expectMs(m.groups[0].series![0].count, 2, 1e-9, 'm count');
+    });
+
     it('SA15 spans without a status form the UNSET group, which its filter selects exactly', async () => {
       await seed('p5', P5_SPANS);
       const run = (params: Partial<SpanAggregateParams>) =>

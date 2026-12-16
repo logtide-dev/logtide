@@ -469,7 +469,7 @@ describe('mongodb specifics', () => {
           const native = await subject().aggregateSpans(params);
           const buckets = await engine.aggregateSpans(params);
           const shape = (r: typeof native) => r.groups.map((g) => [
-            g.values, g.count, g.stored, g.estimated, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.errorCount]),
+            g.values, g.count, g.stored, g.estimated, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.stored, p.errorCount, p.avgMs.toFixed(6)]),
           ]);
           expect(shape(buckets), orderBy).toEqual(shape(native));
           expect(buckets.totalGroups).toBe(native.totalGroups);

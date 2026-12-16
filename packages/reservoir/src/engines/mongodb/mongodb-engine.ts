@@ -1154,6 +1154,7 @@ export class MongoDBEngine extends StorageEngine {
         count: toNumber(r.n),
         errorCount: toNumber(r.e),
       })),
+      estimated: rows.some((r) => toNumber(r.weight) > 1),
     };
   }
 

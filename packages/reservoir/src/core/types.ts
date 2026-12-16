@@ -451,8 +451,13 @@ export interface SpanAggregateParams extends SpanFilterParams {
 /** One non-empty time bucket of a group's series; `time` is the bucket start (UTC). */
 export interface SpanAggregateSeriesPoint {
   time: Date;
+  /** Weighted like the group's; the points add up to the group. */
   count: number;
   errorCount: number;
+  /** Spans stored in the bucket. */
+  stored: number;
+  /** Average duration weighted by the sample weight. */
+  avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
@@ -507,6 +512,7 @@ export interface SpanHeatmapParams extends SpanFilterParams {
 export interface SpanHeatmapCell {
   time: Date;
   bucket: number;
+  /** Sums of sample weights. */
   count: number;
   errorCount: number;
 }
@@ -515,6 +521,8 @@ export interface SpanHeatmapCell {
 export interface SpanHeatmap {
   bounds: number[];
   cells: SpanHeatmapCell[];
+  /** A counted span has a sample weight above 1: the counts are estimates. */
+  estimated: boolean;
 }
 
 /**

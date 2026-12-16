@@ -1580,6 +1580,7 @@ export class ClickHouseEngine extends StorageEngine {
         count: Number(r.n),
         errorCount: Number(r.e),
       })),
+      estimated: rows.some((r) => Number(r.estimated) === 1),
     };
   }
 

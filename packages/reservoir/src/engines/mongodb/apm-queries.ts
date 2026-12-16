@@ -814,7 +814,7 @@ export function assembleSpanBucketAggregate(
  * spans of `groups` (values aligned with `groupBy`, each value a `$literal`,
  * a null value compared to null; groups ORed), grouped by the dimensions and
  * `t`, the bucket start (an epoch multiple of `bucketSeconds` over `time`),
- * ascending. Native: count, errors and `$percentile` per point; buckets: one
+ * ascending. Native: weighted count, errors and sum, stored spans and `$percentile` per point; buckets: one
  * row per point and latency bucket, merged by spanSeriesPoints.
  */
 export function spanAggregateSeriesPipeline(
@@ -831,14 +831,24 @@ export function spanAggregateSeriesPipeline(
   if (strategy === 'buckets') {
     id.b = bucketIndexExpr();
     stages.push({
-      $group: { _id: id, n: { $sum: 1 }, errors: ERROR_COUNT, min: { $min: '$duration_ms' }, max: { $max: '$duration_ms' } },
+      $group: {
+        _id: id,
+        n: { $sum: 1 },
+        count: WEIGHTED_COUNT,
+        errors: WEIGHTED_ERRORS,
+        sum: WEIGHTED_SUM,
+        min: { $min: '$duration_ms' },
+        max: { $max: '$duration_ms' },
+      },
     });
   } else {
     stages.push({
       $group: {
         _id: id,
-        count: { $sum: 1 },
-        errors: ERROR_COUNT,
+        count: WEIGHTED_COUNT,
+        errors: WEIGHTED_ERRORS,
+        sum: WEIGHTED_SUM,
+        stored: { $sum: 1 },
         p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
       },
     });
@@ -862,6 +872,8 @@ export function spanSeriesPoints(
           time: new Date((r._id as Document).t as Date),
           count: toNumber(r.count),
           errorCount: toNumber(r.errors),
+          stored: toNumber(r.stored),
+          avgMs: toNumber(r.sum) / toNumber(r.count),
           p50Ms: toNumber(p[0]),
           p95Ms: toNumber(p[1]),
           p99Ms: toNumber(p[2]),
@@ -869,18 +881,24 @@ export function spanSeriesPoints(
       };
     });
   }
-  const cells = new Map<string, { values: Array<string | null>; time: Date; counts: number[]; errors: number; min: number; max: number }>();
+  const cells = new Map<string, {
+    values: Array<string | null>; time: Date; counts: number[]; count: number; errors: number; sum: number; min: number; max: number;
+  }>();
   for (const r of rows) {
     const values = groupValues(r._id, dimCount);
     const time = new Date((r._id as Document).t as Date);
     const key = JSON.stringify([values, time.getTime()]);
     let c = cells.get(key);
     if (!c) {
-      c = { values, time, counts: new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0), errors: 0, min: Infinity, max: -Infinity };
+      c = {
+        values, time, counts: new Array<number>(LATENCY_HISTOGRAM_BOUNDS_MS.length + 1).fill(0), count: 0, errors: 0, sum: 0, min: Infinity, max: -Infinity,
+      };
       cells.set(key, c);
     }
     c.counts[toNumber((r._id as Document).b)] += toNumber(r.n);
+    c.count += toNumber(r.count);
     c.errors += toNumber(r.errors);
+    c.sum += toNumber(r.sum);
     c.min = Math.min(c.min, toNumber(r.min));
     c.max = Math.max(c.max, toNumber(r.max));
   }
@@ -888,13 +906,22 @@ export function spanSeriesPoints(
     const [p50Ms, p95Ms, p99Ms] = percentilesFromBuckets(LATENCY_HISTOGRAM_BOUNDS_MS, c.counts, PERCENTILES, c.min, c.max);
     return {
       values: c.values,
-      point: { time: c.time, count: c.counts.reduce((sum, n) => sum + n, 0), errorCount: c.errors, p50Ms, p95Ms, p99Ms },
+      point: {
+        time: c.time,
+        count: c.count,
+        errorCount: c.errors,
+        stored: c.counts.reduce((sum, n) => sum + n, 0),
+        avgMs: c.sum / c.count,
+        p50Ms,
+        p95Ms,
+        p99Ms,
+      },
     };
   });
 }
 
 /**
- * getSpanHeatmap over `spans` (buildSpanFilter, `time` range): span counts
+ * getSpanHeatmap over `spans` (buildSpanFilter, `time` range): weighted span counts
  * and errors per (`t`, the epoch-aligned bucket start of `time`; `b`, the
  * upper-inclusive latency bucket index of bucketIndexExpr), sorted by time
  * then bucket. Expects normalizeSpanHeatmapParams.
@@ -905,8 +932,9 @@ export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: 
     {
       $group: {
         _id: { t: { $toDate: bucketStartMs('$time', params.bucketSeconds) }, b: bucketIndexExpr() },
-        n: { $sum: 1 },
-        e: ERROR_COUNT,
+        n: WEIGHTED_COUNT,
+        e: WEIGHTED_ERRORS,
+        weight: MAX_WEIGHT,
       },
     },
     { $sort: { '_id.t': 1, '_id.b': 1 } },

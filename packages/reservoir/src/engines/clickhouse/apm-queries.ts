@@ -262,7 +262,8 @@ export function spanAggregateSeriesSql(
   return {
     query:
       `SELECT ${[...dims, ''].join(', ')}${BUCKET_MS_SQL},` +
-      " count() AS n, countIf(status_code = 'ERROR') AS error_count, quantiles(0.5, 0.95, 0.99)(duration_ms) AS p" +
+      ` ${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS error_count, count() AS stored, ${WEIGHTED_CH.avgMs} AS avg_ms,` +
+      ' quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
       ` FROM spans WHERE ${where}${predicate} GROUP BY ${[...aliases, 'bucket_ms'].join(', ')} ORDER BY bucket_ms ASC`,
     parameters: [queryParams],
   };
@@ -284,6 +285,8 @@ export function spanSeriesPoints(
         time: new Date(Number(row.bucket_ms)),
         count: Number(row.n),
         errorCount: Number(row.error_count),
+        stored: Number(row.stored),
+        avgMs: Number(row.avg_ms),
         p50Ms: p[0] ?? 0,
         p95Ms: p[1] ?? 0,
         p99Ms: p[2] ?? 0,
@@ -293,7 +296,7 @@ export function spanSeriesPoints(
 }
 
 /**
- * getSpanHeatmap: span counts and errors per (`bucket_ms`, the epoch-aligned
+ * getSpanHeatmap: weighted span counts and errors per (`bucket_ms`, the epoch-aligned
  * bucket start of `time` in milliseconds; `idx`, the number of latency
  * bounds below the duration as in latencyHistogramSql) over
  * buildSpanConditions, ordered by time then bucket. Expects
@@ -308,7 +311,7 @@ export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: numbe
     query:
       `SELECT ${BUCKET_MS_SQL},` +
       ' arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS idx,' +
-      " count() AS n, countIf(status_code = 'ERROR') AS e" +
+      ` ${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS e, ${WEIGHTED_CH.estimated} AS estimated` +
       ` FROM spans WHERE ${where} GROUP BY bucket_ms, idx ORDER BY bucket_ms ASC, idx ASC`,
     parameters: [queryParams],
   };

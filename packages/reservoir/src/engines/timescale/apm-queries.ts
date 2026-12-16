@@ -124,8 +124,6 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   status: "COALESCE(status_code, 'UNSET')",
 };
 
-const ERROR_COUNT_SQL = "COUNT(*) FILTER (WHERE status_code = 'ERROR')";
-
 /**
  * Aggregates over span rows whose sample weight is the expression `w`: counts,
  * errors, sum and average weigh every span; `estimated` tells whether one
@@ -143,6 +141,8 @@ function weightedSql(w: string) {
   };
 }
 
+/** Over the rows of `spans` itself. */
+const ROW_WEIGHTED = weightedSql(SAMPLE_WEIGHT_SQL);
 /** Over the rows of spanGroupSource, which carry the weight as `w`. */
 const GROUP_WEIGHTED = weightedSql('w');
 
@@ -279,7 +279,8 @@ export function spanAggregateSeriesSql(
   return {
     query:
       `SELECT ${[...source.dims, ''].join(', ')}(floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
-      ` COUNT(*)::bigint AS cnt, (${ERROR_COUNT_SQL})::bigint AS error_count,` +
+      ` ${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count, COUNT(*)::bigint AS stored,` +
+      ` ${GROUP_WEIGHTED.avgMs} AS avg_ms,` +
       ' percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p' +
       ` FROM (${source.sql}) s${where} GROUP BY ${[...source.dims, 'bucket_s'].join(', ')} ORDER BY bucket_s ASC`,
     parameters: values,
@@ -299,6 +300,8 @@ export function spanSeriesPoints(
         time: new Date(Number(row.bucket_s) * 1000),
         count: Number(row.cnt),
         errorCount: Number(row.error_count),
+        stored: Number(row.stored),
+        avgMs: Number(row.avg_ms),
         p50Ms: Number(p[0]),
         p95Ms: Number(p[1]),
         p99Ms: Number(p[2]),
@@ -308,7 +311,7 @@ export function spanSeriesPoints(
 }
 
 /**
- * getSpanHeatmap: span counts and errors per (`bucket_s`, the epoch-aligned
+ * getSpanHeatmap: weighted span counts and errors per (`bucket_s`, the epoch-aligned
  * bucket start of `time` in seconds; `idx`, the upper-inclusive latency
  * bucket index computed as in latencyHistogramSql) over buildSpanConditions,
  * ordered by time then bucket. Expects normalizeSpanHeatmapParams; every
@@ -322,7 +325,7 @@ export function spanHeatmapSql(schema: string, params: SpanFilterParams & { buck
     query:
       `SELECT (floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
       ` ${LATENCY_HISTOGRAM_BOUNDS_MS.length} - width_bucket((-duration_ms)::float8, ${bounds}::float8[]) AS idx,` +
-      ` COUNT(*)::bigint AS n, (${ERROR_COUNT_SQL})::bigint AS e` +
+      ` ${ROW_WEIGHTED.count} AS n, ${ROW_WEIGHTED.errors} AS e, ${ROW_WEIGHTED.estimated} AS estimated` +
       ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
     parameters: [...values, params.bucketSeconds, [...NEGATED_LATENCY_BOUNDS]],
   };

@@ -1196,6 +1196,7 @@ export class TimescaleEngine extends StorageEngine {
         count: Number(r.n),
         errorCount: Number(r.e),
       })),
+      estimated: result.rows.some((r) => r.estimated === true),
     };
   }
 
