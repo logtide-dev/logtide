@@ -187,6 +187,24 @@ const isLegacyView = (value: string | null) => value === 'map' || value === 'lis
  * Writes only the keys present in `filters`; defaults and empty values are
  * removed so shared links stay short. Scope params are left alone.
  */
+/**
+ * The URL of another view of the traces page (the entries under Traces in the sidebar) with the filters kept.
+ * The scope of Operations belongs to that view only, an exact span status to Analyze only, and the page number
+ * of the traces list is not the one of the span list.
+ */
+export function traceViewUrl(url: URL, tab: TraceTab): URL {
+  const current = parseTraceFilters(url);
+  const samePaging = (tab === 'analyze') === (current.tab === 'analyze');
+  return writeTraceFilters(url, {
+    tab,
+    page: samePaging ? current.page : 1,
+    peek: undefined,
+    spanId: undefined,
+    ...(tab === 'operations' ? {} : { opService: undefined }),
+    ...(tab === 'analyze' ? {} : { spanStatuses: [] }),
+  });
+}
+
 export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): URL {
   const next = new URL(url.href);
   const p = next.searchParams;

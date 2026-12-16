@@ -46,7 +46,7 @@ describe('trace list state reactivity', () => {
     const w = watch(() => state.listKey);
     state.peek('t1');
     flushSync();
-    state.setTab('map');
+    state.patch({ tab: 'map' });
     flushSync();
     state.patch({ viewId: 'sv1' });
     flushSync();
@@ -89,7 +89,7 @@ describe('trace list state reactivity', () => {
     flushSync();
     expect(runs()).toEqual([8, 6, 4]);
 
-    state.setTab('operations');
+    state.patch({ tab: 'operations' });
     flushSync();
     state.peek('t9');
     flushSync();

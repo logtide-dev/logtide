@@ -47,6 +47,18 @@ export interface NavSection {
   items: NavItem[];
 }
 
+/** A view of the traces page: one route, told apart by `tab`, so the filters survive a change of view. */
+function traceView(tab: 'operations' | 'map' | 'analyze', label: string, paletteLabel: string): NavItem {
+  return {
+    id: `traces-${tab}`,
+    label,
+    paletteLabel,
+    href: `/dashboard/traces?tab=${tab}`,
+    exact: true,
+    activeQuery: { pathPrefix: '/dashboard/traces', param: 'tab', value: tab },
+  };
+}
+
 export const NAV_SECTIONS: NavSection[] = [
   {
     id: 'home',
@@ -57,7 +69,17 @@ export const NAV_SECTIONS: NavSection[] = [
     label: 'Explore',
     items: [
       { id: 'logs', label: 'Logs', href: '/dashboard/logs', shortcut: 'g l' },
-      { id: 'traces', label: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
+      {
+        id: 'traces',
+        label: 'Traces',
+        href: '/dashboard/traces',
+        children: [
+          { id: 'traces-list', label: 'Trace list', paletteLabel: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
+          traceView('operations', 'Operations', 'Trace operations'),
+          traceView('map', 'Service map', 'Service map'),
+          traceView('analyze', 'Analyze', 'Analyze spans'),
+        ],
+      },
       {
         id: 'metrics',
         label: 'Metrics',

@@ -994,14 +994,6 @@
     });
   }
 
-  function setTab(tab: TraceTab) {
-    // The scope of the Operations tab belongs to that tab only, and the page number of the traces list is not the span list's.
-    const page = tab === 'analyze' || isAnalyzeTab ? 1 : filters.page;
-    // An exact span status belongs to Analyze: the other tabs would carry a filter they neither apply nor show.
-    const dropSpan = tab === 'analyze' ? {} : { spanStatuses: [] };
-    list.patch(tab === 'operations' ? { tab, page, ...dropSpan } : { tab, page, opService: undefined, ...dropSpan });
-  }
-
   function onExpand(section: 'services' | 'operations', value: boolean) {
     expanded = { ...expanded, [section]: value };
   }
@@ -1380,16 +1372,12 @@
     return { traces, errorRate, spans, p95 };
   });
 
-  const tabs = $derived([
-    { id: 'traces' as const, label: 'Traces', count: hasLoadedOnce ? totalTraces : null },
-    { id: 'operations' as const, label: 'Operations', count: operationsError || !operationsLoaded || (operationsLoading && operations.length === 0) ? null : operations.length },
-    { id: 'map' as const, label: 'Map', count: null },
-    { id: 'analyze' as const, label: 'Analyze', count: null },
-  ]);
+  const VIEW_TITLES: Record<TraceTab, string> = { traces: 'Traces', operations: 'Operations', map: 'Service map', analyze: 'Analyze' };
+  const viewTitle = $derived(VIEW_TITLES[filters.tab]);
 </script>
 
 <svelte:head>
-  <title>Traces - LogTide</title>
+  <title>{isTracesTab ? 'Traces' : `${viewTitle} - Traces`} - LogTide</title>
 </svelte:head>
 
 {#snippet rail()}
@@ -1419,7 +1407,7 @@
 {/snippet}
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  <PageHeader title="Traces" compact>
+  <PageHeader title={viewTitle} compact>
     {#snippet actions()}
       <ScopeBar mode="single" {projects} timeDisabled={liveTail} hideZoneOnMobile />
       <div
@@ -1518,25 +1506,10 @@
       {/snippet}
     </EmptyState>
   {:else}
-    <!-- Tab row and stats -->
-    <div class="mb-1.5 flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-b">
-      <div role="tablist" aria-label="Trace views" class="flex">
-        {#each tabs as t (t.id)}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filters.tab === t.id}
-            class="-mb-px border-b-2 px-3 py-1.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 {filters.tab === t.id
-              ? 'border-primary text-foreground'
-              : 'border-transparent text-muted-foreground hover:text-foreground'}"
-            title={t.id === 'operations' && multiService ? 'Operations of all services, the service filter does not apply here' : undefined}
-            onclick={() => setTab(t.id)}
-          >
-            {t.label}{#if t.count !== null}{' '}<span class="font-mono text-xs tabular-nums text-muted-foreground">{fmt(t.count)}</span>{#if t.id === 'operations' && multiService}{' '}<span class="text-[10px] text-muted-foreground">all services</span>{/if}{/if}
-          </button>
-        {/each}
-      </div>
-      {#if statsLine && !isAnalyzeTab}
+    <!-- The views are entries of the sidebar; this line keeps its height while the numbers load. -->
+    {#if !isAnalyzeTab}
+    <div class="mb-1.5 flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1">
+      {#if statsLine}
         <p data-testid="traces-stats" class="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums text-muted-foreground">
           {#if statsLine.traces !== null}<span>{fmt(statsLine.traces)} traces</span>{/if}
           {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
@@ -1546,13 +1519,17 @@
           {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
         </p>
       {/if}
-      {#if statsError && statsSameSet && !isAnalyzeTab}
+      {#if statsError && statsSameSet}
         <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
           <span>Could not load stats: {statsError}</span>
           <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
         </p>
       {/if}
+      {#if filters.tab === 'operations' && multiService}
+        <p class="text-xs text-muted-foreground" data-testid="operations-all-services">All services: the service filter does not apply here</p>
+      {/if}
     </div>
+    {/if}
 
     {#if filters.tab === 'traces'}
       {#if showEmptyTraces}

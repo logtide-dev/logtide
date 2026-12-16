@@ -215,12 +215,10 @@ describe('TracesExplorer on a phone', () => {
     await waitFor(() => expect(api.getTraceVolume).toHaveBeenCalled());
   });
 
-  it('labels the tabs and the stats, and keeps the rail behind a Filters button', async () => {
+  it('shows the stats, and keeps the rail behind a Filters button', async () => {
     render(TracesExplorer);
     await waitFor(() => expect(screen.getByTestId('traces-stats')).toBeInTheDocument());
-    expect(screen.getByRole('tab', { name: /^Traces/ })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /^Operations/ })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Map' })).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Trace views' })).toBeNull();
     expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Export');
     expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Live tail');
     expect(screen.getByTestId('scope-zone')).toHaveClass('hidden');

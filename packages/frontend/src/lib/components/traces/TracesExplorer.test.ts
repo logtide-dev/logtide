@@ -109,9 +109,9 @@ import { savedSearchesAPI } from '$lib/api/saved-searches';
 import { scopeStore } from '$lib/stores/scope';
 import { serviceColors } from '$lib/stores/service-colors';
 import { shortcutsStore } from '$lib/stores/shortcuts';
-import { readTraceListState, PAGE_SIZE_STORAGE_KEY } from '$lib/utils/trace-filters';
+import { readTraceListState, traceViewUrl, PAGE_SIZE_STORAGE_KEY } from '$lib/utils/trace-filters';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
-import { setPageUrl } from './test-page-state.svelte';
+import { page, setPageUrl } from './test-page-state.svelte';
 import TracesExplorer from './TracesExplorer.svelte';
 
 const api = vi.mocked(tracesAPI, true) as any;
@@ -298,6 +298,11 @@ afterEach(() => {
   window.matchMedia = realMatchMedia;
 });
 
+/** What a click on a view under Traces in the sidebar does to the page. */
+function openView(tab: 'traces' | 'operations' | 'map' | 'analyze') {
+  setPageUrl(traceViewUrl(page.url, tab).search);
+}
+
 describe('TracesExplorer tabs and stats', () => {
   it('?tab=operations shows the operations table', async () => {
     setPageUrl('?project=p1&range=24h&tab=operations');
@@ -310,11 +315,11 @@ describe('TracesExplorer tabs and stats', () => {
     setPageUrl('?project=p1&range=24h&view=map');
     render(TracesExplorer);
     await waitFor(() => expect(api.getServiceMap).toHaveBeenCalledWith('p1', expect.any(String), expect.any(String)));
-    expect(screen.getByRole('tab', { name: 'Map' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { level: 1, name: 'Service map' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Trace filters')).toBeNull();
   });
 
-  it('shows the stats line and the tab counts from the mocks', async () => {
+  it('shows the stats line from the mocks, and no tabs', async () => {
     api.getTraces.mockResolvedValue({ traces: [trace('t1')], total: 43 });
     render(TracesExplorer);
     const line = await screen.findByTestId('traces-stats');
@@ -322,8 +327,7 @@ describe('TracesExplorer tabs and stats', () => {
     expect(line).toHaveTextContent('20,767 spans');
     expect(line).toHaveTextContent('p95 476ms');
     expect(line).toHaveTextContent('7.0% errors');
-    expect(await screen.findByRole('tab', { name: 'Traces 43' })).toBeInTheDocument();
-    expect(await screen.findByRole('tab', { name: 'Operations 4' })).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Trace views' })).toBeNull();
   });
 
   it('a stats failure still shows the list and offers a retry', async () => {
@@ -343,14 +347,13 @@ describe('TracesExplorer tabs and stats', () => {
     expect(api.getTraces).not.toHaveBeenCalled();
   });
 
-  it('a project with zero traces renders the empty state, Traces 0 and no failed request', async () => {
+  it('a project with zero traces renders the empty state and no failed request', async () => {
     api.getTraces.mockResolvedValue({ traces: [], total: 0 });
     api.getTraceFacets.mockResolvedValue({ status: { error: 0, ok: 0 }, services: [], operations: [] });
     api.getTraceVolume.mockResolvedValue([]);
     api.getStats.mockResolvedValue({ ...stats, total_traces: 0, total_spans: 0, error_rate: 0 });
     api.getOperations.mockResolvedValue([]);
     render(TracesExplorer);
-    expect(await screen.findByRole('tab', { name: 'Traces 0' })).toBeInTheDocument();
     await waitFor(() => expect(document.body.textContent).toMatch(/No traces yet|Send your first|OpenTelemetry/i));
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -425,8 +428,8 @@ describe('TracesExplorer requests', () => {
     await loaded();
     await settle();
     clearCalls();
-    await fireEvent.click(screen.getByRole('tab', { name: /^Operations/ }));
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    openView('operations');
+    openView('traces');
     await settle();
     for (const name of ['getTraces', 'getTraceFacets', 'getTraceVolume', 'getStats', 'getOperations', 'getLatencyHistogram']) {
       expect(api[name], name).not.toHaveBeenCalled();
@@ -984,14 +987,6 @@ describe('TracesExplorer shortcuts', () => {
     expect(api.getStats).toHaveBeenCalledTimes(1);
   });
 
-  it('Analyze opened directly shows no Operations count, since operations were never loaded', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
-    render(TracesExplorer);
-    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
-    expect(api.getOperations).not.toHaveBeenCalled();
-    expect(screen.getByRole('tab', { name: 'Operations' })).toBeInTheDocument();
-  });
-
   it('r refreshes the Operations and Map tabs too', async () => {
     setPageUrl('?project=p1&range=24h&tab=operations');
     render(TracesExplorer);
@@ -1068,24 +1063,13 @@ describe('TracesExplorer clearing filters', () => {
 });
 
 describe('TracesExplorer counts and tabs', () => {
-  it('keeps the Operations tab hint when several services are selected, and leaves it off the stats line', async () => {
+  it('says that Operations covers all services when several are selected', async () => {
     setPageUrl('?project=p1&range=24h&service=api&service=web');
     render(TracesExplorer);
-    const line = await screen.findByTestId('traces-stats');
-    await waitFor(() => expect(line).toHaveTextContent('43 traces'));
-    expect(line).not.toHaveTextContent('all services');
-    const tab = await screen.findByRole('tab', { name: /^Operations/ });
-    expect(tab).toHaveAttribute('title', expect.stringMatching(/all services/i));
-    expect(tab).toHaveTextContent('all services');
-  });
-
-  it('shows no operations count when its request failed', async () => {
-    api.getOperations.mockRejectedValue(new Error('ops down'));
-    render(TracesExplorer);
     await loaded();
-    await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
-    await settle();
-    expect(screen.getByRole('tab', { name: 'Operations' })).toBeInTheDocument();
+    expect(screen.queryByTestId('operations-all-services')).toBeNull();
+    openView('operations');
+    expect(await screen.findByTestId('operations-all-services')).toHaveTextContent(/All services/);
   });
 
   it('e and o do nothing on the Operations tab', async () => {
@@ -1142,9 +1126,9 @@ describe('TracesExplorer Enter on controls', () => {
     expect(goto).not.toHaveBeenCalled();
   };
 
-  it('leaves Enter alone on a tab', async () => {
+  it('leaves Enter alone on a toolbar button', async () => {
     await ready();
-    expectUntouched(enter(screen.getByRole('tab', { name: /^Operations/ })));
+    expectUntouched(enter(screen.getByRole('button', { name: 'Go' })));
   });
 
   it('leaves Enter alone on a facet button', async () => {
@@ -1283,7 +1267,6 @@ describe('TracesExplorer stats line', () => {
     expect(line).not.toHaveTextContent('87');
     expect(line).not.toHaveTextContent('spans');
     expect(line).not.toHaveTextContent('p95');
-    expect(await screen.findByRole('tab', { name: 'Traces 43' })).toBeInTheDocument();
   });
 
   it('with a status filter counts only that status and leaves spans and p95 out', async () => {
@@ -1363,7 +1346,7 @@ describe('TracesExplorer service map and operations click-through', () => {
     setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    openView('traces');
     await waitFor(() => expect(api.getTraceFacets).toHaveBeenCalled());
     for (const call of [...api.getTraces.mock.calls, ...api.getTraceFacets.mock.calls, ...api.getTraceVolume.mock.calls]) {
       expect(call[0]).not.toHaveProperty('rootService');
@@ -1388,8 +1371,8 @@ describe('TracesExplorer service map and operations click-through', () => {
     setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
-    expect(lastGotoUrl().searchParams.has('opService')).toBe(false);
+    openView('traces');
+    expect(page.url.searchParams.has('opService')).toBe(false);
   });
 
   it('shows which service the Operations tab is scoped to and offers all services', async () => {
@@ -1445,8 +1428,7 @@ describe('TracesExplorer arrow keys and the table tab stop', () => {
   it('arrows keep their native job inside controls, inputs and the peek sheet', async () => {
     render(TracesExplorer);
     await loaded();
-    const tab = screen.getByRole('tab', { name: /^Operations/ });
-    expect(key(tab, 'ArrowDown').defaultPrevented).toBe(false);
+    expect(key(screen.getByRole('button', { name: 'Go' }), 'ArrowDown').defaultPrevented).toBe(false);
     expect(key(screen.getByLabelText('Trace id'), 'ArrowDown').defaultPrevented).toBe(false);
     expect(row('t1')).not.toHaveAttribute('data-focused');
   });
@@ -1500,12 +1482,10 @@ describe('TracesExplorer analyze tab', () => {
     list: api.searchSpans.mock.calls.length,
   });
 
-  it('adds Analyze as the fourth tab, after Operations, and reads tab=analyze', async () => {
+  it('reads tab=analyze and names the view in the title', async () => {
     setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
     render(TracesExplorer);
-    const tabs = within(screen.getByRole('tablist', { name: 'Trace views' })).getAllByRole('tab');
-    expect(tabs.map((t) => t.textContent?.trim().replace(/\s+\d.*$/, ''))).toEqual(['Traces', 'Operations', 'Map', 'Analyze']);
-    expect(screen.getByRole('tab', { name: 'Analyze' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { level: 1, name: 'Analyze' })).toBeInTheDocument();
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('group', { name: 'View' })).toBeInTheDocument();
   });
@@ -1526,8 +1506,8 @@ describe('TracesExplorer analyze tab', () => {
     setPageUrl('?project=p1&range=24h&page=3');
     render(TracesExplorer);
     await loaded();
-    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
-    const url = lastGotoUrl();
+    openView('analyze');
+    const url = page.url;
     expect(url.searchParams.get('tab')).toBe('analyze');
     expect(url.searchParams.has('page')).toBe(false);
   });
@@ -1580,8 +1560,8 @@ describe('TracesExplorer analyze tab', () => {
     setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&attr=http.route:%2Fx&service=api');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
-    const url = lastGotoUrl();
+    openView('traces');
+    const url = page.url;
     expect(url.searchParams.has('tab')).toBe(false);
     expect(url.searchParams.get('attr')).toBe('http.route:/x');
     expect(url.searchParams.get('gb')).toBe('service');
@@ -1592,9 +1572,9 @@ describe('TracesExplorer analyze tab', () => {
     setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    openView('traces');
     await loaded();
-    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
+    openView('analyze');
     await screen.findByRole('group', { name: 'View' });
     await settle();
     expect(api.aggregateSpans).toHaveBeenCalledTimes(1);
@@ -1766,7 +1746,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
     render(TracesExplorer);
     await loaded();
     await settle();
-    await fireEvent.click(screen.getByRole('tab', { name: 'Analyze' }));
+    openView('analyze');
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     clearCalls();
     const input = screen.getByLabelText('Attribute filter');
@@ -1775,7 +1755,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
     await waitFor(() => expect(lastGotoUrl().searchParams.get('attr')).toBe('http.route:/x'));
     await settle();
     expect(traceCalls()).toEqual({ list: 0, stats: 0, ops: 0 });
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
+    openView('traces');
     await waitFor(() => expect(api.getTraces).toHaveBeenCalledTimes(1));
     expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ attr: 'http.route:/x' }));
     await settle();
@@ -1871,8 +1851,8 @@ describe('TracesExplorer analyze: final fix wave', () => {
     await waitFor(() => expect(api.searchSpans).toHaveBeenCalled());
     expect(api.searchSpans.mock.calls.at(-1)![0].status).toEqual(['UNSET']);
     expect(screen.getByText('Span status: UNSET')).toBeInTheDocument();
-    await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
-    await waitFor(() => expect(lastGotoUrl().searchParams.has('spanStatus')).toBe(false));
+    openView('traces');
+    expect(page.url.searchParams.has('spanStatus')).toBe(false);
   });
 });
 

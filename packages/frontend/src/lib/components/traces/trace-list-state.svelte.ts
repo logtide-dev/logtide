@@ -64,9 +64,6 @@ export function createTraceListState(input: TraceListStateInput) {
     input.navigate(writeTraceFilters(input.url(), withPage));
   }
 
-  function setTab(tab: TraceTab): void {
-    patch({ tab });
-  }
 
   function clearFilters(): void {
     patch({
@@ -177,7 +174,7 @@ export function createTraceListState(input: TraceListStateInput) {
     get facetsKey(): string { return facetsKey; },
     get volumeKey(): string { return volumeKey; },
 
-    patch, setTab, clearFilters,
+    patch, clearFilters,
     toggleService, excludeService, toggleRootOperation, toggleStatus,
     peek, peekSpan, focus, moveFocus, step, applyPending,
   };

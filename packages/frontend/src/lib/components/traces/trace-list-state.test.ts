@@ -48,7 +48,7 @@ describe('trace list state: filters', () => {
     const t = make({ qs: '?service=a&tab=operations' });
     expect(t.state.filters.services).toEqual(['a']);
     expect(t.state.filters.tab).toBe('operations');
-    t.state.setTab('map');
+    t.state.patch({ tab: 'map' });
     expect(t.state.filters.tab).toBe('map');
   });
 

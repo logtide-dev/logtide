@@ -468,11 +468,11 @@ test.describe('Traces Journey', () => {
     // Operations tab: a row click lands on the Traces tab filtered by the operation and sorted by duration
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}`);
     await page.waitForLoadState('load');
-    await page.getByRole('tab', { name: /^Operations/ }).click();
+    await page.locator('[data-nav-item="traces-operations"]').click();
     await page.getByRole('row', { name: /checkout-service POST \/checkout/ }).click();
     await expect(page).toHaveURL(/operation=POST/, { timeout: 15000 });
     await expect(page).toHaveURL(/sortBy=duration/);
-    await expect(page.getByRole('tab', { name: /^Traces/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { level: 1, name: 'Traces' })).toBeVisible();
     await expect(page.locator('[data-trace-row]').first()).toBeVisible({ timeout: 15000 });
   });
 });
@@ -584,7 +584,7 @@ test.describe('Span analytics journeys', () => {
   test('10. Analyze: group by http.route in the table, open the spans of a group and peek at one', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}&range=24h&tab=analyze`);
     await page.waitForLoadState('load');
-    await expect(page.getByRole('tab', { name: /^Analyze/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('heading', { level: 1, name: 'Analyze' })).toBeVisible();
 
     // Table view
     await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Table' }).click();

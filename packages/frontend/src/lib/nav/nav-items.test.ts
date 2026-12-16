@@ -23,7 +23,10 @@ describe('nav-items', () => {
     expect(flatNavItems().map((i) => i.label)).toEqual([
       'Dashboards',
       'Logs',
-      'Traces',
+      'Trace list',
+      'Operations',
+      'Service map',
+      'Analyze',
       'Hosts & services',
       'Explore',
       'Catalog',
@@ -115,6 +118,20 @@ describe('nav-items', () => {
     expect(activeIds('/dashboard/metrics/services/api')).toEqual(['metrics-sources']);
     expect(activeIds('/dashboard/metrics/explore')).toEqual(['metrics-explore']);
     expect(activeIds('/dashboard/metrics/catalog')).toEqual(['metrics-catalog']);
+  });
+
+  it('marks the Traces children by the view of the page: one at a time, the list also on a trace and on compare', () => {
+    const activeIds = (pathname: string, search = '') =>
+      flatNavItems().filter((i) => isNavItemActive(i, pathname, search)).map((i) => i.id);
+    expect(activeIds('/dashboard/traces')).toEqual(['traces-list']);
+    expect(activeIds('/dashboard/traces', '?service=api')).toEqual(['traces-list']);
+    expect(activeIds('/dashboard/traces', '?tab=operations')).toEqual(['traces-operations']);
+    expect(activeIds('/dashboard/traces', '?tab=map&service=api')).toEqual(['traces-map']);
+    expect(activeIds('/dashboard/traces', '?tab=analyze&gb=service')).toEqual(['traces-analyze']);
+    expect(activeIds('/dashboard/traces/abc')).toEqual(['traces-list']);
+    expect(activeIds('/dashboard/traces/compare', '?a=1&b=2')).toEqual(['traces-list']);
+    const traces = NAV_SECTIONS.find((s) => s.id === 'explore')!.items.find((i) => i.id === 'traces')!;
+    expect(traces.children?.map((c) => c.label)).toEqual(['Trace list', 'Operations', 'Service map', 'Analyze']);
   });
 
   it('a group covers its area and is current through its children', () => {
