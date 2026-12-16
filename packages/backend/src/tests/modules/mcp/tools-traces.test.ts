@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { build } from '../../../server.js';
 import { reservoir } from '../../../database/reservoir.js';
+import { tracesService, type SpanRecord, type OperationRow } from '../../../modules/traces/service.js';
+import { summarizeTrace } from '../../../modules/mcp/views/traces.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { truncateAllTables, createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
 
@@ -256,6 +258,206 @@ describe('MCP trace and span tools', () => {
       const s = r.data.spans[0];
       expect(s.attributes).toEqual({ _truncated: true, keys: ['big'] });
       expect(s.events).toEqual([{ name: 'e' }]);
+    });
+  });
+
+  describe('get_trace summary', () => {
+    it('has a summary block', async () => {
+      const t = await trace({});
+      const root = await span({ traceId: t.trace_id, serviceName: 'a', operationName: 'root', durationMs: 100 });
+      await span({
+        traceId: t.trace_id, parentSpanId: root.span_id, serviceName: 'b', operationName: 'child',
+        startTime: new Date(now + 10), durationMs: 60, statusCode: 'ERROR',
+      });
+      const r = await call('get_trace', { traceId: t.trace_id, includeLogs: false });
+      expect(r.data.summary.services.map((x: any) => x.service).sort()).toEqual(['a', 'b']);
+      expect(r.data.summary.errorSpans).toHaveLength(1);
+      expect(r.data.summary.criticalPath.totalMs).toBeGreaterThan(0);
+    });
+  });
+
+  describe('find_slow_traces', () => {
+    it('needs a service or an operation', async () => {
+      const r = await call('find_slow_traces', {});
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain('service or operation');
+    });
+
+    it('returns operations and the 5 slowest traces, slowest first', async () => {
+      for (const d of [10, 700, 40, 900, 20, 500, 300]) {
+        const t = await trace({ durationMs: d, serviceName: 'api', rootServiceName: 'api' });
+        await span({ traceId: t.trace_id, serviceName: 'api', operationName: 'GET /x', kind: 'SERVER', durationMs: d });
+      }
+      const other = await trace({ durationMs: 5000, serviceName: 'other', rootServiceName: 'other' });
+      await span({ traceId: other.trace_id, serviceName: 'other', operationName: 'job', kind: 'SERVER', durationMs: 5000 });
+
+      const r = await call('find_slow_traces', { service: 'api' });
+      expect(r.isError).toBe(false);
+      expect(r.data.slowestTraces.map((t: any) => t.duration_ms)).toEqual([900, 700, 500, 300, 40]);
+      expect(r.data.operations).toHaveLength(1);
+      expect(r.data.operations[0]).toMatchObject({ service: 'api', operation: 'GET /x', count: 7 });
+
+      const byOp = await call('find_slow_traces', { operation: 'job' });
+      expect(byOp.data.slowestTraces).toHaveLength(1);
+    });
+
+    it('refuses a 32 day window', async () => {
+      const r = await call('find_slow_traces', {
+        service: 'api',
+        from: new Date(now - 32 * DAY).toISOString(),
+        to: new Date(now).toISOString(),
+      });
+      expect(r.isError).toBe(true);
+    });
+  });
+
+  describe('compare_periods', () => {
+    const row = (service: string, operation: string, count: number, errorRate = 0, p50Ms = 10, p95Ms = 20): OperationRow => ({
+      service, operation, count, errorCount: Math.round(count * errorRate), errorRate, avgMs: p50Ms,
+      p50Ms, p95Ms, p99Ms: p95Ms, throughputPerMin: 0,
+    });
+
+    function stubWindows(current: OperationRow[], baseline: OperationRow[]) {
+      const spy = vi.spyOn(tracesService, 'getOperations').mockImplementation(async (params) =>
+        params.from && params.from.getTime() < now - 90 * 60_000 ? baseline : current,
+      );
+      return spy;
+    }
+
+    it('computes absolute and percent deltas', async () => {
+      stubWindows([row('api', 'GET /x', 150, 0.2, 30, 60)], [row('api', 'GET /x', 100, 0.1, 20, 40)]);
+      const r = await call('compare_periods', { service: 'api' });
+      expect(r.isError).toBe(false);
+      const x = r.data.rows[0];
+      expect(x.count).toEqual({ baseline: 100, current: 150, absolute: 50, percent: 50 });
+      expect(x.errorRate).toEqual({ baseline: 0.1, current: 0.2, absolute: 0.1, percent: 100 });
+      expect(x.p50Ms).toEqual({ baseline: 20, current: 30, absolute: 10, percent: 50 });
+      expect(x.p95Ms.percent).toBe(50);
+      const win = r.data.current;
+      expect(new Date(win.to).getTime() - new Date(win.from).getTime()).toBe(HOUR);
+      expect(r.data.baseline.to).toBe(win.from);
+      expect(new Date(r.data.baseline.to).getTime() - new Date(r.data.baseline.from).getTime()).toBe(HOUR);
+    });
+
+    it('gives a null percent for a zero baseline and null baselines for new operations', async () => {
+      stubWindows(
+        [row('api', 'GET /x', 5, 0.4), row('api', 'new', 3)],
+        [row('api', 'GET /x', 10, 0), row('api', 'gone', 2)],
+      );
+      const r = await call('compare_periods', { service: 'api' });
+      const byOp = Object.fromEntries(r.data.rows.map((x: any) => [x.operation, x]));
+      expect(byOp['GET /x'].errorRate.percent).toBeNull();
+      expect(byOp['GET /x'].errorRate.absolute).toBe(0.4);
+      expect(byOp['new'].count).toEqual({ baseline: null, current: 3, absolute: null, percent: null });
+      expect(byOp['gone'].count).toEqual({ baseline: 2, current: null, absolute: null, percent: null });
+      expect(r.data.rows.map((x: any) => x.operation)).toEqual(['GET /x', 'new', 'gone']);
+    });
+
+    it('returns at most 50 rows', async () => {
+      const many = Array.from({ length: 80 }, (_, i) => row('api', `op${i}`, 100 - i));
+      stubWindows(many, []);
+      const r = await call('compare_periods', {});
+      expect(r.data.rows).toHaveLength(50);
+    });
+
+    it('refuses windows over 31 days and reversed windows', async () => {
+      const over = (extra: Record<string, unknown>) => call('compare_periods', extra);
+      expect((await over({ currentFrom: new Date(now - 40 * DAY).toISOString(), currentTo: new Date(now).toISOString() })).isError).toBe(true);
+      expect((await over({ baselineFrom: new Date(now - 80 * DAY).toISOString(), baselineTo: new Date(now - 2 * HOUR).toISOString() })).isError).toBe(true);
+      expect((await over({ baselineFrom: new Date(now).toISOString(), baselineTo: new Date(now - 2 * HOUR).toISOString() })).isError).toBe(true);
+    });
+
+    it('reads only its own project', async () => {
+      const other = await createTestContext();
+      await createTestSpan({
+        projectId: other.project.id, organizationId: other.organization.id, startTime: new Date(now - 10_000),
+        serviceName: 'ZZOTHER', operationName: 'zz-op', kind: 'SERVER',
+      });
+      await span({ serviceName: 'mine', operationName: 'my-op', kind: 'SERVER', startTime: new Date(now - 10_000) });
+      const own = await call('compare_periods', {});
+      expect(own.text).toContain('my-op');
+      expect(own.text).not.toContain('zz-op');
+      const foreign = await call('compare_periods', { projectId: other.project.id });
+      expect(foreign.isError).toBe(true);
+      expect(foreign.text).not.toContain('zz-op');
+    });
+  });
+
+  describe('summarizeTrace', () => {
+    const base = new Date('2026-01-01T00:00:00.000Z').getTime();
+    let n = 0;
+    const mk = (o: Partial<SpanRecord> & { start: number; dur: number }): SpanRecord => ({
+      span_id: o.span_id ?? `s${n++}`,
+      trace_id: 't',
+      parent_span_id: o.parent_span_id ?? null,
+      service_name: o.service_name ?? 'a',
+      operation_name: o.operation_name ?? 'op',
+      start_time: new Date(base + o.start),
+      end_time: new Date(base + o.start + o.dur),
+      duration_ms: o.dur,
+      kind: o.kind ?? null,
+      status_code: o.status_code ?? null,
+      status_message: null,
+      attributes: o.attributes ?? null,
+      events: null,
+      links: null,
+      resource_attributes: null,
+      scope_name: null,
+      scope_version: null,
+    });
+
+    it('shares, error spans, self time and the critical path of a small trace', () => {
+      const spans = [
+        mk({ span_id: 'root', service_name: 'a', start: 0, dur: 100 }),
+        mk({ span_id: 'b', parent_span_id: 'root', service_name: 'b', start: 10, dur: 60 }),
+        mk({ span_id: 'c', parent_span_id: 'root', service_name: 'a', start: 80, dur: 20, status_code: 'ERROR' }),
+      ];
+      const sum = summarizeTrace(spans);
+      expect(sum.services.reduce((acc, x) => acc + x.percent, 0)).toBeCloseTo(100, 6);
+      expect(sum.services.map((x) => [x.service, x.selfMs])).toEqual([['b', 60], ['a', 40]]);
+      expect(sum.errorSpans.map((x) => x.span_id)).toEqual(['c']);
+      expect(sum.slowestBySelfTime[0]).toMatchObject({ span_id: 'b', selfMs: 60, durationMs: 60, service: 'b' });
+      expect(sum.criticalPath.spans.map((x) => x.span_id)).toContain('root');
+      expect(sum.criticalPath.totalMs).toBe(100);
+    });
+
+    it('returns at most 20 error spans', () => {
+      const spans = [mk({ span_id: 'root', start: 0, dur: 1000 })];
+      for (let i = 0; i < 30; i++) {
+        spans.push(mk({ span_id: `e${i}`, parent_span_id: 'root', start: i * 10, dur: 5, status_code: 'ERROR' }));
+      }
+      expect(summarizeTrace(spans).errorSpans).toHaveLength(20);
+    });
+
+    it('returns the 10 largest self times of 15 spans, largest first', () => {
+      const spans = [mk({ span_id: 'root', start: 0, dur: 10_000 })];
+      for (let i = 1; i <= 14; i++) {
+        spans.push(mk({ span_id: `k${i}`, parent_span_id: 'root', start: i * 600, dur: i * 10 }));
+      }
+      const top = summarizeTrace(spans).slowestBySelfTime;
+      expect(top).toHaveLength(10);
+      const selfs = top.map((x) => x.selfMs);
+      expect(selfs).toEqual([...selfs].sort((a, b) => b - a));
+      expect(top[0].span_id).toBe('root');
+    });
+
+    it('keeps at most 50 critical path spans, by start time', () => {
+      const spans = [mk({ span_id: 'root', start: 0, dur: 100_000 })];
+      for (let i = 0; i < 80; i++) {
+        spans.push(mk({ span_id: `p${i}`, parent_span_id: 'root', start: i * 1000, dur: 900 }));
+      }
+      const path = summarizeTrace(spans).criticalPath.spans;
+      expect(path.length).toBeLessThanOrEqual(50);
+      const times = spans.filter((s) => path.some((p) => p.span_id === s.span_id)).map((s) => (s.start_time as Date).getTime());
+      expect(path.map((p) => p.span_id)).toEqual(
+        spans.filter((s) => path.some((p) => p.span_id === s.span_id)).sort((a, b) => (a.start_time as Date).getTime() - (b.start_time as Date).getTime()).map((s) => s.span_id),
+      );
+      expect(times.length).toBe(path.length);
+    });
+
+    it('does not copy attribute values into the summary', () => {
+      const sum = summarizeTrace([mk({ span_id: 'r', start: 0, dur: 10, status_code: 'ERROR', attributes: { big: 'x'.repeat(3000) } })]);
+      expect(sum.errorSpans[0].attributes).toEqual({ _truncated: true, keys: ['big'] });
     });
   });
 });

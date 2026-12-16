@@ -4,16 +4,23 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { tracesService } from '../../traces/service.js';
 import { queryService } from '../../query/service.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
-import { asToolError, inProject, runTool, truncateLog } from '../output.js';
+import { MAX_RANGE_MS, asToolError, isoDate, inProject, runTool, truncateLog } from '../output.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS } from '@logtide/reservoir';
 import { parseAttrFilters } from '../../traces/attr-filters.js';
 import { SPAN_KINDS, SPAN_ORDER_BY, SPAN_STATUSES, parseGroupByParams } from '../../traces/span-params.js';
 import { spansService } from '../../traces/span-service.js';
-import { viewSpan, viewSpanAggregate } from '../views/traces.js';
+import { comparePeriods } from '../views/compare.js';
+import { summarizeTrace, viewSpan, viewSpanAggregate } from '../views/traces.js';
 import { fromArg, projectIdArg, resolveTimeRange, toArg } from './logs.js';
 
 /** Most spans get_trace returns; the rest are reported through spanCount and spansTruncated. */
 export const MAX_TRACE_SPANS = 500;
+
+/** Operations find_slow_traces returns, and traces it ranks. */
+const MAX_SLOW_OPERATIONS = 20;
+const SLOWEST_TRACES = 5;
+/** Operations read per window by compare_periods (the busiest 50 rows are kept after the join). */
+const COMPARE_OPERATIONS_READ = 200;
 
 /** `attr` as metadata filters; a bad expression is a tool error naming the position. */
 function attrFilters(attr: string | undefined) {
@@ -124,6 +131,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
           const out: Record<string, unknown> = {
             trace,
             spans: spans.slice(0, MAX_TRACE_SPANS).map((sp) => viewSpan(sp, { detail: true })),
+            summary: summarizeTrace(spans.slice(0, MAX_TRACE_SPANS)),
             spanCount: spans.length,
             spansTruncated: spans.length > MAX_TRACE_SPANS,
           };
@@ -238,6 +246,104 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
               }),
             ),
           ),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'find_slow_traces',
+    {
+      description:
+        'Find what is slow for a service or an operation (at least one is required): its operations with count, error rate and p50, p95, p99 in milliseconds (at most 20, slowest p95 first), ' +
+        'and its 5 slowest traces. Without from/to the last 1 hour is used; a range cannot exceed 31 days. Use get_trace on a returned trace_id.',
+      inputSchema: {
+        projectId: projectIdArg,
+        service: z.string().min(1).max(500).optional().describe('Service name.'),
+        operation: z.string().min(1).max(500).optional().describe('Operation name, matched exactly.'),
+        from: fromArg,
+        to: toArg,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('find_slow_traces', async () => {
+        requireScope(ctx, 'traces');
+        const project = pickProject(ctx, args.projectId);
+        if (!args.service && !args.operation) throw new McpToolError('Give a service or operation to look at');
+        const range = resolveTimeRange(args.from, args.to);
+        return inProject(base, project, () =>
+          asToolError(async () => {
+            const [operations, slowest] = await Promise.all([
+              tracesService.getOperations({
+                projectId: project.id,
+                service: args.service,
+                operation: args.operation,
+                from: range.from,
+                to: range.to,
+                limit: MAX_SLOW_OPERATIONS,
+              }),
+              tracesService.listTraces({
+                projectId: project.id,
+                service: args.service,
+                operation: args.operation,
+                from: range.from,
+                to: range.to,
+                sortBy: 'duration',
+                sortOrder: 'desc',
+                limit: SLOWEST_TRACES,
+                offset: 0,
+              }),
+            ]);
+            return { operations: operations.slice(0, MAX_SLOW_OPERATIONS), slowestTraces: slowest.traces };
+          }),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'compare_periods',
+    {
+      description:
+        'Compare the operations of a project between two windows: count, error rate (a fraction), p50 and p95 in milliseconds, each with baseline, current, absolute and percent change (percent is null without a baseline or when it is 0). ' +
+        'The current window defaults to the last 1 hour and the baseline to the window of the same length right before it. Each window is at most 31 days. At most 50 rows, the busiest first.',
+      inputSchema: {
+        projectId: projectIdArg,
+        service: z.string().min(1).max(500).optional().describe('Only operations of this service.'),
+        operation: z.string().min(1).max(500).optional().describe('Only this operation, matched exactly.'),
+        currentFrom: isoDate.optional().describe('Start of the current window, ISO 8601. Defaults to 1 hour before currentTo.'),
+        currentTo: isoDate.optional().describe('End of the current window, ISO 8601. Defaults to now.'),
+        baselineFrom: isoDate.optional().describe('Start of the baseline window, ISO 8601. Defaults to one current window length before baselineTo.'),
+        baselineTo: isoDate.optional().describe('End of the baseline window, ISO 8601. Defaults to the start of the current window.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('compare_periods', async () => {
+        requireScope(ctx, 'traces');
+        const project = pickProject(ctx, args.projectId);
+        const current = resolveTimeRange(args.currentFrom, args.currentTo);
+        const length = current.to.getTime() - current.from.getTime();
+        const baselineTo = args.baselineTo ? new Date(args.baselineTo) : current.from;
+        const baselineFrom = args.baselineFrom ? new Date(args.baselineFrom) : new Date(baselineTo.getTime() - length);
+        if (baselineFrom.getTime() > baselineTo.getTime()) throw new McpToolError('baselineFrom must be before baselineTo');
+        if (baselineTo.getTime() - baselineFrom.getTime() > MAX_RANGE_MS) {
+          throw new McpToolError('Time range cannot exceed 31 days');
+        }
+        const baseline = { from: baselineFrom, to: baselineTo };
+        return inProject(base, project, () =>
+          asToolError(async () => {
+            const read = (w: { from: Date; to: Date }) =>
+              tracesService.getOperations({
+                projectId: project.id,
+                service: args.service,
+                operation: args.operation,
+                from: w.from,
+                to: w.to,
+                limit: COMPARE_OPERATIONS_READ,
+              });
+            const [cur, bas] = await Promise.all([read(current), read(baseline)]);
+            return comparePeriods(cur, bas, current, baseline);
+          }),
         );
       }),
   );

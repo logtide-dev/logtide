@@ -409,6 +409,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('search_traces', selector, null, { from: FROM });
       await run('search_spans', selector, null, { from: FROM });
       await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
+      await run('find_slow_traces', selector, null, { from: FROM, operation: 'test-operation' });
+      await run('compare_periods', selector, null, { currentFrom: FROM, operation: 'test-operation' });
       await run('list_alert_rules', selector, null, {});
       await run('get_alert_history', selector, null, {});
       for (const seed of [t.A1, t.A2, t.B1]) {
@@ -443,6 +445,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         search_traces: `ZZOP${key}`,
         search_spans: `ZZTRCSVC${key}`,
         aggregate_spans: `ZZTRCSVC${key}`,
+        find_slow_traces: `ZZTRCSVC${key}`,
+        compare_periods: `ZZTRCSVC${key}`,
         list_alert_rules: project.ruleId,
         get_alert_history: project.ruleId,
         get_log: `ZZLOG${key}`,
@@ -487,6 +491,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['search_traces', () => ({ from: FROM })],
       ['search_spans', () => ({ from: FROM })],
       ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
+      ['find_slow_traces', () => ({ from: FROM, operation: 'test-operation' })],
+      ['compare_periods', () => ({ currentFrom: FROM, operation: 'test-operation' })],
       ['list_alert_rules', () => ({})],
       ['get_alert_history', () => ({})],
       ['get_log', (p) => ({ logId: p.logId })],
@@ -858,6 +864,8 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     search_traces: { scope: 'traces', write: false, args: proj },
     search_spans: { scope: 'traces', write: false, args: proj },
     aggregate_spans: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), groupBy: ['service'] }) },
+    find_slow_traces: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), operation: 'test-operation' }) },
+    compare_periods: { scope: 'traces', write: false, args: proj },
     get_trace: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), traceId: t.p.traceId }) },
     list_alert_rules: { scope: 'alerts', write: false, args: proj },
     get_alert_history: { scope: 'alerts', write: false, args: proj },

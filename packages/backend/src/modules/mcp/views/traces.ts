@@ -1,3 +1,4 @@
+import { buildSpanTree, criticalPath, serviceShares, spanTimings } from '@logtide/shared';
 import type { SpanRecord } from '../../traces/service.js';
 import type { SpanAggregateBody } from '../../traces/span-service.js';
 
@@ -100,5 +101,71 @@ export function viewSpanAggregate(r: SpanAggregateBody) {
     })),
     totalGroups: r.totalGroups,
     percentiles: r.percentiles,
+  };
+}
+
+const MAX_SUMMARY_ERROR_SPANS = 20;
+const MAX_SLOWEST_SELF = 10;
+const MAX_CRITICAL_PATH_SPANS = 50;
+
+export interface TraceSummary {
+  services: Array<{ service: string; selfMs: number; percent: number }>;
+  errorSpans: ViewSpan[];
+  slowestBySelfTime: Array<{ span_id: string; service: string; operation: string; selfMs: number; durationMs: number }>;
+  criticalPath: {
+    totalMs: number;
+    spans: Array<{ span_id: string; service: string; operation: string; timeMs: number }>;
+  };
+}
+
+/**
+ * Where a trace spent its time, from the spans a tool returns: self time per
+ * service, the error spans, the spans with the most self time and the critical
+ * path (the same analysis the trace page shows).
+ */
+export function summarizeTrace(spans: SpanRecord[]): TraceSummary {
+  const roots = buildSpanTree(spans);
+  const timings = spanTimings(roots);
+  const path = criticalPath(roots, timings);
+  const byId = new Map(spans.map((s) => [s.span_id, s]));
+
+  const slowestBySelfTime = [...timings.entries()]
+    .filter(([id]) => byId.has(id))
+    .sort((a, b) => b[1].self - a[1].self || a[1].start - b[1].start)
+    .slice(0, MAX_SLOWEST_SELF)
+    .map(([id, t]) => {
+      const s = byId.get(id)!;
+      return {
+        span_id: id,
+        service: text(s.service_name) as string,
+        operation: text(s.operation_name) as string,
+        selfMs: t.self,
+        durationMs: s.duration_ms,
+      };
+    });
+
+  const critical = [...path.time.entries()]
+    .filter(([id]) => byId.has(id))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_CRITICAL_PATH_SPANS)
+    .map(([id, timeMs]) => ({ id, timeMs, start: timings.get(id)?.start ?? 0 }))
+    .sort((a, b) => a.start - b.start)
+    .map(({ id, timeMs }) => {
+      const s = byId.get(id)!;
+      return { span_id: id, service: text(s.service_name) as string, operation: text(s.operation_name) as string, timeMs };
+    });
+
+  let totalMs = 0;
+  for (const ms of path.time.values()) totalMs += ms;
+
+  return {
+    services: serviceShares(roots, timings).map((s) => ({
+      service: text(s.service) as string,
+      selfMs: s.selfMs,
+      percent: s.percent,
+    })),
+    errorSpans: spans.filter((s) => s.status_code === 'ERROR').slice(0, MAX_SUMMARY_ERROR_SPANS).map((s) => viewSpan(s)),
+    slowestBySelfTime,
+    criticalPath: { totalMs, spans: critical },
   };
 }
