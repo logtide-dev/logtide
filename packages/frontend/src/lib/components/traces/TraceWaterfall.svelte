@@ -309,6 +309,9 @@
     // Keep a rendered row tabbable so Tab always has an entry point.
     return index >= windowed.start && index < windowed.end ? index : windowed.start;
   });
+
+  /** A bar with no room on either side carries its duration itself, or the text would cover the name. */
+  const durationInside = (g: { leftPct: number; widthPct: number }) => g.leftPct < 15 && g.leftPct + g.widthPct > 85;
 </script>
 
 <!-- Phones: the timeline scrolls sideways inside this box; the name column stays put. -->
@@ -463,8 +466,11 @@
                 ></i>
               {/each}
               <span
-                class="pointer-events-none absolute top-[5px] whitespace-nowrap font-mono text-[10px] text-muted-foreground"
-                style={geometry.leftPct + geometry.widthPct > 85
+                data-span-duration
+                class="pointer-events-none absolute top-[5px] whitespace-nowrap font-mono text-[10px] {durationInside(geometry) ? 'text-foreground' : 'text-muted-foreground'}"
+                style={durationInside(geometry)
+                  ? `right: calc(${100 - geometry.leftPct - geometry.widthPct}% + 5px)`
+                  : geometry.leftPct + geometry.widthPct > 85
                   ? `right: calc(${100 - geometry.leftPct}% + 5px)`
                   : `left: calc(${geometry.leftPct + geometry.widthPct}% + 5px)`}
               >{formatDuration(duration)}</span>

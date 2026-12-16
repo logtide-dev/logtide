@@ -92,8 +92,8 @@
   const anySelected = $derived((selectedIds?.size ?? 0) > 0);
   const COLUMNS = $derived(
     selectable
-      ? 'grid-cols-[1rem_9.25rem_9.25rem_minmax(0,1fr)_7rem_2.5rem_4.75rem]'
-      : 'grid-cols-[9.25rem_9.25rem_minmax(0,1fr)_7rem_2.5rem_4.75rem]',
+      ? 'grid-cols-[1rem_9.25rem_9.25rem_minmax(0,1fr)_7rem_4.5rem_4.75rem]'
+      : 'grid-cols-[9.25rem_9.25rem_minmax(0,1fr)_7rem_4.5rem_4.75rem]',
   );
   const SKELETON_ROWS = 12;
   const zoneLabel = $derived(getDisplayZoneLabel(new Date(), $displayPreferences));

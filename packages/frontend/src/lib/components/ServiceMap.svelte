@@ -66,7 +66,7 @@
     markEstimated(`${(n.errorRate * 100).toFixed(1)}%`, n.estimated, n.errorRate);
 
   function shortCount(value: number, estimated?: boolean): string {
-    if (value < 10_000) return formatCount(value, estimated);
+    if (value < 1000) return formatCount(value, estimated);
     const text = value.toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 });
     return markEstimated(text, estimated, value);
   }

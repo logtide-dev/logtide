@@ -189,13 +189,13 @@ test.describe('Traces Journey', () => {
     await expect(page.getByRole('heading', { name: 'Traces', level: 1 })).toBeVisible();
 
     // Trace A row: root service, operation, span count and status
-    // Columns: Select | Start | Root (operation and service) | Duration | Spans | Status
-    const checkoutRow = page.getByRole('row', { name: /POST \/checkout.*checkout-service.*200ms.*3.*OK/ });
+    // Columns: Select | Time | Service | Operation | Duration | Spans | Status
+    const checkoutRow = page.getByRole('row', { name: /checkout-service.*POST \/checkout.*200ms.*3.*OK/ });
     await expect(checkoutRow).toBeVisible({ timeout: 15000 });
-    await expect(checkoutRow.getByRole('cell').nth(4)).toHaveText('3');
+    await expect(checkoutRow.getByRole('cell').nth(5)).toHaveText('3');
 
     // Trace B row is also listed
-    const inventoryRow = page.getByRole('row', { name: /GET \/stock.*inventory-service.*50ms.*1.*OK/ });
+    const inventoryRow = page.getByRole('row', { name: /inventory-service.*GET \/stock.*50ms.*1.*OK/ });
     await expect(inventoryRow).toBeVisible();
   });
 
@@ -468,7 +468,7 @@ test.describe('Traces Journey', () => {
     // Operations tab: a row click lands on the Traces tab filtered by the operation and sorted by duration
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}`);
     await page.waitForLoadState('load');
-    await page.locator('[data-nav-item="traces-operations"]').click();
+    await page.locator('[data-nav-item="traces-operations"]:visible').click();
     await page.getByRole('row', { name: /checkout-service POST \/checkout/ }).click();
     await expect(page).toHaveURL(/operation=POST/, { timeout: 15000 });
     await expect(page).toHaveURL(/sortBy=duration/);
