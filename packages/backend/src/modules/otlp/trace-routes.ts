@@ -15,7 +15,7 @@ import { parseOtlpTracesJson, parseOtlpTracesProtobuf, transformOtlpToSpans } fr
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
 import { tracesService } from '../traces/service.js';
 import { config } from '../../config/index.js';
-import { db } from '../../database/index.js';
+import { getIngestProject } from '../projects/trace-sampling.js';
 import { context } from '@logtide/shared/context';
 import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
@@ -179,12 +179,8 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      // Get organization_id for the project
-      const project = await db
-        .selectFrom('projects')
-        .select(['organization_id'])
-        .where('id', '=', projectId)
-        .executeTakeFirst();
+      // Organization and trace sampling rate of the project (cached for a few seconds)
+      const project = await getIngestProject(projectId);
 
       if (!project) {
         return reply.code(401).send({
@@ -239,12 +235,18 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         // Capability: hard-block span ingestion when over the tracing quota (#214)
         // or the combined telemetry byte quota.
         // Establish the org context so assertWithinUsageQuota can read it, then ingest.
+        // The quotas are checked after sampling: a request with nothing left to
+        // store uses none. Sampled out spans are accepted, so not reported below.
         const outcome = await context.runAsSystem('otlp:trace-ingest', async () => {
-          return context.with({ organizationId: project.organization_id }, async () => {
-            await assertOrganizationActive(project.organization_id);
-            await assertWithinUsageQuota('tracing.max_spans_monthly');
-            await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-            return tracesService.ingestSpans(spans, traces, projectId, project.organization_id);
+          return context.with({ organizationId: project.organizationId }, async () => {
+            await assertOrganizationActive(project.organizationId);
+            return tracesService.ingestSpans(spans, traces, projectId, project.organizationId, {
+              traceSampleRate: project.traceSampleRate,
+              beforeStore: async () => {
+                await assertWithinUsageQuota('tracing.max_spans_monthly');
+                await assertWithinUsageQuota('telemetry.max_bytes_monthly');
+              },
+            });
           });
         });
 

@@ -38,8 +38,8 @@ export function recordLogIngestion(params: {
 
 /** Server-injected top-level fields never billed: tenant ids on every record. */
 const INJECTED_FIELDS = ['organizationId', 'projectId'] as const;
-/** Spans also carry `time`, a server-side copy of `startTime`. */
-const INJECTED_SPAN_FIELDS = [...INJECTED_FIELDS, 'time'] as const;
+/** Spans also carry `time`, a server-side copy of `startTime`, and the weight sampling gave them. */
+const INJECTED_SPAN_FIELDS = [...INJECTED_FIELDS, 'time', 'sampleWeight'] as const;
 
 /**
  * Bytes of the accepted records, measured like logs.ingested.bytes:
@@ -97,6 +97,24 @@ export function recordSpanIngestion(params: {
       projectId: params.projectId,
     });
   }
+}
+
+/**
+ * Counts the spans a request lost to the project's trace sampling rate.
+ * Fire-and-forget, not billed (`ingestion.` prefix).
+ */
+export function recordSpansSampledOut(params: {
+  spanCount: number;
+  organizationId: string;
+  projectId: string;
+}): void {
+  if (params.spanCount <= 0 || !params.organizationId) return;
+  metering.record({
+    type: 'ingestion.spans_sampled_out',
+    quantity: params.spanCount,
+    organizationId: params.organizationId,
+    projectId: params.projectId,
+  });
 }
 
 /**
