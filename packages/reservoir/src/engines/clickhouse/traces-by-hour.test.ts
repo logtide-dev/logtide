@@ -681,12 +681,15 @@ describe('ClickHouse traces by hour (integration)', () => {
       partial('on', 0, 10), partial('on', 3 * DAY, 3 * DAY + 10),
       partial('other', 0, 10, { projectId: 'p2' }), partial('other', 5 * HOUR, 5 * HOUR + 10, { projectId: 'p2' }),
     ]);
+    // The keys of what just arrived are looked at once more in the background; retention deletes traces long past that.
+    await engine.disconnect();
     await byHour().settle();
+    await command(`TRUNCATE TABLE ${HOURLY_NEW} SYNC`);
     expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBeGreaterThan(0);
     await byHour().delete({ projectIds: ['p1'], from: new Date(0), to: at(2 * DAY) });
     expect(await count(HOURLY_SPLIT, "trace_id = 'gone'")).toBe(0);
     expect(await count(HOURLY_SPLIT, "trace_id = 'other'")).toBeGreaterThan(0);
-    await expectSameAsTraces(engine);
+    await expectSameAsTraces(await start());
   });
 
   it('a trace older than the retention that goes on does not send other hours or projects to traces', async () => {
