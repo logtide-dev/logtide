@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { LOG_LEVELS, metadataFiltersSchema } from '@logtide/shared';
+import { LOG_LEVELS, metadataFiltersSchema, type SpanAlertConfig } from '@logtide/shared';
 import { alertsService } from './service.js';
 import { AlertRuleInputError } from './validation.js';
 import {
@@ -19,6 +19,8 @@ import { notificationChannelsService } from '../notification-channels/index.js';
 import { auditLogService } from '../audit-log/index.js';
 import { metricAlertConfigSchema } from './metric-config.js';
 import { spanAlertConfigSchema } from './span-config.js';
+import { previewSpanAlert } from './span-preview.js';
+import { sendQueryError } from '../traces/query-errors.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -172,6 +174,11 @@ const previewAlertRuleSchema = z.object({
   // edit form (or a GET /:id rule) can be posted as is.
   query: z.string().max(2000).optional().nullable(),
   metadataFilters: metadataFiltersSchema.optional(),
+});
+
+const previewSpanAlertSchema = z.object({
+  projectId: z.string().guid(),
+  spanConfig: spanAlertConfigSchema,
 });
 
 /**
@@ -430,6 +437,29 @@ export async function alertsRoutes(fastify: FastifyInstance) {
       if (error instanceof AlertRuleInputError) {
         return reply.status(400).send(inputErrorBody(error));
       }
+
+      throw error;
+    }
+  });
+
+  // Preview a span alert rule (must be before /:id to avoid route conflict)
+  fastify.post('/span-preview', async (request: any, reply) => {
+    try {
+      const body = previewSpanAlertSchema.parse(request.body);
+
+      // Scoped by the caller's memberships: a project of another organization,
+      // an unknown one and a deleted one answer the same.
+      const project = await projectsService.getProjectById(body.projectId, request.user.id);
+      if (!project || project.deletedAt) {
+        return reply.status(403).send({ error: 'You do not have access to this project' });
+      }
+
+      return reply.send(await previewSpanAlert(project.id, body.spanConfig as unknown as SpanAlertConfig));
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return reply.status(400).send(validationErrorBody(error));
+      }
+      if (sendQueryError(reply, error)) return reply;
 
       throw error;
     }
