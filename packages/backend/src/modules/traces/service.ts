@@ -6,6 +6,7 @@ import { piiMaskingService } from '../pii-masking/service.js';
 import { createSkewTracker } from '../ingestion/skew.js';
 import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
 import { decideSpan } from './trace-sampling.js';
+import { estimatedFlag, isEstimated } from './estimated.js';
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
@@ -60,11 +61,15 @@ export interface OperationRow {
   p95Ms: number;
   p99Ms: number;
   throughputPerMin: number;
+  /** Present when the counts and rates include sampled spans. */
+  estimated?: true;
 }
 
 export interface LatencyHistogramData {
   bounds: number[];
   counts: number[];
+  /** Present when the counts include sampled spans. */
+  estimated?: true;
 }
 
 /**
@@ -452,6 +457,7 @@ export class TracesService {
         p95Ms: s.p95Ms,
         p99Ms: s.p99Ms,
         throughputPerMin: windowMinutes > 0 ? s.count / windowMinutes : 0,
+        ...estimatedFlag(isEstimated(s)),
       }))
       .sort((a, b) => b.p95Ms - a.p95Ms);
   }
@@ -472,7 +478,7 @@ export class TracesService {
       from,
       to,
     });
-    return { bounds: result.bounds, counts: result.counts };
+    return { bounds: result.bounds, counts: result.counts, ...estimatedFlag(isEstimated(result)) };
   }
 
   /**

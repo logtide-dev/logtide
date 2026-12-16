@@ -35,6 +35,8 @@ export interface SourceSignalValue {
   value: number | null;
   unit: string | null;
   spark: Array<number | null>;
+  /** Present when the value is estimated from sampled spans. */
+  estimated?: true;
 }
 
 export interface HostSourceSummary {
@@ -139,6 +141,8 @@ export interface SourceTraceSeries {
   /** Every bucket of the window, oldest first; empty buckets have 0 requests. */
   buckets: SourceTraceBucket[];
   totals: { requests: number; errors: number };
+  /** Present when requests and errors are estimated from sampled spans. */
+  estimated?: true;
 }
 
 /** One host or service in a picker: no signals, no health. */

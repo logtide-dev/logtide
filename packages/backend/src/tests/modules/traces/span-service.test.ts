@@ -77,13 +77,14 @@ describe('spansService', () => {
 
   it('heatmap uses the shared bucket rule', async () => {
     const spy = vi.spyOn(reservoir, 'getSpanHeatmap').mockResolvedValue({
-      bounds: [1], cells: [{ time: from, bucket: 0, count: 2, errorCount: 1 }],
+      bounds: [1], cells: [{ time: from, bucket: 0, count: 2, errorCount: 1 }], estimated: true,
     });
     const res = await spansService.heatmap(scope);
     expect(spy.mock.calls[0][0].bucketSeconds).toBe(900);
     expect(res).toEqual({
       bounds: [1],
       cells: [{ time: '2026-01-01T00:00:00.000Z', bucket: 0, count: 2, errorCount: 1 }],
+      estimated: true,
       bucketSeconds: 900,
     });
   });

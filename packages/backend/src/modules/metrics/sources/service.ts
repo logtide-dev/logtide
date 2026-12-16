@@ -40,6 +40,7 @@ import {
   pickInterval,
   type HardwareStatusInput,
 } from './status.js';
+import { estimatedFlag, isEstimated } from '../../traces/estimated.js';
 import { ENTRY_SPAN_KINDS } from './traces.js';
 import { HTTP_SERVER_METRICS, mixturePercentile, redFromSeries, sliceWindow, type MetricRed } from './red.js';
 
@@ -401,6 +402,8 @@ interface SpanStats {
   calls: number;
   errors: number;
   p95: number | null;
+  /** Calls and errors include sampled spans. */
+  estimated: boolean;
 }
 
 interface SpanTrend {
@@ -519,8 +522,9 @@ async function loadSpanData(ctx: SourcesContext, only?: string): Promise<SpanDat
     for (const r of rows) {
       if (only !== undefined && r.serviceName !== only) continue;
       names.push(r.serviceName);
-      const cur = health.get(r.serviceName) ?? { calls: 0, errors: 0, p95: null };
+      const cur = health.get(r.serviceName) ?? { calls: 0, errors: 0, p95: null, estimated: false };
       cur.calls += r.totalCalls;
+      cur.estimated ||= isEstimated(r);
       cur.errors += r.totalErrors;
       // Percentiles do not add across projects: keep the worst one.
       if (r.p95LatencyMs !== null && (cur.p95 === null || r.p95LatencyMs > cur.p95)) cur.p95 = r.p95LatencyMs;
@@ -578,7 +582,7 @@ async function loadSpanData(ctx: SourcesContext, only?: string): Promise<SpanDat
     const e = entry.get(svc);
     result.stats.set(
       svc,
-      e && e.calls > 0 ? { calls: e.calls, errors: e.errors, p95: mixturePercentile(e.ops, 0.95) } : h,
+      e && e.calls > 0 ? { calls: e.calls, errors: e.errors, p95: mixturePercentile(e.ops, 0.95), estimated: e.ops.some(isEstimated) } : h,
     );
   }
 
@@ -786,9 +790,11 @@ export async function listServices(ctx: SourcesContext, only?: string): Promise<
       redSource,
       // Window rate: entry spans of the whole window over the window length.
       requestRate: hasTraces
-        ? { value: st.calls / windowSec, unit: 'req/s', spark: trend?.rate ?? [] }
+        ? { value: st.calls / windowSec, unit: 'req/s', spark: trend?.rate ?? [], ...estimatedFlag(st.estimated) }
         : (red?.requestRate ?? EMPTY_SIGNAL('req/s')),
-      errorRate: hasTraces ? { value: errorPct, unit: '%', spark: trend?.errors ?? [] } : (red?.errorRate ?? EMPTY_SIGNAL('%')),
+      errorRate: hasTraces
+        ? { value: errorPct, unit: '%', spark: trend?.errors ?? [], ...estimatedFlag(st.estimated) }
+        : (red?.errorRate ?? EMPTY_SIGNAL('%')),
       p95: hasTraces ? { value: st.p95, unit: 'ms', spark: trend?.p95 ?? [] } : (red?.p95 ?? EMPTY_SIGNAL('ms')),
       hosts: m?.co['host.name'] ?? [],
       metricCount: m?.metricCount ?? 0,
