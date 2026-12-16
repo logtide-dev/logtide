@@ -6,9 +6,11 @@ import type {
   MetadataFilterInput,
   MetricAlertConfig,
   MetricAlertInstancePayload,
+  SpanAlertConfig,
 } from '@logtide/shared';
+import { apiErrorWithCode } from '$lib/utils/capability-error';
 
-export type AlertType = 'threshold' | 'rate_of_change' | 'metric';
+export type AlertType = 'threshold' | 'rate_of_change' | 'metric' | 'span';
 export type BaselineType = 'same_time_yesterday' | 'same_day_last_week' | 'rolling_7d_avg' | 'percentile_p95';
 
 /** Optional values to prefill the alert builder (create-from-error, duplicate). */
@@ -61,6 +63,11 @@ export interface AlertRule {
   renotifyMinutes?: number | null;
   /** Metric rules (alertType 'metric', 1.8): the rule definition. */
   metricConfig?: MetricAlertConfig | null;
+  /** Span rules (alertType 'span', 1.9): the rule definition. The project is `projectId`. */
+  spanConfig?: SpanAlertConfig | null;
+  /** Span rules: the last failed evaluation (a timeout, say), null when the last one worked. */
+  lastError?: string | null;
+  lastErrorAt?: string | null;
   triggersLast24h?: number;
   createdAt: string;
   updatedAt: string;
@@ -90,6 +97,8 @@ export interface CreateAlertRuleInput {
   renotifyMinutes?: number | null;
   /** Required on metric rules. */
   metricConfig?: MetricAlertConfig;
+  /** Required on span rules, together with `projectId`. */
+  spanConfig?: SpanAlertConfig;
 }
 
 export interface UpdateAlertRuleInput {
@@ -112,6 +121,7 @@ export interface UpdateAlertRuleInput {
   query?: string | null;
   renotifyMinutes?: number | null;
   metricConfig?: MetricAlertConfig;
+  spanConfig?: SpanAlertConfig;
 }
 
 export interface GetAlertsOptions {
@@ -227,6 +237,33 @@ export interface PreviewAlertRuleOutput {
   suggestions: PreviewSuggestion[];
 }
 
+/** Body of `POST /api/v1/alerts/span-preview`. */
+export interface SpanAlertPreviewInput {
+  projectId: string;
+  spanConfig: SpanAlertConfig;
+}
+
+export interface SpanAlertPreviewPoint {
+  time: string;
+  /** null: no value in this bucket (too few stored spans, or no spans for a duration or rate). */
+  value: number | null;
+  stored: number;
+}
+
+export interface SpanAlertPreview {
+  from: string;
+  to: string;
+  bucketSeconds: number;
+  threshold: number;
+  /** True when sampling made some of the numbers estimates. */
+  estimated: boolean;
+  /** More groups existed than the preview shows (top 5). */
+  groupsCapped: boolean;
+  /** Runs of breaching buckets that reach `forEvaluations`, summed over the groups shown. */
+  wouldFire: number;
+  groups: Array<{ values: Array<string | null>; points: SpanAlertPreviewPoint[] }>;
+}
+
 export class AlertsAPI {
   private getToken: () => string | null;
 
@@ -248,7 +285,12 @@ export class AlertsAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(error.error || error.message || `HTTP ${response.status}`);
+      // Keeps the backend `code` so a plan limit can be explained (capability errors).
+      throw apiErrorWithCode(
+        { ...error, error: error.error || error.message || undefined },
+        `HTTP ${response.status}`,
+        response.status
+      );
     }
 
     if (response.status === 204) {
@@ -339,6 +381,15 @@ export class AlertsAPI {
     return this.request('/api/v1/alerts/preview', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  }
+
+  /** Chart of the measure over the last 24 hours (6 hours for 1 minute windows) with the threshold. */
+  async previewSpan(input: SpanAlertPreviewInput, options: { signal?: AbortSignal } = {}): Promise<SpanAlertPreview> {
+    return this.request('/api/v1/alerts/span-preview', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal: options.signal,
     });
   }
 }
