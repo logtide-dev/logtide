@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describeMetricTrigger } from '../../../lib/metric-alert-text.js';
 import { processAlertNotification, type AlertNotificationData } from '../../../queue/jobs/alert-notification.js';
 import { parseWebhookEvent } from '@logtide/shared';
 import { hooks } from '../../../hooks/index.js';
@@ -1187,6 +1188,29 @@ describe('Alert Notification Job', () => {
 
                 const [inApp] = await notificationsOf(user.id);
                 expect(inApp.metadata).toMatchObject({ link: `/dashboard/traces?${ANALYZE}` });
+            });
+
+            it.each([
+                ['count', 'Span count', 'spans', true],
+                ['throughput', 'Throughput', 'spans/min', true],
+                ['errorRate', 'Error rate', '%', true],
+                ['avgMs', 'Average duration', 'ms', true],
+                // Percentiles are computed on the stored spans.
+                ['p95Ms', 'p95 duration', 'ms', false],
+            ])('an estimated %s says so in email, app, PagerDuty and chat', async (measure, source, unit, marked) => {
+                const { organization, project, user } = await createTestContext();
+                mockGetAlertRuleChannels.mockResolvedValueOnce([emailChannel, webhookChannel, pagerDuty]);
+                const metric = { ...span, query_id: measure, source, unit, value: 70, threshold: 50, span: { ...span.span, measure, estimated: true } };
+                await processAlertNotification({
+                    data: firingJob(organization.id, project.id, { alert_type: 'span', metric: metric as never }),
+                });
+                const mail = sendMailMock.mock.calls[0][0];
+                const [inApp] = await notificationsOf(user.id);
+                const chat = describeMetricTrigger(metric as never);
+                for (const text of [mail.subject, mail.text, mail.html, inApp.message, sentTo(PD_URL)[0].payload.payload.summary, chat]) {
+                    expect(text.includes('(estimated)')).toBe(marked);
+                }
+                expect(describeMetricTrigger({ ...metric, span: { ...metric.span, estimated: false } } as never)).not.toContain('estimated');
             });
 
             it('resolves with the span kind, the link and the same PagerDuty key', async () => {

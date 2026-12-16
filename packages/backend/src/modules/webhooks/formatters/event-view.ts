@@ -7,7 +7,7 @@
  */
 
 import { formatMetricValue, type MetricAlertInstancePayload } from '@logtide/shared';
-import { alertInstanceName, alertLabelValue, describeMetricTrigger } from '../../../lib/metric-alert-text.js';
+import { alertInstanceName, alertLabelValue, alertValueText, describeMetricTrigger } from '../../../lib/metric-alert-text.js';
 
 export type Tone = 'critical' | 'high' | 'medium' | 'low' | 'neutral' | 'success';
 
@@ -124,7 +124,7 @@ function describe(envelope: Envelope): EventView {
         title = `${data.renotify === true ? 'Alert still firing' : 'Alert triggered'}: ${name}`;
         description = describeMetricTrigger(metric);
         tone = 'high';
-        push(fields, field('Value', formatMetricValue(metric.value, metric.unit, metric.source)));
+        push(fields, field('Value', alertValueText(metric)));
         push(fields, field('Threshold', `${metric.condition} ${formatMetricValue(metric.threshold, metric.unit, metric.source)}`));
         push(fields, field('Time window', typeof data.time_window === 'number' ? `${data.time_window} min` : null));
         if (metric.span) {

@@ -36,9 +36,19 @@ export function alertWindowText(metric: Pick<MetricAlertInstancePayload, 'window
   return `${metric.span ? '' : 'averaged '}over the last ${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
+/** Measures computed with the sample weights; percentiles are over the stored spans. */
+const WEIGHTED_MEASURES = new Set<string>(['count', 'throughput', 'errorRate', 'avgMs']);
+
+/** Value of an instance, marked when it is an estimate from sampled spans: "1.2k spans (estimated)". */
+export function alertValueText(metric: MetricAlertInstancePayload): string {
+  const value = formatMetricValue(metric.value, metric.unit, metric.source);
+  const estimated = metric.span?.estimated === true && WEIGHTED_MEASURES.has(metric.span.measure);
+  return estimated ? `${value} (estimated)` : value;
+}
+
 /** "p95 duration at 650 ms (above 500 ms) over the last 5 minutes for service=api" */
 export function describeMetricTrigger(metric: MetricAlertInstancePayload): string {
-  const value = formatMetricValue(metric.value, metric.unit, metric.source);
+  const value = alertValueText(metric);
   const threshold = formatMetricValue(metric.threshold, metric.unit, metric.source);
   const labels = alertLabelsText(metric.labels);
   return (

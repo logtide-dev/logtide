@@ -24,6 +24,7 @@ import {
   alertGroupKeyId,
   alertInstanceName,
   alertLabelsText,
+  alertValueText,
   alertWindowText,
 } from '../../lib/metric-alert-text.js';
 import type {
@@ -96,7 +97,7 @@ function formatMinutes(minutes: number): string {
 function metricCopy(metric: MetricAlertInstancePayload): { labels: string; value: string; threshold: string; window: string } {
   return {
     labels: alertLabelsText(metric.labels),
-    value: formatMetricValue(metric.value, metric.unit, metric.source),
+    value: alertValueText(metric),
     threshold: formatMetricValue(metric.threshold, metric.unit, metric.source),
     window: alertWindowText(metric),
   };
