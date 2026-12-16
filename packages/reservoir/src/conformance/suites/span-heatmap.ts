@@ -51,6 +51,14 @@ const SPANS: SpanRecord[] = [
   span(P2, T(10, 1), 3),
 ];
 
+/** Sampled spans in one minute: 3 and 1 in the first latency bucket, 4 in the one of 300 ms. */
+const P3 = '00000000-0000-4000-8000-0000000f0802';
+const P3_SPANS: SpanRecord[] = [
+  span(P3, T(10, 0, 10), 0, { sampleWeight: 3 }),
+  span(P3, T(10, 0, 10), 1, { sampleWeight: 1 }),
+  span(P3, T(10, 0, 20), 300, { sampleWeight: 4, statusCode: 'ERROR' }),
+];
+
 const iso = (ms: number): string => new Date(ms).toISOString();
 type Cell = [string, number, number, number?];
 /** Cells as `[time ISO, bucket, count]`, plus the error count when it is not 0. */
@@ -141,7 +149,20 @@ export function describeSpanHeatmapConformance(ctx: ConformanceContext): void {
 
     it('SH07 an empty range gives the bounds and no cell', async () => {
       const h = await heatmap({ from: new Date(T(9, 0)), to: new Date(T(9, 30)) });
-      expect(h).toEqual({ bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], cells: [] });
+      expect(h).toEqual({ bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], cells: [], estimated: false });
+    });
+
+    it('SW21 cells count by sample weight', async () => {
+      expect((await ctx.subject().ingestSpans(P3_SPANS.map((s) => structuredClone(s)))).failed).toBe(0);
+      const h = await heatmap({ projectId: P3, bucketSeconds: 60 });
+      expect(h.cells).toEqual([
+        { time: new Date(T(10, 0)), bucket: 0, count: 4, errorCount: 0 },
+        { time: new Date(T(10, 0)), bucket: LATENCY_HISTOGRAM_BOUNDS_MS.indexOf(500), count: 4, errorCount: 4 },
+      ]);
+      expect(h.estimated).toBe(true);
+      expect((await heatmap({})).estimated).toBe(false);
+      // One whole span and one of weight 1 only: nothing is estimated.
+      expect((await heatmap({ projectId: P3, minDurationMs: 1, maxDurationMs: 1 })).estimated).toBe(false);
     });
   });
 }

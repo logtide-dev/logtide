@@ -42,5 +42,7 @@ describe('migrate-storage', () => {
     await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(2));
     expect(created.map((c) => c.engine)).toEqual([from, to]);
     for (const c of created) expect(c.options.analyticsTimeoutMs).toBe(0);
+    // projects.id is a uuid: with the default text type TimescaleDB refuses every span of the batch.
+    expect(created.find((c) => c.engine === 'timescale')!.options.projectIdType).toBe('uuid');
   });
 });

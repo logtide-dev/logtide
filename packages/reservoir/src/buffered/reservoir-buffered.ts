@@ -1,6 +1,7 @@
 import type { Reservoir } from '../client.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import type { IReservoir } from '../core/reservoir-interface.js';
+import { normalizeSpanRecord } from '../core/normalize.js';
 import type {
   LogRecord,
   SpanRecord,
@@ -73,7 +74,8 @@ export class ReservoirBuffered implements IReservoir {
       this.metrics.recordBypass('span', 'breaker_open', spans.length);
       return this.inner.ingestSpans(spans);
     }
-    const records: BufferRecord[] = spans.map((payload) =>
+    // The flush consumers write to the engine directly, past the client's own check.
+    const records: BufferRecord[] = spans.map(normalizeSpanRecord).map((payload) =>
       this.toBufferRecord('span', payload as unknown as { projectId: string }, payload),
     );
     const start = Date.now();

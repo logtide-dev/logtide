@@ -870,8 +870,8 @@ describe('TimescaleEngine', () => {
       const sql = mockQuery.mock.calls[0][0] as string;
       expect(sql).toContain('INSERT INTO public.spans');
       expect(sql).toContain('UNNEST');
-      expect(sql).toContain('scope_name, scope_version');
-      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(20);
+      expect(sql).toContain('scope_name, scope_version, sample_weight');
+      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(21);
     });
 
     it('returns empty result for empty batch', async () => {
@@ -1878,7 +1878,7 @@ describe('TimescaleEngine.aggregateSpans', () => {
         if (sql.includes('AS n FROM')) return { rows: [{ n: 2 }], rowCount: 1 };
         if (!sql.includes('GROUP BY g0')) return { rows: [], rowCount: 0 };
         const p = sql.includes('percentile_cont') ? { p: [200, 480, 496] } : {};
-        const counts = sql.includes('AS cnt') ? { cnt: '4', error_count: '2', avg_ms: 237.5, sum_ms: 950 } : {};
+        const counts = sql.includes('AS cnt') ? { cnt: 4, error_count: 2, stored: '4', estimated: false, avg_ms: 237.5, sum_ms: 950 } : {};
         return { rows: [{ g0: 'api', ...counts, ...p }], rowCount: 1 };
       }),
       release,
@@ -1888,9 +1888,10 @@ describe('TimescaleEngine.aggregateSpans', () => {
   }
   const params = { projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' as const }], limit: 20 };
   const expected = {
-    groups: [{ values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
+    groups: [{ values: ['api'], count: 4, errorCount: 2, stored: 4, estimated: false, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 }],
     totalGroups: 2,
     percentiles: 'exact',
+    estimated: false,
   };
 
   it('ordered by count: top groups and group count, then the percentiles of those groups, all inside runTimed', async () => {
@@ -1918,5 +1919,38 @@ describe('TimescaleEngine.aggregateSpans', () => {
     const { eng, pool } = aggEngine();
     expect(await eng.aggregateSpans({ ...params, orderBy: 'p95Ms' })).toEqual(expected);
     expect(pool.connect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TimescaleEngine trace list, facets and volume connections', () => {
+  const scope = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+
+  it.each([
+    ['queryTraces', 2, (e: TimescaleEngine) => e.queryTraces(scope)],
+    ['getTraceFacets', 3, (e: TimescaleEngine) => e.getTraceFacets(scope)],
+    ['getTraceVolume', 1, (e: TimescaleEngine) => e.getTraceVolume({ ...scope, bucketSeconds: 60 })],
+  ] as const)('%s reads one query at a time on one client', async (_name, reads, call) => {
+    let running = 0;
+    let most = 0;
+    const sqls: string[] = [];
+    const release = vi.fn();
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        sqls.push(sql);
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        return { rows: [], rowCount: 0 };
+      }),
+      release,
+    };
+    const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
+    await call(new TimescaleEngine(config, { pool: pool as never }));
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(sqls.filter((s) => s.includes('.traces'))).toHaveLength(reads);
+    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(1);
+    expect(most).toBe(1);
   });
 });

@@ -98,21 +98,22 @@ describe('spanAggregatePipeline', () => {
 
   it('assembles native rows', () => {
     const rows = [
-      { _id: { g0: 'api' }, count: 4, errors: 2, sum: 950, avg: 237.5, p: [200, 480, 496] },
-      { _id: { g0: null }, count: 4, errors: 0, sum: 40, avg: 10, p: [10, 10, 10] },
+      { _id: { g0: 'api' }, count: 40, errors: 20, sum: 9500, stored: 4, weight: 10, p: [200, 480, 496] },
+      { _id: { g0: null }, count: 4, errors: 0, sum: 40, stored: 4, weight: 1, p: [10, 10, 10] },
     ];
     expect(assembleSpanAggregate(rows, [{ n: 5 }], 1)).toEqual({
       groups: [
-        { values: ['api'], count: 4, errorCount: 2, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 950 },
-        { values: [null], count: 4, errorCount: 0, avgMs: 10, p50Ms: 10, p95Ms: 10, p99Ms: 10, sumMs: 40 },
+        { values: ['api'], count: 40, errorCount: 20, stored: 4, estimated: true, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 9500 },
+        { values: [null], count: 4, errorCount: 0, stored: 4, estimated: false, avgMs: 10, p50Ms: 10, p95Ms: 10, p99Ms: 10, sumMs: 40 },
       ],
       totalGroups: 5,
       percentiles: 'approximate',
+      estimated: true,
     });
   });
 
   const bucketRow = (g0: string | null, n: number, min: number, max: number, errors = 0) =>
-    ({ _id: { g0 }, buckets: [{ b: 3, n }], errors, sum: n * min, min, max });
+    ({ _id: { g0 }, buckets: [{ b: 3, n }], count: n, errors, sum: n * min, weight: 1, min, max });
 
   it('orders bucket rows by a percentile: ties with null last, limit and total', () => {
     const rows = [bucketRow('x', 2, 3, 3), bucketRow(null, 2, 4, 4), bucketRow('a', 2, 4, 4, 1), bucketRow('z', 1, 5, 5)];
@@ -120,7 +121,7 @@ describe('spanAggregatePipeline', () => {
     expect(out.groups.map((g) => g.values)).toEqual([['z'], ['a'], [null]]);
     expect(out.totalGroups).toBe(4);
     expect(out.percentiles).toBe('approximate');
-    expect(out.groups[1]).toEqual({ values: ['a'], count: 2, errorCount: 1, avgMs: 4, p50Ms: 4, p95Ms: 4, p99Ms: 4, sumMs: 8 });
+    expect(out.groups[1]).toEqual({ values: ['a'], count: 2, errorCount: 1, stored: 2, estimated: false, avgMs: 4, p50Ms: 4, p95Ms: 4, p99Ms: 4, sumMs: 8 });
   });
 
   it('more groups than the cap is a RangeError, never a cut list', () => {

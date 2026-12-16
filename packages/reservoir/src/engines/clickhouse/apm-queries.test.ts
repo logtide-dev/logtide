@@ -89,19 +89,22 @@ describe('clickhouse spanAggregateSql', () => {
   });
 
   it('assembles rows, drops an empty no-dimension row and labels percentiles', () => {
-    const row = (n: number, g0: string | null) => ({ g0, n: String(n), error_count: '1', avg_ms: 2, sum_ms: String(2 * n), p: [1, 2, 3] });
-    const small = assembleSpanAggregate([row(8192, 'a'), row(3, null)], [{ n: '2' }], 1);
+    const row = (stored: number, g0: string | null, weight = 1) =>
+      ({ g0, n: stored * weight, error_count: weight, stored: String(stored), estimated: weight > 1 ? 1 : 0, avg_ms: 2, sum_ms: 2 * stored * weight, p: [1, 2, 3] });
+    // The limit of the exact percentiles is on the stored spans, not on their weights.
+    const small = assembleSpanAggregate([row(8192, 'a', 10), row(3, null)], [{ n: '2' }], 1);
     expect(small).toEqual({
       groups: [
-        { values: ['a'], count: 8192, errorCount: 1, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 16384 },
-        { values: [null], count: 3, errorCount: 1, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 6 },
+        { values: ['a'], count: 81920, errorCount: 10, stored: 8192, estimated: true, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 163840 },
+        { values: [null], count: 3, errorCount: 1, stored: 3, estimated: false, avgMs: 2, p50Ms: 1, p95Ms: 2, p99Ms: 3, sumMs: 6 },
       ],
       totalGroups: 2,
       percentiles: 'exact',
+      estimated: true,
     });
     expect(assembleSpanAggregate([row(8193, 'a')], [{ n: '1' }], 1).percentiles).toBe('approximate');
-    expect(assembleSpanAggregate([{ n: '0', error_count: '0', avg_ms: null, sum_ms: '0', p: [0, 0, 0] }], null, 0))
-      .toEqual({ groups: [], totalGroups: 0, percentiles: 'exact' });
+    expect(assembleSpanAggregate([{ n: 0, error_count: 0, stored: '0', estimated: 0, avg_ms: null, sum_ms: 0, p: [0, 0, 0] }], null, 0))
+      .toEqual({ groups: [], totalGroups: 0, percentiles: 'exact', estimated: false });
   });
 });
 
@@ -289,7 +292,7 @@ describe('clickhouse span conditions', () => {
   });
 
   it('aggregateSpans lets every grouped read spill to disk, under the time limit', async () => {
-    const { engine, query } = stubEngine([[{ g0: 'x', n: '1', error_count: '0', avg_ms: 1, sum_ms: '1', p: [1, 1, 1] }], [{ n: '1' }], []]);
+    const { engine, query } = stubEngine([[{ g0: 'x', n: 1, error_count: 0, stored: '1', estimated: 0, avg_ms: 1, sum_ms: '1', p: [1, 1, 1] }], [{ n: '1' }], []]);
     await engine.aggregateSpans({ projectId: 'p1', from, to, groupBy: [{ attribute: 'req.id' }], bucketSeconds: 60 });
     expect(query.mock.calls).toHaveLength(3);
     for (const [args] of query.mock.calls) {

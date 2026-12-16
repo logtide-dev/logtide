@@ -110,6 +110,7 @@ interface SpecSpan {
   status?: SpanRecord['statusCode'];
   attributes?: Record<string, unknown>;
   resourceAttributes?: Record<string, unknown>;
+  weight?: number;
 }
 
 /** Empties the specifics collections, then ingests `rows` as spans one second apart (span id = row id). */
@@ -134,6 +135,7 @@ async function seedSpans(rows: SpecSpan[]): Promise<void> {
       statusCode: row.status ?? 'OK',
       attributes: structuredClone(row.attributes ?? {}),
       ...(row.resourceAttributes !== undefined ? { resourceAttributes: structuredClone(row.resourceAttributes) } : {}),
+      ...(row.weight !== undefined ? { sampleWeight: row.weight } : {}),
     };
   });
   await subject().ingestSpans(spans);
@@ -452,9 +454,11 @@ describe('mongodb specifics', () => {
     it('aggregateSpans with the buckets strategy gives the native groups, order and totals', async () => {
       const rows: SpecSpan[] = [];
       for (let d = 1; d <= 60; d++) {
-        rows.push({ id: `g${d}`, durationMs: d * 7, operation: d % 3 === 0 ? 'GET /x' : 'GET /y', status: d % 10 === 0 ? 'ERROR' : 'OK', attributes: d % 4 === 0 ? {} : { tier: d % 2 === 0 ? 'gold' : 'silver' } });
+        rows.push({ id: `g${d}`, durationMs: d * 7, operation: d % 3 === 0 ? 'GET /x' : 'GET /y', status: d % 10 === 0 ? 'ERROR' : 'OK', attributes: d % 4 === 0 ? {} : { tier: d % 2 === 0 ? 'gold' : 'silver' }, ...(d % 5 === 0 ? { weight: d % 10 === 0 ? 4 : 2.5 } : {}) });
       }
       await seedSpans(rows);
+      // Documents from before 1.9.0 have no weight field at all.
+      await raw!.db(SPECIFICS_DATABASE).collection('spans').updateMany({ sample_weight: null }, { $unset: { sample_weight: '' } });
       const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
       await engine.connect();
       try {
@@ -465,11 +469,13 @@ describe('mongodb specifics', () => {
           const native = await subject().aggregateSpans(params);
           const buckets = await engine.aggregateSpans(params);
           const shape = (r: typeof native) => r.groups.map((g) => [
-            g.values, g.count, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.errorCount]),
+            g.values, g.count, g.stored, g.estimated, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.stored, p.errorCount, p.avgMs.toFixed(6)]),
           ]);
           expect(shape(buckets), orderBy).toEqual(shape(native));
           expect(buckets.totalGroups).toBe(native.totalGroups);
           expect(buckets.percentiles).toBe('approximate');
+          expect([buckets.estimated, native.estimated]).toEqual([true, true]);
+          expect(native.groups.reduce((sum, g) => sum + g.stored, 0)).toBeLessThan(native.groups.reduce((sum, g) => sum + g.count, 0));
           buckets.groups.forEach((g, i) => {
             expect(Math.abs(g.avgMs - native.groups[i].avgMs)).toBeLessThanOrEqual(0.01);
             for (const key of ['p50Ms', 'p95Ms', 'p99Ms'] as const) {
@@ -477,6 +483,11 @@ describe('mongodb specifics', () => {
             }
           });
         }
+        // Ordered by a percentile every group comes from the latency buckets.
+        const byP95 = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ field: 'operation' as const }], orderBy: 'p95Ms' as const };
+        const numbers = (r: Awaited<ReturnType<typeof engine.aggregateSpans>>) =>
+          r.groups.map((g) => [g.values[0], g.count, g.stored, g.estimated, g.errorCount, g.sumMs]).sort();
+        expect(numbers(await engine.aggregateSpans(byP95))).toEqual(numbers(await subject().aggregateSpans(byP95)));
       } finally {
         await engine.disconnect();
       }

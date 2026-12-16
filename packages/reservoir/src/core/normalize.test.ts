@@ -19,10 +19,11 @@ import {
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
+  normalizeSpanRecord,
 } from './normalize.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS, SPAN_ANALYTICS_MAX_BUCKETS, SPAN_ANALYTICS_MAX_RANGE_MS } from './constants.js';
 import { encodeSessionCursor } from './aggregation-helpers.js';
-import type { TextQuery } from './types.js';
+import type { SpanRecord, TextQuery } from './types.js';
 
 const base = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
 const w = (value: string) => ({ kind: 'word' as const, value });
@@ -51,6 +52,23 @@ describe('legacySearchToTextQuery', () => {
     expect(isEmptyTextQuery({ all: [], anyOf: [], none: [] })).toBe(true);
     expect(isEmptyTextQuery({ all: [], anyOf: [], none: [w('x')] })).toBe(false);
     expect(isEmptyTextQuery({ all: [], anyOf: [[w('a'), w('b')]], none: [] })).toBe(false);
+  });
+});
+
+describe('normalizeSpanRecord', () => {
+  const span: SpanRecord = {
+    time: new Date(0), spanId: 's', traceId: 't', projectId: 'p', serviceName: 'api', operationName: 'op',
+    startTime: new Date(0), endTime: new Date(1), durationMs: 1,
+  };
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '4'])('refuses the sample weight %s', (sampleWeight) => {
+    expect(() => normalizeSpanRecord({ ...span, sampleWeight: sampleWeight as number }))
+      .toThrow(new RangeError(`sampleWeight must be a positive finite number (got ${String(sampleWeight)})`));
+  });
+
+  it.each([undefined, 1, 4, 2.5, 0.5])('keeps the sample weight %s', (sampleWeight) => {
+    const input = { ...span, ...(sampleWeight !== undefined ? { sampleWeight } : {}) };
+    expect(normalizeSpanRecord(input)).toEqual(input);
   });
 });
 

@@ -1037,6 +1037,7 @@ export class MongoDBEngine extends StorageEngine {
     return docs.map(mapDocToSpanRecord);
   }
 
+  /** Page and count, each under the analytics time limit (maxTimeMS). */
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
     const start = Date.now();
     const col = this.tracesCol();
@@ -1047,9 +1048,9 @@ export class MongoDBEngine extends StorageEngine {
     if (isTraceSpanMatchActive(params)) {
       // At least one span of the trace must match the operation and every
       // attribute filter together: start on spans, join the traces.
-      const [result] = await this.spansCol()
-        .aggregate(traceMatchPipeline(params, sort, offset, limit), { ...ctxOpts(), allowDiskUse: true })
-        .toArray();
+      const [result] = await this.runTimed(() => this.spansCol()
+        .aggregate(traceMatchPipeline(params, sort, offset, limit), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true })
+        .toArray());
       const total = Number(result?.total?.[0]?.n ?? 0);
       const page = ((result?.page ?? []) as Document[]).slice(0, limit);
       return {
@@ -1064,14 +1065,17 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter = buildTraceFilter(params);
 
-    const [docs, total] = await Promise.all([
-      col.find(filter, { ...ctxOpts(), projection: { _id: 0 } })
-        .sort(sort)
-        .skip(offset)
-        .limit(limit)
-        .toArray(),
-      col.countDocuments(filter, { ...ctxOpts() }),
-    ]);
+    const [docs, total] = await this.runTimed(() => Promise.all([
+      // limit(0) is no limit for MongoDB.
+      limit > 0
+        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: { _id: 0 } })
+          .sort(sort)
+          .skip(offset)
+          .limit(limit)
+          .toArray()
+        : [],
+      col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
+    ]));
 
     return {
       traces: docs.map(mapDocToTraceRecord),
@@ -1083,15 +1087,16 @@ export class MongoDBEngine extends StorageEngine {
     };
   }
 
+  /** The three facet reads in parallel, each under the analytics time limit (maxTimeMS). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
     const run = (facet: TraceFacetKind) => {
       const scope = scopes[facet];
       const col = traceBaseCollection(scope) === 'spans' ? this.spansCol() : this.tracesCol();
-      return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true }).toArray();
+      return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray();
     };
-    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    const [status, services, operations] = await this.runTimed(() => Promise.all([run('status'), run('services'), run('operations')]));
     const values = (rows: Document[]) => rows.map((r) => ({ value: String(r._id), count: toNumber(r.n) }));
     return {
       status: {
@@ -1149,6 +1154,7 @@ export class MongoDBEngine extends StorageEngine {
         count: toNumber(r.n),
         errorCount: toNumber(r.e),
       })),
+      estimated: rows.some((r) => toNumber(r.weight) > 1),
     };
   }
 
@@ -1189,10 +1195,12 @@ export class MongoDBEngine extends StorageEngine {
     };
   }
 
+  /** Trace counts per bucket under the analytics time limit (maxTimeMS). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
     const col = traceBaseCollection(normalized) === 'spans' ? this.spansCol() : this.tracesCol();
-    const rows = await col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true }).toArray();
+    const rows = await this.runTimed(() =>
+      col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray());
     return rows.map((r) => ({ time: new Date(toNumber(r._id)), total: toNumber(r.n), errors: toNumber(r.e) }));
   }
 
@@ -2549,6 +2557,7 @@ function toMongoSpanDoc(span: SpanRecord): Document {
     resource_attributes: span.resourceAttributes ?? null,
     scope_name: span.scopeName ?? null,
     scope_version: span.scopeVersion ?? null,
+    sample_weight: span.sampleWeight ?? null,
   };
 }
 
@@ -2591,6 +2600,7 @@ function mapDocToSpanRecord(doc: Document): SpanRecord {
     resourceAttributes: doc.resource_attributes as Record<string, unknown> | undefined ?? undefined,
     scopeName: doc.scope_name ? String(doc.scope_name) : undefined,
     scopeVersion: doc.scope_version ? String(doc.scope_version) : undefined,
+    sampleWeight: Number(doc.sample_weight ?? 1),
   };
 }
 

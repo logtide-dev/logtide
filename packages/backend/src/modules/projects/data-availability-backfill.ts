@@ -14,6 +14,7 @@
  */
 
 import { sql } from 'kysely';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 
@@ -70,8 +71,10 @@ async function hasTraces(projectId: string): Promise<boolean> {
       limit: 1,
     });
     return result.traces.length > 0;
-  } catch {
-    return false;
+  } catch (err) {
+    // The probe counts the traces of the project: only a project with very
+    // many of them reaches the time limit, one without any answers at once.
+    return err instanceof QueryTimeoutError;
   }
 }
 

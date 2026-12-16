@@ -98,17 +98,9 @@ import {
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
+  normalizeSpanRecord,
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
-
-/** An empty scope name or version is no scope: every engine stores and reads it back as undefined. */
-function withoutEmptyScope(span: SpanRecord): SpanRecord {
-  if (span.scopeName !== '' && span.scopeVersion !== '') return span;
-  const out = { ...span };
-  if (out.scopeName === '') delete out.scopeName;
-  if (out.scopeVersion === '') delete out.scopeVersion;
-  return out;
-}
 
 /** Removes the client-only `matchNothing` flag before params reach an engine. */
 function forEngine<T extends { matchNothing?: boolean }>(params: T): T {
@@ -305,7 +297,7 @@ export class Reservoir implements IReservoir {
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
     this.ensureInitialized();
-    return this.engine.ingestSpans(spans.map(withoutEmptyScope));
+    return this.engine.ingestSpans(spans.map(normalizeSpanRecord));
   }
 
   async upsertTrace(trace: TraceRecord): Promise<void> {

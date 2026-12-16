@@ -50,6 +50,7 @@ export function logsTableDdl(name: string, ifNotExists = false): string {
 export function spansTableUpgrades(name: string): string[] {
   return [
     `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
+    `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS sample_weight Float64 DEFAULT 1`,
   ];
 }
 
@@ -76,6 +77,7 @@ export function spansTableDdl(name: string, ifNotExists = false): string {
       resource_attributes String DEFAULT '{}',
       scope_name Nullable(String) DEFAULT NULL,
       scope_version Nullable(String) DEFAULT NULL,
+      sample_weight Float64 DEFAULT 1,
       INDEX idx_spans_trace_id trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
       INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01) GRANULARITY 1
     )

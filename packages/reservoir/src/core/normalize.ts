@@ -50,6 +50,7 @@ import type {
   SpanHeatmapParams,
   SpanKind,
   SpanQueryParams,
+  SpanRecord,
   SpanSortBy,
   SpanTimeseriesParams,
   TraceFacetParams,
@@ -274,6 +275,23 @@ export function normalizeSpanTimeseriesParams<T extends SpanTimeseriesParams>(pa
   }
   if (out.groupByService === false) delete out.groupByService;
   return out as T;
+}
+
+/**
+ * A span as engines store it: a `sampleWeight` other than a positive finite
+ * number is an error; an empty scope name or version is no scope (every
+ * engine stores and reads it back as undefined).
+ */
+export function normalizeSpanRecord(span: SpanRecord): SpanRecord {
+  const weight: unknown = span.sampleWeight;
+  if (weight !== undefined && (typeof weight !== 'number' || !Number.isFinite(weight) || weight <= 0)) {
+    throw new RangeError(`sampleWeight must be a positive finite number (got ${String(weight)})`);
+  }
+  if (span.scopeName !== '' && span.scopeVersion !== '') return span;
+  const out = { ...span };
+  if (out.scopeName === '') delete out.scopeName;
+  if (out.scopeVersion === '') delete out.scopeVersion;
+  return out;
 }
 
 /** Spans: `operation` becomes `operationName` (a different operationName is an error), `'duration'` sorts by `'duration_ms'`. */

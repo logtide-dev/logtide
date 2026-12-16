@@ -337,6 +337,12 @@ export interface SpanRecord {
   scopeName?: string;
   /** Version of that instrumentation scope (OTLP `scope.version`). */
   scopeVersion?: string;
+  /**
+   * How many spans this one stands for, 1 / the probability it was sampled
+   * with: a positive finite number, absent means 1. Always set on spans read
+   * back (1 when stored without one).
+   */
+  sampleWeight?: number;
 }
 
 /** A trace record (aggregated from spans) */
@@ -420,7 +426,10 @@ export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
  */
 export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
 
-/** Order keys of aggregateSpans, always descending; `errorRate` (errorCount / count) is an order key only. */
+/**
+ * Order keys of aggregateSpans, always descending; `errorRate` (errorCount /
+ * count) is an order key only. All but the percentiles use the sample weights.
+ */
 export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
 
 /** Parameters of aggregateSpans. */
@@ -442,8 +451,13 @@ export interface SpanAggregateParams extends SpanFilterParams {
 /** One non-empty time bucket of a group's series; `time` is the bucket start (UTC). */
 export interface SpanAggregateSeriesPoint {
   time: Date;
+  /** Weighted like the group's; the points add up to the group. */
   count: number;
   errorCount: number;
+  /** Spans stored in the bucket. */
+  stored: number;
+  /** Average duration weighted by the sample weight. */
+  avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
@@ -452,12 +466,20 @@ export interface SpanAggregateSeriesPoint {
 /** One group of aggregateSpans; `values` is aligned with `groupBy`. */
 export interface SpanAggregateGroup {
   values: Array<string | null>;
+  /** Sum of the sample weights: the spans there were before sampling, so it may be fractional. */
   count: number;
+  /** Sum of the sample weights of the spans with status ERROR. */
   errorCount: number;
+  /** Spans stored, whatever their weight; the percentiles are computed on these. */
+  stored: number;
+  /** A span of the group has a sample weight above 1: count, errors, average and sum are estimates. */
+  estimated: boolean;
+  /** Average duration weighted by the sample weight, `sumMs / count`. */
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Sum of duration times sample weight. */
   sumMs: number;
   /** With `bucketSeconds` only: the group's non-empty buckets, ascending. */
   series?: SpanAggregateSeriesPoint[];
@@ -471,6 +493,8 @@ export interface SpanAggregateResult {
   totalGroups: number;
   /** Whether the percentiles are exact or approximate on this engine for this answer. */
   percentiles: 'exact' | 'approximate';
+  /** Whether a returned group is `estimated`. */
+  estimated: boolean;
 }
 
 /** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */
@@ -488,6 +512,7 @@ export interface SpanHeatmapParams extends SpanFilterParams {
 export interface SpanHeatmapCell {
   time: Date;
   bucket: number;
+  /** Sums of sample weights. */
   count: number;
   errorCount: number;
 }
@@ -496,6 +521,8 @@ export interface SpanHeatmapCell {
 export interface SpanHeatmap {
   bounds: number[];
   cells: SpanHeatmapCell[];
+  /** A counted span has a sample weight above 1: the counts are estimates. */
+  estimated: boolean;
 }
 
 /**

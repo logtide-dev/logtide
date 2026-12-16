@@ -454,6 +454,19 @@ function page<T>(rows: T[], limit: number | undefined, offset: number | undefine
   return { rows: slice, total: rows.length, hasMore: o + slice.length < rows.length, limit: l, offset: o };
 }
 
+/** Counts, errors and summed duration of spans by their sample weight (1 when absent). */
+function weighSpans(spans: SpanRecord[]): { count: number; errorCount: number; sumMs: number; estimated: boolean } {
+  const out = { count: 0, errorCount: 0, sumMs: 0, estimated: false };
+  for (const s of spans) {
+    const weight = s.sampleWeight ?? 1;
+    out.count += weight;
+    out.sumMs += weight * s.durationMs;
+    if (s.statusCode === 'ERROR') out.errorCount += weight;
+    if (weight > 1) out.estimated = true;
+  }
+  return out;
+}
+
 export class ReferenceEngine {
   private logs: StoredLogRecord[] = [];
   private spans: SpanRecord[] = [];
@@ -676,7 +689,7 @@ export class ReferenceEngine {
   // --------------------------------------------------------------------------
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    for (const span of spans) this.spans.push(structuredClone(span));
+    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1 });
     return { ingested: spans.length, failed: 0, durationMs: 0 };
   }
 
@@ -739,30 +752,31 @@ export class ReferenceEngine {
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const groupBy = params.groupBy ?? [];
     const orderBy = params.orderBy ?? 'count';
-    const groups = new Map<string, { values: Array<string | null>; durations: number[]; errors: number }>();
+    const groups = new Map<string, { values: Array<string | null>; spans: SpanRecord[] }>();
     for (const span of this.matchSpans(params)) {
       const values = groupBy.map((dim) => spanGroupValue(span, dim));
       const key = JSON.stringify(values);
       let group = groups.get(key);
       if (!group) {
-        group = { values, durations: [], errors: 0 };
+        group = { values, spans: [] };
         groups.set(key, group);
       }
-      group.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') group.errors++;
+      group.spans.push(span);
     }
     const rows: SpanAggregateGroup[] = [...groups.values()].map((g) => {
-      const sorted = [...g.durations].sort((a, b) => a - b);
-      const sum = sorted.reduce((acc, d) => acc + d, 0);
+      const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
         values: g.values,
-        count: sorted.length,
-        errorCount: g.errors,
-        avgMs: sum / sorted.length,
+        count,
+        errorCount,
+        stored: g.spans.length,
+        estimated,
+        avgMs: sumMs / count,
         p50Ms: percentileCont(sorted, 0.5),
         p95Ms: percentileCont(sorted, 0.95),
         p99Ms: percentileCont(sorted, 0.99),
-        sumMs: sum,
+        sumMs,
       };
     });
     const measure = (g: SpanAggregateGroup): number =>
@@ -773,6 +787,7 @@ export class ReferenceEngine {
       groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
       totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
       percentiles: 'exact',
+      estimated: top.some((g) => g.estimated),
     };
   }
 
@@ -780,7 +795,8 @@ export class ReferenceEngine {
   async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
     const size = params.bucketSeconds * 1000;
     const cells = new Map<string, SpanHeatmapCell>();
-    for (const span of this.matchSpans(params)) {
+    const spans = this.matchSpans(params);
+    for (const span of spans) {
       const time = Math.floor(span.time.getTime() / size) * size;
       const bucket = latencyBucketIndex(span.durationMs);
       const key = `${time}|${bucket}`;
@@ -789,12 +805,14 @@ export class ReferenceEngine {
         cell = { time: new Date(time), bucket, count: 0, errorCount: 0 };
         cells.set(key, cell);
       }
-      cell.count++;
-      if (span.statusCode === 'ERROR') cell.errorCount++;
+      const weight = span.sampleWeight ?? 1;
+      cell.count += weight;
+      if (span.statusCode === 'ERROR') cell.errorCount += weight;
     }
     return {
       bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
       cells: [...cells.values()].sort((a, b) => a.time.getTime() - b.time.getTime() || a.bucket - b.bucket),
+      estimated: weighSpans(spans).estimated,
     };
   }
 
@@ -827,27 +845,29 @@ export class ReferenceEngine {
     bucketSeconds: number,
   ): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
     const size = bucketSeconds * 1000;
-    const cells = new Map<string, { values: Array<string | null>; time: number; durations: number[]; errors: number }>();
+    const cells = new Map<string, { values: Array<string | null>; time: number; spans: SpanRecord[] }>();
     for (const span of this.matchSpans(params)) {
       const values = groupBy.map((dim) => spanGroupValue(span, dim));
       const time = Math.floor(span.time.getTime() / size) * size;
       const key = JSON.stringify([values, time]);
       let cell = cells.get(key);
       if (!cell) {
-        cell = { values, time, durations: [], errors: 0 };
+        cell = { values, time, spans: [] };
         cells.set(key, cell);
       }
-      cell.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') cell.errors++;
+      cell.spans.push(span);
     }
     return [...cells.values()].map((c) => {
-      const sorted = [...c.durations].sort((a, b) => a - b);
+      const sorted = c.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs } = weighSpans(c.spans);
       return {
         values: c.values,
         point: {
           time: new Date(c.time),
-          count: sorted.length,
-          errorCount: c.errors,
+          count,
+          errorCount,
+          stored: c.spans.length,
+          avgMs: sumMs / count,
           p50Ms: percentileCont(sorted, 0.5),
           p95Ms: percentileCont(sorted, 0.95),
           p99Ms: percentileCont(sorted, 0.99),

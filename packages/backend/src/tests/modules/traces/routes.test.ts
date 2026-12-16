@@ -5,7 +5,9 @@ import { createTestContext, createTestTrace, createTestSpan } from '../../helper
 import { db } from '../../../database/index.js';
 import { tracesService } from '../../../modules/traces/service.js';
 import crypto from 'crypto';
+import { sql } from 'kysely';
 import { QueryTimeoutError } from '@logtide/reservoir';
+import { reservoir } from '../../../database/reservoir.js';
 
 async function createSession(userId: string) {
   const token = crypto.randomBytes(32).toString('hex');
@@ -1435,9 +1437,46 @@ describe('Traces list, facets and volume routes', () => {
     });
   });
 
+  describe('trace reads at the time limit', () => {
+    it('the list, facets and volume answer 504 when the database stops the query', async () => {
+      const options = (reservoir as any).engine.options as { analyticsTimeoutMs?: number };
+      const before = options.analyticsTimeoutMs;
+      options.analyticsTimeoutMs = 200;
+      const to = new Date();
+      const query = { from: new Date(to.getTime() - 3_600_000).toISOString(), to: to.toISOString() };
+      try {
+        // A locked table: the query waits until the limit ends it.
+        await db.transaction().execute(async (trx) => {
+          await sql`LOCK TABLE traces IN ACCESS EXCLUSIVE MODE`.execute(trx);
+          for (const path of ['', '/facets', '/volume']) {
+            const res = await request(app.server).get(`/api/v1/traces${path}`).query(query).set('x-api-key', apiKey);
+            expect([path, res.status]).toEqual([path, 504]);
+            expect(res.body.error).toContain('took too long');
+          }
+        });
+      } finally {
+        options.analyticsTimeoutMs = before;
+      }
+    });
+  });
+
   describe('GET /api/v1/traces/stream filters', () => {
     afterEach(() => {
       vi.restoreAllMocks();
+    });
+
+    it('a poll that hits the time limit does not end the stream', async () => {
+      const list = tracesService.listTraces.bind(tracesService);
+      let timedOut = 0;
+      vi.spyOn(tracesService, 'listTraces').mockImplementation(async (query) => {
+        if (query.projectId === context.project.id && timedOut++ === 0) throw new QueryTimeoutError(30_000);
+        return list(query);
+      });
+      const text = await collect('', 2700, async () => {
+        await seed({ traceId: '5'.repeat(32), rootServiceName: 'api', rootOperationName: 'GET /a', durationMs: 5, startTime: new Date(Date.now() + 50) });
+      });
+      expect(timedOut).toBeGreaterThan(1);
+      expect(text).toContain('5'.repeat(32));
     });
 
     /** Opens the stream, runs `during` once connected and returns every frame received in `ms`. */

@@ -38,6 +38,9 @@ export interface SqlConditions {
 
 const RESOURCE_PREFIX = 'resource.';
 
+/** The sample weight of a span row: how many spans it stands for, 1 when stored without one. */
+export const SAMPLE_WEIGHT_SQL = 'COALESCE(sample_weight, 1)';
+
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
 /**
@@ -121,18 +124,38 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   status: "COALESCE(status_code, 'UNSET')",
 };
 
-const ERROR_COUNT_SQL = "COUNT(*) FILTER (WHERE status_code = 'ERROR')";
+/**
+ * Aggregates over span rows whose sample weight is the expression `w`: counts,
+ * errors, sum and average weigh every span; `estimated` tells whether one
+ * stands for more than itself.
+ */
+function weightedSql(w: string) {
+  const count = `SUM(${w})`;
+  const sumMs = `SUM(${w} * duration_ms)`;
+  return {
+    count,
+    errors: `COALESCE(SUM(${w}) FILTER (WHERE status_code = 'ERROR'), 0)`,
+    sumMs,
+    avgMs: `${sumMs} / ${count}`,
+    estimated: `MAX(${w}) > 1`,
+  };
+}
+
+/** Over the rows of `spans` itself. */
+const ROW_WEIGHTED = weightedSql(SAMPLE_WEIGHT_SQL);
+/** Over the rows of spanGroupSource, which carry the weight as `w`. */
+const GROUP_WEIGHTED = weightedSql('w');
 
 /** Order key expressions of the top groups query (full aggregates: ORDER BY cannot use output aliases in expressions). */
 const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, string> = {
-  count: 'COUNT(*)',
-  errorCount: ERROR_COUNT_SQL,
-  errorRate: `(${ERROR_COUNT_SQL})::float8 / COUNT(*)`,
-  avgMs: 'AVG(duration_ms)',
+  count: GROUP_WEIGHTED.count,
+  errorCount: GROUP_WEIGHTED.errors,
+  errorRate: `${GROUP_WEIGHTED.errors} / ${GROUP_WEIGHTED.count}`,
+  avgMs: GROUP_WEIGHTED.avgMs,
   p50Ms: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)',
   p95Ms: 'percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)',
   p99Ms: 'percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms)',
-  sumMs: 'SUM(duration_ms)',
+  sumMs: GROUP_WEIGHTED.sumMs,
 };
 
 /** The JSON column and key of an attribute dimension, routed like the attribute filters. */
@@ -147,7 +170,7 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
 /**
  * The inner select of the span aggregate: one row per matching span with
  * its group values `g0`, `g1` (scalar text of an attribute, NULL when it has
- * none) plus `time`, `status_code` and `duration_ms`. Attribute keys are bound
+ * none) plus `time`, `status_code`, `duration_ms` and the sample weight `w`. Attribute keys are bound
  * through bindJsonKey after the span conditions.
  */
 function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: string; values: unknown[]; nextIdx: number; dims: string[] } {
@@ -170,7 +193,7 @@ function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: str
     dims.push(`g${i}`);
   });
   const sql =
-    `SELECT ${[...selects, 'time', 'status_code', 'duration_ms'].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
+    `SELECT ${[...selects, 'time', 'status_code', 'duration_ms', `${SAMPLE_WEIGHT_SQL} AS w`].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
   return { sql, values, nextIdx: idx, dims };
 }
 
@@ -200,8 +223,9 @@ export function spanAggregateSql(
   ].join(', ');
   const top: NativeQuery = {
     query:
-      `SELECT ${[...source.dims, ''].join(', ')}COUNT(*)::bigint AS cnt, (${ERROR_COUNT_SQL})::bigint AS error_count,` +
-      ` AVG(duration_ms)::float8 AS avg_ms, SUM(duration_ms)::float8 AS sum_ms${percentilesIncluded ? `, ${PERCENTILES_SQL}` : ''}` +
+      `SELECT ${[...source.dims, ''].join(', ')}${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count,` +
+      ` COUNT(*)::bigint AS stored, ${GROUP_WEIGHTED.estimated} AS estimated,` +
+      ` ${GROUP_WEIGHTED.avgMs} AS avg_ms, ${GROUP_WEIGHTED.sumMs} AS sum_ms${percentilesIncluded ? `, ${PERCENTILES_SQL}` : ''}` +
       ` FROM (${source.sql}) s${groupBy} HAVING COUNT(*) > 0 ORDER BY ${order} LIMIT $${source.nextIdx}`,
     parameters: [...source.values, params.limit],
   };
@@ -255,7 +279,8 @@ export function spanAggregateSeriesSql(
   return {
     query:
       `SELECT ${[...source.dims, ''].join(', ')}(floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
-      ` COUNT(*)::bigint AS cnt, (${ERROR_COUNT_SQL})::bigint AS error_count,` +
+      ` ${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count, COUNT(*)::bigint AS stored,` +
+      ` ${GROUP_WEIGHTED.avgMs} AS avg_ms,` +
       ' percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p' +
       ` FROM (${source.sql}) s${where} GROUP BY ${[...source.dims, 'bucket_s'].join(', ')} ORDER BY bucket_s ASC`,
     parameters: values,
@@ -275,6 +300,8 @@ export function spanSeriesPoints(
         time: new Date(Number(row.bucket_s) * 1000),
         count: Number(row.cnt),
         errorCount: Number(row.error_count),
+        stored: Number(row.stored),
+        avgMs: Number(row.avg_ms),
         p50Ms: Number(p[0]),
         p95Ms: Number(p[1]),
         p99Ms: Number(p[2]),
@@ -284,7 +311,7 @@ export function spanSeriesPoints(
 }
 
 /**
- * getSpanHeatmap: span counts and errors per (`bucket_s`, the epoch-aligned
+ * getSpanHeatmap: weighted span counts and errors per (`bucket_s`, the epoch-aligned
  * bucket start of `time` in seconds; `idx`, the upper-inclusive latency
  * bucket index computed as in latencyHistogramSql) over buildSpanConditions,
  * ordered by time then bucket. Expects normalizeSpanHeatmapParams; every
@@ -298,7 +325,7 @@ export function spanHeatmapSql(schema: string, params: SpanFilterParams & { buck
     query:
       `SELECT (floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
       ` ${LATENCY_HISTOGRAM_BOUNDS_MS.length} - width_bucket((-duration_ms)::float8, ${bounds}::float8[]) AS idx,` +
-      ` COUNT(*)::bigint AS n, (${ERROR_COUNT_SQL})::bigint AS e` +
+      ` ${ROW_WEIGHTED.count} AS n, ${ROW_WEIGHTED.errors} AS e, ${ROW_WEIGHTED.estimated} AS estimated` +
       ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
     parameters: [...values, params.bucketSeconds, [...NEGATED_LATENCY_BOUNDS]],
   };
@@ -357,8 +384,11 @@ export function spanAttributeKeysSql(schema: string, { projectId, limit, ...scop
 
 export interface SpanAggregateRow {
   [group: `g${number}`]: string | null;
+  /** Weighted counts, float8. */
   cnt: number | string;
   error_count: number | string;
+  stored: number | string;
+  estimated: boolean;
   avg_ms: number | string;
   sum_ms: number | string;
   /** float8[] of p50, p95, p99; absent when spanAggregateSql left them out. */
@@ -378,6 +408,8 @@ export function assembleSpanAggregate(rows: SpanAggregateRow[], totalRows: { n: 
     values: rowGroupValues(row, dimCount),
     count: Number(row.cnt),
     errorCount: Number(row.error_count),
+    stored: Number(row.stored),
+    estimated: row.estimated,
     avgMs: Number(row.avg_ms),
     p50Ms: Number(row.p?.[0] ?? 0),
     p95Ms: Number(row.p?.[1] ?? 0),
@@ -385,7 +417,7 @@ export function assembleSpanAggregate(rows: SpanAggregateRow[], totalRows: { n: 
     sumMs: Number(row.sum_ms),
   }));
   const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
-  return { groups, totalGroups, percentiles: 'exact' };
+  return { groups, totalGroups, percentiles: 'exact', estimated: groups.some((g) => g.estimated) };
 }
 
 /** `groups` with the percentiles of the spanAggregatePercentilesSql rows, matched by group values. */

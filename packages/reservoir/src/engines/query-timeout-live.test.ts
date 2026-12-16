@@ -49,8 +49,17 @@ async function expectSpanReadsTimeOut(engine: TimescaleEngine | ClickHouseEngine
   expectTimeout(await timeoutOf(() => engine.getOperationStats({ ...SCOPE, kinds: 'all' })), limitMs, 10_000);
 }
 
-// `spans` is a view that takes minutes to read, in a namespace of its own.
-describe('the span list and the operation stats stop at the limit', () => {
+/** The trace list, facets and volume all stop at the limit. */
+async function expectTraceReadsTimeOut(engine: TimescaleEngine | ClickHouseEngine | MongoDBEngine, limitMs: number): Promise<void> {
+  expectTimeout(await timeoutOf(() => engine.queryTraces({ ...SCOPE, limit: 50 })), limitMs, 10_000);
+  // With an operation the traces are found through their spans.
+  expectTimeout(await timeoutOf(() => engine.queryTraces({ ...SCOPE, operation: 'o', limit: 50 })), limitMs, 10_000);
+  expectTimeout(await timeoutOf(() => engine.getTraceFacets(SCOPE)), limitMs, 10_000);
+  expectTimeout(await timeoutOf(() => engine.getTraceVolume({ ...SCOPE, bucketSeconds: 3600 })), limitMs, 10_000);
+}
+
+// `spans` and `traces` are views that take minutes to read, in a namespace of their own.
+describe('the span and trace lists, the operation stats, trace facets and volume stop at the limit', () => {
   it('timescale', async ({ skip }) => {
     const config = { ...(await target('timescale', skip)), schema: LIVE_NAMESPACE };
     const admin = new pg.Client({ host: config.host, port: config.port, database: config.database, user: config.username, password: config.password });
@@ -64,8 +73,14 @@ describe('the span list and the operation stats stop at the limit', () => {
            't'::text AS trace_id, 'a'::text AS service_name, 'o'::text AS operation_name, '2026-01-01T10:00:00Z'::timestamptz AS start_time,
            1 AS duration_ms, 'SERVER'::text AS kind, 'OK'::text AS status_code FROM pg_sleep(60)`,
       );
+      await admin.query(
+        `CREATE VIEW ${LIVE_NAMESPACE}.traces AS SELECT 'p'::text AS project_id, 't'::text AS trace_id, 'a'::text AS service_name,
+           'a'::text AS root_service_name, 'o'::text AS root_operation_name, '2026-01-01T10:00:00Z'::timestamptz AS start_time,
+           1 AS duration_ms, 1 AS span_count, false AS error FROM pg_sleep(60)`,
+      );
       await engine.connect();
       await expectSpanReadsTimeOut(engine, 300);
+      await expectTraceReadsTimeOut(engine, 300);
     } finally {
       await engine.disconnect();
       await admin.query(`DROP SCHEMA IF EXISTS ${LIVE_NAMESPACE} CASCADE`);
@@ -85,8 +100,14 @@ describe('the span list and the operation stats stop at the limit', () => {
           toString(cityHash64(number)) AS span_id, 't' AS trace_id, 'a' AS service_name, 'o' AS operation_name, time AS start_time,
           toUInt32(number % 500) AS duration_ms, 'SERVER' AS kind, 'OK' AS status_code FROM numbers(100000000000)`,
       });
+      await admin.command({
+        query: `CREATE VIEW ${LIVE_NAMESPACE}.traces AS SELECT 'p' AS project_id, toString(cityHash64(number)) AS trace_id, 'a' AS service_name,
+          'a' AS root_service_name, 'o' AS root_operation_name, fromUnixTimestamp64Milli(toInt64(1767261600000 + number % 1000)) AS start_time,
+          toUInt32(number % 500) AS duration_ms, 1 AS span_count, toUInt8(0) AS error FROM numbers(100000000000)`,
+      });
       await engine.connect();
       await expectSpanReadsTimeOut(engine, 1000);
+      await expectTraceReadsTimeOut(engine, 1000);
     } finally {
       await engine.disconnect();
       await admin.command({ query: `DROP DATABASE IF EXISTS ${LIVE_NAMESPACE}` });
@@ -108,12 +129,15 @@ describe('the span list and the operation stats stop at the limit', () => {
       await db.collection('one').insertOne({
         time, start_time: time, project_id: 'p', trace_id: 't', service_name: 'a', operation_name: 'o', kind: 'SERVER', status_code: 'OK', duration_ms: 1,
       });
-      await db.createCollection('spans', {
+      const many = [{ $set: { a: numbers } }, { $unwind: '$a' }, { $set: { b: numbers } }, { $unwind: '$b' }];
+      await db.createCollection('spans', { viewOn: 'one', pipeline: [...many, { $set: { span_id: { $toString: '$b' } } }] });
+      await db.createCollection('traces', {
         viewOn: 'one',
-        pipeline: [{ $set: { a: numbers } }, { $unwind: '$a' }, { $set: { b: numbers } }, { $unwind: '$b' }, { $set: { span_id: { $toString: '$b' } } }],
+        pipeline: [...many, { $set: { trace_id: { $toString: '$b' }, root_service_name: 'a', root_operation_name: 'o', error: false, span_count: 1 } }],
       });
       await engine.connect();
       await expectSpanReadsTimeOut(engine, 300);
+      await expectTraceReadsTimeOut(engine, 300);
     } finally {
       await engine.disconnect();
       await admin.db(LIVE_NAMESPACE).dropDatabase();

@@ -208,7 +208,8 @@ export interface TimescaleEngineOptions {
   projectIdType?: 'text' | 'uuid';
   /**
    * Server-side time limit (statement_timeout, transaction local) of the span
-   * list, operation stats and span analytics reads run through withTimedClient.
+   * and trace lists, trace facets and volume, operation stats and span
+   * analytics reads run through withTimedClient.
    * Default ANALYTICS_TIMEOUT_MS; 0 disables it, the statement_timeout of the
    * pool included.
    */
@@ -454,11 +455,12 @@ export class TimescaleEngine extends StorageEngine {
         resource_attributes JSONB,
         scope_name TEXT,
         scope_version TEXT,
+        sample_weight DOUBLE PRECISION,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (time, span_id)
       )
     `);
-    await pool.query(`ALTER TABLE ${s}.spans ADD COLUMN IF NOT EXISTS scope_name TEXT, ADD COLUMN IF NOT EXISTS scope_version TEXT`);
+    await pool.query(`ALTER TABLE ${s}.spans ADD COLUMN IF NOT EXISTS scope_name TEXT, ADD COLUMN IF NOT EXISTS scope_version TEXT, ADD COLUMN IF NOT EXISTS sample_weight DOUBLE PRECISION`);
     try {
       await pool.query(`SELECT create_hypertable('${s}.spans', 'time', if_not_exists => TRUE)`);
     } catch {
@@ -949,6 +951,7 @@ export class TimescaleEngine extends StorageEngine {
     const resourceAttrsJsons: (string | null)[] = [];
     const scopeNames: (string | null)[] = [];
     const scopeVersions: (string | null)[] = [];
+    const sampleWeights: (number | null)[] = [];
 
     for (const span of spans) {
       times.push(span.time);
@@ -971,6 +974,7 @@ export class TimescaleEngine extends StorageEngine {
       resourceAttrsJsons.push(span.resourceAttributes ? JSON.stringify(span.resourceAttributes) : null);
       scopeNames.push(span.scopeName ? sanitizeNull(span.scopeName) : null);
       scopeVersions.push(span.scopeVersion ? sanitizeNull(span.scopeVersion) : null);
+      sampleWeights.push(span.sampleWeight ?? null);
     }
 
     try {
@@ -979,18 +983,18 @@ export class TimescaleEngine extends StorageEngine {
           time, span_id, trace_id, parent_span_id, organization_id, project_id,
           service_name, operation_name, start_time, end_time, duration_ms,
           kind, status_code, status_message, attributes, events, links, resource_attributes,
-          scope_name, scope_version
+          scope_name, scope_version, sample_weight
         )
         SELECT * FROM UNNEST(
           $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[],
           $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
           $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
-          $19::text[], $20::text[]
+          $19::text[], $20::text[], $21::float8[]
         )`,
         [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
          serviceNames, operationNames, startTimes, endTimes, durations,
          kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
-         scopeNames, scopeVersions],
+         scopeNames, scopeVersions, sampleWeights],
       );
       return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
     } catch (err) {
@@ -1097,6 +1101,7 @@ export class TimescaleEngine extends StorageEngine {
     return result.rows.map(mapRowToSpanRecord);
   }
 
+  /** Count then page on one client under the analytics time limit (withTimedClient). */
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
     const start = Date.now();
     const s = this.schema;
@@ -1107,37 +1112,38 @@ export class TimescaleEngine extends StorageEngine {
     let idx = nextIdx;
     const where = `WHERE ${conditions.join(' AND ')}`;
 
-    const countResult = await this.runQuery(
-      `SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`,
-      values,
-    );
-    const total = countResult.rows[0]?.count ?? 0;
-
-    const result = await this.runQuery(
-      `SELECT * FROM ${s}.traces ${where}
+    const { total, rows } = await this.withTimedClient(async (run) => {
+      const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`, values);
+      const result = await run(
+        `SELECT * FROM ${s}.traces ${where}
        ${traceOrderSql(params)}
        LIMIT $${idx++} OFFSET $${idx++}`,
-      [...values, limit, offset],
-    );
+        [...values, limit, offset],
+      );
+      return { total: countResult.rows[0]?.count ?? 0, rows: result.rows };
+    });
 
     return {
-      traces: result.rows.map(mapRowToTraceRecord),
+      traces: rows.map(mapRowToTraceRecord),
       total,
-      hasMore: offset + result.rows.length < total,
+      hasMore: offset + rows.length < total,
       limit,
       offset,
       executionTimeMs: Date.now() - start,
     };
   }
 
+  /** The three facet reads in sequence on one client, each under the analytics time limit (withTimedClient). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
-    const run = async (facet: TraceFacetKind) => {
-      const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
-      return (await this.runQuery(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
-    };
-    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    const { status, services, operations } = await this.withTimedClient(async (query) => {
+      const run = async (facet: TraceFacetKind) => {
+        const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
+        return (await query(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
+      };
+      return { status: await run('status'), services: await run('services'), operations: await run('operations') };
+    });
     return {
       status: {
         error: status.filter((r) => r.value === true).reduce((sum, r) => sum + Number(r.n), 0),
@@ -1190,6 +1196,7 @@ export class TimescaleEngine extends StorageEngine {
         count: Number(r.n),
         errorCount: Number(r.e),
       })),
+      estimated: result.rows.some((r) => r.estimated === true),
     };
   }
 
@@ -1220,9 +1227,10 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
+  /** Trace counts per bucket under the analytics time limit (runTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const native = traceVolumeSql(this.schema, normalizeTraceVolumeParams(params));
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.runTimed(native.query as string, native.parameters ?? []);
     return result.rows.map((r) => ({
       time: new Date(Number(r.bucket_s) * 1000),
       total: Number(r.n),
@@ -2423,6 +2431,7 @@ function mapRowToSpanRecord(row: Record<string, unknown>): SpanRecord {
     resourceAttributes: row.resource_attributes as Record<string, unknown> | undefined,
     scopeName: (row.scope_name as string | null) ?? undefined,
     scopeVersion: (row.scope_version as string | null) ?? undefined,
+    sampleWeight: Number(row.sample_weight ?? 1),
   };
 }
 

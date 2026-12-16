@@ -481,19 +481,20 @@ describe('clickhouse session specifics', () => {
   });
 });
 
-// A spans table from before 1.9.0 has no scope columns: initialize() adds
-// them, and spans written afterwards keep their instrumentation scope.
-describe('clickhouse upgrade specifics: span scope columns', () => {
+// A spans table from before 1.9.0 has no scope and weight columns:
+// initialize() adds them, the spans already there read as weight 1, and spans
+// written afterwards keep their instrumentation scope and weight.
+describe('clickhouse upgrade specifics: span columns of 1.9.0', () => {
   const database = `${CH_TEST_CONFIG.database}_scope_upgrade`;
   const config = { ...CH_TEST_CONFIG, database };
   const projectId = '00000000-0000-4000-8000-0000000f0101';
   let ready = false;
 
-  const scopeColumns = async (): Promise<string[]> => {
+  const addedColumns = async (): Promise<string[]> => {
     const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
     try {
       const rs = await admin.query({
-        query: `SELECT name FROM system.columns WHERE database = {db:String} AND table = 'spans' AND name LIKE 'scope_%' ORDER BY name`,
+        query: `SELECT name FROM system.columns WHERE database = {db:String} AND table = 'spans' AND (name LIKE 'scope_%' OR name = 'sample_weight') ORDER BY name`,
         query_params: { db: database },
         format: 'JSONEachRow',
       });
@@ -509,7 +510,11 @@ describe('clickhouse upgrade specifics: span scope columns', () => {
     await fresh.close();
     const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
     try {
-      await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS scope_name, DROP COLUMN IF EXISTS scope_version` });
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS scope_name, DROP COLUMN IF EXISTS scope_version, DROP COLUMN IF EXISTS sample_weight` });
+      await admin.command({
+        query: `INSERT INTO ${database}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                VALUES ('2026-02-01 00:05:00.000', 'up-old', 'scope-upgrade', '${projectId}', 'api', 'op', '2026-02-01 00:05:00.000', '2026-02-01 00:05:00.000', 5)`,
+      });
     } finally {
       await admin.close();
     }
@@ -520,12 +525,12 @@ describe('clickhouse upgrade specifics: span scope columns', () => {
     if (!ready) skip();
   });
 
-  it('initialize adds the scope columns to an existing spans table', async () => {
-    expect(await scopeColumns()).toEqual([]);
+  it('initialize adds the columns to an existing spans table', async () => {
+    expect(await addedColumns()).toEqual([]);
     const reservoir = Reservoir.fromEngine(new ClickHouseEngine(config, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false }));
     try {
       await reservoir.initialize();
-      expect(await scopeColumns()).toEqual(['scope_name', 'scope_version']);
+      expect(await addedColumns()).toEqual(['sample_weight', 'scope_name', 'scope_version']);
       const time = new Date('2026-02-01T00:10:00.000Z');
       const result = await reservoir.ingestSpans([{
         time,
@@ -539,10 +544,14 @@ describe('clickhouse upgrade specifics: span scope columns', () => {
         durationMs: 5,
         scopeName: 'otel-pg',
         scopeVersion: '0.51.0',
+        sampleWeight: 4,
       }]);
       expect(result.failed).toBe(0);
-      const [span] = await reservoir.getSpansByTraceId('scope-upgrade', projectId);
-      expect([span?.scopeName, span?.scopeVersion]).toEqual(['otel-pg', '0.51.0']);
+      const spans = await reservoir.getSpansByTraceId('scope-upgrade', projectId);
+      expect(spans.map((s) => [s.spanId, s.scopeName, s.scopeVersion, s.sampleWeight])).toEqual([
+        ['up-old', undefined, undefined, 1],
+        ['up-a', 'otel-pg', '0.51.0', 4],
+      ]);
     } finally {
       await reservoir.close();
     }
