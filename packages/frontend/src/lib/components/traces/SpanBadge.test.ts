@@ -67,4 +67,21 @@ describe('SpanBadge icons', () => {
     expect(pill.querySelector('svg')).not.toBeNull();
     expect(screen.getByRole('img', { name: 'Anthropic' })).toBeInTheDocument();
   });
+
+  it('keeps the text label next to a generic glyph for a database', () => {
+    render(SpanBadge, {
+      badge: { label: 'db2', tone: 'muted', title: 'Database db2', icon: { title: 'IBM Db2', path: '', glyph: 'database' } },
+    });
+    const pill = screen.getByText('db2');
+    expect(pill.className).toContain('font-mono');
+    expect(pill.querySelector('svg')).not.toBeNull();
+    expect(screen.queryByRole('img')).toBeNull();
+  });
+
+  it('keeps the text label next to a generic glyph for a queue', () => {
+    render(SpanBadge, {
+      badge: { label: 'activemq', tone: 'muted', title: 'Messaging activemq', icon: { title: 'Apache ActiveMQ', path: '', glyph: 'queue' } },
+    });
+    expect(screen.getByText('activemq').querySelector('svg')).not.toBeNull();
+  });
 });
