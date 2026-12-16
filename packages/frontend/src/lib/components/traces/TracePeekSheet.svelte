@@ -115,12 +115,42 @@
     onClose();
   }
 
+  // Marks the page this sheet belongs to: dialogs, menus and the sheet itself live in portals next to it.
+  let anchor = $state<HTMLElement | null>(null);
+  let press: { x: number; y: number; popup: boolean } | null = null;
+  /** Past this many pixels a press is a drag (zooming a chart, selecting text), not a click outside. */
+  const DRAG_PX = 4;
+
+  function onPointerdown(e: PointerEvent) {
+    press = { x: e.clientX, y: e.clientY, popup: popupOpen() };
+  }
+
+  /**
+   * A click on the page behind closes the sheet and does nothing else, so a filter under the pointer
+   * is not applied by accident. Rows still switch the sheet to their trace, and links still navigate.
+   */
+  function onClick(e: MouseEvent) {
+    const from = press;
+    press = null;
+    if (!traceId || e.button !== 0 || !(e.target instanceof Element)) return;
+    const page = anchor?.closest('body > *');
+    if (!page?.contains(e.target)) return;
+    if (e.target.closest('a[href], [data-trace-row], [data-span-row], [role="status"], [role="alert"]')) return;
+    // The click that dismisses an open menu of the sheet only dismisses the menu.
+    if (from?.popup) return;
+    if (from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > DRAG_PX) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onClose();
+  }
+
   function onOpenChange(open: boolean) {
     if (!open) onClose();
   }
 </script>
 
-<svelte:window onkeydowncapture={onKeydown} />
+<svelte:window onkeydowncapture={onKeydown} onpointerdowncapture={onPointerdown} onclickcapture={onClick} />
+<span bind:this={anchor} hidden></span>
 
 <Sheet.Root open={traceId !== null} {onOpenChange}>
   <Sheet.Content

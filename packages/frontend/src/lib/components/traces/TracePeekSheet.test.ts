@@ -335,4 +335,43 @@ describe('TracePeekSheet', () => {
     expect(p.onStep).toHaveBeenNthCalledWith(2, -1);
     expect(goto).not.toHaveBeenCalled();
   });
+
+  describe('a click outside', () => {
+    async function open(html: string) {
+      const p = props();
+      const { container } = render(TracePeekSheet, p);
+      const sheet = await screen.findByTestId('trace-peek-sheet');
+      const page = document.createElement('div');
+      page.innerHTML = html;
+      container.appendChild(page);
+      return { p, sheet, target: page.firstElementChild as HTMLElement };
+    }
+
+    it('closes the sheet, without triggering the control under the pointer', async () => {
+      const { p, target } = await open('<button>filter</button>');
+      const clicked = vi.fn();
+      target.addEventListener('click', clicked);
+      await fireEvent.click(target);
+      expect(p.onClose).toHaveBeenCalledTimes(1);
+      expect(clicked).not.toHaveBeenCalled();
+    });
+
+    it.each(['<div data-trace-row>row</div>', '<div data-span-row>row</div>', '<a href="#x">link</a>'])('leaves %s to the page', async (html) => {
+      const { p, target } = await open(html);
+      await fireEvent.click(target);
+      expect(p.onClose).not.toHaveBeenCalled();
+    });
+
+    it('ignores clicks in the sheet, in other portals, and the end of a drag', async () => {
+      const { p, sheet, target } = await open('<p>page</p>');
+      await fireEvent.click(sheet);
+      const portal = document.createElement('div');
+      document.body.appendChild(portal);
+      await fireEvent.click(portal);
+      portal.remove();
+      await fireEvent(target, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }));
+      await fireEvent.click(target, { clientX: 80, clientY: 10 });
+      expect(p.onClose).not.toHaveBeenCalled();
+    });
+  });
 });

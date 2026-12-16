@@ -6,8 +6,10 @@
   let spanId = $state<string | null>('s-root');
 </script>
 
-<button onclick={() => (spanId = 's-kid')}>step to kid</button>
+<!-- Marked as rows: a click on anything else behind the sheet closes it instead. -->
+<button data-span-row onclick={() => (spanId = 's-kid')}>step to kid</button>
 <button
+  data-span-row
   onclick={() => {
     traceId = null;
     spanId = null;
