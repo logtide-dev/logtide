@@ -220,14 +220,14 @@ describe('FacetRail duration', () => {
 
   it('renders the four presets and calls onDuration with min only', async () => {
     const { h } = setup();
-    for (const p of PRESETS) expect(screen.getByRole('button', { name: p.label })).toBeTruthy();
-    await fireEvent.click(screen.getByRole('button', { name: '> p95' }));
+    for (const p of PRESETS) expect(screen.getByRole('button', { name: new RegExp(`^${p.label}`) })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: /^> p95/ }));
     expect(h.onDuration).toHaveBeenCalledWith({ minMs: 340, maxMs: null });
   });
 
   it('clicking the active preset clears it', async () => {
     const { h } = setup({ selected: { services: [], minDuration: 340 } });
-    await fireEvent.click(screen.getByRole('button', { name: '> p95' }));
+    await fireEvent.click(screen.getByRole('button', { name: /^> p95/ }));
     expect(h.onDuration).toHaveBeenCalledWith({ minMs: null, maxMs: null });
   });
 
@@ -242,8 +242,8 @@ describe('FacetRail duration', () => {
 
   it('marks the active preset', () => {
     setup({ selected: { services: [], minDuration: 340 } });
-    expect(screen.getByRole('button', { name: '> p95' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: '> p50' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: /^> p95/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /^> p50/ }).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('commits min and max inputs, keeping the other bound', async () => {

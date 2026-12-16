@@ -10,6 +10,7 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
@@ -46,7 +47,6 @@
   import { RED_MISSING_HINT, requestRateText, signalText, buildExploreHref, catalogHrefForSource, redSourceLabel } from './source-model';
   import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import ExternalLink from '@lucide/svelte/icons/external-link';
 
@@ -343,7 +343,7 @@
         Customize
       </Button>
       <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>

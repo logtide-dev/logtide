@@ -7,6 +7,7 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import SpanBadge from './SpanBadge.svelte';
+  import { formatDuration } from './format';
   import { parseHttpMethod, methodBadgeFor } from './trace-row';
   import { canExclude, withSelected, type DurationPreset } from './facet-model';
 
@@ -226,30 +227,26 @@
     {/if}
   </section>
 
-  <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
-    <h3 class={titleClass}>Service</h3>
-    {@render list(serviceRows, facets?.services ?? [], 'service', 'services')}
-  </section>
-
-  <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
-    <h3 class={titleClass}>Operation</h3>
-    {@render list(operationRows, facets?.operations ?? [], 'operation', 'operations')}
-  </section>
   {/if}
 
-  <section class="space-y-2">
+  <section class="space-y-1">
     <h3 class={titleClass}>Duration</h3>
-    <div class="flex flex-wrap gap-1 px-2">
+    <ul class="space-y-0.5">
       {#each durationPresets as p (p.id)}
-        <button
-          type="button"
-          class="h-7 rounded-md border px-2 text-xs {presetActive(p) ? 'border-primary bg-primary/10 text-primary-text' : 'border-border text-muted-foreground hover:bg-muted'}"
-          aria-pressed={presetActive(p)}
-          onclick={() => onDuration(presetActive(p) ? { minMs: null, maxMs: null } : { minMs: p.minMs, maxMs: null })}
-        >{p.label}</button>
+        <li class="flex">
+          <button
+            type="button"
+            class={rowClass(presetActive(p))}
+            aria-pressed={presetActive(p)}
+            onclick={() => onDuration(presetActive(p) ? { minMs: null, maxMs: null } : { minMs: p.minMs, maxMs: null })}
+          >
+            <span class="min-w-0 flex-1 truncate">{p.label}</span>
+            {#if p.id !== '1s'}<span class={countClass}>{formatDuration(p.minMs)}</span>{/if}
+          </button>
+        </li>
       {/each}
-    </div>
-    <div class="flex items-center gap-1 px-2">
+    </ul>
+    <div class="flex items-center gap-2 px-2 pt-1">
       <input
         type="text"
         inputmode="decimal"
@@ -259,6 +256,7 @@
         value={selected.minDuration ?? ''}
         onchange={(e) => commit('min', e.currentTarget)}
       />
+      <span class="text-xs text-muted-foreground" aria-hidden="true">to</span>
       <input
         type="text"
         inputmode="decimal"
@@ -270,6 +268,18 @@
       />
     </div>
   </section>
+
+  {#if !facetsFailed}
+  <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
+    <h3 class={titleClass}>Service</h3>
+    {@render list(serviceRows, facets?.services ?? [], 'service', 'services')}
+  </section>
+
+  <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
+    <h3 class={titleClass}>Operation</h3>
+    {@render list(operationRows, facets?.operations ?? [], 'operation', 'operations')}
+  </section>
+  {/if}
   </div>
   {/if}
 </aside>

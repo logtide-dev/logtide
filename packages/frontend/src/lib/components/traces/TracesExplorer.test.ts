@@ -688,7 +688,7 @@ describe('TracesExplorer charts', () => {
     await loaded();
     const rail = within(screen.getByLabelText('Trace filters'));
     for (const label of ['> p50', '> p95', '> p99', '> 1s']) {
-      expect(await rail.findByRole('button', { name: label })).toBeInTheDocument();
+      expect(await rail.findByRole('button', { name: new RegExp('^' + label) })).toBeInTheDocument();
     }
     await fireEvent.click(rail.getByRole('button', { name: '> 1s' }));
     expect(lastGotoUrl().searchParams.get('minDuration')).toBe('1000');

@@ -34,7 +34,7 @@
     import Zap from "@lucide/svelte/icons/zap";
     import Bell from "@lucide/svelte/icons/bell";
     import Cpu from "@lucide/svelte/icons/cpu";
-    import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
     import PlatformTimelineChart from "$lib/components/admin/PlatformTimelineChart.svelte";
     import OverviewHealthBanner from "$lib/components/admin/OverviewHealthBanner.svelte";
     import OverviewActiveIssues from "$lib/components/admin/OverviewActiveIssues.svelte";
@@ -225,7 +225,7 @@
                 </span>
             {/if}
             <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => loadData()} disabled={refreshing}>
-                <RefreshCw class="mr-1.5 h-3.5 w-3.5 {refreshing ? 'animate-spin' : ''}" />
+                <RefreshIcon class="mr-1.5 h-3.5 w-3.5" busy={refreshing} />
                 Refresh
             </Button>
         {/snippet}

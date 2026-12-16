@@ -1,4 +1,5 @@
 <script lang="ts">
+	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
 	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
@@ -38,7 +39,6 @@
 	import AffectedServicesCompact from '$lib/components/siem/dashboard/AffectedServicesCompact.svelte';
 	import MitreHeatmap from '$lib/components/siem/dashboard/MitreHeatmap.svelte';
 	import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
-	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Radio from '@lucide/svelte/icons/radio';
 	import { incidentsLink, detectionLink, toSecurityRange } from './overview-links';
 
@@ -228,7 +228,7 @@
 				onclick={handleRefresh}
 				disabled={refreshing || $dashboardLoading}
 			>
-				<RefreshCw class="w-3.5 h-3.5 mr-1.5 {refreshing ? 'animate-spin' : ''}" aria-hidden="true" />
+				<RefreshIcon class="w-3.5 h-3.5 mr-1.5" busy={refreshing} />
 				Refresh
 			</Button>
 			<Button variant="outline" size="sm" class="h-8 max-md:h-11 max-md:flex-1" href={incidentsLink({})}>View incidents</Button>

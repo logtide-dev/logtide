@@ -1,4 +1,5 @@
 <script lang="ts">
+	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
 	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -33,7 +34,6 @@
 		runBulk,
 	} from '$lib/components/siem/incidents/inbox-controller';
 	import type { BulkAction } from '$lib/api/incidents';
-	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
 	const PAGE_SIZE = 25;
 
@@ -225,7 +225,7 @@
 				<ScopeBar mode="multi" {projects} showTime={false} />
 			{/if}
 			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" class="gap-2 max-md:h-11 max-md:w-full" onclick={() => reload(true)}>
-				<RefreshCw class="w-4 h-4" aria-hidden="true" />
+				<RefreshIcon class="w-4 h-4" busy={$incidentsLoading} />
 				Refresh
 			</Button>
 		{/snippet}

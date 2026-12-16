@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { tracesAPI, type ConversationTurn, type ConversationTurnsResponse } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
   import { PAGE_KEYS, keyboardList, shortcutKey } from '$lib/utils/page-shortcuts';
@@ -126,7 +126,7 @@
         aria-label="Refresh"
         onclick={onRefresh}
       >
-        <RefreshCw class="size-3.5 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
+        <RefreshIcon class="size-3.5" busy={loading} />
       </Button>
       <span class="ml-auto text-xs text-muted-foreground"><Timestamp value={s.firstAt} precision="second" /> to <Timestamp value={s.lastAt} precision="second" /></span>
     </div>

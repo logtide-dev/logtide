@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import KeyLegend from "$lib/components/app/KeyLegend.svelte";
   // Logs explorer (spec 5.4). The page owns the explorer state: the committed
   // query, the scope (shared scope store), a run window frozen at query time,
@@ -112,7 +113,6 @@
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import Link from "@lucide/svelte/icons/link";
   import ListFilter from "@lucide/svelte/icons/list-filter";
-  import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Rows3 from "@lucide/svelte/icons/rows-3";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Table2 from "@lucide/svelte/icons/table-2";
@@ -1474,7 +1474,7 @@
               title="Refresh results (R)"
               onclick={refresh}
             >
-              <RefreshCw class="size-3.5" />
+              <RefreshIcon class="size-3.5" busy={loading || histogramLoading || facetsLoading} />
             </Button>
           {/if}
         </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
 	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
@@ -38,7 +39,6 @@
 	} from '$lib/components/exceptions/errors-url-state';
 	import { createRequestGuard } from '$lib/components/exceptions/request-guard';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
-	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 
@@ -315,7 +315,7 @@
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
 			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" class="max-md:h-11 max-md:w-full" onclick={refresh} disabled={loading}>
-				<RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
+				<RefreshIcon class="mr-2 h-4 w-4" busy={loading} />
 				Refresh
 			</Button>
 		{/snippet}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import KeyLegend from '$lib/components/app/KeyLegend.svelte';
   import { SelectField } from '$lib/components/ui/select';
   import { onMount, onDestroy, untrack, tick } from 'svelte';
@@ -43,7 +44,6 @@
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import OperationsTab from './OperationsTab.svelte';
   import ServiceMapPanel from './ServiceMapPanel.svelte';
   import FacetRail from './FacetRail.svelte';
@@ -1527,7 +1527,7 @@
     {#if count}<span class="font-medium tabular-nums">{count}</span>{/if}
     {#if !liveTail}
       <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
-        <RefreshCw class="size-3.5" aria-hidden="true" />
+        <RefreshIcon class="size-3.5" busy={isTracesTab ? isLoading || facetsLoading : operationsLoading} />
       </Button>
     {:else}
       <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>

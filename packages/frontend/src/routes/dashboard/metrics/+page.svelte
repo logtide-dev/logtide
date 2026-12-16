@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
@@ -50,7 +51,6 @@
     type KindFilter,
     type StatusFilter,
   } from '$lib/components/metrics/sources/source-model';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Search from '@lucide/svelte/icons/search';
 
   const REFRESH_MS = 60_000;
@@ -401,7 +401,7 @@
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} />
       <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>

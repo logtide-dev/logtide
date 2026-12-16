@@ -1,7 +1,7 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import BellPlus from '@lucide/svelte/icons/bell-plus';
   import { SelectField } from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
@@ -231,7 +231,7 @@
         <div class="flex min-h-8 items-center gap-x-3 text-sm">
           {#if headCount}<span class="font-medium tabular-nums">{headCount}</span>{/if}
           <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
-            <RefreshCw class="size-3.5" aria-hidden="true" />
+            <RefreshIcon class="size-3.5" busy={aggregateSlot.loading || data.heatmap.loading || data.list.loading} />
           </Button>
         </div>
         <div class="flex flex-wrap items-center gap-2 max-md:w-full" data-testid="analyze-controls">

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
@@ -22,7 +23,6 @@
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import Button from '$lib/components/ui/button/button.svelte';
 
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import { BrandIcon, browserBrand, osBrand } from '$lib/components/brand';
 
   const PAGE_SIZE = 25;
@@ -298,7 +298,7 @@
         disabled={!projectId || loading}
         onclick={() => (refreshTick += 1)}
       >
-        <RefreshCw class="h-4 w-4" aria-hidden="true" />
+        <RefreshIcon class="h-4 w-4" busy={loading} />
         Refresh
       </Button>
     {/snippet}

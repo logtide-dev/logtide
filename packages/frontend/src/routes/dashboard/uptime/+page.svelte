@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -33,7 +34,6 @@
   import { parseUptimeUrl, writeUptimeUrl, type UptimeTab } from '$lib/components/monitoring/uptime-url';
   import Activity from '@lucide/svelte/icons/activity';
   import Plus from '@lucide/svelte/icons/plus';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
   import Settings from '@lucide/svelte/icons/settings';
@@ -220,7 +220,7 @@
     {#snippet actions()}
       <ScopeBar mode="single" {projects} showTime={false} />
       <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reloadMonitors} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>

@@ -1,7 +1,7 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Search from '@lucide/svelte/icons/search';
   import { tracesAPI, type ConversationRow, type ConversationSortBy } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
@@ -174,7 +174,7 @@
         aria-label="Refresh results"
         onclick={onRefresh}
       >
-        <RefreshCw class="size-3.5" aria-hidden="true" />
+        <RefreshIcon class="size-3.5" busy={loading} />
       </Button>
     </div>
     <div class="p-3">

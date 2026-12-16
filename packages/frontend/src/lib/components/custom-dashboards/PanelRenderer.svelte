@@ -9,7 +9,7 @@
   import GripVertical from '@lucide/svelte/icons/grip-vertical';
   import Settings2 from '@lucide/svelte/icons/settings-2';
   import X from '@lucide/svelte/icons/x';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import Pause from '@lucide/svelte/icons/pause';
   import Play from '@lucide/svelte/icons/play';
   import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -111,7 +111,7 @@
           aria-label="Refresh panel"
           disabled={loading}
         >
-          <RefreshCw class="w-3.5 h-3.5 {loading ? 'animate-spin' : ''}" />
+          <RefreshIcon class="w-3.5 h-3.5" busy={loading} />
         </button>
       {/if}
       {#if editMode}

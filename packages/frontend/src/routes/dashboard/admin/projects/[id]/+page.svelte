@@ -1,4 +1,5 @@
 <script lang="ts">
+    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
     import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
@@ -19,7 +20,7 @@
     import { Button, buttonVariants } from "$lib/components/ui/button";
     import { Badge } from "$lib/components/ui/badge";
     import { Skeleton } from "$lib/components/ui/skeleton";
-    import { RefreshCw, Database, Clock, Key, Bell } from "@lucide/svelte";
+    import { Database, Clock, Key, Bell } from "@lucide/svelte";
     import { formatCount } from "$lib/utils/format-number";
     import { formatRelative } from "$lib/utils/datetime";
     import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_RETENTION_DAYS, PROJECT_TRASH_TOAST } from "$lib/utils/project-trash";
@@ -208,7 +209,7 @@
         {#snippet actions()}
             {#if project}
                 <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={loadProject} disabled={refreshing}>
-                    <RefreshCw class="mr-2 h-4 w-4 {refreshing ? 'animate-spin' : ''}" />
+                    <RefreshIcon class="mr-2 h-4 w-4" busy={refreshing} />
                     Refresh
                 </Button>
             {/if}
