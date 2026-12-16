@@ -135,6 +135,8 @@ To keep an agent's context small, list results shorten a message over 2,000 char
 | `find_slow_traces` | needs `service` or `operation`; default window 1 hour, at most 31 days; returns `operations` (up to 20, slowest p95 first, with count, error rate, p50, p95, p99) and `slowestTraces` (the 5 longest traces for the same filters) |
 | `compare_periods` | operations of two windows with `baseline`, `current`, `absolute` and `percent` for `count`, `errorRate`, `p50Ms` and `p95Ms`; `currentFrom`/`currentTo` default to the last hour, `baselineFrom`/`baselineTo` to the window of the same length right before it; each window at most 31 days; optional `service` and `operation`; up to 50 rows, the busiest first; `percent` is null without a baseline or when it is 0 |
 
+A trace or span query that runs past the storage time limit (`ANALYTICS_TIMEOUT_MS`, 30 seconds by default) comes back as a tool error saying "This query took too long. Narrow the time range or remove the group-by."
+
 ### Metrics (`metrics`)
 
 | Tool | Notes |
