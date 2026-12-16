@@ -450,7 +450,7 @@ describe('CreateSpanAlertDialog layout (DG04)', () => {
 describe('CreateSpanAlertDialog long spans (FW01)', () => {
   it('says a span counts in the window it started in and long ones are not seen', () => {
     render(CreateSpanAlertDialog, { props: base });
-    const help = screen.getByText(/Checked every minute/).textContent ?? '';
+    const help = (screen.getByText(/Checked every minute/).textContent ?? '').replace(/\s+/g, ' ');
     expect(help).toMatch(/counted in the window it started in/);
     expect(help).toMatch(/longer than the window plus a minute is never seen/);
     expect(help).toMatch(/longer window/);
