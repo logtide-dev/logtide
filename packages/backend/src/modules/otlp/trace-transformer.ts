@@ -162,6 +162,8 @@ export interface TransformedSpan {
   /** OTLP instrumentation scope (InstrumentationScope.name / .version). */
   scope_name?: string;
   scope_version?: string;
+  /** W3C tracestate as sent, read by trace sampling only; never stored. */
+  trace_state?: string;
 }
 
 export interface TransformedSpanEvent {
@@ -206,7 +208,6 @@ export function transformOtlpToSpans(
   request: OtlpExportTracesRequest
 ): { spans: TransformedSpan[]; traces: Map<string, AggregatedTrace>; skipped: number } {
   const spans: TransformedSpan[] = [];
-  const traces = new Map<string, AggregatedTrace>();
   let skipped = 0;
 
   for (const resourceSpan of request.resourceSpans ?? []) {
@@ -219,7 +220,6 @@ export function transformOtlpToSpans(
         const transformed = transformSpan(span, serviceName, resourceAttributes, scope);
         if (transformed) {
           spans.push(transformed);
-          updateTraceAggregation(traces, transformed);
         } else {
           skipped++;
         }
@@ -227,7 +227,14 @@ export function transformOtlpToSpans(
     }
   }
 
-  return { spans, traces, skipped };
+  return { spans, traces: aggregateTraces(spans), skipped };
+}
+
+/** One summary per trace id, in the order the traces first appear in `spans`. */
+export function aggregateTraces(spans: TransformedSpan[]): Map<string, AggregatedTrace> {
+  const traces = new Map<string, AggregatedTrace>();
+  for (const span of spans) updateTraceAggregation(traces, span);
+  return traces;
 }
 
 /**
@@ -282,6 +289,8 @@ export function transformSpan(
     resource_attributes: resourceAttributes,
     scope_name: scope?.name,
     scope_version: scope?.version,
+    // JSON clients can send anything here: only a non-empty string counts.
+    ...(typeof span.traceState === 'string' && span.traceState !== '' ? { trace_state: span.traceState } : {}),
   };
 }
 
