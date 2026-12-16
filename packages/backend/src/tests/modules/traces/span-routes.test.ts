@@ -302,8 +302,8 @@ describe('Span routes', () => {
   });
 
   describe('access', () => {
-    const paths = ['', '/aggregate', '/heatmap', '/attribute-keys', '/rank'];
-    const extra = { service: 'a', operation: 'op', durationMs: 1 };
+    const paths = ['', '/aggregate', '/heatmap', '/attribute-keys', '/rank', '/conversations', '/conversations/turns'];
+    const extra = { service: 'a', operation: 'op', durationMs: 1, id: 'c' };
 
     it('refuses the key of another project', async () => {
       const other = await createTestContext();
@@ -344,13 +344,17 @@ describe('Span routes', () => {
       const h = vi.spyOn(reservoir, 'getSpanHeatmap');
       const k = vi.spyOn(reservoir, 'getSpanAttributeKeys');
       const r = vi.spyOn(reservoir, 'getSpanDurationRank');
+      const c = vi.spyOn(reservoir, 'getSpanConversations');
+      const t = vi.spyOn(reservoir, 'getSpanConversationTurns');
       const org = { organizationId: crypto.randomUUID() };
       await get('', win(org)).expect(200);
       await get('/aggregate', win(org)).expect(200);
       await get('/heatmap', win(org)).expect(200);
       await get('/attribute-keys', win(org)).expect(200);
       await get('/rank', win({ ...org, ...extra })).expect(200);
-      for (const spy of [q, a, h, k, r]) {
+      await get('/conversations', win(org)).expect(200);
+      await get('/conversations/turns', win({ ...org, id: 'c' })).expect(200);
+      for (const spy of [q, a, h, k, r, c, t]) {
         expect(spy).toHaveBeenCalledTimes(1);
         expect(spy.mock.calls[0][0]).not.toHaveProperty('organizationId');
         expect(spy.mock.calls[0][0].projectId).toBe(ctx.project.id);

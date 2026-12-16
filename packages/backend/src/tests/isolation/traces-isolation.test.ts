@@ -345,14 +345,14 @@ describe('Tenant isolation - span analytics API', () => {
       projectId: a1Id,
       serviceName: 'svc-a1',
       operationName: 'op-a1',
-      attributes: { 'a1.key': 'v' },
+      attributes: { 'a1.key': 'v', 'gen_ai.conversation.id': 'conv-a1', 'gen_ai.operation.name': 'chat' },
     });
     await createTestSpan({
       projectId: b1Id,
       serviceName: 'marker-b1',
       operationName: 'marker-op',
       durationMs: 777,
-      attributes: { 'marker.key': 'marker-value' },
+      attributes: { 'marker.key': 'marker-value', 'gen_ai.conversation.id': 'marker-conv', 'gen_ai.operation.name': 'chat' },
       resourceAttributes: { 'marker.resource': 'x' },
     });
     return { t, a1Id, b1Id, a1Key: t.orgA.projects[0].apiKey.key, b1Key: t.orgB.projects[0].apiKey.key };
@@ -364,6 +364,8 @@ describe('Tenant isolation - span analytics API', () => {
     ['/heatmap', {}],
     ['/attribute-keys', {}],
     ['/rank', { service: 'marker-b1', operation: 'marker-op', durationMs: 100 }],
+    ['/conversations', {}],
+    ['/conversations/turns', { id: 'marker-conv' }],
   ];
 
   it('the key of A1 gets 403 for B1, and the body never carries the marker', async () => {
@@ -386,7 +388,10 @@ describe('Tenant isolation - span analytics API', () => {
         .query({ ...window(), ...extra })
         .set('x-api-key', a1Key);
       expect(res.status, path).toBe(200);
-      expect(JSON.stringify(res.body)).not.toContain('marker');
+      // The turns of a conversation echo the id asked for, which is the marker.
+      const answer = path.endsWith('/turns') ? { ...res.body, id: undefined } : res.body;
+      expect(JSON.stringify(answer), path).not.toContain('marker');
+      if (path.endsWith('/turns')) expect(res.body.total).toBe(0);
     }
     const agg = await request(app.server)
       .get('/api/v1/spans/aggregate')
@@ -418,5 +423,27 @@ describe('Tenant isolation - span analytics API', () => {
     expect((await body('/heatmap', {})).cells).toHaveLength(1);
     expect((await body('/attribute-keys', {})).keys.map((k: any) => k.key)).toContain('marker.key');
     expect((await body('/rank', { service: 'marker-b1', operation: 'marker-op', durationMs: 100 })).total).toBe(1);
+    expect((await body('/conversations', {})).conversations.map((c: any) => c.id)).toEqual(['marker-conv']);
+    expect((await body('/conversations/turns', { id: 'marker-conv' })).total).toBe(1);
+  });
+
+  it('one conversation id in two organizations is two conversations', async () => {
+    const t = await createIsolatedTenants();
+    const a1Id = t.orgA.projects[0].id;
+    const b1Id = t.orgB.projects[0].id;
+    const attributes = { 'gen_ai.conversation.id': 'same-id', 'gen_ai.operation.name': 'chat', 'gen_ai.usage.input_tokens': 3 };
+    await createTestSpan({ projectId: a1Id, traceId: 'trace-of-a1', attributes });
+    await createTestSpan({ projectId: b1Id, traceId: 'trace-of-b1', attributes: { ...attributes, 'gen_ai.usage.input_tokens': 40 } });
+    const read = async (projectId: string, apiKey: string) => {
+      const turns = await request(app.server).get('/api/v1/spans/conversations/turns').query({ projectId, id: 'same-id', ...window() }).set('x-api-key', apiKey).expect(200);
+      const list = await request(app.server).get('/api/v1/spans/conversations').query({ projectId, ...window() }).set('x-api-key', apiKey).expect(200);
+      return { turns: turns.body, list: list.body };
+    };
+    const a = await read(a1Id, t.orgA.projects[0].apiKey.key);
+    expect(a.turns.traceIds).toEqual(['trace-of-a1']);
+    expect(a.list.conversations.map((c: any) => [c.id, c.inputTokens])).toEqual([['same-id', 3]]);
+    const b = await read(b1Id, t.orgB.projects[0].apiKey.key);
+    expect(b.turns.traceIds).toEqual(['trace-of-b1']);
+    expect(b.list.conversations.map((c: any) => [c.id, c.inputTokens])).toEqual([['same-id', 40]]);
   });
 });
