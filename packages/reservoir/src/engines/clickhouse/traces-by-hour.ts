@@ -181,8 +181,6 @@ const DEFAULTS = {
 };
 /** While only writes happen, traces_arrived is handled at most this often. */
 const WRITE_SETTLE_MS = 30_000;
-/** How long the first and last stored hour are reused; they only pick between two exact reads. */
-const HISTORY_TTL_MS = 60_000;
 
 // One month at a time in blocks of about 64 MiB, so the copy stays small in
 // memory and makes few parts (see traces-table.ts).
@@ -200,7 +198,6 @@ export class TracesByHour {
   private settling: Promise<void> = Promise.resolve();
   private lastSettle = 0;
   private lastMessage = '';
-  private history: { first: number; last: number; at: number } | null = null;
 
   /** `run` serves settle() and the state checks; build() gets its own, without time limits. */
   constructor(private readonly run: RepartitionRunner, options: TracesByHourOptions = {}) {
@@ -216,15 +213,12 @@ export class TracesByHour {
    * Whether reading [from, to] by hour is cheaper than `traces`: not when the
    * range holds most of the stored hours, because leaving the split traces out
    * row by row costs more than it saves then. min and max come from the part
-   * metadata.
+   * metadata. Rejects when another process removed the tables.
    */
   async narrows(from: Date, to: Date): Promise<boolean> {
     if (this.o.historyShare === Infinity) return true;
-    if (!this.history || Date.now() - this.history.at > HISTORY_TTL_MS) {
-      const [row] = await this.run.rows<{ a: number; b: number }>(`SELECT min(hour) AS a, max(hour) AS b FROM ${TRACES_BY_HOUR}`);
-      this.history = { first: Number(row.a), last: Number(row.b), at: Date.now() };
-    }
-    const { first, last } = this.history;
+    const [row] = await this.run.rows<{ a: number; b: number }>(`SELECT min(hour) AS a, max(hour) AS b FROM ${TRACES_BY_HOUR}`);
+    const [first, last] = [Number(row.a), Number(row.b)];
     const hours = Math.min(last, traceHour(to.getTime())) - Math.max(first, traceHour(from.getTime())) + 1;
     return hours < (last - first + 1) * this.o.historyShare;
   }

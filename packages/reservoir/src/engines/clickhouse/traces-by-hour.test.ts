@@ -388,13 +388,15 @@ describe('ClickHouse traces by hour (integration)', () => {
   }, 30_000);
 
   it('tracesByHour: false removes the tables, and turning it on again rebuilds them', async () => {
-    const first = await start();
+    const first = await start({ tracesByHourOptions: { ...FAST, historyShare: 0.5 } });
     await first.upsertTraces(randomPartials(10, 60));
-    await first.disconnect();
+    await first.getTraceStats({ projectId: 'p1', from: at(0), to: at(HOUR) });
     const off = await start({ tracesByHour: false });
     expect(await tables()).toEqual(expect.not.arrayContaining([TRACES_BY_HOUR, `${TRACES_BY_HOUR}_mv`]));
     await off.upsertTraces(randomPartials(11, 60));
     await expectSameAsTraces(off);
+    // A process that had them in use goes on with traces.
+    await expectSameAsTraces(first);
     const on = await start();
     await on.tracesByHourSettled();
     expect(await count(TRACES_BY_HOUR)).toBeGreaterThan(100);
