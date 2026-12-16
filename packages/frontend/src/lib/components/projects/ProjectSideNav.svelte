@@ -10,6 +10,7 @@
     { id: 'health', label: 'Health', anchor: null },
     { id: 'general', label: 'General', anchor: 'general' },
     { id: 'connect', label: 'Connect', anchor: 'connect' },
+    { id: 'sampling', label: 'Sampling', anchor: 'sampling' },
     { id: 'api-keys', label: 'API keys', anchor: 'api-keys' },
     { id: 'inbound-webhooks', label: 'Receivers', anchor: 'inbound-webhooks' },
     { id: 'notifications', label: 'Notifications', anchor: 'notifications' },
