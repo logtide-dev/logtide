@@ -26,6 +26,8 @@ const NEW = [
   'getTraceFacets',
   'getTraceVolume',
   'aggregateSpans',
+  'getSpanConversations',
+  'getSpanConversationTurns',
   'getSpanHeatmap',
   'getSpanDurationRank',
   'getSpanAttributeKeys',
@@ -88,7 +90,9 @@ describe('Reservoir 1.6 methods', () => {
         ? { projectId: 'p', from: new Date(0), to: new Date(1), fields: [{ builtin: 'level' }] }
         : method === 'listSessions'
           ? { projectId: 'p', from: new Date(0), to: new Date(1), limit: 10 }
-          : method === 'getSpanDurationRank'
+          : method === 'getSpanConversationTurns'
+            ? { projectId: 'p', conversationId: 'c', from: new Date(0), to: new Date(1) }
+            : method === 'getSpanDurationRank'
             ? { projectId: 'p', from: new Date(0), to: new Date(1), serviceName: 's', operationName: 'o', durationMs: 1 }
             : { projectId: 'p', from: new Date(0), to: new Date(1) };
     expect(await r[method](params)).toBe('ok');

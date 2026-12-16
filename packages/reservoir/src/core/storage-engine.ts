@@ -29,6 +29,10 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -281,6 +285,16 @@ export abstract class StorageEngine {
   async aggregateSpans(_params: SpanAggregateParams): Promise<SpanAggregateResult> {
     throw new NotImplementedError('aggregateSpans', this.constructor.name);
   }
+  /** Conversations of the spans sharing a `gen_ai.conversation.id` (1.9 conversations) */
+  async getSpanConversations(_params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    throw new NotImplementedError('getSpanConversations', this.constructor.name);
+  }
+
+  /** The turns of one conversation (1.9 conversations) */
+  async getSpanConversationTurns(_params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    throw new NotImplementedError('getSpanConversationTurns', this.constructor.name);
+  }
+
 
   /** Span counts per (time bucket, latency bucket), non-empty cells only (1.9 span analytics) */
   async getSpanHeatmap(_params: SpanHeatmapParams): Promise<SpanHeatmap> {

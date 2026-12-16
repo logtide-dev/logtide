@@ -510,6 +510,92 @@ export interface SpanAggregateResult {
   estimated: boolean;
 }
 
+/** Sort keys of getSpanConversations; `tokens` is input plus output. */
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+
+/**
+ * Parameters of getSpanConversations. A conversation is the spans of one
+ * project that carry the same non-empty string `gen_ai.conversation.id`
+ * attribute; `from` and `to` bound the span `time`, as in aggregateSpans.
+ */
+export interface SpanConversationsParams {
+  projectId: string;
+  from: Date;
+  to: Date;
+  /** Only the spans of these services are read, so every number counts those spans alone. */
+  service?: string | string[];
+  /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
+  search?: string;
+  /** Default `lastAt`. */
+  sortBy?: SpanConversationSortBy;
+  /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
+  sortOrder?: 'asc' | 'desc';
+  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  limit?: number;
+  /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
+  offset?: number;
+}
+
+/**
+ * One conversation. Nothing is scaled by the sample weight: a turn the
+ * sampler dropped is missing, which no factor brings back.
+ */
+export interface SpanConversation {
+  id: string;
+  /** Traces holding a span of the conversation. */
+  turns: number;
+  /** Model calls: spans whose `gen_ai.operation.name` is one of SPAN_CONVERSATION_CALL_OPERATIONS. */
+  calls: number;
+  /** Tokens of the model calls only (see SPAN_CONVERSATION_TOKEN_KEYS); anything unreadable counts 0. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Spans of the conversation with status ERROR. */
+  errors: number;
+  /** Earliest and latest span `time` of the conversation. */
+  firstAt: Date;
+  lastAt: Date;
+  /** The trace of the first turn: the one with the earliest span, then the smaller trace id. */
+  firstTraceId: string;
+  /** A span of the conversation has a sample weight above 1. */
+  sampled: boolean;
+}
+
+/** Result of getSpanConversations. */
+export interface SpanConversationsResult {
+  conversations: SpanConversation[];
+  /** Conversations before limit and offset, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP. */
+  total: number;
+}
+
+/** Parameters of getSpanConversationTurns: the turns of one conversation of one project. */
+export interface SpanConversationTurnsParams {
+  projectId: string;
+  conversationId: string;
+  from: Date;
+  to: Date;
+  /** 1 to SPAN_CONVERSATION_TURNS_MAX_LIMIT, default the maximum. */
+  limit?: number;
+}
+
+/** One turn: the spans of the conversation inside one trace. */
+export interface SpanConversationTurn {
+  traceId: string;
+  /** Earliest span `time` of the conversation in the trace. */
+  startedAt: Date;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  sampled: boolean;
+}
+
+/** Result of getSpanConversationTurns: ascending by start, then trace id; the last `limit` turns when there are more. */
+export interface SpanConversationTurnsResult {
+  turns: SpanConversationTurn[];
+  /** Turns of the conversation in the range, before the limit. */
+  total: number;
+}
+
 /** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */
 export interface SpanHeatmapParams extends SpanFilterParams {
   /** Integer from 60 to 86,400; buckets start at multiples of it since the Unix epoch, at most SPAN_ANALYTICS_MAX_BUCKETS of them. */

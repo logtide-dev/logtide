@@ -28,6 +28,10 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -148,6 +152,11 @@ export interface IReservoir {
   getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult>;
   /** Span counts, errors and latency per group (zero, one or two dimensions), top groups by `orderBy`. */
   aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
+  /** Conversations (spans sharing a `gen_ai.conversation.id`) with turns, model calls, tokens and errors, sorted and paged. */
+  getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult>;
+  /** The turns (traces) of one conversation, ascending; the last `limit` when there are more. */
+  getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult>;
+
   /** Span counts per (epoch-aligned time bucket, latency bucket over LATENCY_HISTOGRAM_BOUNDS_MS), non-empty cells only. */
   getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap>;
   /** Exact counts of the spans of one service and operation below and at a duration. */
