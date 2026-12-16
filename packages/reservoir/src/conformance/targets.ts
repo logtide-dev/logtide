@@ -321,8 +321,12 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
       return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA });
     case 'clickhouse':
       // Short flush windows and synchronous trace summaries: the suite reads
-      // its writes back immediately.
-      return new ClickHouseEngine({ ...target.config }, { insertFlushMs: 50, traceSummaryFlushMs: 0 });
+      // its writes back immediately. Every trace range goes to the by-hour
+      // tables, also those that cover the few hours the suite stores.
+      return new ClickHouseEngine(
+        { ...target.config },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { historyShare: Infinity } },
+      );
     case 'mongodb':
       return new MongoDBEngine({ ...target.config });
   }

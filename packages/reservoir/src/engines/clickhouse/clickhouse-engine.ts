@@ -167,6 +167,7 @@ import {
   spanHeatmapSql,
   spanDurationRankSql,
   spanAttributeKeysSql,
+  traceSourceSql,
   traceStatsSql,
   assembleSpanAggregate,
   traceFacetsOneReadSql,
@@ -175,6 +176,7 @@ import {
   type EntryMode,
 } from './apm-queries.js';
 import { ensureAggregatingTracesTable } from './traces-table.js';
+import { TRACE_HOURS, TRACES_BY_HOUR, TRACES_SPLIT, TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
 import {
   ensureDailyPartitions,
   isDaily,
@@ -228,6 +230,15 @@ export interface ClickHouseEngineOptions {
   autoRepartition?: boolean;
   /** Tuning of that move (test seam). */
   repartitionOptions?: RepartitionOptions;
+  /**
+   * Keep the trace summaries by start hour too, so the reads of a time range
+   * cost what the range holds and not the whole history (see
+   * traces-by-hour.ts). An existing install fills them in the background after
+   * initialize(). false removes them and reads `traces`. Default true.
+   */
+  tracesByHour?: boolean;
+  /** Tuning of that build (test seam). */
+  tracesByHourOptions?: TracesByHourOptions;
 }
 
 /** Whether a CREATE TABLE statement declares the named projection. */
@@ -252,6 +263,10 @@ export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefine
   return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
 }
 
+/** The columns of a trace summary that mapClickHouseRowToTraceRecord reads. */
+const TRACE_COLUMNS =
+  'trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name, start_time, end_time, duration_ms, span_count, error';
+
 export const DEFAULT_INSERT_FLUSH_MS = 2_000;
 export const DEFAULT_TRACE_SUMMARY_FLUSH_MS = 10_000;
 
@@ -262,6 +277,8 @@ export class ClickHouseEngine extends StorageEngine {
   private translator: ClickHouseQueryTranslator;
   private options: ClickHouseEngineOptions;
   private repartitioning: Promise<void> = Promise.resolve();
+  private tracesByHour: TracesByHour | null = null;
+  private tracesByHourBuild: Promise<void> = Promise.resolve();
 
   private get tableName(): string {
     return this.options.tableName ?? 'logs';
@@ -320,6 +337,7 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async disconnect(): Promise<void> {
+    this.tracesByHour?.stop();
     if (this.analyticsClient) {
       await this.analyticsClient.close();
       this.analyticsClient = null;
@@ -513,17 +531,22 @@ export class ClickHouseEngine extends StorageEngine {
     // migrated once from the pre-1.6.1 ReplacingMergeTree under a lock.
     // Its own client: the copy and its check scan the whole table, so they get
     // no request timeout, no thread cap and no async insert.
-    const migrationClient = this.longRunningClient();
-    try {
-      await ensureAggregatingTracesTable({
-        command: async (query) => { await migrationClient.command({ query }); },
-        rows: async <T>(query: string, params?: Record<string, unknown>) => {
-          const rs = await migrationClient.query({ query, query_params: params, format: 'JSONEachRow' });
-          return (await rs.json()) as T[];
-        },
-      });
-    } finally {
-      await migrationClient.close();
+    const createTraces = async () => {
+      const migrationClient = this.longRunningClient();
+      try {
+        await ensureAggregatingTracesTable(this.repartitionRunner(migrationClient));
+      } finally {
+        await migrationClient.close();
+      }
+    };
+    // The by-hour tables behind the reads of a time range come with it.
+    const byHour = new TracesByHour(this.repartitionRunner(this.getClient()), this.options.tracesByHourOptions);
+    if (this.options.tracesByHour === false) {
+      await createTraces();
+      await byHour.remove();
+    } else {
+      await byHour.initialize(createTraces);
+      this.tracesByHour = byHour;
     }
 
     // Metrics table
@@ -657,6 +680,12 @@ export class ClickHouseEngine extends StorageEngine {
     // tables keep serving reads and writes meanwhile.
     if (this.options.autoRepartition !== false) {
       this.repartitioning = this.repartitionTables();
+    }
+    if (this.tracesByHour && !this.tracesByHour.ready) {
+      this.tracesByHourBuild = this.tracesByHour.buildInBackground(() => {
+        const client = this.longRunningClient();
+        return { run: this.repartitionRunner(client), close: () => client.close() };
+      });
     }
   }
 
@@ -1161,6 +1190,28 @@ export class ClickHouseEngine extends StorageEngine {
     }
   }
 
+  /** Resolves when the by-hour trace tables are complete, or the engine was disconnected before. */
+  async tracesByHourSettled(): Promise<void> {
+    await this.tracesByHourBuild;
+  }
+
+  /**
+   * True when a read of the traces of a range should use the by-hour tables;
+   * they are up to date with every trace stored before the call then. Any
+   * trouble with them sends the read to `traces`, which is always complete.
+   */
+  private async readTracesByHour(range: { from: Date; to: Date }): Promise<boolean> {
+    if (!this.tracesByHour?.ready) return false;
+    try {
+      if (!(await this.tracesByHour.narrows(range.from, range.to))) return false;
+      await this.tracesByHour.settle();
+      return true;
+    } catch (err) {
+      console.warn('[ClickHouse] Reading the whole traces table, the by-hour trace tables failed:', err);
+      return false;
+    }
+  }
+
   /** Resolves when the background daily-partition move of this process is over. */
   async repartitionSettled(): Promise<void> {
     await this.repartitioning;
@@ -1207,12 +1258,18 @@ export class ClickHouseEngine extends StorageEngine {
     }
   }
 
-  /** Lightweight delete of trace summaries (the traces table has no projection and no partition). */
-  private async deleteTraces(where: string, params: Record<string, unknown>): Promise<void> {
+  /**
+   * Lightweight delete of trace summaries, from `traces` first: the by-hour
+   * tables are filled from it. `where` uses project_id and end_time only.
+   */
+  private async deleteTraces(where: string, params: Record<string, unknown>, tables: string[] = []): Promise<void> {
     const run = this.repartitionRunner(this.getClient());
-    const hit = await run.rows<{ one: number }>(`SELECT 1 AS one FROM traces WHERE ${where} LIMIT 1`, params);
-    if (hit.length === 0) return;
-    await this.runCommand({ query: `DELETE FROM traces WHERE ${where}`, query_params: params });
+    for (const table of ['traces', ...(this.tracesByHour ? [TRACES_BY_HOUR, TRACES_SPLIT, ...tables] : [])]) {
+      if (table !== 'traces' && (await this.partitionKeyOf(table)) === null) continue;
+      const hit = await run.rows<{ one: number }>(`SELECT 1 AS one FROM ${table} WHERE ${where} LIMIT 1`, params);
+      if (hit.length === 0) continue;
+      await this.runCommand({ query: `DELETE FROM ${table} WHERE ${where}`, query_params: params });
+    }
   }
 
   private async runCommand(args: Parameters<ClickHouseClient['command']>[0], op = 'cmd') {
@@ -1379,6 +1436,7 @@ export class ClickHouseEngine extends StorageEngine {
           }
         : {}),
     }, 'upsert-traces');
+    this.tracesByHour?.settleAfterWrite();
   }
 
   /**
@@ -1508,19 +1566,20 @@ export class ClickHouseEngine extends StorageEngine {
     const offset = params.offset ?? 0;
 
     const queryParams: Record<string, unknown> = {};
+    const source = traceSourceSql(params, queryParams, await this.readTracesByHour(params));
     const where = `WHERE ${buildTraceConditions(params, queryParams).join(' AND ')}`;
 
-    // FINAL merges the partial summaries before WHERE runs; duration_ms is an
-    // ALIAS (not part of *) computed from the merged window.
+    // The source merges the partial summaries before WHERE runs; duration_ms
+    // is computed from the merged window (an ALIAS in traces, not part of *).
     const [count] = await this.runNativeTimed(
-      { query: `SELECT count() AS count FROM traces FINAL ${where}`, parameters: [queryParams] },
+      { query: `SELECT count() AS count FROM ${source} ${where}`, parameters: [queryParams] },
       'trace-count',
     );
     const total = Number(count?.count ?? 0);
 
     const rows = await this.runNativeTimed(
       {
-        query: `SELECT *, duration_ms FROM traces FINAL ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
+        query: `SELECT ${TRACE_COLUMNS} FROM ${source} ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
         parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
       },
       'trace-page',
@@ -1539,7 +1598,7 @@ export class ClickHouseEngine extends StorageEngine {
   /** One read under the analytics time limit (runNativeTimed). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
-    const rows = await this.runNativeTimed(traceFacetsOneReadSql(params, limit), 'trace-facets');
+    const rows = await this.runNativeTimed(traceFacetsOneReadSql(params, limit, await this.readTracesByHour(params)), 'trace-facets');
     const counts = (facet: string) =>
       rows.filter((r) => r.facet === facet).map((r) => ({ value: String(r.value), count: Number(r.n) }));
     const status = new Map(counts('s').map((r) => [r.value, r.count]));
@@ -1599,7 +1658,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   /** Trace totals under the analytics time limit (runNativeTimed). */
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
-    const [row] = await this.runNativeTimed(traceStatsSql(normalizeTraceStatsParams(params)), 'trace-stats');
+    const [row] = await this.runNativeTimed(traceStatsSql(normalizeTraceStatsParams(params), await this.readTracesByHour(params)), 'trace-stats');
     // avg() over no row is NaN.
     if (Number(row.total) === 0) return { total: 0, errorCount: 0, spanCount: 0, avgDurationMs: 0, maxDurationMs: 0 };
     return {
@@ -1613,7 +1672,7 @@ export class ClickHouseEngine extends StorageEngine {
 
   /** Trace counts per bucket under the analytics time limit (runNativeTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
-    const rows = await this.runNativeTimed(traceVolumeSql(normalizeTraceVolumeParams(params)), 'trace-volume');
+    const rows = await this.runNativeTimed(traceVolumeSql(normalizeTraceVolumeParams(params), await this.readTracesByHour(params)), 'trace-volume');
     return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 
@@ -1632,9 +1691,16 @@ export class ClickHouseEngine extends StorageEngine {
     const queryParams: Record<string, unknown> = { p_pid: projectId };
     if (from) { conditions.push('start_time >= {p_from:DateTime64(3)}'); queryParams.p_from = toDateTime64(from); }
     if (to) { conditions.push('start_time <= {p_to:DateTime64(3)}'); queryParams.p_to = toDateTime64(to); }
+    let source = 'traces FINAL';
+    const range = from && { projectId, from, to: to ?? new Date(Date.UTC(2100, 0, 1)) };
+    if (range && (await this.readTracesByHour(range))) {
+      queryParams.p_pids = [projectId];
+      queryParams.p_to = toDateTime64(range.to);
+      source = traceSourceSql(range, queryParams, true);
+    }
 
     const resultSet = await this.runQuery({
-      query: `SELECT DISTINCT service_name FROM traces FINAL WHERE ${conditions.join(' AND ')} ORDER BY service_name`,
+      query: `SELECT DISTINCT service_name FROM ${source} WHERE ${conditions.join(' AND ')} ORDER BY service_name`,
       query_params: queryParams,
       format: 'JSONEachRow',
     });
@@ -1713,6 +1779,10 @@ export class ClickHouseEngine extends StorageEngine {
       queryParams.p_svc = svc;
     }
 
+    if (!params.serviceName && (await this.tracesByHour?.building())) {
+      throw new Error('[ClickHouse] Deletes of traces are paused while the by-hour trace tables are built; they run again once that is over.');
+    }
+
     // ClickHouse mutations are async
     await this.deleteInPartitions('spans', conditions.join(' AND '), queryParams, params.from, params.to);
 
@@ -1748,7 +1818,9 @@ export class ClickHouseEngine extends StorageEngine {
         await this.runCommand({ query: `ALTER TABLE ${table} DROP PARTITION ID '${pid}'` });
       }
     }
-    await this.deleteTraces('end_time < {cutoff:DateTime64(3)}', { cutoff: toDateTime64(cutoff) });
+    if (!(await this.tracesByHour?.building())) {
+      await this.deleteTraces('end_time < {cutoff:DateTime64(3)}', { cutoff: toDateTime64(cutoff) }, [TRACE_HOURS]);
+    }
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }
 

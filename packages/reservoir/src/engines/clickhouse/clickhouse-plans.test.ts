@@ -185,7 +185,9 @@ describe('clickhouse query plans', () => {
     client = createClient(connection);
     explainClient = createClient(connection);
     querySpy = vi.spyOn(client, 'query');
-    engine = new ClickHouseEngine(PLANS_CONFIG, { client, insertFlushMs: 50, traceSummaryFlushMs: 0 });
+    engine = new ClickHouseEngine(PLANS_CONFIG, {
+      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: { historyShare: Infinity },
+    });
     await engine.connect();
     await engine.initialize();
 
@@ -212,7 +214,8 @@ describe('clickhouse query plans', () => {
   async function recorded(run: () => Promise<unknown>): Promise<RecordedQuery[]> {
     querySpy.mockClear();
     await run();
-    return querySpy.mock.calls.map(([args]) => args as RecordedQuery);
+    // Without the looks at system tables that come before a read.
+    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM system\./.test(q.query));
   }
 
   async function explain(call: RecordedQuery): Promise<{ text: string; steps: ReadStep[] }> {
@@ -376,17 +379,17 @@ describe('clickhouse query plans', () => {
       }
     });
 
-    // EXPLAIN builds the IN set before analysing the outer read, so the plan
-    // shows the traces read narrowed by the matched trace ids and hides the
-    // spans read; the span-match subquery is explained on its own below.
-    it('trace operation match narrows the traces read to the matched trace ids', async () => {
+    // The spans read of the IN set is hidden by EXPLAIN; the span-match
+    // subquery is explained on its own below.
+    it('trace operation match reads the traces of the range through the primary key', async () => {
       const calls = await recorded(() => engine.queryTraces({ projectId: P1, from: FROM, to: TO, operation: 'op-0' }));
       expect(calls.length).toBe(2);
       for (const call of calls) {
         const { text, steps } = await explain(call);
-        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`);
+        expect(steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`), text).toEqual([]);
+        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces_by_hour`);
         expect(traces.length, text).toBe(1);
-        expect(traces[0].primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'trace_id']));
+        expect(traces[0].primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'hour']));
       }
     });
 

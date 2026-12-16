@@ -39,6 +39,7 @@ import type {
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
+import { tracesOfRangeSql } from './traces-by-hour.js';
 
 const RESOURCE_PREFIX = 'resource.';
 
@@ -617,6 +618,16 @@ function traceConditionParts(params: TraceQueryParams, queryParams: Record<strin
   return { common, own };
 }
 
+/**
+ * What the range reads of traces select from: `traces FINAL`, or with
+ * `byHour` the same rows read by time range (see traces-by-hour.ts). The
+ * predicates of traceConditionParts apply to either, and must be bound in
+ * `queryParams` too.
+ */
+export function traceSourceSql(params: TraceQueryParams, queryParams: Record<string, unknown>, byHour: boolean): string {
+  return byHour ? tracesOfRangeSql(params, Boolean(params.projectId), queryParams) : 'traces FINAL';
+}
+
 /** WHERE predicates (ANDed) of queryTraces, getTraceVolume and getTraceStats over `traces FINAL`: every half of traceConditionParts. */
 export function buildTraceConditions(params: TraceQueryParams, queryParams: Record<string, unknown>): string[] {
   const { common, own } = traceConditionParts(params, queryParams);
@@ -629,26 +640,28 @@ export function buildTraceConditions(params: TraceQueryParams, queryParams: Reco
  * `bucketSeconds`, `n` the traces and `e` those with `error` true; ascending.
  * Expects params validated by normalizeTraceVolumeParams; the size is bound.
  */
-export function traceVolumeSql(params: TraceVolumeParams): NativeQuery {
+export function traceVolumeSql(params: TraceVolumeParams, byHour = false): NativeQuery {
   const queryParams: Record<string, unknown> = {};
+  const source = traceSourceSql(params, queryParams, byHour);
   const where = buildTraceConditions(params, queryParams).join(' AND ');
   queryParams.p_bsize = params.bucketSeconds;
   return {
     query:
       'SELECT intDiv(toUnixTimestamp(start_time), {p_bsize:UInt32}) * {p_bsize:UInt32} AS bucket_s, count() AS n,' +
-      ` countIf(error = 1) AS e FROM traces FINAL WHERE ${where} GROUP BY bucket_s ORDER BY bucket_s ASC`,
+      ` countIf(error = 1) AS e FROM ${source} WHERE ${where} GROUP BY bucket_s ORDER BY bucket_s ASC`,
     parameters: [queryParams],
   };
 }
 
 /** getTraceStats: one row of totals over the `traces FINAL` rows matching buildTraceConditions, in one read. */
-export function traceStatsSql(params: TraceStatsParams): NativeQuery {
+export function traceStatsSql(params: TraceStatsParams, byHour = false): NativeQuery {
   const queryParams: Record<string, unknown> = {};
+  const source = traceSourceSql(params, queryParams, byHour);
   const where = buildTraceConditions(params, queryParams).join(' AND ');
   return {
     query:
       'SELECT count() AS total, countIf(error = 1) AS errors, sum(span_count) AS spans,' +
-      ` avg(duration_ms) AS avg_ms, max(duration_ms) AS max_ms FROM traces FINAL WHERE ${where}`,
+      ` avg(duration_ms) AS avg_ms, max(duration_ms) AS max_ms FROM ${source} WHERE ${where}`,
     parameters: [queryParams],
   };
 }
@@ -663,8 +676,9 @@ export function traceStatsSql(params: TraceStatsParams): NativeQuery {
  * bytes), at most `limit` rows. The limit applies to the status too, which
  * has two rows, so at least 2 are asked for: the caller cuts the lists.
  */
-export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number): NativeQuery {
+export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number, byHour = false): NativeQuery {
   const queryParams: Record<string, unknown> = {};
+  const source = traceSourceSql(params, queryParams, byHour);
   const { common, own } = traceConditionParts(params, queryParams);
   const all = (...predicates: string[]): string => (predicates.length > 0 ? predicates.join(' AND ') : '1');
   const status = all(...own.services, ...own.operations);
@@ -675,7 +689,7 @@ export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number): 
     query:
       `SELECT arrayJoin([('s', toString(error)), ('v', ${TRACE_ROOT_SERVICE_SQL}), ('o', ifNull(root_operation_name, ''))]) AS kv,` +
       ` kv.1 AS facet, kv.2 AS value, countIf(multiIf(kv.1 = 's', ${status}, kv.1 = 'v', ${services}, ${operations})) AS n` +
-      ` FROM traces FINAL WHERE ${common.join(' AND ')} GROUP BY kv HAVING n > 0 AND value != ''` +
+      ` FROM ${source} WHERE ${common.join(' AND ')} GROUP BY kv HAVING n > 0 AND value != ''` +
       ' ORDER BY facet ASC, n DESC, value ASC LIMIT {p_flimit:UInt32} BY facet',
     parameters: [queryParams],
   };
