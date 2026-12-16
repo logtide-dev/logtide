@@ -17,6 +17,7 @@ const P1 = project(1);
 const P2 = project(2);
 const P3 = project(3);
 const P4 = project(4);
+const P5 = project(5);
 
 /** The P1 window: every seeded P1 span lies in it. */
 const DAY_RANGE = { from: new Date(T(10, 0)), to: new Date(T(12, 0)) };
@@ -91,6 +92,16 @@ const P4_SPANS: SpanRecord[] = [
   span(P4, 'k1', T(10, 1), { attributes: { 'a.b': 'literal', '$x': 'dollar' } }),
   span(P4, 'k2', T(10, 2), { attributes: { a: { b: 'nested' }, x: 'plain' } }),
   span(P4, 'k3', T(10, 3), { attributes: { a: 'flat', b: 'other', $y: 'other' } }),
+];
+
+/** Two of the UNSET spans are stored without a status. */
+const P5_SPANS: SpanRecord[] = [
+  span(P5, 'u1', T(10, 1), { statusCode: 'UNSET', durationMs: 10 }),
+  span(P5, 'u2', T(10, 2), { durationMs: 20 }),
+  span(P5, 'u3', T(11, 3), { durationMs: 30 }),
+  span(P5, 'o1', T(10, 4), { statusCode: 'OK', durationMs: 40 }),
+  span(P5, 'o2', T(10, 5), { statusCode: 'OK', durationMs: 50 }),
+  span(P5, 'e1', T(10, 6), { statusCode: 'ERROR', durationMs: 60 }),
 ];
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -393,6 +404,30 @@ export function describeSpanAggregateConformance(ctx: ConformanceContext): void 
       ]);
       expect(await run('$x')).toEqual([{ values: [null], count: 2 }, { values: ['dollar'], count: 1 }]);
       expect(await run('x')).toEqual([{ values: [null], count: 2 }, { values: ['plain'], count: 1 }]);
+    });
+
+    it('SA15 spans without a status form the UNSET group, which its filter selects exactly', async () => {
+      await seed('p5', P5_SPANS);
+      const run = (params: Partial<SpanAggregateParams>) =>
+        ctx.subject().aggregateSpans({ projectId: P5, ...DAY_RANGE, ...params } as SpanAggregateParams);
+      const byStatus = await run({ groupBy: [{ field: 'status' }], bucketSeconds: 3600 });
+      expect(rows(byStatus)).toEqual([
+        { values: ['UNSET'], count: 3 },
+        { values: ['OK'], count: 2 },
+        { values: ['ERROR'], count: 1 },
+      ]);
+      expect(byStatus.totalGroups).toBe(3);
+      expect(byStatus.groups[0].sumMs).toBe(60);
+      expectMs(byStatus.groups[0].p50Ms, 20, 1.5, 'UNSET p50Ms');
+      expect(points(byStatus.groups[0].series)).toEqual([[H10, 2, 0], [H11, 1, 0]]);
+      // The filter of a group gives back its count, and a list of statuses their sum.
+      for (const g of byStatus.groups) {
+        const only = await run({ statusCode: g.values[0] as 'OK' });
+        expect(rows(only), String(g.values[0])).toEqual([{ values: [], count: g.count }]);
+      }
+      expect(rows(await run({ statusCode: ['OK', 'UNSET'] }))).toEqual([{ values: [], count: 5 }]);
+      const two = await run({ groupBy: [{ field: 'service' }, { field: 'status' }], statusCode: ['UNSET', 'ERROR'] });
+      expect(rows(two)).toEqual([{ values: ['api', 'UNSET'], count: 3 }, { values: ['api', 'ERROR'], count: 1 }]);
     });
   });
 }

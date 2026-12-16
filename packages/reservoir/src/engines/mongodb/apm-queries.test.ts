@@ -432,8 +432,11 @@ function fakeDb(aggregateRows: Document[] = [], findRows: Document[] = []) {
     return c;
   };
   const collection = (col: string) => ({
-    find: vi.fn((filter: Document) => { calls.push({ col, op: 'find', args: [filter] }); return cursor(findRows, col); }),
-    countDocuments: vi.fn(async () => findRows.length),
+    find: vi.fn((filter: Document, options: Document) => { calls.push({ col, op: 'find', args: [filter, options] }); return cursor(findRows, col); }),
+    countDocuments: vi.fn(async (filter: Document, options: Document) => {
+      calls.push({ col, op: 'countDocuments', args: [filter, options] });
+      return findRows.length;
+    }),
     aggregate: vi.fn((pipeline: Document[], options: Document) => {
       calls.push({ col, op: 'aggregate', args: [pipeline, options] });
       return { toArray: async () => aggregateRows };
@@ -457,6 +460,8 @@ describe('MongoDBEngine span and trace queries', () => {
     expect(find.col).toBe('spans');
     expect((find.args[0] as Document).operation_name).toBe('POST /orders');
     expect(calls.find((c) => c.op === 'sort')!.args[0]).toEqual({ duration_ms: -1, span_id: 1 });
+    expect(find.args[1]).toMatchObject({ maxTimeMS: 30_000 });
+    expect(calls.find((c) => c.op === 'countDocuments')!.args[1]).toMatchObject({ maxTimeMS: 30_000 });
   });
 
   it('queryTraces without the block reads traces with the trace sort', async () => {

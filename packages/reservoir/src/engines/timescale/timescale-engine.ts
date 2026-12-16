@@ -208,8 +208,9 @@ export interface TimescaleEngineOptions {
   projectIdType?: 'text' | 'uuid';
   /**
    * Server-side time limit (statement_timeout, transaction local) of the span
-   * analytics reads run through runTimed. Default ANALYTICS_TIMEOUT_MS; 0
-   * disables it (the pool's own statement_timeout, if any, still applies).
+   * list, operation stats and span analytics reads run through withTimedClient.
+   * Default ANALYTICS_TIMEOUT_MS; 0 disables it, the statement_timeout of the
+   * pool included.
    */
   analyticsTimeoutMs?: number;
 }
@@ -828,19 +829,24 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
-   * Runs one read under the analytics time limit: a dedicated client, a
-   * transaction and a transaction local statement_timeout set with a bound
-   * parameter, so neither the pool default nor other queries are affected.
-   * A statement timeout rejects with QueryTimeoutError.
+   * Runs the reads of one call under the analytics time limit, one after the
+   * other on one pooled client: a call never holds more than one connection
+   * of a pool it shares with everything else. The limit is a transaction
+   * local statement_timeout set with a bound parameter, so it applies to each
+   * read on its own and neither the pool default nor other queries are
+   * affected; 0 lifts the limit of the pool as well. A statement timeout
+   * rejects with QueryTimeoutError.
    */
-  private async runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
+  private async withTimedClient<T>(
+    read: (run: (sql: string, params?: unknown[]) => Promise<pg.QueryResult>) => Promise<T>,
+  ): Promise<T> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     const client = await this.getPool().connect();
     let broken: Error | undefined;
     try {
       await client.query('BEGIN');
-      if (ms > 0) await client.query("SELECT set_config('statement_timeout', $1, true)", [String(Math.ceil(ms))]);
-      const result = await client.query(ctxComment() + sql, params as any[]);
+      await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
+      const result = await read((sql, params = []) => client.query(ctxComment() + sql, params as any[]));
       await client.query('COMMIT');
       return result;
     } catch (err) {
@@ -855,6 +861,11 @@ export class TimescaleEngine extends StorageEngine {
     } finally {
       client.release(broken);
     }
+  }
+
+  /** One read under the analytics time limit (withTimedClient). */
+  private runTimed(sql: string, params: unknown[]): Promise<pg.QueryResult> {
+    return this.withTimedClient((run) => run(sql, params));
   }
 
   private buildInsertQuery(logs: LogRecord[], returning = false): { query: string; values: unknown[] } {
@@ -1035,6 +1046,7 @@ export class TimescaleEngine extends StorageEngine {
     }
   }
 
+  /** Count then page on one client under the analytics time limit (withTimedClient). */
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
     const start = Date.now();
     const s = this.schema;
@@ -1049,23 +1061,21 @@ export class TimescaleEngine extends StorageEngine {
     // Sort keys come from an allowlist, never from the caller's string.
     const orderBy = spanOrderSql(params);
 
-    const countResult = await this.runQuery(
-      `SELECT COUNT(*)::int AS count FROM ${s}.spans ${where}`,
-      values,
-    );
-    const total = countResult.rows[0]?.count ?? 0;
-
-    const result = await this.runQuery(
-      `SELECT * FROM ${s}.spans ${where}
+    const { total, rows } = await this.withTimedClient(async (run) => {
+      const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.spans ${where}`, values);
+      const result = await run(
+        `SELECT * FROM ${s}.spans ${where}
        ${orderBy}
        LIMIT $${idx++} OFFSET $${idx++}`,
-      [...values, limit, offset],
-    );
+        [...values, limit, offset],
+      );
+      return { total: countResult.rows[0]?.count ?? 0, rows: result.rows };
+    });
 
     return {
-      spans: result.rows.map(mapRowToSpanRecord),
+      spans: rows.map(mapRowToSpanRecord),
       total,
-      hasMore: offset + result.rows.length < total,
+      hasMore: offset + rows.length < total,
       limit,
       offset,
       executionTimeMs: Date.now() - start,
@@ -1139,30 +1149,33 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
-   * Top groups and the group count run in parallel, then the percentiles
-   * (unless the top query needed them) and the series of those groups, each
-   * on its own client under the analytics time limit (runTimed); filters on
-   * `time`.
+   * Top groups, the group count, the percentiles of those groups (unless the
+   * top query needed them) and their series, in sequence on one client, each
+   * under the analytics time limit (withTimedClient); filters on `time`.
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
     const dimCount = normalized.groupBy.length;
-    const run = async (native: NativeQuery) => (await this.runTimed(native.query as string, native.parameters ?? [])).rows;
-    const { top, total, percentilesIncluded } = spanAggregateSql(this.schema, normalized);
-    const [topRows, totalRows] = await Promise.all([run(top), total ? run(total) : Promise.resolve(null)]);
-    const result = assembleSpanAggregate(topRows as SpanAggregateRow[], totalRows as { n: number }[] | null, dimCount);
-    if (result.groups.length === 0) return result;
+    return this.withTimedClient(async (query) => {
+      const run = async (native: NativeQuery) => (await query(native.query as string, native.parameters ?? [])).rows;
+      const { top, total, percentilesIncluded } = spanAggregateSql(this.schema, normalized);
+      const topRows = await run(top);
+      const totalRows = total ? await run(total) : null;
+      const result = assembleSpanAggregate(topRows as SpanAggregateRow[], totalRows as { n: number }[] | null, dimCount);
+      if (result.groups.length === 0) return result;
 
-    const values = result.groups.map((g) => g.values);
-    const { bucketSeconds } = normalized;
-    const [percentileRows, seriesRows] = await Promise.all([
-      percentilesIncluded ? null : run(spanAggregatePercentilesSql(this.schema, normalized, values)),
-      bucketSeconds === undefined ? null : run(spanAggregateSeriesSql(this.schema, { ...normalized, bucketSeconds }, values)),
-    ]);
-    let groups = result.groups;
-    if (percentileRows) groups = withSpanPercentiles(groups, percentileRows, dimCount);
-    if (seriesRows) groups = attachSpanSeries(groups, spanSeriesPoints(seriesRows, dimCount));
-    return { ...result, groups };
+      const values = result.groups.map((g) => g.values);
+      const { bucketSeconds } = normalized;
+      let groups = result.groups;
+      if (!percentilesIncluded) {
+        groups = withSpanPercentiles(groups, await run(spanAggregatePercentilesSql(this.schema, normalized, values)), dimCount);
+      }
+      if (bucketSeconds !== undefined) {
+        const seriesRows = await run(spanAggregateSeriesSql(this.schema, { ...normalized, bucketSeconds }, values));
+        groups = attachSpanSeries(groups, spanSeriesPoints(seriesRows, dimCount));
+      }
+      return { ...result, groups };
+    });
   }
 
   /** Heatmap cells under the analytics time limit (runTimed); filters on `time`. */
@@ -1348,26 +1361,29 @@ export class TimescaleEngine extends StorageEngine {
    * Per-operation stats over entry spans (S10, F3 contract). A non-empty
    * result of the default kinds proves entry spans exist; an empty one
    * means none are in scope, so the root spans answer instead. Explicit
-   * kinds never fall back.
+   * kinds never fall back. One client, each read under the analytics time
+   * limit (withTimedClient).
    */
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const normalized = normalizeOperationStatsParams(params);
     const p = { ...normalized, limit: normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT };
-    const run = async (mode: EntryMode) => {
-      const native = operationStatsSql(this.schema, p, mode);
-      const result = await this.runQuery(native.query as string, native.parameters);
-      return operationStatRows(result.rows as OperationStatRow[]);
-    };
-    if (normalized.kinds === 'all') return run('all');
-    const rows = await run('kinds');
-    if (rows.length > 0 || normalized.kinds !== undefined) return rows;
-    if (normalized.operationExact !== undefined) {
-      // The entry selection is decided on the scope, before the operation filter.
-      const probe = entryProbeSql(this.schema, p);
-      const found = await this.runQuery(probe.query as string, probe.parameters);
-      if (found.rows.length > 0) return rows;
-    }
-    return run('root');
+    return this.withTimedClient(async (query) => {
+      const run = async (mode: EntryMode) => {
+        const native = operationStatsSql(this.schema, p, mode);
+        const result = await query(native.query as string, native.parameters);
+        return operationStatRows(result.rows as OperationStatRow[]);
+      };
+      if (normalized.kinds === 'all') return run('all');
+      const rows = await run('kinds');
+      if (rows.length > 0 || normalized.kinds !== undefined) return rows;
+      if (normalized.operationExact !== undefined) {
+        // The entry selection is decided on the scope, before the operation filter.
+        const probe = entryProbeSql(this.schema, p);
+        const found = await query(probe.query as string, probe.parameters);
+        if (found.rows.length > 0) return rows;
+      }
+      return run('root');
+    });
   }
 
   /**

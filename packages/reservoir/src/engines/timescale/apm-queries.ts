@@ -96,7 +96,12 @@ export function buildSpanConditions(params: SpanQueryParams, startIdx: number): 
   if (params.operationName) out.conditions.push(`operation_name = ANY(${bind(asList(params.operationName))})`);
   if (params.operation !== undefined) out.conditions.push(`operation_name = ${bind(params.operation)}`);
   if (params.kind) out.conditions.push(`kind = ANY(${bind(asList(params.kind))})`);
-  if (params.statusCode) out.conditions.push(`status_code = ANY(${bind(asList(params.statusCode))})`);
+  if (params.statusCode) {
+    const statuses = asList(params.statusCode);
+    const listed = `status_code = ANY(${bind(statuses)})`;
+    // A span stored without a status is UNSET (as in its group).
+    out.conditions.push(statuses.includes('UNSET') ? `(${listed} OR status_code IS NULL)` : listed);
+  }
   // duration_ms is an integer column and a bound may be fractional: compare as float8.
   if (params.minDurationMs !== undefined) out.conditions.push(`duration_ms >= ${bind(params.minDurationMs)}::float8`);
   if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}::float8`);
@@ -108,12 +113,12 @@ export function buildSpanConditions(params: SpanQueryParams, startIdx: number): 
 // Span aggregate (span analytics 1.9)
 // ----------------------------------------------------------------------------
 
-/** Built-in group fields to their columns. */
+/** Built-in group fields to their SQL; a span stored without a status is UNSET (as in the status filter). */
 const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   service: 'service_name',
   operation: 'operation_name',
   kind: 'kind',
-  status: 'status_code',
+  status: "COALESCE(status_code, 'UNSET')",
 };
 
 const ERROR_COUNT_SQL = "COUNT(*) FILTER (WHERE status_code = 'ERROR')";

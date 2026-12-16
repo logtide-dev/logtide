@@ -4,6 +4,14 @@ import type { StorageConfig, LogRecord, SpanRecord, TraceRecord } from '../../co
 
 const mockQuery = vi.fn();
 const mockEnd = vi.fn();
+const mockRelease = vi.fn();
+/** A pooled client whose reads go to mockQuery; the transaction statements of the timed reads go to mockControl. */
+const mockControl = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [] }));
+const mockConnect = vi.fn(async () => ({
+  query: (sql: string, params?: unknown[]) =>
+    /^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql) ? mockControl(sql, params) : mockQuery(sql, params),
+  release: mockRelease,
+}));
 
 vi.mock('pg', () => {
   return {
@@ -12,6 +20,7 @@ vi.mock('pg', () => {
         return {
           query: mockQuery,
           end: mockEnd,
+          connect: mockConnect,
         };
       }),
     },
@@ -1093,6 +1102,22 @@ describe('TimescaleEngine', () => {
       expect(pageSql).toContain('ORDER BY start_time ASC, span_id ASC');
       expect(pageSql).not.toContain('DROP');
     });
+
+    it('count and page run on one connection under the time limit; a timeout is a QueryTimeoutError', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+      await engine.connect();
+      const scope = { projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-02') };
+      await engine.querySpans(scope);
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+      expect(mockRelease).toHaveBeenCalledTimes(1);
+      expect(mockControl.mock.calls[1]).toEqual(["SELECT set_config('statement_timeout', $1, true)", ['30000']]);
+
+      mockQuery.mockRejectedValueOnce(Object.assign(new Error('canceling statement'), { code: '57014' }));
+      await expect(engine.querySpans(scope)).rejects.toBeInstanceOf(QueryTimeoutError);
+      mockQuery.mockRejectedValueOnce(Object.assign(new Error('canceling statement'), { code: '57014' }));
+      await expect(engine.getOperationStats(scope)).rejects.toBeInstanceOf(QueryTimeoutError);
+    });
   });
 
   describe('getSpansByTraceId', () => {
@@ -1800,10 +1825,10 @@ describe('TimescaleEngine.runTimed', () => {
     for (const c of calls) expect(c.sql).not.toContain('1500');
   });
 
-  it('0 skips set_config', async () => {
+  it('0 lifts the statement_timeout of the pool too', async () => {
     const { runTimed, calls, release } = timedEngine({ analyticsTimeoutMs: 0 });
     await runTimed('SELECT 1', []);
-    expect(calls.some((c) => c.sql.includes('set_config'))).toBe(false);
+    expect(calls[1]).toEqual({ sql: "SELECT set_config('statement_timeout', $1, true)", params: ['0'] });
     expect(release).toHaveBeenCalledTimes(1);
   });
 
@@ -1842,9 +1867,14 @@ describe('TimescaleEngine.aggregateSpans', () => {
   function aggEngine() {
     const sqls: string[] = [];
     const release = vi.fn();
+    let running = 0;
+    let most = 0;
     const client = {
       query: vi.fn(async (sql: string) => {
         sqls.push(sql);
+        most = Math.max(most, ++running);
+        await Promise.resolve();
+        running--;
         if (sql.includes('AS n FROM')) return { rows: [{ n: 2 }], rowCount: 1 };
         if (!sql.includes('GROUP BY g0')) return { rows: [], rowCount: 0 };
         const p = sql.includes('percentile_cont') ? { p: [200, 480, 496] } : {};
@@ -1854,7 +1884,7 @@ describe('TimescaleEngine.aggregateSpans', () => {
       release,
     };
     const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
-    return { eng: new TimescaleEngine(config, { pool: pool as never }), pool, release, sqls };
+    return { eng: new TimescaleEngine(config, { pool: pool as never }), pool, release, sqls, maxRunning: () => most };
   }
   const params = { projectId: 'p', from: new Date(0), to: new Date(60_000), groupBy: [{ field: 'service' as const }], limit: 20 };
   const expected = {
@@ -1868,15 +1898,25 @@ describe('TimescaleEngine.aggregateSpans', () => {
     expect(await eng.aggregateSpans({ ...params, orderBy: 'count' })).toEqual(expected);
     expect(sqls.filter((s) => s.includes('percentile_cont'))).toHaveLength(1);
     expect(sqls.filter((s) => s.includes('percentile_cont'))[0]).toContain('(g0 = $');
-    expect(pool.connect).toHaveBeenCalledTimes(3);
-    expect(release).toHaveBeenCalledTimes(3);
-    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(3);
+    // One connection for the whole call; statement_timeout applies to each statement on its own.
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(1);
+    expect(sqls.filter((s) => s === 'BEGIN' || s === 'COMMIT')).toEqual(['BEGIN', 'COMMIT']);
     expect(pool.query).not.toHaveBeenCalled();
+  });
+
+  it('with a series: four queries, one after the other on one connection', async () => {
+    const { eng, pool, sqls, maxRunning } = aggEngine();
+    await eng.aggregateSpans({ ...params, orderBy: 'count', bucketSeconds: 60 });
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(sqls.filter((s) => s.includes('spans'))).toHaveLength(4);
+    expect(maxRunning()).toBe(1);
   });
 
   it('ordered by a percentile: no second pass', async () => {
     const { eng, pool } = aggEngine();
     expect(await eng.aggregateSpans({ ...params, orderBy: 'p95Ms' })).toEqual(expected);
-    expect(pool.connect).toHaveBeenCalledTimes(2);
+    expect(pool.connect).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,4 +1,4 @@
-﻿import { createClient, type ClickHouseClient, type DataFormat, type InsertParams } from '@clickhouse/client';
+﻿import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type InsertParams } from '@clickhouse/client';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
@@ -147,13 +147,18 @@ import {
 import {
   assembleLatencyHistogram,
   assembleOperationStats,
+  CLICKHOUSE_GROUP_BY_SPILL_BYTES,
+  SPAN_TWO_PHASE_MAX_LIMIT,
   buildSpanConditions,
+  orderSpanRows,
+  spanPageKeysSql,
+  spanPageSql,
+  spanRowsSql,
   buildTraceConditions,
   entryProbeSql,
   latencyHistogramSql,
   normalizeEntryParams,
   operationStatsSql,
-  spanOrderSql,
   spanTimeseriesSql,
   spanAggregateSql,
   spanAggregateSeriesSql,
@@ -1374,6 +1379,12 @@ export class ClickHouseEngine extends StorageEngine {
     }, 'upsert-traces');
   }
 
+  /**
+   * Count, then the page in two phases (spanPageKeysSql, spanRowsSql), so the
+   * heavy columns are not read for every matching span; a page above
+   * SPAN_TWO_PHASE_MAX_LIMIT is one read. Each read is under the analytics
+   * time limit (runNativeTimed).
+   */
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
     const start = Date.now();
     const limit = params.limit ?? 50;
@@ -1381,42 +1392,45 @@ export class ClickHouseEngine extends StorageEngine {
 
     const queryParams: Record<string, unknown> = {};
     const where = `WHERE ${buildSpanConditions(params, queryParams).join(' AND ')}`;
+    const [count] = await this.runNativeTimed(
+      { query: `SELECT count() AS count FROM spans ${where}`, parameters: [queryParams] },
+      'span-count',
+    );
+    const total = Number(count?.count ?? 0);
 
-    const countResult = await this.runQuery({
-      query: `SELECT count() AS count FROM spans ${where}`,
-      query_params: queryParams,
-      format: 'JSONEachRow',
-    });
-    const total = Number((await countResult.json<{ count: string }>())[0]?.count ?? 0);
-
-    const resultSet = await this.runQuery({
-      query: `SELECT * FROM spans ${where} ${spanOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
-      query_params: { ...queryParams, p_limit: limit, p_offset: offset },
-      format: 'JSONEachRow',
-    });
-    const rows = await resultSet.json<Record<string, unknown>>();
+    let returned = 0;
+    let rows: Record<string, unknown>[] = [];
+    if (limit > SPAN_TWO_PHASE_MAX_LIMIT) {
+      rows = await this.runNativeTimed(spanPageSql(params, limit, offset), 'span-page');
+      returned = rows.length;
+    } else if (limit > 0) {
+      const keys = await this.runNativeTimed(spanPageKeysSql(params, limit, offset), 'span-page-keys');
+      returned = keys.length;
+      if (keys.length > 0) rows = orderSpanRows(params, keys, await this.runNativeTimed(spanRowsSql(params, keys), 'span-page-rows'));
+    }
 
     return {
       spans: rows.map(mapClickHouseRowToSpanRecord),
       total,
-      hasMore: offset + rows.length < total,
+      hasMore: offset + returned < total,
       limit,
       offset,
       executionTimeMs: Date.now() - start,
     };
   }
 
+  /** Each read is under the analytics time limit (runNativeTimed). */
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const scope = normalizeEntryParams(params);
-    if (scope.allKinds) return assembleOperationStats(await this.runNative(operationStatsSql(scope, 'all'), 'operation-stats'));
-    let rows = await this.runNative(operationStatsSql(scope, 'kinds'), 'operation-stats');
+    if (scope.allKinds) return assembleOperationStats(await this.runNativeTimed(operationStatsSql(scope, 'all'), 'operation-stats'));
+    let rows = await this.runNativeTimed(operationStatsSql(scope, 'kinds'), 'operation-stats');
     // No row means no span of the entry kinds in scope: fall back to the
     // root spans unless the kinds were explicit (Wave D ruling C1).
     if (rows.length === 0 && !scope.kindsExplicit) {
       // An operation filter does not change which spans are the entry spans:
       // entry spans in scope with none for this operation is an empty answer.
-      if (scope.operationExact !== undefined && (await this.hasRows(entryProbeSql(scope)))) return [];
-      rows = await this.runNative(operationStatsSql(scope, 'root'), 'operation-stats');
+      if (scope.operationExact !== undefined && (await this.runNativeTimed(entryProbeSql(scope), 'probe')).length > 0) return [];
+      rows = await this.runNativeTimed(operationStatsSql(scope, 'root'), 'operation-stats');
     }
     return assembleOperationStats(rows);
   }
@@ -1445,9 +1459,13 @@ export class ClickHouseEngine extends StorageEngine {
   /**
    * runNative under the analytics time limit (max_execution_time), on the
    * client that outwaits it; a timeout of either rejects with
-   * QueryTimeoutError.
+   * QueryTimeoutError. `settings` adds query settings.
    */
-  private async runNativeTimed(native: NativeQuery, op: string): Promise<Record<string, unknown>[]> {
+  private async runNativeTimed(
+    native: NativeQuery,
+    op: string,
+    settings?: ClickHouseSettings,
+  ): Promise<Record<string, unknown>[]> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     try {
       const resultSet = await this.runQuery(
@@ -1456,6 +1474,7 @@ export class ClickHouseEngine extends StorageEngine {
           query_params: (native.parameters as Record<string, unknown>[])[0],
           format: 'JSONEachRow',
           ...this.analyticsSettings(),
+          ...(settings ? { clickhouse_settings: { ...this.analyticsSettings().clickhouse_settings, ...settings } } : {}),
         },
         op,
         this.getAnalyticsClient(),
@@ -1527,19 +1546,23 @@ export class ClickHouseEngine extends StorageEngine {
     };
   }
 
-  /** Top groups and the group count in parallel, both under the analytics time limit (runNativeTimed). */
+  /**
+   * Top groups and the group count in parallel, then the series, each under
+   * the analytics time limit (runNativeTimed) and free to spill to disk.
+   */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
     const { top, total } = spanAggregateSql(normalized);
+    const spill = { max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) };
     const [topRows, totalRows] = await Promise.all([
-      this.runNativeTimed(top, 'span-aggregate'),
-      total ? this.runNativeTimed(total, 'span-aggregate-total') : Promise.resolve(null),
+      this.runNativeTimed(top, 'span-aggregate', spill),
+      total ? this.runNativeTimed(total, 'span-aggregate-total', spill) : Promise.resolve(null),
     ]);
     const result = assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length);
     if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
     // Only the top groups get a series: one query restricted to their values.
     const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values));
-    const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series');
+    const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series', spill);
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length)) };
   }
 

@@ -115,8 +115,11 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
     queryParams.p_kind = asList(params.kind);
   }
   if (params.statusCode) {
-    conditions.push('status_code IN {p_sc:Array(String)}');
-    queryParams.p_sc = asList(params.statusCode);
+    const statuses = asList(params.statusCode);
+    const listed = 'status_code IN {p_sc:Array(String)}';
+    // A span stored without a status is UNSET (as in its group).
+    conditions.push(statuses.includes('UNSET') ? `(${listed} OR status_code IS NULL)` : listed);
+    queryParams.p_sc = statuses;
   }
   // duration_ms is an integer column and a bound may be fractional: Float64 parameters.
   if (params.minDurationMs !== undefined) {
@@ -135,14 +138,23 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
 // Span aggregate (span analytics 1.9)
 // ----------------------------------------------------------------------------
 
+/**
+ * Memory from which a grouped span read spills to disk: grouping by an
+ * attribute with a value per span (a request id) keeps a quantile state per
+ * group and would otherwise end at the server memory limit. Far above what a
+ * group-by with a readable number of groups uses.
+ */
+export const CLICKHOUSE_GROUP_BY_SPILL_BYTES = 500_000_000;
+
 /** `quantiles` is exact up to this many values per group and samples above. */
 export const CLICKHOUSE_EXACT_QUANTILE_MAX = 8192;
 
+/** Built-in group fields to their SQL; a span stored without a status is UNSET (as in the status filter). */
 const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
   service: 'service_name',
   operation: 'operation_name',
   kind: 'kind',
-  status: 'status_code',
+  status: "ifNull(status_code, 'UNSET')",
 };
 
 /** Start of the `p_bms` bucket holding `time`, in epoch milliseconds; the modulo is never negative, so it floors before 1970 too. */
@@ -373,9 +385,99 @@ const SPAN_SORT_COLUMNS: ReadonlyMap<string, string> = new Map([
 
 /** Span ORDER BY: allowlisted column (default start_time), default ascending, span_id tie-break. */
 export function spanOrderSql(params: Pick<SpanQueryParams, 'sortBy' | 'sortOrder'>): string {
-  const column = SPAN_SORT_COLUMNS.get(params.sortBy ?? '') ?? 'start_time';
   const direction = String(params.sortOrder ?? '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
-  return `ORDER BY ${column} ${direction}, span_id ASC`;
+  return `ORDER BY ${spanSortColumn(params)} ${direction}, span_id ASC`;
+}
+
+function spanSortColumn(params: Pick<SpanQueryParams, 'sortBy'>): string {
+  return SPAN_SORT_COLUMNS.get(params.sortBy ?? '') ?? 'start_time';
+}
+
+// The span list in two phases. A single `SELECT *` sorted with LIMIT reads
+// attributes, events and links of every matching span (no lazy
+// materialization before ClickHouse 25), on a table ordered by trace id.
+
+/**
+ * Largest page read in two phases. Reading a row by key costs a whole granule
+ * and the spans of a page are spread over the table, so a large page (the
+ * batches of the storage migration) is cheaper in one read (spanPageSql). The
+ * keys also travel in the request URL, which the server caps at 1 MiB.
+ */
+export const SPAN_TWO_PHASE_MAX_LIMIT = 500;
+
+/** A whole page of querySpans in one read, for pages above SPAN_TWO_PHASE_MAX_LIMIT. */
+export function spanPageSql(params: SpanQueryParams, limit: number, offset: number): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  return {
+    query: `SELECT * FROM spans WHERE ${where} ${spanOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
+    parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
+  };
+}
+
+/** First phase of querySpans: the key and sort column of the spans of one page, in page order. */
+export function spanPageKeysSql(params: SpanQueryParams, limit: number, offset: number): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  return {
+    query:
+      `SELECT project_id, trace_id, time, span_id, ${spanSortColumn(params)} FROM spans WHERE ${where}` +
+      ` ${spanOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
+    parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
+  };
+}
+
+/**
+ * Second phase: the whole rows of `keys` (spanPageKeysSql rows), found through
+ * the primary key (project_id, trace_id, time). The span conditions apply
+ * again, for a span sent twice with different content.
+ */
+export function spanRowsSql(params: SpanQueryParams, keys: Record<string, unknown>[]): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  queryParams.p_kpid = keys.map((k) => k.project_id);
+  queryParams.p_ktid = keys.map((k) => k.trace_id);
+  queryParams.p_ktime = keys.map((k) => k.time);
+  queryParams.p_kspan = keys.map((k) => k.span_id);
+  return {
+    query:
+      'SELECT * FROM spans PREWHERE (project_id, trace_id, time, span_id) IN' +
+      ' arrayZip({p_kpid:Array(String)}, {p_ktid:Array(String)}, {p_ktime:Array(DateTime64(3))}, {p_kspan:Array(String)})' +
+      ` WHERE ${where} ${spanOrderSql(params)}`,
+    parameters: [queryParams],
+  };
+}
+
+/**
+ * `rows` (spanRowsSql) in the order of `keys`, one row per key: a span sent
+ * twice has two rows with one key and is listed as often as the page has it.
+ * A row deleted between the two phases is left out.
+ */
+export function orderSpanRows(
+  params: SpanQueryParams,
+  keys: Record<string, unknown>[],
+  rows: Record<string, unknown>[],
+): Record<string, unknown>[] {
+  const column = spanSortColumn(params);
+  const keyOf = (r: Record<string, unknown>) => JSON.stringify([r.project_id, r.trace_id, r.time, r.span_id, r[column]]);
+  const byKey = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const same = byKey.get(key);
+    if (same) same.push(row);
+    else byKey.set(key, [row]);
+  }
+  const taken = new Map<string, number>();
+  const out: Record<string, unknown>[] = [];
+  for (const k of keys) {
+    const key = keyOf(k);
+    const n = taken.get(key) ?? 0;
+    const row = byKey.get(key)?.[n];
+    if (!row) continue;
+    taken.set(key, n + 1);
+    out.push(row);
+  }
+  return out;
 }
 
 function hasSpanMatch(params: TraceQueryParams): boolean {

@@ -14,6 +14,7 @@ const project = (n: number): string => `00000000-0000-4000-8000-0000000f${String
 
 const P1 = project(1);
 const P2 = project(2);
+const P3 = project(3);
 
 /** The six duration spans sit at BASE + 0..5 s; `time-only` has its `time` one hour later and its start a day before that. */
 const RANGE = { from: at(0), to: at(5_000) };
@@ -53,6 +54,12 @@ const SPANS: SpanRecord[] = [
     endTime: at(TIME_ONLY_AT - DAY + 70),
   },
   span(P2, 'p2-100', 2_500, 100),
+  // Statuses: two spans are stored without one.
+  span(P3, 'st-ok', 0, 10, { statusCode: 'OK' }),
+  span(P3, 'st-error', 1_000, 10, { statusCode: 'ERROR' }),
+  span(P3, 'st-unset', 2_000, 10, { statusCode: 'UNSET' }),
+  span(P3, 'st-none-a', 3_000, 10, { statusCode: undefined }),
+  span(P3, 'st-none-b', 4_000, 10, { statusCode: undefined }),
 ];
 
 const sorted = (ids: string[]): string[] => [...ids].sort();
@@ -138,6 +145,41 @@ export function describeSpanFiltersConformance(ctx: ConformanceContext): void {
     it('SF09 fractional bounds compare with the integer durations', async () => {
       expect(await ids({ minDurationMs: 99.5, maxDurationMs: 100.5 })).toEqual(sorted(['d100a', 'd100b']));
       expect(await ids({ minDurationMs: 100.5 })).toEqual(sorted(['d300', 'd2000']));
+    });
+
+    it('SF10 statusCode keeps exactly the statuses asked; a span without a status is UNSET', async () => {
+      const unset = ['st-unset', 'st-none-a', 'st-none-b'];
+      expect(await ids({ projectId: P3, statusCode: 'OK' })).toEqual(['st-ok']);
+      expect(await ids({ projectId: P3, statusCode: 'ERROR' })).toEqual(['st-error']);
+      expect(await ids({ projectId: P3, statusCode: 'UNSET' })).toEqual(sorted(unset));
+      expect(await ids({ projectId: P3, statusCode: ['OK', 'ERROR'] })).toEqual(sorted(['st-ok', 'st-error']));
+      expect(await ids({ projectId: P3, statusCode: ['UNSET', 'OK'] })).toEqual(sorted(['st-ok', ...unset]));
+      expect(await ids({ projectId: P3, statusCode: ['OK', 'ERROR', 'UNSET'] })).toEqual(sorted(['st-ok', 'st-error', ...unset]));
+      // ANDed with the other filters, not widened by the missing status.
+      expect(await ids({ projectId: P3, statusCode: 'UNSET', minDurationMs: 11 })).toEqual([]);
+      expect(await ids({ projectId: P1, statusCode: 'UNSET' })).toEqual([]);
+    });
+
+    it('SF11 limit 0 counts without returning spans', async () => {
+      await seed();
+      const r = await ctx.subject().querySpans({ projectId: P3, ...RANGE, limit: 0 });
+      expect(r.spans).toEqual([]);
+      expect(r.total).toBe(5);
+    });
+
+    it('SF12 pages of every sort add up to the whole list, in order', async () => {
+      await seed();
+      for (const sortBy of ['start_time', 'end_time', 'duration', 'service_name', 'operation_name'] as const) {
+        for (const sortOrder of ['asc', 'desc'] as const) {
+          const read = (limit: number, offset: number) =>
+            ctx.subject().querySpans({ projectId: [P1, P2], ...RANGE, sortBy, sortOrder, limit, offset });
+          const whole = (await read(100, 0)).spans.map((s) => s.spanId);
+          const paged: string[] = [];
+          for (let offset = 0; offset < whole.length; offset += 3) paged.push(...(await read(3, offset)).spans.map((s) => s.spanId));
+          expect(whole).toHaveLength(7);
+          expect(paged, `${sortBy} ${sortOrder}`).toEqual(whole);
+        }
+      }
     });
   });
 }

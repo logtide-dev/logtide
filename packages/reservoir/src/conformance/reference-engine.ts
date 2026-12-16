@@ -213,7 +213,7 @@ function spanGroupValue(span: SpanRecord, dim: SpanGroupDimension): string | nul
       case 'service': return span.serviceName;
       case 'operation': return span.operationName;
       case 'kind': return span.kind ?? null;
-      case 'status': return span.statusCode ?? null;
+      case 'status': return span.statusCode ?? 'UNSET';
     }
   }
   const key = dim.attribute;
@@ -725,7 +725,7 @@ export class ReferenceEngine {
       && (!services || services.includes(s.serviceName))
       && (!operations || operations.includes(s.operationName))
       && (!kinds || (s.kind !== undefined && kinds.includes(s.kind)))
-      && (!statuses || (s.statusCode !== undefined && statuses.includes(s.statusCode)))
+      && (!statuses || statuses.includes(s.statusCode ?? 'UNSET'))
       && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
       && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
       && spanFiltersMatch(s, params.attributeFilters));

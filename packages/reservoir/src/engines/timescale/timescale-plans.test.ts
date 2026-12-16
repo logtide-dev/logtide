@@ -146,6 +146,17 @@ class PlanHarness {
         recorded.push({ sql, params: params ?? [] });
         return pool.query(sql, params as unknown[]);
       },
+      // The timed reads run on their own client, inside a transaction.
+      connect: async () => {
+        const client = await pool.connect();
+        return {
+          query: (sql: string, params?: unknown[]) => {
+            if (!/^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql)) recorded.push({ sql, params: params ?? [] });
+            return client.query(sql, params as unknown[]);
+          },
+          release: (err?: Error) => client.release(err),
+        };
+      },
     } as unknown as pg.Pool;
     this.engine = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool: recordingPool, skipInitialize: true });
   }

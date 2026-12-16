@@ -3,6 +3,9 @@
 // when the HTTP client gives up before the server answers. Skipped when the
 // engine is not running, unless RESERVOIR_CONFORMANCE_REQUIRED is set.
 
+import { createClient } from '@clickhouse/client';
+import { MongoClient } from 'mongodb';
+import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget } from '../conformance/targets.js';
 import { QueryTimeoutError } from '../core/errors.js';
@@ -37,7 +40,107 @@ function expectTimeout({ err, ms }: { err: unknown; ms: number }, limitMs: numbe
   expect(ms).toBeLessThan(withinMs);
 }
 
+const SCOPE = { projectId: 'p', from: new Date('2026-01-01T00:00:00Z'), to: new Date('2026-01-02T00:00:00Z') };
+const LIVE_NAMESPACE = 'logtide_query_timeout_live';
+
+/** The span list and the operation stats both stop at the limit. */
+async function expectSpanReadsTimeOut(engine: TimescaleEngine | ClickHouseEngine | MongoDBEngine, limitMs: number): Promise<void> {
+  expectTimeout(await timeoutOf(() => engine.querySpans({ ...SCOPE, limit: 50 })), limitMs, 10_000);
+  expectTimeout(await timeoutOf(() => engine.getOperationStats({ ...SCOPE, kinds: 'all' })), limitMs, 10_000);
+}
+
+// `spans` is a view that takes minutes to read, in a namespace of its own.
+describe('the span list and the operation stats stop at the limit', () => {
+  it('timescale', async ({ skip }) => {
+    const config = { ...(await target('timescale', skip)), schema: LIVE_NAMESPACE };
+    const admin = new pg.Client({ host: config.host, port: config.port, database: config.database, user: config.username, password: config.password });
+    await admin.connect();
+    const engine = new TimescaleEngine({ ...config, poolSize: 1 }, { skipInitialize: true, analyticsTimeoutMs: 300 });
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS ${LIVE_NAMESPACE} CASCADE`);
+      await admin.query(`CREATE SCHEMA ${LIVE_NAMESPACE}`);
+      await admin.query(
+        `CREATE VIEW ${LIVE_NAMESPACE}.spans AS SELECT '2026-01-01T10:00:00Z'::timestamptz AS time, 'p'::text AS project_id, 's'::text AS span_id,
+           't'::text AS trace_id, 'a'::text AS service_name, 'o'::text AS operation_name, '2026-01-01T10:00:00Z'::timestamptz AS start_time,
+           1 AS duration_ms, 'SERVER'::text AS kind, 'OK'::text AS status_code FROM pg_sleep(60)`,
+      );
+      await engine.connect();
+      await expectSpanReadsTimeOut(engine, 300);
+    } finally {
+      await engine.disconnect();
+      await admin.query(`DROP SCHEMA IF EXISTS ${LIVE_NAMESPACE} CASCADE`);
+      await admin.end();
+    }
+  }, 40_000);
+
+  it('clickhouse', async ({ skip }) => {
+    const config = await target('clickhouse', skip);
+    const admin = createClient({ url: `http://${config.host}:${config.port}`, username: config.username, password: config.password });
+    const engine = new ClickHouseEngine({ ...config, database: LIVE_NAMESPACE }, { skipInitialize: true, analyticsTimeoutMs: 1000 });
+    try {
+      await admin.command({ query: `DROP DATABASE IF EXISTS ${LIVE_NAMESPACE}` });
+      await admin.command({ query: `CREATE DATABASE ${LIVE_NAMESPACE}` });
+      await admin.command({
+        query: `CREATE VIEW ${LIVE_NAMESPACE}.spans AS SELECT fromUnixTimestamp64Milli(toInt64(1767261600000 + number % 1000)) AS time, 'p' AS project_id,
+          toString(cityHash64(number)) AS span_id, 't' AS trace_id, 'a' AS service_name, 'o' AS operation_name, time AS start_time,
+          toUInt32(number % 500) AS duration_ms, 'SERVER' AS kind, 'OK' AS status_code FROM numbers(100000000000)`,
+      });
+      await engine.connect();
+      await expectSpanReadsTimeOut(engine, 1000);
+    } finally {
+      await engine.disconnect();
+      await admin.command({ query: `DROP DATABASE IF EXISTS ${LIVE_NAMESPACE}` });
+      await admin.close();
+    }
+  }, 40_000);
+
+  it('mongodb', async ({ skip }) => {
+    const config = await target('mongodb', skip);
+    const auth = config.username ? `${encodeURIComponent(config.username)}:${encodeURIComponent(config.password)}@` : '';
+    const admin = new MongoClient(`mongodb://${auth}${config.host}:${config.port}`);
+    const engine = new MongoDBEngine({ ...config, database: LIVE_NAMESPACE }, { skipInitialize: true, analyticsTimeoutMs: 300 });
+    try {
+      await admin.connect();
+      const db = admin.db(LIVE_NAMESPACE);
+      await db.dropDatabase();
+      const numbers = { $range: [0, 100_000] };
+      const time = new Date('2026-01-01T10:00:00Z');
+      await db.collection('one').insertOne({
+        time, start_time: time, project_id: 'p', trace_id: 't', service_name: 'a', operation_name: 'o', kind: 'SERVER', status_code: 'OK', duration_ms: 1,
+      });
+      await db.createCollection('spans', {
+        viewOn: 'one',
+        pipeline: [{ $set: { a: numbers } }, { $unwind: '$a' }, { $set: { b: numbers } }, { $unwind: '$b' }, { $set: { span_id: { $toString: '$b' } } }],
+      });
+      await engine.connect();
+      await expectSpanReadsTimeOut(engine, 300);
+    } finally {
+      await engine.disconnect();
+      await admin.db(LIVE_NAMESPACE).dropDatabase();
+      await admin.close();
+    }
+  }, 40_000);
+});
+
 describe('real query timeouts', () => {
+  it('timescale: a limit of 0 lifts the statement_timeout of the pool', async ({ skip }) => {
+    const config = await target('timescale', skip);
+    const pool = new pg.Pool({
+      host: config.host, port: config.port, database: config.database, user: config.username, password: config.password, max: 1, statement_timeout: 200,
+    });
+    const engine = new TimescaleEngine(config, { pool, skipInitialize: true, analyticsTimeoutMs: 0 });
+    await engine.connect();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      expect((await (engine as any).runTimed('SELECT 1 AS ok FROM pg_sleep(0.6)', [])).rows).toEqual([{ ok: 1 }]);
+      // Only inside the transaction: the pool keeps its own limit.
+      expect((await pool.query('SHOW statement_timeout')).rows).toEqual([{ statement_timeout: '200ms' }]);
+    } finally {
+      await engine.disconnect();
+      await pool.end();
+    }
+  }, 30_000);
+
   it('timescale: statement_timeout, and the pooled client is usable again', async ({ skip }) => {
     const config = await target('timescale', skip);
     const engine = new TimescaleEngine({ ...config, poolSize: 1 }, { skipInitialize: true, analyticsTimeoutMs: 200 });

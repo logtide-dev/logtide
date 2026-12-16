@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { ClickHouseClient } from '@clickhouse/client';
 import {
+  CLICKHOUSE_GROUP_BY_SPILL_BYTES,
+  SPAN_TWO_PHASE_MAX_LIMIT,
   assembleLatencyHistogram,
   assembleSpanAggregate,
   buildSpanConditions,
@@ -237,7 +239,14 @@ describe('clickhouse span conditions', () => {
     expect(spanOrderSql({ ...spanBase, sortBy: 'constructor' as never })).toBe('ORDER BY start_time ASC, span_id ASC');
   });
 
-  it('querySpans count and page share the WHERE and the page is parametrized', async () => {
+  const key = (span_id: string, duration_ms = 5) =>
+    ({ project_id: 'p1', trace_id: 't1', time: '2026-01-01 10:00:00.123', start_time: '2026-01-01 10:00:00.123', span_id, duration_ms });
+  const fullRow = (span_id: string, duration_ms = 5) => ({
+    ...key(span_id, duration_ms), service_name: 'api', operation_name: 'GET /a',
+    end_time: '2026-01-01 10:00:00.128', attributes: '{"k":"v"}',
+  });
+
+  it('querySpans count and keys share the WHERE and the keys are parametrized', async () => {
     const { engine, calls } = stubEngine([[{ count: '0' }], []]);
     await engine.querySpans({ ...spanBase, operationName: 'GET /a', attributeFilters: [eq('http.method', 'GET')], limit: 5, offset: 10 });
     const [count, page] = calls();
@@ -245,6 +254,49 @@ describe('clickhouse span conditions', () => {
     expect(whereOf(page.query)).toBe(whereOf(count.query));
     expect(page.query).toContain('ORDER BY start_time ASC, span_id ASC LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}');
     expect(page.query_params).toMatchObject({ p_ops: ['GET /a'], p_limit: 5, p_offset: 10 });
+    // No key on the page: no row is read.
+    expect(calls()).toHaveLength(2);
+  });
+
+  it('querySpans picks the page from light columns, then reads whole rows by key, under the time limit', async () => {
+    const { engine, query, calls } = stubEngine([[{ count: '9' }], [key('b', 9), key('a')], [fullRow('b', 9), fullRow('a')]]);
+    const result = await engine.querySpans({ ...spanBase, sortBy: 'duration', sortOrder: 'desc', limit: 2 });
+    const [, keys, rows] = calls();
+    expect(keys.query).toMatch(/^SELECT project_id, trace_id, time, span_id, duration_ms FROM spans WHERE /);
+    expect(keys.query).not.toContain('attributes');
+    expect(rows.query).toMatch(/^SELECT \* FROM spans PREWHERE \(project_id, trace_id, time, span_id\) IN /);
+    expect(rows.query).toContain('ORDER BY duration_ms DESC, span_id ASC');
+    expect(rows.query).not.toContain("'a'");
+    expect(rows.query_params).toMatchObject({ p_kspan: ['b', 'a'], p_pids: ['p1'] });
+    expect(result.spans.map((s) => [s.spanId, s.durationMs, s.attributes])).toEqual([['b', 9, { k: 'v' }], ['a', 5, { k: 'v' }]]);
+    expect(result).toMatchObject({ total: 9, hasMore: true });
+    for (const [args] of query.mock.calls) expect(args).toMatchObject({ clickhouse_settings: { max_execution_time: 30 } });
+  });
+
+  it('querySpans reads a large page (a migration batch) in one go', async () => {
+    const { engine, calls } = stubEngine([[{ count: '2' }], [fullRow('a'), fullRow('b')]]);
+    const result = await engine.querySpans({ ...spanBase, limit: SPAN_TWO_PHASE_MAX_LIMIT + 1, offset: 10 });
+    expect(result.spans.map((s) => s.spanId)).toEqual(['a', 'b']);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1].query).toMatch(/^SELECT \* FROM spans WHERE .* ORDER BY start_time ASC, span_id ASC LIMIT \{p_limit:UInt32\} OFFSET \{p_offset:UInt32\}$/);
+    expect(calls()[1].query_params).toMatchObject({ p_limit: SPAN_TWO_PHASE_MAX_LIMIT + 1, p_offset: 10 });
+  });
+
+  it('querySpans with limit 0 only counts', async () => {
+    const { engine, calls } = stubEngine([[{ count: '7' }]]);
+    expect(await engine.querySpans({ ...spanBase, limit: 0 })).toMatchObject({ spans: [], total: 7, hasMore: true });
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('aggregateSpans lets every grouped read spill to disk, under the time limit', async () => {
+    const { engine, query } = stubEngine([[{ g0: 'x', n: '1', error_count: '0', avg_ms: 1, sum_ms: '1', p: [1, 1, 1] }], [{ n: '1' }], []]);
+    await engine.aggregateSpans({ projectId: 'p1', from, to, groupBy: [{ attribute: 'req.id' }], bucketSeconds: 60 });
+    expect(query.mock.calls).toHaveLength(3);
+    for (const [args] of query.mock.calls) {
+      expect(args).toMatchObject({
+        clickhouse_settings: { max_execution_time: 30, max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) },
+      });
+    }
   });
 });
 

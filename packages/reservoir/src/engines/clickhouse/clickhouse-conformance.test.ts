@@ -367,6 +367,31 @@ describe('clickhouse apm specifics: span and trace filters', () => {
     expect(result.spans.map((s) => s.spanId)).toEqual(['c305000000000b01', 'c305000000000a02', 'c305000000000b02']);
     expect(result.total).toBe(3);
   });
+
+  it('a span sent twice (same key) is listed twice and never pushes another span off its page', async () => {
+    const projectId = '00000000-0000-4000-8000-0000c3059001';
+    const base = Date.UTC(2026, 0, 14, 10, 0, 0);
+    const sent = ['a', 'b', 'b', 'c', 'd'].map((spanId, i) => ({
+      time: new Date(base + spanId.charCodeAt(0)), spanId, traceId: 'dup', projectId, serviceName: 'api', operationName: 'op',
+      startTime: new Date(base + spanId.charCodeAt(0)), endTime: new Date(base + 1000), durationMs: 5, attributes: { n: i, id: spanId },
+    }));
+    expect((await subject().ingestSpans(sent)).failed).toBe(0);
+    const read = (limit: number, offset: number) =>
+      subject().querySpans({ projectId, from: new Date(base), to: new Date(base + 1000), limit, offset });
+    for (const size of [1, 2, 3, 5]) {
+      const ids: string[] = [];
+      for (let offset = 0; offset < 5; offset += size) {
+        const page = await read(size, offset);
+        expect(page.total).toBe(5);
+        expect(page.hasMore).toBe(offset + size < 5);
+        for (const s of page.spans) expect(s.attributes?.id).toBe(s.spanId);
+        ids.push(...page.spans.map((s) => s.spanId));
+      }
+      expect(ids, `pages of ${size}`).toEqual(['a', 'b', 'b', 'c', 'd']);
+    }
+    expect((await read(1000, 0)).spans.map((s) => s.spanId)).toEqual(['a', 'b', 'b', 'c', 'd']);
+    expect((await read(5, 0)).spans.map((s) => s.attributes?.n).sort()).toEqual([0, 1, 2, 3, 4]);
+  });
 });
 
 describe('clickhouse apm specifics: entry spans', () => {

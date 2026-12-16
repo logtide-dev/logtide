@@ -370,6 +370,7 @@ export interface SpanQueryParams {
   /** Single-value alias of `operationName`; the client maps it (both set and different is an error). */
   operation?: string;
   kind?: SpanKind | SpanKind[];
+  /** Exactly these statuses; a span stored without a status is `UNSET`. */
   statusCode?: SpanStatusCode | SpanStatusCode[];
   /**
    * Filters over span `attributes`, with the metadata filter semantics of
@@ -403,7 +404,11 @@ export type SpanFilterParams = Pick<
   'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs'
 > & { projectId: string | string[]; from: Date; to: Date };
 
-/** Built-in span fields aggregateSpans can group by (`service_name`, `operation_name`, `kind`, `status_code`). */
+/**
+ * Built-in span fields aggregateSpans can group by (`service_name`,
+ * `operation_name`, `kind`, `status_code`). A span stored without a status is
+ * in the group `UNSET`, as in the `statusCode` filter.
+ */
 export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
 
 /**

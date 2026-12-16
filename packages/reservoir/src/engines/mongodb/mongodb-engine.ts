@@ -996,6 +996,7 @@ export class MongoDBEngine extends StorageEngine {
     await this.tracesCol().bulkWrite(ops, { ordered: true });
   }
 
+  /** Page and count in parallel, both under the analytics time limit (maxTimeMS). */
   async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
     const start = Date.now();
     const col = this.spansCol();
@@ -1004,14 +1005,17 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter = buildSpanFilter(params);
 
-    const [docs, total] = await Promise.all([
-      col.find(filter, { ...ctxOpts(), projection: { _id: 0 } })
-        .sort(spanSort(params))
-        .skip(offset)
-        .limit(limit)
-        .toArray(),
-      col.countDocuments(filter, { ...ctxOpts() }),
-    ]);
+    const [docs, total] = await this.runTimed(() => Promise.all([
+      // limit(0) is no limit for MongoDB.
+      limit > 0
+        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: { _id: 0 } })
+          .sort(spanSort(params))
+          .skip(offset)
+          .limit(limit)
+          .toArray()
+        : [],
+      col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
+    ]));
 
     return {
       spans: docs.map(mapDocToSpanRecord),
@@ -1374,15 +1378,17 @@ export class MongoDBEngine extends StorageEngine {
     return { deleted: result.deletedCount, executionTimeMs: Date.now() - start };
   }
 
+  /** Each read is under the analytics time limit (maxTimeMS). */
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     // Same validation as the client (range, kinds, limit clamp).
     const normalized = normalizeOperationStatsParams(params);
     const limit = normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT;
     const strategy = await this.percentileStrategy();
     const run = async (mode: EntryMode): Promise<OperationStat[]> => {
-      const rows = await this.spansCol()
-        .aggregate(operationStatsPipeline({ ...normalized, limit }, mode, strategy), { ...ctxOpts(), allowDiskUse: true })
-        .toArray();
+      const rows = await this.runTimed(() =>
+        this.spansCol()
+          .aggregate(operationStatsPipeline({ ...normalized, limit }, mode, strategy), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true })
+          .toArray());
       return assembleOperationStats(rows, strategy, limit);
     };
     if (normalized.kinds === 'all') return run('all');
@@ -1391,10 +1397,12 @@ export class MongoDBEngine extends StorageEngine {
     if (stats.length > 0 || normalized.kinds !== undefined) return stats;
     if (normalized.operationExact !== undefined) {
       // The entry selection is decided on the scope, before the operation filter.
-      const probe = await this.spansCol().findOne(entrySpanMatch(normalized, 'kinds', DEFAULT_OPERATION_KINDS), {
-        ...ctxOpts(),
-        projection: { _id: 1 },
-      });
+      const probe = await this.runTimed(() =>
+        this.spansCol().findOne(entrySpanMatch(normalized, 'kinds', DEFAULT_OPERATION_KINDS), {
+          ...ctxOpts(),
+          ...this.timedOpts(),
+          projection: { _id: 1 },
+        }));
       if (probe) return stats;
     }
     return run('root');

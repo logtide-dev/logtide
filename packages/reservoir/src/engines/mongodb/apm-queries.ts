@@ -95,7 +95,11 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
     else and.push({ operation_name: params.operation });
   }
   if (params.kind) filter.kind = eqOrIn(list(params.kind));
-  if (params.statusCode) filter.status_code = eqOrIn(list(params.statusCode));
+  if (params.statusCode) {
+    const statuses = [...list(params.statusCode)];
+    // A span stored without a status is UNSET (as in its group); null also matches a missing field.
+    filter.status_code = statuses.includes('UNSET') ? { $in: [...statuses, null] } : eqOrIn(statuses);
+  }
   if (params.minDurationMs !== undefined || params.maxDurationMs !== undefined) {
     const duration: Document = {};
     if (params.minDurationMs !== undefined) duration.$gte = params.minDurationMs;
@@ -555,12 +559,12 @@ export function spanTimeseriesPipeline(params: SpanTimeseriesParams): Document[]
 // Span aggregate (span analytics 1.9)
 // ----------------------------------------------------------------------------
 
-/** Built-in group fields; a missing field groups as null. */
+/** Built-in group fields; a missing field groups as null, a missing status as UNSET (as in the status filter). */
 const SPAN_GROUP_FIELD_EXPR: Record<SpanGroupField, Document> = {
   service: { $ifNull: ['$service_name', null] },
   operation: { $ifNull: ['$operation_name', null] },
   kind: { $ifNull: ['$kind', null] },
-  status: { $ifNull: ['$status_code', null] },
+  status: { $ifNull: ['$status_code', 'UNSET'] },
 };
 
 /** Order key of a grouped row (`count`, `errors`, `sum`, `avg`, `p` from the `$group` stage). */
