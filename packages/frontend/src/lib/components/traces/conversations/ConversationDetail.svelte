@@ -172,11 +172,11 @@
     {/each}
   </ol>
 
-  {#if turns.length < data.total}
+  {#if turns.length < data.traceIds.length}
     <div class="mt-4 flex flex-col items-center gap-2">
       {#if moreError}<p role="alert" class="text-sm text-destructive-text">{moreError}</p>{/if}
       <Button variant="outline" disabled={loadingMore || loading} onclick={loadMore}>
-        {loadingMore ? 'Loading' : `Show more turns (${fmt(data.total - turns.length)} left)`}
+        {loadingMore ? 'Loading' : `Show more turns (${fmt(data.traceIds.length - turns.length)} left)`}
       </Button>
     </div>
   {/if}
