@@ -146,6 +146,14 @@ describe('database/reservoir (unit)', () => {
             expect(warn).not.toHaveBeenCalled();
         });
 
+        it('turns the by-hour trace tables off with CLICKHOUSE_TRACES_BY_HOUR=false only', async () => {
+            state.engine = 'clickhouse';
+            vi.stubEnv('CLICKHOUSE_TRACES_BY_HOUR', 'false');
+            const mod = await load();
+            await mod.reservoirReady;
+            expect(state.instances.reservoirs[0].options).toEqual({ tableName: 'logs', skipInitialize: false, tracesByHour: false });
+        });
+
         it('uses mongodb config when STORAGE_ENGINE=mongodb', async () => {
             state.engine = 'mongodb';
             const mod = await load();
