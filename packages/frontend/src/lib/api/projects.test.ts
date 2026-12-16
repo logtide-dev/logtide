@@ -23,6 +23,7 @@ describe('trace sampling API', () => {
       storedSpans7d: 5,
       sampledOutSpans7d: 15,
       sampledOutSpans24h: 2,
+      meteringEnabled: true,
     });
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/projects/p1/trace-sampling');
   });
@@ -34,6 +35,7 @@ describe('trace sampling API', () => {
       storedSpans7d: 0,
       sampledOutSpans7d: 0,
       sampledOutSpans24h: 0,
+      meteringEnabled: true,
     });
   });
 

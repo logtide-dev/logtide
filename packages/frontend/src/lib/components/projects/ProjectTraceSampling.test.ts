@@ -52,6 +52,14 @@ describe('ProjectTraceSampling', () => {
     );
   });
 
+  it('leaves the volume out when usage metering is off, since nothing is counted then', async () => {
+    m.get.mockResolvedValue({ ...sampled, storedSpans7d: 0, meteringEnabled: false });
+    mount();
+    await input();
+    expect(screen.queryByTestId('sampling-expected')).toBeNull();
+    expect(screen.getByTestId('sampling-sampled-out')).toBeInTheDocument();
+  });
+
   it('recomputes the expected volume for a typed rate', async () => {
     mount();
     await fireEvent.input(await input(), { target: { value: '10' } });

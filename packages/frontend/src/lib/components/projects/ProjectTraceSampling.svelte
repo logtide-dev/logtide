@@ -153,7 +153,9 @@
     {/if}
 
     <div class="space-y-1 text-sm">
-      <p data-testid="sampling-expected">{expected}</p>
+      {#if sampling?.meteringEnabled !== false}
+        <p data-testid="sampling-expected">{expected}</p>
+      {/if}
       <p class="text-muted-foreground" data-testid="sampling-sampled-out">
         Sampled out in the last 24 hours: {n(sampling?.sampledOutSpans24h ?? 0)} spans
       </p>

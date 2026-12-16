@@ -57,6 +57,8 @@ export interface TraceSampling {
   storedSpans7d: number;
   sampledOutSpans7d: number;
   sampledOutSpans24h: number;
+  /** False when usage metering is off: the span counts are then not recorded and say nothing. */
+  meteringEnabled: boolean;
 }
 
 function toTraceSampling(body: Partial<TraceSampling> | null): TraceSampling {
@@ -66,6 +68,7 @@ function toTraceSampling(body: Partial<TraceSampling> | null): TraceSampling {
     storedSpans7d: count(body?.storedSpans7d),
     sampledOutSpans7d: count(body?.sampledOutSpans7d),
     sampledOutSpans24h: count(body?.sampledOutSpans24h),
+    meteringEnabled: body?.meteringEnabled !== false,
   };
 }
 
