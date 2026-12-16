@@ -1793,7 +1793,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
       await fireEvent.click(await screen.findByRole('button', { name: /last 7 days/i }));
       await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledTimes(1));
       const url = lastGotoUrl();
-      expect(url.searchParams.has('from')).toBe(true);
+      expect(url.searchParams.get('range')).toBe('7d');
       await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
       // A later filter change does not bring a stale range back.
       scopeStore.setRange({ kind: 'preset', preset: '1h' });

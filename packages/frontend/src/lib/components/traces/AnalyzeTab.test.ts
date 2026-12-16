@@ -299,7 +299,7 @@ describe('AnalyzeTab', () => {
       mount('&viz=heatmap&spans=1', 32);
       await waitFor(() => expect(screen.getAllByText(/at most 31 days/i).length).toBeGreaterThan(0));
       expect(calls()).toEqual({ aggregate: 0, heatmap: 0, list: 0 });
-      expect(screen.getAllByRole('button', { name: /last 31 days/i }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('button', { name: /last 30 days/i }).length).toBeGreaterThan(0);
     });
 
     it('sends the request once the range is narrowed', async () => {
