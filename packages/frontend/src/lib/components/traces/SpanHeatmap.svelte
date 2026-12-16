@@ -5,6 +5,7 @@
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import AnalyzeError from './AnalyzeError.svelte';
+  import EstimatedHint from './EstimatedHint.svelte';
   import { armBrush } from './chart-brush';
   import { bucketStarts, heatmapOption, selectionToFilters, type HeatmapSelection } from './heatmap-model';
 
@@ -114,5 +115,8 @@
       data-testid="span-heatmap"
     ></div>
     <p class="text-xs text-muted-foreground">Drag a rectangle to filter by time and duration</p>
+    {#if data.estimated}
+      <EstimatedHint />
+    {/if}
   </div>
 {/if}

@@ -162,3 +162,27 @@ describe('LatencyHistogram compact', () => {
     expect((container.querySelector('.skeleton') as HTMLElement).style.height).toBe('48px');
   });
 });
+
+describe('LatencyHistogram estimated', () => {
+  const tooltip = (d: typeof data & { estimated?: boolean }) => {
+    setOption.mockClear();
+    render(LatencyHistogram, { data: d, loading: false, selection: noSelection, onBrush: () => {} });
+    return lastOption().tooltip.formatter({ dataIndex: 7, value: 40.4 }) as string;
+  };
+
+  it('marks the tooltip and rounds the count when the counts are estimated', () => {
+    const html = tooltip({ ...data, estimated: true });
+    expect(html).toContain('~40');
+    expect(html).toContain('estimated');
+  });
+
+  it('shows the hint on the full chart only, so the strip keeps its height', () => {
+    render(LatencyHistogram, { data: { ...data, estimated: true }, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(screen.getByTestId('estimated-hint')).toBeInTheDocument();
+  });
+
+  it('stays plain without the flag', () => {
+    expect(tooltip(data)).not.toMatch(/~|estimated/);
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+});

@@ -2,6 +2,7 @@ import { addFieldClause, resolveFieldKey } from '@logtide/shared';
 import type { SpanGroupBy, SpanOrderBy } from '$lib/api/traces';
 import type { TraceUrlFilters } from '$lib/utils/trace-filters';
 import { formatDuration } from './format';
+import { markEstimated } from './estimated';
 
 export type MeasureId = 'count' | 'errorRate' | 'avg' | 'p50' | 'p95' | 'p99';
 export type VizId = 'series' | 'table' | 'heatmap';
@@ -98,10 +99,17 @@ function formatRate(rate: number): string {
   return text === '100.0' ? '99.9%' : `${text}%`;
 }
 
-/** Display text for one measure value; a low but non-zero value never reads as zero. */
-export function formatMeasure(value: number, id: MeasureId): string {
-  if (id === 'count') return Math.round(Number.isFinite(value) ? value : 0).toLocaleString('en-US');
-  if (id === 'errorRate') return formatRate(value);
+/**
+ * Display text for one measure value; a low but non-zero value never reads as zero. `estimated` marks a count or an
+ * error rate with `~` (the number is rounded for display); durations come from stored spans and are never marked.
+ */
+export function formatMeasure(value: number, id: MeasureId, options: { estimated?: boolean } = {}): string {
+  const v = Number.isFinite(value) ? value : 0;
+  if (id === 'count') {
+    const shown = v > 0 ? Math.max(1, Math.round(v)) : 0;
+    return markEstimated(shown.toLocaleString('en-US'), options.estimated, shown);
+  }
+  if (id === 'errorRate') return markEstimated(formatRate(value), options.estimated, v);
   return formatDuration(value);
 }
 

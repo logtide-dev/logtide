@@ -305,6 +305,7 @@
           bucketSeconds={aggregateData?.bucketSeconds ?? 3600}
           dims={analyze.dims}
           {serviceOrder}
+          estimated={aggregateData?.estimated === true}
           loading={aggregateSlot.loading}
           error={aggregateSlot.error}
           timedOut={aggregateSlot.timedOut}
@@ -319,6 +320,7 @@
           {groups}
           totalGroups={aggregateData?.totalGroups ?? 0}
           percentiles={aggregateData?.percentiles ?? 'exact'}
+          estimated={aggregateData?.estimated === true}
           measure={analyze.measure}
           dims={analyze.dims}
           loading={aggregateSlot.loading}

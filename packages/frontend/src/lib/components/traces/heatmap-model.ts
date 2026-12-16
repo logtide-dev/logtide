@@ -5,6 +5,7 @@ import { escapeHtml } from '$lib/utils/html';
 import { levelTone } from '$lib/utils/severity';
 import { bucketLabel } from './series-option';
 import { bucketStarts } from './buckets';
+import { formatMeasure } from './analyze-model';
 
 const ALPHA_STEPS = 5;
 
@@ -117,10 +118,12 @@ export function heatmapOption(input: {
         const [x, y] = (params?.value ?? params?.data ?? []) as number[];
         const cell = lookup.get(`${x}:${y}`);
         if (!cell) return '';
+        const estimated = data.estimated === true;
         return (
           `${escapeHtml(labels[x] ?? '')}<br/>${escapeHtml(rows[y] ?? '')}<br/>` +
-          `<b>${escapeHtml(cell.count.toLocaleString('en-US'))}</b> spans, ` +
-          `<b>${escapeHtml(cell.errorCount.toLocaleString('en-US'))}</b> with errors`
+          `<b>${escapeHtml(formatMeasure(cell.count, 'count', { estimated }))}</b> spans, ` +
+          `<b>${escapeHtml(formatMeasure(cell.errorCount, 'count', { estimated }))}</b> with errors` +
+          (estimated ? '<br/>estimated' : '')
         );
       },
     },

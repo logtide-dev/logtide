@@ -8,6 +8,8 @@
   import { serviceColorVar } from '$lib/utils/trace-tree';
   import { toastStore } from '$lib/stores/toast';
   import AnalyzeError from './AnalyzeError.svelte';
+  import EstimatedHint from './EstimatedHint.svelte';
+  import { fewSamplesTitle, storedTotal } from './estimated';
   import {
     MEASURES,
     groupBlockReason,
@@ -25,6 +27,8 @@
     groups: SpanAggregateGroup[];
     totalGroups: number;
     percentiles: 'exact' | 'approximate';
+    /** The response is estimated (some group is); the groups say which ones. */
+    estimated?: boolean;
     measure: MeasureId;
     dims: GroupDim[];
     loading: boolean;
@@ -42,6 +46,7 @@
     groups,
     totalGroups,
     percentiles,
+    estimated = false,
     measure,
     dims,
     loading,
@@ -73,6 +78,12 @@
       return order * sign;
     });
   });
+
+  const showEstimated = $derived(estimated || groups.some((g) => g.estimated === true));
+  const stored = $derived(storedTotal(groups));
+  /** Title of a percentile cell of a group with few stored spans (the stored number, never the estimate). */
+  const few = (group: SpanAggregateGroup, id: MeasureId) =>
+    PERCENTILES.includes(id) ? fewSamplesTitle(group.stored) : undefined;
 
   const maxMeasure = $derived(groups.reduce((max, g) => Math.max(max, measureValue(g, measure)), 0));
 
@@ -177,7 +188,7 @@
         <span data-testid="measure-bar" class="block h-full rounded-full bg-primary" style="width: {barPercent(group)}%"></span>
       </span>
     {/if}
-    <span class="ml-auto">{formatMeasure(measureValue(group, id), id)}</span>
+    <span class="ml-auto {few(group, id) ? 'text-muted-foreground' : ''}" title={few(group, id)}>{formatMeasure(measureValue(group, id), id, { estimated: group.estimated })}</span>
   </span>
 {/snippet}
 
@@ -242,7 +253,7 @@
       {#each MEASURES as m (m.id)}
         <div class="min-w-0">
           <dt class="text-muted-foreground">{headerFor(m.id)}</dt>
-          <dd class="tabular-nums {m.id === measure ? 'font-medium' : ''}">{formatMeasure(measureValue(group, m.id), m.id)}</dd>
+          <dd class="tabular-nums {m.id === measure ? 'font-medium' : ''} {few(group, m.id) ? 'text-muted-foreground' : ''}" title={few(group, m.id)}>{formatMeasure(measureValue(group, m.id), m.id, { estimated: group.estimated })}</dd>
         </div>
       {/each}
     </dl>
@@ -274,6 +285,9 @@
     />
     {#if footer && !loading}
       <p class="px-1 text-xs text-muted-foreground">{footer}</p>
+    {/if}
+    {#if showEstimated && !loading}
+      <EstimatedHint {stored} />
     {/if}
   </div>
 {/if}

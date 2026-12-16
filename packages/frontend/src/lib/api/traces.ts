@@ -101,11 +101,15 @@ export interface OperationRow {
   p95Ms: number;
   p99Ms: number;
   throughputPerMin: number;
+  /** Counts, error rate and throughput are scaled up from sampled spans. Absent when not. */
+  estimated?: boolean;
 }
 
 export interface LatencyHistogram {
   bounds: number[];
   counts: number[];
+  /** The counts are scaled up from sampled spans. Absent when not. */
+  estimated?: boolean;
 }
 
 export interface TraceErrorGroup {
@@ -226,6 +230,9 @@ export interface SpanAggregateGroup {
   p95Ms: number;
   p99Ms: number;
   sumMs: number;
+  /** Spans stored behind this group; `count` is the estimate when `estimated`. Absent on an older server. */
+  stored?: number;
+  estimated?: boolean;
   series?: SpanAggregatePoint[];
 }
 
@@ -234,12 +241,14 @@ export interface SpanAggregateResponse {
   totalGroups: number;
   percentiles: 'exact' | 'approximate';
   bucketSeconds: number | null;
+  estimated?: boolean;
 }
 
 export interface SpanHeatmapResponse {
   bounds: number[];
   cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
   bucketSeconds: number;
+  estimated?: boolean;
 }
 
 export interface SpanAttributeKey {

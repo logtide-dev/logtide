@@ -5,6 +5,8 @@
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import AnalyzeError from './AnalyzeError.svelte';
+  import EstimatedHint from './EstimatedHint.svelte';
+  import { storedTotal } from './estimated';
   import { formatMeasure, groupKey, groupName, measureValue, type GroupDim, type MeasureId } from './analyze-model';
   import { seriesColors, seriesOption } from './series-option';
 
@@ -20,6 +22,8 @@
     timedOut?: boolean;
     /** Key of the isolated group (`groupKey`), or null. */
     isolated: string | null;
+    /** The response is estimated (some group is); the groups say which ones. */
+    estimated?: boolean;
     /** The selected range: the axis spans it. */
     from?: Date;
     to?: Date;
@@ -37,6 +41,7 @@
     error = null,
     timedOut = false,
     isolated,
+    estimated = false,
     from,
     to,
     onIsolate,
@@ -48,6 +53,7 @@
 
   const firstDimIsService = $derived(dims.length > 0 && 'field' in dims[0] && dims[0].field === 'service');
   const hasPoints = $derived(groups.some((g) => (g.series?.length ?? 0) > 0));
+  const showEstimated = $derived(estimated || groups.some((g) => g.estimated === true));
   const colors = $derived(seriesColors(groups, firstDimIsService, serviceOrder));
 
   $effect(() => {
@@ -107,10 +113,13 @@
           >
             <span class="size-2.5 shrink-0 rounded-full" style="background-color: {colors[i]}" aria-hidden="true"></span>
             <span class="min-w-0 flex-1 truncate">{groupName(group.values)}</span>
-            <span class="shrink-0 tabular-nums text-muted-foreground">{formatMeasure(measureValue(group, measure), measure)}</span>
+            <span class="shrink-0 tabular-nums text-muted-foreground">{formatMeasure(measureValue(group, measure), measure, { estimated: group.estimated })}</span>
           </button>
         </li>
       {/each}
     </ul>
+    {#if showEstimated}
+      <EstimatedHint stored={storedTotal(groups)} />
+    {/if}
   </div>
 {/if}

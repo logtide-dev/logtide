@@ -118,14 +118,18 @@ export function seriesOption(input: {
         );
         if (list.length === 0) return '';
         const head = escapeHtml(labels[list[0].dataIndex] ?? '');
+        // Only counts and rates are scaled; the word is printed once, whatever the number of series.
+        const scaled = measure === 'count' || measure === 'errorRate';
+        const isEstimated = (p: any) => scaled && groups[p.seriesIndex]?.estimated === true;
         const rows = list
           .map(
             (p: any) =>
               `<span style="color:${escapeHtml(p.color)}">&#9679;</span> ${escapeHtml(p.seriesName)}: ` +
-              `<b>${escapeHtml(formatMeasure(Number(p.value), measure))}</b>`
+              `<b>${escapeHtml(formatMeasure(Number(p.value), measure, { estimated: isEstimated(p) }))}</b>`
           )
           .join('<br/>');
-        return `${head}<br/>${rows}`;
+        const note = list.some(isEstimated) ? '<br/>estimated' : '';
+        return `${head}<br/>${rows}${note}`;
       },
     },
     xAxis: {

@@ -12,6 +12,9 @@
   import { formatDuration } from './format';
   import { methodBadgeFor, parseHttpMethod } from './trace-row';
   import SpanBadge from './SpanBadge.svelte';
+  import EstimatedHint from './EstimatedHint.svelte';
+  import { markEstimated } from './estimated';
+  import { formatMeasure } from './analyze-model';
 
   interface Props {
     rows: OperationRow[];
@@ -48,16 +51,19 @@
     return Number.isFinite(v) ? v : 0;
   }
 
-  function pct(v: number): string {
-    return `${(num(v) * 100).toFixed(1)}%`;
+  function pct(v: number, estimated?: boolean): string {
+    return markEstimated(`${(num(v) * 100).toFixed(1)}%`, estimated, num(v));
   }
 
-  function perMin(v: number): string {
+  function perMin(v: number, estimated?: boolean): string {
     const n = num(v);
     // A real but tiny rate must not read as zero.
     if (n > 0 && n < 0.05) return '<0.1/min';
-    return `${(n >= 10 ? Math.round(n) : Math.round(n * 10) / 10).toLocaleString('en-US')}/min`;
+    return markEstimated(`${(n >= 10 ? Math.round(n) : Math.round(n * 10) / 10).toLocaleString('en-US')}/min`, estimated, n);
   }
+
+  const requests = (r: OperationRow) => formatMeasure(num(r.count), 'count', { estimated: r.estimated });
+  const anyEstimated = $derived(rows.some((r) => r.estimated === true));
 
   const sortValue: Record<string, (r: OperationRow) => number | string> = {
     service: (r) => r.service,
@@ -151,15 +157,15 @@
 {/snippet}
 
 {#snippet countCell(r: OperationRow)}
-  <span class="tabular-nums">{num(r.count).toLocaleString('en-US')}</span>
+  <span class="tabular-nums">{requests(r)}</span>
 {/snippet}
 
 {#snippet throughputCell(r: OperationRow)}
-  <span class="tabular-nums">{perMin(r.throughputPerMin)}</span>
+  <span class="tabular-nums">{perMin(r.throughputPerMin, r.estimated)}</span>
 {/snippet}
 
 {#snippet errorCell(r: OperationRow)}
-  <span class="tabular-nums {num(r.errorRate) > ERROR_RATE_WARN ? levelTone('error').text : ''}">{pct(r.errorRate)}</span>
+  <span class="tabular-nums {num(r.errorRate) > ERROR_RATE_WARN ? levelTone('error').text : ''}">{pct(r.errorRate, r.estimated)}</span>
 {/snippet}
 
 {#snippet p50Cell(r: OperationRow)}
@@ -194,9 +200,9 @@
     {r.service}
   </span>
   <span class="mt-1.5 grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
-    <span><span class="block text-muted-foreground">Requests</span><span class="tabular-nums">{num(r.count).toLocaleString('en-US')}</span></span>
-    <span><span class="block text-muted-foreground">Error rate</span><span class="tabular-nums {num(r.errorRate) > ERROR_RATE_WARN ? levelTone('error').text : ''}">{pct(r.errorRate)}</span></span>
-    <span><span class="block text-muted-foreground">Throughput</span><span class="tabular-nums">{perMin(r.throughputPerMin)}</span></span>
+    <span><span class="block text-muted-foreground">Requests</span><span class="tabular-nums">{requests(r)}</span></span>
+    <span><span class="block text-muted-foreground">Error rate</span><span class="tabular-nums {num(r.errorRate) > ERROR_RATE_WARN ? levelTone('error').text : ''}">{pct(r.errorRate, r.estimated)}</span></span>
+    <span><span class="block text-muted-foreground">Throughput</span><span class="tabular-nums">{perMin(r.throughputPerMin, r.estimated)}</span></span>
     <span><span class="block text-muted-foreground">p50</span><span class="tabular-nums">{formatDuration(num(r.p50Ms))}</span></span>
     <span><span class="block text-muted-foreground">p95</span><span class="tabular-nums">{formatDuration(num(r.p95Ms))}</span></span>
     <span><span class="block text-muted-foreground">p99</span><span class="tabular-nums">{formatDuration(num(r.p99Ms))}</span></span>
@@ -228,6 +234,7 @@
     {/snippet}
   </EmptyState>
 {:else}
+  <div class="min-w-0 space-y-1.5">
   <DataTable
     {columns}
     rows={sorted}
@@ -239,4 +246,8 @@
     bind:sort
     empty={emptySnippet}
   />
+  {#if anyEstimated && !loading}
+    <EstimatedHint />
+  {/if}
+  </div>
 {/if}

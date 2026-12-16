@@ -527,3 +527,38 @@ describe('AnalyzeTab final fix wave', () => {
     expect(m.list.patch).toHaveBeenCalledWith({ sortBy: 'duration', sortOrder: 'desc' });
   });
 });
+
+describe('AnalyzeTab estimated responses', () => {
+  const estimatedGroup = { ...aggregate().groups[0], count: 1234.4, stored: 124, estimated: true };
+
+  beforeEach(() => {
+    for (const fn of Object.values(api) as any[]) fn.mockReset();
+    api.aggregateSpans.mockResolvedValue(aggregate({ estimated: true, groups: [estimatedGroup] }));
+    api.getSpanHeatmap.mockResolvedValue({ ...heatmap, estimated: true });
+    api.searchSpans.mockResolvedValue({ spans: [], total: 0 });
+    api.getSpanAttributeKeys.mockResolvedValue([]);
+  });
+
+  it('marks the table and says how many spans are stored', async () => {
+    mount('&viz=table&gb=service');
+    expect(await screen.findByText('~1,234')).toBeInTheDocument();
+    expect(screen.getByTestId('estimated-hint')).toHaveTextContent('124 spans are stored');
+  });
+
+  it('shows the hint under the series chart', async () => {
+    mount('&viz=series&gb=service');
+    expect(await screen.findByTestId('estimated-hint')).toHaveTextContent('Estimated from a sampled project.');
+  });
+
+  it('shows the hint under the heatmap', async () => {
+    mount('&viz=heatmap');
+    expect(await screen.findByTestId('estimated-hint')).toBeInTheDocument();
+  });
+
+  it('shows nothing about estimates for an ordinary response', async () => {
+    api.aggregateSpans.mockResolvedValue(aggregate());
+    mount('&viz=table&gb=service');
+    await screen.findByText('120');
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+});

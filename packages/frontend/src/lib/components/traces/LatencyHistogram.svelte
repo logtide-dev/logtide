@@ -8,6 +8,8 @@
   import { getEChartsTheme, getTooltipStyle, getAxisStyle } from '$lib/utils/echarts-theme';
   import { levelTone } from '$lib/utils/severity';
   import { escapeHtml } from '$lib/utils/html';
+  import EstimatedHint from './EstimatedHint.svelte';
+  import { formatMeasure } from './analyze-model';
   import { armBrush } from './chart-brush';
   import { bucketAxisLabel, bucketInSelection, bucketLabel, brushToRange } from './histogram';
 
@@ -58,8 +60,9 @@
         formatter: (params: any) => {
           const p = Array.isArray(params) ? params[0] : params;
           const idx = p?.dataIndex ?? 0;
-          const count = Number(p?.value ?? 0);
-          return `${escapeHtml(bucketLabel(bounds, idx))}<br/><b>${escapeHtml(count.toLocaleString('en-US'))}</b> requests`;
+          const estimated = data?.estimated === true;
+          const count = formatMeasure(Number(p?.value ?? 0), 'count', { estimated });
+          return `${escapeHtml(bucketLabel(bounds, idx))}<br/><b>${escapeHtml(count)}</b> requests${estimated ? '<br/>estimated' : ''}`;
         },
       },
       brush: {
@@ -173,5 +176,8 @@
       class="{compact ? 'h-[48px]' : 'h-48'} w-full"
       data-testid="latency-histogram"
     ></div>
+    {#if data.estimated && !compact}
+      <EstimatedHint />
+    {/if}
   {/if}
 </div>
