@@ -5,6 +5,7 @@
   import Copy from '@lucide/svelte/icons/copy';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import { SelectField } from '$lib/components/ui/select';
+  import Checkbox from '$lib/components/ui/checkbox/checkbox.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
@@ -90,8 +91,8 @@
   const anySelected = $derived((selectedIds?.size ?? 0) > 0);
   const COLUMNS = $derived(
     selectable
-      ? 'grid-cols-[1.25rem_10.5rem_minmax(0,1fr)_11rem_5rem_5rem]'
-      : 'grid-cols-[10.5rem_minmax(0,1fr)_11rem_5rem_5rem]',
+      ? 'grid-cols-[1.25rem_6.75rem_minmax(0,1fr)_11rem_5rem_5rem]'
+      : 'grid-cols-[6.75rem_minmax(0,1fr)_11rem_5rem_5rem]',
   );
   const SKELETON_ROWS = 12;
 
@@ -356,17 +357,13 @@
                         ? 'opacity-100'
                         : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-data-[focused]:opacity-100'}"
                     >
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         data-select-box
-                        tabindex="-1"
-                        class="size-3.5 cursor-pointer accent-primary"
+                        tabindex={-1}
                         checked={picked}
                         aria-label="Select trace {t.root_operation_name ?? t.trace_id}"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          onToggleSelect?.(t.trace_id);
-                        }}
+                        onCheckedChange={() => onToggleSelect?.(t.trace_id)}
+                        onclick={(e: MouseEvent) => e.stopPropagation()}
                       />
                     </div>
                   {/if}
@@ -389,7 +386,7 @@
                         style={color ? `background-color: ${color}` : undefined}
                         aria-hidden="true"
                       ></span>
-                      <span class="max-w-[10rem] truncate">{rootService(t)}</span>
+                      <span class="max-w-[8rem] truncate">{rootService(t)}</span>
                     </span>
                     <span
                       class="pointer-events-none absolute right-0 top-1/2 flex -translate-y-1/2 items-center rounded bg-card opacity-0 shadow-sm transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"

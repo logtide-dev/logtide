@@ -28,23 +28,23 @@
     <thead>
       <tr class="border-b text-[11px] font-medium text-muted-foreground">
         <th scope="col" class="px-3 py-1.5 text-left font-medium">Service</th>
-        <th scope="col" class="w-20 px-2 py-1.5 text-right font-medium">In A</th>
-        <th scope="col" class="w-20 px-2 py-1.5 text-right font-medium">In B</th>
-        <th scope="col" class="w-20 px-3 py-1.5 text-right font-medium">Delta</th>
+        <th scope="col" class="w-14 px-1 py-1.5 text-right font-medium md:w-20 md:px-2">In A</th>
+        <th scope="col" class="w-14 px-1 py-1.5 text-right font-medium md:w-20 md:px-2">In B</th>
+        <th scope="col" class="w-16 px-2 py-1.5 text-right font-medium md:w-20 md:px-3">Delta</th>
       </tr>
     </thead>
     <tbody>
       {#each sorted as row (row.service)}
         <tr class="border-b border-border/40 last:border-0" data-service-row>
-          <td class="px-3 py-1.5">
+          <td class="px-3 py-1.5 max-md:pr-1">
             <span class="flex min-w-0 items-center gap-1.5">
               <span class="size-2 shrink-0 rounded-full" style="background: {serviceColorVar(row.service, serviceOrder)}" aria-hidden="true"></span>
               <span class="truncate" title={row.service}>{row.service}</span>
             </span>
           </td>
-          <td class="px-2 py-1.5 text-right font-mono tabular-nums">{formatDuration(row.selfMsA)}</td>
-          <td class="px-2 py-1.5 text-right font-mono tabular-nums">{formatDuration(row.selfMsB)}</td>
-          <td class="px-3 py-1.5 text-right font-mono tabular-nums {tone(row.deltaMs)}">{formatDelta(row.deltaMs)}</td>
+          <td class="px-1 py-1.5 text-right font-mono tabular-nums md:px-2">{formatDuration(row.selfMsA)}</td>
+          <td class="px-1 py-1.5 text-right font-mono tabular-nums md:px-2">{formatDuration(row.selfMsB)}</td>
+          <td class="px-2 py-1.5 text-right font-mono tabular-nums md:px-3 {tone(row.deltaMs)}">{formatDelta(row.deltaMs)}</td>
         </tr>
       {/each}
     </tbody>

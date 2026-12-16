@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { isMobile } from '$lib/stores/media-query';
   import Plus from '@lucide/svelte/icons/plus';
   import Minus from '@lucide/svelte/icons/minus';
   import { computeWindow, revealScrollTop } from '$lib/components/search/virtual-window';
@@ -21,15 +22,18 @@
 
   let { rows, changedOnly = false, errorsOnly = false, serviceOrder = [], scaleMs, onOpen }: Props = $props();
 
-  const ROW_HEIGHT = 28;
   const MAX_INDENT_LEVELS = 12;
+  const ROW_HEIGHT = 28;
+  const PHONE_ROW_HEIGHT = 62;
+  // Desktop rows are one line; a phone gets two (name, then the numbers and the two bars).
+  const rowHeight = $derived($isMobile ? PHONE_ROW_HEIGHT : ROW_HEIGHT);
 
   let scroller = $state<HTMLElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
 
   const visible = $derived(filterCompareRows(rows, { changedOnly, errorsOnly }));
-  const windowed = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight: ROW_HEIGHT, count: visible.length }));
+  const windowed = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight, count: visible.length }));
   const shown = $derived(visible.slice(windowed.start, windowed.end));
 
   function measure() {
@@ -74,7 +78,7 @@
     while (index >= 0 && index < visible.length && !visible[index][which]) index += step;
     if (index < 0 || index >= visible.length || !scroller) return;
     measure();
-    const top = revealScrollTop(index, ROW_HEIGHT, viewportHeight > 0 ? viewportHeight : 600, scrollTop);
+    const top = revealScrollTop(index, rowHeight, viewportHeight > 0 ? viewportHeight : 600, scrollTop);
     if (top !== scrollTop) {
       scroller.scrollTop = top;
       scrollTop = top;
@@ -99,10 +103,10 @@
     <div class="min-w-0 flex-1">Operation</div>
     <div class="w-16 shrink-0 text-right max-md:hidden">A</div>
     <div class="w-16 shrink-0 text-right max-md:hidden">B</div>
-    <div class="w-[4.5rem] shrink-0 text-right">Delta</div>
-    <div class="flex w-[34%] shrink-0 gap-2 max-md:w-28 max-md:flex-col max-md:gap-0.5" aria-hidden="true">
+    <div class="w-[4.5rem] shrink-0 text-right max-md:hidden">Delta</div>
+    <div class="flex w-[34%] shrink-0 gap-2 max-md:hidden" aria-hidden="true">
       <div class="flex-1">A</div>
-      <div class="flex-1 max-md:hidden">B</div>
+      <div class="flex-1">B</div>
     </div>
   </div>
 
@@ -125,9 +129,10 @@
           data-row-index={index}
           data-presence={row.presence}
           data-changed={row.changed ? '' : undefined}
-          class="flex h-7 items-center gap-2 border-b border-border/40 px-3 text-xs hover:bg-accent/40"
+          style="height: {rowHeight}px"
+          class="flex items-center gap-2 border-b border-border/40 px-3 text-xs hover:bg-accent/40 max-md:flex-wrap max-md:content-center max-md:gap-x-3 max-md:gap-y-0.5"
         >
-          <div class="flex min-w-0 flex-1 items-center gap-1.5" style="padding-left: {Math.min(row.depth, MAX_INDENT_LEVELS) * 12}px">
+          <div class="flex min-w-0 flex-1 items-center gap-1.5 max-md:basis-full" style="padding-left: {Math.min(row.depth, MAX_INDENT_LEVELS) * 12}px">
             {#if row.presence === 'b'}
               <span class="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-success-text" title="Only in trace B">
                 <Plus class="size-3" aria-hidden="true" />Added
@@ -145,25 +150,27 @@
             <span class="min-w-0 flex-1 truncate" title="{row.service}: {row.operation}">{row.operation}</span>
             {#if row.group}
               <span class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {row.group.countA.toLocaleString('en-US')} to {row.group.countB.toLocaleString('en-US')} spans
+                {row.group.countA === row.group.countB
+                  ? `${row.group.countA.toLocaleString('en-US')} spans`
+                  : `${row.group.countA.toLocaleString('en-US')} to ${row.group.countB.toLocaleString('en-US')} spans`}
               </span>
             {/if}
             {#if row.statusChanged}
               <span class="shrink-0 text-[10px] font-medium text-destructive-text">Status changed</span>
             {/if}
           </div>
-          <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:hidden">
-            {row.a ? formatDuration(row.a.durationMs) : ''}
+          <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:text-left" data-testid="duration-a">
+            {#if row.a}<span class="text-muted-foreground md:hidden">A </span>{formatDuration(row.a.durationMs)}{/if}
           </div>
-          <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:hidden">
-            {row.b ? formatDuration(row.b.durationMs) : ''}
+          <div class="w-16 shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:text-left" data-testid="duration-b">
+            {#if row.b}<span class="text-muted-foreground md:hidden">B </span>{formatDuration(row.b.durationMs)}{/if}
           </div>
-          <div class="w-[4.5rem] shrink-0 text-right font-mono tabular-nums {deltaTone(row)}" data-testid="delta">
+          <div class="w-[4.5rem] shrink-0 text-right font-mono tabular-nums max-md:w-auto max-md:ml-auto {deltaTone(row)}" data-testid="delta">
             {row.durationDeltaMs === null ? '' : formatDelta(row.durationDeltaMs)}
           </div>
           <div
             data-testid="lanes"
-            class="flex w-[34%] shrink-0 gap-2 max-md:w-28 max-md:flex-col max-md:gap-0.5"
+            class="flex w-[34%] shrink-0 gap-2 max-md:w-full max-md:flex-col max-md:gap-0.5"
           >
             {#each [['a', row.a], ['b', row.b]] as const as [which, side] (which)}
               <div class="relative h-3 flex-1 rounded-sm bg-muted/50 max-md:h-2">

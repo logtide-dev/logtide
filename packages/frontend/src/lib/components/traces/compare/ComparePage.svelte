@@ -3,6 +3,7 @@
   import { page } from '$app/state';
   import { afterNavigate, goto } from '$app/navigation';
   import { layoutStore } from '$lib/stores/layout';
+  import { serviceColors, mergeServiceOrder } from '$lib/stores/service-colors';
   import { tracesAPI, type SpanRecord, type TraceRecord } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
   import { compareTraces } from '$lib/utils/trace-compare';
@@ -89,8 +90,16 @@
   }
 
   const comparison = $derived(sideA && sideB ? compareTraces(sideA.spans, sideB.spans) : null);
-  const serviceOrder = $derived(
+  // The colours of the traces list: the project's service order first, then services only these traces have.
+  $effect(() => {
+    const project = params.project;
+    if (project) untrack(() => void serviceColors.ensure(project));
+  });
+  const traceServices = $derived(
     comparison ? [...new Set(comparison.services.map((s) => s.service))].sort((x, y) => x.localeCompare(y)) : []
+  );
+  const serviceOrder = $derived(
+    mergeServiceOrder(params.project ? ($serviceColors[params.project] ?? []) : [], traceServices)
   );
   const scaleMs = $derived(comparison ? Math.max(comparison.totals.durationA, comparison.totals.durationB, 1) : 1);
   const same = $derived(sameId || (comparison?.sameTrace ?? false));

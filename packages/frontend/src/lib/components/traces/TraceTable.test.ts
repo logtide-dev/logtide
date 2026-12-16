@@ -369,7 +369,7 @@ describe('TraceTable scroller observation', () => {
 });
 
 describe('TraceTable selection', () => {
-  const boxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('[data-select-box]'));
+  const boxes = () => Array.from(document.querySelectorAll<HTMLElement>('[data-select-box]'));
   const selectable = (over: Record<string, unknown> = {}) =>
     props({ selectedIds: new Set<string>(), onToggleSelect: vi.fn(), ...over });
 
@@ -383,6 +383,7 @@ describe('TraceTable selection', () => {
     render(TraceTable, selectable());
     expect(boxes()).toHaveLength(2);
     expect(boxes()[0]).toHaveAccessibleName('Select trace GET /t1');
+    expect(boxes()[0]).toHaveAttribute('role', 'checkbox');
     const cell = boxes()[0].closest('[data-select-cell]') as HTMLElement;
     expect(cell.className).toContain('opacity-0');
     expect(cell.className).toContain('group-hover:opacity-100');
@@ -396,7 +397,7 @@ describe('TraceTable selection', () => {
       expect((box.closest('[data-select-cell]') as HTMLElement).className).toContain('opacity-100');
       expect((box.closest('[data-select-cell]') as HTMLElement).className).not.toContain('opacity-0');
     }
-    expect(boxes().map((b) => b.checked)).toEqual([false, true]);
+    expect(boxes().map((b) => b.getAttribute('aria-checked'))).toEqual(['false', 'true']);
   });
 
   it('keeps the row layout whether or not anything is selected', () => {
@@ -436,7 +437,7 @@ describe('TraceTable selection', () => {
     expect(boxes().length).toBeGreaterThan(0);
     expect(boxes().length).toBeLessThan(200);
     const first = boxes().find((b) => b.closest('[data-trace-row]')?.getAttribute('data-trace-id') === 't0')!;
-    expect(first.checked).toBe(true);
+    expect(first.getAttribute('aria-checked')).toBe('true');
     expect(boxes().some((b) => b.closest('[data-trace-row]')?.getAttribute('data-trace-id') === 't199')).toBe(false);
   });
 });

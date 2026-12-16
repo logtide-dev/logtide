@@ -4,13 +4,15 @@ const nav = vi.hoisted(() => ({ goto: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('$app/navigation', () => nav);
 
 vi.mock('$lib/api/traces', () => ({
-  tracesAPI: { getTrace: vi.fn(), getTraceSpans: vi.fn() },
+  tracesAPI: { getTrace: vi.fn(), getTraceSpans: vi.fn(), getServices: vi.fn() },
 }));
 
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 import { tracesAPI } from '$lib/api/traces';
 import { page } from '$app/state';
 import ComparePage from './ComparePage.svelte';
+import { serviceColors } from '$lib/stores/service-colors';
+import { serviceColorVar } from '$lib/utils/trace-tree';
 import { sp, op, smallTrace, traceRecord } from './fixtures';
 
 const api = vi.mocked(tracesAPI, true) as any;
@@ -36,6 +38,8 @@ const rowEls = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>('[data-co
 
 beforeEach(() => {
   vi.clearAllMocks();
+  serviceColors.reset();
+  api.getServices.mockResolvedValue([]);
   at('?a=ta&b=tb&project=p1');
   serve({ ta: { spans: smallTrace('a') }, tb: { spans: smallTrace('b', 140) } });
 });
@@ -171,5 +175,26 @@ describe('ComparePage', () => {
     const { container } = render(ComparePage);
     expect(container.querySelector('h1')!.className).toContain('text-base');
     expect(within(container as HTMLElement).getByRole('heading', { level: 1 }).textContent).toBe('Compare traces');
+  });
+});
+
+describe('ComparePage service colors', () => {
+  const dot = (c: HTMLElement, service: string) => {
+    const row = [...c.querySelectorAll<HTMLElement>('[data-service-row]')].find((r) => r.textContent?.includes(service))!;
+    return row.querySelector('span[style]')!.getAttribute('style');
+  };
+
+  it('uses the project wide order of the traces list, and follows it when it arrives late', async () => {
+    let release!: (v: string[]) => void;
+    api.getServices.mockReturnValue(new Promise<string[]>((r) => (release = r)));
+    const { container } = render(ComparePage);
+    await waitFor(() => expect(container.querySelectorAll('[data-service-row]').length).toBeGreaterThan(0));
+    const own = dot(container, 'web');
+    expect(own).toContain(serviceColorVar('web', ['auth', 'pg', 'web']));
+    expect(api.getServices).toHaveBeenCalledWith('p1');
+    release(['web', 'pg', 'auth', 'aaa-first']);
+    const wanted = serviceColorVar('web', ['aaa-first', 'auth', 'pg', 'web']);
+    expect(wanted).not.toBe(serviceColorVar('web', ['auth', 'pg', 'web']));
+    await waitFor(() => expect(dot(container, 'web')).toContain(wanted));
   });
 });

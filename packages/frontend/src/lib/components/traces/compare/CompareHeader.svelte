@@ -2,6 +2,8 @@
   import type { TraceRecord } from '$lib/api/traces';
   import type { TraceComparison } from '$lib/utils/trace-compare';
   import { traceDetailUrl } from '$lib/utils/trace-links';
+  import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import { formatDuration } from '../format';
   import { formatDelta } from './compare-model';
 
@@ -50,6 +52,12 @@
         >{card.trace.root_operation_name ?? 'Unnamed trace'}</a>
         <span class="max-w-[7rem] shrink-0 truncate font-mono text-[11px] text-muted-foreground" title={card.trace.trace_id}>{card.trace.trace_id}</span>
       </div>
+      <p class="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground" data-testid="compare-card-meta">
+        <span class="truncate" title={card.trace.root_service_name ?? card.trace.service_name}>{card.trace.root_service_name ?? card.trace.service_name}</span>
+        <span aria-hidden="true">&middot;</span>
+        <span class="font-mono"><Timestamp value={card.trace.start_time} precision="ms" /></span>
+        <SeverityBadge kind="state" value={card.trace.error ? 'failed' : 'ok'} />
+      </p>
       <dl class="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-xs">
         <div>
           <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</dt>

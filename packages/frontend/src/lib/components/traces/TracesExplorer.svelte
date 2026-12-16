@@ -1596,25 +1596,6 @@
             />
             {/if}
 
-            {#if selectedOrder.length > 0 && !$isMobile}
-              <div data-testid="compare-bar" class="flex items-center gap-2 text-xs">
-                <span class="tabular-nums text-muted-foreground">{fmt(selectedOrder.length)} selected</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2 text-xs"
-                  disabled={!canCompare}
-                  title={canCompare ? undefined : 'Select exactly two traces'}
-                  onclick={compareSelected}
-                >
-                  Compare
-                </Button>
-                <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" onclick={() => selected.clear()}>
-                  Clear selection
-                </Button>
-              </div>
-            {/if}
-
             <TraceTable
               {traces}
               projectId={projectId ?? ''}
@@ -1645,6 +1626,30 @@
               onClearFilters={list.clearFilters}
               onRetry={loadTraces}
             />
+            <!-- Floating, so it takes no room in the list: the rows never move when the first one is picked. The region is always there so a screen reader announces the count politely. -->
+            <div role="status" aria-live="polite" class="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
+              {#if selectedOrder.length > 0 && !$isMobile}
+                <div
+                  data-testid="compare-bar"
+                  class="pointer-events-auto flex items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg"
+                >
+                  <span class="tabular-nums">{fmt(selectedOrder.length)} selected</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-7 px-2 text-xs"
+                    disabled={!canCompare}
+                    title={canCompare ? undefined : 'Select exactly two traces'}
+                    onclick={compareSelected}
+                  >
+                    Compare
+                  </Button>
+                  <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" onclick={() => selected.clear()}>
+                    Clear selection
+                  </Button>
+                </div>
+              {/if}
+            </div>
           </div>
         </div>
       {/if}

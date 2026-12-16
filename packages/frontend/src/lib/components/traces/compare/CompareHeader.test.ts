@@ -35,3 +35,19 @@ describe('CompareHeader', () => {
     expect(screen.getByTestId('delta-spans').textContent).toBe('0');
   });
 });
+
+describe('CompareHeader card details', () => {
+  it('shows the root service, the start time and the status, and links the title to the trace', () => {
+    const a = smallTrace('a');
+    const recA = { ...traceRecord('ta', a), root_service_name: 'checkout-api', error: true };
+    const recB = { ...traceRecord('tb', a), root_service_name: 'checkout-api', error: false };
+    const { container } = render(CompareHeader, { a: recA, b: recB, comparison: compareTraces(a, a), projectId: 'p1' });
+    const metaA = container.querySelector('[data-trace="A"] [data-testid="compare-card-meta"]')!;
+    const metaB = container.querySelector('[data-trace="B"] [data-testid="compare-card-meta"]')!;
+    expect(metaA.textContent).toContain('checkout-api');
+    expect(metaA.textContent).toContain('Failed');
+    expect(metaB.textContent).toContain('OK');
+    expect(metaA.textContent).toMatch(/Oct 22/);
+    expect(container.querySelector('[data-trace="A"] a')!.getAttribute('href')).toBe('/dashboard/traces/ta?project=p1');
+  });
+});

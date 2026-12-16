@@ -150,3 +150,40 @@ describe('CompareTree', () => {
     expect(scroller.querySelectorAll('[aria-hidden="true"][style*="height"]').length).toBeGreaterThan(0);
   });
 });
+
+describe('CompareTree wording and phone layout', () => {
+  const repeats = (p: string, n: number) => [
+    sp(`${p}r`, null, 0, 1000, op('root')),
+    ...Array.from({ length: n }, (_, i) => sp(`${p}${i}`, `${p}r`, i * 10, i * 10 + 5, op('q'))),
+  ];
+
+  it('says "12 spans" when both sides have the same count and "to" only when they differ', () => {
+    const same = setup(repeats('a', 12), repeats('b', 12));
+    expect(rowEls(same.container)[1].textContent).toContain('12 spans');
+    expect(rowEls(same.container)[1].textContent).not.toContain('12 to 12');
+    same.unmount();
+    const differ = setup(repeats('a', 6), repeats('b', 7));
+    expect(rowEls(differ.container)[1].textContent).toContain('6 to 7 spans');
+  });
+
+  it('on a phone keeps the A and B durations and gives each row two lines', () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const { container } = setup();
+      const row = rowEls(container)[0];
+      expect(row.style.height).toBe('62px');
+      expect(within(row).getByTestId('duration-a').textContent).toContain('A');
+      expect(within(row).getByTestId('duration-b').className).not.toContain('max-md:hidden');
+      expect(row.className).toContain('max-md:flex-wrap');
+      expect(row.querySelector('[data-testid="lanes"]')!.className).toContain('max-md:w-full');
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+});

@@ -1588,7 +1588,8 @@ describe('TracesExplorer analyze tab', () => {
 });
 
 describe('TracesExplorer compare selection', () => {
-  const box = (id: string) => row(id)!.querySelector<HTMLInputElement>('[data-select-box]')!;
+  const box = (id: string) => row(id)!.querySelector<HTMLElement>('[data-select-box]')!;
+  const checked = (id: string) => box(id).getAttribute('aria-checked') === 'true';
   const compareButton = () => screen.getByRole('button', { name: 'Compare' });
 
   it('a checkbox click selects the row and does not open the peek', async () => {
@@ -1596,10 +1597,24 @@ describe('TracesExplorer compare selection', () => {
     await loaded();
     vi.mocked(goto).mockClear();
     await fireEvent.click(box('t2'));
-    expect(box('t2').checked).toBe(true);
+    expect(checked('t2')).toBe(true);
     expect(screen.getByTestId('compare-bar')).toHaveTextContent('1 selected');
     expect(goto).not.toHaveBeenCalled();
     expect(screen.queryByTestId('trace-peek-sheet')).toBeNull();
+  });
+
+  it('shows the bar in a fixed polite region, so the list never moves when the first row is picked', async () => {
+    render(TracesExplorer);
+    await loaded();
+    const region = document.querySelector('[role="status"][aria-live="polite"].fixed')!;
+    expect(region).not.toBeNull();
+    expect(region.querySelector('[data-testid="compare-bar"]')).toBeNull();
+    await fireEvent.click(box('t2'));
+    const bar = screen.getByTestId('compare-bar');
+    expect(region.contains(bar)).toBe(true);
+    const table = screen.getByRole('table', { name: 'Traces' });
+    expect(table.parentElement!.previousElementSibling?.contains(bar) ?? false).toBe(false);
+    expect(bar.nextElementSibling).toBeNull();
   });
 
   it('a plain row click still opens the peek', async () => {
@@ -1639,9 +1654,9 @@ describe('TracesExplorer compare selection', () => {
     action('traces:next');
     await waitFor(() => expect(row('t1')).toHaveAttribute('data-focused'));
     action('traces:select');
-    await waitFor(() => expect(box('t1').checked).toBe(true));
+    await waitFor(() => expect(checked('t1')).toBe(true));
     action('traces:select');
-    await waitFor(() => expect(box('t1').checked).toBe(false));
+    await waitFor(() => expect(checked('t1')).toBe(false));
   });
 
   it('does not register x while a peek is open', async () => {
@@ -1657,7 +1672,7 @@ describe('TracesExplorer compare selection', () => {
     await fireEvent.click(box('t2'));
     await fireEvent.click(within(screen.getByRole('table', { name: 'Traces' })).getByRole('button', { name: 'Duration' }));
     await waitFor(() => expect(lastGotoUrl().searchParams.get('sortBy')).toBe('duration'));
-    expect(box('t2').checked).toBe(true);
+    expect(checked('t2')).toBe(true);
   });
 
   it('clears the selection when a filter changes', async () => {
