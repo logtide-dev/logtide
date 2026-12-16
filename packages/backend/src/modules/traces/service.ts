@@ -175,7 +175,7 @@ export interface SpanRecord {
   scope_version: string | null;
 }
 
-// Service map enriched types
+// Service map enriched types. Call counts are whole numbers: sums of sample weights are rounded.
 export interface ServiceHealthStats {
   service_name: string;
   total_calls: number;
@@ -517,6 +517,20 @@ export class TracesService {
       from,
       to,
     });
+    if (isEstimated(histogram)) {
+      // The counts are weighted, a percentile is over the stored spans. No
+      // group means the histogram fell back to root spans, kept as it is.
+      const stored = await reservoir.aggregateSpans({
+        projectId,
+        serviceName: filter.service || undefined,
+        operationName: filter.operation || undefined,
+        kind: ['SERVER', 'CONSUMER'],
+        from,
+        to,
+        limit: 1,
+      });
+      if (stored.groups.length > 0) return stored.groups[0].p95Ms;
+    }
     return percentileFromHistogram(histogram, 0.95);
   }
 
@@ -586,11 +600,11 @@ export class TracesService {
       nodeMap.set(node.name, {
         id: node.name,
         name: node.name,
-        callCount: node.callCount,
+        callCount: Math.round(node.callCount),
         errorRate: health?.error_rate ?? 0,
         avgLatencyMs: health?.avg_latency_ms ?? 0,
         p95LatencyMs: health?.p95_latency_ms ?? null,
-        totalCalls: health?.total_calls ?? node.callCount,
+        totalCalls: Math.round(health?.total_calls ?? node.callCount),
         ...estimatedFlag(estimatedByEdge.has(node.name) || health?.estimated === true),
       });
     }
@@ -607,7 +621,7 @@ export class TracesService {
             errorRate: health?.error_rate ?? 0,
             avgLatencyMs: health?.avg_latency_ms ?? 0,
             p95LatencyMs: health?.p95_latency_ms ?? null,
-            totalCalls: health?.total_calls ?? 0,
+            totalCalls: Math.round(health?.total_calls ?? 0),
             ...estimatedFlag(health?.estimated === true),
           });
         }
@@ -622,7 +636,7 @@ export class TracesService {
       edgeMap.set(edgeKey(edge.source, edge.target), {
         source: edge.source,
         target: edge.target,
-        callCount: edge.callCount,
+        callCount: Math.round(edge.callCount),
         type: 'span',
         ...estimatedFlag(isEstimated(edge)),
       });

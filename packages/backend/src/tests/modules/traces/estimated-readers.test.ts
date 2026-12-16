@@ -272,4 +272,56 @@ describe('estimated numbers of the span readers', () => {
     expect('estimated' in map.edges.find((e) => e.source === 'cron')!).toBe(false);
     expect(map.nodes.filter((n) => n.estimated).map((n) => n.name).sort()).toEqual(['db', 'web']);
   });
+
+  it('ER10 counts are whole numbers where a screen or an assistant shows them', async () => {
+    // 30 percent: every stored span stands for 3.33.
+    const parent = crypto.randomBytes(8).toString('hex');
+    const base = {
+      trace_id: crypto.randomBytes(9).toString('hex') + 'f'.repeat(14),
+      start_time: new Date(now - 60_000).toISOString(),
+      end_time: new Date(now - 59_900).toISOString(),
+      duration_ms: 100,
+      operation_name: 'op',
+      status_code: 'ERROR' as const,
+    };
+    const spans: TransformedSpan[] = [
+      { ...base, span_id: parent, service_name: 'web', kind: 'SERVER' },
+      ...Array.from({ length: 7 }, () => ({
+        ...base, span_id: crypto.randomBytes(8).toString('hex'), parent_span_id: parent, service_name: 'db', kind: 'SERVER' as const,
+      })),
+    ];
+    await tracesService.ingestSpans(spans, aggregateTraces(spans), ctx.project.id, ctx.organization.id, { traceSampleRate: 30 });
+
+    const map = await tracesService.getEnrichedServiceDependencies(ctx.project.id, new Date(now - HOUR), new Date(now));
+    expect(map.edges).toMatchObject([{ callCount: 23, estimated: true }]);
+    expect(map.nodes.find((n) => n.name === 'db')).toMatchObject({ callCount: 23, totalCalls: 23, errorRate: 1 });
+
+    const panel = (type: string) =>
+      fetchPanelData(
+        { type, title: 't', source: 'traces', projectId: ctx.project.id, serviceName: 'db', timeRange: '24h', showErrors: true, showPercentiles: ['p95'] } as never,
+        { organizationId: ctx.organization.id, userId: ctx.user.id },
+      ) as Promise<any>;
+    expect((await panel('trace_volume')).series).toMatchObject([{ total: 23, errors: 23 }]);
+    expect((await panel('trace_latency')).series).toMatchObject([{ spanCount: 23, errorRate: 1 }]);
+
+    const sources = { organizationId: ctx.organization.id, projectIds: [ctx.project.id], from: new Date(now - HOUR), to: new Date(now) };
+    const series = await getSourceTraceSeries(sources, 'service', 'db');
+    expect(series.totals).toEqual({ requests: 23, errors: 23 });
+    expect(series.buckets.filter((b) => b.requests > 0)).toMatchObject([{ requests: 23, errors: 23 }]);
+
+    const aggregate = await callTool('aggregate_spans', { groupBy: ['service'] });
+    expect(aggregate.groups.map((g: any) => [g.values[0], g.count, g.errorCount])).toEqual([['db', 23, 23], ['web', 3, 3]]);
+    const slow = await callTool('find_slow_traces', { service: 'db' });
+    expect(slow.operations[0].count).toBe(23);
+    const compared = await callTool('compare_periods', {});
+    expect(compared.rows.every((r: any) => Number.isInteger(r.count.current))).toBe(true);
+  });
+
+  it('ER11 the p95 of the stats line ignores the weights', async () => {
+    // One slow span that stands for 1,000 and 99 fast ones stored in full, over two operations.
+    for (let i = 0; i < 49; i++) await store('a', 100);
+    for (let i = 0; i < 50; i++) await store('b', 100);
+    await store('b', 0.1, { duration_ms: 9000, end_time: new Date(now - 51_000).toISOString() });
+    expect((await get('/api/v1/traces/stats')).p95_duration_ms).toBe(100);
+  });
 });

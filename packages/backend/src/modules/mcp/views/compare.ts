@@ -65,7 +65,7 @@ export function comparePeriods(
     const row: CompareRow = {
       service: id.service,
       operation: id.operation,
-      count: delta(b?.count, c?.count),
+      count: delta(b && Math.round(b.count), c && Math.round(c.count)),
       errorRate: delta(b?.errorRate, c?.errorRate),
       p50Ms: delta(b?.p50Ms, c?.p50Ms),
       p95Ms: delta(b?.p95Ms, c?.p95Ms),

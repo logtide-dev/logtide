@@ -923,7 +923,8 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
         p50: r.p50,
         p95: r.p95,
         p99: r.p99,
-        spanCount: r.spanCount,
+        // Sums of sample weights can be fractions.
+        spanCount: Math.round(r.spanCount),
         errorRate: r.spanCount > 0 ? r.errorCount / r.spanCount : 0,
       })),
     };
@@ -966,8 +967,8 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
     return {
       series: rows.map((r) => ({
         time: r.time.toISOString(),
-        total: r.spanCount,
-        errors: r.errorCount,
+        total: Math.round(r.spanCount),
+        errors: Math.round(r.errorCount),
       })),
       estimated: rows.some(isEstimated),
       serviceName: config.serviceName,

@@ -123,15 +123,15 @@ export function viewSpans(spans: SpanInput[]): { spans: ViewSpan[]; omitted: num
   return { spans: out, omitted };
 }
 
-/** Aggregate groups of aggregate_spans: numbers as computed, group values shortened. */
+/** Aggregate groups of aggregate_spans: counts as whole numbers, the rest as computed, group values shortened. */
 export function viewSpanAggregate(r: SpanAggregateBody) {
   return {
     groups: r.groups.map((g) => ({
       values: g.values.map((v) => (v === null ? null : (text(v) as string))),
-      count: g.count,
+      count: Math.round(g.count),
       stored: g.stored,
       estimated: g.estimated,
-      errorCount: g.errorCount,
+      errorCount: Math.round(g.errorCount),
       errorRate: g.errorRate,
       avgMs: g.avgMs,
       p50Ms: g.p50Ms,
