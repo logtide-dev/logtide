@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/svelte';
+import { toastStore } from '$lib/stores/toast';
 import AnalyzeTable from './AnalyzeTable.svelte';
 import type { SpanAggregateGroup } from '$lib/api/traces';
 
@@ -114,7 +115,7 @@ describe('AnalyzeTable', () => {
     const buttons = screen.getAllByRole('button', { name: /^Exclude/ });
     expect(buttons).toHaveLength(3);
     for (const b of buttons) {
-      expect(b).toBeDisabled();
+      expect(b).toHaveAttribute('aria-disabled', 'true');
       expect(b.getAttribute('title')).toMatch(/only be filtered/);
     }
     await fireEvent.click(buttons[0]);
@@ -130,30 +131,47 @@ describe('AnalyzeTable', () => {
     render(AnalyzeTable, p as never);
     for (const name of [/^Filter to/, /^Exclude/, /^View spans/]) {
       const b = screen.getByRole('button', { name });
-      expect(b).toBeDisabled();
+      expect(b).toHaveAttribute('aria-disabled', 'true');
       expect(b.getAttribute('title')).toMatch(/host/);
     }
     await fireEvent.click(within(dataRows()[0]).getByText('h1'));
     expect(p.onViewSpans).not.toHaveBeenCalled();
   });
 
+  it('a blocked action stays focusable and says why when used, also from the row', async () => {
+    const info = vi.spyOn(toastStore, 'info').mockImplementation(() => '' as never);
+    const p = props({ dims: [{ attribute: 'host' }], groups: [g(['h1'], 5)] });
+    render(AnalyzeTable, p as never);
+    const b = screen.getByRole('button', { name: /^Filter to/ });
+    b.focus();
+    expect(b).toHaveFocus();
+    await fireEvent.click(b);
+    expect(info).toHaveBeenLastCalledWith(expect.stringMatching(/host/));
+    info.mockClear();
+    await fireEvent.click(within(dataRows()[0]).getByText('h1'));
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(p.onFilter).not.toHaveBeenCalled();
+    expect(p.onViewSpans).not.toHaveBeenCalled();
+    info.mockRestore();
+  });
+
   it('I7: an empty service group cannot be filtered or opened', () => {
     render(AnalyzeTable, props({ groups: [g([''], 5)] }) as never);
-    expect(screen.getByRole('button', { name: /^Filter to/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^View spans/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Filter to/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: /^View spans/ })).toHaveAttribute('aria-disabled', 'true');
   });
 
   it('I6: excluding a two attribute group is disabled', () => {
     render(AnalyzeTable, props({ dims: [{ attribute: 'a.b' }, { attribute: 'c.d' }], groups: [g(['1', '2'], 5)] }) as never);
-    expect(screen.getByRole('button', { name: /^Exclude/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^Filter to/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Exclude/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('button', { name: /^Filter to/ })).not.toHaveAttribute('aria-disabled', 'true');
   });
 
   it('Exclude of the null group is disabled, and the group renders as (not set) with an explanation', () => {
     render(AnalyzeTable, props({ dims: [{ attribute: 'http.route' }], groups: [g(['/users'], 5), g([null], 3)] }) as never);
     // Excluding the group that lacks the attribute is not offered (the exists clause would also match object values).
-    expect(screen.getAllByRole('button', { name: /^Exclude/ })[1]).toBeDisabled();
-    expect(screen.getAllByRole('button', { name: /^Exclude/ })[0]).toBeEnabled();
+    expect(screen.getAllByRole('button', { name: /^Exclude/ })[1]).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getAllByRole('button', { name: /^Exclude/ })[0]).not.toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByText('(not set)')).toBeInTheDocument();
     expect(screen.getByText('(not set)').getAttribute('title')).toMatch(/object|array/);
   });

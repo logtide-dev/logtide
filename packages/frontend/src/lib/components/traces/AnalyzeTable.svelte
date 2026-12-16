@@ -6,6 +6,7 @@
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import type { SpanAggregateGroup } from '$lib/api/traces';
   import { serviceColorVar } from '$lib/utils/trace-tree';
+  import { toastStore } from '$lib/stores/toast';
   import AnalyzeError from './AnalyzeError.svelte';
   import {
     MEASURES,
@@ -90,16 +91,20 @@
     g.values.includes(null) && dims.some((d) => 'attribute' in d)
       ? 'Spans without the attribute cannot be excluded here.'
       : groupBlockReason(dims, g.values, 'exclude');
-  const openSpans = (g: SpanAggregateGroup) => {
-    if (filterReason(g) === null) onViewSpans(g);
-  };
+  const openSpans = (g: SpanAggregateGroup) => act(filterReason(g), () => onViewSpans(g));
 
   const measureLabel = (id: MeasureId) => MEASURES.find((m) => m.id === id)?.label ?? id;
   const headerFor = (id: MeasureId) =>
     percentiles === 'approximate' && PERCENTILES.includes(id) ? `${measureLabel(id)} (approximate)` : measureLabel(id);
 
+  /** A blocked action stays focusable (aria-disabled) and says why when used: a tooltip never reaches a phone. */
+  function act(reason: string | null, run: () => void) {
+    if (reason === null) run();
+    else toastStore.info(reason);
+  }
+
   const ACTION_CLASS =
-    'inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground';
+    'inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground';
   const NUMBER_CLASS = 'w-px whitespace-nowrap text-right tabular-nums';
   const TEXT_CLASS = 'w-full max-w-0 min-w-[7rem]';
 
@@ -191,8 +196,8 @@
       class={ACTION_CLASS}
       aria-label="Filter to {name}"
       title={filterReason(group) ?? 'Filter to this'}
-      disabled={filterReason(group) !== null}
-      onclick={() => filterReason(group) === null && onFilter(group)}
+      aria-disabled={filterReason(group) !== null}
+      onclick={() => act(filterReason(group), () => onFilter(group))}
     >
       <ListFilter class="size-3.5" aria-hidden="true" />
     </button>
@@ -201,8 +206,8 @@
       class={ACTION_CLASS}
       aria-label="Exclude {name}"
       title={excludeReason(group) ?? 'Exclude'}
-      disabled={excludeReason(group) !== null}
-      onclick={() => excludeReason(group) === null && onExclude(group)}
+      aria-disabled={excludeReason(group) !== null}
+      onclick={() => act(excludeReason(group), () => onExclude(group))}
     >
       <Ban class="size-3.5" aria-hidden="true" />
     </button>
@@ -211,7 +216,7 @@
       class={ACTION_CLASS}
       aria-label="View spans of {name}"
       title={filterReason(group) ?? 'View spans'}
-      disabled={filterReason(group) !== null}
+      aria-disabled={filterReason(group) !== null}
       onclick={() => openSpans(group)}
     >
       <List class="size-3.5" aria-hidden="true" />
@@ -242,9 +247,9 @@
       {/each}
     </dl>
     <div class="flex flex-wrap gap-2 pt-1">
-      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={filterReason(group) ?? undefined} disabled={filterReason(group) !== null} onclick={() => filterReason(group) === null && onFilter(group)}>Filter to this</button>
-      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={excludeReason(group) ?? undefined} disabled={excludeReason(group) !== null} onclick={() => excludeReason(group) === null && onExclude(group)}>Exclude</button>
-      <button type="button" class="h-9 rounded-md border px-3 text-xs disabled:opacity-40" title={filterReason(group) ?? undefined} disabled={filterReason(group) !== null} onclick={() => openSpans(group)}>View spans</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs aria-disabled:opacity-40" title={filterReason(group) ?? undefined} aria-disabled={filterReason(group) !== null} onclick={() => act(filterReason(group), () => onFilter(group))}>Filter to this</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs aria-disabled:opacity-40" title={excludeReason(group) ?? undefined} aria-disabled={excludeReason(group) !== null} onclick={() => act(excludeReason(group), () => onExclude(group))}>Exclude</button>
+      <button type="button" class="h-9 rounded-md border px-3 text-xs aria-disabled:opacity-40" title={filterReason(group) ?? undefined} aria-disabled={filterReason(group) !== null} onclick={() => openSpans(group)}>View spans</button>
     </div>
   </div>
 {/snippet}

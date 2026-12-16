@@ -967,6 +967,16 @@ describe('TracesExplorer shortcuts', () => {
     expect(api.getTraceVolume).toHaveBeenCalledTimes(1);
     expect(api.getStats).toHaveBeenCalledTimes(1);
   });
+
+  it('r refreshes the Operations and Map tabs too', async () => {
+    setPageUrl('?project=p1&range=24h&tab=operations');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
+    await settle();
+    clearCalls();
+    action('traces:refresh');
+    await waitFor(() => expect(api.getOperations).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe('TracesExplorer export', () => {

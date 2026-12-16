@@ -1299,8 +1299,8 @@
       scope: SHORTCUT_SCOPE,
       category: 'actions',
       action: () => {
-        if (isTracesTab) refreshAll();
-        else if (isAnalyzeTab) refreshTick += 1;
+        if (isAnalyzeTab) refreshTick += 1;
+        else refreshAll();
       },
     },
   ];
