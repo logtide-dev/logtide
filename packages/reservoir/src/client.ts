@@ -65,6 +65,10 @@ import type {
   ListSessionsParams,
   ListSessionsResult,
   HasSessionsParams,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -93,6 +97,8 @@ import {
   normalizeTraceVolumeParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -348,6 +354,16 @@ export class Reservoir implements IReservoir {
     this.ensureInitialized();
     return this.engine.aggregateSpans(normalizeSpanAggregateParams(params));
   }
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    this.ensureInitialized();
+    return this.engine.getSpanConversations(normalizeSpanConversationsParams(params));
+  }
+
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    this.ensureInitialized();
+    return this.engine.getSpanConversationTurns(normalizeSpanConversationTurnsParams(params));
+  }
+
 
   async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
     this.ensureInitialized();

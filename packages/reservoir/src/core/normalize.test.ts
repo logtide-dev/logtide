@@ -16,6 +16,8 @@ import {
   normalizeListSessionsParams,
   normalizeSpanFilterParams,
   normalizeSpanAggregateParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
@@ -679,5 +681,57 @@ describe('normalizeSpanTimeseriesParams', () => {
     const input = { ...ts, bucket: 'hour' as const, bucketSeconds: 300, serviceName: '' };
     normalizeSpanTimeseriesParams(input);
     expect(input).toEqual({ ...ts, bucket: 'hour', bucketSeconds: 300, serviceName: '' });
+  });
+});
+
+describe('normalizeSpanConversationsParams', () => {
+  const run = (extra: Record<string, unknown> = {}) => normalizeSpanConversationsParams({ ...base, ...extra } as never);
+
+  it('defaults the sort, the limit and the offset', () => {
+    expect(run()).toEqual({ ...base, sortBy: 'lastAt', sortOrder: 'desc', limit: 50, offset: 0 });
+  });
+
+  it('turns service into a list, drops empty service and search, clamps the limit', () => {
+    expect(run({ service: 'api' }).service).toEqual(['api']);
+    expect(run({ service: ['a', 'b'] }).service).toEqual(['a', 'b']);
+    expect(run({ service: '' })).not.toHaveProperty('service');
+    expect(run({ service: [] })).not.toHaveProperty('service');
+    expect(run({ search: '' })).not.toHaveProperty('search');
+    expect(run({ search: 'a%' }).search).toBe('a%');
+    expect(run({ limit: 0 }).limit).toBe(1);
+    expect(run({ limit: 5000 }).limit).toBe(100);
+  });
+
+  it('refuses what cannot be read', () => {
+    expect(() => run({ sortBy: 'id' })).toThrow(RangeError);
+    expect(() => run({ sortOrder: 'up' })).toThrow(RangeError);
+    expect(() => run({ offset: -1 })).toThrow(RangeError);
+    expect(() => run({ offset: 10_001 })).toThrow(RangeError);
+    expect(() => run({ offset: 1.5 })).toThrow(RangeError);
+    expect(() => run({ search: 'x'.repeat(501) })).toThrow(RangeError);
+    expect(() => run({ search: 5 })).toThrow(RangeError);
+    expect(() => run({ projectId: '' })).toThrow(RangeError);
+    expect(() => run({ projectId: ['p'] })).toThrow(RangeError);
+    expect(() => run({ from: new Date(2), to: new Date(1) })).toThrow(RangeError);
+    expect(() => run({ to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS + 1) })).toThrow(RangeError);
+  });
+});
+
+describe('normalizeSpanConversationTurnsParams', () => {
+  const run = (extra: Record<string, unknown> = {}) => normalizeSpanConversationTurnsParams({ ...base, conversationId: 'c', ...extra } as never);
+
+  it('defaults and clamps the limit to 1,000', () => {
+    expect(run()).toEqual({ ...base, conversationId: 'c', limit: 1000 });
+    expect(run({ limit: 0 }).limit).toBe(1);
+    expect(run({ limit: 5000 }).limit).toBe(1000);
+    expect(run({ limit: 7 }).limit).toBe(7);
+  });
+
+  it('needs a conversation id of 1 to 500 characters and one project', () => {
+    expect(() => run({ conversationId: '' })).toThrow(RangeError);
+    expect(() => run({ conversationId: 'x'.repeat(501) })).toThrow(RangeError);
+    expect(run({ conversationId: 'x'.repeat(500) }).conversationId).toHaveLength(500);
+    expect(() => run({ projectId: '' })).toThrow(RangeError);
+    expect(() => run({ to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS + 1) })).toThrow(RangeError);
   });
 });

@@ -1,6 +1,7 @@
 import { buildSpanTree, criticalPath, serviceShares, spanTimings } from '@logtide/shared';
 import type { SpanRecord } from '../../traces/service.js';
 import type { SpanAggregateBody } from '../../traces/span-service.js';
+import type { ConversationTurnsBody } from '../../traces/conversation-service.js';
 
 /** Largest JSON text of one span's attributes (or events) an MCP tool returns. */
 export const MAX_SPAN_ATTRIBUTES_JSON_CHARS = 2000;
@@ -142,6 +143,63 @@ export function viewSpanAggregate(r: SpanAggregateBody) {
     totalGroups: r.totalGroups,
     percentiles: r.percentiles,
     estimated: r.estimated,
+  };
+}
+
+/** Longest question or answer of a turn an MCP tool returns. */
+export const MAX_CONVERSATION_TEXT_CHARS = 2000;
+
+function turnText(v: string | null, alreadyCut: boolean): { text: string | null; truncated: boolean } {
+  if (v === null) return { text: null, truncated: alreadyCut };
+  if (v.length <= MAX_CONVERSATION_TEXT_CHARS) return { text: v, truncated: alreadyCut };
+  const code = v.charCodeAt(MAX_CONVERSATION_TEXT_CHARS - 1);
+  return { text: v.slice(0, code >= 0xd800 && code <= 0xdbff ? MAX_CONVERSATION_TEXT_CHARS - 1 : MAX_CONVERSATION_TEXT_CHARS), truncated: true };
+}
+
+/**
+ * A conversation of get_conversation: an allowlist of the REST fields, texts
+ * shortened. Questions and answers, tool and model names are untrusted text
+ * from the instrumented application. `traceIds` is left out: the turns are
+ * paged with offset.
+ */
+export function viewConversation(r: ConversationTurnsBody) {
+  return {
+    id: text(r.id) as string,
+    total: r.total,
+    summary: {
+      turns: r.summary.turns,
+      calls: r.summary.calls,
+      inputTokens: r.summary.inputTokens,
+      outputTokens: r.summary.outputTokens,
+      errors: r.summary.errors,
+      firstAt: r.summary.firstAt,
+      lastAt: r.summary.lastAt,
+      sampled: r.summary.sampled,
+    },
+    turns: r.turns.map((t) => {
+      const question = turnText(t.question, t.questionTruncated);
+      const answer = turnText(t.answer, t.answerTruncated);
+      return {
+        index: t.index,
+        traceId: t.traceId,
+        startedAt: t.startedAt,
+        durationMs: t.durationMs,
+        service: text(t.service) as string,
+        operation: text(t.operation) as string,
+        calls: t.calls,
+        inputTokens: t.inputTokens,
+        outputTokens: t.outputTokens,
+        errors: t.errors,
+        models: t.models.map((m) => text(m) as string),
+        tools: t.tools.map((tool) => ({ name: text(tool.name) as string, durationMs: tool.durationMs, error: tool.error })),
+        question: question.text,
+        answer: answer.text,
+        questionTruncated: question.truncated,
+        answerTruncated: answer.truncated,
+        spanId: t.spanId,
+        sampled: t.sampled,
+      };
+    }),
   };
 }
 

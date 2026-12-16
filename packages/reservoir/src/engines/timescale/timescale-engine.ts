@@ -40,6 +40,10 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -108,6 +112,8 @@ import {
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
   normalizeTraceVolumeParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -155,6 +161,14 @@ import {
   type OperationStatRow,
   type SpanAggregateRow,
 } from './apm-queries.js';
+import {
+  spanConversationsSql,
+  spanConversationTurnsSql,
+  toSpanConversation,
+  toSpanConversationSummary,
+  toSpanConversationTurn,
+} from './conversation-queries.js';
+
 
 const { Pool } = pg;
 
@@ -1182,6 +1196,27 @@ export class TimescaleEngine extends StorageEngine {
         groups = attachSpanSeries(groups, spanSeriesPoints(seriesRows, dimCount));
       }
       return { ...result, groups };
+    });
+  }
+
+  /** The page and the group count under the analytics time limit (withTimedClient); filters on `time`. */
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    const { list, total } = spanConversationsSql(this.schema, normalizeSpanConversationsParams(params));
+    return this.withTimedClient(async (query) => {
+      const rows = (await query(list.query as string, list.parameters ?? [])).rows;
+      const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
+      return { conversations: rows.map(toSpanConversation), total: Number(count?.n ?? 0) };
+    });
+  }
+
+  /** The turns of one conversation under the analytics time limit (withTimedClient); filters on `time`. */
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    const { turns, total } = spanConversationTurnsSql(this.schema, normalizeSpanConversationTurnsParams(params));
+    return this.withTimedClient(async (query) => {
+      const rows = (await query(turns.query as string, turns.parameters ?? [])).rows;
+      const [row] = (await query(total.query as string, total.parameters ?? [])).rows;
+      const summary = toSpanConversationSummary(row);
+      return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
     });
   }
 

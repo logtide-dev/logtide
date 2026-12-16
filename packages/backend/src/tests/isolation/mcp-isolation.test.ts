@@ -141,7 +141,18 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         rootServiceName: traceSvcMarker,
         rootOperationName: `ZZOP${key}`,
       });
-      await createTestSpan({ projectId: project.id, organizationId: org.id, traceId, serviceName: traceSvcMarker });
+      // The same conversation id in every project: what comes back must be the caller's own.
+      await createTestSpan({
+        projectId: project.id,
+        organizationId: org.id,
+        traceId,
+        serviceName: traceSvcMarker,
+        attributes: {
+          'gen_ai.conversation.id': 'zz-conv',
+          'gen_ai.operation.name': 'chat',
+          'gen_ai.input.messages': JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: `ZZQ${key}` }] }]),
+        },
+      });
       await createTestLog({ projectId: project.id, trace_id: traceId, message: `ZZTRACELOG${key}`, service: svcMarker });
       const rule = await createTestAlertRule({ organizationId: org.id, projectId: project.id, name: ruleMarker });
       await db
@@ -260,7 +271,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
           `ZZMON${key}`, `ZZSTATUS${key}`, `ZZMAINT${key}`, `ZZHOST${key}`, `ZZERR${key}`, `ZZDASH${key}`,
           `ZZINC${key}`, sessionId, monitor.id, statusIncident.id, maintenance.id, host.id, group.id, dashboard.id, incident.id,
           logMarker, svcMarker, traceSvcMarker, `ZZOP${key}`, `ZZTRACELOG${key}`, ruleMarker,
-          `ZZPROJ${key}`, project.id, traceId, log.id,
+          `ZZPROJ${key}`, project.id, traceId, log.id, `ZZQ${key}`,
         ],
       };
     }
@@ -412,6 +423,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
       await run('find_slow_traces', selector, null, { from: FROM, operation: 'test-operation' });
       await run('compare_periods', selector, null, { currentFrom: FROM, operation: 'test-operation' });
+      await run('get_conversation', selector, null, { from: FROM, id: 'zz-conv' });
       await run('list_alert_rules', selector, null, {});
       await run('get_alert_history', selector, null, {});
       for (const seed of [t.A1, t.A2, t.B1]) {
@@ -448,6 +460,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         aggregate_spans: `ZZTRCSVC${key}`,
         find_slow_traces: `ZZTRCSVC${key}`,
         compare_periods: `ZZTRCSVC${key}`,
+        get_conversation: `ZZQ${key}`,
         list_alert_rules: project.ruleId,
         get_alert_history: project.ruleId,
         get_log: `ZZLOG${key}`,
@@ -494,6 +507,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
       ['find_slow_traces', () => ({ from: FROM, operation: 'test-operation' })],
       ['compare_periods', () => ({ currentFrom: FROM, operation: 'test-operation' })],
+      ['get_conversation', () => ({ from: FROM, id: 'zz-conv' })],
       ['list_alert_rules', () => ({})],
       ['get_alert_history', () => ({})],
       ['get_log', (p) => ({ logId: p.logId })],
@@ -867,6 +881,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     aggregate_spans: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), groupBy: ['service'] }) },
     find_slow_traces: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), operation: 'test-operation' }) },
     compare_periods: { scope: 'traces', write: false, args: proj },
+    get_conversation: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), id: 'zz-conv' }) },
     get_trace: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), traceId: t.p.traceId }) },
     list_alert_rules: { scope: 'alerts', write: false, args: proj },
     get_alert_history: { scope: 'alerts', write: false, args: proj },

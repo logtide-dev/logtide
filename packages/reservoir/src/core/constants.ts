@@ -68,6 +68,25 @@ export const SPAN_AGGREGATE_MAX_ONLY_GROUPS = 100;
 export const SPAN_AGGREGATE_MAX_MIN_STORED = 1_000_000;
 /** `totalGroups` of aggregateSpans counts at most this many groups (the cap means "at least"). */
 export const SPAN_AGGREGATE_TOTAL_GROUPS_CAP = 10_000;
+/** The span attribute that names the conversation of a span. */
+export const SPAN_CONVERSATION_ATTRIBUTE = 'gen_ai.conversation.id';
+/** `gen_ai.operation.name` values of a model call; other spans of a conversation carry no tokens. */
+export const SPAN_CONVERSATION_CALL_OPERATIONS: readonly string[] = Object.freeze(['chat', 'text_completion', 'generate_content']);
+/** Token attributes, the current spelling first and the older one when the first is not a usable value. */
+export const SPAN_CONVERSATION_TOKEN_KEYS = Object.freeze({
+  input: Object.freeze(['gen_ai.usage.input_tokens', 'gen_ai.usage.prompt_tokens']),
+  output: Object.freeze(['gen_ai.usage.output_tokens', 'gen_ai.usage.completion_tokens']),
+});
+/** A token value above this counts 0 (so does a digit string longer than 16 characters), so no engine overflows. */
+export const SPAN_CONVERSATION_MAX_TOKEN_VALUE = 1e15;
+/** Conversations returned by getSpanConversations when `limit` is omitted, the most it may ask for, and the largest `offset`. */
+export const SPAN_CONVERSATIONS_DEFAULT_LIMIT = 50;
+export const SPAN_CONVERSATIONS_MAX_LIMIT = 100;
+export const SPAN_CONVERSATIONS_MAX_OFFSET = 10_000;
+/** Longest conversation id and search text. */
+export const SPAN_CONVERSATION_ID_MAX_LENGTH = 500;
+/** Turns getSpanConversationTurns returns when `limit` is omitted, and the most it may ask for. */
+export const SPAN_CONVERSATION_TURNS_MAX_LIMIT = 1000;
 /** Longest attribute key of a span group-by dimension. */
 export const SPAN_GROUP_ATTRIBUTE_MAX_LENGTH = 200;
 

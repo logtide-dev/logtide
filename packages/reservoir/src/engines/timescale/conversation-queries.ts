@@ -1,0 +1,194 @@
+// ============================================================================
+// TimescaleDB conversation queries (1.9 conversations)
+// ============================================================================
+// The conversation rules of core/conversation.ts as SQL over `spans`: the id
+// is the string `gen_ai.conversation.id` attribute, model calls are decided by
+// `gen_ai.operation.name`, a token is a number or a string of digits within
+// range (read as numeric, so a bad string never raises). Keys, bounds and
+// values are bound parameters; only the schema is interpolated.
+
+import type { NativeQuery } from '../../core/query-translator.js';
+import type { SpanConversationsScope, SpanConversationTurnsScope } from '../../core/normalize.js';
+import {
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_CONVERSATION_ATTRIBUTE,
+  SPAN_CONVERSATION_CALL_OPERATIONS,
+  SPAN_CONVERSATION_MAX_TOKEN_VALUE,
+  SPAN_CONVERSATION_TOKEN_KEYS,
+} from '../../core/constants.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
+
+/** Binds values in order and hands out their `$n` placeholders. */
+class Binder {
+  readonly values: unknown[] = [];
+  bind(value: unknown, cast = ''): string {
+    this.values.push(value);
+    return `$${this.values.length}${cast}`;
+  }
+}
+
+/** A column name of a fixed attribute key, quoted; the keys are constants of this package, never input. */
+function column(key: string): string {
+  if (!/^[a-z0-9_.]+$/.test(key)) throw new Error('Unsupported attribute key');
+  return `x."${key}"`;
+}
+
+/** A token from the jsonb value `v`: numeric, NULL when the value is not usable. */
+function tokenExpr(v: string, max: string): string {
+  const text = `(${v} #>> '{}')`;
+  return (
+    `CASE jsonb_typeof(${v})` +
+    ` WHEN 'number' THEN CASE WHEN (${v})::numeric >= 0 AND (${v})::numeric <= ${max} THEN (${v})::numeric END` +
+    ` WHEN 'string' THEN CASE WHEN ${text} ~ '^[0-9]{1,16}$' THEN CASE WHEN ${text}::numeric <= ${max} THEN ${text}::numeric END END` +
+    ' END'
+  );
+}
+
+const ATTRIBUTES = [
+  SPAN_CONVERSATION_ATTRIBUTE,
+  'gen_ai.operation.name',
+  ...SPAN_CONVERSATION_TOKEN_KEYS.input,
+  ...SPAN_CONVERSATION_TOKEN_KEYS.output,
+];
+
+/**
+ * The per-span columns every conversation read needs. The attributes of a
+ * span can hold whole prompts, which Postgres stores out of line and
+ * decompresses on every access; jsonb_to_record reads the few keys needed in
+ * one pass (the `?` test keeps spans without the id from reaching it).
+ */
+function spanSource(schema: string, b: Binder, where: string[], idFilter: ((id: string) => string) | null): string {
+  const key = b.bind(SPAN_CONVERSATION_ATTRIBUTE, '::text');
+  const calls = b.bind([...SPAN_CONVERSATION_CALL_OPERATIONS], '::text[]');
+  const max = b.bind(SPAN_CONVERSATION_MAX_TOKEN_VALUE, '::numeric');
+  const id = column(SPAN_CONVERSATION_ATTRIBUTE);
+  const side = (keys: readonly string[]): string => `COALESCE(${keys.map((k) => tokenExpr(column(k), max)).join(', ')}, 0)`;
+  const conditions = [
+    ...where,
+    `s.attributes ? ${key}`,
+    `jsonb_typeof(${id}) = 'string'`,
+    `${id} #>> '{}' <> ''`,
+    ...(idFilter ? [idFilter(`(${id} #>> '{}')`)] : []),
+  ];
+  return (
+    `SELECT ${id} #>> '{}' AS cid, s.trace_id, s.time, s.status_code, COALESCE(s.sample_weight, 1) AS w,` +
+    ` COALESCE(${column('gen_ai.operation.name')} #>> '{}' = ANY(${calls}), false) AS call,` +
+    ` ${side(SPAN_CONVERSATION_TOKEN_KEYS.input)} AS tin, ${side(SPAN_CONVERSATION_TOKEN_KEYS.output)} AS tout` +
+    ` FROM ${schema}.spans s, LATERAL jsonb_to_record(s.attributes) AS x(${ATTRIBUTES.map((k) => `"${k}" jsonb`).join(', ')})` +
+    ` WHERE ${conditions.join(' AND ')}`
+  );
+}
+
+/** The aggregates every conversation row and turn row carries. */
+const TOTALS =
+  'COUNT(*) FILTER (WHERE call)::bigint AS calls,' +
+  ' COALESCE(SUM(tin) FILTER (WHERE call), 0)::float8 AS input_tokens,' +
+  ' COALESCE(SUM(tout) FILTER (WHERE call), 0)::float8 AS output_tokens,' +
+  " COUNT(*) FILTER (WHERE status_code = 'ERROR')::bigint AS errors," +
+  ' MAX(w) > 1 AS sampled';
+
+/** Order keys over the grouped columns `turns`, `input_tokens`, `output_tokens`, `errors` and `last_at`. */
+const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
+  lastAt: 'last_at',
+  turns: 'turns',
+  tokens: '(input_tokens + output_tokens)',
+  errors: 'errors',
+};
+
+/**
+ * getSpanConversations: `list`, the conversations of the project and range
+ * (service and search restrict the spans read) ordered by the sort key, then
+ * the id in byte order, paged; `total`, the groups up to
+ * SPAN_AGGREGATE_TOTAL_GROUPS_CAP. Each query binds its own parameters.
+ */
+export function spanConversationsSql(schema: string, params: SpanConversationsScope): { list: NativeQuery; total: NativeQuery } {
+  const grouped = (b: Binder): { source: string; search: string } => {
+    const where = [
+      `s.project_id = ${b.bind(params.projectId)}`,
+      `s.time >= ${b.bind(params.from)}`,
+      `s.time <= ${b.bind(params.to)}`,
+      ...(params.service ? [`s.service_name = ANY(${b.bind(params.service, '::text[]')})`] : []),
+    ];
+    const search = params.search ? ` WHERE strpos(lower(cid), lower(${b.bind(params.search, '::text')})) > 0` : '';
+    return { source: spanSource(schema, b, where, null), search };
+  };
+  const direction = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
+
+  const lb = new Binder();
+  const l = grouped(lb);
+  const list =
+    `SELECT * FROM (SELECT cid, COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at,` +
+    ` (array_agg(trace_id ORDER BY time, trace_id COLLATE "C"))[1] AS first_trace FROM (${l.source}) s${l.search} GROUP BY cid) g` +
+    ` ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid COLLATE "C" ASC LIMIT ${lb.bind(params.limit)} OFFSET ${lb.bind(params.offset)}`;
+
+  const tb = new Binder();
+  const t = grouped(tb);
+  const total = `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${t.source}) s${t.search} GROUP BY cid LIMIT ${tb.bind(SPAN_AGGREGATE_TOTAL_GROUPS_CAP)}) t`;
+  return { list: { query: list, parameters: lb.values }, total: { query: total, parameters: tb.values } };
+}
+
+/** One list row as a conversation. */
+export function toSpanConversation(row: Record<string, unknown>): SpanConversation {
+  return {
+    id: String(row.cid),
+    turns: Number(row.turns),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    firstAt: new Date(row.first_at as Date),
+    lastAt: new Date(row.last_at as Date),
+    firstTraceId: String(row.first_trace),
+    sampled: row.sampled === true,
+  };
+}
+
+/**
+ * getSpanConversationTurns: `turns`, the last `limit` traces of the
+ * conversation (newest first in the inner read, ascending out), and `total`,
+ * the summary of all of them in one pass. Each query binds its own parameters.
+ */
+export function spanConversationTurnsSql(schema: string, params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
+  const source = (b: Binder): string =>
+    spanSource(
+      schema,
+      b,
+      [`s.project_id = ${b.bind(params.projectId)}`, `s.time >= ${b.bind(params.from)}`, `s.time <= ${b.bind(params.to)}`],
+      (id) => `${id} = ${b.bind(params.conversationId, '::text')}`,
+    );
+  const tb = new Binder();
+  const turns =
+    `SELECT * FROM (SELECT trace_id, MIN(time) AS started_at, ${TOTALS} FROM (${source(tb)}) s GROUP BY trace_id` +
+    ` ORDER BY MIN(time) DESC, trace_id COLLATE "C" DESC LIMIT ${tb.bind(params.limit)}) t ORDER BY started_at ASC, trace_id COLLATE "C" ASC`;
+  const nb = new Binder();
+  const total = `SELECT COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at FROM (${source(nb)}) s`;
+  return { turns: { query: turns, parameters: tb.values }, total: { query: total, parameters: nb.values } };
+}
+
+/** One turns row as a turn. */
+export function toSpanConversationTurn(row: Record<string, unknown>): SpanConversationTurn {
+  return {
+    traceId: String(row.trace_id),
+    startedAt: new Date(row.started_at as Date),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    sampled: row.sampled === true,
+  };
+}
+
+/** The summary row of a conversation; null when it has no span. */
+export function toSpanConversationSummary(row: Record<string, unknown> | undefined): SpanConversationSummary | null {
+  if (!row || Number(row.turns) === 0) return null;
+  return {
+    turns: Number(row.turns),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    errors: Number(row.errors),
+    firstAt: new Date(row.first_at as Date),
+    lastAt: new Date(row.last_at as Date),
+    sampled: row.sampled === true,
+  };
+}

@@ -10,10 +10,16 @@ import {
   parseSpanScope,
 } from './span-params.js';
 import { spansService } from './span-service.js';
+import { conversationsService } from './conversation-service.js';
 
 const SPAN_LIST_MAX_LIMIT = 200;
 const SPAN_LIST_MAX_OFFSET = 10_000;
 const SPAN_AGGREGATE_MAX_LIMIT = 100;
+const CONVERSATIONS_MAX_LIMIT = 100;
+const CONVERSATIONS_MAX_OFFSET = 10_000;
+const CONVERSATION_ID_MAX_LENGTH = 500;
+const CONVERSATION_TURNS_MAX_LIMIT = 50;
+const CONVERSATION_TURNS_MAX_OFFSET = 1000;
 const SPAN_RANK_PROPERTIES = {
   projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
   from: SPAN_FILTER_QUERY_PROPERTIES.from,
@@ -90,6 +96,95 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
           orderBy,
           limit,
           series: series === true,
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  fastify.get('/api/v1/spans/conversations', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+          from: SPAN_FILTER_QUERY_PROPERTIES.from,
+          to: SPAN_FILTER_QUERY_PROPERTIES.to,
+          service: SPAN_FILTER_QUERY_PROPERTIES.service,
+          q: { type: 'string', maxLength: CONVERSATION_ID_MAX_LENGTH },
+          sortBy: { type: 'string', enum: ['lastAt', 'turns', 'tokens', 'errors'] },
+          sortOrder: { type: 'string', enum: ['asc', 'desc'] },
+          limit: { type: 'integer', minimum: 1, maximum: CONVERSATIONS_MAX_LIMIT, default: 50 },
+          offset: { type: 'integer', minimum: 0, maximum: CONVERSATIONS_MAX_OFFSET, default: 0 },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { q, sortBy, sortOrder, limit, offset } = request.query as {
+        q?: string;
+        sortBy?: 'lastAt' | 'turns' | 'tokens' | 'errors';
+        sortOrder?: 'asc' | 'desc';
+        limit?: number;
+        offset?: number;
+      };
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await conversationsService.list({
+          projectId: scope.projectId,
+          from: scope.from,
+          to: scope.to,
+          service: scope.service,
+          q: q || undefined,
+          sortBy,
+          sortOrder,
+          limit: limit ?? 50,
+          offset: offset ?? 0,
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
+    },
+  });
+
+  // `id` is free text, so it travels as a query parameter and not in the path.
+  fastify.get('/api/v1/spans/conversations/turns', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          projectId: SPAN_FILTER_QUERY_PROPERTIES.projectId,
+          from: SPAN_FILTER_QUERY_PROPERTIES.from,
+          to: SPAN_FILTER_QUERY_PROPERTIES.to,
+          id: { type: 'string', minLength: 1, maxLength: CONVERSATION_ID_MAX_LENGTH },
+          limit: { type: 'integer', minimum: 0, maximum: CONVERSATION_TURNS_MAX_LIMIT, default: 20 },
+          offset: { type: 'integer', minimum: 0, maximum: CONVERSATION_TURNS_MAX_OFFSET, default: 0 },
+        },
+        required: ['from', 'to', 'id'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
+      const { id, limit, offset } = request.query as { id: string; limit?: number; offset?: number };
+
+      const scope = await parseSpanScope(request, reply);
+      if (!scope) return;
+
+      try {
+        return await conversationsService.turns({
+          projectId: scope.projectId,
+          id,
+          from: scope.from,
+          to: scope.to,
+          limit: limit ?? 20,
+          offset: offset ?? 0,
         });
       } catch (err) {
         if (sendQueryError(reply, err)) return;

@@ -35,6 +35,7 @@ import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
+import { describeSpanConversationsConformance } from './suites/span-conversations.js';
 import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
 import { describeSpanRankConformance } from './suites/span-rank.js';
 import { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
@@ -73,6 +74,8 @@ export type ConformanceSubject = Pick<
   | 'getLatencyHistogram'
   | 'getSpanTimeseries'
   | 'aggregateSpans'
+  | 'getSpanConversations'
+  | 'getSpanConversationTurns'
   | 'getSpanHeatmap'
   | 'getSpanDurationRank'
   | 'getSpanAttributeKeys'
@@ -294,7 +297,8 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
     describeSpanFiltersConformance(ctx);
-    describeSpanAggregateConformance(ctx);
+    describeSpanAggregateConformance(ctx);    describeSpanConversationsConformance(ctx);
+
     describeSpanHeatmapConformance(ctx);
     describeSpanRankConformance(ctx);
     describeSpanAttributeKeysConformance(ctx);

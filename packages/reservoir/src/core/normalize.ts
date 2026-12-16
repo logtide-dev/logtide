@@ -27,6 +27,11 @@ import {
   SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS,
   SPAN_ANALYTICS_MAX_BUCKETS,
   SPAN_ANALYTICS_MAX_RANGE_MS,
+  SPAN_CONVERSATION_ID_MAX_LENGTH,
+  SPAN_CONVERSATION_TURNS_MAX_LIMIT,
+  SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+  SPAN_CONVERSATIONS_MAX_LIMIT,
+  SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
   SPAN_TIMESERIES_MAX_BUCKET_SECONDS,
   SPAN_TIMESERIES_MIN_BUCKET_SECONDS,
@@ -43,6 +48,9 @@ import type {
   DiscoverMetadataKeysParams,
   OperationStatsParams,
   SpanAggregateOrderBy,
+  SpanConversationSortBy,
+  SpanConversationsParams,
+  SpanConversationTurnsParams,
   SpanAggregateParams,
   SpanAttributeKeysParams,
   SpanDurationRankParams,
@@ -548,6 +556,83 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
     orderBy,
     orderDirection,
     limit: clampLimit(params.limit, SPAN_AGGREGATE_DEFAULT_LIMIT, SPAN_AGGREGATE_MAX_LIMIT, 'limit'),
+  };
+}
+
+const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
+
+/** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and one project. */
+function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): void {
+  assertTimeRange(params.from, params.to);
+  if (params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_MAX_RANGE_MS) {
+    throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_MAX_RANGE_MS / 86_400_000)} days`);
+  }
+  if (typeof params.projectId !== 'string' || params.projectId === '') throw new RangeError('projectId must name one project');
+}
+
+/** getSpanConversations params as engines receive them. */
+export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'search'> & {
+  service?: string[];
+  search?: string;
+  sortBy: SpanConversationSortBy;
+  sortOrder: 'asc' | 'desc';
+  limit: number;
+  offset: number;
+};
+
+/**
+ * getSpanConversations: the range rules of the span analytics, one project,
+ * `service` as a list (empty dropped), `search` of at most
+ * SPAN_CONVERSATION_ID_MAX_LENGTH characters (empty dropped), `sortBy`
+ * (default `lastAt`), `sortOrder` (default `desc`), `limit` defaulted to
+ * SPAN_CONVERSATIONS_DEFAULT_LIMIT and clamped to 1..SPAN_CONVERSATIONS_MAX_LIMIT,
+ * `offset` an integer from 0 to SPAN_CONVERSATIONS_MAX_OFFSET.
+ */
+export function normalizeSpanConversationsParams(params: SpanConversationsParams): SpanConversationsScope {
+  checkConversationScope(params);
+  const service = normalizeNameFilter(params.service, 'service');
+  const { search } = params;
+  if (search !== undefined && typeof search !== 'string') throw new RangeError('search must be a string');
+  if (search !== undefined && search.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
+    throw new RangeError(`search can be at most ${fmt(SPAN_CONVERSATION_ID_MAX_LENGTH)} characters`);
+  }
+  const sortBy = params.sortBy ?? 'lastAt';
+  if (!CONVERSATION_SORTS.has(sortBy)) throw new RangeError(`Unknown sortBy ${String(sortBy)}`);
+  const sortOrder = params.sortOrder ?? 'desc';
+  if (!SORT_ORDERS.has(sortOrder)) throw new RangeError(`Unknown sortOrder ${String(sortOrder)} (use asc or desc)`);
+  const offset = params.offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0 || offset > SPAN_CONVERSATIONS_MAX_OFFSET) {
+    throw new RangeError(`offset must be an integer from 0 to ${fmt(SPAN_CONVERSATIONS_MAX_OFFSET)} (got ${String(offset)})`);
+  }
+  return {
+    projectId: params.projectId,
+    from: params.from,
+    to: params.to,
+    ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
+    ...(search ? { search } : {}),
+    sortBy,
+    sortOrder,
+    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_LIMIT, 'limit'),
+    offset,
+  };
+}
+
+/** getSpanConversationTurns params as engines receive them. */
+export type SpanConversationTurnsScope = SpanConversationTurnsParams & { limit: number };
+
+/** getSpanConversationTurns: the range rules of the span analytics, one project, a conversation id of 1 to SPAN_CONVERSATION_ID_MAX_LENGTH characters, `limit` defaulted to and clamped at SPAN_CONVERSATION_TURNS_MAX_LIMIT. */
+export function normalizeSpanConversationTurnsParams(params: SpanConversationTurnsParams): SpanConversationTurnsScope {
+  checkConversationScope(params);
+  const id = params.conversationId;
+  if (typeof id !== 'string' || id === '' || id.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
+    throw new RangeError(`conversationId must be 1 to ${fmt(SPAN_CONVERSATION_ID_MAX_LENGTH)} characters`);
+  }
+  return {
+    projectId: params.projectId,
+    conversationId: id,
+    from: params.from,
+    to: params.to,
+    limit: clampLimit(params.limit, SPAN_CONVERSATION_TURNS_MAX_LIMIT, SPAN_CONVERSATION_TURNS_MAX_LIMIT, 'limit'),
   };
 }
 
