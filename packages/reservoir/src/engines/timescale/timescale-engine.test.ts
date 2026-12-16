@@ -1920,3 +1920,36 @@ describe('TimescaleEngine.aggregateSpans', () => {
     expect(pool.connect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TimescaleEngine trace list, facets and volume connections', () => {
+  const scope = { projectId: 'p', from: new Date(0), to: new Date(3_600_000) };
+
+  it.each([
+    ['queryTraces', 2, (e: TimescaleEngine) => e.queryTraces(scope)],
+    ['getTraceFacets', 3, (e: TimescaleEngine) => e.getTraceFacets(scope)],
+    ['getTraceVolume', 1, (e: TimescaleEngine) => e.getTraceVolume({ ...scope, bucketSeconds: 60 })],
+  ] as const)('%s reads one query at a time on one client', async (_name, reads, call) => {
+    let running = 0;
+    let most = 0;
+    const sqls: string[] = [];
+    const release = vi.fn();
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        sqls.push(sql);
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        return { rows: [], rowCount: 0 };
+      }),
+      release,
+    };
+    const pool = { query: vi.fn(), end: vi.fn(), connect: vi.fn(async () => client) };
+    await call(new TimescaleEngine(config, { pool: pool as never }));
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(sqls.filter((s) => s.includes('.traces'))).toHaveLength(reads);
+    expect(sqls.filter((s) => s.includes('set_config'))).toHaveLength(1);
+    expect(most).toBe(1);
+  });
+});

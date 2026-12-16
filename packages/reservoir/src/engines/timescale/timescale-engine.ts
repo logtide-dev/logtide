@@ -208,7 +208,8 @@ export interface TimescaleEngineOptions {
   projectIdType?: 'text' | 'uuid';
   /**
    * Server-side time limit (statement_timeout, transaction local) of the span
-   * list, operation stats and span analytics reads run through withTimedClient.
+   * and trace lists, trace facets and volume, operation stats and span
+   * analytics reads run through withTimedClient.
    * Default ANALYTICS_TIMEOUT_MS; 0 disables it, the statement_timeout of the
    * pool included.
    */
@@ -1097,6 +1098,7 @@ export class TimescaleEngine extends StorageEngine {
     return result.rows.map(mapRowToSpanRecord);
   }
 
+  /** Count then page on one client under the analytics time limit (withTimedClient). */
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
     const start = Date.now();
     const s = this.schema;
@@ -1107,37 +1109,38 @@ export class TimescaleEngine extends StorageEngine {
     let idx = nextIdx;
     const where = `WHERE ${conditions.join(' AND ')}`;
 
-    const countResult = await this.runQuery(
-      `SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`,
-      values,
-    );
-    const total = countResult.rows[0]?.count ?? 0;
-
-    const result = await this.runQuery(
-      `SELECT * FROM ${s}.traces ${where}
+    const { total, rows } = await this.withTimedClient(async (run) => {
+      const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`, values);
+      const result = await run(
+        `SELECT * FROM ${s}.traces ${where}
        ${traceOrderSql(params)}
        LIMIT $${idx++} OFFSET $${idx++}`,
-      [...values, limit, offset],
-    );
+        [...values, limit, offset],
+      );
+      return { total: countResult.rows[0]?.count ?? 0, rows: result.rows };
+    });
 
     return {
-      traces: result.rows.map(mapRowToTraceRecord),
+      traces: rows.map(mapRowToTraceRecord),
       total,
-      hasMore: offset + result.rows.length < total,
+      hasMore: offset + rows.length < total,
       limit,
       offset,
       executionTimeMs: Date.now() - start,
     };
   }
 
+  /** The three facet reads in sequence on one client, each under the analytics time limit (withTimedClient). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
-    const run = async (facet: TraceFacetKind) => {
-      const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
-      return (await this.runQuery(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
-    };
-    const [status, services, operations] = await Promise.all([run('status'), run('services'), run('operations')]);
+    const { status, services, operations } = await this.withTimedClient(async (query) => {
+      const run = async (facet: TraceFacetKind) => {
+        const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
+        return (await query(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
+      };
+      return { status: await run('status'), services: await run('services'), operations: await run('operations') };
+    });
     return {
       status: {
         error: status.filter((r) => r.value === true).reduce((sum, r) => sum + Number(r.n), 0),
@@ -1220,9 +1223,10 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
+  /** Trace counts per bucket under the analytics time limit (runTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const native = traceVolumeSql(this.schema, normalizeTraceVolumeParams(params));
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.runTimed(native.query as string, native.parameters ?? []);
     return result.rows.map((r) => ({
       time: new Date(Number(r.bucket_s) * 1000),
       total: Number(r.n),

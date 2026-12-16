@@ -1499,6 +1499,7 @@ export class ClickHouseEngine extends StorageEngine {
     return rows.map(mapClickHouseRowToSpanRecord);
   }
 
+  /** Count then page, each under the analytics time limit (runNativeTimed). */
   async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
     const start = Date.now();
     const limit = params.limit ?? 50;
@@ -1509,19 +1510,19 @@ export class ClickHouseEngine extends StorageEngine {
 
     // FINAL merges the partial summaries before WHERE runs; duration_ms is an
     // ALIAS (not part of *) computed from the merged window.
-    const countResult = await this.runQuery({
-      query: `SELECT count() AS count FROM traces FINAL ${where}`,
-      query_params: queryParams,
-      format: 'JSONEachRow',
-    });
-    const total = Number((await countResult.json<{ count: string }>())[0]?.count ?? 0);
+    const [count] = await this.runNativeTimed(
+      { query: `SELECT count() AS count FROM traces FINAL ${where}`, parameters: [queryParams] },
+      'trace-count',
+    );
+    const total = Number(count?.count ?? 0);
 
-    const resultSet = await this.runQuery({
-      query: `SELECT *, duration_ms FROM traces FINAL ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
-      query_params: { ...queryParams, p_limit: limit, p_offset: offset },
-      format: 'JSONEachRow',
-    });
-    const rows = await resultSet.json<Record<string, unknown>>();
+    const rows = await this.runNativeTimed(
+      {
+        query: `SELECT *, duration_ms FROM traces FINAL ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
+        parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
+      },
+      'trace-page',
+    );
 
     return {
       traces: rows.map(mapClickHouseRowToTraceRecord),
@@ -1533,9 +1534,10 @@ export class ClickHouseEngine extends StorageEngine {
     };
   }
 
+  /** One read under the analytics time limit (runNativeTimed). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
-    const rows = await this.runNative(traceFacetsOneReadSql(params, limit), 'trace-facets');
+    const rows = await this.runNativeTimed(traceFacetsOneReadSql(params, limit), 'trace-facets');
     const counts = (facet: string) =>
       rows.filter((r) => r.facet === facet).map((r) => ({ value: String(r.value), count: Number(r.n) }));
     const status = new Map(counts('s').map((r) => [r.value, r.count]));
@@ -1606,8 +1608,9 @@ export class ClickHouseEngine extends StorageEngine {
     };
   }
 
+  /** Trace counts per bucket under the analytics time limit (runNativeTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
-    const rows = await this.runNative(traceVolumeSql(normalizeTraceVolumeParams(params)), 'trace-volume');
+    const rows = await this.runNativeTimed(traceVolumeSql(normalizeTraceVolumeParams(params)), 'trace-volume');
     return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 

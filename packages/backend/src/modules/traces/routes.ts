@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { sendQueryError } from './query-errors.js';
 import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -277,6 +278,11 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
 
           reply.raw.write(`: heartbeat\n\n`);
         } catch (e) {
+          // A poll stopped by the time limit sent nothing and moved nothing: the next one covers its window.
+          if (e instanceof QueryTimeoutError) {
+            reply.raw.write(`: heartbeat\n\n`);
+            return;
+          }
           console.error('Error in traces SSE stream:', e);
           clearInterval(intervalId);
           reply.raw.end();

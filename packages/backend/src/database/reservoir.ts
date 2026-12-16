@@ -19,8 +19,8 @@ import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage
 
 /**
  * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the analytics
- * reads: the span list, operation stats, span analytics and trace totals of
- * every engine, and the log analytics (count, histogram, facets, key
+ * reads: the span and trace lists, trace facets, volume and totals, operation
+ * stats and span analytics of every engine, and the log analytics (count, histogram, facets, key
  * discovery) of ClickHouse and MongoDB. Unset keeps the engine default (30 s);
  * 0 disables the limit, on TimescaleDB the statement_timeout of the pool too.
  */
