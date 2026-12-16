@@ -6,6 +6,8 @@
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import type { OperationRow } from '$lib/api/traces';
   import { levelTone } from '$lib/utils/severity';
+  import BellPlus from '@lucide/svelte/icons/bell-plus';
+  import { spanAlertFromOperation, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import { serviceColorVar } from '$lib/utils/trace-tree';
   import { formatDuration } from './format';
   import { methodBadgeFor, parseHttpMethod } from './trace-row';
@@ -18,9 +20,25 @@
     serviceOrder: string[];
     onOpen: (row: OperationRow) => void;
     onRetry?: () => void;
+    /** Opens the span alert dialog for an operation; without it the rows carry no alert action. */
+    onCreateAlert?: (seed: CreateAlertSeed) => void;
+    /** The one project an alert would watch; null disables the actions. */
+    alertProjectId?: string | null;
   }
 
-  let { rows, loading, error = null, serviceOrder, onOpen, onRetry }: Props = $props();
+  let { rows, loading, error = null, serviceOrder, onOpen, onRetry, onCreateAlert, alertProjectId = null }: Props = $props();
+
+  const ALERT_REASON = 'Alerts watch one project at a time';
+
+  function createAlert(event: Event, row: OperationRow) {
+    // The row opens the operation on click; this button must not.
+    event.stopPropagation();
+    if (!alertProjectId || !onCreateAlert) return;
+    onCreateAlert({
+      ...spanAlertFromOperation(row, alertProjectId),
+      current: Number.isFinite(row.p95Ms) ? row.p95Ms : null,
+    });
+  }
 
   let sort = $state<DataTableSort | undefined>({ key: 'p95Ms', dir: 'desc' });
 
@@ -79,7 +97,14 @@
   const emptySnippet = emptyRows as unknown as Snippet;
   const mobileSnippet = mobileRow as unknown as Snippet<[OperationRow]>;
 
-  const columns: DataTableColumn<OperationRow>[] = [
+  // The trailing action cell has a fixed width and is always there, so a hover moves nothing.
+  const alertColumn: DataTableColumn<OperationRow> = {
+    key: 'alert',
+    header: '',
+    class: 'w-10 min-w-10 max-w-10 px-0 text-center',
+    cell: cell(alertCell),
+  };
+  const baseColumns: DataTableColumn<OperationRow>[] = [
     { key: 'service', header: 'Service', sortable: true, cell: cell(serviceCell) },
     { key: 'operation', header: 'Operation', sortable: true, cell: cell(operationCell) },
     { key: 'count', header: 'Requests', sortable: true, class: 'text-right', cell: cell(countCell) },
@@ -89,6 +114,7 @@
     { key: 'p95Ms', header: 'p95', sortable: true, class: 'text-right', cell: cell(p95Cell) },
     { key: 'p99Ms', header: 'p99', sortable: true, class: 'text-right', cell: cell(p99Cell) },
   ];
+  const columns = $derived(onCreateAlert ? [...baseColumns, alertColumn] : baseColumns);
 </script>
 
 {#snippet serviceCell(r: OperationRow)}
@@ -148,6 +174,19 @@
   <span class="tabular-nums">{formatDuration(num(r.p99Ms))}</span>
 {/snippet}
 
+{#snippet alertCell(r: OperationRow)}
+  <button
+    type="button"
+    class="inline-flex size-8 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed [tr:focus-within_&]:opacity-100 [tr:hover_&]:opacity-100"
+    aria-label="Create alert for {r.operation}"
+    title={alertProjectId ? 'Create alert' : ALERT_REASON}
+    disabled={!alertProjectId}
+    onclick={(e) => createAlert(e, r)}
+  >
+    <BellPlus class="size-4" aria-hidden="true" />
+  </button>
+{/snippet}
+
 {#snippet mobileRow(r: OperationRow)}
   <span class="flex min-w-0 items-center gap-1.5 font-mono text-sm">{@render operationName(r)}</span>
   <span class="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
@@ -162,6 +201,18 @@
     <span><span class="block text-muted-foreground">p95</span><span class="tabular-nums">{formatDuration(num(r.p95Ms))}</span></span>
     <span><span class="block text-muted-foreground">p99</span><span class="tabular-nums">{formatDuration(num(r.p99Ms))}</span></span>
   </span>
+  {#if onCreateAlert}
+    <button
+      type="button"
+      class="mt-1.5 inline-flex h-9 items-center gap-1 rounded text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline max-md:h-11"
+      title={alertProjectId ? undefined : ALERT_REASON}
+      disabled={!alertProjectId}
+      onclick={(e) => createAlert(e, r)}
+    >
+      <BellPlus class="size-3.5" aria-hidden="true" />
+      Create alert
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet emptyRows()}

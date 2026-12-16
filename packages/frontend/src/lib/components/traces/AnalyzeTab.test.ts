@@ -161,6 +161,74 @@ const calls = () => ({
 });
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
+describe('AnalyzeTab create alert', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api) as any[]) fn.mockReset();
+    api.aggregateSpans.mockResolvedValue(aggregate());
+    api.getSpanHeatmap.mockResolvedValue(heatmap);
+    api.searchSpans.mockResolvedValue({ spans: [], total: 0 });
+    api.getSpanAttributeKeys.mockResolvedValue([]);
+  });
+
+  it('EP01: seeds the dialog with the view and the value of the first group', async () => {
+    const onCreateAlert = vi.fn();
+    mount('&service=api&gb=service&measure=p95&kind=SERVER&attr=http.route:/x&minDuration=5', 1, {
+      onCreateAlert,
+      alertProjectId: 'p1',
+    });
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    expect(onCreateAlert).toHaveBeenCalledTimes(1);
+    expect(onCreateAlert.mock.calls[0][0]).toMatchObject({
+      projectId: 'p1',
+      config: {
+        measure: 'p95Ms',
+        filters: { service: ['api'], kind: ['SERVER'], attr: 'http.route:/x', minDurationMs: 5 },
+        groupBy: ['service'],
+      },
+      current: 40,
+    });
+    expect(onCreateAlert.mock.calls[0][0].notes.join(' ')).toMatch(/selected time range/);
+  });
+
+  it('EP01: a count is scaled from the range to a 5 minute window and an error rate is percent', async () => {
+    const onCreateAlert = vi.fn();
+    mount('&gb=service&measure=count', 1, { onCreateAlert, alertProjectId: 'p1' });
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    // 120 spans over 24 hours is 0.4167 per 5 minutes
+    expect(onCreateAlert.mock.calls[0][0].current).toBeCloseTo(120 / 288, 5);
+    expect(onCreateAlert.mock.calls[0][0].config.measure).toBe('count');
+  });
+
+  it('EP01: current is null when no group is there', async () => {
+    api.aggregateSpans.mockResolvedValue(aggregate({ groups: [], totalGroups: 0 }));
+    const onCreateAlert = vi.fn();
+    mount('&gb=service&measure=p95', 1, { onCreateAlert, alertProjectId: 'p1' });
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await settle();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    expect(onCreateAlert.mock.calls[0][0].current).toBeNull();
+  });
+
+  it('EP04: the button is disabled with a reason when no single project is selected', async () => {
+    const onCreateAlert = vi.fn();
+    mount('', 1, { onCreateAlert, alertProjectId: null });
+    const button = screen.getByRole('button', { name: 'Create alert' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Alerts watch one project at a time');
+    await fireEvent.click(button);
+    expect(onCreateAlert).not.toHaveBeenCalled();
+  });
+
+  it('has no button when the page does not offer alerts', () => {
+    mount('');
+    expect(screen.queryByRole('button', { name: 'Create alert' })).toBeNull();
+  });
+});
+
 describe('AnalyzeTab', () => {
   beforeEach(() => {
     for (const fn of Object.values(api) as any[]) fn.mockReset();

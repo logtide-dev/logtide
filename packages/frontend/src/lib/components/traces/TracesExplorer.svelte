@@ -48,6 +48,9 @@
   import TraceViewsMenu from './TraceViewsMenu.svelte';
   import TracePeekSheet from './TracePeekSheet.svelte';
   import AnalyzeTab from './AnalyzeTab.svelte';
+  import CreateSpanAlertDialog from '$lib/components/alerts/span/CreateSpanAlertDialog.svelte';
+  import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
+  import type { CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';
@@ -179,6 +182,14 @@
 
   const filters = $derived(list.filters);
   const projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // An alert watches exactly one project: with none or several in scope the Create alert actions are off.
+  const alertProjectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : null);
+  let alertOpen = $state(false);
+  let alertSeed = $state<CreateAlertSeed | null>(null);
+  function openAlert(seed: CreateAlertSeed) {
+    alertSeed = seed;
+    alertOpen = true;
+  }
   const rangeKey = $derived(JSON.stringify($scopeStore.range));
   const mapRange = $derived.by(() => {
     void refreshTick;
@@ -1707,6 +1718,8 @@
           {serviceOrder}
           onOpen={onOpenOperation}
           onRetry={loadOperations}
+          onCreateAlert={$currentOrganization ? openAlert : undefined}
+          {alertProjectId}
         />
       {:else}
         <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
@@ -1726,6 +1739,8 @@
         onApplyRange={(from, to, patch) =>
           applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}
         onPeek={onAnalyzePeek}
+        onCreateAlert={$currentOrganization ? openAlert : undefined}
+        {alertProjectId}
       />
     {:else if projectId}
       <ServiceMapPanel
@@ -1753,6 +1768,7 @@
         onStep={stepPeek}
         onFilterTraces={onPeekFilter}
         returnFocusTo={returnFocusTo}
+        onCreateAlert={$currentOrganization ? openAlert : undefined}
       />
       {#if isTracesTab}
         <p
@@ -1770,3 +1786,16 @@
     {/if}
   {/if}
 </div>
+
+{#if $currentOrganization}
+  <CreateSpanAlertDialog
+    bind:open={alertOpen}
+    organizationId={$currentOrganization.id}
+    projectId={alertSeed?.projectId ?? null}
+    seed={alertSeed?.config}
+    current={alertSeed?.current ?? null}
+    notes={alertSeed?.notes ?? []}
+    toastOnSave={false}
+    onSaved={(rule) => announceSpanAlertCreated(rule, (href) => void goto(href))}
+  />
+{/if}

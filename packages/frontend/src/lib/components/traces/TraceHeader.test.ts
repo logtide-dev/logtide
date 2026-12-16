@@ -235,6 +235,42 @@ describe('TraceHeader compare', () => {
   });
 });
 
+describe('TraceHeader create alert', () => {
+  it('EP03: seeds the root service and operation, after Compare', async () => {
+    const onCreateAlert = vi.fn();
+    setup(fixture(), 3, { onCreateAlert });
+    const buttons = screen.getAllByRole('button').map((b) => b.textContent?.trim());
+    expect(buttons.indexOf('Create alert')).toBe(buttons.indexOf('Compare') + 1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    expect(onCreateAlert).toHaveBeenCalledWith({
+      projectId: 'p1',
+      config: { measure: 'p95Ms', filters: { service: ['api'], operation: 'POST /api/checkout' }, groupBy: [] },
+      current: null,
+      notes: [expect.stringMatching(/not this single trace/)],
+    });
+  });
+
+  it('is in the peek sheet too', () => {
+    setup(fixture(), 3, { onCreateAlert: vi.fn(), embedded: true });
+    expect(screen.getByRole('button', { name: 'Create alert' })).toBeInTheDocument();
+  });
+
+  it('EP04: is disabled with a reason without a project', async () => {
+    const onCreateAlert = vi.fn();
+    setup(fixture(), 3, { onCreateAlert, projectId: '' });
+    const button = screen.getByRole('button', { name: 'Create alert' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Alerts watch one project at a time');
+    await fireEvent.click(button);
+    expect(onCreateAlert).not.toHaveBeenCalled();
+  });
+
+  it('has no button when the page does not offer alerts', () => {
+    setup(fixture());
+    expect(screen.queryByRole('button', { name: 'Create alert' })).toBeNull();
+  });
+});
+
 describe('TraceHeader rank (M2)', () => {
   it('ranks the root span duration, the one the span panel ranks, not the trace duration', async () => {
     // The trace lasts 842 ms because a child outlives the root, which itself took 300 ms.

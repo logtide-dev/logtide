@@ -38,6 +38,12 @@ export interface SpanAlertSeed {
   notes: string[];
 }
 
+/** What a "Create alert" entry point hands to the page that hosts the dialog. */
+export interface CreateAlertSeed extends SpanAlertSeed {
+  /** The current value of the seed measure in the rule's unit, to suggest a threshold. */
+  current: number | null;
+}
+
 export const MAX_SERVICE_FILTERS = 100;
 const MAX_NAME_LENGTH = 200;
 const DEFAULT_SUGGESTION_WINDOW_MINUTES = 5;

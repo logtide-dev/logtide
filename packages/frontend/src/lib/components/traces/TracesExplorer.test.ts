@@ -53,6 +53,22 @@ vi.mock('$lib/api/projects', () => ({
   },
 }));
 
+const toasts = vi.hoisted(() => ({ withAction: vi.fn(), success: vi.fn(), error: vi.fn() }));
+vi.mock('$lib/stores/toast', () => ({
+  toastStore: {
+    success: toasts.success,
+    error: toasts.error,
+    info: vi.fn(),
+    warning: vi.fn(),
+    dismiss: vi.fn(),
+    clear: vi.fn(),
+    successWithAction: toasts.withAction,
+  },
+}));
+vi.mock('$lib/components/alerts/span/CreateSpanAlertDialog.svelte', async () => ({
+  default: (await import('../../../test-stubs/CreateSpanAlertDialog.stub.svelte')).default,
+}));
+
 vi.mock('$lib/api/saved-searches', () => ({
   savedSearchesAPI: {
     listViews: vi.fn(),
@@ -1849,5 +1865,63 @@ describe('TracesExplorer analyze: final fix wave', () => {
     expect(screen.getByText('Span status: UNSET')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('tab', { name: /^Traces/ }));
     await waitFor(() => expect(lastGotoUrl().searchParams.has('spanStatus')).toBe(false));
+  });
+});
+
+describe('TracesExplorer create alert (EP05)', () => {
+  beforeEach(() => {
+    toasts.withAction.mockClear();
+  });
+  const dialog = () => screen.queryByTestId('span-dialog');
+
+  it('opens the dialog with the Analyze view as the seed and toasts a link after saving', async () => {
+    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&measure=p95&service=api&kind=SERVER');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    await screen.findByText('api');
+    expect(dialog()).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    const d = await screen.findByTestId('span-dialog');
+    expect(d.getAttribute('data-project')).toBe('p1');
+    expect(JSON.parse(d.getAttribute('data-seed')!)).toEqual({
+      measure: 'p95Ms',
+      filters: { service: ['api'], kind: ['SERVER'] },
+      groupBy: ['service'],
+    });
+    expect(JSON.parse(d.getAttribute('data-current')!)).toBe(9);
+    expect(JSON.parse(d.getAttribute('data-notes')!).length).toBeGreaterThan(0);
+
+    await fireEvent.click(within(d).getByRole('button', { name: 'stub save' }));
+    expect(toasts.withAction).toHaveBeenCalledTimes(1);
+    const [message, action] = toasts.withAction.mock.calls[0];
+    expect(message).toBe('Span alert created');
+    expect(action.label).toBe('View alert');
+    vi.mocked(goto).mockClear();
+    action.onClick();
+    expect(vi.mocked(goto).mock.calls[0][0]).toBe('/dashboard/alerts?rule=new1');
+  });
+
+  it('seeds from an operation row', async () => {
+    setPageUrl('?project=p1&range=24h&tab=operations');
+    render(TracesExplorer);
+    const button = await screen.findByRole('button', { name: 'Create alert for slow' });
+    await fireEvent.click(button);
+    const d = await screen.findByTestId('span-dialog');
+    expect(JSON.parse(d.getAttribute('data-seed')!)).toEqual({
+      measure: 'p95Ms',
+      filters: { service: ['api'], operation: 'slow', kind: ['SERVER', 'CONSUMER'] },
+      groupBy: [],
+    });
+  });
+
+  it('the create actions are disabled while no project is selected', async () => {
+    api.getServices.mockResolvedValue([]);
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+    setPageUrl('?range=24h&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await screen.findByText('Select a project to analyze its spans');
+    const button = screen.getByRole('button', { name: 'Create alert' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Alerts watch one project at a time');
   });
 });

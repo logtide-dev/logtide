@@ -156,6 +156,89 @@ describe('OperationsTab', () => {
     expect(onRetry).toHaveBeenCalled();
   });
 
+  describe('create alert', () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const alertProps = (over: Record<string, unknown> = {}): any =>
+      props({ onCreateAlert: vi.fn(), alertProjectId: 'p1', ...over });
+
+    it('EP02: every row has the same fixed action cell, and a click seeds the alert without opening the row', async () => {
+      const p = alertProps();
+      const onOpen = vi.fn();
+      render(OperationsTab, { ...p, onOpen });
+      const buttons = screen.getAllByRole('button', { name: /^Create alert for / });
+      expect(buttons).toHaveLength(rows.length);
+      const cells = dataRows().map((r) => r.lastElementChild as HTMLElement);
+      expect(new Set(cells.map((c) => c.className)).size).toBe(1);
+      expect(cells[0].className).toContain('w-10');
+      const before = cells.map((c) => c.className + c.firstElementChild!.className);
+      // hovering reveals the button by opacity only: nothing in the markup or the width changes
+      await fireEvent.mouseEnter(dataRows()[0]);
+      expect(cells.map((c) => c.className + c.firstElementChild!.className)).toEqual(before);
+      expect(buttons[0].className).toContain('opacity-0');
+      expect(buttons[0].className).toContain('focus-visible:opacity-100');
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Create alert for POST /api/checkout' }));
+      expect(p.onCreateAlert).toHaveBeenCalledTimes(1);
+      expect(p.onCreateAlert).toHaveBeenCalledWith({
+        projectId: 'p1',
+        config: {
+          measure: 'p95Ms',
+          filters: { service: ['shop'], operation: 'POST /api/checkout', kind: ['SERVER', 'CONSUMER'] },
+          groupBy: [],
+        },
+        current: 900,
+        notes: [expect.stringMatching(/server and consumer/i)],
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+    });
+
+    it('EP04: the actions are disabled with a reason when no single project is selected', async () => {
+      const p = alertProps({ alertProjectId: null });
+      render(OperationsTab, p);
+      for (const b of screen.getAllByRole('button', { name: /^Create alert for / })) {
+        expect(b).toBeDisabled();
+        expect(b).toHaveAttribute('title', 'Alerts watch one project at a time');
+      }
+    });
+
+    it('has no action column when the page does not offer alerts', () => {
+      render(OperationsTab, props());
+      expect(screen.queryByRole('button', { name: /^Create alert for / })).toBeNull();
+      expect(dataRows()[0].children).toHaveLength(8);
+    });
+
+    it('quotes an operation name that needs escaping as an attribute, not as markup', () => {
+      const evil = '<img src=x onerror=alert(1)>';
+      const { container } = render(OperationsTab, alertProps({ rows: [row({ operation: evil })] }));
+      expect(container.querySelector('img')).toBeNull();
+      expect(screen.getByRole('button', { name: `Create alert for ${evil}` })).toBeInTheDocument();
+    });
+
+    it('on a phone the row shows a Create alert text action instead of the icon cell', async () => {
+      const real = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('max-width'),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia;
+      try {
+        const p = alertProps({ rows: [checkout] });
+        const onOpen = vi.fn();
+        render(OperationsTab, { ...p, onOpen });
+        expect(screen.queryByRole('button', { name: /^Create alert for / })).toBeNull();
+        const action = screen.getByRole('button', { name: 'Create alert' });
+        expect(action.className).toContain('max-md:h-11');
+        await fireEvent.click(action);
+        expect(p.onCreateAlert).toHaveBeenCalledTimes(1);
+        expect(p.onCreateAlert.mock.calls[0][0].config.filters.operation).toBe('POST /api/checkout');
+        expect(onOpen).not.toHaveBeenCalled();
+      } finally {
+        window.matchMedia = real;
+      }
+    });
+  });
+
   it('renders a service name that needs escaping as text', () => {
     const evil = '<img src=x onerror=alert(1)>';
     const { container } = render(OperationsTab, props({ rows: [row({ service: evil })] }));

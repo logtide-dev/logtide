@@ -6,6 +6,7 @@
   import * as Sheet from '$lib/components/ui/sheet';
   import { isTypingTarget } from '$lib/utils/keyboard';
   import TraceView from './TraceView.svelte';
+  import type { CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
 
   interface Props {
     /** The trace to peek at; the sheet is closed while null. */
@@ -21,9 +22,11 @@
     onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
     /** The element to focus on close for the trace that was being viewed; the opener is used when this gives none. */
     returnFocusTo?: (traceId: string) => HTMLElement | null;
+    /** The header's Create alert action; without it the header offers none. */
+    onCreateAlert?: (seed: CreateAlertSeed) => void;
   }
 
-  let { traceId, projectId, spanId = null, onClose, onOpenFull, onStep, onFilterTraces, returnFocusTo }: Props = $props();
+  let { traceId, projectId, spanId = null, onClose, onOpenFull, onStep, onFilterTraces, returnFocusTo, onCreateAlert }: Props = $props();
 
   let sheetEl = $state<HTMLElement | null>(null);
   // Kept while the sheet slides out, so the animation does not run on an empty body.
@@ -170,6 +173,7 @@
             {projectId}
             {onClose}
             {onFilterTraces}
+            {onCreateAlert}
             initialSpanId={shownSpanId ?? undefined}
             onSpanChange={(id) => (openSpanId = id)}
           />

@@ -10,6 +10,7 @@
     notes           what the seed cannot say or says differently, shown under the form title
     rule            span rule to edit, or to copy when `mode` is 'create'
     mode            'create' (default) or 'edit'
+    toastOnSave     show the success toast (default); a host that shows its own passes false
     onSaved         called with the saved rule
 
   Fields the form does not show (anything the stored config carries beyond what is edited here) are
@@ -69,6 +70,7 @@
     notes?: string[];
     rule?: AlertRule | null;
     mode?: 'create' | 'edit';
+    toastOnSave?: boolean;
     onSaved?: (rule: AlertRule) => void;
   }
 
@@ -81,6 +83,7 @@
     notes = [],
     rule = null,
     mode = 'create',
+    toastOnSave = true,
     onSaved,
   }: Props = $props();
 
@@ -365,7 +368,7 @@
               channelIds,
               renotifyMinutes,
             });
-      toastStore.success(editing ? 'Span alert updated' : 'Span alert created');
+      if (toastOnSave) toastStore.success(editing ? 'Span alert updated' : 'Span alert created');
       open = false;
       onSaved?.(res.alertRule);
     } catch (e) {

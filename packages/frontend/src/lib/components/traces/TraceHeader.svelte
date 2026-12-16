@@ -9,6 +9,7 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import GitCompare from '@lucide/svelte/icons/git-compare';
+  import BellPlus from '@lucide/svelte/icons/bell-plus';
   import FileText from '@lucide/svelte/icons/file-text';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import SpanBadge from './SpanBadge.svelte';
@@ -17,6 +18,7 @@
   import { spanBadges } from './span-semantics';
   import { formatDuration } from './format';
   import { createSpanRanks } from './span-rank.svelte';
+  import { spanAlertFromTrace, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import type { TraceViewState } from './trace-view-state.svelte';
 
   interface Props {
@@ -30,9 +32,11 @@
     ranks?: ReturnType<typeof createSpanRanks>;
     /** Inside the peek sheet: no back button and no breadcrumb, the sheet owns the way out. */
     embedded?: boolean;
+    /** Opens the span alert dialog for the root operation; without it the header offers no alert. */
+    onCreateAlert?: (seed: CreateAlertSeed) => void;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false, onCreateAlert }: Props = $props();
 
   let compareOpen = $state(false);
 
@@ -65,6 +69,18 @@
   const service = $derived(root?.service_name ?? trace.root_service_name ?? trace.service_name);
   const badges = $derived(root ? spanBadges(root) : []);
   const failed = $derived(root ? root.status_code === 'ERROR' : trace.error);
+
+  function createAlert() {
+    if (!projectId || !onCreateAlert) return;
+    const seed = spanAlertFromTrace(
+      {
+        root_service_name: root?.service_name ?? trace.root_service_name,
+        root_operation_name: root?.operation_name ?? trace.root_operation_name,
+      },
+      projectId
+    );
+    onCreateAlert({ ...seed, current: null });
+  }
 
   const rank = $derived(operation ? rankHelper.rankFor(service, operation, root?.duration_ms ?? trace.duration_ms) : null);
 
@@ -114,6 +130,19 @@
         <GitCompare class="size-4" aria-hidden="true" />
         Compare
       </Button>
+      {#if onCreateAlert}
+        <Button
+          variant="outline"
+          size="sm"
+          class="max-md:h-11"
+          disabled={!projectId}
+          title={projectId ? undefined : 'Alerts watch one project at a time'}
+          onclick={createAlert}
+        >
+          <BellPlus class="size-4" aria-hidden="true" />
+          Create alert
+        </Button>
+      {/if}
       <CopyButton value={shareLink} label="Copy link" class="max-md:h-11 max-md:border" />
     </div>
   </div>

@@ -17,6 +17,7 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import TraceHeader from './TraceHeader.svelte';
+  import type { CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import TraceToolbar from './TraceToolbar.svelte';
   import TraceMinimap from './TraceMinimap.svelte';
   import TraceWaterfall from './TraceWaterfall.svelte';
@@ -50,9 +51,11 @@
     onFilterTraces?: (path: string, value: unknown, negate: boolean) => void;
     /** Embedded only: a span to select once the trace has loaded; an unknown id selects nothing. */
     initialSpanId?: string;
+    /** Opens the span alert dialog for the root operation of the trace; the header offers no alert without it. */
+    onCreateAlert?: (seed: CreateAlertSeed) => void;
   }
 
-  let { traceId, projectId, embedded: embeddedProp = false, initialSpanId, onSpanChange, onClose, onFilterTraces }: Props = $props();
+  let { traceId, projectId, embedded: embeddedProp = false, initialSpanId, onSpanChange, onClose, onFilterTraces, onCreateAlert }: Props = $props();
   const embedded = untrack(() => embeddedProp);
   let rootEl = $state<HTMLElement | null>(null);
 
@@ -456,7 +459,7 @@
     {/snippet}
 
     <div class={embedded ? 'overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
-      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} logsHref={traceLogsUrl(trace, projectId)} />
 
       <div class="flex flex-col lg:flex-row {selectedSpan && vs.dock === 'right' ? 'lg:min-h-[480px]' : ''}">
         <div class="flex min-w-0 flex-1 flex-col">

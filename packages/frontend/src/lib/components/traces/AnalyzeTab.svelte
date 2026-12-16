@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import BellPlus from '@lucide/svelte/icons/bell-plus';
   import { SelectField } from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { tracesAPI, type SpanAggregateGroup } from '$lib/api/traces';
@@ -16,6 +17,11 @@
   import { createAnalyzeData, type AnalyzeData } from './analyze-data.svelte';
   import { createAnalyzeState } from './analyze-state.svelte';
   import { MEASURES, groupKey, isMeasureId, type VizId } from './analyze-model';
+  import {
+    currentForSeed,
+    spanAlertFromView,
+    type CreateAlertSeed,
+  } from '$lib/components/alerts/span/span-alert-model';
   import type { HeatmapSelection } from './heatmap-model';
   import AnalyzeError from './AnalyzeError.svelte';
   import AnalyzeSeries from './AnalyzeSeries.svelte';
@@ -55,10 +61,14 @@
     refreshKey?: number;
     onRefresh: () => void;
     onPeek: (traceId: string, spanId: string) => void;
+    /** Opens the span alert dialog with this view; without it the page offers no alerts. */
+    onCreateAlert?: (seed: CreateAlertSeed) => void;
+    /** The one project an alert would watch; null (several projects, none) disables the button. */
+    alertProjectId?: string | null;
   }
 
   let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange,
-    onUsePreset, paused = false, refreshKey = 0, onRefresh, onPeek }: Props = $props();
+    onUsePreset, paused = false, refreshKey = 0, onRefresh, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -173,6 +183,12 @@
     aggregateData?.percentiles === 'approximate' && ['p50', 'p95', 'p99'].includes(analyze.measure),
   );
   const listData = $derived(own(data.list));
+
+  function createAlert() {
+    if (!alertProjectId || !onCreateAlert) return;
+    const seed = spanAlertFromView({ filters, dims: analyze.dims, measure: analyze.measure, projectId: alertProjectId });
+    onCreateAlert({ ...seed, current: currentForSeed(groups[0] ?? null, analyze.measure, spanMs) });
+  }
   const buttonClass =
     'h-9 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11';
 </script>
@@ -228,6 +244,19 @@
       <Button variant="outline" size="icon" class="size-9 shrink-0 max-md:size-11" aria-label="Refresh" title="Refresh" onclick={onRefresh}>
         <RefreshCw class="size-4" aria-hidden="true" />
       </Button>
+      {#if onCreateAlert}
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-9 gap-1.5 max-md:h-11"
+          disabled={!alertProjectId}
+          title={alertProjectId ? undefined : 'Alerts watch one project at a time'}
+          onclick={createAlert}
+        >
+          <BellPlus class="size-4" aria-hidden="true" />
+          Create alert
+        </Button>
+      {/if}
       <div role="group" aria-label="View" class="inline-flex rounded-md border border-border">
         {#each VIEWS as v (v.id)}
           <button
