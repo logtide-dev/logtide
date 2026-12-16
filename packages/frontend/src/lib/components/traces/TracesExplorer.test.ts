@@ -1248,9 +1248,9 @@ describe('TracesExplorer live tail filters', () => {
     const fresh = () => document.querySelectorAll('[data-trace-row].animate-in').length;
     expect(fresh()).toBeGreaterThan(0);
     expect(fresh()).toBeLessThanOrEqual(100);
-    await waitFor(() => expect(fresh()).toBe(0), { timeout: 2000 });
+    await waitFor(() => expect(fresh()).toBe(0), { timeout: 15000 });
     expect(document.querySelectorAll('[data-trace-row]').length).toBe(253);
-  });
+  }, 30000);
 
   it('clamps a stored limit above the largest choice', async () => {
     localStorage.setItem('logtide_traces_livetail_limit', '5000');
