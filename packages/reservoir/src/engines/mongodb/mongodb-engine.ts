@@ -37,6 +37,10 @@ import type {
   TraceFacets,
   TraceVolumeParams,
   TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -111,6 +115,8 @@ import {
   normalizeSpanTimeseriesParams,
   traceFacetScopes,
   normalizeTraceVolumeParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
   normalizeSpanAggregateParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
@@ -176,6 +182,13 @@ import {
   type TraceFacetKind,
   type PercentileStrategy,
 } from './apm-queries.js';
+import {
+  spanConversationsPipeline,
+  spanConversationTurnsPipeline,
+  toSpanConversation,
+  toSpanConversationTurn,
+} from './conversation-queries.js';
+
 
 export interface MongoDBEngineOptions {
   /** Use an existing MongoClient instead of creating a new one */
@@ -1139,6 +1152,24 @@ export class MongoDBEngine extends StorageEngine {
     // Only the top groups get a series: one pipeline restricted to their values.
     const seriesRows = await run(spanAggregateSeriesPipeline({ ...normalized, bucketSeconds }, valuesOf(result), strategy));
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, groupBy.length, strategy)) };
+  }
+
+  /** The page and the group count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    const { list, total } = spanConversationsPipeline(normalizeSpanConversationsParams(params));
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
+    const [rows, [count]] = await Promise.all([run(list), run(total)]);
+    return { conversations: rows.map(toSpanConversation), total: toNumber(count?.n ?? 0) };
+  }
+
+  /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    const { turns, total } = spanConversationTurnsPipeline(normalizeSpanConversationTurnsParams(params));
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
+    const [rows, [count]] = await Promise.all([run(turns), run(total)]);
+    return { turns: rows.map(toSpanConversationTurn), total: toNumber(count?.n ?? 0) };
   }
 
   /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */
