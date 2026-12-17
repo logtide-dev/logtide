@@ -83,6 +83,17 @@ export function attachSpanSeries(
   }));
 }
 
+/** How long before and after the range the service map looks for the parents of its spans. */
+export const PARENT_MARGIN_MS = 60 * 60 * 1000;
+
+/** The range in which the parents of the spans of an optional range are read. */
+export function parentRange(from?: Date, to?: Date): { from?: Date; to?: Date } {
+  return {
+    ...(from ? { from: new Date(from.getTime() - PARENT_MARGIN_MS) } : {}),
+    ...(to ? { to: new Date(to.getTime() + PARENT_MARGIN_MS) } : {}),
+  };
+}
+
 /**
  * The service map from its grouped calls: one edge per (source, target),
  * marked when estimated, and a node per service with the calls it makes and

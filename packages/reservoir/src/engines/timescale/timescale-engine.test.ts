@@ -1516,10 +1516,10 @@ describe('TimescaleEngine', () => {
   });
 
   describe('deleteSpansByTimeRange', () => {
-    it('deletes spans and orphaned traces', async () => {
+    it('deletes spans and the trace summaries that ended in the range', async () => {
       // DELETE spans
       mockQuery.mockResolvedValueOnce({ rowCount: 5 });
-      // DELETE orphaned traces
+      // DELETE trace summaries
       mockQuery.mockResolvedValueOnce({ rowCount: 1 });
       await engine.connect();
 
@@ -1537,9 +1537,10 @@ describe('TimescaleEngine', () => {
       expect(deleteSql).toContain('time >= $2');
       expect(deleteSql).toContain('time <= $3');
 
-      const orphanSql = mockQuery.mock.calls[1][0] as string;
-      expect(orphanSql).toContain('DELETE FROM public.traces');
-      expect(orphanSql).toContain('NOT EXISTS');
+      const tracesSql = mockQuery.mock.calls[1][0] as string;
+      expect(tracesSql).toContain('DELETE FROM public.traces');
+      expect(tracesSql).toContain('end_time <= $3');
+      expect(tracesSql).not.toContain('spans');
     });
 
     it('applies service filter when provided', async () => {
@@ -1556,6 +1557,8 @@ describe('TimescaleEngine', () => {
 
       const sql = mockQuery.mock.calls[0][0] as string;
       expect(sql).toContain('service_name = ANY');
+      // Some services of a trace: its summary stays.
+      expect(mockQuery).toHaveBeenCalledTimes(1);
     });
   });
 });

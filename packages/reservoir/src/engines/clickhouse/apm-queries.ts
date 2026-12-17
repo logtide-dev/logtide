@@ -6,6 +6,7 @@
 // stats and the latency histogram. Every value is a query parameter; sort
 // columns come from allowlists.
 
+import { parentRange } from '../../core/aggregation-helpers.js';
 import {
   DEFAULT_OPERATION_KINDS,
   LATENCY_HISTOGRAM_BOUNDS_MS,
@@ -909,11 +910,11 @@ export function assembleLatencyHistogram(rows: Record<string, unknown>[]): Laten
 // Service map: health and dependencies
 // ----------------------------------------------------------------------------
 
-/** ` AND <column> ...` for the ends of an optional range (`p_from`, `p_to`). */
-function optionalRangeSql(column: string, from: Date | undefined, to: Date | undefined, queryParams: Record<string, unknown>): string {
-  if (from) queryParams.p_from = toDateTime64(from);
-  if (to) queryParams.p_to = toDateTime64(to);
-  return (from ? ` AND ${column} >= {p_from:DateTime64(3)}` : '') + (to ? ` AND ${column} <= {p_to:DateTime64(3)}` : '');
+/** ` AND <column> ...` for the ends of an optional range (`<name>_from`, `<name>_to`). */
+function optionalRangeSql(column: string, from: Date | undefined, to: Date | undefined, queryParams: Record<string, unknown>, name = 'p'): string {
+  if (from) queryParams[`${name}_from`] = toDateTime64(from);
+  if (to) queryParams[`${name}_to`] = toDateTime64(to);
+  return (from ? ` AND ${column} >= {${name}_from:DateTime64(3)}` : '') + (to ? ` AND ${column} <= {${name}_to:DateTime64(3)}` : '');
 }
 
 /**
@@ -923,7 +924,7 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
  */
 export function serviceHealthSql(projectId: string, from?: Date, to?: Date): NativeQuery {
   const queryParams: Record<string, unknown> = { projectId };
-  const range = optionalRangeSql('start_time', from, to, queryParams);
+  const range = optionalRangeSql('time', from, to, queryParams);
   return {
     query:
       `SELECT service_name, ${WEIGHTED_CH.count} AS total_calls, ${WEIGHTED_CH.errors} AS total_errors,` +
@@ -933,17 +934,26 @@ export function serviceHealthSql(projectId: string, from?: Date, to?: Date): Nat
   };
 }
 
-/** Calls between services: spans started in the range whose parent, in the same trace and project, is of another service, by the weight of the called span. */
+/**
+ * Calls between services: spans started in the range whose parent, in the same
+ * trace and project, is of another service, by the weight of the called span.
+ * Parents are read from PARENT_MARGIN_MS around the range, so the cost follows
+ * the range: a call from a parent that started earlier is not drawn. Both sides
+ * are filtered before the join, which keeps the right side in memory.
+ */
 export function serviceDependenciesSql(projectId: string, from?: Date, to?: Date): NativeQuery {
   const queryParams: Record<string, unknown> = { projectId };
-  const range = optionalRangeSql('child.start_time', from, to, queryParams);
+  const range = optionalRangeSql('time', from, to, queryParams);
+  const around = parentRange(from, to);
+  const parents = optionalRangeSql('time', around.from, around.to, queryParams, 'p_parent');
   return {
     query:
       'SELECT parent.service_name AS source_service, child.service_name AS target_service,' +
       ` sum(child.${SAMPLE_WEIGHT_CH}) AS call_count, max(child.${SAMPLE_WEIGHT_CH}) > 1 AS estimated` +
-      ' FROM spans AS child INNER JOIN spans AS parent' +
-      ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id AND child.project_id = parent.project_id' +
-      ` WHERE child.project_id = {projectId:String} AND child.service_name != parent.service_name${range}` +
+      ` FROM (SELECT trace_id, parent_span_id, service_name, sample_weight FROM spans WHERE project_id = {projectId:String} AND parent_span_id IS NOT NULL${range}) AS child` +
+      ` INNER JOIN (SELECT trace_id, span_id, service_name FROM spans WHERE project_id = {projectId:String}${parents}) AS parent` +
+      ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id' +
+      ' WHERE child.service_name != parent.service_name' +
       ' GROUP BY parent.service_name, child.service_name',
     parameters: [queryParams],
   };

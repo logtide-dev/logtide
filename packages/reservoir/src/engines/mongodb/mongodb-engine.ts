@@ -123,7 +123,7 @@ import {
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
 } from '../../core/normalize.js';
-import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, isPercentileOrder } from '../../core/aggregation-helpers.js';
+import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, isPercentileOrder, parentRange } from '../../core/aggregation-helpers.js';
 import {
   ANALYTICS_TIMEOUT_MS,
   DEFAULT_OPERATION_KINDS,
@@ -1266,56 +1266,47 @@ export class MongoDBEngine extends StorageEngine {
   ): Promise<ServiceDependencyResult> {
     const col = this.spansCol();
 
-    // Client-side join for performance (O(n) vs $lookup O(n²))
-    const filter: Document = {
-      project_id: projectId,
-      parent_span_id: { $ne: null },
-    };
-    if (from || to) {
-      const timeFilter: Document = {};
-      if (from) timeFilter.$gte = from;
-      if (to) timeFilter.$lte = to;
-      filter.start_time = timeFilter;
+    // Joined here, one trace at a time: span ids are only unique inside their
+    // trace, and a trace at a time keeps neither the spans of the range nor a
+    // list of their parents in memory. Parents are read from PARENT_MARGIN_MS
+    // around the range: a call from a parent that started earlier is not drawn.
+    const around = parentRange(from, to);
+    const match: Document = { project_id: projectId };
+    if (around.from || around.to) {
+      match.time = { ...(around.from ? { $gte: around.from } : {}), ...(around.to ? { $lte: around.to } : {}) };
     }
-
-    // Fetch all spans with parent references - minimal projection
-    const allSpans = await col
-      .find(filter, {
-        ...ctxOpts(),
-        projection: { parent_span_id: 1, service_name: 1, trace_id: 1, sample_weight: 1, _id: 0 },
-      })
-      .toArray();
-
-    // Also fetch parent spans to build the (trace id, span id) -> service name map
-    const parentSpanIds = [...new Set(allSpans.map((s) => s.parent_span_id).filter(Boolean))];
-    if (parentSpanIds.length === 0) {
-      return { nodes: [], edges: [] };
-    }
-
-    const parentSpans = await col
-      .find(
-        { project_id: projectId, span_id: { $in: parentSpanIds } },
-        { ...ctxOpts(), projection: { trace_id: 1, span_id: 1, service_name: 1, _id: 0 } },
-      )
-      .toArray();
-
-    // Span ids are only unique inside their trace.
-    const spanKey = (traceId: unknown, spanId: unknown): string => JSON.stringify([String(traceId), String(spanId)]);
-    const spanToService = new Map<string, string>();
-    for (const s of parentSpans) spanToService.set(spanKey(s.trace_id, s.span_id), String(s.service_name));
+    const traces = col.aggregate(
+      [
+        { $match: match },
+        {
+          $group: {
+            _id: '$trace_id',
+            spans: { $push: { i: '$span_id', p: '$parent_span_id', s: '$service_name', t: '$time', w: '$sample_weight' } },
+          },
+        },
+        // A single service has no calls to another one.
+        { $match: { 'spans.1': { $exists: true } } },
+      ],
+      { ...ctxOpts(), allowDiskUse: true },
+    );
 
     // Cross-service calls, by the weight of the called span
     const calls = new Map<string, { source: string; target: string; callCount: number; estimated: boolean }>();
-    for (const span of allSpans) {
-      const source = spanToService.get(spanKey(span.trace_id, span.parent_span_id));
-      const target = String(span.service_name);
-      if (!source || source === target) continue;
-      const key = JSON.stringify([source, target]);
-      const call = calls.get(key) ?? { source, target, callCount: 0, estimated: false };
-      const weight = toNumber(span.sample_weight ?? 1);
-      call.callCount += weight;
-      if (weight > 1) call.estimated = true;
-      calls.set(key, call);
+    for await (const trace of traces) {
+      const spans = trace.spans as { i: unknown; p?: unknown; s: unknown; t: Date; w?: unknown }[];
+      const serviceOf = new Map(spans.map((span) => [String(span.i), String(span.s)]));
+      for (const span of spans) {
+        if (span.p == null || (from && span.t < from) || (to && span.t > to)) continue;
+        const source = serviceOf.get(String(span.p));
+        const target = String(span.s);
+        if (!source || source === target) continue;
+        const key = JSON.stringify([source, target]);
+        const call = calls.get(key) ?? { source, target, callCount: 0, estimated: false };
+        const weight = toNumber(span.w ?? 1);
+        call.callCount += weight;
+        if (weight > 1) call.estimated = true;
+        calls.set(key, call);
+      }
     }
     return buildServiceDependencies([...calls.values()]);
   }
@@ -1332,7 +1323,7 @@ export class MongoDBEngine extends StorageEngine {
       const timeFilter: Document = {};
       if (from) timeFilter.$gte = from;
       if (to) timeFilter.$lte = to;
-      match.start_time = timeFilter;
+      match.time = timeFilter;
     }
 
     const rows = await col.aggregate(serviceHealthPipeline(match), { ...ctxOpts() }).toArray();
@@ -1391,6 +1382,15 @@ export class MongoDBEngine extends StorageEngine {
     }
 
     const result = await col.deleteMany(filter, { ...ctxOpts() });
+    // Trace summaries ending in the range go with their spans, unless only some
+    // services of the traces are being deleted. A trace never starts after it
+    // ends: the bound on start_time is there for the index.
+    if (!params.serviceName) {
+      await this.tracesCol().deleteMany(
+        { project_id: { $in: pids }, start_time: { $lte: params.to }, end_time: { $gte: params.from, $lte: params.to } },
+        { ...ctxOpts() },
+      );
+    }
     return { deleted: result.deletedCount, executionTimeMs: Date.now() - start };
   }
 
@@ -2224,6 +2224,8 @@ export class MongoDBEngine extends StorageEngine {
     const col = db.collection('spans');
     await safeCreateIndex(col, { project_id: 1, trace_id: 1, start_time: 1 }, 'idx_span_trace');
     await safeCreateIndex(col, { project_id: 1, time: -1 }, 'idx_span_time');
+    // The nightly retention deletes by time alone.
+    await safeCreateIndex(col, { time: 1 }, 'idx_span_retention');
     await safeCreateIndex(col, { span_id: 1, project_id: 1 }, 'idx_span_id');
     await safeCreateIndex(col, { parent_span_id: 1, trace_id: 1 }, 'idx_span_parent', { sparse: true });
 
@@ -2241,6 +2243,7 @@ export class MongoDBEngine extends StorageEngine {
     const col = db.collection('traces');
     await safeCreateIndex(col, { trace_id: 1, project_id: 1 }, 'idx_trace_key', { unique: true });
     await safeCreateIndex(col, { project_id: 1, start_time: -1 }, 'idx_trace_time');
+    await safeCreateIndex(col, { end_time: 1 }, 'idx_trace_retention');
 
     // Compound indexes for filtered trace queries
     await safeCreateIndex(col, { project_id: 1, error: 1, start_time: -1 }, 'idx_trace_error_time');

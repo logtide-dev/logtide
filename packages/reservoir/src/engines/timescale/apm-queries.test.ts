@@ -282,7 +282,8 @@ describe('trace root filters and facets', () => {
     expect(sql).not.toContain('a,b');
     expect(sql).toContain("COALESCE(NULLIF(root_service_name, ''), service_name) = ANY($4)");
     expect(sql).toContain('root_operation_name = $5');
-    expect(r.values).toEqual([from, to, ['p1'], [SERVICE], INJECTION]);
+    expect(sql).toContain('project_id = $3');
+    expect(r.values).toEqual([from, to, 'p1', [SERVICE], INJECTION]);
     expect(r.nextIdx).toBe(6);
   });
 
@@ -300,7 +301,7 @@ describe('trace root filters and facets', () => {
     expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::int AS n FROM public\.traces WHERE .* GROUP BY error$/);
     const services = traceFacetSql('public', params, 'services', 7);
     expect(services.query).toContain(`ORDER BY n DESC, COALESCE(NULLIF(root_service_name, ''), service_name) COLLATE "C" ASC LIMIT $5`);
-    expect(services.parameters).toEqual([from, to, ['p1'], INJECTION, 7]);
+    expect(services.parameters).toEqual([from, to, 'p1', INJECTION, 7]);
     const operations = traceFacetSql('public', params, 'operations', 7);
     expect(operations.query).toContain("root_operation_name <> ''");
     for (const q of [status.query, services.query, operations.query]) expect(q).not.toContain(INJECTION);

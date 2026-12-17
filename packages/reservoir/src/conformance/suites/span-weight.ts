@@ -216,5 +216,20 @@ export function describeSpanWeightConformance(ctx: ConformanceContext): void {
       expect(edges(late)).toEqual([{ source: 'job', target: 'db', callCount: 1 }]);
       expect(await ctx.subject().getServiceDependencies(project(99), window.from, window.to)).toEqual({ nodes: [], edges: [] });
     });
+
+    it('SW37 the caller of a span is found up to an hour before the range, and the range still bounds the calls', async () => {
+      const p = project(8);
+      const before = (minutes: number) => new Date(window.from.getTime() - minutes * 60_000);
+      const inside = new Date(window.from.getTime() + 1);
+      await ingest([
+        span(p, 'near', { serviceName: 'web', traceId: 'far-1', time: before(30), startTime: before(30) }),
+        span(p, 'near-call', { serviceName: 'db', traceId: 'far-1', parentSpanId: 'near', time: inside, startTime: inside }),
+        // Called before the range: not counted, though its caller is known.
+        span(p, 'near-early', { serviceName: 'cache', traceId: 'far-1', parentSpanId: 'near', time: before(20), startTime: before(20) }),
+        span(p, 'far', { serviceName: 'batch', traceId: 'far-2', time: before(180), startTime: before(180) }),
+        span(p, 'far-call', { serviceName: 'db', traceId: 'far-2', parentSpanId: 'far', time: inside, startTime: inside }),
+      ]);
+      expect(edges(await ctx.subject().getServiceDependencies(p, window.from, window.to))).toEqual([{ source: 'web', target: 'db', callCount: 1 }]);
+    });
   });
 }

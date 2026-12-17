@@ -7,7 +7,7 @@
 // column names from fixed allowlists.
 
 import type { NativeQuery } from '../../core/query-translator.js';
-import { isPercentileOrder } from '../../core/aggregation-helpers.js';
+import { isPercentileOrder, parentRange } from '../../core/aggregation-helpers.js';
 import type { SpanAggregateScope } from '../../core/normalize.js';
 import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS, SPAN_AGGREGATE_TOTAL_GROUPS_CAP, SPAN_ATTRIBUTE_KEYS_SAMPLE } from '../../core/constants.js';
 import type {
@@ -549,7 +549,12 @@ export function buildTraceConditions(params: TraceQueryParams, startIdx: number,
   };
   out.conditions.push(`start_time >= ${bind(params.from)}`, `start_time <= ${bind(params.to)}`);
   if (params.organizationId) out.conditions.push(`organization_id = ANY(${bind(asList(params.organizationId))})`);
-  if (params.projectId) out.conditions.push(`project_id = ANY(${bind(asList(params.projectId))})`);
+  if (params.projectId) {
+    // With = ANY the planner cannot read idx_traces_project_time in order, so
+    // the newest page of one project would sort the whole range.
+    const projects = asList(params.projectId);
+    out.conditions.push(projects.length === 1 ? `project_id = ${bind(projects[0])}` : `project_id = ANY(${bind(projects)})`);
+  }
   if (params.serviceName) out.conditions.push(`service_name = ANY(${bind(asList(params.serviceName))})`);
   if (params.rootServiceName) out.conditions.push(`${TRACE_ROOT_SERVICE_SQL} = ANY(${bind(asList(params.rootServiceName))})`);
   if (params.operationExact !== undefined) out.conditions.push(`root_operation_name = ${bind(params.operationExact)}`);
@@ -767,7 +772,7 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
  */
 export function serviceHealthSql(schema: string, projectId: string, from?: Date, to?: Date): NativeQuery {
   const values: unknown[] = [projectId];
-  const range = optionalRangeSql('start_time', from, to, values);
+  const range = optionalRangeSql('time', from, to, values);
   return {
     query:
       `SELECT service_name, ${ROW_WEIGHTED.count} AS total_calls, ${ROW_WEIGHTED.errors} AS total_errors,` +
@@ -778,10 +783,17 @@ export function serviceHealthSql(schema: string, projectId: string, from?: Date,
   };
 }
 
-/** Calls between services: spans started in the range whose parent, in the same trace and project, is of another service, by the weight of the called span. */
+/**
+ * Calls between services: spans started in the range whose parent, in the same
+ * trace and project, is of another service, by the weight of the called span.
+ * Parents are read from PARENT_MARGIN_MS around the range, so the cost follows
+ * the range: a call from a parent that started earlier is not drawn.
+ */
 export function serviceDependenciesSql(schema: string, projectId: string, from?: Date, to?: Date): NativeQuery {
   const values: unknown[] = [projectId];
-  const range = optionalRangeSql('child.start_time', from, to, values);
+  const range = optionalRangeSql('child.time', from, to, values);
+  const around = parentRange(from, to);
+  const parents = optionalRangeSql('parent.time', around.from, around.to, values);
   const weight = 'COALESCE(child.sample_weight, 1)';
   return {
     query:
@@ -789,7 +801,7 @@ export function serviceDependenciesSql(schema: string, projectId: string, from?:
       ` SUM(${weight}) AS call_count, MAX(${weight}) > 1 AS estimated` +
       ` FROM ${schema}.spans child INNER JOIN ${schema}.spans parent` +
       ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id AND parent.project_id = child.project_id' +
-      ` WHERE child.project_id = $1 AND child.service_name <> parent.service_name${range}` +
+      ` WHERE child.project_id = $1 AND child.service_name <> parent.service_name${range}${parents}` +
       ' GROUP BY parent.service_name, child.service_name',
     parameters: values,
   };

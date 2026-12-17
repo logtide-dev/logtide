@@ -122,6 +122,7 @@ import {
 } from '../../core/normalize.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { deleteTimeRange } from './range-delete.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
   SqlParams,
@@ -445,6 +446,7 @@ export class TimescaleEngine extends StorageEngine {
       )
     `);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_traces_project_time ON ${s}.traces (project_id, start_time DESC)`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_traces_project_service ON ${s}.traces (project_id, service_name, start_time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_traces_service ON ${s}.traces (service_name, start_time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_traces_duration ON ${s}.traces (duration_ms DESC)`);
 
@@ -789,12 +791,45 @@ export class TimescaleEngine extends StorageEngine {
 
   async deleteByTimeRange(params: DeleteByTimeRangeParams): Promise<DeleteResult> {
     const start = Date.now();
-    const native = this.translator.translateDelete(params);
-    const result = await this.runQuery(native.query as string, native.parameters);
-    return {
-      deleted: Number(result.rowCount ?? 0),
-      executionTimeMs: Date.now() - start,
-    };
+    const deleted = await this.deleteRange(this.tableName, params.from, params.to, (from, to) => {
+      const native = this.translator.translateDelete({ ...params, from, to });
+      return { sql: native.query as string, values: native.parameters ?? [] };
+    });
+    return { deleted, executionTimeMs: Date.now() - start };
+  }
+
+  /** deleteTimeRange of one table: `statement` builds `DELETE FROM <table> WHERE ...` for a piece of the range. */
+  private deleteRange(
+    table: string,
+    from: Date,
+    to: Date,
+    statement: (from: Date, to: Date) => { sql: string; values: unknown[] },
+  ): Promise<number> {
+    const prefix = `DELETE FROM ${this.schema}.${table} `;
+    return deleteTimeRange(
+      {
+        run: async (a, b, lifted) => {
+          const { sql, values } = statement(a, b);
+          if (!lifted) return Number((await this.runQuery(sql, values)).rowCount ?? 0);
+          return this.inTransaction(async (run) => {
+            await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
+            return Number((await run(sql, values)).rowCount ?? 0);
+          });
+        },
+        extent: async (a, b) => {
+          const { sql, values } = statement(a, b);
+          if (!sql.startsWith(prefix)) throw new Error(`Unexpected delete statement for ${table}`);
+          const { rows } = await this.runQuery(
+            `SELECT COUNT(*) AS n, MIN(time) AS first, MAX(time) AS last FROM ${this.schema}.${table} ${sql.slice(prefix.length)}`,
+            values,
+          );
+          const n = Number(rows[0]?.n ?? 0);
+          return n === 0 ? null : { rows: n, first: new Date(rows[0].first), last: new Date(rows[0].last) };
+        },
+      },
+      from,
+      to,
+    );
   }
 
   async dropOlderThan(cutoff: Date): Promise<DeleteResult> {
@@ -843,6 +878,26 @@ export class TimescaleEngine extends StorageEngine {
     const pool = this.getPool();
     const final = ctxComment() + sql;
     return params ? pool.query(final, params as any[]) : pool.query(final);
+  }
+
+  private async inTransaction<T>(work: (run: (sql: string, params?: unknown[]) => Promise<pg.QueryResult>) => Promise<T>): Promise<T> {
+    const client = await this.getPool().connect();
+    let broken: Error | undefined;
+    try {
+      await client.query('BEGIN');
+      const result = await work((sql, params = []) => client.query(ctxComment() + sql, params as any[]));
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackErr) {
+        broken = rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+      }
+      throw err;
+    } finally {
+      client.release(broken);
+    }
   }
 
   /**
@@ -1414,33 +1469,25 @@ export class TimescaleEngine extends StorageEngine {
     const start = Date.now();
     const s = this.schema;
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const services = params.serviceName === undefined || Array.isArray(params.serviceName) ? params.serviceName : [params.serviceName];
 
-    const conditions = ['project_id = ANY($1)', 'time >= $2', 'time <= $3'];
-    const values: unknown[] = [pids, params.from, params.to];
-    let idx = 4;
+    const deleted = await this.deleteRange('spans', params.from, params.to, (from, to) => ({
+      sql: `DELETE FROM ${s}.spans WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${services ? ' AND service_name = ANY($4)' : ''}`,
+      values: services ? [pids, from, to, services] : [pids, from, to],
+    }));
 
-    if (params.serviceName) {
-      const svc = Array.isArray(params.serviceName) ? params.serviceName : [params.serviceName];
-      conditions.push(`service_name = ANY($${idx++})`);
-      values.push(svc);
+    // Trace summaries ending in the range go with their spans, unless only some
+    // services of the traces are being deleted. By time and not by looking for
+    // spans left behind, which reads the spans of every project. A trace never
+    // starts after it ends: the bound on start_time is there for the index.
+    if (!services) {
+      await this.runQuery(
+        `DELETE FROM ${s}.traces WHERE project_id = ANY($1) AND end_time >= $2 AND end_time <= $3 AND start_time <= $3`,
+        [pids, params.from, params.to],
+      );
     }
 
-    const result = await this.runQuery(
-      `DELETE FROM ${s}.spans WHERE ${conditions.join(' AND ')}`,
-      values,
-    );
-
-    // Also clean up orphaned traces
-    await this.runQuery(
-      `DELETE FROM ${s}.traces WHERE project_id = ANY($1)
-       AND NOT EXISTS (SELECT 1 FROM ${s}.spans WHERE spans.trace_id = traces.trace_id AND spans.project_id = traces.project_id)`,
-      [pids],
-    );
-
-    return {
-      deleted: Number(result.rowCount ?? 0),
-      executionTimeMs: Date.now() - start,
-    };
+    return { deleted, executionTimeMs: Date.now() - start };
   }
 
   // =========================================================================
@@ -2211,40 +2258,35 @@ export class TimescaleEngine extends StorageEngine {
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
     const conditions = ['project_id = ANY($1)', 'time >= $2', 'time <= $3'];
-    const values: unknown[] = [pids, params.from, params.to];
+    const filters: unknown[] = [];
     let idx = 4;
 
     if (params.metricName) {
       const names = Array.isArray(params.metricName) ? params.metricName : [params.metricName];
       conditions.push(`metric_name = ANY($${idx++})`);
-      values.push(names);
+      filters.push(names);
     }
     if (params.serviceName) {
       const svcs = Array.isArray(params.serviceName) ? params.serviceName : [params.serviceName];
       conditions.push(`service_name = ANY($${idx++})`);
-      values.push(svcs);
+      filters.push(svcs);
     }
 
     const where = conditions.join(' AND ');
 
-    // Delete exemplars first (they reference metrics)
-    await this.runQuery(
-      `DELETE FROM ${s}.metric_exemplars WHERE metric_id IN (
-        SELECT id FROM ${s}.metrics WHERE ${where}
-      )`,
-      values,
-    );
+    // Exemplars first: they carry the project and the time of their metric.
+    const ofMetrics = filters.length > 0 ? ` AND metric_id IN (SELECT id FROM ${s}.metrics WHERE ${where})` : '';
+    await this.deleteRange('metric_exemplars', params.from, params.to, (from, to) => ({
+      sql: `DELETE FROM ${s}.metric_exemplars WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${ofMetrics}`,
+      values: [pids, from, to, ...filters],
+    }));
 
-    // Delete metrics
-    const result = await this.runQuery(
-      `DELETE FROM ${s}.metrics WHERE ${where}`,
-      values,
-    );
+    const deleted = await this.deleteRange('metrics', params.from, params.to, (from, to) => ({
+      sql: `DELETE FROM ${s}.metrics WHERE ${where}`,
+      values: [pids, from, to, ...filters],
+    }));
 
-    return {
-      deleted: Number(result.rowCount ?? 0),
-      executionTimeMs: Date.now() - start,
-    };
+    return { deleted, executionTimeMs: Date.now() - start };
   }
 
   async getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult> {

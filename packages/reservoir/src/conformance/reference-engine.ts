@@ -41,6 +41,7 @@ import {
   encodeSessionCursor,
   latencyBucketIndex,
   zeroFillHistogram,
+  parentRange,
 } from '../core/aggregation-helpers.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import { mergeTraceSummary } from '../core/trace-merge.js';
@@ -1210,11 +1211,13 @@ export class ReferenceEngine {
     });
   }
 
-  /** Calls between services: a span and its parent of another service, in the same trace and project, by the weight of the called span. */
+  /** Calls between services: a span and its parent of another service (started around the range), in the same trace and project, by the weight of the called span. */
   async getServiceDependencies(projectId: string, from?: Date, to?: Date): Promise<ServiceDependencyResult> {
+    const around = parentRange(from, to);
+    const parents = this.spansStarted(projectId, around.from, around.to);
     const calls = new Map<string, { source: string; target: string; spans: SpanRecord[] }>();
     for (const child of this.spansStarted(projectId, from, to)) {
-      const parent = this.spans.find((s) => s.projectId === projectId && s.traceId === child.traceId && s.spanId === child.parentSpanId);
+      const parent = parents.find((s) => s.traceId === child.traceId && s.spanId === child.parentSpanId);
       if (!parent || parent.serviceName === child.serviceName) continue;
       const key = JSON.stringify([parent.serviceName, child.serviceName]);
       const call = calls.get(key) ?? { source: parent.serviceName, target: child.serviceName, spans: [] };

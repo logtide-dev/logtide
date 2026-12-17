@@ -1380,8 +1380,8 @@ describe('TimescaleEngine - Metrics', () => {
       // First call: delete exemplars
       const exSql = mockQuery.mock.calls[0][0] as string;
       expect(exSql).toContain('DELETE FROM public.metric_exemplars');
-      expect(exSql).toContain('metric_id IN');
-      expect(exSql).toContain('SELECT id FROM public.metrics');
+      // By project and time, which they share with their metric.
+      expect(exSql).not.toContain('metric_id IN');
 
       // Second call: delete metrics
       const metricSql = mockQuery.mock.calls[1][0] as string;

@@ -1061,6 +1061,7 @@ describe('ClickHouseEngine (integration)', () => {
             spanId: `health-${i}`,
             traceId: 'trace-health',
             serviceName: 'api',
+            time: new Date('2025-03-01T10:00:00Z'),
             startTime: new Date('2025-03-01T10:00:00Z'),
             durationMs: i,
             statusCode: i <= 10 ? 'ERROR' : 'OK',

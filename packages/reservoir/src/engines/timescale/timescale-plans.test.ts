@@ -376,6 +376,15 @@ describe('timescale query plans', () => {
     expectIndexed(plans, /idx_spans_operation|idx_spans_project_time/);
   });
 
+  it('the trace page of one project reads its time index in order, and its services their own index', async () => {
+    const [, page] = await h().plansOf((e) => e.queryTraces({ projectId: PROJECT_A, ...WINDOW, limit: 10 }));
+    expect(page.sql).toContain('project_id = $3');
+    expect(page.indexes).toContain('idx_traces_project_time');
+    const [services] = await h().plansOf((e) => e.getTraceServices(PROJECT_A, WINDOW.from, WINDOW.to));
+    expect(services.seqScans).toEqual([]);
+    expect(services.indexes).toContain('idx_traces_project_service');
+  });
+
   it('trace operation filter probes spans by operation or trace id', async () => {
     const plans = await h().plansOf((engine) =>
       engine.queryTraces({
