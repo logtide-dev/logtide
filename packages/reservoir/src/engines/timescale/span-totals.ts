@@ -4,7 +4,9 @@
 // Three plain tables kept by the engine (backend migration 094):
 //   span_totals          one row per project, hour, service, operation, kind,
 //                        status, root and latency bucket, with the stored spans
-//                        per duration quantum in two arrays (qs, ns)
+//                        per duration quantum in two arrays (qs, ns); and the
+//                        same for all operations together (operation_name null),
+//                        for the reads that do not ask for one
 //   span_totals_hours    the hours that are built, for every project at once
 //   span_totals_changes  (project, hour) pairs whose spans changed
 //
@@ -14,6 +16,10 @@
 // reads the spans and removes the changes it sees in one statement, so with
 // one snapshot: spans it could not see leave their change behind, and the hour
 // keeps being read from the spans until it is built again.
+//
+// Writers that know nothing of this (an older version still running or run
+// again for a while, SQL by hand) break the rule, so every refresh also counts
+// the spans of a few built hours again, all of them about once a day.
 //
 // Not a continuous aggregate: its invalidations are ranges of time without a
 // project, so the purge of one project would compute the hours of all of them
@@ -77,7 +83,7 @@ export function spanTotalsSchemaSql(s: string, projectIdType: 'text' | 'uuid' = 
       project_id ${projectIdType} NOT NULL,
       hour TIMESTAMPTZ NOT NULL,
       service_name TEXT NOT NULL,
-      operation_name TEXT NOT NULL,
+      operation_name TEXT,
       kind TEXT,
       status_code TEXT,
       root BOOLEAN NOT NULL,
@@ -90,10 +96,11 @@ export function spanTotalsSchemaSql(s: string, projectIdType: 'text' | 'uuid' = 
       ns INTEGER[] NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_span_totals_project_hour ON ${s}.span_totals (project_id, hour)`,
+    `CREATE INDEX IF NOT EXISTS idx_span_totals_all_operations ON ${s}.span_totals (project_id, hour) WHERE operation_name IS NULL`,
     `CREATE INDEX IF NOT EXISTS idx_span_totals_hour ON ${s}.span_totals (hour)`,
     `CREATE TABLE IF NOT EXISTS ${s}.span_totals_hours (
       hour TIMESTAMPTZ PRIMARY KEY,
-      built_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
     `CREATE TABLE IF NOT EXISTS ${s}.span_totals_changes (
       project_id ${projectIdType} NOT NULL,
@@ -103,10 +110,15 @@ export function spanTotalsSchemaSql(s: string, projectIdType: 'text' | 'uuid' = 
   ];
 }
 
+/** The error names one of the totals tables: missing, not permitted, out of order. */
+export function isSpanTotalsError(err: unknown): boolean {
+  const e = err as { table?: unknown; message?: unknown } | null;
+  return /span_totals/.test(`${String(e?.table)} ${String(e?.message)}`);
+}
+
 /** The totals tables are not there (an older schema): everything works from the spans. */
 export function isMissingSpanTotals(err: unknown): boolean {
-  const e = err as { code?: unknown; message?: unknown } | null;
-  return e?.code === '42P01' && /span_totals/.test(String(e.message));
+  return (err as { code?: unknown } | null)?.code === '42P01' && isSpanTotalsError(err);
 }
 
 // ----------------------------------------------------------------------------
@@ -221,7 +233,10 @@ export function changedHoursSql(s: string): string {
 export function buildHoursSql(s: string, oneProject: boolean): string {
   const project = oneProject ? ' AND project_id = $4' : '';
   const hours = `hour >= $1 AND hour < $2${project}`;
-  const key = 'project_id, hour, service_name, operation_name, kind, status_code, root, lb';
+  const group = 'project_id, hour, service_name, kind, status_code, root, lb';
+  const totals = (operation: string, from: string) =>
+    ` SELECT ${group}, ${operation} AS operation_name, SUM(n)::int, SUM(w), SUM(wd), MAX(mw), array_agg(q ORDER BY q), array_agg(n::int ORDER BY q)` +
+    ` FROM ${from} GROUP BY ${group}${operation === 'operation_name' ? ', operation_name' : ''}`;
   return (
     `WITH seen AS (DELETE FROM ${s}.span_totals_changes WHERE ${hours}),` +
     ` stale AS (DELETE FROM ${s}.span_totals WHERE ${hours}),` +
@@ -229,14 +244,40 @@ export function buildHoursSql(s: string, oneProject: boolean): string {
       ? ''
       : ` built AS (INSERT INTO ${s}.span_totals_hours (hour)` +
         " SELECT generate_series($1::timestamptz, $2::timestamptz - INTERVAL '1 hour', INTERVAL '1 hour')" +
-        ' ON CONFLICT (hour) DO UPDATE SET built_at = NOW()),') +
+        ' ON CONFLICT (hour) DO UPDATE SET checked_at = NOW()),') +
     ` quanta AS (SELECT project_id, ${hourOf('time')} AS hour, service_name, operation_name, kind, status_code,` +
     ` ${ROOT_SPAN_SQL} AS root, ${latencyBucketSql('$3')} AS lb, ${QUANTUM_SQL} AS q,` +
     ` COUNT(*) AS n, SUM(${SAMPLE_WEIGHT_SQL}) AS w, SUM(${SAMPLE_WEIGHT_SQL} * duration_ms) AS wd, MAX(${SAMPLE_WEIGHT_SQL}) AS mw` +
-    ` FROM ${s}.spans WHERE time >= $1 AND time < $2${project} GROUP BY ${key.replace('project_id, hour', 'project_id, 2')}, q)` +
-    ` INSERT INTO ${s}.span_totals (${key}, n, w, wd, mw, qs, ns)` +
-    ` SELECT ${key}, SUM(n)::int, SUM(w), SUM(wd), MAX(mw), array_agg(q ORDER BY q), array_agg(n::int ORDER BY q)` +
-    ` FROM quanta GROUP BY ${key} ORDER BY project_id, hour`
+    ` FROM ${s}.spans WHERE time >= $1 AND time < $2${project}` +
+    ' GROUP BY project_id, 2, service_name, operation_name, kind, status_code, root, lb, q),' +
+    ` all_operations AS (SELECT ${group}, q, SUM(n) AS n, SUM(w) AS w, SUM(wd) AS wd, MAX(mw) AS mw FROM quanta GROUP BY ${group}, q)` +
+    ` INSERT INTO ${s}.span_totals (${group}, operation_name, n, w, wd, mw, qs, ns)` +
+    `${totals('operation_name', 'quanta')} UNION ALL${totals('NULL', 'all_operations')} ORDER BY project_id, hour`
+  );
+}
+
+/** The built hours to check again: a share of them that covers all within a day of refreshes, longest unchecked first. */
+export function hoursToCheckSql(s: string): string {
+  return (
+    `SELECT hour FROM ${s}.span_totals_hours WHERE checked_at < NOW() - INTERVAL '20 hours'` +
+    ` ORDER BY checked_at, hour DESC LIMIT (SELECT 1 + COUNT(*) / 1000 FROM ${s}.span_totals_hours)`
+  );
+}
+
+/**
+ * Counts the spans of the built hour from $1 to $2 again and writes a change
+ * for every project whose totals differ. In one snapshot: a span written with
+ * its change in the meantime is not a difference.
+ */
+export function checkHourSql(s: string): string {
+  return (
+    `WITH spans AS (SELECT project_id, COUNT(*) AS n, SUM(${SAMPLE_WEIGHT_SQL} * duration_ms) AS wd FROM ${s}.spans WHERE time >= $1 AND time < $2 GROUP BY 1),` +
+    ` totals AS (SELECT project_id, SUM(n) AS n, SUM(wd) AS wd FROM ${s}.span_totals WHERE hour = $1 AND operation_name IS NULL GROUP BY 1),` +
+    ` wrong AS (INSERT INTO ${s}.span_totals_changes (project_id, hour)` +
+    ' SELECT project_id, $1 FROM spans FULL JOIN totals USING (project_id)' +
+    // The sums add the same floats in another order.
+    ' WHERE spans.n IS DISTINCT FROM totals.n OR ABS(spans.wd - totals.wd) > 1e-6 * GREATEST(1, spans.wd))' +
+    ` UPDATE ${s}.span_totals_hours SET checked_at = NOW() WHERE hour = $1`
   );
 }
 
@@ -251,6 +292,14 @@ export function newestRun(hours: Date[], max: number): { from: Date; to: Date } 
 // ----------------------------------------------------------------------------
 // Reads
 // ----------------------------------------------------------------------------
+
+/**
+ * Start of the bucket of `size` (a parameter) that `column` falls in, in epoch
+ * seconds. In float8, not in the numeric of extract: it is computed for every
+ * quantum, and whole hours are exact in both.
+ */
+export const totalsBucketSql = (column: string, size: string): string =>
+  `(floor(date_part('epoch', ${column}) / ${size}::float8) * ${size}::float8)::bigint`;
 
 /** What decides whether a read can use the totals. */
 export interface SpanTotalsScope {
@@ -346,9 +395,15 @@ export function planSpanTotals(scope: SpanTotalsScope, hours: Date[]): SpanTotal
  * errors), `wd`, `mw`. With `quanta` a row of the totals becomes one per
  * duration quantum `q` with its `n`, the other measures on the first of them.
  * The conditions on time, service, operation, kind and status of a read apply
- * to it unchanged.
+ * to it unchanged. Without `operations` the read has nothing to do with
+ * operation names, and takes the rows of all operations together.
  */
-export function spanTotalsRelation(s: string, plan: SpanTotalsPlan, bind: (value: unknown) => string, quanta: boolean): string {
+export function spanTotalsRelation(
+  s: string,
+  plan: SpanTotalsPlan,
+  bind: (value: unknown) => string,
+  { quanta, operations }: { quanta: boolean; operations: boolean },
+): string {
   const projects = bind(plan.projects);
   const bounds = bind([...NEGATED_LATENCY_BOUNDS]);
   const error = (w: string) => `CASE WHEN status_code = 'ERROR' THEN ${w} ELSE 0 END`;
@@ -359,7 +414,7 @@ export function spanTotalsRelation(s: string, plan: SpanTotalsPlan, bind: (value
     `SELECT project_id, hour AS time, hour AS start_time, ${columns}, root, lb::int AS lb,` +
     ` ${quanta ? 'u.n' : 't.n'} AS n, ${first('w')} AS w, ${first(error('w'))} AS e, ${first('wd')} AS wd, mw, ${quanta ? 'u.q' : 'NULL::int'} AS q` +
     ` FROM ${s}.span_totals t${quanta ? ' CROSS JOIN LATERAL UNNEST(t.qs, t.ns) WITH ORDINALITY AS u(q, n, i)' : ''}` +
-    ` WHERE project_id = ANY(${projects}) AND (${hours})`;
+    ` WHERE project_id = ANY(${projects}) AND operation_name IS ${operations ? 'NOT NULL' : 'NULL'} AND (${hours})`;
   const spans = plan.raw.map(
     ({ from, to }) =>
       `SELECT project_id, time, start_time, ${columns}, ${ROOT_SPAN_SQL} AS root, ${latencyBucketSql(bounds)} AS lb,` +

@@ -37,6 +37,7 @@ import {
   SAMPLE_WEIGHT_SQL,
   spanTotalsRelation,
   TOTALS_MEASURES,
+  totalsBucketSql,
   type SpanMeasures,
   type SpanTotalsPlan,
 } from './span-totals.js';
@@ -162,11 +163,12 @@ const GROUP_WEIGHTED = weightedSql('w');
 /**
  * What the reads without percentiles select from: the spans table, or with
  * `totals` the relation that stands in for it. Both have the columns the
- * conditions name; `lb` is the latency bucket index, `root` the root condition.
+ * conditions name; `lb` is the latency bucket index. `operations` says whether
+ * the conditions name the operation.
  */
-function spanRows(schema: string, totals: SpanTotalsPlan | undefined, bind: (value: unknown) => string) {
+function spanRows(schema: string, totals: SpanTotalsPlan | undefined, bind: (value: unknown) => string, operations: boolean) {
   return totals
-    ? { from: `${spanTotalsRelation(schema, totals, bind, false)} t`, m: TOTALS_MEASURES, lb: () => 'lb' }
+    ? { from: `${spanTotalsRelation(schema, totals, bind, { quanta: false, operations })} t`, m: TOTALS_MEASURES, lb: () => 'lb' }
     : { from: `${schema}.spans`, m: ROW_WEIGHTED, lb: () => latencyBucketSql(bind([...NEGATED_LATENCY_BOUNDS])) };
 }
 
@@ -187,10 +189,15 @@ function rankedSpanRows(
     return { from: `${schema}.spans WHERE ${where}`, m: ROW_WEIGHTED, dims: dims.map((d) => (d.sql === d.as ? d.sql : `${d.sql} AS ${d.as}`)) };
   }
   const select = dims.map((d) => `${d.sql} AS ${d.as}`).join(', ');
-  const rows = `SELECT ${select}, n, w, e, wd, mw, q FROM ${spanTotalsRelation(schema, totals, bind, true)} t WHERE ${where}`;
   const names = dims.map((d) => d.as);
+  const relation = spanTotalsRelation(schema, totals, bind, { quanta: true, operations: names.includes('operation_name') });
+  const rows = `SELECT ${select}, n, w, e, wd, mw, q FROM ${relation} t WHERE ${where}`;
   return { from: `(${rankedQuantaSql(rows, names)}) s`, m: TOTALS_MEASURES, dims: names };
 }
+
+/** Start of the bucket of `size` seconds `column` falls in, since the Unix epoch. */
+const bucketSql = (column: string, size: string, totals: SpanTotalsPlan | undefined): string =>
+  totals ? totalsBucketSql(column, size) : `(floor(extract(epoch FROM ${column}) / ${size}) * ${size})::bigint`;
 
 /** Order key expressions of the top groups query (full aggregates: ORDER BY cannot use output aliases in expressions). */
 const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, (m: SpanMeasures) => string> = {
@@ -251,10 +258,12 @@ function spanGroupSource(schema: string, params: SpanAggregateScope, totals: Spa
     });
     return { values, bind, dims, m: GROUP_WEIGHTED, from };
   }
+  const operations =
+    params.operationName !== undefined || params.groupBy.some((d) => 'field' in d && d.field === 'operation');
   const from = (groups: string, percentiles: boolean, bucket?: string) => {
     const rows =
       `SELECT ${[...selects, 'time', 'n', 'w', 'e', 'wd', 'mw', 'q'].join(', ')}` +
-      ` FROM ${spanTotalsRelation(schema, totals, bind, percentiles)} t WHERE ${where}`;
+      ` FROM ${spanTotalsRelation(schema, totals, bind, { quanta: percentiles, operations })} t WHERE ${where}`;
     if (!percentiles) return { from: `(${rows}) s${groups}`, bucket: bucket ?? '' };
     // The bucket is part of the group the quanta are ranked in, so it is computed below the ranking.
     if (bucket === undefined) return { from: `(${rankedQuantaSql(rows, dims, groups)}) s`, bucket: '' };
@@ -358,7 +367,7 @@ export function spanAggregateSeriesSql(
   const { values, bind, dims, m, from } = spanGroupSource(schema, params, totals);
   const where = spanGroupsWhere(dims, groups, bind);
   const size = bind(params.bucketSeconds);
-  const rows = from(where, true, `(floor(extract(epoch FROM time) / ${size}) * ${size})::bigint`);
+  const rows = from(where, true, bucketSql('time', size, totals));
   return {
     query:
       `SELECT ${[...dims, ''].join(', ')}${rows.bucket} AS bucket_s,` +
@@ -403,10 +412,10 @@ export function spanHeatmapSql(schema: string, params: SpanFilterParams & { buck
   const { conditions, values } = buildSpanConditions(params, 1);
   const bind = (value: unknown): string => `$${values.push(value)}`;
   const size = bind(params.bucketSeconds);
-  const { from, m, lb } = spanRows(schema, totals, bind);
+  const { from, m, lb } = spanRows(schema, totals, bind, params.operationName !== undefined);
   return {
     query:
-      `SELECT (floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
+      `SELECT ${bucketSql('time', size, totals)} AS bucket_s,` +
       ` ${lb()} AS idx,` +
       ` ${m.count} AS n, ${m.errors} AS e, ${m.estimated} AS estimated` +
       ` FROM ${from} WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
@@ -596,7 +605,7 @@ export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams, 
   let bucket: { as: string; sql: string };
   if (params.bucketSeconds !== undefined) {
     const size = bind(params.bucketSeconds);
-    bucket = { as: 'bucket_s', sql: `(floor(extract(epoch FROM start_time) / ${size}) * ${size})::bigint` };
+    bucket = { as: 'bucket_s', sql: bucketSql('start_time', size, totals) };
   } else {
     bucket = { as: 'bucket', sql: `date_trunc('${params.bucket === 'day' ? 'day' : 'hour'}', start_time)` };
   }
@@ -759,7 +768,7 @@ function entryConditions(p: EntryScope, mode: EntryMode, operation: string | und
 /** Whether the scope has one span of the entry kinds (`LIMIT 1` probe). */
 export function entryProbeSql(schema: string, p: EntryScope, totals?: SpanTotalsPlan): NativeQuery {
   const { conditions, values } = entryConditions(p, 'kinds', undefined, totals);
-  const { from } = spanRows(schema, totals, (value) => `$${values.push(value)}`);
+  const { from } = spanRows(schema, totals, (value) => `$${values.push(value)}`, false);
   return { query: `SELECT 1 FROM ${from} WHERE ${conditions.join(' AND ')} LIMIT 1`, parameters: values };
 }
 
@@ -800,7 +809,7 @@ export function latencyHistogramSql(
   totals?: SpanTotalsPlan,
 ): NativeQuery {
   const { conditions, values } = entryConditions(p, mode, p.operation, totals);
-  const { from, m, lb } = spanRows(schema, totals, (value) => `$${values.push(value)}`);
+  const { from, m, lb } = spanRows(schema, totals, (value) => `$${values.push(value)}`, p.operation !== undefined);
   const query =
     `SELECT ${lb()} AS idx, ` +
     `${m.count} AS n, ${m.estimated} AS estimated FROM ${from} WHERE ${conditions.join(' AND ')} GROUP BY 1`;

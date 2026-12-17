@@ -126,10 +126,13 @@ import { deleteTimeRange } from './range-delete.js';
 import {
   buildHoursSql,
   changedHoursSql,
+  checkHourSql,
   completeHoursSql,
   dropSpanTotalsSql,
   forgetDroppedHoursSql,
+  hoursToCheckSql,
   isMissingSpanTotals,
+  isSpanTotalsError,
   lockSpanTotalsSql,
   markedSpanDeleteSql,
   markLateSpansSql,
@@ -264,6 +267,8 @@ const SPAN_TOTALS_FAST_PIECE_MS = 500;
 const SPAN_TOTALS_SLOW_PIECE_MS = 2_000;
 /** Server-side limit of one piece: the busiest hour of a big install, not the pool default made for reads. */
 const SPAN_TOTALS_PIECE_TIMEOUT_MS = 300_000;
+/** The server ends a transaction of the span totals whose process stopped: the lock would hold up purges and retention. */
+const SPAN_TOTALS_IDLE_TIMEOUT_MS = 60_000;
 
 const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
@@ -274,6 +279,9 @@ export class TimescaleEngine extends StorageEngine {
   private options: TimescaleEngineOptions;
   /** Hours the next piece of the span totals history may have (SPAN_TOTALS_FAST_PIECE_MS). */
   private spanTotalsPieceHours = 1;
+  private spanTotalsPieceTimeoutMs = SPAN_TOTALS_PIECE_TIMEOUT_MS;
+  /** Hours that alone did not finish in time: read from the spans, and not tried again by this process. */
+  private spanTotalsTooSlow = new Set<number>();
 
   private get schema(): string {
     return this.config.schema ?? 'public';
@@ -934,6 +942,9 @@ export class TimescaleEngine extends StorageEngine {
   private async inTransaction<T>(work: (run: (sql: string, params?: unknown[]) => Promise<pg.QueryResult>) => Promise<T>): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
+    // A connection the server ends between two statements must not end the process: the next statement fails.
+    const ended = (err: Error) => { broken = err; };
+    client.on?.('error', ended);
     try {
       await client.query('BEGIN');
       const result = await work((sql, params = []) => client.query(ctxComment() + sql, params as any[]));
@@ -947,6 +958,7 @@ export class TimescaleEngine extends StorageEngine {
       }
       throw err;
     } finally {
+      client.off?.('error', ended);
       client.release(broken);
     }
   }
@@ -1120,7 +1132,8 @@ export class TimescaleEngine extends StorageEngine {
         // In the statement of the spans: no moment in which the totals of an hour look complete without them.
         await this.runQuery(`WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}`, values);
       } catch (err) {
-        if (!isMissingSpanTotals(err)) throw err;
+        // Spans are worth more than their totals: the hours stored without a change are found by the check of refreshSpanTotals.
+        if (!isSpanTotalsError(err)) throw err;
         await this.runQuery(insert, values);
       }
       return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
@@ -1541,38 +1554,61 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
-   * One bounded piece after another, for about SPAN_TOTALS_BUDGET_MS: in turn
-   * the newest hours that were never built, and the newest with changes. The
-   * lock lets one process build at a time; the others have nothing to do.
+   * Checks a few built hours against the spans, then builds one bounded piece
+   * after another for about SPAN_TOTALS_BUDGET_MS: in turn the newest hours
+   * that were never built, and the newest with changes. The lock lets one
+   * process work at a time; the others have nothing to do. It belongs to the
+   * transaction, so nobody can lose it and still write: a process that dies,
+   * stops or runs out of time leaves what was there before.
    */
   override async refreshSpanTotals(): Promise<boolean> {
     const s = this.schema;
     const started = Date.now();
-    const build = (from: Date, to: Date, project?: string) =>
+    type Run = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
+    const locked = <T>(work: (run: Run) => Promise<T>): Promise<T> =>
       this.inTransaction(async (run) => {
+        await run(
+          "SELECT set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '64MB', true)",
+          [String(this.spanTotalsPieceTimeoutMs), String(SPAN_TOTALS_IDLE_TIMEOUT_MS)],
+        );
         await run(`${lockSpanTotalsSql(s)} NOWAIT`);
-        await run("SELECT set_config('statement_timeout', $1, true), set_config('work_mem', '64MB', true)", [String(SPAN_TOTALS_PIECE_TIMEOUT_MS)]);
-        const values: unknown[] = [from, to, [...NEGATED_LATENCY_BOUNDS]];
-        await run(buildHoursSql(s, project !== undefined), project === undefined ? values : [...values, project]);
+        return work(run);
       });
-    try {
-      await this.inTransaction(async (run) => {
-        await run(`${lockSpanTotalsSql(s)} NOWAIT`);
-        await run(forgetDroppedHoursSql(s), [s]);
-      });
-      for (;;) {
-        const missing = (await this.runQuery(missingHoursSql(s), [s, SPAN_TOTALS_MAX_PIECE_HOURS])).rows.map((r) => new Date(r.hour));
-        const history = newestRun(missing, this.spanTotalsPieceHours);
-        if (history) {
-          const at = Date.now();
-          await build(history.from, history.to);
-          const took = Date.now() - at;
-          if (took < SPAN_TOTALS_FAST_PIECE_MS) this.spanTotalsPieceHours = Math.min(SPAN_TOTALS_MAX_PIECE_HOURS, this.spanTotalsPieceHours * 2);
-          else if (took > SPAN_TOTALS_SLOW_PIECE_MS) this.spanTotalsPieceHours = Math.max(1, Math.floor(this.spanTotalsPieceHours / 2));
+    /** Builds the newest hours of the list; the next piece is longer or shorter by the time this one took. */
+    const build = async (rows: Array<{ hour: string | Date; project_id?: unknown }>, project?: string): Promise<boolean> => {
+      const hours = rows.map((r) => new Date(r.hour)).filter((h) => !this.spanTotalsTooSlow.has(h.getTime()));
+      const piece = newestRun(hours, this.spanTotalsPieceHours);
+      if (!piece) return false;
+      const at = Date.now();
+      const values: unknown[] = [piece.from, piece.to, [...NEGATED_LATENCY_BOUNDS]];
+      try {
+        await locked((run) => run(buildHoursSql(s, project !== undefined), project === undefined ? values : [...values, project]));
+      } catch (err) {
+        if (!asQueryTimeout(err, 0, 'timescale')) throw err;
+        if (piece.to.getTime() - piece.from.getTime() <= 3_600_000) {
+          this.spanTotalsTooSlow.add(piece.from.getTime());
+          console.warn(`[TimescaleEngine] Span totals of ${piece.from.toISOString()} take too long to build, this hour is read from the spans`);
         }
-        const changed = (await this.runQuery(changedHoursSql(s), [SPAN_TOTALS_MAX_PIECE_HOURS])).rows;
-        const again = newestRun(changed.map((r) => new Date(r.hour)), SPAN_TOTALS_MAX_PIECE_HOURS);
-        if (again) await build(again.from, again.to, String(changed[0].project_id));
+        this.spanTotalsPieceHours = 1;
+        return true;
+      }
+      const took = Date.now() - at;
+      if (took < SPAN_TOTALS_FAST_PIECE_MS) this.spanTotalsPieceHours = Math.min(SPAN_TOTALS_MAX_PIECE_HOURS, this.spanTotalsPieceHours * 2);
+      else if (took > SPAN_TOTALS_SLOW_PIECE_MS) this.spanTotalsPieceHours = Math.max(1, Math.floor(this.spanTotalsPieceHours / 2));
+      return true;
+    };
+    try {
+      await locked((run) => run(forgetDroppedHoursSql(s), [s]));
+      for (const { hour } of (await this.runQuery(hoursToCheckSql(s))).rows) {
+        const from = new Date(hour);
+        await locked((run) => run(checkHourSql(s), [from, new Date(from.getTime() + 3_600_000)]));
+      }
+      for (;;) {
+        // Beyond the hours that are too slow, which stay at the top of the list.
+        const limit = SPAN_TOTALS_MAX_PIECE_HOURS + this.spanTotalsTooSlow.size;
+        const history = await build((await this.runQuery(missingHoursSql(s), [s, limit])).rows);
+        const changed = (await this.runQuery(changedHoursSql(s), [limit])).rows;
+        const again = changed.length > 0 && (await build(changed, String(changed[0].project_id)));
         if (!history && !again) return true;
         if (Date.now() - started > SPAN_TOTALS_BUDGET_MS) return false;
       }
