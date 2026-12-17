@@ -338,6 +338,24 @@ describe('metrics sources page', () => {
     expect(await screen.findByTestId('hosts-section')).toBeTruthy();
   });
 
+  it('does not ask again while the last answer is still on its way', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answer: (value: unknown) => void = () => undefined;
+      h.getSources.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      render(Page);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(h.getSources).toHaveBeenCalledTimes(1);
+      answer({ hosts: HOSTS, services: SERVICES });
+      expect(await screen.findByTestId('hosts-section')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes quietly while the tab is visible', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

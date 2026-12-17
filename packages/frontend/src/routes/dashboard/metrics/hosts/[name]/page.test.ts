@@ -302,6 +302,23 @@ describe('host page', () => {
     expect(screen.getByRole('tab', { name: 'Resources' }).getAttribute('aria-selected')).toBe('true');
   });
 
+  it('does not ask again while the last answer is still on its way', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      h.getHostSource.mockImplementationOnce(() => new Promise(() => undefined));
+      render(Page);
+      await waitFor(() => expect(h.getHostSource).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(h.getHostSource).toHaveBeenCalledTimes(1);
+      // Asking by hand still works.
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(h.getHostSource).toHaveBeenCalledTimes(2);
+      expect(await screen.findByRole('tablist')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows an error with a retry when the host cannot be loaded', async () => {
     h.getHostSource.mockRejectedValueOnce(new Error('Host not found'));
     render(Page);

@@ -115,10 +115,15 @@
   let win = $state<{ from: string; to: string }>({ from: '', to: '' });
 
   let seq = 0;
+  let running = 0;
 
   async function load(silent: boolean) {
     const organizationId = org?.id;
     if (!organizationId) return;
+    // A background refresh never joins a request still running: on a slow server
+    // they would pile up, each one making the others slower.
+    if (silent && running > 0) return;
+    running++;
     const mine = ++seq;
     if (!silent) loading = true;
     const { from, to } = resolveRange($scopeStore.range);
@@ -134,6 +139,7 @@
       error = err instanceof Error ? err.message : 'Could not load this source';
       if (!silent) detail = null;
     } finally {
+      running--;
       if (mine === seq) loading = false;
     }
   }
