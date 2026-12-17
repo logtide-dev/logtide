@@ -273,6 +273,17 @@ const SPAN_TOTALS_IDLE_TIMEOUT_MS = 60_000;
 
 const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
+/**
+ * Before a DELETE on a hypertable with compressed chunks. TimescaleDB moves the
+ * matching rows out of the compressed part while the statement runs, and a
+ * bitmap scan does not see them: the statement deletes the rows that were not
+ * compressed, reports success and leaves the others (with RETURNING, the next
+ * one fails with "attempted to delete invisible tuple"). The planner picks such
+ * a scan once a compressed chunk has late rows and statistics. Index and
+ * sequential scans, also below a join, do see them (2.23.1).
+ */
+const WHOLE_DELETE_SQL = "SELECT set_config('enable_bitmapscan', 'off', true)";
+
 /** Every spans column but `events` and `links`: what querySpans reads with omitEventsAndLinks (both are TOASTed JSONB). */
 const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
@@ -862,9 +873,9 @@ export class TimescaleEngine extends StorageEngine {
       {
         run: async (a, b, lifted) => {
           const { sql, values } = statement(a, b);
-          if (!lifted) return execute((q, v) => this.runQuery(q, v), sql, values);
           return this.inTransaction(async (run) => {
-            await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
+            await run(WHOLE_DELETE_SQL);
+            if (lifted) await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
             return execute(run, sql, values);
           });
         },

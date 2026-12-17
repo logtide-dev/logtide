@@ -3,6 +3,11 @@ import type { StorageConfig, MetricRecord, MetricExemplar } from '../../core/typ
 
 const mockQuery = vi.fn();
 const mockEnd = vi.fn();
+/** A pooled client: its transaction statements are not counted as queries. */
+const mockConnect = async () => ({
+  query: (sql: string, ...params: unknown[]) => (/^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql) ? Promise.resolve({ rows: [] }) : mockQuery(sql, ...params)),
+  release: () => undefined,
+});
 
 vi.mock('pg', () => {
   return {
@@ -11,6 +16,7 @@ vi.mock('pg', () => {
         return {
           query: mockQuery,
           end: mockEnd,
+          connect: mockConnect,
         };
       }),
     },
