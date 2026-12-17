@@ -202,7 +202,7 @@ import {
 } from './repartition.js';
 import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
 import { metricAttrLabel } from '../../core/types.js';
-import type { MetricSource, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
+import type { MetricSource, MetricSourceSeriesParams, MetricSourceSeriesResult, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
 import { isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
 import type { NativeQuery } from '../../core/query-translator.js';
@@ -2578,6 +2578,43 @@ export class ClickHouseEngine extends StorageEngine {
     });
 
     return { sources, executionTimeMs: Date.now() - start };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const start = Date.now();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const queryParams: Record<string, unknown> = {
+      p_pids: pids,
+      p_from: toDateTime64(params.from),
+      p_to: toDateTime64(params.to),
+    };
+    let where = '';
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      where = ' WHERE organization_id IN {p_oids:Array(String)}';
+      queryParams.p_oids = oids;
+    }
+    const keys = [...new Set(params.keys)];
+    const columns = keys.map(
+      (key, i) => `${metricAttrLabelExpr({ scope: 'resource', key }, `p_key_${i}`, queryParams)} AS v_${i}`,
+    );
+    const query =
+      `SELECT project_id, metric_name, ${columns.join(', ')}, min(time) AS first_seen, max(time) AS last_seen ` +
+      `FROM metrics PREWHERE project_id IN {p_pids:Array(String)} AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)}${where} ` +
+      `GROUP BY project_id, metric_name, ${keys.map((_, i) => `v_${i}`).join(', ')} ` +
+      `HAVING ${keys.map((_, i) => `v_${i} != ''`).join(' OR ')}`;
+    const resultSet = await this.runQuery({ query, query_params: queryParams, format: 'JSONEachRow' }, 'metric-source-series');
+    const rows = await resultSet.json<Record<string, unknown>>();
+    return {
+      series: rows.map((row) => ({
+        projectId: String(row.project_id),
+        metricName: String(row.metric_name),
+        values: Object.fromEntries(keys.map((key, i) => [key, String(row[`v_${i}`])])),
+        firstSeen: parseClickHouseTime(row.first_seen),
+        lastSeen: parseClickHouseTime(row.last_seen),
+      })),
+      executionTimeMs: Date.now() - start,
+    };
   }
 
   async deleteMetricsByTimeRange(params: DeleteMetricsByTimeRangeParams): Promise<DeleteResult> {
