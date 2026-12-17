@@ -250,6 +250,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
             to: new Date(),
             limit: 100,
             offset: 0,
+            // Only the rows are used: the count would run every second for nothing.
+            skipTotal: true,
           });
 
           if (result.traces.length > 0) {

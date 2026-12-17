@@ -827,6 +827,7 @@ export class DigestGeneratorService {
         sortBy: 'duration_ms',
         sortOrder: 'desc',
         limit: 5,
+        omitEventsAndLinks: true,
       })
       .catch((err: unknown) => {
         // A list that takes too long is left out; it must not cost the whole digest.

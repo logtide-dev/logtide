@@ -449,12 +449,17 @@ function spanSortColumn(params: Pick<SpanQueryParams, 'sortBy'>): string {
  */
 export const SPAN_TWO_PHASE_MAX_LIMIT = 500;
 
+/** The row columns of querySpans: all, or all but the big `events` and `links` (omitEventsAndLinks). */
+function spanListColumns(params: Pick<SpanQueryParams, 'omitEventsAndLinks'>): string {
+  return params.omitEventsAndLinks ? '* EXCEPT (events, links)' : '*';
+}
+
 /** A whole page of querySpans in one read, for pages above SPAN_TWO_PHASE_MAX_LIMIT. */
 export function spanPageSql(params: SpanQueryParams, limit: number, offset: number): NativeQuery {
   const queryParams: Record<string, unknown> = {};
   const where = buildSpanConditions(params, queryParams).join(' AND ');
   return {
-    query: `SELECT * FROM spans WHERE ${where} ${spanOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
+    query: `SELECT ${spanListColumns(params)} FROM spans WHERE ${where} ${spanOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
     parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
   };
 }
@@ -485,7 +490,7 @@ export function spanRowsSql(params: SpanQueryParams, keys: Record<string, unknow
   queryParams.p_kspan = keys.map((k) => k.span_id);
   return {
     query:
-      'SELECT * FROM spans PREWHERE (project_id, trace_id, time, span_id) IN' +
+      `SELECT ${spanListColumns(params)} FROM spans PREWHERE (project_id, trace_id, time, span_id) IN` +
       ' arrayZip({p_kpid:Array(String)}, {p_ktid:Array(String)}, {p_ktime:Array(DateTime64(3))}, {p_kspan:Array(String)})' +
       ` WHERE ${where} ${spanOrderSql(params)}`,
     parameters: [queryParams],

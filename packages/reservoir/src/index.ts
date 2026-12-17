@@ -40,6 +40,7 @@ export type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   TraceFacetParams,
   TraceFacetValue,
   TraceFacets,

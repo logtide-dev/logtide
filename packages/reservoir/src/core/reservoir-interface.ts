@@ -44,6 +44,7 @@ import type {
   TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -130,7 +131,10 @@ export interface IReservoir {
   refreshSpanTotals(): Promise<boolean>;
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
   getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
-  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
+  /** With `skipTotal: true` the count is not run and the result has no `total`. */
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
   /** Status, root service and root operation counts, each over the traces matching every filter except its own. */
   getTraceFacets(params: TraceFacetParams): Promise<TraceFacets>;
   /** Traces per epoch-aligned time bucket with the number of errors; non-empty buckets only, ascending. */

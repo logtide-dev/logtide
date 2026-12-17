@@ -36,10 +36,12 @@ export interface TraceListQuery {
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  /** Do not count the matching traces: the result then has no `total`. For callers that read only the rows. */
+  skipTotal?: boolean;
 }
 
 /** Filters of the facets and volume queries: the list filters without sort and paging. */
-export type TraceScopeQuery = Omit<TraceListQuery, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>;
+export type TraceScopeQuery = Omit<TraceListQuery, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'>;
 
 export interface TraceFacetsQuery extends TraceScopeQuery {
   limit?: number;
@@ -141,6 +143,12 @@ function sampleSpans(spans: TransformedSpan[], percent: number): { kept: Transfo
 export interface TraceListResult {
   traces: TraceRecord[];
   total: number;
+}
+
+/** A list read with `skipTotal`: the rows only, `total` not computed (absent, never zero). */
+export interface TraceListResultWithoutTotal {
+  traces: TraceRecord[];
+  total?: undefined;
 }
 
 export interface TraceRecord {
@@ -357,7 +365,9 @@ export class TracesService {
     return { stored: result.ingested, maskingDropped: failedIdx.length, sampledOut };
   }
 
-  async listTraces(query: TraceListQuery): Promise<TraceListResult> {
+  listTraces(query: TraceListQuery & { skipTotal: true }): Promise<TraceListResultWithoutTotal>;
+  listTraces(query: TraceListQuery & { skipTotal?: false }): Promise<TraceListResult>;
+  async listTraces(query: TraceListQuery): Promise<TraceListResult | TraceListResultWithoutTotal> {
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
@@ -369,8 +379,10 @@ export class TracesService {
       sortOrder: query.sortOrder,
       limit: query.limit || 50,
       offset: query.offset || 0,
+      ...(query.skipTotal ? { skipTotal: true as const } : {}),
     });
 
+    if (result.total === undefined) return { traces: result.traces.map(toTraceRecord) };
     return {
       traces: result.traces.map(toTraceRecord),
       total: result.total,
