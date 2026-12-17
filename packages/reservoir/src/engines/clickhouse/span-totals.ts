@@ -249,9 +249,7 @@ export function totalsQuantilesSql(ps: readonly number[]): string {
 const RETRY_MS = 10 * 60_000;
 const MAX_RETRY_MS = 24 * 60 * 60_000;
 /** How long a delete may keep failing before it runs again without the totals of its partition. */
-const DELETE_PATIENCE_S = 10 * 60;
-/** Deletes cancelled by unblockDeletes() until they are queued again. */
-export const DELETE_RETRIES = 'spans_delete_retries';
+const DELETE_PATIENCE_S = 5 * 60;
 /** Free disk space a build needs, as a multiple of the largest part: ClickHouse reserves the size of the part. */
 const FREE_SPACE_FACTOR = 2;
 
@@ -262,7 +260,8 @@ export class SpanTotals {
   private readonly retry = new Map<string, { failures: number; notBefore: number }>();
   private readonly log: (message: string) => void;
 
-  constructor(private readonly run: RepartitionRunner, log?: (message: string) => void) {
+  /** `patienceS`: how long a delete may fail before unblockDeletes() replaces it (test seam). */
+  constructor(private readonly run: RepartitionRunner, log?: (message: string) => void, private readonly patienceS = DELETE_PATIENCE_S) {
     this.log = log ?? ((m) => console.warn(`[ClickHouse] ${m}`));
   }
 
@@ -278,18 +277,15 @@ export class SpanTotals {
     if (!table || (await repartitionPending(this.run, 'spans'))) return true; // the new table is written with totals
     if (!table.ddl.includes(SPAN_TOTALS_PROJECTION)) await this.run.command(addSpanTotalsSql('spans'));
 
-    const pending = await this.run.rows<{ id: string; command: string; reason: string; age: string | number }>(
-      `SELECT mutation_id AS id, command, latest_fail_reason AS reason, dateDiff('second', create_time, now()) AS age
-       FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done ORDER BY create_time`,
+    await this.unblockDeletes(this.patienceS, now);
+    const pending = await this.run.rows<{ id: string; command: string; reason: string }>(
+      `SELECT mutation_id AS id, command, latest_fail_reason AS reason FROM system.mutations
+       WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done`,
     );
-    await this.unblockDeletes(pending);
-    const builds = pending.filter((m) => m.command.includes(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`));
+    const builds = pending.filter((m) => m.command.startsWith(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`));
+    // A build that fails is cancelled at once, before it holds up the deletes behind it.
     for (const build of builds.filter((m) => m.reason !== '')) {
-      await this.run.command(
-        "KILL MUTATION WHERE database = currentDatabase() AND table = 'spans' AND mutation_id = {id:String}", { id: build.id },
-      );
-      const partition = /PARTITION ID '([^']+)'/.exec(build.command)?.[1];
-      if (partition) this.postpone(partition, now, build.reason);
+      await this.unblock(build, now).catch((err) => this.log(`Could not cancel a failing build of the hourly span totals (${build.id}): ${errorText(err)}`));
     }
     if (pending.length > 0) return builds.length === 0; // a delete takes its time: look again in a minute
 
@@ -318,50 +314,70 @@ export class SpanTotals {
 
   /**
    * A delete that keeps failing holds up every later mutation of `spans`, so
-   * retention and purges too. Rebuilding the totals of a part is what makes a
-   * delete heavier (about 400 MB, several times the CPU), so a delete of the
-   * engine that has failed for DELETE_PATIENCE_S is cancelled and queued again
-   * after the removal of the totals of its partition. ClickHouse cannot queue
-   * the two before the cancel (the removal waits for the mutations ahead of
-   * it), so the delete is written down first (DELETE_RETRIES) and queued again
-   * by any later refresh that finds it neither queued nor done: no crash in
-   * between leaves the spans without their delete. The partition reads its
-   * spans until refresh() builds it again.
+   * retention and purges too, whatever the switch. Rebuilding the totals of a
+   * part is what makes a delete heavier (about 400 MB, several times the CPU).
+   * Every refresh and every span delete therefore looks at the mutations of
+   * `spans` that have failed for longer than `patienceS`, the only record
+   * there is: a failing delete is queued again, behind a removal of the
+   * totals of its partition, and only then cancelled, so that no crash leaves
+   * its spans without a delete. A failing build is cancelled. Anything else is
+   * reported. Errors are reported, never thrown.
    */
-  private async unblockDeletes(pending: Array<{ id: string; command: string; reason: string; age: string | number }>): Promise<void> {
-    for (const m of pending) {
-      if (m.reason === '') continue;
-      const partition = /^DELETE IN PARTITION ID '([A-Za-z0-9_-]+)' WHERE /.exec(m.command)?.[1];
-      if (!partition || Number(m.age) < DELETE_PATIENCE_S) {
-        this.log(`A mutation of spans keeps failing and holds up the deletes behind it (${m.id}): ${m.reason}`);
-        continue;
-      }
-      await this.run.command(`CREATE TABLE IF NOT EXISTS ${DELETE_RETRIES} (command String, done UInt8) ENGINE = ReplacingMergeTree(done) ORDER BY command`);
-      await this.run.command(`INSERT INTO ${DELETE_RETRIES} (command, done) VALUES ({command:String}, 0)`, { command: m.command });
-      await this.run.command(
-        "KILL MUTATION WHERE database = currentDatabase() AND table = 'spans' AND mutation_id = {id:String}", { id: m.id },
+  async unblockDeletes(patienceS = this.patienceS, now = Date.now()): Promise<void> {
+    let failing: Array<{ id: string; command: string; reason: string }>;
+    try {
+      failing = await this.run.rows(
+        `SELECT mutation_id AS id, command, latest_fail_reason AS reason FROM system.mutations
+         WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND latest_fail_reason != ''
+           AND create_time <= now() - toIntervalSecond({patience:UInt32}) ORDER BY create_time`,
+        { patience: patienceS },
       );
-      this.log(`A delete in partition ${partition} kept failing (${m.reason}); it runs again without the hourly totals of that partition`);
+    } catch (err) {
+      this.log(`Could not look at the mutations of spans: ${errorText(err)}`);
+      return;
     }
-    await this.retryDeletes();
+    for (const m of failing) {
+      try {
+        await this.unblock(m, now);
+      } catch (err) {
+        this.log(`A mutation of spans keeps failing and could not be replaced (${m.id}): ${errorText(err)}`);
+      }
+    }
   }
 
-  /** Queues the deletes written down by unblockDeletes() that are neither queued nor done, after the removal of the totals of their partition. */
-  private async retryDeletes(): Promise<void> {
-    const [table] = await this.run.rows('SELECT 1 AS one FROM system.tables WHERE database = currentDatabase() AND name = {name:String}', { name: DELETE_RETRIES });
-    if (!table) return;
-    const open = await this.run.rows<{ command: string }>(
-      `SELECT command FROM ${DELETE_RETRIES} FINAL WHERE done = 0 AND command NOT IN
-         (SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done)`,
+  private async unblock(m: { id: string; command: string; reason: string }, now: number): Promise<void> {
+    const kill = () => this.run.command(
+      "KILL MUTATION WHERE database = currentDatabase() AND table = 'spans' AND mutation_id = {id:String}", { id: m.id },
     );
-    for (const { command } of open) {
-      const partition = /^DELETE IN PARTITION ID '([A-Za-z0-9_-]+)' WHERE /.exec(command)?.[1];
-      if (partition) {
-        await this.run.command(`ALTER TABLE spans CLEAR PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '${partition}', ${command}`);
-        this.retry.set(partition, { failures: 1, notBefore: Date.now() + RETRY_MS }); // built again later, not in front of the next delete
-      }
-      await this.run.command(`INSERT INTO ${DELETE_RETRIES} (command, done) VALUES ({command:String}, 1)`, { command });
+    const partition = /PARTITION ID '([A-Za-z0-9_-]+)'/.exec(m.command)?.[1];
+    if (m.command.startsWith(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`)) {
+      await kill();
+      if (partition) this.postpone(partition, now, m.reason);
+      return;
     }
+    if (!m.command.startsWith('DELETE ')) {
+      this.log(`A mutation of spans keeps failing and holds up the deletes behind it (${m.id}): ${m.reason}`);
+      return;
+    }
+    if (partition) {
+      // Waits for the mutations ahead of it, the failing one first: queued, not awaited. It may fail; the delete does not depend on it.
+      const queued = new AbortController();
+      const clear = this.run.command(`ALTER TABLE spans CLEAR PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '${partition}'`, {}, queued.signal);
+      clear.catch(() => undefined);
+      for (let i = 0; i < 20; i++) {
+        const [row] = await this.run.rows<{ n: string | number }>(
+          `SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND command = {command:String}`,
+          { command: `CLEAR PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '${partition}'` },
+        );
+        if (Number(row?.n) > 0) break;
+        await new Promise((resolve) => { setTimeout(resolve, 100); });
+      }
+      queued.abort();
+      this.retry.set(partition, { failures: 1, notBefore: now + RETRY_MS }); // built again later, not in front of the next delete
+    }
+    await this.run.command(`ALTER TABLE spans ${m.command}`);
+    await kill();
+    this.log(`A delete of spans kept failing (${m.reason}); it is queued again${partition ? ` without the hourly totals of partition ${partition}` : ''}`);
   }
 
   private postpone(partition: string, now: number, reason: string): void {

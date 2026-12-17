@@ -10,7 +10,9 @@ import type { SpanKind, SpanRecord, SpanStatusCode } from '../../core/types.js';
 import { ClickHouseEngine, type ClickHouseEngineOptions } from './clickhouse-engine.js';
 import { spansTableDdl } from './daily-tables.js';
 import type { RepartitionRunner } from './repartition.js';
-import { SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsQuantilesSql } from './span-totals.js';
+import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsQuantilesSql } from './span-totals.js';
+
+const addSpanTotalsSqlForTest = () => addSpanTotalsSql('spans');
 
 const DATABASE = process.env.RESERVOIR_CH_SPAN_TOTALS_DATABASE ?? 'ux16_span_totals';
 const CONFIG = { host: 'localhost', port: 18123, database: DATABASE, username: 'default', password: '' };
@@ -147,7 +149,7 @@ describe('ClickHouse span totals (integration)', () => {
     for (const [i, range] of RANGES.entries()) {
       for (const [name, read] of Object.entries(READS)) same(await read(totals, range), await read(spans, range), `${what}, ${name} ${i}`);
     }
-    expect(warn, 'a read of the totals failed').not.toHaveBeenCalled();
+    expect(warn.mock.calls.filter((c) => String(c[0]).includes('Reading the hourly span totals failed')), 'a read of the totals failed').toEqual([]);
   }
 
   beforeAll(async () => {
@@ -486,49 +488,57 @@ describe('ClickHouse span totals (integration)', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('a delete that keeps failing runs again without the totals of its partition', async () => {
-    const engine = await start();
-    await ingest(engine, randomSpans(89, 400));
-    await command('SYSTEM STOP MERGES spans');
-    await engine.deleteSpansByTimeRange({ projectId: 'p1', from: at(DAY), to: at(2 * DAY - 1) });
-    const [stuck] = await rows<{ id: string; command: string }>(`SELECT mutation_id AS id, command FROM system.mutations WHERE ${here} AND NOT is_done`);
-    expect(stuck.command).toMatch(/^DELETE IN PARTITION ID '20261031' WHERE /);
+  for (const switched of ['on', 'off after a crash'] as const) {
+    it(`a delete that keeps failing is queued again and cancelled, with the totals ${switched}`, async () => {
+      const engine = await start({ spanDeletePatienceS: 0, spanTotals: switched === 'on' });
+      if (switched !== 'on') await command(addSpanTotalsSqlForTest());
+      await ingest(engine, randomSpans(89, 400));
+      // Fails until the gate has a row, like a delete short of memory until the totals of its partition are gone.
+      await command('CREATE TABLE gate (x UInt8) ENGINE = MergeTree ORDER BY x');
+      await command("ALTER TABLE spans DELETE IN PARTITION ID '20261031' WHERE project_id = 'p1' AND throwIf((SELECT count() FROM gate) = 0) = 0");
+      await expect.poll(() => count(`system.mutations WHERE ${here} AND NOT is_done AND latest_fail_reason != ''`), { timeout: 20_000 }).toBe(1);
+      const [stuck] = await rows<{ id: string; command: string }>(`SELECT mutation_id AS id, command FROM system.mutations WHERE ${here} AND NOT is_done`);
+      // Whatever the switch, the next span delete looks first; the refresh does so too while the totals are on.
+      if (switched === 'on') expect(await engine.refreshSpanTotals()).toBe(true); // a delete is pending: nothing to build
+      await engine.deleteSpansByTimeRange({ projectId: 'p2', from: at(2 * DAY), to: at(3 * DAY - 1) });
+      const queued = await rows<{ id: string; c: string; done: number }>(`SELECT mutation_id AS id, command AS c, is_done AS done FROM system.mutations WHERE ${here} ORDER BY create_time, mutation_id`);
+      expect(queued.map((m) => m.id)).not.toContain(stuck.id); // cancelled
+      const commands = queued.map((m) => m.c);
+      expect(commands).toContain(stuck.command); // queued again
+      expect(commands.indexOf("CLEAR PROJECTION proj_span_totals IN PARTITION ID '20261031'")).toBeLessThan(commands.indexOf(stuck.command));
+      await command('INSERT INTO gate VALUES (1)');
+      await settled();
+      expect(await count("spans WHERE project_id = 'p1' AND time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBe(0);
+      expect(await count("spans WHERE project_id = 'p2' AND time >= '2026-11-01 00:00:00' AND time < '2026-11-02 00:00:00'")).toBe(0);
+      expect(await count("spans WHERE project_id = 'p2' AND time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBeGreaterThan(0);
+      await refreshed({ refresh: () => (engine as unknown as { spanTotalsOf(): SpanTotals }).spanTotalsOf().refresh(Date.now() + DAY) });
+      await settled();
+      expect(await bare()).toBe(0);
+      await compare(await start({ spanTotals: false }), await start(), 'after the delete');
+    }, 90_000);
+  }
+
+  it('a failing build is cancelled at once, and a refresh never throws for a mutation', async () => {
+    const engine = await start({ spanDeletePatienceS: 600 });
+    await ingest(engine, randomSpans(90, 200));
     const log: string[] = [];
-    let age = 0;
-    let dies = false;
     const totals = new SpanTotals({
       command: async (query: string, params?: Record<string, unknown>) => {
-        if (dies && query.includes('CLEAR PROJECTION')) throw new Error('the process died');
+        if (query.startsWith('KILL')) throw new Error('not allowed');
         await command(query, params);
       },
       rows: async <T>(query: string, params?: Record<string, unknown>) => {
         const result = await rows<T>(query, params);
-        return query.includes('system.mutations') ? result.map((m) => ((m as { id: string }).id === stuck.id ? { ...m, reason: 'Memory limit exceeded', age } : m)) : result;
+        return query.includes('system.mutations') && !query.includes('create_time') ? result.map((m) => ({ ...m, reason: 'Memory limit exceeded' })) : result;
       },
     }, (m) => log.push(m));
-    expect(await totals.refresh()).toBe(true); // failing for a short while: left alone
-    expect(log.join()).toContain('holds up the deletes');
-    age = 3600;
-    dies = true; // right after the cancel
-    await expect(totals.refresh()).rejects.toThrow('the process died');
-    expect(log.join()).toContain('runs again without the hourly totals');
-    expect(await pending()).toBe(0);
+    await command('SYSTEM STOP MERGES spans');
+    await command(`ALTER TABLE spans MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '20261031'`);
+    await expect(totals.refresh()).resolves.toBe(false);
+    expect(log.join()).toContain('not allowed');
     await command('SYSTEM START MERGES spans');
-    const next = new SpanTotals(run, (m) => log.push(m));
-    await next.refresh();
-    const queued = await rows<{ c: string }>(`SELECT command AS c FROM system.mutations WHERE ${here} AND create_time >= now() - 60 ORDER BY create_time, mutation_id`);
-    expect(queued.map((m) => m.c)).toContain(stuck.command);
-    expect(queued.map((m) => m.c.slice(0, 16))).toContain('CLEAR PROJECTION');
     await settled();
-    expect(await count("spans WHERE project_id = 'p1' AND time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBe(0);
-    expect(await count("spans WHERE time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBeGreaterThan(0);
-    expect(await bare()).toBeGreaterThan(0); // that partition reads its spans until it is built again
-    expect(await next.refresh()).toBe(true); // not at once: the delete runs first, and the build may be what failed
-    await refreshed({ refresh: () => next.refresh(Date.now() + DAY) });
-    await settled();
-    expect(await bare()).toBe(0);
-    await compare(await start({ spanTotals: false }), await start(), 'after the delete');
-  }, 60_000);
+  });
 
   it('a monthly table gets the totals with its move to daily partitions', async () => {
     await oldTable('toYYYYMM(time)');

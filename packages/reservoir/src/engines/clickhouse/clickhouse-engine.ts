@@ -236,6 +236,8 @@ export interface ClickHouseEngineOptions {
   spanTotals?: boolean;
   /** Rows of spans a read must save to use them (test seam). Default SPAN_TOTALS_MIN_ROWS; 0 always uses them. */
   spanTotalsMinSpans?: number;
+  /** How long a mutation of spans may keep failing before it is replaced (test seam). Default 5 minutes. */
+  spanDeletePatienceS?: number;
   /**
    * `async_insert_busy_timeout_ms` of the log, span and metric inserts, which
    * wait for the flush. Every flush is a new part and every part costs a
@@ -1544,9 +1546,17 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async refreshSpanTotals(): Promise<boolean> {
-    if (this.options.spanTotals === false) return true;
-    this.spanTotals ??= new SpanTotals(this.repartitionRunner(this.getClient()));
-    return this.spanTotals.refresh();
+    if (this.options.spanTotals === false) {
+      await this.spanTotalsOf().unblockDeletes();
+      return true;
+    }
+    return this.spanTotalsOf().refresh();
+  }
+
+  /** Also with the totals off: a delete that keeps failing is replaced either way (SpanTotals.unblockDeletes). */
+  private spanTotalsOf(): SpanTotals {
+    this.spanTotals ??= new SpanTotals(this.repartitionRunner(this.getClient()), undefined, this.options.spanDeletePatienceS);
+    return this.spanTotals;
   }
 
   /**
@@ -1581,7 +1591,9 @@ export class ClickHouseEngine extends StorageEngine {
   private totalsWin(projectIds: string[], range: TotalsRange, hours: WholeHours): Promise<boolean> {
     const minRows = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_ROWS;
     if (minRows === 0) return Promise.resolve(true);
-    const key = JSON.stringify([[...projectIds].sort(), range.from?.getTime(), range.to?.getTime(), range.fromExclusive, range.toExclusive]);
+    // Rounded to 5 minutes: a range that ends now moves with every call, its choice does not.
+    const round = (d?: Date) => (d ? Math.floor(d.getTime() / 300_000) : null);
+    const key = JSON.stringify([[...projectIds].sort(), round(range.from), round(range.to)]);
     const now = Date.now();
     const known = this.totalsChoices.get(key);
     if (known && known.until > now) return known.use;
@@ -1964,6 +1976,8 @@ export class ClickHouseEngine extends StorageEngine {
 
   async deleteSpansByTimeRange(params: DeleteSpansByTimeRangeParams): Promise<DeleteResult> {
     const start = Date.now();
+    // A delete queued behind one that keeps failing would never run.
+    await this.spanTotalsOf().unblockDeletes();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
     const conditions = [
