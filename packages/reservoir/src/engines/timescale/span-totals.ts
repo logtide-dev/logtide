@@ -23,11 +23,12 @@
 // is older than its snapshot, and leaves out what it took for empty (the rows
 // beside a compressed chunk), so a build ends with a second look (checkHoursSql).
 //
-// Writers that know nothing of this (an older version still running or run
-// again for a while, SQL by hand) break the rule. The hours are therefore
-// compared with the spans all the time, the last two days every few minutes
-// and the others once a day, and all of them are forgotten when nobody
-// refreshed for a while: that is how a downgrade looks from here.
+// Writers that know nothing of this break the rule: an older version still
+// running during an upgrade (an older version cannot start again later: its
+// migrator refuses a database with migrations it does not know), SQL by hand.
+// The hours are therefore compared with the spans all the time, the last two
+// days every few minutes and the others once a day. A process with the totals
+// switched off says so before it writes, and then no hour is trusted.
 //
 // Not a continuous aggregate: its invalidations are ranges of time without a
 // project, so the purge of one project would compute the hours of all of them
@@ -58,7 +59,12 @@ const LATE_AFTER_MINUTES = 5;
 /** An hour is built this long after its end. */
 const HOUR_SETTLE_MINUTES = 15;
 
-/** Without a refresh for this long, or after a write without marks, no hour is trusted any more. */
+/**
+ * Without a refresh for this long no read trusts an hour, until the next
+ * refresh: a stopped worker may be a stopped check. The marks come from
+ * ingestion, so the hours themselves stay. After a write without marks they
+ * are all forgotten.
+ */
 const SILENCE_MINUTES = 10;
 /** A changed hour is built again once nothing changed it for QUIET, or when its first change is MAX old. */
 const CHANGE_QUIET_MINUTES = 5;
@@ -220,9 +226,9 @@ const SILENCE = `INTERVAL '${SILENCE_MINUTES} minutes'`;
 /** Whether the hours can be trusted: somebody looked after them lately, and nobody wrote without marks. */
 const TRUSTED = `refreshed_at > NOW() - ${SILENCE} AND unmarked_at IS NULL`;
 
-/** Forgets every hour unless they can be trusted. Their totals stay, unread, until the hours are built again. */
+/** Forgets every hour after a write without marks. Their totals stay, unread, until the hours are built again. */
 export const forgetUntrustedHoursSql = (s: string): string =>
-  `DELETE FROM ${s}.span_totals_hours WHERE NOT EXISTS (SELECT 1 FROM ${s}.span_totals_state WHERE ${TRUSTED})`;
+  `DELETE FROM ${s}.span_totals_hours WHERE EXISTS (SELECT 1 FROM ${s}.span_totals_state WHERE unmarked_at IS NOT NULL)`;
 
 /**
  * Starts a refresh, after forgetUntrustedHoursSql; no row while a process
@@ -265,7 +271,7 @@ export function forgetDroppedHoursSql(s: string): string {
 
 /**
  * The newest hours ($2 at most) to build: ended long enough ago, inside a
- * chunk (there are no spans outside) and not built. A span insert still
+ * chunk (there are no spans outside), not built and not in $3 (too slow). A span insert still
  * running may hold spans of the hours around its start without a change, so
  * those hours wait for it.
  */
@@ -280,7 +286,7 @@ export function missingHoursSql(s: string): string {
     ' SELECT g.hour FROM chunks CROSS JOIN LATERAL generate_series(' +
     "to_timestamp(ceil(extract(epoch FROM range_start) / 3600) * 3600), range_end - INTERVAL '1 hour', INTERVAL '1 hour') AS g(hour)" +
     ` WHERE g.hour < (SELECT until FROM closed) AND NOT EXISTS (SELECT 1 FROM ${s}.span_totals_hours h WHERE h.hour = g.hour)` +
-    ' ORDER BY g.hour DESC LIMIT $2'
+    ' AND g.hour <> ALL($3::timestamptz[]) ORDER BY g.hour DESC LIMIT $2'
   );
 }
 
@@ -288,12 +294,14 @@ export function missingHoursSql(s: string): string {
  * The built hours to build again for one project, newest first: those that are
  * quiet, or have waited for long enough. Late spans often come as a trickle,
  * and an hour costs the same for one span as for all. The project is the one
- * with the change that has waited longest.
+ * with the change that has waited longest. Pairs of $2 (projects) and $3
+ * (hours) are left out: too slow for now.
  */
 export function changedHoursSql(s: string): string {
   return (
     `WITH due AS MATERIALIZED (SELECT project_id, hour, MIN(changed_at) AS since FROM ${s}.span_totals_changes x` +
-    ` WHERE EXISTS (SELECT 1 FROM ${s}.span_totals_hours h WHERE h.hour = x.hour) GROUP BY project_id, hour` +
+    ` WHERE EXISTS (SELECT 1 FROM ${s}.span_totals_hours h WHERE h.hour = x.hour)` +
+    ' AND (project_id::text, hour) NOT IN (SELECT * FROM UNNEST($2::text[], $3::timestamptz[])) GROUP BY project_id, hour' +
     ` HAVING MAX(changed_at) < NOW() - INTERVAL '${CHANGE_QUIET_MINUTES} minutes' OR MIN(changed_at) < NOW() - INTERVAL '${CHANGE_MAX_MINUTES} minutes')` +
     ' SELECT project_id, hour FROM due WHERE project_id = (SELECT project_id FROM due ORDER BY since, project_id LIMIT 1)' +
     ' ORDER BY hour DESC LIMIT $1'
@@ -321,7 +329,9 @@ export function buildHoursSql(s: string, oneProject: boolean): string {
       : ` ${CHUNKS_CTE.replace('$1', '$4')},` +
         ` built AS (INSERT INTO ${s}.span_totals_hours (hour, chunk) SELECT g.hour, c.chunk` +
         " FROM generate_series($1::timestamptz, $2::timestamptz - INTERVAL '1 hour', INTERVAL '1 hour') g(hour)" +
-        ' JOIN chunks c ON c.range_start <= g.hour AND c.range_end > g.hour),') +
+        ' JOIN chunks c ON c.range_start <= g.hour AND c.range_end > g.hour' +
+        // Another process may have built them since the list was read.
+        ' ON CONFLICT (hour) DO UPDATE SET chunk = EXCLUDED.chunk, checked_at = NOW()),') +
     ` quanta AS (SELECT project_id, ${hourOf('time')} AS hour, service_name, operation_name, kind, status_code,` +
     ` ${ROOT_SPAN_SQL} AS root, ${latencyBucketSql('$3')} AS lb, ${QUANTUM_SQL} AS q,` +
     ` COUNT(*) AS n, SUM(${SAMPLE_WEIGHT_SQL}) AS w, SUM(${SAMPLE_WEIGHT_SQL} * duration_ms) AS wd, MAX(${SAMPLE_WEIGHT_SQL}) AS mw` +
@@ -436,12 +446,19 @@ export function spanTotalsScope(p: TotalsCandidate): SpanTotalsScope | null {
 }
 
 /**
- * The hours inside the scope that are built and unchanged for all its
- * projects, oldest first; none when the totals would not save the read much.
- * That depends on the projects and the range alone, not on what is asked of
- * them or on the changes of the moment: the parts of a page agree.
+ * One row: `worth`, whether the totals save a read of the scope much, and
+ * `hours`, those inside the scope that are built and unchanged for all its
+ * projects, oldest first (none unless worth). The decision depends on the
+ * projects and the range alone, not on what is asked of them or on the
+ * changes of the moment, so the parts of a page agree; with `decided` it was
+ * taken before (and is cached by the engine).
  */
-export function completeHoursSql(s: string, scope: SpanTotalsScope, minSpans = SPAN_TOTALS_MIN_SPANS): { sql: string; values: unknown[] } {
+export function completeHoursSql(
+  s: string,
+  scope: SpanTotalsScope,
+  minSpans = SPAN_TOTALS_MIN_SPANS,
+  decided = false,
+): { sql: string; values: unknown[] } {
   const values: unknown[] = [scope.projects];
   let range = '';
   if (scope.from) {
@@ -451,17 +468,19 @@ export function completeHoursSql(s: string, scope: SpanTotalsScope, minSpans = S
   }
   // The end is inclusive: a range to 10:00 has the 9 o'clock hour whole and one instant of the next.
   if (scope.to) range += ` AND hour < $${values.push(new Date(Math.floor(scope.to.getTime() / HOUR_MS) * HOUR_MS))}`;
-  const worthIt =
-    minSpans > 0
-      ? ` AND (SELECT SUM(spans) >= $${values.push(minSpans)}::bigint AND SUM(spans) >= ${SPAN_TOTALS_MIN_RATIO} * SUM(quanta)` +
+  const worth =
+    minSpans > 0 && !decided
+      ? `(SELECT COALESCE(SUM(spans) >= $${values.push(minSpans)}::bigint AND SUM(spans) >= ${SPAN_TOTALS_MIN_RATIO} * SUM(quanta), FALSE)` +
         ` FROM ${s}.span_totals_volume WHERE project_id = ANY($1)${range})`
-      : '';
+      : 'TRUE';
   // Where the local hour does not start with the hour of the totals, its spans belong to two buckets.
   const calendar = scope.calendar ? ' AND extract(timezone FROM hour)::int % 3600 = 0' : '';
   return {
     sql:
-      `SELECT hour FROM ${s}.span_totals_hours h WHERE EXISTS (SELECT 1 FROM ${s}.span_totals_state WHERE ${TRUSTED})${worthIt}` +
-      ` AND NOT EXISTS (SELECT 1 FROM ${s}.span_totals_changes x WHERE x.hour = h.hour AND x.project_id = ANY($1))${range}${calendar} ORDER BY hour`,
+      `SELECT w.worth, CASE WHEN w.worth THEN ARRAY(SELECT hour FROM ${s}.span_totals_hours h` +
+      ` WHERE EXISTS (SELECT 1 FROM ${s}.span_totals_state WHERE ${TRUSTED})` +
+      ` AND NOT EXISTS (SELECT 1 FROM ${s}.span_totals_changes x WHERE x.hour = h.hour AND x.project_id = ANY($1))${range}${calendar} ORDER BY hour)` +
+      ` ELSE '{}' END AS hours FROM (SELECT ${worth} AS worth) w`,
     values,
   };
 }

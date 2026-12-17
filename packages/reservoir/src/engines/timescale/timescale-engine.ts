@@ -288,6 +288,11 @@ const SPAN_TOTALS_IDLE_TIMEOUT_MS = 60_000;
 const SPAN_TOTALS_WAIT_SQL = `SELECT set_config('statement_timeout', '${SPAN_TOTALS_PIECE_TIMEOUT_MS + 60_000}', true)`;
 /** A process that writes without marks says so this often while it writes (SILENCE_MINUTES is the limit). */
 const SPAN_TOTALS_UNMARKED_NOTE_MS = 60_000;
+/** First wait before a piece that was too slow is tried again; it doubles up to a day. */
+const SPAN_TOTALS_SLOW_RETRY_MS = 10 * 60_000;
+/** How long a decision of completeHoursSql is kept, and how many. */
+const SPAN_TOTALS_WORTH_TTL_MS = 60_000;
+const SPAN_TOTALS_WORTH_ENTRIES = 1_000;
 
 const nextPieceHours = (hours: number, tookMs: number): number =>
   tookMs < SPAN_TOTALS_FAST_PIECE_MS ? Math.min(SPAN_TOTALS_MAX_PIECE_HOURS, hours * 2) : tookMs > SPAN_TOTALS_SLOW_PIECE_MS ? Math.max(1, Math.floor(hours / 2)) : hours;
@@ -318,12 +323,19 @@ export class TimescaleEngine extends StorageEngine {
   private options: TimescaleEngineOptions;
   /** Hours the next piece of the span totals history may have (SPAN_TOTALS_FAST_PIECE_MS). */
   private spanTotalsPieceHours = 1;
-  private spanTotalsCheckHours = 1;
+  /** Time the last check took per hour, to size the next one. */
+  private spanTotalsCheckMsPerHour = 0;
   private spanTotalsPieceTimeoutMs = SPAN_TOTALS_PIECE_TIMEOUT_MS;
   /** Hours that alone did not finish in time: read from the spans, and not tried again by this process. */
-  private spanTotalsTooSlow = new Set<number>();
+  /**
+   * Pieces that did not finish in time, by `project|hour` (`*` for every
+   * project): left to the spans and tried again after a wait that doubles.
+   */
+  private spanTotalsTooSlow = new Map<string, { retryAt: number; waitMs: number }>();
+  /** Whether the totals are worth reading, by projects and range in minutes (completeHoursSql). */
+  private spanTotalsWorth = new Map<string, { worth: boolean; until: number }>();
   /** With the totals switched off: when that was last written down, and whether they are empty. */
-  private unmarkedNotedAt = 0;
+  private unmarkedNotedAt = -Infinity;
   private spanTotalsEmptied = false;
   private spanTotalsWaitSql = SPAN_TOTALS_WAIT_SQL;
 
@@ -1182,9 +1194,9 @@ export class TimescaleEngine extends StorageEngine {
          serviceNames, operationNames, startTimes, endTimes, durations,
          kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
          scopeNames, scopeVersions, sampleWeights];
-      await this.noteUnmarkedWrites();
+      const unmarked = await this.writesUnmarked();
       try {
-        if (this.options.spanTotals === false) {
+        if (unmarked) {
           await this.runQuery(insert, values);
           return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
         }
@@ -1607,10 +1619,20 @@ export class TimescaleEngine extends StorageEngine {
       if (!isMissingSpanTotals(err)) console.warn('[TimescaleEngine] Span totals not usable, reading the spans:', err instanceof Error ? err.message : err);
     };
     let totals: SpanTotalsPlan | null = null;
+    const minute = (d?: Date) => (d ? Math.floor(d.getTime() / 60_000) : '');
+    const key = `${[...scope.projects].sort().join(',')}|${minute(scope.from)}|${minute(scope.to)}`;
+    const now = performance.now();
+    const known = this.spanTotalsWorth.get(key);
+    const decided = known !== undefined && known.until > now;
+    if (decided && !known.worth) return read();
     try {
-      const { sql, values } = completeHoursSql(this.schema, scope, this.options.spanTotalsMinSpans);
-      const { rows } = await this.runQuery(sql, values);
-      totals = planSpanTotals(scope, rows.map((r) => new Date(r.hour)));
+      const { sql, values } = completeHoursSql(this.schema, scope, this.options.spanTotalsMinSpans, decided);
+      const [row] = (await this.runQuery(sql, values)).rows;
+      if (!decided) {
+        if (this.spanTotalsWorth.size >= SPAN_TOTALS_WORTH_ENTRIES) this.spanTotalsWorth.clear();
+        this.spanTotalsWorth.set(key, { worth: row.worth === true, until: now + SPAN_TOTALS_WORTH_TTL_MS });
+      }
+      totals = planSpanTotals(scope, (row.hours as Array<string | Date>).map((h) => new Date(h)));
     } catch (err) {
       unusable(err);
     }
@@ -1625,17 +1647,26 @@ export class TimescaleEngine extends StorageEngine {
     }
   }
 
-  /** With the totals switched off: tells the processes that use them, before spans change without marks. */
-  private async noteUnmarkedWrites(): Promise<void> {
-    if (this.options.spanTotals !== false || Date.now() - this.unmarkedNotedAt < SPAN_TOTALS_UNMARKED_NOTE_MS) return;
-    const at = Date.now();
+  /**
+   * Whether spans may change without marks now. With the totals switched off,
+   * yes once the processes that use them have been told (at most a minute
+   * ago); while that cannot be stored, the marks are written as usual.
+   */
+  private async writesUnmarked(): Promise<boolean> {
+    if (this.options.spanTotals !== false) return false;
+    // A monotonic clock: a wall clock set back would make an old note look new.
+    if (performance.now() - this.unmarkedNotedAt < SPAN_TOTALS_UNMARKED_NOTE_MS) return true;
     try {
+      const at = performance.now();
       await this.runQuery(noteUnmarkedWritesSql(this.schema));
+      this.unmarkedNotedAt = at;
+      return true;
     } catch (err) {
-      // No totals, nobody to tell. Otherwise the spans matter more, and the next write tries again.
-      if (!isMissingSpanTotals(err)) return;
+      // No totals at all: nobody to tell, and no marks to write either.
+      if (isMissingSpanTotals(err)) return true;
+      console.warn('[TimescaleEngine] Span totals switched off, but that could not be noted; writing the marks:', err instanceof Error ? err.message : err);
+      return false;
     }
-    this.unmarkedNotedAt = at;
   }
 
   /** A transaction under the lock of the span totals, which nobody can hold without it: whoever dies or stops loses both. */
@@ -1661,7 +1692,7 @@ export class TimescaleEngine extends StorageEngine {
     const started = Date.now();
     try {
       if (this.options.spanTotals === false) {
-        await this.noteUnmarkedWrites();
+        if (!(await this.writesUnmarked())) return true;
         if (!this.spanTotalsEmptied) {
           await this.inTransaction(async (run) => {
             await run("SELECT set_config('lock_timeout', '1000', true)");
@@ -1681,10 +1712,10 @@ export class TimescaleEngine extends StorageEngine {
       for (;;) {
         // A process that was stopped for a while must not go on as if it had been looking.
         if ((await this.runQuery(continueRefreshSql(s))).rows.length === 0) return false;
-        // Beyond the hours that are too slow, which stay at the top of the list.
-        const limit = SPAN_TOTALS_MAX_PIECE_HOURS + this.spanTotalsTooSlow.size;
-        const history = await this.buildSpanTotals((await this.runQuery(missingHoursSql(s), [s, limit])).rows);
-        const changed = (await this.runQuery(changedHoursSql(s), [limit])).rows;
+        const slow = this.tooSlowNow();
+        const allProjects = slow.filter(([project]) => project === '*').map(([, hour]) => hour);
+        const history = await this.buildSpanTotals((await this.runQuery(missingHoursSql(s), [s, SPAN_TOTALS_MAX_PIECE_HOURS, allProjects])).rows);
+        const changed = (await this.runQuery(changedHoursSql(s), [SPAN_TOTALS_MAX_PIECE_HOURS, slow.map(([p]) => p), slow.map(([, h]) => h)])).rows;
         const again = changed.length > 0 && (await this.buildSpanTotals(changed, String(changed[0].project_id)));
         if (!history && !again) return true;
         if (Date.now() - started > SPAN_TOTALS_BUDGET_MS) return false;
@@ -1696,34 +1727,48 @@ export class TimescaleEngine extends StorageEngine {
     }
   }
 
-  /** The recent hours for as long as SPAN_TOTALS_CHECK_BUDGET_MS lasts, and one piece of the others. */
+  /**
+   * Compares built hours with the spans for about SPAN_TOTALS_CHECK_BUDGET_MS
+   * each: first those of the last two days, then the others, longest
+   * unchecked first. A piece has as many hours as the last ones took to fit
+   * in what is left of the budget, and at least one.
+   */
   private async checkSpanTotals(): Promise<void> {
     const s = this.schema;
-    const until = Date.now() + SPAN_TOTALS_CHECK_BUDGET_MS;
     for (const recent of [true, false]) {
+      const until = performance.now() + SPAN_TOTALS_CHECK_BUDGET_MS;
       do {
         const due = (await this.runQuery(hoursToCheckSql(s, recent), [SPAN_TOTALS_MAX_PIECE_HOURS])).rows.map((r) => new Date(r.hour));
-        const piece = newestRun(due, this.spanTotalsCheckHours);
+        const fit = Math.floor((until - performance.now()) / Math.max(1, this.spanTotalsCheckMsPerHour));
+        const piece = newestRun(due, Math.min(SPAN_TOTALS_MAX_PIECE_HOURS, Math.max(1, fit)));
         if (!piece) break;
-        const at = Date.now();
+        const at = performance.now();
         try {
           await this.lockedSpanTotals((run) => run(checkHoursSql(s), [piece.from, piece.to]));
-          this.spanTotalsCheckHours = nextPieceHours(this.spanTotalsCheckHours, Date.now() - at);
+          this.spanTotalsCheckMsPerHour = (performance.now() - at) / ((piece.to.getTime() - piece.from.getTime()) / 3_600_000);
         } catch (err) {
           if (sqlState(err) === '55P03') throw err;
           // Hours that cannot be compared cannot be trusted, and must not keep the others from being built.
           console.warn('[TimescaleEngine] Span totals not checked, building them again:', err instanceof Error ? err.message : err);
-          this.spanTotalsCheckHours = 1;
           await this.lockedSpanTotals((run) => run(forgetHoursSql(s), [piece.from, piece.to]));
         }
-      } while (recent && Date.now() < until);
+      } while (performance.now() < until);
     }
+  }
+
+  /** The pieces that wait after being too slow, as [project or '*', hour]. */
+  private tooSlowNow(): Array<[string, Date]> {
+    const now = performance.now();
+    return [...this.spanTotalsTooSlow].filter(([, v]) => v.retryAt > now).map(([key]) => {
+      const [project, hour] = key.split('|');
+      return [project, new Date(Number(hour))];
+    });
   }
 
   /** Builds the newest hours of the list; false without any. */
   private async buildSpanTotals(rows: Array<{ hour: string | Date }>, project?: string): Promise<boolean> {
     const s = this.schema;
-    const hours = rows.map((r) => new Date(r.hour)).filter((h) => !this.spanTotalsTooSlow.has(h.getTime()));
+    const hours = rows.map((r) => new Date(r.hour));
     const piece = newestRun(hours, this.spanTotalsPieceHours);
     if (!piece) return false;
     const at = Date.now();
@@ -1736,8 +1781,10 @@ export class TimescaleEngine extends StorageEngine {
     } catch (err) {
       if (!asQueryTimeout(err, 0, 'timescale')) throw err;
       if (piece.to.getTime() - piece.from.getTime() <= 3_600_000) {
-        this.spanTotalsTooSlow.add(piece.from.getTime());
-        console.warn(`[TimescaleEngine] Span totals of ${piece.from.toISOString()} take too long to build, this hour is read from the spans`);
+        const key = `${project ?? '*'}|${piece.from.getTime()}`;
+        const waitMs = Math.min(86_400_000, (this.spanTotalsTooSlow.get(key)?.waitMs ?? SPAN_TOTALS_SLOW_RETRY_MS / 2) * 2);
+        this.spanTotalsTooSlow.set(key, { retryAt: performance.now() + waitMs, waitMs });
+        console.warn(`[TimescaleEngine] Span totals of ${piece.from.toISOString()} take too long to build, read from the spans; tried again in ${waitMs / 60_000} minutes`);
       }
       this.spanTotalsPieceHours = 1;
       return true;
@@ -1779,10 +1826,10 @@ export class TimescaleEngine extends StorageEngine {
       sql: `DELETE FROM ${s}.spans WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${services ? ' AND service_name = ANY($4)' : ''}`,
       values: services ? [pids, from, to, services] : [pids, from, to],
     });
-    await this.noteUnmarkedWrites();
+    const unmarked = await this.writesUnmarked();
     let deleted: number;
     try {
-      deleted = await (this.options.spanTotals === false
+      deleted = await (unmarked
         ? this.deleteRange('spans', params.from, params.to, statement)
         : this.deleteRange('spans', params.from, params.to, statement, async (run, sql, values) => {
           const { rows } = await run(markedSpanDeleteSql(s, sql), values);

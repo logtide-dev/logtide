@@ -140,7 +140,7 @@ describe('hourly span totals', () => {
   it('reads the spans until an hour is built, newest first, and leaves alone the hours that are not over', async () => {
     expect(await check()).toBe(false);
     await ingest([span(A, new Date()), span(A, new Date(Date.now() + 2 * HOUR))]);
-    const newest = (await pool.query(missingHoursSql(SCHEMA), [SCHEMA, 500])).rows.map((r) => r.hour.getTime());
+    const newest = (await pool.query(missingHoursSql(SCHEMA), [SCHEMA, 500, []])).rows.map((r) => r.hour.getTime());
     expect(newest).toEqual([...newest].sort((a, b) => b - a));
     expect(newest[0]).toBeLessThanOrEqual(Date.now() - HOUR);
     await refresh();
@@ -151,10 +151,10 @@ describe('hourly span totals', () => {
 
   it('waits for a span insert that is still running', async () => {
     const late = missingHoursSql(SCHEMA).replace("- INTERVAL '5 minutes'", "- INTERVAL '10 days'");
-    expect((await pool.query(late, [SCHEMA, 1])).rows).toHaveLength(1);
+    expect((await pool.query(late, [SCHEMA, 1, []])).rows).toHaveLength(1);
     const writer = await connect();
     await writer.query(`DELETE FROM ${SCHEMA}.spans WHERE FALSE`);
-    expect((await pool.query(late, [SCHEMA, 1])).rows).toHaveLength(0);
+    expect((await pool.query(late, [SCHEMA, 1, []])).rows).toHaveLength(0);
   });
 
   it('a build that dies leaves nothing, and the next one goes on', async () => {
@@ -384,14 +384,60 @@ describe('hourly span totals', () => {
     expect(await check()).toBe(true);
   });
 
-  it('trusts nothing after a silence of the refresh: an older version may have written meanwhile', async () => {
+  it('reads the spans while nobody refreshes, and the totals again after the next refresh, without building them again', async () => {
     await refresh();
-    await pool.query(`DELETE FROM ${SCHEMA}.spans WHERE project_id = $1 AND time < $2`, [A, at(5)]);
+    // Hours older than two days are not checked again yet: rows not written since.
+    const old = `SELECT hour, xmin::text AS x FROM ${SCHEMA}.span_totals_hours WHERE hour < NOW() - INTERVAL '2 days' ORDER BY hour`;
+    const before = (await pool.query(old)).rows;
+    expect(before.length).toBeGreaterThan(0);
     await pool.query(`UPDATE ${SCHEMA}.span_totals_state SET refreshed_at = NOW() - INTERVAL '11 minutes'`);
-    // At once, before the first refresh.
     expect(await check()).toBe(false);
+    await engine.refreshSpanTotals();
+    expect(await check()).toBe(true);
+    expect((await pool.query(old)).rows).toEqual(before);
+  });
+
+  it('switched off, a process that cannot say so writes its marks', async () => {
+    await refresh();
+    const { host, port, database, username: user, password } = live!.config;
+    const short = new pg.Pool({ host, port, database, user, password, max: 2, options: '-c statement_timeout=300' });
+    const holder = await connect();
+    try {
+      await holder.query(`SELECT * FROM ${SCHEMA}.span_totals_state FOR UPDATE`);
+      const off = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool: short, skipInitialize: true, spanTotals: false });
+      expect((await off.ingestSpans([span(A, at(4, 5))])).failed).toBe(0);
+      await off.deleteSpansByTimeRange({ projectId: B, from: at(7), to: at(7, 1) });
+      await holder.query('ROLLBACK');
+      expect(await changed()).toEqual([4]);
+      expect(await changed(B)).toEqual([7]);
+      expect(await check()).toBe(true);
+    } finally {
+      await short.end();
+    }
+  }, 30_000);
+
+  it('two builds of the same hours one after the other do not collide', async () => {
+    for (let i = 0; i < 2; i++) {
+      const client = await connect();
+      await client.query(buildHoursSql(SCHEMA, false), [at(5), at(9), [...NEGATED_LATENCY_BOUNDS], SCHEMA]);
+      await client.query('COMMIT');
+    }
     await refresh();
     expect(await check()).toBe(true);
+  });
+
+  it('an hour too slow for one project holds up neither the others nor itself for good', async () => {
+    await refresh();
+    await ingest([span(A, at(4, 1)), span(B, at(6, 1))]);
+    const slow = (engine as unknown as { spanTotalsTooSlow: Map<string, { retryAt: number; waitMs: number }> }).spanTotalsTooSlow;
+    slow.set(`${A}|${at(4).getTime()}`, { retryAt: performance.now() + 3_600_000, waitMs: 600_000 });
+    await refresh();
+    expect(await changed(B)).toEqual([]);
+    expect(await changed()).toEqual([4]);
+    expect(await check()).toBe(true);
+    slow.set(`${A}|${at(4).getTime()}`, { retryAt: performance.now() - 1, waitMs: 600_000 });
+    await refresh();
+    expect(await changed()).toEqual([]);
   });
 
   it('finds unmarked writes of the last two days within a few refreshes', async () => {
@@ -462,15 +508,23 @@ describe('hourly span totals', () => {
     expect((await stored(normal, A)).percentiles).toBe('exact');
     const { rows } = await pool.query(`SELECT SUM(spans)::int AS n FROM ${SCHEMA}.span_totals_volume WHERE project_id = $1`, [A]);
     expect(rows[0].n).toBe(HOURS * PER_HOUR);
-    // Many spans, but hardly fewer quanta; then many spans in few of them.
+    // Many spans, but hardly fewer quanta; then many spans in few of them. Each
+    // engine keeps its decision for a minute, hence a new one for each case.
+    const fresh = () => new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true });
     const volume = (spans: number, quanta: number) => pool.query(`UPDATE ${SCHEMA}.span_totals_volume SET spans = ${spans}, quanta = ${quanta}`);
     await volume(1_000_000, 900_000);
-    expect((await stored(normal, A)).percentiles).toBe('exact');
+    expect((await stored(fresh(), A)).percentiles).toBe('exact');
     await volume(1_000_000, 100_000);
-    expect((await stored(normal, A)).percentiles).toBe('approximate');
+    const kept = fresh();
+    expect((await stored(kept, A)).percentiles).toBe('approximate');
     // A change of the moment does not turn the whole range over.
     await ingest([span(A, at(4, 1))]);
-    expect((await stored(normal, A)).percentiles).toBe('approximate');
+    expect((await stored(kept, A)).percentiles).toBe('approximate');
+    // The decision is kept: the parts of a page agree, and it costs a statement once.
+    await volume(1_000_000, 900_000);
+    expect((await stored(kept, A)).percentiles).toBe('approximate');
+    expect((await stored(normal, A)).percentiles).toBe('exact');
+    expect((await stored(fresh(), A)).percentiles).toBe('exact');
   }, 60_000);
 
   it('hours and days of a time zone with half an hour come from the spans', async () => {
