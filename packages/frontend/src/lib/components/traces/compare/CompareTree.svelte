@@ -98,8 +98,8 @@
   }
 </script>
 
-<div class="rounded-lg border bg-card" data-testid="compare-tree">
-  <div class="flex items-center gap-2 border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+<div class="overflow-hidden rounded-lg border bg-card" data-testid="compare-tree">
+  <div class="flex h-9 items-center gap-2 border-b bg-muted px-3 text-xs font-medium text-muted-foreground">
     <div class="min-w-0 flex-1">Operation</div>
     <div class="w-16 shrink-0 text-right max-md:hidden">A</div>
     <div class="w-16 shrink-0 text-right max-md:hidden">B</div>

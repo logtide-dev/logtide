@@ -10,7 +10,7 @@
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import { readTraceListState } from '$lib/utils/trace-filters';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
-  import IconTip from '$lib/components/app/IconTip.svelte';
+  import PageHeader from '$lib/components/app/PageHeader.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import Checkbox from '$lib/components/ui/checkbox/checkbox.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
@@ -147,16 +147,14 @@
 </svelte:head>
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  <div class="mb-3 flex items-center gap-2">
-    <IconTip label="Back">
-      {#snippet trigger({ props })}
-        <Button {...props} variant="outline" size="icon" class="size-8 shrink-0 max-md:size-11" href={listHref} aria-label="Back" onclick={onBack}>
-          <ArrowLeft class="size-4" aria-hidden="true" />
-        </Button>
-      {/snippet}
-    </IconTip>
-    <h1 class="min-w-0 truncate text-base font-semibold">Compare traces</h1>
-  </div>
+  <PageHeader title="Compare traces" description="Two traces side by side, span by span">
+    {#snippet actions()}
+      <Button variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
+        <ArrowLeft class="size-4" aria-hidden="true" />
+        Back
+      </Button>
+    {/snippet}
+  </PageHeader>
 
   {#if !params.project}
     <EmptyState variant="no-data" title="Select a project to compare traces" description="Open the compare page from a trace or from the traces list, so the project is known." />

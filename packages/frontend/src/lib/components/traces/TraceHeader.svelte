@@ -152,29 +152,29 @@
 
   <dl class="mt-2.5 flex flex-wrap gap-x-[22px] gap-y-2 text-xs">
     <div>
-      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</dt>
+      <dt class="text-xs text-muted-foreground">Duration</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums">{formatDuration(trace.duration_ms)}</dd>
     </div>
     {#if rank}
       <div>
-        <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same operation</dt>
+        <dt class="text-xs text-muted-foreground">vs same operation</dt>
         <dd class="font-mono text-[13px] font-semibold {rank.slow ? 'text-warning-text' : ''}">{rank.text}</dd>
       </div>
     {/if}
     <div>
-      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Spans</dt>
+      <dt class="text-xs text-muted-foreground">Spans</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums">{spanCount.toLocaleString('en-US')}</dd>
     </div>
     <div>
-      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Services</dt>
+      <dt class="text-xs text-muted-foreground">Services</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums">{view.shares.length.toLocaleString('en-US')}</dd>
     </div>
     <div>
-      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Errors</dt>
+      <dt class="text-xs text-muted-foreground">Errors</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums {errorCount > 0 ? 'text-destructive-text' : ''}">{errorCount.toLocaleString('en-US')}</dd>
     </div>
     <div>
-      <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Started</dt>
+      <dt class="text-xs text-muted-foreground">Started</dt>
       <dd class="font-mono text-[13px] font-semibold tabular-nums"><Timestamp value={trace.start_time} precision="ms" /></dd>
     </div>
   </dl>

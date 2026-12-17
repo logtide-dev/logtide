@@ -22,11 +22,11 @@
   }
 </script>
 
-<section class="rounded-lg border bg-card" aria-label="Time by service">
+<section class="overflow-hidden rounded-lg border bg-card" aria-label="Time by service">
   <table class="w-full table-fixed text-xs">
     <caption class="sr-only">Self time per service in each trace</caption>
     <thead>
-      <tr class="border-b text-[11px] font-medium text-muted-foreground">
+      <tr class="h-9 border-b bg-muted text-xs font-medium text-muted-foreground">
         <th scope="col" class="px-3 py-1.5 text-left font-medium">Service</th>
         <th scope="col" class="w-14 px-1 py-1.5 text-right font-medium md:w-20 md:px-2">In A</th>
         <th scope="col" class="w-14 px-1 py-1.5 text-right font-medium md:w-20 md:px-2">In B</th>

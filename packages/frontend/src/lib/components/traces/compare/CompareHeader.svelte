@@ -60,15 +60,15 @@
       </p>
       <dl class="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-xs">
         <div>
-          <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</dt>
+          <dt class="text-xs text-muted-foreground">Duration</dt>
           <dd class="font-mono text-[13px] font-semibold tabular-nums">{formatDuration(card.duration)}</dd>
         </div>
         <div>
-          <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Spans</dt>
+          <dt class="text-xs text-muted-foreground">Spans</dt>
           <dd class="font-mono text-[13px] font-semibold tabular-nums">{count(card.spans)}</dd>
         </div>
         <div>
-          <dt class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Errors</dt>
+          <dt class="text-xs text-muted-foreground">Errors</dt>
           <dd class="font-mono text-[13px] font-semibold tabular-nums {card.errors > 0 ? 'text-destructive-text' : ''}">{count(card.errors)}</dd>
         </div>
       </dl>
@@ -80,7 +80,7 @@
     class="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border bg-card px-3 py-1.5 text-xs md:col-span-2"
     data-testid="compare-deltas"
   >
-    <span class="text-[10px] uppercase tracking-[0.06em] text-muted-foreground">B minus A</span>
+    <span class="text-xs text-muted-foreground">B minus A</span>
     <span class="flex gap-1.5"><span class="text-muted-foreground">Duration</span><span class="font-mono font-semibold tabular-nums {tone(durationDelta)}" data-testid="delta-duration">{formatDelta(durationDelta)}</span></span>
     <span class="flex gap-1.5"><span class="text-muted-foreground">Spans</span><span class="font-mono font-semibold tabular-nums {tone(spanDelta)}" data-testid="delta-spans">{signed(spanDelta)}</span></span>
     <span class="flex gap-1.5"><span class="text-muted-foreground">Errors</span><span class="font-mono font-semibold tabular-nums {tone(errorDelta)}" data-testid="delta-errors">{signed(errorDelta)}</span></span>

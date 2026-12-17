@@ -171,9 +171,9 @@ describe('ComparePage', () => {
     nav.afterNavigate.mockReset();
   });
 
-  it('keeps the page header compact', () => {
+  it('has the page header of the app', () => {
     const { container } = render(ComparePage);
-    expect(container.querySelector('h1')!.className).toContain('text-base');
+    expect(container.querySelector('h1')!.className).toContain('text-2xl');
     expect(within(container as HTMLElement).getByRole('heading', { level: 1 }).textContent).toBe('Compare traces');
   });
 });

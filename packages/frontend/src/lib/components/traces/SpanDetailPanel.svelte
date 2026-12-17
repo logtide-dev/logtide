@@ -113,7 +113,7 @@
 
   const tabTrigger =
     'gap-1.5 rounded-none px-0 py-2 text-xs data-[state=active]:bg-transparent data-[state=active]:shadow-[inset_0_-2px_0_hsl(var(--primary))]';
-  const sec = 'px-3.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground';
+  const sec = 'px-3.5 pb-1 pt-3 text-xs font-semibold text-foreground';
 </script>
 
 <!-- Capture phase: the global Escape shortcut calls preventDefault on every Escape in the bubble phase, so a bubble listener could never tell a handled Escape from a plain one. -->
@@ -159,20 +159,20 @@
     </div>
     <div class="mt-2.5 grid grid-cols-4 gap-2 font-mono max-md:grid-cols-2">
       <div data-testid="fact-duration">
-        <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Duration</span>
+        <span class="block text-xs text-muted-foreground">Duration</span>
         <b class="text-xs font-semibold">{formatDuration(duration)}</b>
       </div>
       <div data-testid="fact-self">
-        <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">Self time</span>
+        <span class="block text-xs text-muted-foreground">Self time</span>
         <b class="text-xs font-semibold">{formatDuration(selfTime)}</b>
       </div>
       <div data-testid="fact-percent">
-        <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">% of trace</span>
+        <span class="block text-xs text-muted-foreground">% of trace</span>
         <b class="text-xs font-semibold">{percent.toFixed(1)}%</b>
       </div>
       {#if rank}
         <div data-testid="fact-rank" class="col-span-2">
-          <span class="block text-[10px] uppercase tracking-[0.06em] text-muted-foreground">vs same operation</span>
+          <span class="block text-xs text-muted-foreground">vs same operation</span>
           <b class="text-xs font-semibold {rank.slow ? 'text-warning-text' : ''}">{rank.text}</b>
         </div>
       {/if}
