@@ -466,6 +466,7 @@ async function loadLastSeen(
         sortBy: 'end_time',
         sortOrder: 'desc',
         limit,
+        omitEventsAndLinks: true,
       });
     for (let round = 0; round < LAST_SPAN_ROUNDS && remaining.size > 0; round++) {
       let rows;

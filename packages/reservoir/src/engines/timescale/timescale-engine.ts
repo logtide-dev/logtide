@@ -36,6 +36,7 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   TraceFacetParams,
   TraceFacets,
   TraceVolumeParams,
@@ -271,6 +272,12 @@ const SPAN_TOTALS_PIECE_TIMEOUT_MS = 300_000;
 const SPAN_TOTALS_IDLE_TIMEOUT_MS = 60_000;
 
 const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+
+/** Every spans column but `events` and `links`: what querySpans reads with omitEventsAndLinks (both are TOASTed JSONB). */
+const SPAN_LIST_COLUMNS =
+  'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
+  'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
+  'scope_name, scope_version, sample_weight';
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
@@ -1208,7 +1215,7 @@ export class TimescaleEngine extends StorageEngine {
     const { total, rows } = await this.withTimedClient(async (run) => {
       const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.spans ${where}`, values);
       const result = await run(
-        `SELECT * FROM ${s}.spans ${where}
+        `SELECT ${params.omitEventsAndLinks ? SPAN_LIST_COLUMNS : '*'} FROM ${s}.spans ${where}
        ${orderBy}
        LIMIT $${idx++} OFFSET $${idx++}`,
         [...values, limit, offset],
@@ -1241,8 +1248,12 @@ export class TimescaleEngine extends StorageEngine {
     return result.rows.map(mapRowToSpanRecord);
   }
 
-  /** Count then page on one client under the analytics time limit (withTimedClient). */
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  /**
+   * Count then page on one client under the analytics time limit
+   * (withTimedClient). With skipTotal only the page runs, one row over the
+   * limit to know whether another page exists.
+   */
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     const start = Date.now();
     const s = this.schema;
     const limit = params.limit ?? 50;
@@ -1253,16 +1264,25 @@ export class TimescaleEngine extends StorageEngine {
     const where = `WHERE ${conditions.join(' AND ')}`;
 
     const { total, rows } = await this.withTimedClient(async (run) => {
-      const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`, values);
+      const countResult = params.skipTotal ? null : await run(`SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`, values);
       const result = await run(
         `SELECT * FROM ${s}.traces ${where}
        ${traceOrderSql(params)}
        LIMIT $${idx++} OFFSET $${idx++}`,
-        [...values, limit, offset],
+        [...values, params.skipTotal ? limit + 1 : limit, offset],
       );
-      return { total: countResult.rows[0]?.count ?? 0, rows: result.rows };
+      return { total: countResult ? countResult.rows[0]?.count ?? 0 : undefined, rows: result.rows };
     });
 
+    if (total === undefined) {
+      return {
+        traces: rows.slice(0, limit).map(mapRowToTraceRecord),
+        hasMore: rows.length > limit,
+        limit,
+        offset,
+        executionTimeMs: Date.now() - start,
+      };
+    }
     return {
       traces: rows.map(mapRowToTraceRecord),
       total,

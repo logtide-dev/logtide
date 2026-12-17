@@ -109,6 +109,8 @@ export class SpansService {
       sortOrder: query.sortOrder,
       limit: query.limit,
       offset: query.offset,
+      // toListItem drops them: do not read the two biggest columns for it.
+      omitEventsAndLinks: true,
     });
     return { spans: result.spans.map(toListItem), total: result.total };
   }

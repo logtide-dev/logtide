@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Time zone data in the Docker images**: the backend and frontend images include `tzdata`, so a `TZ` variable set on the container also applies to `date` and the other system tools, which stayed on UTC. Without `TZ` nothing changes.
 - **Traces look like the rest of the app**: the trace list, Operations, Analyze and the service map use the same header, filters, cards and tables as Logs. The duration filter sits under the status, with the value of each percentile.
 - **Compressed API answers**: JSON answers over 4 KB are sent gzipped to clients that accept it, so installs without a compressing proxy send far less. A trace of 20,000 spans went from 5.6 MB to 0.3 MB.
 - **Service map reads its range only**: the map read the whole project whatever the time range, and on MongoDB it failed above about a million spans. It now reads the spans of the range and looks for their callers up to one hour before it: a call from a span that started earlier than that is not drawn.

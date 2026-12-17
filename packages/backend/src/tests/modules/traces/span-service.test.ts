@@ -69,6 +69,8 @@ describe('spansService', () => {
     expect(spy.mock.calls[0][0]).toMatchObject({
       serviceName: 'a', operationName: 'o', kind: ['SERVER'], statusCode: ['ERROR'], sortBy: 'duration', limit: 50,
     });
+    // the list item has no events and links, so storage is asked not to read them
+    expect(spy.mock.calls[0][0].omitEventsAndLinks).toBe(true);
     expect(res.total).toBe(1);
     expect(res.spans[0]).not.toHaveProperty('events');
     expect(res.spans[0]).not.toHaveProperty('links');

@@ -344,6 +344,8 @@ async function migrateTraces(
       to: new Date('2100-01-01'),
       limit: 2000,
       offset,
+      // The loop pages by what it got; counting every page would be wasted.
+      skipTotal: true,
     });
 
     if (result.traces.length === 0) break;

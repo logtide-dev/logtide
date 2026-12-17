@@ -34,6 +34,7 @@ import { describeTraceTimeRangeConformance } from './suites/trace-time-range.js'
 import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
+import { describeLeanReadsConformance } from './suites/lean-reads.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 import { describeSpanConversationsConformance } from './suites/span-conversations.js';
@@ -301,6 +302,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanScopeConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
+    describeLeanReadsConformance(ctx);
     describeSpanFiltersConformance(ctx);
     describeSpanAggregateConformance(ctx);    describeSpanConversationsConformance(ctx);
 

@@ -481,6 +481,26 @@ describe('TracesService', () => {
       expect(result.total).toBe(0);
     });
 
+    it('skipTotal returns the rows with no total, and asks storage not to count', async () => {
+      await createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, serviceName: 'tail-a' });
+      await createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, serviceName: 'tail-b' });
+      const spy = vi.spyOn(reservoir, 'queryTraces');
+      try {
+        const skipped = await service.listTraces({ projectId: context.project.id, skipTotal: true });
+        expect(spy.mock.calls[0][0]).toMatchObject({ skipTotal: true });
+        expect(skipped.traces).toHaveLength(2);
+        expect(skipped).not.toHaveProperty('total');
+        expect(skipped.total).toBeUndefined();
+
+        spy.mockClear();
+        const counted = await service.listTraces({ projectId: context.project.id });
+        expect(spy.mock.calls[0][0]).not.toHaveProperty('skipTotal');
+        expect(counted.total).toBe(2);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it('should return traces for a project', async () => {
       await createTestTrace({
         projectId: context.project.id,

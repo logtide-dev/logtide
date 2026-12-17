@@ -214,12 +214,15 @@ export function traceBaseCollection(params: TraceQueryParams): 'spans' | 'traces
  * Traces with at least one matching span (block active): the base stages,
  * then counted and paged in one `$facet`.
  */
-export function traceMatchPipeline(params: TraceQueryParams, sort: Document, offset: number, limit: number): Document[] {
+export function traceMatchPipeline(
+  params: TraceQueryParams, sort: Document, offset: number, limit: number, skipTotal = false,
+): Document[] {
   return [
     ...traceBaseStages(params),
     {
       $facet: {
-        total: [{ $count: 'n' }],
+        // skipTotal: no count, so the matching traces are not all read to be counted.
+        ...(skipTotal ? {} : { total: [{ $count: 'n' }] }),
         page: [{ $sort: sort }, { $skip: offset }, { $limit: Math.max(1, limit) }, { $project: { _id: 0 } }],
       },
     },
