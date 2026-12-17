@@ -218,6 +218,8 @@ export interface MongoDBEngineOptions {
    * ANALYTICS_TIMEOUT_MS; 0 disables it.
    */
   analyticsTimeoutMs?: number;
+  /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
+  spanTotals?: boolean;
 }
 
 /** Interval to $dateTrunc unit/binSize for MongoDB 5.0+ */

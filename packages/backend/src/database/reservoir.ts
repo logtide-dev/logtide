@@ -42,6 +42,8 @@ export function readMsSetting(name: string, env: NodeJS.ProcessEnv = process.env
 /** The engine client of STORAGE_ENGINE, with the options read from the environment. */
 export function createBaseReservoir(): Reservoir {
   const analyticsTimeoutMs = readAnalyticsTimeoutMs();
+  // Off switch of the hourly span totals (1.9.0).
+  const spanTotals = process.env.SPAN_TOTALS === 'false' ? { spanTotals: false } : {};
   if (STORAGE_ENGINE === 'clickhouse') {
     // Flush windows of the async inserts (see ClickHouseEngineOptions).
     const insertFlushMs = readMsSetting('CLICKHOUSE_INSERT_FLUSH_MS');
@@ -50,6 +52,7 @@ export function createBaseReservoir(): Reservoir {
       tableName: 'logs',
       skipInitialize: false,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      ...spanTotals,
       ...(insertFlushMs !== undefined ? { insertFlushMs } : {}),
       ...(traceSummaryFlushMs !== undefined ? { traceSummaryFlushMs } : {}),
       // Escape hatch for the one-time move to daily partitions (1.6.3).
@@ -63,6 +66,7 @@ export function createBaseReservoir(): Reservoir {
       tableName: 'logs',
       skipInitialize: false,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      ...spanTotals,
     });
   }
   return new Reservoir(
@@ -74,6 +78,7 @@ export function createBaseReservoir(): Reservoir {
       skipInitialize: true,
       projectIdType: 'uuid',
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      ...spanTotals,
     },
   );
 }

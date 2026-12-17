@@ -221,6 +221,8 @@ export interface ClickHouseEngineOptions {
    * 0 disables it.
    */
   analyticsTimeoutMs?: number;
+  /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
+  spanTotals?: boolean;
   /**
    * `async_insert_busy_timeout_ms` of the log, span and metric inserts, which
    * wait for the flush. Every flush is a new part and every part costs a

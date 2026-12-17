@@ -126,6 +126,8 @@ export interface IReservoir {
   upsertTraces(traces: TraceRecord[]): Promise<void>;
   /** See StorageEngine.refreshLogVolume. */
   refreshLogVolume(): Promise<void>;
+  /** See StorageEngine.refreshSpanTotals. */
+  refreshSpanTotals(): Promise<boolean>;
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
   getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
   queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;

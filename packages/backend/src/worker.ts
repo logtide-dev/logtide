@@ -1009,6 +1009,35 @@ async function refreshLogVolume() {
 setInterval(refreshLogVolume, 60 * 1000);
 setTimeout(refreshLogVolume, 15 * 1000);
 
+// ============================================================================
+// Hourly span totals refresh (every minute)
+// ============================================================================
+// Builds the totals behind the span analytics of long ranges. One call does a
+// bounded piece; while there is more to build (the history, after an upgrade)
+// the next one follows shortly. Several workers may run it.
+
+let isRefreshingSpanTotals = false;
+
+async function refreshSpanTotals() {
+  if (isRefreshingSpanTotals) return;
+  isRefreshingSpanTotals = true;
+  let done = true;
+  try {
+    done = await reservoir.refreshSpanTotals();
+  } catch (error) {
+    console.error('[Worker] Span totals refresh failed:', error);
+    if (isInternalLoggingEnabled()) {
+      hub.captureLog('error', `Span totals refresh failed: ${(error as Error).message}`, {});
+    }
+  } finally {
+    isRefreshingSpanTotals = false;
+  }
+  if (!done) setTimeout(refreshSpanTotals, 2 * 1000);
+}
+
+setInterval(refreshSpanTotals, 60 * 1000);
+setTimeout(refreshSpanTotals, 20 * 1000);
+
 // Graceful shutdown
 async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);

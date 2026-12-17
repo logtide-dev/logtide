@@ -316,6 +316,11 @@ export class Reservoir implements IReservoir {
     return this.engine.refreshLogVolume();
   }
 
+  async refreshSpanTotals(): Promise<boolean> {
+    this.ensureInitialized();
+    return this.engine.refreshSpanTotals();
+  }
+
   async upsertTraces(traces: TraceRecord[]): Promise<void> {
     this.ensureInitialized();
     if (traces.length === 0) return;

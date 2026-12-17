@@ -171,6 +171,17 @@ export abstract class StorageEngine {
    */
   async refreshLogVolume(): Promise<void> {}
 
+  /**
+   * Brings the hourly span totals up to date: builds hours that are missing,
+   * newest first, and those that changed since. One call does a bounded piece
+   * of the work and resolves true when nothing is left. Safe to call from
+   * several processes; call it about once a minute. Reads never wait for it:
+   * an hour that is not built is read from the spans.
+   */
+  async refreshSpanTotals(): Promise<boolean> {
+    return true;
+  }
+
   /** Zero-filled, epoch-aligned log volume per level (1.6) */
   async histogram(_params: LogHistogramParams): Promise<LogHistogramResult> {
     throw new NotImplementedError('histogram', this.constructor.name);

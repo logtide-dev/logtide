@@ -230,6 +230,8 @@ export interface TimescaleEngineOptions {
    * pool included.
    */
   analyticsTimeoutMs?: number;
+  /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
+  spanTotals?: boolean;
 }
 
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
