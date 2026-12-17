@@ -446,9 +446,9 @@ describe('clickhouse operation stats sql', () => {
     expect(native.parameters[0]).toMatchObject({ p_service: 'api' });
   });
 
-  it("root mode selects parent_span_id IS NULL OR parent_span_id = ''", () => {
+  it("root mode selects spans without a parent", () => {
     const native = operationStatsSql(normalizeEntryParams(statsBase), 'root');
-    expect(native.query).toContain("(parent_span_id IS NULL OR parent_span_id = '')");
+    expect(native.query).toContain("ifNull(parent_span_id, '') = ''");
     expect(native.query).not.toContain('kind IN');
   });
 
@@ -491,7 +491,7 @@ describe('clickhouse operation stats and latency engine flow', () => {
     expect(await none.engine.getOperationStats(statsBase)).toHaveLength(1);
     expect(none.calls().map((c) => c.query)).toEqual([
       expect.stringContaining('kind IN {p_kinds:Array(String)}'),
-      expect.stringContaining("(parent_span_id IS NULL OR parent_span_id = '')"),
+      expect.stringContaining("ifNull(parent_span_id, '') = ''"),
     ]);
   });
 
@@ -515,7 +515,7 @@ describe('clickhouse operation stats and latency engine flow', () => {
     const roots = stubEngine([[], [{ bucket: 0, n: '1' }]]);
     expect((await roots.engine.getLatencyHistogram(statsBase)).counts[0]).toBe(1);
     expect(roots.calls()).toHaveLength(2);
-    expect(roots.calls()[1].query).toContain("(parent_span_id IS NULL OR parent_span_id = '')");
+    expect(roots.calls()[1].query).toContain("ifNull(parent_span_id, '') = ''");
   });
 });
 
