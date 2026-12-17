@@ -207,6 +207,7 @@
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');
   const isAnalyzeTab = $derived(filters.tab === 'analyze');
+  const isOperationsTab = $derived(filters.tab === 'operations');
   // The answers of the Analyze tab live here, so a visit to another tab does not lose them.
   const analyzeData = createAnalyzeData();
   // The stats, histogram and operations endpoints take one service. It comes from the Operations tab scope
@@ -577,8 +578,8 @@
   let listWasLive = false;
   $effect(() => {
     const signature = listSignature;
-    // Analyze has its own queries; coming back catches up through due().
-    if (isAnalyzeTab || rangeNavigating) return;
+    // Every view asks only for what it shows; coming back catches up through due().
+    if (!isTracesTab || rangeNavigating) return;
     if (liveTail) {
       listWasLive = true;
       return;
@@ -617,7 +618,7 @@
 
   $effect(() => {
     const signature = statsSignature;
-    if (isAnalyzeTab || rangeNavigating) return;
+    if (!(isTracesTab || isOperationsTab) || rangeNavigating) return;
     untrack(() => {
       if (due('stats', signature)) loadStats();
     });
@@ -625,7 +626,7 @@
 
   $effect(() => {
     const signature = operationsSignature;
-    if (isAnalyzeTab || rangeNavigating) return;
+    if (!isOperationsTab || rangeNavigating) return;
     untrack(() => {
       if (due('operations', signature)) loadOperations();
     });
@@ -642,7 +643,7 @@
   // A page past the last one (a shared link, rows deleted) goes to the last page once the list settled.
   $effect(() => {
     // On Analyze the page number belongs to the span list.
-    if (isAnalyzeTab || listLoadedSig !== listSignature || !list.pageOutOfRange) return;
+    if (!isTracesTab || listLoadedSig !== listSignature || !list.pageOutOfRange) return;
     untrack(() => list.patch({ page: Math.max(1, Math.ceil(totalTraces / filters.pageSize)) }));
   });
 
@@ -1018,16 +1019,22 @@
 
   function refreshAll() {
     refreshTick += 1;
-    requested.list = listSignature;
-    requested.stats = statsSignature;
-    requested.operations = operationsSignature;
-    loadTraces();
-    loadStats();
-    loadOperations();
+    // What this view does not show is forgotten: it loads again when its view opens.
+    for (const key of Object.keys(requested) as (keyof typeof requested)[]) requested[key] = null;
+    if (isTracesTab || isOperationsTab) {
+      requested.stats = statsSignature;
+      loadStats();
+    }
+    if (isOperationsTab) {
+      requested.operations = operationsSignature;
+      loadOperations();
+    }
     if (isTracesTab) {
+      requested.list = listSignature;
       requested.facets = facetsSignature;
       requested.volume = volumeSignature;
       requested.histogram = histogramSignature;
+      loadTraces();
       loadFacets();
       loadVolume();
       loadHistogram();

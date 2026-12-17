@@ -65,6 +65,7 @@ import { digestsRoutes } from './modules/digests/routes.js';
 import { digestsPublicRoutes } from './modules/digests/public-routes.js';
 import { webhookDeliveriesRoutes } from './modules/webhooks/routes.js';
 import internalLoggingPlugin from './plugins/internal-logging-plugin.js';
+import compressionPlugin from './plugins/compression.js';
 import { initializeInternalLogging, shutdownInternalLogging } from './utils/internal-logger.js';
 import websocketPlugin from './plugins/websocket.js';
 import websocketRoutes from './modules/query/websocket.js';
@@ -196,6 +197,7 @@ export async function build(opts: BuildOptions = {}) {
   }
 
   await fastify.register(internalLoggingPlugin);
+  await fastify.register(compressionPlugin);
 
   fastify.get('/health', async () => {
     return {

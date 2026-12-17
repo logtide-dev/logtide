@@ -228,9 +228,21 @@ function createOrganizationStore() {
 
 export const organizationStore = createOrganizationStore();
 
-export const currentOrganization = derived(
+let lastOrganizationKey: string | undefined;
+
+/**
+ * Tells its subscribers only about a real change. The store updates for its loading flag and for every
+ * refresh of the list too, and every page reloads its data when the organization "changes".
+ */
+export const currentOrganization = derived<typeof organizationStore, OrganizationWithRole | null>(
   organizationStore,
-  ($store) => $store.currentOrganization
+  ($store, set) => {
+    const next = $store.currentOrganization;
+    const key = JSON.stringify(next);
+    if (key === lastOrganizationKey) return;
+    lastOrganizationKey = key;
+    set(next);
+  }
 );
 
 export const organizations = derived(organizationStore, ($store) => $store.organizations);

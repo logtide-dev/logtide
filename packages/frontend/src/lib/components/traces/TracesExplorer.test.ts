@@ -360,15 +360,31 @@ describe('TracesExplorer tabs and stats', () => {
 });
 
 describe('TracesExplorer requests', () => {
-  it('loads every area for the scoped project, with limit 50 by default', async () => {
+  it('loads every area of the list for the scoped project, with limit 50 by default, and nothing of the other views', async () => {
     render(TracesExplorer);
     await loaded();
     expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', limit: 50, offset: 0 }));
     await waitFor(() => expect(api.getTraceFacets).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', limit: 20 })));
     expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', from: expect.any(String), to: expect.any(String) }));
     expect(api.getStats).toHaveBeenCalledWith('p1', expect.any(String), expect.any(String), expect.anything());
-    expect(api.getOperations).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }));
     expect(api.getLatencyHistogram).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }));
+    expect(api.getOperations).not.toHaveBeenCalled();
+    expect(api.getServiceMap).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['operations', () => api.getOperations, () => [api.getTraces, api.getTraceFacets, api.getTraceVolume, api.getLatencyHistogram, api.getServiceMap]],
+    ['map', () => api.getServiceMap, () => [api.getTraces, api.getTraceFacets, api.getTraceVolume, api.getLatencyHistogram, api.getOperations, api.getStats]],
+  ])('the %s view asks only for what it shows, also on refresh', async (tab, wanted, unwanted) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+    setPageUrl(`?project=p1&range=24h&tab=${tab}`);
+    render(TracesExplorer);
+    await waitFor(() => expect(wanted()).toHaveBeenCalledTimes(1));
+    action('traces:refresh');
+    await waitFor(() => expect(wanted()).toHaveBeenCalledTimes(2));
+    await settle();
+    for (const call of unwanted()) expect(call).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('clicking the Error status facet refetches only the list and the facets', async () => {
@@ -389,7 +405,7 @@ describe('TracesExplorer requests', () => {
     expect(api.getLatencyHistogram).not.toHaveBeenCalled();
   });
 
-  it('changing the service refetches volume, stats, histogram and operations too', async () => {
+  it('changing the service refetches volume, stats and histogram too', async () => {
     render(TracesExplorer);
     await loaded();
     await settle();
@@ -402,7 +418,7 @@ describe('TracesExplorer requests', () => {
     expect(api.getTraceFacets).toHaveBeenCalledTimes(1);
     expect(api.getStats).toHaveBeenCalledTimes(1);
     expect(api.getLatencyHistogram).toHaveBeenCalledTimes(1);
-    expect(api.getOperations).toHaveBeenCalledTimes(1);
+    expect(api.getOperations).not.toHaveBeenCalled();
     expect(api.getStats).toHaveBeenCalledWith('p1', expect.any(String), expect.any(String), expect.objectContaining({ service: 'web' }));
   });
 
