@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { MetadataFilter } from '@logtide/shared';
 import { resolveQueryProjectId } from '../auth/guards.js';
-import { verifyProjectAccess } from '../auth/verify-project-access.js';
+import { verifyProjectsAccess } from '../auth/verify-project-access.js';
 import { parseAttrFilters } from './attr-filters.js';
 
 /** Query string schema of the filters shared by the list, facets and volume routes. */
@@ -62,8 +62,9 @@ export function parseRootServiceParam(raw: RawServices): string | string[] | und
 
 /**
  * Resolves and authorizes the projects of a request: the API key boundary,
- * then access for every session project id (403 on the first denied). Sends
- * the 400/403 itself and returns null when the request must stop.
+ * then access for every session project id, checked in one query (403 when
+ * any is denied). Sends the 400/403 itself and returns null when the request
+ * must stop.
  */
 export async function resolveScopeProjects(
   request: FastifyRequest,
@@ -89,12 +90,9 @@ export async function resolveScopeProjects(
 
   const user = (request as any).user;
   if (user?.id) {
-    for (const pid of projectIds) {
-      const hasAccess = await verifyProjectAccess(pid, user.id);
-      if (!hasAccess) {
-        reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
-        return null;
-      }
+    if (!(await verifyProjectsAccess(projectIds, user.id))) {
+      reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
+      return null;
     }
   }
 
