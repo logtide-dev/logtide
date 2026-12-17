@@ -101,6 +101,8 @@ async function within<T>(ms: number, message: string, work: (signal: AbortSignal
   }
 }
 const errorText = (err: unknown) => String((err as Error)?.message ?? err);
+/** A mutation that ClickHouse cancelled, for instance because another one took its parts. */
+const ABORTED = /ABORTED|Cancelled mutating parts/i;
 
 interface Part { name: string; rows: number; lo: number; hi: number; ageMs: number }
 /** Rows of the spans in traces_hourly, and of the projects in `traces`. */
@@ -610,8 +612,11 @@ export class TracesByHour {
       if (table !== 'traces' && !(await this.exists(table))) return;
       if ((await this.long.rows(`SELECT 1 AS one FROM ${table} WHERE ${where} LIMIT 1`, params)).length === 0) return;
       // Without room on the disk, or with the merges busy, a delete waits: the retention of everyone else must not wait with it.
-      await within(this.o.deleteWaitMs, `The delete on ${table} did not finish in time; ClickHouse goes on with it, check its free disk space and its merges`,
+      const once = () => within(this.o.deleteWaitMs, `The delete on ${table} did not finish in time; ClickHouse goes on with it, check its free disk space and its merges`,
         (signal) => this.long.command(`DELETE FROM ${table} WHERE ${where}`, params, signal));
+      // Another process may delete the same rows of the totals at the same moment (TraceTotals.cleanUp); ClickHouse then
+      // cancels one of the two. A delete changes nothing the second time, so it is sent again.
+      await once().catch((err) => (ABORTED.test(errorText(err)) ? once() : Promise.reject(err)));
     };
     const now = Date.now();
     const floor = traceHour(Math.min(to.getTime(), now)) + 1;

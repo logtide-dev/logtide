@@ -477,6 +477,13 @@ export class TraceTotals {
    */
   private async cleanUp(floors: Map<string, number>): Promise<void> {
     const moved = [...floors].filter(([name, value]) => this.seenFloors.get(name) !== value);
+    if (moved.length === 0) return;
+    // Not next to a delete of these tables: the two would take the same rows, and ClickHouse cancels one. The next run looks again.
+    const [busy] = await this.long.rows<{ n: string }>(
+      'SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table IN {tables:Array(String)} AND NOT is_done',
+      { tables: [HOURLY_TOTALS, HOURLY_TOUCHED] },
+    );
+    if (Number(busy.n) > 0) return;
     for (let i = 0; i < moved.length; i += 1_000) {
       const part = moved.slice(i, i + 1_000);
       const names = part.map(([name]) => name);
@@ -486,7 +493,12 @@ export class TraceTotals {
            AND hour < greatest(transform('*', {names:Array(String)}, {values:Array(Int64)}, toInt64(0)), transform(project_id, {names:Array(String)}, {values:Array(Int64)}, toInt64(0)))`,
         { names, values: part.map(([, value]) => value) },
       );
-      for (const { p } of left) await this.removeBelow(p, Math.max(floors.get('*') ?? 0, floors.get(p) ?? 0));
+      try {
+        for (const { p } of left) await this.removeBelow(p, Math.max(floors.get('*') ?? 0, floors.get(p) ?? 0));
+      } catch (err) {
+        if (/ABORTED|Cancelled mutating parts/i.test(String((err as Error)?.message ?? err))) return; // a delete got there first
+        throw err;
+      }
     }
     this.seenFloors = new Map(floors);
   }

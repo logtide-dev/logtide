@@ -174,6 +174,8 @@ describe('ClickHouse traces by hour (integration)', () => {
   }
   /** Nothing pending, and no statement that depends on another table. */
   async function expectCleanMutations(): Promise<void> {
+    // A pass of a process that just stopped may have a delete of the totals running.
+    await expect.poll(() => count('system.mutations', 'database = currentDatabase() AND NOT is_done'), { timeout: 15_000 }).toBe(0);
     const mutations = await rows<{ command: string; is_done: number; why: string }>(
       'SELECT command, is_done, latest_fail_reason AS why FROM system.mutations WHERE database = currentDatabase()',
     );
