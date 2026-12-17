@@ -7,7 +7,7 @@
  */
 
 import type { SpanKind, SpanStatusCode } from '../../database/types.js';
-import { toNanos, attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
+import { toNanos, anyValueToJs, attributesToRecord, sanitizeForPostgres, sanitizeServiceName, type OtlpKeyValue } from './transformer.js';
 import { isGzipCompressed, decompressGzip } from './parser.js';
 import { createRequire } from 'module';
 
@@ -359,11 +359,11 @@ function updateTraceAggregation(
  * Extract service name from resource attributes.
  */
 export function extractServiceName(attributes?: OtlpKeyValue[]): string {
-  if (!attributes) return 'unknown';
+  if (!Array.isArray(attributes)) return 'unknown';
 
-  const serviceAttr = attributes.find((attr) => attr.key === 'service.name');
-  if (serviceAttr?.value?.stringValue) {
-    return sanitizeServiceName(serviceAttr.value.stringValue);
+  const name = anyValueToJs(attributes.find((attr) => attr?.key === 'service.name')?.value);
+  if (typeof name === 'string' && name !== '') {
+    return sanitizeServiceName(name);
   }
 
   return 'unknown';
@@ -390,17 +390,15 @@ export function nanosToIso(nanos?: string | bigint | number): string {
  * Calculate duration in milliseconds from nanosecond timestamps.
  */
 export function calculateDurationMs(
-  startNanos?: string | bigint,
-  endNanos?: string | bigint
+  startNanos?: string | bigint | number,
+  endNanos?: string | bigint | number
 ): number {
   if (!startNanos || !endNanos) {
     return 0;
   }
 
   try {
-    const start = typeof startNanos === 'string' ? BigInt(startNanos) : startNanos;
-    const end = typeof endNanos === 'string' ? BigInt(endNanos) : endNanos;
-    return Number((end - start) / 1000000n);
+    return Number((toNanos(endNanos) - toNanos(startNanos)) / 1000000n);
   } catch {
     return 0;
   }
@@ -446,11 +444,11 @@ export function mapStatusCode(code?: number): SpanStatusCode | undefined {
  * Transform OTLP span events.
  */
 export function transformEvents(events?: OtlpSpanEvent[]): TransformedSpanEvent[] | undefined {
-  if (!events || events.length === 0) {
+  if (!Array.isArray(events) || events.length === 0) {
     return undefined;
   }
 
-  return events.map((event) => ({
+  return events.filter(Boolean).map((event) => ({
     time: nanosToIso(event.timeUnixNano),
     name: sanitizeForPostgres(event.name || 'event'),
     attributes: event.attributes ? attributesToRecord(event.attributes) : undefined,
@@ -461,12 +459,12 @@ export function transformEvents(events?: OtlpSpanEvent[]): TransformedSpanEvent[
  * Transform OTLP span links.
  */
 export function transformLinks(links?: OtlpSpanLink[]): TransformedSpanLink[] | undefined {
-  if (!links || links.length === 0) {
+  if (!Array.isArray(links) || links.length === 0) {
     return undefined;
   }
 
   return links
-    .filter((link) => link.traceId && link.spanId)
+    .filter((link) => link?.traceId && link.spanId)
     .map((link) => ({
       trace_id: link.traceId!,
       span_id: link.spanId!,
@@ -561,11 +559,19 @@ function normalizeSpans(spans: unknown): OtlpSpan[] | undefined {
       startTimeUnixNano: (data.startTimeUnixNano ?? data.start_time_unix_nano) as string | bigint | undefined,
       endTimeUnixNano: (data.endTimeUnixNano ?? data.end_time_unix_nano) as string | bigint | undefined,
       attributes: data.attributes as OtlpKeyValue[] | undefined,
-      events: data.events as OtlpSpanEvent[] | undefined,
+      events: normalizeEvents(data.events),
       links: data.links as OtlpSpanLink[] | undefined,
       status: data.status as OtlpStatus | undefined,
     };
   });
+}
+
+function normalizeEvents(events: unknown): OtlpSpanEvent[] | undefined {
+  if (!Array.isArray(events)) return undefined;
+
+  return events
+    .filter((event) => event && typeof event === 'object')
+    .map((event) => ({ ...event, timeUnixNano: event.timeUnixNano ?? event.time_unix_nano }));
 }
 
 // ============================================================================
