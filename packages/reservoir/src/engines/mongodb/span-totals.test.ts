@@ -117,7 +117,7 @@ describe('MongoDB hourly span totals', () => {
     c.on('commandStarted', (e) => {
       if (e.commandName === 'aggregate') reads.push({ collection: String(e.command.aggregate), pipeline: e.command.pipeline as Document[] });
     });
-    engine = new MongoDBEngine(CONFIG, { client: c });
+    engine = new MongoDBEngine(CONFIG, { client: c, spanTotalsMinSpans: 0 });
     await engine.initialize();
     totals().settleMs = NO_WAIT;
   }, 60_000);
@@ -262,6 +262,25 @@ describe('MongoDB hourly span totals', () => {
     }
   });
 
+  it('the totals are read only when they save work: enough spans, and enough of them per document', async () => {
+    // One hour apart from the seed: 30 spans a minute of few operations, then as many of an operation each.
+    const dense = Array.from({ length: 1_200 }, (_, i) => span(at(10, i * 2_000), { projectId: 'dense', operationName: `op ${i % 4}` }));
+    const thin = Array.from({ length: 1_200 }, (_, i) => span(at(10, i * 2_000), { projectId: 'thin', operationName: `op ${i}` }));
+    await ingest([...dense, ...thin]);
+    await refreshAll();
+    const reader = (spanTotalsMinSpans?: number) => new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans });
+    const used = async (e: MongoDBEngine, projectId: string): Promise<boolean> => {
+      reads = [];
+      const r = await e.aggregateSpans({ projectId, from: at(9), to: at(16) });
+      expect(r.groups[0].stored).toBe(1_200);
+      return reads.some((x) => x.collection === 'span_totals' && x.pipeline.some((s) => s.$group?.count));
+    };
+    expect(await used(reader(1_000), 'dense')).toBe(true);
+    expect(await used(reader(1_000), 'thin')).toBe(false);
+    expect(await used(reader(), 'dense')).toBe(false);
+    expect(await used(reader(0), 'thin')).toBe(true);
+  });
+
   it('spanTotals false reads the spans', async () => {
     await refreshAll();
     const off = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotals: false });
@@ -340,7 +359,7 @@ describe('MongoDB hourly span totals', () => {
 
   it('several processes refresh together without doubling anything', async () => {
     const others = [1, 2, 3].map(() => {
-      const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+      const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
       totalsOf(e).settleMs = NO_WAIT;
       return e;
     });
@@ -607,7 +626,7 @@ describe('MongoDB hourly span totals', () => {
     await deleteRaw({ project_id: P2 }, P2, EVER);
     // What 1.8 leaves at every start.
     await db().collection('spans').createIndex({ project_id: 1, time: -1 }, { name: 'idx_span_time' });
-    const next = new MongoDBEngine(CONFIG, { client: client! });
+    const next = new MongoDBEngine(CONFIG, { client: client!, spanTotalsMinSpans: 0 });
     await next.initialize();
     expect(await state()).toBeNull();
     expect(await db().collection('span_totals').countDocuments()).toBe(0);
@@ -616,7 +635,7 @@ describe('MongoDB hourly span totals', () => {
     await expectExact();
     expect(await usedTotals()).toBe(true);
     // A normal start keeps them.
-    await new MongoDBEngine(CONFIG, { client: client! }).initialize();
+    await new MongoDBEngine(CONFIG, { client: client!, spanTotalsMinSpans: 0 }).initialize();
     expect(await usedTotals()).toBe(true);
   });
 
@@ -665,7 +684,7 @@ describe('MongoDB hourly span totals', () => {
     await spans.dropIndex('idx_span_time_id');
     await spans.createIndex({ project_id: 1, time: -1 }, { name: 'idx_span_time' });
     const names = async () => (await spans.indexes()).map((i) => i.name);
-    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
     const inner = e as unknown as { spansCol(): unknown; swapTimeIndex(): Promise<void>; timeIndexReady: boolean };
     const spansCol = inner.spansCol.bind(e);
     // The client gives up, the server goes on: the index is listed while it is being built.
@@ -691,7 +710,7 @@ describe('MongoDB hourly span totals', () => {
 
   it('I2 a refresher that stalls after taking the lease does not drop marks placed meanwhile', async () => {
     await totals().refresh(at(10, TOTALS_LAG_MS).getTime());
-    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
     totalsOf(other).settleMs = NO_WAIT;
     const slow = totals();
     const acquire = slow.ledger.acquire.bind(slow.ledger);
@@ -733,7 +752,7 @@ describe('MongoDB hourly span totals', () => {
     await refreshAll();
     await expectExact();
     // Any other process reads them from the totals now.
-    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
     expect((await other.aggregateSpans({ projectId: P1, ...ALL })).groups[0].stored).toBe(181);
     expect(await marks()).toBe(0);
   });
@@ -815,7 +834,7 @@ describe('MongoDB hourly span totals', () => {
     const real = Date.now;
     vi.spyOn(Date, 'now').mockImplementation(() => real() - behind);
     try {
-      const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+      const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
       // Four minutes old for the writer, twelve for the server.
       const late = [span(new Date(real() - behind - 4 * 60_000))];
       await e.ingestSpans(late);
@@ -896,7 +915,7 @@ describe('MongoDB hourly span totals', () => {
     await refreshAll();
     const t = totals();
     const renew = t.ledger.renew.bind(t.ledger);
-    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
     totalsOf(other).settleMs = NO_WAIT;
     const insertMany = t.totals;
     let frozen = false;
@@ -971,7 +990,7 @@ describe('MongoDB hourly span totals', () => {
   }, 30_000);
 
   it('M4 a server before 5.0 is left alone', async () => {
-    const old = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const old = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
     (old as unknown as { serverMajor: number }).serverMajor = 4;
     expect(await old.refreshSpanTotals()).toBe(true);
     expect(await state()).toBeNull();

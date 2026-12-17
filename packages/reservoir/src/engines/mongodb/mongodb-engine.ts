@@ -104,7 +104,7 @@ import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
-import { BEGINNING, MongoSpanTotals, type Announced } from './span-totals.js';
+import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
 import { QuantaSums, TooManyQuantaError } from './quanta.js';
 import { PERCENTILES, RAW_SPANS, SPAN_TIME_INDEX, totalsSource, type SpanSource, type TotalsSource } from './span-source.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
@@ -233,6 +233,8 @@ export interface MongoDBEngineOptions {
   analyticsTimeoutMs?: number;
   /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
   spanTotals?: boolean;
+  /** Spans a range must have before a read uses the totals. Default SPAN_TOTALS_MIN_SPANS; 0 uses them wherever they are (tests). */
+  spanTotalsMinSpans?: number;
 }
 
 /** A write without marks on the span totals. */
@@ -1632,8 +1634,12 @@ export class MongoDBEngine extends StorageEngine {
     const projects = [scope.projectId ?? []].flat();
     if (projects.length === 0) return null;
     try {
-      const split = splitByStaleMinutes(scope, await this.spanTotals().staleSpans(projects, scope.from, scope.to), 3_600_000);
-      return split.aggregate.length > 0 ? totalsSource(split.aggregate, split.raw) : null;
+      const totals = this.spanTotals();
+      const { aggregate: hours, raw } = splitByStaleMinutes(scope, await totals.staleSpans(projects, scope.from, scope.to), 3_600_000);
+      if (hours.length === 0) return null;
+      const minSpans = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_SPANS;
+      const worth = await totals.worthReading(projects, hours[0].from, hours[hours.length - 1].to, minSpans);
+      return worth ? totalsSource(hours, raw) : null;
     } catch (err) {
       console.warn('[MongoDB] the state of the span totals cannot be read; reading the spans instead:', err);
       return null;

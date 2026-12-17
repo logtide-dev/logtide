@@ -90,6 +90,16 @@ const CHECK_RUNS = 1_200;
 /** How soon a mark that could not be written is tried again. */
 const RETRY_MS = 10_000;
 
+/**
+ * A read takes the totals only when they save it real work: from about this
+ * many spans in the built hours on, and with at least SPAN_TOTALS_MIN_RATIO
+ * spans per totals document. Below, the spans answer about as fast or faster.
+ */
+export const SPAN_TOTALS_MIN_SPANS = 100_000;
+export const SPAN_TOTALS_MIN_RATIO = 4;
+/** Both are judged by the newest spans of the range. */
+const SAMPLE_SPANS = 10_000;
+
 /** Before any span, and after any. */
 export const BEGINNING = new Date(-8.64e15);
 const END = new Date(8.64e15);
@@ -315,6 +325,26 @@ export class MongoSpanTotals {
       [state.watermark.getTime(), Infinity],
       ...[...marks, ...own].map((m): StaleSpan => [m.from.getTime(), m.to.getTime() - 1]),
     ];
+  }
+
+  /** Whether the totals of [from, to) save work (see SPAN_TOTALS_MIN_SPANS), at the cost of a few thousand index entries. */
+  async worthReading(projects: string[], from: Date, to: Date, minSpans: number): Promise<boolean> {
+    if (minSpans <= 0) return true;
+    const sample = Math.min(SAMPLE_SPANS, minSpans);
+    const scope = { project_id: { $in: projects } };
+    const last = await this.spans()
+      .find({ ...scope, time: { $gte: from, $lt: to } }, { projection: { _id: 0, time: 1 } })
+      .sort({ time: -1 })
+      .skip(sample - 1)
+      .limit(1)
+      .next();
+    if (!last) return false;
+    const since = timeOf(last.time);
+    const spans = (sample * (to.getTime() - from.getTime())) / Math.max(1, to.getTime() - since);
+    if (spans < minSpans) return false;
+    const enough = Math.floor(sample / SPAN_TOTALS_MIN_RATIO);
+    const documents = await this.totals().countDocuments({ ...scope, time: { $gte: new Date(floorHour(since)), $lt: to } }, { limit: enough + 1 });
+    return documents <= enough;
   }
 
   // --------------------------------------------------------------------------

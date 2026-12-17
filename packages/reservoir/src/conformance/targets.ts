@@ -329,7 +329,8 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
         { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR },
       );
     case 'mongodb':
-      return new MongoDBEngine({ ...target.config });
+      // The suite is too small for the span totals to be worth reading, and wants them read.
+      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0 });
   }
 }
 
