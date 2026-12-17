@@ -5,6 +5,7 @@
   import Search from '@lucide/svelte/icons/search';
   import { tracesAPI, type ConversationRow, type ConversationSortBy } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
+  import { rememberStarts } from './conversation-start';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
@@ -74,6 +75,7 @@
       const result = await tracesAPI.getConversations(query);
       if (!isCurrent()) return;
       rows = result.conversations;
+      rememberStarts(query.projectId, query.from, rows);
       total = result.total;
     } catch (e) {
       if (!isCurrent()) return;

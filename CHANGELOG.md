@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Traces look like the rest of the app**: the trace list, Operations, Analyze and the service map use the same header, filters, cards and tables as Logs. The duration filter sits under the status, with the value of each percentile.
 - **Compressed API answers**: JSON answers over 4 KB are sent gzipped to clients that accept it, so installs without a compressing proxy send far less. A trace of 20,000 spans went from 5.6 MB to 0.3 MB.
+- **Service map reads its range only**: the map read the whole project whatever the time range, and on MongoDB it failed above about a million spans. It now reads the spans of the range and looks for their callers up to one hour before it: a call from a span that started earlier than that is not drawn.
+- **Trace list and services on TimescaleDB**: the newest page of one project is read straight from its index instead of sorting every trace of the range, and migration 093 adds an index for the service filter, which walked the traces of every project.
 - **Fewer requests per page**: every page asked for the projects, the limits and their health up to three times while opening, and each trace view also loaded data of the others. Both are gone.
 - **Side sheets slide in and out**, and a click outside the trace peek closes it. Every refresh icon turns while its data loads.
 - **Retention says when a delete did not run**: a span or trace delete that fails no longer counts as a successful run, and the next nightly run repeats it.
@@ -89,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Drag to select on the latency chart**: dragging on the trace latency chart did nothing because the brush was armed before the chart had its brush component, so the duration filter could not be set by dragging. It is now armed after every redraw.
 - **ClickHouse log analytics timeouts**: the ClickHouse client gave up at the same 30 seconds as the server time limit, so the log count, histogram and facets reads that ran out of time could end as a bare client error instead of the `503` "query took too long". These reads now use a client that waits longer than the limit, and the client's own timeout is also reported as a query timeout.
 - **Service map on ClickHouse**: a call is matched to its caller within the same project. When a trace crossed two projects with equal span ids, the service name and the call count of the other project could show up on the map.
+- **Deleting big projects and old data on TimescaleDB**: the purge of a deleted project failed every night once it had more than 100,000 compressed logs or spans (`tuple decompression limit exceeded`), and so could the retention of an organization. The delete now runs in pieces that stay under the limit.
+- **Trace summaries on MongoDB**: purging a project or applying the retention of an organization deleted its spans and left its trace summaries behind. They are deleted too, and the nightly cleanup uses an index instead of reading whole collections.
+- **Span retention on TimescaleDB** no longer reads the spans of every project to find which trace summaries to delete.
 - **Service map on MongoDB**: a call is matched to its caller within the same trace. Matching by span id alone could credit a call to the wrong service.
 - **Storage migration from ClickHouse to TimescaleDB** writes spans again: every span was refused before.
 - **Units per minute**: metric values in units per minute were formatted as per second.

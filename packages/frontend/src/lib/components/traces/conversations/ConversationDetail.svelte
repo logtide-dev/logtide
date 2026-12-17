@@ -10,6 +10,7 @@
   import { Button } from '$lib/components/ui/button';
   import { formatDuration } from '../format';
   import ConversationTurnCard from './ConversationTurnCard.svelte';
+  import { fromStart } from './conversation-start';
 
   interface Props {
     projectId: string;
@@ -45,7 +46,7 @@
     error = null;
     moreError = null;
     try {
-      const result = await tracesAPI.getConversationTurns({ projectId, id: conversationId, ...r, limit: PAGE_SIZE, offset: 0 });
+      const result = await tracesAPI.getConversationTurns({ projectId, id: conversationId, ...fromStart(projectId, conversationId, r), limit: PAGE_SIZE, offset: 0 });
       if (!isCurrent()) return;
       data = result;
       turns = result.turns;
@@ -64,7 +65,7 @@
     loadingMore = true;
     moreError = null;
     try {
-      const result = await tracesAPI.getConversationTurns({ projectId, id: conversationId, ...range, limit: PAGE_SIZE, offset: turns.length });
+      const result = await tracesAPI.getConversationTurns({ projectId, id: conversationId, ...range, from: data?.summary.firstAt ?? range.from, limit: PAGE_SIZE, offset: turns.length });
       if (!isCurrent()) return;
       const known = new Set(turns.map((t) => t.traceId));
       turns = [...turns, ...result.turns.filter((t) => !known.has(t.traceId))];

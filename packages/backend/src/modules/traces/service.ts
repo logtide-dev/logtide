@@ -739,15 +739,17 @@ export class TracesService {
       to: to ?? new Date(),
       from: from ?? new Date((to ?? new Date()).getTime() - 30 * DAY_MS),
     };
-    const p95_duration_ms = await this.getP95(projectId, p95Window.from, p95Window.to, filter);
     // Same window as p95 so the four cards describe one population. Totals are
     // computed by the engine over every matching trace.
-    const stats = await reservoir.getTraceStats({
-      projectId,
-      ...p95Window,
-      serviceName: filter.service || undefined,
-      operation: filter.operation || undefined,
-    });
+    const [p95_duration_ms, stats] = await Promise.all([
+      this.getP95(projectId, p95Window.from, p95Window.to, filter),
+      reservoir.getTraceStats({
+        projectId,
+        ...p95Window,
+        serviceName: filter.service || undefined,
+        operation: filter.operation || undefined,
+      }),
+    ]);
     return {
       total_traces: stats.total,
       total_spans: stats.spanCount,
