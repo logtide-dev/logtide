@@ -204,7 +204,9 @@ import {
   type RepartitionSpec,
 } from './repartition.js';
 import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
-import { addSpanTotalsSql, SPAN_TOTALS_MIN_SPANS, SpanTotals, totalsHours, totalsWorthSql, type TotalsRange, type WholeHours } from './span-totals.js';
+import {
+  addSpanTotalsSql, plannedRows, SPAN_TOTALS_MIN_ROWS, SpanTotals, totalsHours, totalsPlansSql, totalsWin, type TotalsRange, type WholeHours,
+} from './span-totals.js';
 import { metricAttrLabel } from '../../core/types.js';
 import type { MetricSource, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
@@ -232,7 +234,7 @@ export interface ClickHouseEngineOptions {
    * existing table nor builds them. Those that exist stay up to date.
    */
   spanTotals?: boolean;
-  /** Spans in the range from which they are used (test seam). Default SPAN_TOTALS_MIN_SPANS; 0 always uses them. */
+  /** Rows of spans a read must save to use them (test seam). Default SPAN_TOTALS_MIN_ROWS; 0 always uses them. */
   spanTotalsMinSpans?: number;
   /**
    * `async_insert_busy_timeout_ms` of the log, span and metric inserts, which
@@ -315,6 +317,10 @@ export class ClickHouseEngine extends StorageEngine {
   private maintaining: Promise<void> = Promise.resolve();
   private spanTotals: SpanTotals | null = null;
   private wholeHourZone: Promise<boolean> | null = null;
+  /** Totals or spans, per projects and range, for a minute: the reads of one page decide alike. */
+  private totalsChoices = new Map<string, { until: number; use: Promise<boolean> }>();
+  /** Whether the server takes replace_long_file_name_to_hash (older ones refuse a table that names it). */
+  private hashNames = true;
 
   private get tableName(): string {
     return this.options.tableName ?? 'logs';
@@ -553,7 +559,14 @@ export class ClickHouseEngine extends StorageEngine {
     }
 
     // Spans table
-    await this.runCommand({ query: spansTableDdl('spans', true) });
+    const totals = this.options.spanTotals !== false;
+    try {
+      await this.runCommand({ query: spansTableDdl('spans', true, { totals }) });
+    } catch (err) {
+      if (!/replace_long_file_name_to_hash/.test(String((err as Error)?.message))) throw err;
+      this.hashNames = false;
+      await this.runCommand({ query: spansTableDdl('spans', true, { totals, hashNames: false }) });
+    }
 
     try {
       await this.runCommand({
@@ -568,15 +581,21 @@ export class ClickHouseEngine extends StorageEngine {
     } catch { /* index may already exist */ }
 
     // Instrumentation scope and sample weight (1.9.0): spans tables created before lack the columns.
-    for (const query of spansTableUpgrades('spans', false)) await this.runCommand({ query });
+    for (const query of spansTableUpgrades('spans', 'keep')) await this.runCommand({ query });
 
     // Hourly totals (1.9.0). Their files have long names, up to 191 bytes, and
     // some file systems (eCryptfs) take 143: those would refuse every larger
-    // insert. Nothing depends on them: refreshSpanTotals() adds them too.
-    if (this.options.spanTotals !== false) {
+    // insert, so file names are shortened in any case (also with the totals
+    // off: an earlier start may have added them). Nothing depends on the
+    // totals themselves: refreshSpanTotals() adds them too.
+    if (this.hashNames) {
       try {
         await this.runCommand({ query: 'ALTER TABLE spans MODIFY SETTING replace_long_file_name_to_hash = 1' });
-      } catch { /* a server without the setting */ }
+      } catch {
+        this.hashNames = false; // a server without the setting
+      }
+    }
+    if (totals) {
       try {
         await this.runCommand({ query: addSpanTotalsSql('spans') });
       } catch (err) {
@@ -1229,7 +1248,12 @@ export class ClickHouseEngine extends StorageEngine {
     const run = this.repartitionRunner(client);
     const specs: RepartitionSpec[] = [
       { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id' },
-      { table: 'spans', ddl: (name) => spansTableDdl(name), key: '(trace_id, span_id)', upgrade: (name) => spansTableUpgrades(name) },
+      {
+        table: 'spans',
+        ddl: (name) => spansTableDdl(name, false, { totals: this.options.spanTotals !== false, hashNames: this.hashNames }),
+        key: '(trace_id, span_id)',
+        upgrade: (name) => spansTableUpgrades(name, this.options.spanTotals !== false ? 'add' : 'drop'),
+      },
     ];
     try {
       for (const spec of specs) {
@@ -1538,19 +1562,47 @@ export class ClickHouseEngine extends StorageEngine {
     read: (hours: WholeHours | null) => Promise<T>,
   ): Promise<T> {
     const hours = this.options.spanTotals === false ? null : totalsHours(range, bucketSeconds);
-    if (!hours) return read(null);
-    const minSpans = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_SPANS;
+    if (!hours || !(await this.totalsWin(Array.isArray(projectId) ? projectId : [projectId], range, hours))) return read(null);
     try {
-      const projectIds = Array.isArray(projectId) ? projectId : [projectId];
-      const worth = minSpans === 0
-        || Number((await this.runNativeTimed(totalsWorthSql(range, projectIds, minSpans), 'span-totals-worth'))[0]?.worth) === 1;
-      if (worth) return await read(hours);
+      return await read(hours);
     } catch (err) {
       if (asQueryTimeout(err, 0, 'clickhouse')) throw err;
       console.warn('[ClickHouse] Reading the hourly span totals failed, reading the spans instead:', err);
     }
     return read(null);
   }
+
+  /**
+   * Whether the totals save real work for this range, by the plans of both
+   * reads (totalsPlansSql): the cut days at the ends, the projection rows, and
+   * parts without totals count. Decided once a minute per projects and range,
+   * so that the reads of one page agree; false when the plans cannot be had.
+   */
+  private totalsWin(projectIds: string[], range: TotalsRange, hours: WholeHours): Promise<boolean> {
+    const minRows = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_ROWS;
+    if (minRows === 0) return Promise.resolve(true);
+    const key = JSON.stringify([[...projectIds].sort(), range.from?.getTime(), range.to?.getTime(), range.fromExclusive, range.toExclusive]);
+    const now = Date.now();
+    const known = this.totalsChoices.get(key);
+    if (known && known.until > now) return known.use;
+    if (this.totalsChoices.size > 1000) this.totalsChoices.clear();
+    const plans = totalsPlansSql(range, hours, projectIds);
+    const rows = async (plan: NativeQuery) => {
+      const rs = await this.runQuery({ query: plan.query as string, query_params: (plan.parameters as Record<string, unknown>[])[0], format: 'TabSeparatedRaw' }, 'span-totals-plan');
+      return plannedRows(await rs.text());
+    };
+    const use = Promise.all([rows(plans.spans), rows(plans.totals)])
+      .then(([spans, totals]) => totalsWin(spans, totals, minRows))
+      .catch((err) => {
+        if (!this.loggedPlanError) console.warn('[ClickHouse] Could not weigh the hourly span totals, reading the spans:', err);
+        this.loggedPlanError = true;
+        return false;
+      });
+    this.totalsChoices.set(key, { until: now + 60_000, use });
+    return use;
+  }
+
+  private loggedPlanError = false;
 
   /** Whether the hours of the server time zone, which the calendar buckets follow, begin with those of UTC. */
   private hoursAreWhole(): Promise<boolean> {

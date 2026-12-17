@@ -85,7 +85,7 @@ describe('clickhouse spanAggregateSql', () => {
   it('minStored, onlyGroups and the direction apply to both queries, every value bound', () => {
     const { top, total } = agg([{ field: 'service' }, { attribute: 'region' }], { orderDirection: 'asc', minStored: 7, onlyGroups: [['api', null], ['web', EVIL]] });
     for (const q of [top, total!]) {
-      expect(q.query).toContain('((g0 = {p_og0_0:String} AND g1 IS NULL) OR (g0 = {p_og1_0:String} AND g1 = {p_og1_1:String}))');
+      expect(q.query).toContain("((g0 = {p_og0_0:String} AND isNull(CAST(g1, 'Nullable(String)'))) OR (g0 = {p_og1_0:String} AND g1 = {p_og1_1:String}))");
       expect(q.query).toContain('GROUP BY g0, g1 HAVING count() >= {p_minstored:UInt32}');
       expect((q.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_og0_0: 'api', p_og1_0: 'web', p_og1_1: EVIL, p_minstored: 7 });
     }
@@ -122,10 +122,10 @@ describe('clickhouse spanAggregateSeriesSql', () => {
   const scope = (groupBy: SpanAggregateParams['groupBy']) =>
     ({ projectId: 'p1', from, to, groupBy: groupBy ?? [], orderBy: 'count' as const, limit: 20, bucketSeconds: 3600 });
 
-  it('binds every group value, a null value renders IS NULL, buckets are epoch multiples', () => {
+  it('binds every group value, a null value is tested through a cast, buckets are epoch multiples', () => {
     const q = spanAggregateSeriesSql(scope([{ field: 'service' }, { attribute: 'tier' }]), [['api', 'gold'], ['web', null]]);
     const qp = (q.parameters as Record<string, unknown>[])[0];
-    expect(q.query).toContain('g1 IS NULL');
+    expect(q.query).toContain("isNull(CAST(g1, 'Nullable(String)'))");
     expect(q.query).not.toContain("'api'");
     expect(q.query).not.toContain('gold');
     expect(Object.values(qp)).toEqual(expect.arrayContaining(['api', 'gold', 'web', 'tier']));

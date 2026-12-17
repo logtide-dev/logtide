@@ -85,6 +85,13 @@ function attributePredicates(
 }
 
 /**
+ * Whether a column is NULL. ClickHouse 24.1 finds no row for `x IS NULL` in
+ * the parts of a projection keyed by x (the hourly span totals), so the test
+ * goes through a cast that the index analysis does not look into.
+ */
+const nullSql = (column: string): string => `isNull(CAST(${column}, 'Nullable(String)'))`;
+
+/**
  * WHERE predicates of querySpans and the span analytics reads (ANDed): time
  * range on `time` (daily partition pruning), project, trace, service, kind
  * and status as before, plus `operationName` (one or a list), the
@@ -131,7 +138,7 @@ function spanFilterConditions(params: SpanQueryParams, queryParams: Record<strin
     const statuses = asList(params.statusCode);
     const listed = 'status_code IN {p_sc:Array(String)}';
     // A span stored without a status is UNSET (as in its group).
-    conditions.push(statuses.includes('UNSET') ? `(${listed} OR status_code IS NULL)` : listed);
+    conditions.push(statuses.includes('UNSET') ? `(${listed} OR ${nullSql('status_code')})` : listed);
     queryParams.p_sc = statuses;
   }
   // duration_ms is an integer column and a bound may be fractional: Float64 parameters.
@@ -233,7 +240,7 @@ function spanGroupSelect(
 
 /**
  * The predicate keeping the rows of `groups` (values aligned with the
- * dimensions; per dimension `g = {<prefix><group>_<dim>}`, or `g IS NULL` for
+ * dimensions; per dimension `g = {<prefix><group>_<dim>}`, or nullSql(g) for
  * a null value; groups ORed), none without dimensions.
  */
 function spanGroupsPredicate(
@@ -245,7 +252,7 @@ function spanGroupsPredicate(
   if (aliases.length === 0) return [];
   const one = (g: Array<string | null>, gi: number): string =>
     `(${aliases.map((a, i) => {
-      if (g[i] === null) return `${a} IS NULL`;
+      if (g[i] === null) return nullSql(a);
       queryParams[`${prefix}${gi}_${i}`] = g[i];
       return `${a} = {${prefix}${gi}_${i}:String}`;
     }).join(' AND ')})`;

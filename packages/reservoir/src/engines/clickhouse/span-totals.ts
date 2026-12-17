@@ -89,39 +89,67 @@ export function totalsHours(range: TotalsRange, bucketSeconds?: number): WholeHo
 }
 
 /**
- * Spans of the projects in the range from which the totals are read. Below,
- * the spans themselves answer in about a second, with the percentiles they
- * always had, and the totals of so few spans are not read faster.
+ * Rows a read must save before the totals are used: below, the spans answer
+ * in a fraction of a second, with the percentiles they always had.
  */
-export const SPAN_TOTALS_MIN_SPANS = 20_000_000;
+export const SPAN_TOTALS_MIN_ROWS = 5_000_000;
+/**
+ * What a row of the totals costs to read, in rows of spans: it carries the
+ * states of four aggregates, and the percentiles are sorted from it. Measured
+ * at 2 to 5 (ch-report.md); the higher end, so that a read never gets slower.
+ */
+const TOTALS_ROW_COST = 4;
+/** Rows in a granule of either; plans count granules. */
+const GRANULE_ROWS = 8192;
 
 /**
- * Whether reading the totals is cheaper than reading the spans: enough spans
- * in the range, by the primary index, and the totals built for most of it.
- * Either way the answer is the same, so this may be roughly right.
+ * The two plans the choice between totals and spans weighs, for one range of
+ * some projects: the read of the spans, and the read of the totals (whole
+ * hours from the projection, the cut hours at the ends from the spans, which
+ * cost their whole day: spans are sorted by trace inside a day).
  */
-export function totalsWorthSql(range: TotalsRange, projectIds: string[], minSpans: number): NativeQuery {
-  const queryParams: Record<string, unknown> = { pids: projectIds, min: minSpans, projection: SPAN_TOTALS_PROJECTION };
-  const time = ['1'];
-  const parts = ["database = currentDatabase() AND table = 'spans' AND active"];
+export function totalsPlansSql(range: TotalsRange, hours: WholeHours, projectIds: string[]): { spans: NativeQuery; totals: NativeQuery } {
+  const plan = (select: string, queryParams: Record<string, unknown>): NativeQuery =>
+    ({ query: `EXPLAIN json = 1, indexes = 1 ${select}`, parameters: [queryParams] });
+  const spansParams: Record<string, unknown> = { p_pids: projectIds };
+  const time = ['project_id IN {p_pids:Array(String)}'];
   if (range.from) {
-    queryParams.from = toDateTime64(range.from);
-    time.push('time >= {from:DateTime64(3)}');
-    parts.push('max_time >= toDateTime({from:DateTime64(3)})');
+    spansParams.p_from = toDateTime64(range.from);
+    time.push(`time ${range.fromExclusive ? '>' : '>='} {p_from:DateTime64(3)}`);
   }
   if (range.to) {
-    queryParams.to = toDateTime64(range.to);
-    time.push('time <= {to:DateTime64(3)}');
-    parts.push('min_time <= toDateTime({to:DateTime64(3)})');
+    spansParams.p_to = toDateTime64(range.to);
+    time.push(`time ${range.toExclusive ? '<' : '<='} {p_to:DateTime64(3)}`);
   }
+  const totalsParams: Record<string, unknown> = { p_pids: projectIds };
+  const totals = spanTotalsSql(range, hours, { dims: ['service_name'], columns: ['quantum'], conditions: ['project_id IN {p_pids:Array(String)}'] }, totalsParams);
   return {
-    query:
-      `SELECT (SELECT sum(rows) FROM (EXPLAIN ESTIMATE SELECT count() FROM spans WHERE project_id IN {pids:Array(String)} AND ${time.join(' AND ')})) >= {min:UInt64}` +
-      ` AND (SELECT sumIf(rows, name IN (SELECT parent_name FROM system.projection_parts` +
-      ` WHERE database = currentDatabase() AND table = 'spans' AND active AND name = {projection:String})) * 2 >= sum(rows)` +
-      ` FROM system.parts WHERE ${parts.join(' AND ')}) AS worth`,
-    parameters: [queryParams],
+    spans: plan(`SELECT count() FROM spans WHERE ${time.join(' AND ')}`, spansParams),
+    totals: plan(`SELECT count() FROM ${totals}`, totalsParams),
   };
+}
+
+interface PlanNode { 'Node Type'?: string; Description?: string; Plans?: PlanNode[]; Indexes?: Array<{ 'Selected Granules'?: number }> }
+
+/** Rows a plan reads (EXPLAIN json), as granules: from the projection and from the parts. */
+export function plannedRows(plan: string): { projection: number; parts: number } {
+  const out = { projection: 0, parts: 0 };
+  const walk = (node: PlanNode): void => {
+    if (node['Node Type'] === 'ReadFromMergeTree') {
+      const selected = (node.Indexes ?? []).map((i) => i['Selected Granules']).filter((n): n is number => typeof n === 'number');
+      const rows = (selected.length > 0 ? Math.min(...selected) : 0) * GRANULE_ROWS;
+      if (node.Description === SPAN_TOTALS_PROJECTION) out.projection += rows;
+      else out.parts += rows;
+    }
+    for (const child of node.Plans ?? []) walk(child);
+  };
+  for (const root of JSON.parse(plan) as Array<{ Plan: PlanNode }>) walk(root.Plan);
+  return out;
+}
+
+/** Whether the totals save real work: enough rows of spans, and the plan of the totals at most half of theirs. */
+export function totalsWin(spans: { parts: number }, totals: { projection: number; parts: number }, minRows: number): boolean {
+  return spans.parts >= minRows && totals.parts + TOTALS_ROW_COST * totals.projection <= spans.parts / 2;
 }
 
 /** The span aggregates over the rows of spanTotalsSql. */
@@ -220,6 +248,10 @@ export function totalsQuantilesSql(ps: readonly number[]): string {
 /** Pause after a partition could not be built, doubled each time. */
 const RETRY_MS = 10 * 60_000;
 const MAX_RETRY_MS = 24 * 60 * 60_000;
+/** How long a delete may keep failing before it runs again without the totals of its partition. */
+const DELETE_PATIENCE_S = 10 * 60;
+/** Deletes cancelled by unblockDeletes() until they are queued again. */
+export const DELETE_RETRIES = 'spans_delete_retries';
 /** Free disk space a build needs, as a multiple of the largest part: ClickHouse reserves the size of the part. */
 const FREE_SPACE_FACTOR = 2;
 
@@ -246,10 +278,11 @@ export class SpanTotals {
     if (!table || (await repartitionPending(this.run, 'spans'))) return true; // the new table is written with totals
     if (!table.ddl.includes(SPAN_TOTALS_PROJECTION)) await this.run.command(addSpanTotalsSql('spans'));
 
-    const pending = await this.run.rows<{ id: string; command: string; reason: string }>(
-      `SELECT mutation_id AS id, command, latest_fail_reason AS reason FROM system.mutations
-       WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done`,
+    const pending = await this.run.rows<{ id: string; command: string; reason: string; age: string | number }>(
+      `SELECT mutation_id AS id, command, latest_fail_reason AS reason, dateDiff('second', create_time, now()) AS age
+       FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done ORDER BY create_time`,
     );
+    await this.unblockDeletes(pending);
     const builds = pending.filter((m) => m.command.includes(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`));
     for (const build of builds.filter((m) => m.reason !== '')) {
       await this.run.command(
@@ -261,7 +294,9 @@ export class SpanTotals {
     if (pending.length > 0) return builds.length === 0; // a delete takes its time: look again in a minute
 
     const missing = await this.run.rows<{ pid: string; largest: string; free: string }>(
-      `SELECT partition_id AS pid, max(bytes_on_disk) AS largest, (SELECT min(free_space) FROM system.disks) AS free
+      `SELECT partition_id AS pid, max(bytes_on_disk) AS largest,
+         (SELECT min(free_space) FROM system.disks WHERE name IN (SELECT DISTINCT disk_name FROM system.parts
+           WHERE database = currentDatabase() AND table = 'spans' AND active)) AS free
        FROM system.parts WHERE database = currentDatabase() AND table = 'spans' AND active AND rows > 0
          AND name NOT IN (SELECT parent_name FROM system.projection_parts
            WHERE database = currentDatabase() AND table = 'spans' AND active AND name = {projection:String})
@@ -279,6 +314,54 @@ export class SpanTotals {
       this.postpone(next.pid, now, errorText(err));
     }
     return false;
+  }
+
+  /**
+   * A delete that keeps failing holds up every later mutation of `spans`, so
+   * retention and purges too. Rebuilding the totals of a part is what makes a
+   * delete heavier (about 400 MB, several times the CPU), so a delete of the
+   * engine that has failed for DELETE_PATIENCE_S is cancelled and queued again
+   * after the removal of the totals of its partition. ClickHouse cannot queue
+   * the two before the cancel (the removal waits for the mutations ahead of
+   * it), so the delete is written down first (DELETE_RETRIES) and queued again
+   * by any later refresh that finds it neither queued nor done: no crash in
+   * between leaves the spans without their delete. The partition reads its
+   * spans until refresh() builds it again.
+   */
+  private async unblockDeletes(pending: Array<{ id: string; command: string; reason: string; age: string | number }>): Promise<void> {
+    for (const m of pending) {
+      if (m.reason === '') continue;
+      const partition = /^DELETE IN PARTITION ID '([A-Za-z0-9_-]+)' WHERE /.exec(m.command)?.[1];
+      if (!partition || Number(m.age) < DELETE_PATIENCE_S) {
+        this.log(`A mutation of spans keeps failing and holds up the deletes behind it (${m.id}): ${m.reason}`);
+        continue;
+      }
+      await this.run.command(`CREATE TABLE IF NOT EXISTS ${DELETE_RETRIES} (command String, done UInt8) ENGINE = ReplacingMergeTree(done) ORDER BY command`);
+      await this.run.command(`INSERT INTO ${DELETE_RETRIES} (command, done) VALUES ({command:String}, 0)`, { command: m.command });
+      await this.run.command(
+        "KILL MUTATION WHERE database = currentDatabase() AND table = 'spans' AND mutation_id = {id:String}", { id: m.id },
+      );
+      this.log(`A delete in partition ${partition} kept failing (${m.reason}); it runs again without the hourly totals of that partition`);
+    }
+    await this.retryDeletes();
+  }
+
+  /** Queues the deletes written down by unblockDeletes() that are neither queued nor done, after the removal of the totals of their partition. */
+  private async retryDeletes(): Promise<void> {
+    const [table] = await this.run.rows('SELECT 1 AS one FROM system.tables WHERE database = currentDatabase() AND name = {name:String}', { name: DELETE_RETRIES });
+    if (!table) return;
+    const open = await this.run.rows<{ command: string }>(
+      `SELECT command FROM ${DELETE_RETRIES} FINAL WHERE done = 0 AND command NOT IN
+         (SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done)`,
+    );
+    for (const { command } of open) {
+      const partition = /^DELETE IN PARTITION ID '([A-Za-z0-9_-]+)' WHERE /.exec(command)?.[1];
+      if (partition) {
+        await this.run.command(`ALTER TABLE spans CLEAR PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '${partition}', ${command}`);
+        this.retry.set(partition, { failures: 1, notBefore: Date.now() + RETRY_MS }); // built again later, not in front of the next delete
+      }
+      await this.run.command(`INSERT INTO ${DELETE_RETRIES} (command, done) VALUES ({command:String}, 1)`, { command });
+    }
   }
 
   private postpone(partition: string, now: number, reason: string): void {

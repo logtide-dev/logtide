@@ -12,7 +12,7 @@ import { spansTableDdl } from './daily-tables.js';
 import type { RepartitionRunner } from './repartition.js';
 import { SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsQuantilesSql } from './span-totals.js';
 
-const DATABASE = process.env.RESERVOIR_CH_SPAN_TOTALS_DATABASE ?? 'logtide_test_span_totals';
+const DATABASE = process.env.RESERVOIR_CH_SPAN_TOTALS_DATABASE ?? 'ux16_span_totals';
 const CONFIG = { host: 'localhost', port: 18123, database: DATABASE, username: 'default', password: '' };
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -355,6 +355,18 @@ describe('ClickHouse span totals (integration)', () => {
     expect(await count(`system.tables WHERE database = currentDatabase() AND name = 'spans' AND position(create_table_query, '${SPAN_TOTALS_PROJECTION}') > 0`)).toBe(0);
   });
 
+  it('switched off on a new install: no totals, and file names are shortened all the same', async () => {
+    await start({ spanTotals: false });
+    const [table] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
+    expect(table.q).not.toContain(SPAN_TOTALS_PROJECTION);
+    expect(table.q).toContain('replace_long_file_name_to_hash = 1');
+    await command('DROP TABLE spans SYNC');
+    await start();
+    const [again] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
+    expect(again.q).toContain(SPAN_TOTALS_PROJECTION);
+    expect(again.q).toContain('replace_long_file_name_to_hash = 1');
+  });
+
   it('an older version may write and delete next to it, also while the totals are switched off or gone', async () => {
     const totals = await start();
     const spans = await start({ spanTotals: false });
@@ -387,18 +399,136 @@ describe('ClickHouse span totals (integration)', () => {
     await compare(spans, again, 'built again');
   }, 120_000);
 
-  it('reads the spans when they are few or most have no totals', async () => {
+  it('uses the totals only where they save work: never for a range that cuts its only days', async () => {
     await oldTable();
-    const engine = await start({ spanTotalsMinSpans: 100 });
+    const engine = await start({ spanTotalsMinSpans: 1 });
     await command(`ALTER TABLE spans DROP PROJECTION ${SPAN_TOTALS_PROJECTION}`);
-    await ingest(engine, randomSpans(80, 400));
-    const approximate = async (projectId: string, e = engine) => (await e.aggregateSpans({ projectId, ...RANGES[0] })).percentiles === 'approximate';
-    expect(await approximate('p1')).toBe(false);
+    // A busy day: many spans, few operations and durations, so the totals are far fewer rows.
+    const busy = (seed: number, day: number) => Array.from({ length: 80_000 }, (_, i) => {
+      const time = at(day * DAY + Math.floor((i * DAY) / 80_000));
+      return {
+        time, startTime: time, endTime: time, durationMs: 100 + (i % 3), spanId: `b${seed}-${i}`, traceId: `bt${seed}-${i % 997}`,
+        projectId: 'p1', serviceName: 'api', operationName: `op ${i % 2}`,
+      } satisfies SpanRecord;
+    });
+    for (let day = 0; day < 3; day++) await ingest(engine, busy(day, day));
+    // Whether a read went to the totals (its percentiles are approximate either way: 80,000 spans a group).
+    const approximate = async (range: Range, e = engine) => {
+      const inner = e as unknown as { runQuery(args: { query: string }, ...rest: unknown[]): Promise<unknown> };
+      const original = inner.runQuery;
+      let used = false;
+      inner.runQuery = (args, ...rest) => {
+        used ||= args.query.includes('sum(t_n)');
+        return original.call(e, args, ...rest);
+      };
+      try {
+        await e.aggregateSpans({ projectId: 'p1', ...range });
+        return used;
+      } finally {
+        inner.runQuery = original;
+      }
+    };
+    const wholeDays = { from: at(0), to: at(3 * DAY - 1) };
+    const cut = { from: at(DAY + 2 * HOUR + 1), to: at(3 * DAY - HOUR) };
+    expect(await approximate(wholeDays)).toBe(false); // no totals yet
     await refreshed({ refresh: () => engine.refreshSpanTotals() });
-    expect(await approximate('p1')).toBe(true);
-    expect(await approximate('p1', await start({ spanTotalsMinSpans: undefined }))).toBe(false);
+    const fresh = await start({ spanTotalsMinSpans: 1 }); // the first engine keeps its choice for a minute
+    expect(await approximate(wholeDays, fresh)).toBe(true);
+    expect(await approximate(cut, fresh)).toBe(false); // both ends cut their day: the totals would only add
+    expect(await approximate(wholeDays, await start({ spanTotalsMinSpans: undefined }))).toBe(false); // a small install
+    expect(warn).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('the reads of one page agree, and a server that cannot plan reads the spans once', async () => {
+    const engine = await start({ spanTotalsMinSpans: 1 });
+    await ingest(engine, randomSpans(85, 300));
+    const plans: string[] = [];
+    const inner = engine as unknown as { runQuery(args: { query: string }, ...rest: unknown[]): Promise<unknown> };
+    const original = inner.runQuery.bind(engine);
+    inner.runQuery = (args, ...rest) => {
+      if (args.query.includes('EXPLAIN json')) plans.push(args.query);
+      return original(args, ...rest);
+    };
+    const range = RANGES[1];
+    await engine.aggregateSpans({ projectId: 'p1', ...range, groupBy: [{ field: 'service' }], bucketSeconds: 3600 });
+    await engine.getSpanHeatmap({ projectId: 'p1', ...range, bucketSeconds: 3600 });
+    await engine.getOperationStats({ projectId: 'p1', ...range });
+    expect(plans.length).toBe(2); // one decision, two plans
+    const readonly = await start({ spanTotalsMinSpans: 1 });
+    const queries: string[] = [];
+    const other = readonly as unknown as { runQuery(args: { query: string }, ...rest: unknown[]): Promise<unknown> };
+    const run = other.runQuery.bind(readonly);
+    other.runQuery = (args, ...rest) => {
+      queries.push(args.query);
+      return args.query.includes('EXPLAIN json') ? Promise.reject(new Error('Cannot execute query in readonly mode')) : run(args, ...rest);
+    };
+    expect((await readonly.aggregateSpans({ projectId: 'p1', ...range })).percentiles).toBe('exact');
+    expect((await readonly.aggregateSpans({ projectId: 'p1', ...range, groupBy: [{ field: 'kind' }] })).percentiles).toBe('exact');
+    expect(queries.filter((q) => q.includes('sum(t_n)'))).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('the group without a kind or status is found in parts with totals', async () => {
+    const totals = await start();
+    const spans = await start({ spanTotals: false });
+    await ingest(totals, randomSpans(88, 800));
+    const range = RANGES[0];
+    for (const read of [
+      (e: ClickHouseEngine) => e.aggregateSpans({ projectId: 'p1', ...range, groupBy: [{ field: 'kind' }], onlyGroups: [[null]], bucketSeconds: 3600 }),
+      (e: ClickHouseEngine) => e.aggregateSpans({ projectId: 'p1', ...range, groupBy: [{ field: 'service' }, { field: 'kind' }], onlyGroups: [['db', null]] }),
+      (e: ClickHouseEngine) => e.aggregateSpans({ projectId: 'p1', ...range, statusCode: 'UNSET', groupBy: [{ field: 'kind' }] }),
+      (e: ClickHouseEngine) => e.getSpanHeatmap({ projectId: 'p1', ...range, statusCode: ['UNSET'], bucketSeconds: 3600 }),
+    ]) {
+      const want = await read(spans);
+      expect(JSON.stringify(want)).toMatch(/"count":[1-9]/);
+      same(await read(totals), want, 'null group');
+    }
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it('a delete that keeps failing runs again without the totals of its partition', async () => {
+    const engine = await start();
+    await ingest(engine, randomSpans(89, 400));
+    await command('SYSTEM STOP MERGES spans');
+    await engine.deleteSpansByTimeRange({ projectId: 'p1', from: at(DAY), to: at(2 * DAY - 1) });
+    const [stuck] = await rows<{ id: string; command: string }>(`SELECT mutation_id AS id, command FROM system.mutations WHERE ${here} AND NOT is_done`);
+    expect(stuck.command).toMatch(/^DELETE IN PARTITION ID '20261031' WHERE /);
+    const log: string[] = [];
+    let age = 0;
+    let dies = false;
+    const totals = new SpanTotals({
+      command: async (query: string, params?: Record<string, unknown>) => {
+        if (dies && query.includes('CLEAR PROJECTION')) throw new Error('the process died');
+        await command(query, params);
+      },
+      rows: async <T>(query: string, params?: Record<string, unknown>) => {
+        const result = await rows<T>(query, params);
+        return query.includes('system.mutations') ? result.map((m) => ((m as { id: string }).id === stuck.id ? { ...m, reason: 'Memory limit exceeded', age } : m)) : result;
+      },
+    }, (m) => log.push(m));
+    expect(await totals.refresh()).toBe(true); // failing for a short while: left alone
+    expect(log.join()).toContain('holds up the deletes');
+    age = 3600;
+    dies = true; // right after the cancel
+    await expect(totals.refresh()).rejects.toThrow('the process died');
+    expect(log.join()).toContain('runs again without the hourly totals');
+    expect(await pending()).toBe(0);
+    await command('SYSTEM START MERGES spans');
+    const next = new SpanTotals(run, (m) => log.push(m));
+    await next.refresh();
+    const queued = await rows<{ c: string }>(`SELECT command AS c FROM system.mutations WHERE ${here} AND create_time >= now() - 60 ORDER BY create_time, mutation_id`);
+    expect(queued.map((m) => m.c)).toContain(stuck.command);
+    expect(queued.map((m) => m.c.slice(0, 16))).toContain('CLEAR PROJECTION');
+    await settled();
+    expect(await count("spans WHERE project_id = 'p1' AND time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBe(0);
+    expect(await count("spans WHERE time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBeGreaterThan(0);
+    expect(await bare()).toBeGreaterThan(0); // that partition reads its spans until it is built again
+    expect(await next.refresh()).toBe(true); // not at once: the delete runs first, and the build may be what failed
+    await refreshed({ refresh: () => next.refresh(Date.now() + DAY) });
+    await settled();
+    expect(await bare()).toBe(0);
+    await compare(await start({ spanTotals: false }), await start(), 'after the delete');
+  }, 60_000);
 
   it('a monthly table gets the totals with its move to daily partitions', async () => {
     await oldTable('toYYYYMM(time)');
