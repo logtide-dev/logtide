@@ -12,8 +12,8 @@
 // no COLLSCAN. A COLLSCAN means a pipeline lost its leading `$match` on
 // project and time; fix the pipeline, not the index set.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { MongoClient, type Db, type Document } from 'mongodb';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Collection, MongoClient, type Db, type Document } from 'mongodb';
 import { isConformanceRequired } from '../../conformance/index.js';
 import type { LogRecord, MetadataFilter, SpanKind, SpanRecord, StorageConfig, TraceQueryParams } from '../../core/types.js';
 import { MongoDBEngine } from './mongodb-engine.js';
@@ -364,5 +364,29 @@ describe('mongodb query plans', () => {
     expect((await engine!.querySpans(params)).spans.map((s) => s.spanId)).toEqual(['old-10', 'old-11', 'old-12']);
     const explain = await db().collection('spans').find(buildSpanFilter(params)).hint('idx_span_attributes').explain('executionStats');
     expect(explain.executionStats.totalDocsExamined).toBe(3);
+  });
+
+  it('a start on a collection with data does not wait for the attribute index', async () => {
+    const name = `${PLANS_DATABASE}_start`;
+    const own = raw!.db(name);
+    await own.dropDatabase();
+    const starting = new MongoDBEngine({ ...CONFIG, database: name });
+    try {
+      await own.collection('spans').insertOne({ project_id: PROJECT, time: new Date(BASE), span_id: 'old' });
+      await starting.connect();
+      const createIndex = vi.spyOn(Collection.prototype, 'createIndex').mockImplementation(function (this: Collection, _spec, options) {
+        // The build of this index never ends; the others are done at once.
+        return options?.name === 'idx_span_attributes' ? new Promise<string>(() => undefined) : Promise.resolve('');
+      });
+      try {
+        await starting.initialize();
+        expect(createIndex.mock.calls.some(([, options]) => options?.name === 'idx_span_attributes')).toBe(true);
+      } finally {
+        createIndex.mockRestore();
+      }
+    } finally {
+      await starting.disconnect();
+      await own.dropDatabase();
+    }
   });
 });
