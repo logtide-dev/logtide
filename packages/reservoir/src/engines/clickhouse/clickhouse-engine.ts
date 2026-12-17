@@ -595,7 +595,7 @@ export class ClickHouseEngine extends StorageEngine {
       });
     } catch { /* index may already exist */ }
 
-    // Instrumentation scope and sample weight (1.9.0): spans tables created before lack the columns.
+    // Instrumentation scope, sample weight and attribute index (1.9.0): spans tables created before lack them.
     for (const query of spansTableUpgrades('spans', 'keep')) await this.runCommand({ query });
 
     // Hourly totals (1.9.0). Their files have long names, up to 191 bytes, and
