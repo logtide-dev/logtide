@@ -69,11 +69,12 @@ async function hasTraces(projectId: string): Promise<boolean> {
       from: new Date(0),
       to: new Date(),
       limit: 1,
+      skipTotal: true,
     });
     return result.traces.length > 0;
   } catch (err) {
-    // The probe counts the traces of the project: only a project with very
-    // many of them reaches the time limit, one without any answers at once.
+    // A project with very many traces can still reach the time limit while
+    // the probe looks for one row; one without any answers at once.
     return err instanceof QueryTimeoutError;
   }
 }

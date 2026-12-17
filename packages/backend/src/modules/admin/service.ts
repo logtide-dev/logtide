@@ -2308,6 +2308,7 @@ export class AdminService {
                         from: since,
                         to: now,
                         limit: 100000,
+                        skipTotal: true,
                     });
 
                     // Bucket traces by hour
