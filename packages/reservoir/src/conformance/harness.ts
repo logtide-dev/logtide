@@ -42,6 +42,7 @@ import { describeSpanRankConformance } from './suites/span-rank.js';
 import { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
 import { describeTraceStatsConformance } from './suites/trace-stats.js';
 import { describeSpanWeightConformance } from './suites/span-weight.js';
+import { describeSpanTotalsConformance } from './suites/span-totals.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -83,6 +84,8 @@ export type ConformanceSubject = Pick<
   | 'getTraceStats'
   | 'getServiceHealthStats'
   | 'getServiceDependencies'
+  | 'refreshSpanTotals'
+  | 'deleteSpansByTimeRange'
   | 'listSessions'
   | 'hasSessions'
   | 'close'
@@ -306,5 +309,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanAttributeKeysConformance(ctx);
     describeTraceStatsConformance(ctx);
     describeSpanWeightConformance(ctx);
+    describeSpanTotalsConformance(ctx);
   });
 }

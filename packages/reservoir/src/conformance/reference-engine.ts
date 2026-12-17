@@ -137,6 +137,8 @@ import {
   type TraceQueryParams,
   type TraceQueryResult,
   type TraceRecord,
+  DeleteResult,
+  DeleteSpansByTimeRangeParams,
 } from '../core/types.js';
 
 const NAME = 'ReferenceEngine';
@@ -504,6 +506,22 @@ export class ReferenceEngine {
   private metrics: StoredMetricRecord[] = [];
   private traces = new Map<string, TraceRecord>();
   private nextId = 1;
+  private rankShift = 0;
+
+  /**
+   * The same engine over the same spans whose percentiles are read some ranks
+   * below (-1) or above (1) the exact one: the two ends between which an
+   * approximate percentile may lie.
+   */
+  shifted(direction: -1 | 1): ReferenceEngine {
+    return Object.assign(Object.create(this) as ReferenceEngine, { rankShift: direction });
+  }
+
+  private percentile(sorted: number[], fraction: number): number {
+    if (this.rankShift === 0 || sorted.length < 2) return percentileCont(sorted, fraction);
+    const shift = (this.rankShift * (1.5 + sorted.length / 100)) / (sorted.length - 1);
+    return percentileCont(sorted, Math.min(1, Math.max(0, fraction + shift)));
+  }
 
   async connect(): Promise<void> {}
 
@@ -806,9 +824,9 @@ export class ReferenceEngine {
         stored: g.spans.length,
         estimated,
         avgMs: sumMs / count,
-        p50Ms: percentileCont(sorted, 0.5),
-        p95Ms: percentileCont(sorted, 0.95),
-        p99Ms: percentileCont(sorted, 0.99),
+        p50Ms: this.percentile(sorted, 0.5),
+        p95Ms: this.percentile(sorted, 0.95),
+        p99Ms: this.percentile(sorted, 0.99),
         sumMs,
       };
     });
@@ -986,9 +1004,9 @@ export class ReferenceEngine {
           errorCount,
           stored: c.spans.length,
           avgMs: sumMs / count,
-          p50Ms: percentileCont(sorted, 0.5),
-          p95Ms: percentileCont(sorted, 0.95),
-          p99Ms: percentileCont(sorted, 0.99),
+          p50Ms: this.percentile(sorted, 0.5),
+          p95Ms: this.percentile(sorted, 0.95),
+          p99Ms: this.percentile(sorted, 0.99),
         },
       };
     });
@@ -1129,9 +1147,9 @@ export class ReferenceEngine {
         count,
         errorCount,
         avgMs: sumMs / count,
-        p50Ms: percentileCont(sorted, 0.5),
-        p95Ms: percentileCont(sorted, 0.95),
-        p99Ms: percentileCont(sorted, 0.99),
+        p50Ms: this.percentile(sorted, 0.5),
+        p95Ms: this.percentile(sorted, 0.95),
+        p99Ms: this.percentile(sorted, 0.99),
         ...(estimated ? { estimated } : {}),
       };
     });
@@ -1182,12 +1200,26 @@ export class ReferenceEngine {
           ...(g.service !== undefined ? { serviceName: g.service } : {}),
           spanCount: count,
           errorCount,
-          p50: percentileCont(sorted, 0.5),
-          p95: percentileCont(sorted, 0.95),
-          p99: percentileCont(sorted, 0.99),
+          p50: this.percentile(sorted, 0.5),
+          p95: this.percentile(sorted, 0.95),
+          p99: this.percentile(sorted, 0.99),
           ...(estimated ? { estimated } : {}),
         };
       });
+  }
+
+  async refreshSpanTotals(): Promise<boolean> {
+    return true;
+  }
+
+  async deleteSpansByTimeRange(params: DeleteSpansByTimeRangeParams): Promise<DeleteResult> {
+    const projects = [params.projectId].flat();
+    const services = params.serviceName === undefined ? null : [params.serviceName].flat();
+    const before = this.spans.length;
+    this.spans = this.spans.filter(
+      (s) => !(projects.includes(s.projectId) && s.time >= params.from && s.time <= params.to && (!services || services.includes(s.serviceName))),
+    );
+    return { deleted: before - this.spans.length };
   }
 
   /** Spans of the project starting inside `[from, to]` (each end optional). */
@@ -1205,7 +1237,7 @@ export class ReferenceEngine {
         totalCalls: count,
         totalErrors: errorCount,
         avgLatencyMs: sumMs / count,
-        p95LatencyMs: percentileCont(spans.map((s) => s.durationMs).sort((a, b) => a - b), 0.95),
+        p95LatencyMs: this.percentile(spans.map((s) => s.durationMs).sort((a, b) => a - b), 0.95),
         ...(estimated ? { estimated } : {}),
       };
     });
