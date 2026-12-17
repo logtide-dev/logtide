@@ -47,7 +47,16 @@ export interface TotalsPlan {
   raw: HourSpan[];
   /** The rows behind `hours`. */
   ids: string[];
+  /** The token each project and hour behind `hours` had, by `${hour}|${project}`; `base` when untouched. */
+  tokens: Map<string, string>;
+  base: string;
+  projectIds: string[];
+  /** Whether the reads used the details: then every row behind `ids` must still be there. */
+  details: boolean;
 }
+
+/** Columns for the check after a read (TracesByHour.usable), and whether it passed. */
+export interface AfterCheck { columns: string; params: Record<string, unknown>; passed: (row: Record<string, unknown>) => boolean }
 type Run = (native: NativeQuery, op: string) => Promise<Record<string, unknown>[]>;
 
 /** Whether the totals know every filter of the read. */
@@ -217,6 +226,8 @@ const MAX_SPANS = 48;
 /** Rows a plan may look at, and ids it may pass on: parameters travel in the URL. */
 const MAX_PLAN_ROWS = 50_000;
 const MAX_IDS = 3_000;
+/** Pairs of project and hour counted again in one statement. */
+const MAX_PAIRS = 2_000;
 
 /** Joins ascending hours into spans. */
 function spansOf(hours: number[]): HourSpan[] {
@@ -237,6 +248,7 @@ export class TraceTotals {
   private present = false;
   private notBefore = 0;
   private chunk = 24;
+  private seenFloors = new Map<string, number>();
 
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner, options: TraceTotalsOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
@@ -324,19 +336,30 @@ export class TraceTotals {
     // The last hour is whole when the range ends with it.
     if (next <= traceHour(range.to.getTime())) raw.push([next, traceHour(range.to.getTime())]);
     const used = [...hours.keys()].flatMap((h) => ids.get(h)!);
-    return details && used.length > MAX_IDS ? null : { floor: state.floor, hours, raw, ids: used };
+    const tokens = new Map([...hours.keys()].flatMap((h) => pids.map((p) => [key({ p, h }), String(touched.get(key({ p, h })) ?? untouched)] as [string, string])));
+    return details && used.length > MAX_IDS ? null : { floor: state.floor, hours, raw, ids: used, tokens, base: String(untouched), projectIds: pids, details };
   }
 
-  /** Whether the rows behind the plan are all still there: a later count replaces them, and a read of the details would have missed some. */
-  async unchanged(plan: TotalsPlan, projectIds: string[]): Promise<boolean> {
-    if (plan.ids.length === 0) return true;
-    const queryParams: Record<string, unknown> = { p_pids: projectIds };
-    const [row] = await this.run.rows<{ n: string }>(
-      `SELECT uniqExact(id) AS n FROM ${HOURLY_TOTALS} WHERE project_id IN {p_pids:Array(String)}
-       AND hour >= {a:Int32} AND hour <= {b:Int32} AND toString(id) IN {ids:Array(String)}`,
-      { ...queryParams, a: Math.min(...plan.hours.keys()), b: Math.max(...plan.hours.keys()), ids: plan.ids },
-    );
-    return Number(row.n) === plan.ids.length;
+  /**
+   * The check after a read of the plan, as columns of the state query that
+   * follows every read: no hour of the plan was touched meanwhile (a trace may
+   * have moved between it and the hours read from the traces), and, when the
+   * details were read, none of their rows was replaced.
+   */
+  after(plan: TotalsPlan): AfterCheck {
+    const hours = [...plan.hours.keys()];
+    const params = { t_pids: plan.projectIds, t_a: Math.min(...hours), t_b: Math.max(...hours), t_ids: plan.details ? plan.ids : [], t_base: plan.base };
+    const mine = 'project_id IN {t_pids:Array(String)} AND hour >= {t_a:Int32} AND hour <= {t_b:Int32}';
+    return {
+      columns:
+        `(SELECT groupArray((toString(hour), project_id, toString(toUInt64({t_base:String}) + touch))) FROM (SELECT project_id, hour, sum(token) AS touch FROM ${HOURLY_TOUCHED} WHERE ${mine} GROUP BY project_id, hour)) AS t_touched,` +
+        ` (SELECT uniqExact(id) FROM ${HOURLY_TOTALS} WHERE ${mine} AND toString(id) IN {t_ids:Array(String)}) AS t_left`,
+      params,
+      passed: (row) => {
+        const now = new Map((row.t_touched as [string, string, string][]).map(([h, p, token]) => [`${h}|${p}`, token]));
+        return [...plan.tokens].every(([k, token]) => (now.get(k) ?? plan.base) === token) && Number(row.t_left) === params.t_ids.length;
+      },
+    };
   }
 
   // --------------------------------------------------------------------------
@@ -370,6 +393,7 @@ export class TraceTotals {
       for (const table of [HOURLY_TOTALS, HOURLY_TOUCHED]) if (!(await this.exist())) await this.long.command(`CREATE TABLE IF NOT EXISTS ${table} ${TABLES[table]}`);
       const before = await this.moment();
       if (before.id === '' || before.pending) return;
+      await this.cleanUp(before.floors);
       const [clock] = await this.long.rows<{ closed: string; busy: number }>(
         `SELECT intDiv(toUnixTimestamp64Milli(now64(3)) - {close:Int64}, ${HOUR_MS}) - 1 AS closed,
            (SELECT max(value) FROM ${HOURLY_STATE} WHERE step = 'keeper') > toUnixTimestamp64Milli(now64(3)) AS busy`, { close: this.o.closeMs },
@@ -398,39 +422,41 @@ export class TraceTotals {
          WHERE token != now_token AND touched < now64(3) - toIntervalMillisecond({quiet:UInt32})
          ORDER BY h DESC LIMIT 5000`, { id: before.id, a: lowest, b: last, quiet: this.o.quietMs },
       );
-      const byProject = new Map<string, number[]>();
-      for (const { p, h } of stale) if (Number(h) >= (before.floors.get(p) ?? 0)) byProject.set(p, [...(byProject.get(p) ?? []), Number(h)]);
-      for (const [project, hours] of byProject) {
-        for (let i = 0; i < hours.length; i += MAX_SPANS) {
-          if (!goOn() || !(await this.count(spansOf(hours.slice(i, i + MAX_SPANS).sort((a, b) => a - b)), project))) return;
-        }
+      // All projects of a few hours in one statement: late partials touch the last hour of many projects at once.
+      const pairs = stale.map(({ p, h }) => ({ p, h: Number(h) })).filter(({ p, h }) => h >= (before.floors.get(p) ?? 0));
+      while (pairs.length > 0) {
+        const hours = [...new Set(pairs.map((x) => x.h))].slice(0, MAX_SPANS);
+        const batch = pairs.filter((x) => hours.includes(x.h)).slice(0, MAX_PAIRS);
+        for (const x of batch) pairs.splice(pairs.indexOf(x), 1);
+        if (!goOn() || !(await this.count(spansOf([...new Set(batch.map((x) => x.h))].sort((a, b) => a - b)), batch))) return;
       }
     } finally {
       this.notBefore = Date.now() + Math.max(this.o.keepMs, this.o.rest * (Date.now() - started));
     }
   }
 
-  /** Counts hours of every project for the first time, or of one again. False when something got in the way. */
-  private async count(spans: HourSpan[], project: string | null): Promise<boolean> {
+  /** Counts hours of every project for the first time, or some projects and hours again. False when something got in the way. */
+  private async count(spans: HourSpan[], pairs: { p: string; h: number }[] | null): Promise<boolean> {
     const before = await this.moment();
     if (before.id === '' || before.pending) return false;
     await this.long.command(
       `INSERT INTO ${HOURLY_STATE} (step, name, value) SELECT 'keeper', '', toUnixTimestamp64Milli(now64(3)) + {ms:Int64}`, { ms: this.o.keepMs },
     );
-    const hours = spans.flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, i) => a + i));
-    const floor = project === null ? Math.max(0, ...before.floors.values()) : Math.max(before.floors.get('*') ?? 0, before.floors.get(project) ?? 0);
+    const projects = pairs ? [...new Set(pairs.map((x) => x.p))] : null;
+    const floor = Math.max(before.floors.get('*') ?? 0, ...(projects ?? [...before.floors.keys()]).map((p) => before.floors.get(p) ?? 0));
     const params: Record<string, unknown> = {
-      build: before.id, run: randomUUID(), quiet: this.o.quietMs, most: MAX_DETAILS, ...(project === null ? {} : { p_pids: [project], zero: hours }),
+      build: before.id, run: randomUUID(), quiet: this.o.quietMs, most: MAX_DETAILS,
+      ...(pairs ? { p_pids: projects, zp: pairs.map((x) => x.p), zh: pairs.map((x) => x.h) } : {}),
     };
     const started = Date.now();
-    await this.long.command(buildTotalsSql(spans, project !== null, params, floor), params);
+    await this.long.command(buildTotalsSql(spans, pairs !== null, params, floor), params);
     const took = Date.now() - started;
-    if (project === null) this.chunk = Math.max(1, Math.min(24 * 31, took < 1_000 ? this.chunk * 2 : took > 5_000 ? Math.floor(this.chunk / 2) : this.chunk));
+    if (pairs === null) this.chunk = Math.max(1, Math.min(24 * 31, took < 1_000 ? this.chunk * 2 : took > 5_000 ? Math.floor(this.chunk / 2) : this.chunk));
 
     const after = await this.moment();
     const floors = [...after.floors].filter(([name, value]) => value !== (before.floors.get(name) ?? 0));
     if (after.id === before.id && !after.pending && after.mutation === before.mutation && floors.length === 0) {
-      if (project === null) {
+      if (pairs === null) {
         await this.long.command(
           `INSERT INTO ${HOURLY_STATE} (step, name, value, slot) SELECT 'totals', {id:String}, 1, arrayJoin(range({a:UInt32}, {b:UInt32}))`,
           { id: before.id, a: spans[0][0], b: spans[0][1] + 1 },
@@ -439,9 +465,30 @@ export class TraceTotals {
       return true;
     }
     // A delete ran meanwhile: these may hold what it took, and it may have emptied the table before they came.
-    if (project !== null) await this.long.command(TOUCH_HOURS_SQL, { p: project, hours });
+    for (const p of projects ?? []) await this.long.command(TOUCH_HOURS_SQL, { p, hours: pairs!.filter((x) => x.p === p).map((x) => x.h) });
     for (const [name, value] of floors) await this.removeBelow(name, value);
     return false;
+  }
+
+  /**
+   * Removes what a count left below a floor that moved since this process last
+   * looked (all floors at its first run): a count that overlapped a delete and
+   * died before its own cleanup leaves it, with the names of a purged project.
+   */
+  private async cleanUp(floors: Map<string, number>): Promise<void> {
+    const moved = [...floors].filter(([name, value]) => this.seenFloors.get(name) !== value);
+    for (let i = 0; i < moved.length; i += 1_000) {
+      const part = moved.slice(i, i + 1_000);
+      const names = part.map(([name]) => name);
+      const left = await this.long.rows<{ p: string }>(
+        `SELECT DISTINCT project_id AS p FROM (SELECT project_id, hour FROM ${HOURLY_TOTALS} UNION ALL SELECT project_id, hour FROM ${HOURLY_TOUCHED})
+         WHERE ${names.includes('*') ? '1' : 'project_id IN {names:Array(String)}'}
+           AND hour < greatest(transform('*', {names:Array(String)}, {values:Array(Int64)}, toInt64(0)), transform(project_id, {names:Array(String)}, {values:Array(Int64)}, toInt64(0)))`,
+        { names, values: part.map(([, value]) => value) },
+      );
+      for (const { p } of left) await this.removeBelow(p, Math.max(floors.get('*') ?? 0, floors.get(p) ?? 0));
+    }
+    this.seenFloors = new Map(floors);
   }
 
   /** Removes the totals of hours that a delete reached; '*' stands for every project. */
@@ -456,8 +503,10 @@ export class TraceTotals {
   }
 
   /**
-   * The nightly check: compares every total that counts with `traces`, and touches the
-   * hours that differ. Also removes what a process that died during a count or
+   * The nightly check: compares with `traces` every total that counts, and
+   * every counted hour that reads as empty for a project (no row, no touch),
+   * and touches the hours that differ. A total that is stale (touched since)
+   * is not compared: it is counted again anyway. Also removes what a process that died during a count or
    * a delete left behind.
    */
   async verify(build: string, from: Date, to: Date, floors: Map<string, number>, signal: AbortSignal): Promise<number> {
@@ -477,10 +526,14 @@ export class TraceTotals {
              LEFT JOIN (SELECT project_id, hour, sum(token) AS touch FROM ${HOURLY_TOUCHED} WHERE ${hours} GROUP BY project_id, hour) AS t USING (project_id, hour)
              WHERE token = sipHash64({build:String}) + touch
          ) GROUP BY project_id, h
-         HAVING min(side) = -1 AND (sum(n) != 0 OR sum(e) != 0 OR sum(s) != 0 OR sum(ms) != 0)
+         HAVING (sum(n) != 0 OR sum(e) != 0 OR sum(s) != 0 OR sum(ms) != 0) AND (min(side) = -1 OR (
+           h IN (SELECT slot FROM ${HOURLY_STATE} WHERE step = 'totals' AND name = {build:String})
+           AND (project_id, h) NOT IN (SELECT project_id, hour FROM ${HOURLY_TOUCHED} WHERE ${hours})
+           AND (project_id, h) NOT IN (SELECT project_id, hour FROM ${HOURLY_TOTALS} WHERE ${hours})
+           AND h >= greatest({fs:Int64}, transform(project_id, {fn:Array(String)}, {fv:Array(Int64)}, toInt64(0)))))
          LIMIT 10000
        ) GROUP BY p SETTINGS max_threads = 2`,
-      { ...params, build, from: toDateTime64(from), to: toDateTime64(to) }, signal,
+      { ...params, build, from: toDateTime64(from), to: toDateTime64(to), fn: [...floors.keys()], fv: [...floors.values()], fs: floors.get('*') ?? 0 }, signal,
     );
     for (const { p, hours: differing } of wrong) await this.long.command(TOUCH_HOURS_SQL, { p, hours: differing }, signal);
     return wrong.reduce((total, w) => total + w.hours.length, 0);

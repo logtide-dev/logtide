@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import { QueryTimeoutError } from '../../core/errors.js';
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
-import { TraceTotals, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
+import { TraceTotals, type AfterCheck, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
 import {
   HASH_SQL, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, OBSOLETE,
   recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
@@ -76,7 +76,7 @@ export interface TracesByHourOptions {
 
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 1_000, rowShare: 0.5, totalsFrom: 200_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  readWaitMs: 1_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 200, rest: 0 } };
@@ -171,21 +171,23 @@ export class TracesByHour {
     byTotals?: { details: boolean; read: (plan: TotalsPlan) => Promise<T | undefined> },
   ): Promise<T> {
     try {
-      const state = await this.usable(range);
+      // The state and the size in one statement, and the state again after the read.
+      const sized = this.o.rowShare === Infinity ? undefined : this.estimateColumns(range);
+      const first = await this.usable(range, sized);
+      const state = first?.state ?? null;
       // Emptied, deleted from or found incomplete meanwhile: do not trust the result.
-      const holds = async () => {
-        const after = await this.usable(range);
-        return after?.id === state?.id && after?.floor === state?.floor;
+      const holds = async (check?: AfterCheck) => {
+        const after = await this.usable(range, check);
+        return after?.state.id === state?.id && after?.state.floor === state?.floor && (!check || check.passed(after!.extra));
       };
-      const size = state ? await this.estimate(range) : null;
+      const size = first ? this.size(first.extra) : null;
       const totals = byTotals && range.projectIds && this.totals?.spansHours(range) && size && size.whole >= this.o.totalsFrom ? this.totals : null;
       const byHour = size !== null && this.narrows(size);
       if (state && (byHour || totals) && (await this.settled())) {
         const plan = (await totals?.plan(range, range.projectIds!, state, byTotals!.details)) ?? null;
-        if (plan && (byHour || plan.raw.length === 0 || this.narrows(await this.estimate(range, plan.raw)))) {
+        if (plan && (byHour || this.fewRaw(range, plan.raw) || this.narrows(await this.estimate(range, plan.raw)))) {
           const result = await byTotals!.read(plan);
-          const complete = result !== undefined && (!byTotals!.details || (await totals!.unchanged(plan, range.projectIds!)));
-          if (complete && (await holds())) return result;
+          if (result !== undefined && (await holds(totals!.after(plan)))) return result;
         }
         if (byHour) {
           const result = await query(state.floor);
@@ -207,10 +209,10 @@ export class TracesByHour {
   async readWindow<T>(range: Range, query: () => Promise<T>): Promise<T | undefined> {
     try {
       // The same build before and after, and no delete reached the range: the tables were complete all the time.
-      const before = this.seenBuild ?? (await this.usable(range))?.id ?? null;
+      const before = this.seenBuild ?? (await this.usable(range))?.state.id ?? null;
       const result = before === null ? undefined : await query();
       if (result === undefined) return undefined;
-      this.seenBuild = (await this.usable(range))?.id ?? null;
+      this.seenBuild = (await this.usable(range))?.state.id ?? null;
       return this.seenBuild === before ? result : undefined;
     } catch (err) {
       if (err instanceof QueryTimeoutError) throw err;
@@ -225,17 +227,19 @@ export class TracesByHour {
   }
 
   /** The build and the floor when every hour of the range is complete for the projects. Asked each time: any process may change it. */
-  private async usable({ from, to, projectIds }: Range): Promise<{ id: string; floor: number } | null> {
+  private async usable(
+    { from, to, projectIds }: Range, extra?: { columns: string; params: Record<string, unknown> },
+  ): Promise<{ state: { id: string; floor: number }; extra: Record<string, unknown> } | null> {
     const mine = projectIds ? 'name IN {pids:Array(String)}' : '1';
-    const [row] = await this.run.rows<{ id: string; first: string; floor: string; gaps: string }>(
+    const [row] = await this.run.rows<Record<string, unknown> & { id: string; first: string; floor: string; gaps: string }>(
       `SELECT anyIf(name, step = 'ready') AS id, anyIf(value, step = 'ready') AS first,
          maxIf(value, step = 'floor' AND (name = '*' OR ${mine})) AS floor,
-         countIf(step = 'gap' AND ${mine} AND value >= {a:Int32} AND value <= {b:Int32}) AS gaps
+         countIf(step = 'gap' AND ${mine} AND value >= {a:Int32} AND value <= {b:Int32}) AS gaps${extra ? `, ${extra.columns}` : ''}
        FROM ${HOURLY_STATE} WHERE step IN ('ready', 'floor', 'gap')`,
-      { pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()) },
+      { ...extra?.params, pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()) },
     );
     const [hour, floor] = [traceHour(from.getTime()), Number(row.floor)];
-    return row.id !== '' && hour >= Number(row.first) && hour >= floor && Number(row.gaps) === 0 ? { id: row.id, floor } : null;
+    return row.id !== '' && hour >= Number(row.first) && hour >= floor && Number(row.gaps) === 0 ? { state: { id: row.id, floor }, extra: row } : null;
   }
 
   /** Whether the range reads much less by hour than `traces` does, by the row counts of the two primary indexes. */
@@ -243,16 +247,30 @@ export class TracesByHour {
     return this.o.rowShare === Infinity || hourly < whole * this.o.rowShare;
   }
 
-  private async estimate({ from, to, projectIds }: Range, spans: HourSpan[] = [[traceHour(from.getTime()), traceHour(to.getTime())]]): Promise<Size> {
-    if (this.o.rowShare === Infinity) return { hourly: 0, whole: Infinity };
-    const project = projectIds ? 'project_id IN {pids:Array(String)}' : '1';
+  /** Columns of the estimate: rows of the spans in traces_hourly and of the projects in `traces`, from the primary indexes. */
+  private estimateColumns({ from, to, projectIds }: Range, spans: HourSpan[] = [[traceHour(from.getTime()), traceHour(to.getTime())]]) {
+    const project = projectIds ? 'project_id IN {e_pids:Array(String)}' : '1';
     const estimate = (table: string, where: string) => `(SELECT sum(rows) FROM (EXPLAIN ESTIMATE SELECT count() FROM ${table} WHERE ${where}))`;
-    const params: Record<string, unknown> = { pids: projectIds ?? [] };
+    const params: Record<string, unknown> = { e_pids: projectIds ?? [] };
     const hours = inHoursSql('hour', spans, params);
-    const [row] = await this.run.rows<{ hourly: string | number; whole: string | number }>(
-      `SELECT ${estimate(HOURLY, `${project} AND ${hours}`)} AS hourly, ${estimate('traces', project)} AS whole`, params,
-    );
-    return { hourly: Number(row.hourly), whole: Number(row.whole) };
+    return { columns: `${estimate(HOURLY, `${project} AND ${hours}`)} AS e_hourly, ${estimate('traces', project)} AS e_whole`, params };
+  }
+
+  private size(row: Record<string, unknown>): Size {
+    return this.o.rowShare === Infinity ? { hourly: 0, whole: Infinity } : { hourly: Number(row.e_hourly), whole: Number(row.e_whole) };
+  }
+
+  private async estimate(range: Range, spans?: HourSpan[]): Promise<Size> {
+    if (this.o.rowShare === Infinity) return { hourly: 0, whole: Infinity };
+    const { columns, params } = this.estimateColumns(range, spans);
+    const [row] = await this.run.rows<Record<string, unknown>>(`SELECT ${columns}`, params);
+    return this.size(row);
+  }
+
+  /** Whether the hours left to read are few enough to need no estimate: the first and last of a long range. */
+  private fewRaw({ from, to }: Range, raw: HourSpan[]): boolean {
+    const hours = raw.reduce((total, [a, b]) => total + b - a + 1, 0);
+    return hours <= Math.max(3, (to.getTime() - from.getTime()) / HOUR_MS / 10);
   }
 
   /** False when settle() takes too long. */
@@ -356,7 +374,7 @@ export class TracesByHour {
     try {
       await this.settle();
       await this.audit(Number(ready.value));
-      if (this.o.build) await this.totals?.keep(Number(ready.value), () => this.stopped);
+      if (this.o.build && !this.stopped) await this.totals?.keep(Number(ready.value), () => this.stopped);
     } catch (err) {
       if (!(err instanceof BacklogError)) throw err;
       this.log(`${err.message}; the trace summaries by hour start again`);
@@ -598,7 +616,7 @@ export class TracesByHour {
     const now = Date.now();
     const floor = traceHour(Math.min(to.getTime(), now)) + 1;
     const touchCut = async () => {
-      if (await this.exists(HOURLY_TOUCHED)) await this.long.command(touchCutSql(project), { pids: params.pids, f: floor });
+      if (await this.exists(HOURLY_TOUCHED)) await this.long.command(touchCutSql(project, ended), { ...params, f: floor });
     };
     if (await this.exists(HOURLY_STATE)) {
       await this.mark('floor', projectIds ?? ['*'], floor);

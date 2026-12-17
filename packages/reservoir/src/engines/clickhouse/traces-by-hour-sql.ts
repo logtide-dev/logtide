@@ -81,14 +81,22 @@ export const OBSOLETE = [
   'traces_by_hour', 'trace_hours', 'traces_arrived', 'traces_split',
 ];
 
-/** Records every hour of the traces that `source` selects (project_id, trace_id) and that have several. */
+/**
+ * Records every hour of the traces that `source` selects (project_id, trace_id)
+ * and that have several. The first hour may be older than the keys: the
+ * nightly retention removes the keys of the hours it reached, while `traces`
+ * may still hold the trace merged with its first partial. The split rows
+ * already stored remember it.
+ */
 export const recordSplitsSql = (source: string): string =>
   `INSERT INTO ${HOURLY_SPLIT} (project_id, hour, trace_id, first_hour)
-   SELECT project_id, arrayJoin(hours), trace_id, arrayMin(hours)
+   SELECT project_id, arrayJoin(hours), trace_id, first
    FROM (SELECT DISTINCT project_id, trace_id, ${HASH_SQL} AS h FROM (${source})) AS arrived
    INNER JOIN (
-     SELECT key_hash AS h, groupUniqArray(hour) AS hours FROM ${HOURLY_KEYS}
-     WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})) GROUP BY h HAVING length(hours) > 1
+     SELECT h, groupUniqArray(hour) AS hours, min(f) AS first FROM (
+       SELECT key_hash AS h, hour, hour AS f FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source}))
+       UNION ALL SELECT ${HASH_SQL} AS h, hour, first_hour AS f FROM ${HOURLY_SPLIT} WHERE trace_id IN (SELECT trace_id FROM (${source}))
+     ) GROUP BY h HAVING length(hours) > 1
    ) AS known USING (h) SETTINGS max_threads = 2`;
 
 /** The hour up to which a delete reached a project: FLOOR_SQL, in a SELECT that begins WITH FLOORS_SQL. */
@@ -106,7 +114,9 @@ const TOUCH_SQL = `INSERT INTO ${HOURLY_TOUCHED} (project_id, hour, token, last)
  * is the hour it starts in, and every hour in which it was not yet known to be
  * split from an earlier start: there it may have been counted. A trace that
  * goes on for days so touches one hour with each flush and not all of its
- * hours. After a delete it starts in its first hour that the delete left.
+ * hours. After a delete it starts in its first hour that the delete left;
+ * of a trace that a delete cut, every hour is touched, since which of its
+ * partials are left depends on what `traces` had merged.
  * `all` takes every hour of the traces.
  */
 export const touchArrivedSql = (source: string, all = false): string =>
@@ -123,13 +133,19 @@ export const touchArrivedSql = (source: string, all = false): string =>
        SELECT project_id, hour AS h, trace_id, min(first_hour) AS before, 1 AS was_split FROM ${HOURLY_SPLIT}
        WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, h, trace_id
      ) AS s USING (project_id, h, trace_id)
-     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : 'h = arrayMin(live) OR was_split = 0 OR before > first'})
+     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : `h = arrayMin(live) OR was_split = 0 OR before > first OR least(first, if(was_split = 1, before, first)) < ${FLOOR_SQL}`})
    ) SETTINGS max_threads = 2`;
 
-/** Touches the hours in which traces that started before {f:Int32} may start once a delete took their first partials. */
-export const touchCutSql = (project: string): string =>
+/**
+ * Touches the hours in which traces that started before {f:Int32} may start
+ * once a delete took their first partials, and the hours at or above it of
+ * partials that the delete takes by their end (`ended`): those end before they
+ * start.
+ */
+export const touchCutSql = (project: string, ended: string): string =>
   `${TOUCH_SQL} FROM (SELECT DISTINCT p, h FROM (
-     SELECT project_id AS p, min(hour) AS h FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {f:Int32} GROUP BY project_id, trace_id HAVING min(first_hour) < {f:Int32}))`;
+     SELECT project_id AS p, min(hour) AS h FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {f:Int32} GROUP BY project_id, trace_id HAVING min(first_hour) < {f:Int32}
+     UNION ALL SELECT project_id, hour FROM ${HOURLY} WHERE ${project} AND hour >= {f:Int32} AND ${ended}))`;
 
 /** Touches hours of one project. */
 export const TOUCH_HOURS_SQL = `${TOUCH_SQL} FROM (SELECT {p:String} AS p, arrayJoin({hours:Array(Int32)}) AS h)`;
@@ -150,8 +166,9 @@ export function inHoursSql(column: string, spans: HourSpan[], queryParams: Recor
  * Writes the totals of the hours in `spans` that rest: an hour touched less
  * than {quiet} ago may still lack the rows of that arrival, and is left out.
  * So are the hours that a delete reached: nobody reads them, and a project may
- * be purged twice in one hour. Of every project, or of p_pids for which the {zero} hours get a row even if
- * nothing starts in them any more.
+ * be purged twice in one hour. Of every project, or of the pairs of project
+ * {zp} and hour {zh} only, which get a row even if nothing starts in them any
+ * more (p_pids are their projects).
  */
 export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams: Record<string, unknown>, floor: number): string {
   const range = { from: new Date(spans[0][0] * HOUR_MS), to: new Date((spans[spans.length - 1][1] + 1) * HOUR_MS - 1) };
@@ -168,10 +185,11 @@ export function buildTotalsSql(spans: HourSpan[], projects: boolean, queryParams
     `SELECT project_id, ${HOUR_SQL} AS hour, toString(service_name) AS service, ifNull(root_service_name, '') AS root_service,` +
     " ifNull(root_operation_name, '') AS root_operation, error AS e, count() AS n, sum(span_count) AS s, sum(duration_ms) AS ms, max(duration_ms) AS ms_max" +
     ` FROM ${source} GROUP BY project_id, hour, service, root_service, root_operation, e` +
-    (projects ? " UNION ALL SELECT arrayJoin({p_pids:Array(String)}), arrayJoin({zero:Array(Int32)}), '', '', '', 0, 0, 0, 0, 0" : '') +
+    (projects ? " UNION ALL SELECT z.1, z.2, '', '', '', 0, 0, 0, 0, 0 FROM (SELECT arrayJoin(arrayZip({zp:Array(String)}, {zh:Array(Int32)})) AS z)" : '') +
     `) GROUP BY project_id, hour) AS counted LEFT JOIN (SELECT project_id, hour, sum(token) AS touch, max(last) AS touched FROM ${HOURLY_TOUCHED}` +
     ` WHERE ${inHoursSql('hour', spans, queryParams)} GROUP BY project_id, hour) AS t USING (project_id, hour)` +
-    ` WHERE touched < now64(3) - toIntervalMillisecond({quiet:UInt32}) AND hour >= ${FLOOR_SQL} SETTINGS max_threads = 2`
+    ` WHERE touched < now64(3) - toIntervalMillisecond({quiet:UInt32}) AND hour >= ${FLOOR_SQL}` +
+    (projects ? ' AND has(arrayZip({zp:Array(String)}, {zh:Array(Int32)}), (project_id, hour))' : '') + ' SETTINGS max_threads = 2'
   );
 }
 /** Most groups of service, root and error kept per project and hour. */
@@ -232,11 +250,15 @@ export function tracesOfWindowSql(range: { from: Date; to: Date }, queryParams: 
   const inWindow = `${project} AND hour >= {p_from_hour:Int32} AND hour <= {p_to_hour:Int32} AND ${started}`;
   const split =
     `SELECT key_hash FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} FROM ${HOURLY} WHERE ${inWindow})` +
-    ' GROUP BY key_hash HAVING uniqExact(hour) > 1 OR min(hour) < {p_from_hour:Int32}';
+    ' GROUP BY key_hash HAVING uniqExact(hour) > 1 OR min(hour) < {p_from_hour:Int32}' +
+    // The nightly retention removes the keys of the hours it reached; the split rows still know such a trace started earlier.
+    ` UNION ALL SELECT ${HASH_SQL} FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {p_from_hour:Int32} AND hour <= {p_to_hour:Int32} AND first_hour < {p_from_hour:Int32}`;
   return (
     `(SELECT ${SUMMARY.map((n) => `t_${n} AS ${n}`).join(', ')}, ${DURATION_SQL} FROM (` +
     `SELECT ${SUMMARY.map((n) => `${n} AS t_${n}`).join(', ')} FROM ${HOURLY} FINAL WHERE ${inWindow} AND ${HASH_SQL} NOT IN (${split})` +
     ` UNION ALL SELECT ${SUMMARY.join(', ')} FROM traces FINAL WHERE ${project} AND ${started} AND (project_id, trace_id) IN` +
-    ` (SELECT project_id, trace_id FROM ${HOURLY} WHERE ${inWindow} AND ${HASH_SQL} IN (${split}))))`
+    ` (SELECT project_id, trace_id FROM ${HOURLY} WHERE ${inWindow} AND ${HASH_SQL} IN (${split})))` +
+    // A trace that became split a moment ago may come from both halves; once is right.
+    ' LIMIT 1 BY project_id, trace_id)'
   );
 }
