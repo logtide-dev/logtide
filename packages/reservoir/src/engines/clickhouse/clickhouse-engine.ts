@@ -61,6 +61,7 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   TraceFacetParams,
   TraceFacets,
   TraceVolumeParams,
@@ -1566,13 +1567,26 @@ export class ClickHouseEngine extends StorageEngine {
     return rows.map(mapClickHouseRowToSpanRecord);
   }
 
-  /** Count then page, each under the analytics time limit (runNativeTimed). */
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  /**
+   * Count then page, each under the analytics time limit (runNativeTimed).
+   * With skipTotal only the page runs, one row over the limit to know
+   * whether another page exists.
+   */
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     const start = Date.now();
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
     const { total, rows } = await this.readTraces(params, (floor) => this.traceListRows(params, limit, offset, floor));
+    if (total === undefined) {
+      return {
+        traces: rows.slice(0, limit).map(mapClickHouseRowToTraceRecord),
+        hasMore: rows.length > limit,
+        limit,
+        offset,
+        executionTimeMs: Date.now() - start,
+      };
+    }
     return {
       traces: rows.map(mapClickHouseRowToTraceRecord),
       total,
@@ -1585,23 +1599,26 @@ export class ClickHouseEngine extends StorageEngine {
 
   private async traceListRows(
     params: TraceQueryParams, limit: number, offset: number, floor: number | null,
-  ): Promise<{ total: number; rows: Record<string, unknown>[] }> {
+  ): Promise<{ total: number | undefined; rows: Record<string, unknown>[] }> {
     const queryParams: Record<string, unknown> = {};
     const source = traceSourceSql(params, queryParams, floor);
     const where = `WHERE ${buildTraceConditions(params, queryParams).join(' AND ')}`;
 
     // The source merges the partial summaries before WHERE runs; duration_ms
     // is computed from the merged window (an ALIAS in traces, not part of *).
-    const [count] = await this.runNativeTimed(
-      { query: `SELECT count() AS count FROM ${source} ${where}`, parameters: [queryParams] },
-      'trace-count',
-    );
-    const total = Number(count?.count ?? 0);
+    let total: number | undefined;
+    if (!params.skipTotal) {
+      const [count] = await this.runNativeTimed(
+        { query: `SELECT count() AS count FROM ${source} ${where}`, parameters: [queryParams] },
+        'trace-count',
+      );
+      total = Number(count?.count ?? 0);
+    }
 
     const rows = await this.runNativeTimed(
       {
         query: `SELECT ${TRACE_COLUMNS} FROM ${source} ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}`,
-        parameters: [{ ...queryParams, p_limit: limit, p_offset: offset }],
+        parameters: [{ ...queryParams, p_limit: params.skipTotal ? limit + 1 : limit, p_offset: offset }],
       },
       'trace-page',
     );

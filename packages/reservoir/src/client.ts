@@ -31,6 +31,7 @@ import type {
   TraceVolumeBucket,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -340,7 +341,10 @@ export class Reservoir implements IReservoir {
     return this.engine.getSpansByTraceId(traceId, projectId, opts);
   }
 
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     this.ensureInitialized();
     return this.engine.queryTraces(normalizeTraceQueryParams(params));
   }

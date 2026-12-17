@@ -45,6 +45,7 @@ import type {
   TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -242,7 +243,7 @@ export abstract class StorageEngine {
   abstract getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
 
   /** Query traces with filters and pagination */
-  abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
+  abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
 
   /** Get a single trace by ID */
   abstract getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
