@@ -40,7 +40,7 @@ import type {
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
-import { tracesOfRangeSql } from './traces-by-hour.js';
+import { tracesOfRangeSql } from './traces-by-hour-sql.js';
 
 const RESOURCE_PREFIX = 'resource.';
 
@@ -575,7 +575,7 @@ interface TraceOwnFilters {
  * is active; `rootServiceName` is the root service (own service while the
  * root is unknown) and `operationExact` the root operation of the summary.
  */
-function traceConditionParts(params: TraceQueryParams, queryParams: Record<string, unknown>): { common: string[]; own: TraceOwnFilters } {
+export function traceConditionParts(params: TraceQueryParams, queryParams: Record<string, unknown>): { common: string[]; own: TraceOwnFilters } {
   const common: string[] = ['start_time >= {p_from:DateTime64(3)}', 'start_time <= {p_to:DateTime64(3)}'];
   const own: TraceOwnFilters = { services: [], operations: [], status: [] };
   queryParams.p_from = toDateTime64(params.from);
@@ -676,11 +676,16 @@ export function traceStatsSql(params: TraceStatsParams, floor: number | null = n
  * names are left out; per facet count desc, then value (String compares
  * bytes), at most `limit` rows. The limit applies to the status too, which
  * has two rows, so at least 2 are asked for: the caller cuts the lists.
+ * `counted` selects from rows that stand for `stands_for` traces each instead, given
+ * the filters that every facet applies.
  */
-export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number, floor: number | null = null): NativeQuery {
+export function traceFacetsOneReadSql(
+  params: TraceFacetParams, limit: number, floor: number | null = null, counted?: (queryParams: Record<string, unknown>, common: string) => string,
+): NativeQuery {
   const queryParams: Record<string, unknown> = {};
-  const source = traceSourceSql(params, queryParams, floor);
   const { common, own } = traceConditionParts(params, queryParams);
+  const where = common.join(' AND ');
+  const from = counted ? counted(queryParams, where) : `${traceSourceSql(params, queryParams, floor)} WHERE ${where}`;
   const all = (...predicates: string[]): string => (predicates.length > 0 ? predicates.join(' AND ') : '1');
   const status = all(...own.services, ...own.operations);
   const services = all(...own.operations, ...own.status);
@@ -689,8 +694,8 @@ export function traceFacetsOneReadSql(params: TraceFacetParams, limit: number, f
   return {
     query:
       `SELECT arrayJoin([('s', toString(error)), ('v', ${TRACE_ROOT_SERVICE_SQL}), ('o', ifNull(root_operation_name, ''))]) AS kv,` +
-      ` kv.1 AS facet, kv.2 AS value, countIf(multiIf(kv.1 = 's', ${status}, kv.1 = 'v', ${services}, ${operations})) AS n` +
-      ` FROM ${source} WHERE ${common.join(' AND ')} GROUP BY kv HAVING n > 0 AND value != ''` +
+      ` kv.1 AS facet, kv.2 AS value, ${counted ? 'sumIf(stands_for, ' : 'countIf('}multiIf(kv.1 = 's', ${status}, kv.1 = 'v', ${services}, ${operations})) AS n` +
+      ` FROM ${from} GROUP BY kv HAVING n > 0 AND value != ''` +
       ' ORDER BY facet ASC, n DESC, value ASC LIMIT {p_flimit:UInt32} BY facet',
     parameters: [queryParams],
   };
