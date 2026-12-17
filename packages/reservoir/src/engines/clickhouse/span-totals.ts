@@ -96,9 +96,11 @@ export const SPAN_TOTALS_MIN_ROWS = 5_000_000;
 /**
  * What a row of the totals costs to read, in rows of spans: it carries the
  * states of four aggregates, and the percentiles are sorted from it. Measured
- * at 2 to 5 (ch-report.md); the higher end, so that a read never gets slower.
+ * on 91M spans (ch-report.md): with 2, and the totals chosen only at half the
+ * cost of the spans, every chosen read was faster and none of the slower ones
+ * was chosen.
  */
-const TOTALS_ROW_COST = 4;
+const TOTALS_ROW_COST = 2;
 /** Rows in a granule of either; plans count granules. */
 const GRANULE_ROWS = 8192;
 
