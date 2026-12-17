@@ -123,6 +123,26 @@ import {
 import type { NativeQuery } from '../../core/query-translator.js';
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { deleteTimeRange } from './range-delete.js';
+import {
+  buildHoursSql,
+  changedHoursSql,
+  completeHoursSql,
+  dropSpanTotalsSql,
+  forgetDroppedHoursSql,
+  isMissingSpanTotals,
+  lockSpanTotalsSql,
+  markedSpanDeleteSql,
+  markLateSpansSql,
+  missingHoursSql,
+  NEGATED_LATENCY_BOUNDS,
+  newestRun,
+  planSpanTotals,
+  SPAN_TOTALS_MAX_PIECE_HOURS,
+  spanTotalsSchemaSql,
+  spanTotalsScope,
+  type SpanTotalsPlan,
+  type SpanTotalsScope,
+} from './span-totals.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
   SqlParams,
@@ -237,11 +257,23 @@ export interface TimescaleEngineOptions {
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
 const TRACE_UPSERT_CHUNK = 1000;
 
+/** refreshSpanTotals starts no further piece after this long. */
+const SPAN_TOTALS_BUDGET_MS = 5_000;
+/** A piece of the history faster than this is followed by one twice as long, one slower than the next by half of it. */
+const SPAN_TOTALS_FAST_PIECE_MS = 500;
+const SPAN_TOTALS_SLOW_PIECE_MS = 2_000;
+/** Server-side limit of one piece: the busiest hour of a big install, not the pool default made for reads. */
+const SPAN_TOTALS_PIECE_TIMEOUT_MS = 300_000;
+
+const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
   private ownsPool: boolean;
   private translator: TimescaleQueryTranslator;
   private options: TimescaleEngineOptions;
+  /** Hours the next piece of the span totals history may have (SPAN_TOTALS_FAST_PIECE_MS). */
+  private spanTotalsPieceHours = 1;
 
   private get schema(): string {
     return this.config.schema ?? 'public';
@@ -490,6 +522,7 @@ export class TimescaleEngine extends StorageEngine {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_project_time ON ${s}.spans (project_id, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_service ON ${s}.spans (service_name, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_operation ON ${s}.spans (operation_name, time DESC)`);
+    for (const statement of spanTotalsSchemaSql(s, this.options.projectIdType)) await pool.query(statement);
   }
 
   async migrate(_version: string): Promise<void> {
@@ -806,16 +839,18 @@ export class TimescaleEngine extends StorageEngine {
     from: Date,
     to: Date,
     statement: (from: Date, to: Date) => { sql: string; values: unknown[] },
+    execute: (run: (sql: string, values: unknown[]) => Promise<pg.QueryResult>, sql: string, values: unknown[]) => Promise<number> = async (run, sql, values) =>
+      Number((await run(sql, values)).rowCount ?? 0),
   ): Promise<number> {
     const prefix = `DELETE FROM ${this.schema}.${table} `;
     return deleteTimeRange(
       {
         run: async (a, b, lifted) => {
           const { sql, values } = statement(a, b);
-          if (!lifted) return Number((await this.runQuery(sql, values)).rowCount ?? 0);
+          if (!lifted) return execute((q, v) => this.runQuery(q, v), sql, values);
           return this.inTransaction(async (run) => {
             await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
-            return Number((await run(sql, values)).rowCount ?? 0);
+            return execute(run, sql, values);
           });
         },
         extent: async (a, b) => {
@@ -840,8 +875,22 @@ export class TimescaleEngine extends StorageEngine {
     // Whole chunks only: no decompression, no row deletes. A table that is not
     // a hypertable in this schema (or has no chunk old enough) is skipped.
     for (const table of [this.tableName, 'spans', 'metrics', 'metric_exemplars']) {
+      const drop = `SELECT drop_chunks('${s}.${table}'::regclass, older_than => $1::timestamptz)`;
       try {
-        await this.runQuery(`SELECT drop_chunks('${s}.${table}'::regclass, older_than => $1::timestamptz)`, [cutoff]);
+        if (table === 'spans') {
+          try {
+            // The totals go in the same transaction as their spans.
+            await this.inTransaction(async (run) => {
+              await run(lockSpanTotalsSql(s));
+              await run(drop, [cutoff]);
+              await run(forgetDroppedHoursSql(s), [s]);
+            });
+            continue;
+          } catch (err) {
+            if (!isMissingSpanTotals(err)) throw err;
+          }
+        }
+        await this.runQuery(drop, [cutoff]);
       } catch {
         // not a hypertable here
       }
@@ -1050,24 +1099,30 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     try {
-      await this.runQuery(
-        `INSERT INTO ${s}.spans (
+      const projectIdArray = `${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[]`;
+      const insert = `INSERT INTO ${s}.spans (
           time, span_id, trace_id, parent_span_id, organization_id, project_id,
           service_name, operation_name, start_time, end_time, duration_ms,
           kind, status_code, status_message, attributes, events, links, resource_attributes,
           scope_name, scope_version, sample_weight
         )
         SELECT * FROM UNNEST(
-          $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[],
+          $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
           $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
           $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
           $19::text[], $20::text[], $21::float8[]
-        )`,
-        [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
+        )`;
+      const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
          serviceNames, operationNames, startTimes, endTimes, durations,
          kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
-         scopeNames, scopeVersions, sampleWeights],
-      );
+         scopeNames, scopeVersions, sampleWeights];
+      try {
+        // In the statement of the spans: no moment in which the totals of an hour look complete without them.
+        await this.runQuery(`WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}`, values);
+      } catch (err) {
+        if (!isMissingSpanTotals(err)) throw err;
+        await this.runQuery(insert, values);
+      }
       return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
     } catch (err) {
       return {
@@ -1234,26 +1289,26 @@ export class TimescaleEngine extends StorageEngine {
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
     const dimCount = normalized.groupBy.length;
-    return this.withTimedClient(async (query) => {
+    return this.withSpanTotals(spanTotalsScope(normalized), (totals) => this.withTimedClient(async (query) => {
       const run = async (native: NativeQuery) => (await query(native.query as string, native.parameters ?? [])).rows;
-      const { top, total, percentilesIncluded } = spanAggregateSql(this.schema, normalized);
+      const { top, total, percentilesIncluded } = spanAggregateSql(this.schema, normalized, totals);
       const topRows = await run(top);
       const totalRows = total ? await run(total) : null;
-      const result = assembleSpanAggregate(topRows as SpanAggregateRow[], totalRows as { n: number }[] | null, dimCount);
+      const result = assembleSpanAggregate(topRows as SpanAggregateRow[], totalRows as { n: number }[] | null, dimCount, totals ? 'approximate' : 'exact');
       if (result.groups.length === 0) return result;
 
       const values = result.groups.map((g) => g.values);
       const { bucketSeconds } = normalized;
       let groups = result.groups;
       if (!percentilesIncluded) {
-        groups = withSpanPercentiles(groups, await run(spanAggregatePercentilesSql(this.schema, normalized, values)), dimCount);
+        groups = withSpanPercentiles(groups, await run(spanAggregatePercentilesSql(this.schema, normalized, values, totals)), dimCount);
       }
       if (bucketSeconds !== undefined) {
-        const seriesRows = await run(spanAggregateSeriesSql(this.schema, { ...normalized, bucketSeconds }, values));
+        const seriesRows = await run(spanAggregateSeriesSql(this.schema, { ...normalized, bucketSeconds }, values, totals));
         groups = attachSpanSeries(groups, spanSeriesPoints(seriesRows, dimCount));
       }
       return { ...result, groups };
-    });
+    }));
   }
 
   /** The page and the group count under the analytics time limit (withTimedClient); filters on `time`. */
@@ -1279,8 +1334,11 @@ export class TimescaleEngine extends StorageEngine {
 
   /** Heatmap cells under the analytics time limit (runTimed); filters on `time`. */
   async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
-    const native = spanHeatmapSql(this.schema, normalizeSpanHeatmapParams(params));
-    const result = await this.runTimed(native.query as string, native.parameters ?? []);
+    const normalized = normalizeSpanHeatmapParams(params);
+    const result = await this.withSpanTotals(spanTotalsScope(normalized), (totals) => {
+      const native = spanHeatmapSql(this.schema, normalized, totals);
+      return this.runTimed(native.query as string, native.parameters ?? []);
+    });
     return {
       bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
       cells: result.rows.map((r) => ({
@@ -1377,8 +1435,10 @@ export class TimescaleEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
-    const native = serviceHealthSql(this.schema, projectId, from, to);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.withSpanTotals(spanTotalsScope({ projectId, from, to }), (totals) => {
+      const native = serviceHealthSql(this.schema, projectId, from, to, totals);
+      return this.runQuery(native.query as string, native.parameters);
+    });
 
     return result.rows.map((r) => ({
       serviceName: r.service_name as string,
@@ -1400,9 +1460,9 @@ export class TimescaleEngine extends StorageEngine {
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const normalized = normalizeOperationStatsParams(params);
     const p = { ...normalized, limit: normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT };
-    return this.withTimedClient(async (query) => {
+    return this.withSpanTotals(spanTotalsScope(p), (totals) => this.withTimedClient(async (query) => {
       const run = async (mode: EntryMode) => {
-        const native = operationStatsSql(this.schema, p, mode);
+        const native = operationStatsSql(this.schema, p, mode, totals);
         const result = await query(native.query as string, native.parameters);
         return operationStatRows(result.rows as OperationStatRow[]);
       };
@@ -1411,12 +1471,12 @@ export class TimescaleEngine extends StorageEngine {
       if (rows.length > 0 || normalized.kinds !== undefined) return rows;
       if (normalized.operationExact !== undefined) {
         // The entry selection is decided on the scope, before the operation filter.
-        const probe = entryProbeSql(this.schema, p);
+        const probe = entryProbeSql(this.schema, p, totals);
         const found = await query(probe.query as string, probe.parameters);
         if (found.rows.length > 0) return rows;
       }
       return run('root');
-    });
+    }));
   }
 
   /**
@@ -1428,8 +1488,12 @@ export class TimescaleEngine extends StorageEngine {
    */
   async getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     assertTimeRange(params.from, params.to);
+    return this.withSpanTotals(spanTotalsScope(params), (totals) => this.latencyHistogram(params, totals));
+  }
+
+  private async latencyHistogram(params: LatencyHistogramParams, totals: SpanTotalsPlan | undefined): Promise<LatencyHistogramResult> {
     const run = async (mode: EntryMode) => {
-      const native = latencyHistogramSql(this.schema, params, mode);
+      const native = latencyHistogramSql(this.schema, params, mode, totals);
       const { rows } = await this.runQuery(native.query as string, native.parameters);
       return {
         bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
@@ -1440,11 +1504,83 @@ export class TimescaleEngine extends StorageEngine {
     const entries = await run('kinds');
     if (entries.counts.some((n) => n > 0)) return entries;
     if (params.operation !== undefined) {
-      const probe = entryProbeSql(this.schema, params);
+      const probe = entryProbeSql(this.schema, params, totals);
       const found = await this.runQuery(probe.query as string, probe.parameters);
       if (found.rows.length > 0) return entries;
     }
     return run('root');
+  }
+
+  /**
+   * Runs a read with the plan of the hours it can take from the span totals,
+   * or without one to read the spans: for a scope without totals, before any
+   * of its hours is built, and whenever the totals cannot be read.
+   */
+  private async withSpanTotals<T>(scope: SpanTotalsScope | null, read: (totals?: SpanTotalsPlan) => Promise<T>): Promise<T> {
+    if (!scope || this.options.spanTotals === false) return read();
+    const unusable = (err: unknown) => {
+      if (!isMissingSpanTotals(err)) console.warn('[TimescaleEngine] Span totals not usable, reading the spans:', err instanceof Error ? err.message : err);
+    };
+    let totals: SpanTotalsPlan | null = null;
+    try {
+      const { sql, values } = completeHoursSql(this.schema, scope);
+      const { rows } = await this.runQuery(sql, values);
+      totals = planSpanTotals(scope, rows.map((r) => new Date(r.hour)));
+    } catch (err) {
+      unusable(err);
+    }
+    if (!totals) return read();
+    try {
+      return await read(totals);
+    } catch (err) {
+      // Out of time with the totals, the spans would take longer still.
+      if (asQueryTimeout(err, 0, 'timescale')) throw err;
+      unusable(err);
+      return read();
+    }
+  }
+
+  /**
+   * One bounded piece after another, for about SPAN_TOTALS_BUDGET_MS: in turn
+   * the newest hours that were never built, and the newest with changes. The
+   * lock lets one process build at a time; the others have nothing to do.
+   */
+  override async refreshSpanTotals(): Promise<boolean> {
+    const s = this.schema;
+    const started = Date.now();
+    const build = (from: Date, to: Date, project?: string) =>
+      this.inTransaction(async (run) => {
+        await run(`${lockSpanTotalsSql(s)} NOWAIT`);
+        await run("SELECT set_config('statement_timeout', $1, true), set_config('work_mem', '64MB', true)", [String(SPAN_TOTALS_PIECE_TIMEOUT_MS)]);
+        const values: unknown[] = [from, to, [...NEGATED_LATENCY_BOUNDS]];
+        await run(buildHoursSql(s, project !== undefined), project === undefined ? values : [...values, project]);
+      });
+    try {
+      await this.inTransaction(async (run) => {
+        await run(`${lockSpanTotalsSql(s)} NOWAIT`);
+        await run(forgetDroppedHoursSql(s), [s]);
+      });
+      for (;;) {
+        const missing = (await this.runQuery(missingHoursSql(s), [s, SPAN_TOTALS_MAX_PIECE_HOURS])).rows.map((r) => new Date(r.hour));
+        const history = newestRun(missing, this.spanTotalsPieceHours);
+        if (history) {
+          const at = Date.now();
+          await build(history.from, history.to);
+          const took = Date.now() - at;
+          if (took < SPAN_TOTALS_FAST_PIECE_MS) this.spanTotalsPieceHours = Math.min(SPAN_TOTALS_MAX_PIECE_HOURS, this.spanTotalsPieceHours * 2);
+          else if (took > SPAN_TOTALS_SLOW_PIECE_MS) this.spanTotalsPieceHours = Math.max(1, Math.floor(this.spanTotalsPieceHours / 2));
+        }
+        const changed = (await this.runQuery(changedHoursSql(s), [SPAN_TOTALS_MAX_PIECE_HOURS])).rows;
+        const again = newestRun(changed.map((r) => new Date(r.hour)), SPAN_TOTALS_MAX_PIECE_HOURS);
+        if (again) await build(again.from, again.to, String(changed[0].project_id));
+        if (!history && !again) return true;
+        if (Date.now() - started > SPAN_TOTALS_BUDGET_MS) return false;
+      }
+    } catch (err) {
+      // 55P03: another process holds the lock. 42P01: no totals, or no TimescaleDB, in this database.
+      if (sqlState(err) === '55P03' || sqlState(err) === '42P01') return true;
+      throw err;
+    }
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
@@ -1452,8 +1588,11 @@ export class TimescaleEngine extends StorageEngine {
     const normalized = normalizeSpanTimeseriesParams(params);
     if (normalized.projectIds.length === 0) return [];
 
-    const native = spanTimeseriesSql(this.schema, normalized);
-    const result = await this.runQuery(native.query as string, native.parameters ?? []);
+    const scope = spanTotalsScope({ ...normalized, projectId: normalized.projectIds });
+    const result = await this.withSpanTotals(scope, (totals) => {
+      const native = spanTimeseriesSql(this.schema, normalized, totals);
+      return this.runQuery(native.query as string, native.parameters ?? []);
+    });
 
     return result.rows.map((r) => ({
       time: r.bucket_s != null ? new Date(Number(r.bucket_s) * 1000) : new Date(r.bucket as unknown as string),
@@ -1473,10 +1612,26 @@ export class TimescaleEngine extends StorageEngine {
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const services = params.serviceName === undefined || Array.isArray(params.serviceName) ? params.serviceName : [params.serviceName];
 
-    const deleted = await this.deleteRange('spans', params.from, params.to, (from, to) => ({
+    const statement = (from: Date, to: Date) => ({
       sql: `DELETE FROM ${s}.spans WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${services ? ' AND service_name = ANY($4)' : ''}`,
       values: services ? [pids, from, to, services] : [pids, from, to],
-    }));
+    });
+    let deleted: number;
+    try {
+      deleted = await this.deleteRange('spans', params.from, params.to, statement, async (run, sql, values) => {
+        const { rows } = await run(markedSpanDeleteSql(s, sql), values);
+        return Number(rows[0]?.n ?? 0);
+      });
+      // Under the lock, so that no build that still saw the spans ends after this.
+      await this.inTransaction(async (run) => {
+        await run(lockSpanTotalsSql(s));
+        const totals = dropSpanTotalsSql(s, { projects: pids, from: params.from, to: params.to, services });
+        await run(totals.sql, totals.values);
+      });
+    } catch (err) {
+      if (!isMissingSpanTotals(err)) throw err;
+      deleted = await this.deleteRange('spans', params.from, params.to, statement);
+    }
 
     // Trace summaries ending in the range go with their spans, unless only some
     // services of the traces are being deleted. By time and not by looking for
