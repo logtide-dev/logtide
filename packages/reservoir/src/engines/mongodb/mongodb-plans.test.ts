@@ -15,7 +15,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { MongoClient, type Db, type Document } from 'mongodb';
 import { isConformanceRequired } from '../../conformance/index.js';
-import type { LogRecord, SpanKind, SpanRecord, StorageConfig, TraceQueryParams } from '../../core/types.js';
+import type { LogRecord, MetadataFilter, SpanKind, SpanRecord, StorageConfig, TraceQueryParams } from '../../core/types.js';
 import { MongoDBEngine } from './mongodb-engine.js';
 import { MongoDBQueryTranslator } from './query-translator.js';
 import { discoverKeysPipeline, facetsPipeline, histogramPipeline, listSessionsPipeline, sessionMatch } from './log-analytics.js';
@@ -84,7 +84,7 @@ function seedSpans(): SpanRecord[] {
       durationMs,
       kind: KINDS[i % KINDS.length],
       statusCode: i % 11 === 0 ? 'ERROR' : 'OK',
-      attributes: { 'http.route': `/r/${i % 9}` },
+      attributes: { 'http.route': `/r/${i % 9}`, 'request.id': `req-${i}` },
     };
   });
 }
@@ -335,5 +335,34 @@ describe('mongodb query plans', () => {
   it('the trace attribute match stays on the spans project-time index', async () => {
     const params: TraceQueryParams = { ...logScope, attributeFilters: [{ key: 'http.route', op: 'equals', value: '/r/3', include_missing: false }] };
     expectIndexed(await explainAggregate('spans', traceMatchPipeline(params, traceSort(params), 0, 50)));
+  });
+
+  it('equality on an attribute reads the matching spans only, over several days', async () => {
+    const i = 250;
+    const range = { projectId: PROJECTS[Math.floor(i / 5) % 2], from: new Date(BASE), to: new Date(BASE + 48 * HOUR) };
+    const attributeFilters: MetadataFilter[] = [{ key: 'request.id', op: 'equals', value: `req-${i}`, include_missing: false }];
+    const filter = buildSpanFilter({ ...range, attributeFilters });
+    const explain = await db().collection('spans').find(filter).explain('executionStats');
+    expect(expectIndexed(explain)).toContain('idx_span_attributes');
+    expect(explain.executionStats.nReturned).toBe(1);
+    expect(explain.executionStats.totalDocsExamined).toBe(1);
+    const traces = await explainAggregate('spans', traceMatchPipeline({ ...range, attributeFilters }, { start_time: -1 }, 0, 50));
+    expect(expectIndexed(traces)).toContain('idx_span_attributes');
+  });
+
+  it('spans stored without tokens are found by range through the same index', async () => {
+    const projectId = '00000000-0000-4000-8000-0000000a1a09';
+    const old = (day: number) => ({
+      project_id: projectId, time: new Date(BASE + day * 24 * HOUR), start_time: new Date(BASE + day * 24 * HOUR), end_time: new Date(BASE + day * 24 * HOUR),
+      span_id: `old-${day}`, trace_id: `old-${day}`, service_name: 'api', operation_name: 'op', duration_ms: 1, attributes: { 'request.id': 'same' },
+    });
+    await db().collection('spans').insertMany(Array.from({ length: 40 }, (_, day) => old(day)));
+    const params = {
+      projectId, from: new Date(BASE + 10 * 24 * HOUR), to: new Date(BASE + 12 * 24 * HOUR),
+      attributeFilters: [{ key: 'request.id', op: 'equals', value: 'same', include_missing: false }] as MetadataFilter[],
+    };
+    expect((await engine!.querySpans(params)).spans.map((s) => s.spanId)).toEqual(['old-10', 'old-11', 'old-12']);
+    const explain = await db().collection('spans').find(buildSpanFilter(params)).hint('idx_span_attributes').explain('executionStats');
+    expect(explain.executionStats.totalDocsExamined).toBe(3);
   });
 });

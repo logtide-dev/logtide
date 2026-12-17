@@ -34,6 +34,7 @@ import type {
   TraceStatsParams,
   TraceVolumeParams,
 } from '../../core/types.js';
+import { attributeTokenClauses } from './attribute-tokens.js';
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toNumber } from './bson-number.js';
@@ -74,10 +75,13 @@ export function routeAttributeFilters(filters: MetadataFilter[] | undefined): {
   return { attributes, resource };
 }
 
-/** One clause per attribute filter, for an `$and` list. */
-function attributeClauses(filters: MetadataFilter[] | undefined): Document[] {
+/**
+ * One clause per attribute filter, for an `$and` list. With the range of the
+ * read on `time`, equality on span attributes also gets its index clause.
+ */
+function attributeClauses(filters: MetadataFilter[] | undefined, time?: { from: Date; to: Date }): Document[] {
   const { attributes, resource } = routeAttributeFilters(filters);
-  return [...compileJsonFilters(attributes, 'attributes'), ...compileJsonFilters(resource, 'resource_attributes')];
+  return [...(time ? attributeTokenClauses(attributes, time.from, time.to) : []), ...compileJsonFilters(attributes, 'attributes'), ...compileJsonFilters(resource, 'resource_attributes')];
 }
 
 /**
@@ -117,7 +121,7 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
     filter.duration_ms = duration;
   }
 
-  and.push(...attributeClauses(params.attributeFilters));
+  and.push(...attributeClauses(params.attributeFilters, params));
   if (and.length > 0) filter.$and = and;
   return filter;
 }
@@ -191,7 +195,7 @@ function traceSpanMatch(params: TraceQueryParams): Document {
   if (params.projectId) match.project_id = eqOrIn(list(params.projectId));
   match.time = { $gte: params.from, $lte: params.to };
   if (params.operation !== undefined) match.operation_name = params.operation;
-  const clauses = attributeClauses(params.attributeFilters);
+  const clauses = attributeClauses(params.attributeFilters, params);
   if (clauses.length > 0) match.$and = clauses;
   return match;
 }

@@ -168,6 +168,7 @@ import {
   type FacetRow,
   type HistogramRow,
 } from './log-analytics.js';
+import { ATTRIBUTE_TOKENS_FIELD, ATTRIBUTE_TOKENS_INDEX, attributeTokens } from './attribute-tokens.js';
 import {
   assembleLatencyHistogram,
   assembleOperationStats,
@@ -1079,7 +1080,7 @@ export class MongoDBEngine extends StorageEngine {
     const offset = params.offset ?? 0;
 
     const filter = buildSpanFilter(params);
-    const opts = { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, events: 0, links: 0 } : { _id: 0 } };
+    const opts = { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0, events: 0, links: 0 } : { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } };
     const sort = spanSort(params);
     const readPage = async (): Promise<Document[]> => {
       const page = await col.find(filter, opts).sort(sort).skip(offset).limit(limit).toArray();
@@ -1130,7 +1131,7 @@ export class MongoDBEngine extends StorageEngine {
   async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     const col = this.spansCol();
     let cursor = col
-      .find({ trace_id: traceId, project_id: projectId }, { ...ctxOpts(), projection: { _id: 0 } })
+      .find({ trace_id: traceId, project_id: projectId }, { ...ctxOpts(), projection: { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } })
       .sort({ start_time: 1, span_id: 1 });
     if (opts?.limit !== undefined) cursor = cursor.limit(opts.limit);
     const docs = await cursor.toArray();
@@ -2642,6 +2643,11 @@ export class MongoDBEngine extends StorageEngine {
     // Serves trace operation matches and operation-filtered latency histograms
     // (built on the next start; `spans` is a normal collection)
     await safeCreateIndex(col, { project_id: 1, operation_name: 1, time: -1 }, 'idx_span_operation_time');
+    // Equality on a span attribute (attribute-tokens.ts). Not awaited on a
+    // collection with data: the build does not stop the writes, and searches
+    // read the range as before until it is there.
+    const building = safeCreateIndex(col, ATTRIBUTE_TOKENS_INDEX, 'idx_span_attributes');
+    if ((await col.findOne({}, { projection: { _id: 1 } })) === null) await building;
   }
 
   private async createTracesIndexes(db: Db): Promise<void> {
@@ -2968,6 +2974,7 @@ function toMongoSpanDoc(span: SpanRecord): Document {
     status_code: span.statusCode ?? null,
     status_message: span.statusMessage ?? null,
     attributes: span.attributes ?? null,
+    [ATTRIBUTE_TOKENS_FIELD]: attributeTokens(span.attributes, span.time),
     events: span.events ?? null,
     links: span.links ?? null,
     resource_attributes: span.resourceAttributes ?? null,
