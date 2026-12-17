@@ -19,7 +19,8 @@ import type { LogRecord, SpanKind, SpanRecord, StorageConfig, TraceQueryParams }
 import { MongoDBEngine } from './mongodb-engine.js';
 import { MongoDBQueryTranslator } from './query-translator.js';
 import { discoverKeysPipeline, facetsPipeline, histogramPipeline, listSessionsPipeline, sessionMatch } from './log-analytics.js';
-import { latencyHistogramPipeline, operationStatsPipeline, traceMatchPipeline, traceSort } from './apm-queries.js';
+import { buildSpanFilter, latencyHistogramPipeline, operationStatsPipeline, spanAggregatePipeline, spanSort, traceMatchPipeline, traceSort } from './apm-queries.js';
+import { totalsSource } from './span-source.js';
 
 const BASE_DATABASE = process.env.RESERVOIR_MG_DATABASE ?? 'ux16_rmg';
 const PLANS_DATABASE = `${BASE_DATABASE}_plans`;
@@ -271,6 +272,47 @@ describe('mongodb query plans', () => {
   it('an operation-filtered latency histogram uses idx_span_operation_time', async () => {
     const text = expectIndexed(await explainAggregate('spans', latencyHistogramPipeline({ ...logScope, operation: 'GET /users' }, 'kinds')));
     expect(text).toContain('idx_span_operation_time');
+  });
+
+  it('the span list reads its page in index order, both ways and for any sort by start time', async () => {
+    for (const projectId of [PROJECT, PROJECTS]) {
+      const sorts = [{}, { sortBy: 'start_time', sortOrder: 'desc' }, { sortBy: 'start_time', sortOrder: 'asc' }] as const;
+      for (const sort of sorts) {
+        const explain = await db().collection('spans').find(buildSpanFilter({ projectId, ...WINDOW })).sort(spanSort(sort)).limit(10).explain('executionStats');
+        const text = expectIndexed(explain);
+        expect(text).toContain('idx_span_time_id');
+        expect(text, 'no blocking sort of the window').not.toContain('"SORT"');
+        expect((explain as Document).executionStats.totalDocsExamined).toBeLessThanOrEqual(10);
+      }
+    }
+  });
+
+  it('idx_span_time_id replaces the index an older version created', async () => {
+    const spans = db().collection('spans');
+    await spans.createIndex({ project_id: 1, time: -1 }, { name: 'idx_span_time' });
+    await engine!.initialize();
+    const names = (await spans.indexes()).map((i) => i.name);
+    expect(names).toContain('idx_span_time_id');
+    expect(names).not.toContain('idx_span_time');
+  });
+
+  it('a read of the span totals uses their index, and that of the spans for the rest', async () => {
+    const hours = [{ from: new Date(BASE + HOUR), to: new Date(BASE + 10 * HOUR) }, { from: new Date(BASE + 12 * HOUR), to: new Date(BASE + 20 * HOUR) }];
+    const raw = [
+      { from: new Date(BASE), to: hours[0].from, toExclusive: true },
+      { from: hours[0].to, to: hours[1].from, toExclusive: true },
+      { from: hours[1].to, to: new Date(BASE + 21 * HOUR) },
+    ];
+    const { top } = spanAggregatePipeline(
+      { projectId: PROJECT, from: raw[0].from, to: raw[2].to, serviceName: 'api', groupBy: [{ field: 'operation' }], orderBy: 'count', orderDirection: 'desc', limit: 10 },
+      'quanta',
+      totalsSource(hours, raw),
+    );
+    // The plan of an empty collection is EOF: one document is enough.
+    await db().collection('span_totals').insertOne({ project_id: PROJECT, time: hours[0].from, service_name: 'api', n: 1 });
+    expect(expectIndexed(await explainAggregate('span_totals', top))).toContain('idx_totals_read');
+    const rest = (top[1].$unionWith as { pipeline: Document[] }).pipeline;
+    expect(expectIndexed(await explainAggregate('spans', rest))).not.toContain('"SORT"');
   });
 
   it('the trace operation match probes spans through idx_span_operation_time', async () => {
