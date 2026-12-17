@@ -284,7 +284,7 @@ test.describe('Trace sampling journey', () => {
     expect(stored).toBeGreaterThanOrEqual(10);
     expect(stored).toBeLessThanOrEqual(90);
 
-    // Analyze shows an estimate near 200, marked with ~
+    // Analyze shows ten spans for each one kept, marked with ~
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${ctx.projectId}&tab=analyze&viz=table&gb=service`);
     const row = page.getByRole('row').filter({ hasText: service });
     await expect(row).toBeVisible({ timeout: 30000 });
@@ -292,8 +292,8 @@ test.describe('Trace sampling journey', () => {
     const match = text.match(/~\s?([\d,]+)/);
     expect(match, `no estimated count in: ${text}`).not.toBeNull();
     const estimate = Number(match![1].replace(/,/g, ''));
-    expect(estimate).toBeGreaterThanOrEqual(120);
-    expect(estimate).toBeLessThanOrEqual(280);
+    // Which traces are kept is chance, what each one stands for is not.
+    expect(estimate).toBe(stored * 10);
     await expect(page.getByTestId('estimated-hint')).toBeVisible();
   });
 });
