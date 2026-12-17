@@ -51,8 +51,14 @@ export function encodeQuanta(counts: Map<number, number>): Buffer {
 /** Thrown when the groups of a read need more memory than QuantaSums allows. */
 export class TooManyQuantaError extends Error {}
 
-/** Memory of one QuantaSums, as counters of 4 bytes. */
-const MAX_COUNTERS = 40_000_000;
+/**
+ * Memory of one QuantaSums, as counters of 4 bytes (32 MB): about 50 groups
+ * of hourly points over a month of ordinary durations. A read that needs more
+ * is answered from the spans.
+ */
+export const MAX_COUNTERS = 8_000_000;
+/** Groups handled between two yields to the event loop. */
+const GROUPS_PER_TURN = 2_000;
 
 /** Stored spans per group and quantum, added up from encoded quanta and single counts. */
 export class QuantaSums {
@@ -119,9 +125,12 @@ export class QuantaSums {
     QuantaSums.add(this.grow(group, index), index, n);
   }
 
-  /** Per group its stored spans and percentiles (quantilesOfQuanta). */
-  *percentiles(ps: readonly number[]): Generator<{ _id: unknown; stored: number; p: number[] }> {
+  /** Per group its stored spans and percentiles (quantilesOfQuanta), letting other work run every GROUPS_PER_TURN groups. */
+  async percentiles(ps: readonly number[]): Promise<{ _id: unknown; stored: number; p: number[] }[]> {
+    const rows: { _id: unknown; stored: number; p: number[] }[] = [];
+    let turn = 0;
     for (const { id, counts } of this.groups.values()) {
+      if (++turn % GROUPS_PER_TURN === 0) await new Promise((resolve) => setImmediate(resolve));
       const quanta: [number, number][] = [];
       let stored = 0;
       counts.forEach((n, index) => {
@@ -130,7 +139,8 @@ export class QuantaSums {
         stored += n;
       });
       const p = quantilesOfQuanta(quanta, ps);
-      if (p) yield { _id: id, stored, p };
+      if (p) rows.push({ _id: id, stored, p });
     }
+    return rows;
   }
 }

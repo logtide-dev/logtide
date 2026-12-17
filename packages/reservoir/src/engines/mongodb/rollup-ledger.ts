@@ -80,9 +80,17 @@ export class RollupLedger {
     await this.col().updateOne({ _id: STATE_ID, lockOwner: owner }, { $set: { lockUntil: new Date(0) } });
   }
 
-  /** Forgets everything: nothing counts as built, and a refresher at work loses its lease. */
-  async reset(): Promise<void> {
-    await this.col().deleteMany({});
+  /**
+   * Forgets what is built and holds the lease, whoever had it: from here on
+   * every read takes the raw data, a refresher at work fails to renew, and no
+   * other one starts until `free(owner)`. False when there is no state.
+   */
+  async takeOver(owner: string, serverNow: number): Promise<boolean> {
+    const result = await this.col().updateOne(
+      { _id: STATE_ID },
+      { $unset: { watermark: '', floor: '', checkedAt: '', checkedRecent: '', checkedPast: '' }, $set: { lockOwner: owner, lockUntil: new Date(serverNow + LOCK_MS) } },
+    );
+    return result.matchedCount === 1;
   }
 }
 

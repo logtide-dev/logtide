@@ -59,6 +59,9 @@ const FRESH_MS = 5 * MINUTE;
  * gets late spans all the time is rebuilt every few minutes and not at every run.
  */
 const SETTLE_MS = 5 * MINUTE;
+/** A changed hour is rebuilt once nobody changed it for this long, or when its first change waited CHANGE_MAX_MS. */
+const CHANGE_QUIET_MS = 5 * MINUTE;
+const CHANGE_MAX_MS = 30 * MINUTE;
 /** Time budget of one refresh run; an hour under way is finished. */
 const RUN_BUDGET_MS = 10_000;
 /**
@@ -103,7 +106,6 @@ const SAMPLE_SPANS = 10_000;
 /** Before any span, and after any. */
 export const BEGINNING = new Date(-8.64e15);
 const END = new Date(8.64e15);
-const EPOCH = new Date(0);
 
 const floorHour = (ms: number): number => Math.floor(ms / HOUR) * HOUR;
 const timeOf = (t: Date | string | number): number => new Date(t).getTime();
@@ -134,6 +136,8 @@ export class MongoSpanTotals {
   readonly clock: ServerClock;
   /** See SETTLE_MS (tests set 0). */
   settleMs = SETTLE_MS;
+  /** See CHANGE_QUIET_MS (tests set it below 0). */
+  quietMs = CHANGE_QUIET_MS;
   /** See SLICE_SPANS (tests make it small). */
   sliceSpans = SLICE_SPANS;
   /** Ranges this process could not mark: it reads them from the spans and goes on trying. `landed` once the write is over. */
@@ -161,17 +165,21 @@ export class MongoSpanTotals {
   }
 
   /**
-   * Forgets all totals, when writes happened that placed no marks. The state
-   * goes first: from then on every read takes the spans, and a refresher at
-   * work has lost its lease.
+   * Forgets all totals, when writes happened that placed no marks. The state is
+   * taken over first: from then on every read takes the spans, a refresher at
+   * work cannot renew its lease, and none can start before the totals are gone.
    */
   async reset(): Promise<void> {
-    if (!(await this.ledger.state())) return;
-    await this.ledger.reset();
-    // Before 7.0 dropping a collection that is not there is an error.
-    await this.totals().drop().catch(() => undefined);
-    await this.marks.col().drop().catch(() => undefined);
-    await this.ensureIndexes();
+    const owner = `reset ${new ObjectId().toHexString()}`;
+    if (!(await this.ledger.takeOver(owner, await this.ledger.serverNow()))) return;
+    try {
+      // Before 7.0 dropping a collection that is not there is an error.
+      await this.totals().drop().catch(() => undefined);
+      await this.marks.col().drop().catch(() => undefined);
+      await this.ensureIndexes();
+    } finally {
+      await this.ledger.free(owner);
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -439,7 +447,8 @@ export class MongoSpanTotals {
    * none is left, false when out of time, null when the lease is lost.
    */
   private async rebuildMarked(owner: string, floor: number, watermark: number, deadline: number): Promise<boolean | null> {
-    const due = await this.marks.due(new Date((await this.clock.now()) - this.settleMs), MARKS_PER_RUN);
+    const now = await this.clock.now();
+    const due = await this.marks.due(new Date(now - this.settleMs), new Date(now - this.quietMs), new Date(now - CHANGE_MAX_MS), MARKS_PER_RUN);
     /** Hours rebuilt by this call, after every mark of it was read: overlapping marks share them. */
     const rebuilt = new Set<string>();
     for (const mark of due) {
@@ -480,7 +489,7 @@ export class MongoSpanTotals {
     const oldestRecent = Math.max(floor, watermark - CHECK_RECENT_HOURS * HOUR);
     let recent = (state.checkedRecent?.getTime() ?? watermark) - HOUR;
     if (recent < oldestRecent || recent >= watermark) recent = watermark - HOUR;
-    if (recent >= floor) await this.checkHour([...projects], recent);
+    if (recent >= floor) await this.checkOrSkip([...projects], recent);
 
     const oldest = await this.spans().find({}, { projection: { _id: 0, time: 1 } }).sort({ time: 1 }).limit(1).next();
     const hours = oldest ? (watermark - Math.max(floor, timeOf(oldest.time))) / HOUR : 0;
@@ -490,9 +499,20 @@ export class MongoSpanTotals {
       // At the end, again from the newest hour at the next run.
       past = hour ?? watermark;
       if (hour === null) break;
-      await this.checkHour([...projects], hour);
+      await this.checkOrSkip([...projects], hour);
     }
     await this.ledger.advance(owner, { checkedAt: new Date(now), checkedRecent: new Date(recent), checkedPast: new Date(past) });
+  }
+
+  /** An hour that cannot be checked (too large, gone wrong) is left for the next pass; the check goes on. */
+  private async checkOrSkip(projects: string[], hour: number): Promise<void> {
+    try {
+      await this.checkHour(projects, hour);
+    } catch (err) {
+      // BadValue: the index of the hint is still being built; that stops the check (see refresh).
+      if ((err as { code?: unknown }).code === 2) throw err;
+      console.warn(`[MongoDB] the self check of the span totals skips ${new Date(hour).toISOString()}:`, err);
+    }
   }
 
   private async checkHour(projects: string[], hour: number): Promise<void> {
@@ -515,7 +535,9 @@ export class MongoSpanTotals {
     const marked = await this.marks.touching(differ, from, new Date(hour + HOUR - 1));
     const known = new Set(marked.map((m) => m.p));
     if (known.has(null)) return;
-    await this.marks.add(differ.filter((p) => !known.has(p)).map((p) => ({ p, from, to })), EPOCH);
+    // Waiting like any other mark: a read that chose its hours before this one
+    // could count an hour twice while it is rebuilt.
+    await this.marks.add(differ.filter((p) => !known.has(p)).map((p) => ({ p, from, to })));
   }
 
   /**

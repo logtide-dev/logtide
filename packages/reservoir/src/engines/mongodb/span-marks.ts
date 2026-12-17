@@ -6,7 +6,9 @@
 // BEFORE it writes and leaves AFTER its write landed; `rev` changes with both.
 // A rebuild remembers the `rev` it saw without a writer and clears the mark
 // only if it is still the same, so a write it may have missed is never
-// forgotten. A mark, with or without writers, keeps its hours on the spans.
+// forgotten. `rev` is a new id at every change, never a count: a mark created
+// again after it was cleared must not look like the one a slow refresher read.
+// A mark, with or without writers, keeps its hours on the spans.
 
 import { ObjectId, type AnyBulkWriteOperation, type Collection, type Document } from 'mongodb';
 
@@ -28,10 +30,16 @@ export interface SpanMark extends MarkedRange {
   _id: string;
   /** Writers whose write may not have landed. */
   w: { id: ObjectId; at: Date }[];
-  rev: number;
+  rev: ObjectId;
   /** When the oldest write not yet in the totals was announced. */
   since: Date;
-  /** The hours from here on are rebuilt already (only while nobody entered the mark again). */
+  /** When a writer last entered or left (clock of the server). */
+  changed: Date;
+  /**
+   * The hours from here on are rebuilt already, for a refresher that goes on
+   * where another one stopped. Reads keep them on the spans: a read that chose
+   * its hours before the mark could count an hour twice while it is rebuilt.
+   */
   done?: Date;
 }
 
@@ -71,6 +79,7 @@ export class SpanMarks {
   }
 
   private async upsert(entries: [key: string, range: MarkedRange][], since: Date, writer?: { id: ObjectId; at: Date }): Promise<void> {
+    const changed = new Date(await this.now());
     const ops = entries.map(([_id, r]): AnyBulkWriteOperation<SpanMark> => ({
       updateOne: {
         filter: { _id },
@@ -78,7 +87,7 @@ export class SpanMarks {
           $setOnInsert: { p: r.p, from: r.from, to: r.to, ...(writer ? {} : { w: [] }) },
           ...(writer ? { $push: { w: writer } } : {}),
           $min: { since },
-          $inc: { rev: 1 },
+          $set: { rev: new ObjectId(), changed },
           $unset: { done: '' },
         },
         upsert: true,
@@ -106,7 +115,7 @@ export class SpanMarks {
     if (token.keys.length === 0) return;
     const result = await this.col().updateMany(
       { _id: { $in: token.keys }, 'w.id': token.id },
-      { $pull: { w: { id: token.id } }, $inc: { rev: 1 }, $unset: { done: '' } },
+      { $pull: { w: { id: token.id } }, $set: { rev: new ObjectId(), changed: new Date(await this.now()) }, $unset: { done: '' } },
     );
     if (result.matchedCount < token.keys.length) await this.add(token.ranges);
   }
@@ -129,9 +138,9 @@ export class SpanMarks {
   /** The marked ranges of the projects that touch [from, to]. */
   async touching(projects: string[], from: Date, to: Date): Promise<{ p: string | null; from: Date; to: Date }[]> {
     const marks = await this.col()
-      .find({ p: { $in: [null, ...projects] }, from: { $lte: to }, to: { $gt: from } } as Document, { ...this.readOpts(), projection: { _id: 0, p: 1, from: 1, to: 1, done: 1 } })
+      .find({ p: { $in: [null, ...projects] }, from: { $lte: to }, to: { $gt: from } } as Document, { ...this.readOpts(), projection: { _id: 0, p: 1, from: 1, to: 1 } })
       .toArray();
-    return marks.map((m) => ({ p: m.p, from: m.from, to: m.done ?? m.to })).filter((m) => m.to.getTime() > from.getTime());
+    return marks.map((m) => ({ p: m.p, from: m.from, to: m.to }));
   }
 
   // --------------------------------------------------------------------------
@@ -153,9 +162,18 @@ export class SpanMarks {
     if (marks.length > 0) await this.col().bulkWrite(marks.map(({ _id, rev }) => ({ deleteOne: { filter: { _id, rev } } })), { ordered: false });
   }
 
-  /** At most `limit` idle marks waiting since `settled` or earlier, the longest waiting first. */
-  async due(settled: Date, limit: number): Promise<SpanMark[]> {
-    return this.col().find({ ...(await this.idle()), since: { $lte: settled } }).sort({ since: 1 }).limit(limit).toArray();
+  /**
+   * At most `limit` idle marks to rebuild now, the longest waiting first: those
+   * waiting since `settled` that nobody changed since `quiet`, and any waiting
+   * since `overdue`. An hour that gets late spans all the time is rebuilt
+   * every `overdue` then, not at every refresh.
+   */
+  async due(settled: Date, quiet: Date, overdue: Date, limit: number): Promise<SpanMark[]> {
+    return this.col()
+      .find({ ...(await this.idle()), since: { $lte: settled }, $or: [{ changed: { $lte: quiet } }, { since: { $lte: overdue } }] })
+      .sort({ since: 1 })
+      .limit(limit)
+      .toArray();
   }
 
   /** The hours of `mark` from `hour` on are rebuilt, for a rebuild that has to stop before the end. */

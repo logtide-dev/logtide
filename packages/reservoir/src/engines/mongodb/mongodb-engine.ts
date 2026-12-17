@@ -1595,7 +1595,7 @@ export class MongoDBEngine extends StorageEngine {
       for await (const { _id, n } of this.spansCol().aggregate(spans, opts)) sums.addSpans(_id.g, Number(_id.q), Number(n));
     };
     await this.runTimed(() => Promise.all([addTotals(), addSpans()]));
-    return [...sums.percentiles(PERCENTILES)];
+    return sums.percentiles(PERCENTILES);
   }
 
   /**
