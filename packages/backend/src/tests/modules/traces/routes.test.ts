@@ -317,6 +317,24 @@ describe('Traces Routes', () => {
       });
       expect(chunk.toString('utf8')).toContain('"type":"connected"');
     });
+
+    it('polls the list without the count', async () => {
+      const spy = vi.spyOn(tracesService, 'listTraces').mockResolvedValue({ traces: [] });
+      try {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/api/v1/traces/stream?projectId=${context.project.id}`,
+          headers: { 'x-api-key': apiKey },
+          payloadAsStream: true,
+        });
+        const stream = res.stream();
+        await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 3000, interval: 50 });
+        stream.destroy();
+        expect(spy.mock.calls[0][0]).toMatchObject({ skipTotal: true, limit: 100 });
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 
   // ==========================================================================

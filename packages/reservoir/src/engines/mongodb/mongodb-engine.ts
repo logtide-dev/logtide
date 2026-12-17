@@ -33,6 +33,7 @@ import type {
   SpanQueryResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   TraceFacetParams,
   TraceFacets,
   TraceVolumeParams,
@@ -1048,7 +1049,7 @@ export class MongoDBEngine extends StorageEngine {
     const [docs, total] = await this.runTimed(() => Promise.all([
       // limit(0) is no limit for MongoDB.
       limit > 0
-        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: { _id: 0 } })
+        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, events: 0, links: 0 } : { _id: 0 } })
           .sort(spanSort(params))
           .skip(offset)
           .limit(limit)
@@ -1077,20 +1078,36 @@ export class MongoDBEngine extends StorageEngine {
     return docs.map(mapDocToSpanRecord);
   }
 
-  /** Page and count, each under the analytics time limit (maxTimeMS). */
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  /**
+   * Page and count, each under the analytics time limit (maxTimeMS). With
+   * skipTotal only the page is read, one row over the limit to know whether
+   * another page exists.
+   */
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     const start = Date.now();
     const col = this.tracesCol();
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
     const sort = traceSort(params);
+    const skipTotal = params.skipTotal === true;
+    const fetchLimit = skipTotal ? limit + 1 : limit;
 
     if (isTraceSpanMatchActive(params)) {
       // At least one span of the trace must match the operation and every
       // attribute filter together: start on spans, join the traces.
       const [result] = await this.runTimed(() => this.spansCol()
-        .aggregate(traceMatchPipeline(params, sort, offset, limit), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true })
+        .aggregate(traceMatchPipeline(params, sort, offset, fetchLimit, skipTotal), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true })
         .toArray());
+      if (skipTotal) {
+        const rows = (result?.page ?? []) as Document[];
+        return {
+          traces: rows.slice(0, limit).map(mapDocToTraceRecord),
+          hasMore: rows.length > limit,
+          limit,
+          offset,
+          executionTimeMs: Date.now() - start,
+        };
+      }
       const total = Number(result?.total?.[0]?.n ?? 0);
       const page = ((result?.page ?? []) as Document[]).slice(0, limit);
       return {
@@ -1107,16 +1124,25 @@ export class MongoDBEngine extends StorageEngine {
 
     const [docs, total] = await this.runTimed(() => Promise.all([
       // limit(0) is no limit for MongoDB.
-      limit > 0
+      fetchLimit > 0
         ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: { _id: 0 } })
           .sort(sort)
           .skip(offset)
-          .limit(limit)
+          .limit(fetchLimit)
           .toArray()
         : [],
-      col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
+      skipTotal ? Promise.resolve(undefined) : col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
     ]));
 
+    if (total === undefined) {
+      return {
+        traces: docs.slice(0, limit).map(mapDocToTraceRecord),
+        hasMore: docs.length > limit,
+        limit,
+        offset,
+        executionTimeMs: Date.now() - start,
+      };
+    }
     return {
       traces: docs.map(mapDocToTraceRecord),
       total,
