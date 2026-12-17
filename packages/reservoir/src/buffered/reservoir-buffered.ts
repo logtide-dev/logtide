@@ -9,6 +9,9 @@ import type {
   IngestResult,
   IngestReturningResult,
   IngestSpansResult,
+  TraceQueryParams,
+  TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestMetricsResult,
 } from '../core/types.js';
 import type { BufferedConfig, BufferRecord, BufferRecordKind } from './types.js';
@@ -123,7 +126,10 @@ export class ReservoirBuffered implements IReservoir {
   refreshSpanTotals(): ReturnType<Reservoir['refreshSpanTotals']> { return this.inner.refreshSpanTotals(); }
   querySpans(...args: Parameters<Reservoir['querySpans']>): ReturnType<Reservoir['querySpans']> { return this.inner.querySpans(...args); }
   getSpansByTraceId(...args: Parameters<Reservoir['getSpansByTraceId']>): ReturnType<Reservoir['getSpansByTraceId']> { return this.inner.getSpansByTraceId(...args); }
-  queryTraces(...args: Parameters<Reservoir['queryTraces']>): ReturnType<Reservoir['queryTraces']> { return this.inner.queryTraces(...args); }
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> { return this.inner.queryTraces(params); }
   getTraceFacets(...args: Parameters<Reservoir['getTraceFacets']>): ReturnType<Reservoir['getTraceFacets']> { return this.inner.getTraceFacets(...args); }
   getTraceVolume(...args: Parameters<Reservoir['getTraceVolume']>): ReturnType<Reservoir['getTraceVolume']> { return this.inner.getTraceVolume(...args); }
   getTraceById(...args: Parameters<Reservoir['getTraceById']>): ReturnType<Reservoir['getTraceById']> { return this.inner.getTraceById(...args); }

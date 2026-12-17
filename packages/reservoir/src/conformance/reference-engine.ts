@@ -136,6 +136,7 @@ import {
   type TraceVolumeParams,
   type TraceQueryParams,
   type TraceQueryResult,
+  type TraceQueryResultWithoutTotal,
   type TraceRecord,
   DeleteResult,
   DeleteSpansByTimeRangeParams,
@@ -1019,7 +1020,9 @@ export class ReferenceEngine {
     const dir = params.sortOrder === 'desc' ? -1 : 1;
     rows.sort((a, b) => dir * compareValues(key(a), key(b)) || compareByteOrder(a.spanId, b.spanId));
     const { rows: spans, ...rest } = page(rows, params.limit, params.offset);
-    return { spans: structuredClone(spans), ...rest };
+    const out = structuredClone(spans);
+    if (params.omitEventsAndLinks) for (const s of out) { delete s.events; delete s.links; }
+    return { spans: out, ...rest };
   }
 
   /**
@@ -1058,13 +1061,13 @@ export class ReferenceEngine {
     });
   }
 
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     const rows = this.matchTraces(params);
     const key = params.sortBy === 'duration' ? (t: TraceRecord) => t.durationMs : (t: TraceRecord) => t.startTime.getTime();
     const dir = params.sortOrder === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (key(a) - key(b)) || compareByteOrder(a.traceId, b.traceId));
-    const { rows: traces, ...rest } = page(rows, params.limit, params.offset);
-    return { traces: structuredClone(traces), ...rest };
+    const { rows: traces, total, ...rest } = page(rows, params.limit, params.offset);
+    return { traces: structuredClone(traces), ...(params.skipTotal ? {} : { total }), ...rest };
   }
 
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {

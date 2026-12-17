@@ -33,8 +33,9 @@ RUN pnpm --filter '@logtide/backend' build
 # Production stage
 FROM node:24-alpine
 
-# Install pnpm and runtime dependencies (nc for entrypoint)
-RUN apk add --no-cache netcat-openbsd && \
+# Install pnpm and runtime dependencies (nc for entrypoint, tzdata so TZ
+# also works outside Node)
+RUN apk add --no-cache netcat-openbsd tzdata && \
     npm install -g pnpm@10
 
 WORKDIR /app

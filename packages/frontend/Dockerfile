@@ -35,8 +35,9 @@ RUN pnpm --filter '@logtide/frontend' build
 # Production stage
 FROM node:24-alpine
 
-# Install pnpm
-RUN npm install -g pnpm@10
+# Install pnpm and tzdata (so TZ also works outside Node)
+RUN apk add --no-cache tzdata && \
+    npm install -g pnpm@10
 
 WORKDIR /app
 

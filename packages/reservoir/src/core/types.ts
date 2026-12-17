@@ -397,6 +397,13 @@ export interface SpanQueryParams {
   /** Default `start_time` ascending. */
   sortBy?: SpanSortBy;
   sortOrder?: 'asc' | 'desc';
+  /**
+   * Leaves `events` and `links` out of the returned spans (they stay
+   * undefined) and does not read them from storage. For callers that list
+   * spans without their bodies: those two columns are the big ones. Default
+   * false (every field is returned).
+   */
+  omitEventsAndLinks?: boolean;
 }
 
 /**
@@ -726,6 +733,12 @@ export interface TraceQueryParams {
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  /**
+   * Do not count the matching traces: the result has no `total` (see
+   * TraceQueryResultWithoutTotal) and `hasMore` is still exact. For callers
+   * that read only the rows (the live tail polls every second). Default false.
+   */
+  skipTotal?: boolean;
 }
 
 /**
@@ -736,10 +749,10 @@ export interface TraceQueryParams {
  * services ignore `rootServiceName` and `serviceName`, operations ignore
  * `operationExact`.
  */
-export type TraceFacetParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit?: number };
+export type TraceFacetParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'> & { limit?: number };
 
 /** Parameters of getTraceStats: the trace filters without paging and sort. */
-export type TraceStatsParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>;
+export type TraceStatsParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'>;
 
 /** Totals over every trace matching the filters; zeros when none does. */
 export interface TraceStatsResult {
@@ -769,7 +782,7 @@ export interface TraceFacets {
  * Traces are selected on `start_time` inside `[from, to]` (both ends
  * inclusive) and every filter applies together.
  */
-export type TraceVolumeParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & {
+export type TraceVolumeParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'> & {
   /** Integer from SPAN_TIMESERIES_MIN_BUCKET_SECONDS (60) to SPAN_TIMESERIES_MAX_BUCKET_SECONDS (86,400); buckets start at multiples of it since the Unix epoch. */
   bucketSeconds: number;
 };
@@ -791,6 +804,12 @@ export interface TraceQueryResult {
   offset: number;
   executionTimeMs?: number;
 }
+
+/**
+ * Result of a trace query with `skipTotal`: the same page with `total`
+ * absent (not computed, not zero). `hasMore` is exact.
+ */
+export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { total?: undefined };
 
 /** Result of a batch span ingestion */
 export interface IngestSpansResult {
