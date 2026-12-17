@@ -271,9 +271,9 @@ describe('buildSpanFilter', () => {
 
 describe('spanSort', () => {
   it('defaults to time (the start time) ascending with a span_id tie-break', () => {
-    expect(spanSort({})).toEqual({ time: 1, span_id: 1 });
-    // Ties go the way of the sort, so one index serves both directions.
-    expect(spanSort({ sortBy: 'start_time', sortOrder: 'desc' })).toEqual({ time: -1, span_id: -1 });
+    expect(spanSort({})).toEqual({ time: 1, span_id: -1 });
+    // The same index backwards, so ties are reversed too.
+    expect(spanSort({ sortBy: 'start_time', sortOrder: 'desc' })).toEqual({ time: -1, span_id: 1 });
   });
 
   it('sortBy duration maps to duration_ms', () => {
@@ -288,8 +288,8 @@ describe('spanSort', () => {
   });
 
   it('an unknown value falls back to start_time', () => {
-    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ time: 1, span_id: 1 });
-    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ time: 1, span_id: 1 });
+    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ time: 1, span_id: -1 });
+    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ time: 1, span_id: -1 });
   });
 });
 

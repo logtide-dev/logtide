@@ -20,7 +20,7 @@ import { MongoDBEngine } from './mongodb-engine.js';
 import { MongoDBQueryTranslator } from './query-translator.js';
 import { discoverKeysPipeline, facetsPipeline, histogramPipeline, listSessionsPipeline, sessionMatch } from './log-analytics.js';
 import { buildSpanFilter, latencyHistogramPipeline, operationStatsPipeline, spanAggregatePipeline, spanSort, traceMatchPipeline, traceSort } from './apm-queries.js';
-import { totalsSource } from './span-source.js';
+import { SPAN_TIME_INDEX, totalsSource } from './span-source.js';
 
 const BASE_DATABASE = process.env.RESERVOIR_MG_DATABASE ?? 'ux16_rmg';
 const PLANS_DATABASE = `${BASE_DATABASE}_plans`;
@@ -311,8 +311,19 @@ describe('mongodb query plans', () => {
     // The plan of an empty collection is EOF: one document is enough.
     await db().collection('span_totals').insertOne({ project_id: PROJECT, time: hours[0].from, service_name: 'api', n: 1 });
     expect(expectIndexed(await explainAggregate('span_totals', top))).toContain('idx_totals_read');
-    const rest = (top[1].$unionWith as { pipeline: Document[] }).pipeline;
+    const rest = (top.find((s) => s.$unionWith)!.$unionWith as { pipeline: Document[] }).pipeline;
     expect(expectIndexed(await explainAggregate('spans', rest))).not.toContain('"SORT"');
+  });
+
+  it('the self check of the span totals reads the index alone, and the projects skip through it', async () => {
+    const check = [
+      { $match: { project_id: { $in: PROJECTS }, time: { $gte: new Date(BASE), $lt: new Date(BASE + HOUR) } } },
+      { $group: { _id: '$project_id', n: { $sum: 1 }, t: { $sum: { $subtract: ['$time', new Date(BASE)] } } } },
+    ];
+    const explain = await db().collection('spans').aggregate(check, { hint: SPAN_TIME_INDEX }).explain('executionStats');
+    expect(JSON.stringify(winningPlans(explain))).not.toContain('"FETCH"');
+    const distinct = await db().command({ explain: { distinct: 'spans', key: 'project_id' }, verbosity: 'queryPlanner' });
+    expect(JSON.stringify(winningPlans(distinct))).toContain('DISTINCT_SCAN');
   });
 
   it('the trace operation match probes spans through idx_span_operation_time', async () => {

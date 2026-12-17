@@ -35,7 +35,7 @@
 import type { Collection, Db, Document, ObjectId } from 'mongodb';
 import type { StaleSpan } from '../../core/log-volume.js';
 import type { LogFilterParams, LogLevel } from '../../core/types.js';
-import { RollupLedger, type DirtyMark } from './rollup-ledger.js';
+import { RollupLedger } from './rollup-ledger.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -49,10 +49,24 @@ export const VOLUME_LAG_MS = 5 * MINUTE;
 export const VOLUME_FRESH_MS = 2 * MINUTE;
 /** One rebuild covers at most this much time, so a lease renewal comes often. */
 export const VOLUME_PIECE_MS = HOUR;
+/** A pending mark older than this belongs to a writer presumed dead. */
+const PENDING_TIMEOUT_MS = HOUR;
 /** Time budget of one refresh run. */
 const RUN_BUDGET_MS = 20_000;
 /** Count rows written per bulk write. */
 const WRITE_BATCH = 2_000;
+
+interface DirtyDoc {
+  _id?: ObjectId;
+  /** Project, or null for every project. */
+  p: string | null;
+  /** Half-open, minute aligned. */
+  from: Date;
+  to: Date;
+  /** Set while the write it covers is in flight. */
+  pending: boolean;
+  at: Date;
+}
 
 /** Marks a writer placed before its write, to release after it. */
 export interface WriteToken {
@@ -80,16 +94,20 @@ export class MongoLogVolume {
     /** Options of the read queries ($comment of the request context, analytics maxTimeMS). */
     private readonly readOpts: () => Document = () => ({}),
   ) {
-    this.ledger = new RollupLedger(db, `${table}_volume`, readOpts);
+    this.ledger = new RollupLedger(db, `${table}_volume_state`, readOpts);
   }
 
   private stats(): Collection {
     return this.db.collection(`${this.table}_volume_minutes`);
   }
 
+  private dirty(): Collection<DirtyDoc> {
+    return this.db.collection<DirtyDoc>(`${this.table}_volume_dirty`);
+  }
+
   async ensureIndexes(): Promise<void> {
     await this.stats().createIndex({ p: 1, m: 1, l: 1, s: 1 }, { name: 'idx_volume_key', unique: true });
-    await this.ledger.dirtyCol().createIndex({ from: 1 }, { name: 'idx_volume_dirty_from' });
+    await this.dirty().createIndex({ from: 1 }, { name: 'idx_volume_dirty_from' });
   }
 
   async watermark(): Promise<Date | null> {
@@ -124,17 +142,25 @@ export class MongoLogVolume {
         spans.set(log.projectId, [t, t]);
       }
     }
-    return this.ledger.mark(
-      [...spans].map(([p, [lo, hi]]) => ({ p, from: new Date(floorMinute(lo)), to: new Date(floorMinute(hi) + MINUTE) })),
-      pending,
+    if (spans.size === 0) return [];
+    const at = new Date();
+    const result = await this.dirty().insertMany(
+      [...spans].map(([p, [lo, hi]]) => ({ p, from: new Date(floorMinute(lo)), to: new Date(floorMinute(hi) + MINUTE), pending, at })),
     );
+    return Object.values(result.insertedIds);
   }
 
   /** Marks the minutes of [lo, hi] (inclusive ms) for the projects (or all); nothing when empty. */
   private async markSpan(projects: string[] | null, lo: number, hi: number, pending: boolean): Promise<ObjectId[]> {
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) return [];
-    const span = { from: new Date(floorMinute(lo)), to: new Date(floorMinute(hi) + MINUTE) };
-    return this.ledger.mark((projects ?? [null]).map((p) => ({ p, ...span })), pending);
+    const span = { from: new Date(floorMinute(lo)), to: new Date(floorMinute(hi) + MINUTE), pending, at: new Date() };
+    const docs = projects === null ? [{ p: null, ...span }] : projects.map((p) => ({ p, ...span }));
+    const result = await this.dirty().insertMany(docs);
+    return Object.values(result.insertedIds);
+  }
+
+  private async release(marks: ObjectId[]): Promise<void> {
+    if (marks.length > 0) await this.dirty().updateMany({ _id: { $in: marks } }, { $set: { pending: false } });
   }
 
   /** Before inserting logs: pending marks for those below the watermark. Null when the batch is real time. */
@@ -149,7 +175,7 @@ export class MongoLogVolume {
     if (token === null) return;
     const w = (await this.watermark())?.getTime() ?? -Infinity;
     if (w > token.watermark) await this.markLogs(logs, token.watermark, w, false);
-    await this.ledger.release(token.marks);
+    await this.release(token.marks);
   }
 
   /**
@@ -168,7 +194,7 @@ export class MongoLogVolume {
     if (w > token.watermark) {
       await this.markSpan(projects, Math.max(from.getTime(), token.watermark), Math.min(to.getTime(), w - 1), false);
     }
-    await this.ledger.release(token.marks);
+    await this.release(token.marks);
   }
 
   // --------------------------------------------------------------------------
@@ -179,7 +205,12 @@ export class MongoLogVolume {
   async staleSpans(projects: string[], from: Date, to: Date): Promise<StaleSpan[]> {
     // Both reads start inside async functions so that a failure of either
     // rejects this call instead of leaving the other promise unhandled.
-    const [w, dirty] = await Promise.all([this.watermark(), this.ledger.marksIn(projects, from, to)]);
+    const [w, dirty] = await Promise.all([
+      this.watermark(),
+      (async () => this.dirty()
+        .find({ from: { $lte: to }, to: { $gt: from }, $or: [{ p: null }, { p: { $in: projects } }] }, this.readOpts())
+        .toArray())(),
+    ]);
     const spans: StaleSpan[] = dirty.map((d) => [d.from.getTime(), d.to.getTime() - 1]);
     spans.push(w ? [w.getTime(), Infinity] : [-Infinity, Infinity]);
     return spans;
@@ -342,16 +373,19 @@ export class MongoLogVolume {
 
       // Released (or abandoned) dirty spans below the watermark, merged per
       // project; pending ones belong to writes still in flight.
-      const dirty = await this.ledger.dirtyCol()
-        .find({ from: { $lt: new Date(wm) }, ...this.ledger.clearable() })
+      const dirty = await this.dirty()
+        .find({
+          from: { $lt: new Date(wm) },
+          $or: [{ pending: false }, { pending: { $exists: false } }, { at: { $lt: new Date(Date.now() - PENDING_TIMEOUT_MS) } }],
+        })
         .sort({ from: 1 })
         .limit(5_000)
         .toArray();
-      const byProject = new Map<string | null, DirtyMark[]>();
+      const byProject = new Map<string | null, DirtyDoc[]>();
       for (const d of dirty) byProject.set(d.p, [...(byProject.get(d.p) ?? []), d]);
       for (const [p, docs] of byProject) {
         // Merge overlapping or touching spans, clipped to the watermark.
-        const merged: { from: number; to: number; docs: DirtyMark[] }[] = [];
+        const merged: { from: number; to: number; docs: DirtyDoc[] }[] = [];
         for (const d of docs) {
           const from = d.from.getTime();
           const to = Math.min(d.to.getTime(), wm);
@@ -368,13 +402,13 @@ export class MongoLogVolume {
           if (reached === false) return { ran: true, recomputedSpans: recomputed, watermark: new Date(wm) };
           if (typeof reached === 'number') {
             // Out of time: what was rebuilt is fine, the rest stays dirty.
-            await this.ledger.dirtyCol().updateMany({ _id: { $in: span.docs.map((d) => d._id!) } }, { $max: { from: new Date(reached) } });
+            await this.dirty().updateMany({ _id: { $in: span.docs.map((d) => d._id!) } }, { $max: { from: new Date(reached) } });
             return { ran: true, recomputedSpans: recomputed, watermark: new Date(wm) };
           }
           const done = span.docs.filter((d) => d.to.getTime() <= wm).map((d) => d._id!);
           const rest = span.docs.filter((d) => d.to.getTime() > wm).map((d) => d._id!);
-          if (done.length > 0) await this.ledger.dirtyCol().deleteMany({ _id: { $in: done } });
-          if (rest.length > 0) await this.ledger.dirtyCol().updateMany({ _id: { $in: rest } }, { $set: { from: new Date(wm) } });
+          if (done.length > 0) await this.dirty().deleteMany({ _id: { $in: done } });
+          if (rest.length > 0) await this.dirty().updateMany({ _id: { $in: rest } }, { $set: { from: new Date(wm) } });
           recomputed++;
         }
       }

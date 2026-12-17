@@ -8,7 +8,7 @@
 // several refreshers. Database `tot190_mongo_totals` (override with
 // RESERVOIR_MG_TOTALS_DATABASE), dropped before and after.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MongoClient, ObjectId, type Document } from 'mongodb';
 import { isConformanceRequired } from '../../conformance/index.js';
 import { ReferenceEngine } from '../../conformance/reference-engine.js';
@@ -17,13 +17,16 @@ import { durationQuantum, quantilesOfQuanta } from '../../core/duration-quantum.
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
 import type { SpanRecord, StorageConfig } from '../../core/types.js';
 import { MongoDBEngine } from './mongodb-engine.js';
-import { PENDING_TIMEOUT_MS } from './rollup-ledger.js';
-import { bucketIndexExpr, durationQuantumExpr, quantaPercentilesPipeline } from './span-source.js';
+import { encodeQuanta, QuantaSums, quantumAt, quantumIndex, TooManyQuantaError } from './quanta.js';
+import { PENDING_TIMEOUT_MS, rangesOf } from './span-marks.js';
+import { bucketIndexExpr, durationQuantumExpr } from './span-source.js';
 import { TOTALS_LAG_MS, type MongoSpanTotals } from './span-totals.js';
 
 const DATABASE = process.env.RESERVOIR_MG_TOTALS_DATABASE ?? 'tot190_mongo_totals';
 const CONFIG: StorageConfig = { host: 'localhost', port: 27017, database: DATABASE, username: '', password: '' };
 const HOUR = 3_600_000;
+/** Marks are due at once, also when the server clock steps back or two processes read it apart. */
+const NO_WAIT = -10_000;
 const P1 = 'totals-1';
 const P2 = 'totals-2';
 
@@ -46,6 +49,18 @@ describe('MongoDB hourly span totals', () => {
   const totals = () => totalsOf(engine);
   const state = () => db().collection('span_totals_state').findOne({});
   const marks = () => db().collection('span_totals_dirty').countDocuments();
+  const announce = (spans: SpanRecord[]) => totals().beforeInsert(spans);
+  /** The writers of every mark entered this long ago, and the mark waits since then. */
+  const ageMarks = async (ms: number): Promise<void> => {
+    const at = new Date(Date.now() - ms);
+    await db().collection('span_totals_dirty').updateMany({ 'w.0': { $exists: true } }, { $set: { 'w.$[].at': at } });
+    await db().collection('span_totals_dirty').updateMany({}, { $set: { since: at } });
+  };
+  const ghost = (service: string, hour: Date): Document => ({
+    project_id: P1, service_name: service, operation_name: 'x', kind: null, status_code: null, parent_span_id: null, time: hour,
+    n: 5, w: 5, wd: 5, mw: 1, t: 0, b: [], q: encodeQuanta(new Map([[1, 5]])), v: new ObjectId(),
+  });
+  type Private = { rebuild(owner: string, p: string | null, hour: number): Promise<boolean> };
 
   const span = (time: Date, extra: Partial<SpanRecord> = {}): SpanRecord => {
     const durationMs = extra.durationMs ?? (nextId * 37) % 3000;
@@ -104,7 +119,7 @@ describe('MongoDB hourly span totals', () => {
     });
     engine = new MongoDBEngine(CONFIG, { client: c });
     await engine.initialize();
-    totals().settleMs = 0;
+    totals().settleMs = NO_WAIT;
   }, 60_000);
 
   afterAll(async () => {
@@ -122,7 +137,7 @@ describe('MongoDB hourly span totals', () => {
   });
 
   afterEach(() => {
-    if (client) totals().settleMs = 0;
+    if (client) totals().settleMs = NO_WAIT;
   });
 
   // --------------------------------------------------------------------------
@@ -143,21 +158,56 @@ describe('MongoDB hourly span totals', () => {
     expect(LATENCY_HISTOGRAM_BOUNDS_MS).toHaveLength(16);
   });
 
-  it('the server ranks quanta like quantilesOfQuanta', async () => {
-    const col = db().collection('ranks_check');
-    await col.drop().catch(() => undefined);
-    const groups = Array.from({ length: 40 }, (_, g) =>
-      Array.from({ length: 1 + ((g * 7) % 23) }, (_, i) => ({ q: durationQuantum(((g + 3) * (i + 1) * 7919) % (g % 2 ? 90 : 900_000)), n: 1 + ((g * i) % 11) })));
-    // Split over several documents, with quanta repeated between them.
-    await col.insertMany(groups.flatMap((q, g) => q.map((e) => ({ g, q: [e, { ...e, n: 2 }] }))));
-    const rows = await col.aggregate(quantaPercentilesPipeline([], '$g')).toArray();
-    expect(rows).toHaveLength(groups.length);
-    for (const r of rows) {
-      const quanta = groups[r._id].flatMap((e) => [[e.q, e.n], [e.q, 2]] as [number, number][]);
-      expect(r.stored).toBe(quanta.reduce((sum, [, n]) => sum + n, 0));
-      quantilesOfQuanta(quanta, [0.5, 0.95, 0.99])!.forEach((v, i) => expect(r.p[i]).toBeCloseTo(v, 6));
+  it('stored quanta come back as they were, and add up to the percentiles of quantilesOfQuanta', () => {
+    let last = -1;
+    for (let index = 0; index < 1_500; index++) {
+      const quantum = quantumAt(index);
+      expect(quantum).toBeGreaterThan(last);
+      expect(durationQuantum(quantum)).toBe(quantum);
+      expect(quantumIndex(quantum)).toBe(index);
+      last = quantum;
     }
+    const sums = new QuantaSums();
+    const expected = new Map<number, [number, number][]>();
+    for (let g = 0; g < 40; g++) {
+      for (let doc = 0; doc < 3; doc++) {
+        const counts = new Map<number, number>();
+        for (let i = 0; i < 1 + ((g * 7) % 23); i++) {
+          const q = durationQuantum(((g + 3) * (i + 1) * 7919 * (doc + 1)) % (g % 2 ? 90 : 900_000));
+          const n = 1 + (g * i * 37) % 70_000;
+          counts.set(quantumIndex(q), (counts.get(quantumIndex(q)) ?? 0) + n);
+          expected.set(g, [...(expected.get(g) ?? []), [q, n]]);
+        }
+        sums.addEncoded({ g }, encodeQuanta(counts));
+      }
+      sums.addSpans({ g }, 100.5, 3);
+      expected.get(g)!.push([100, 3]);
+    }
+    const rows = [...sums.percentiles([0.5, 0.95, 0.99])];
+    expect(rows).toHaveLength(40);
+    for (const r of rows) {
+      const quanta = expected.get((r._id as { g: number }).g)!;
+      expect(r.stored).toBe(quanta.reduce((sum, [, n]) => sum + n, 0));
+      expect(r.p).toEqual(quantilesOfQuanta(quanta, [0.5, 0.95, 0.99]));
+    }
+    expect(() => new QuantaSums().addEncoded(null, Buffer.from([1, 200]))).toThrow('Truncated');
   });
+
+  it('a read with more groups than fit in memory goes to the spans', async () => {
+    const sums = new QuantaSums();
+    expect(() => {
+      for (let i = 0; i < 2_000_000; i++) sums.addSpans(i, 1, 1);
+    }).toThrow(TooManyQuantaError);
+    await refreshAll();
+    const add = vi.spyOn(QuantaSums.prototype, 'addEncoded').mockImplementation(() => {
+      throw new TooManyQuantaError();
+    });
+    try {
+      await expectExact();
+    } finally {
+      add.mockRestore();
+    }
+  }, 30_000);
 
   // --------------------------------------------------------------------------
   // Which reads use them
@@ -182,13 +232,15 @@ describe('MongoDB hourly span totals', () => {
     for (const [name, read] of cases) {
       reads = [];
       await read();
-      expect(reads.length, name).toBeGreaterThan(0);
+      const count = (collection: string) => reads.filter((r) => r.collection === collection).length;
+      expect(count('span_totals'), name).toBeGreaterThan(0);
+      expect(count('spans'), name).toBeLessThan(count('span_totals'));
       for (const r of reads) {
-        expect(r.collection, name).toBe('span_totals');
-        expect(r.pipeline[0].$match, name).toMatchObject({ time: { $gte: at(2), $lt: at(28) } });
-        const union = r.pipeline[1].$unionWith as { coll: string; pipeline: Document[] };
-        expect(union.coll, name).toBe('spans');
-        expect((union.pipeline[0].$match.$or as Document[]).map((m) => m.time), name).toEqual(edges);
+        const union = r.pipeline.find((s) => s.$unionWith)?.$unionWith as { coll: string; pipeline: Document[] } | undefined;
+        // Percentiles read the two collections side by side.
+        const ofSpans = r.collection === 'spans' ? r.pipeline : union?.pipeline;
+        if (r.collection === 'span_totals') expect(r.pipeline[0].$match, name).toMatchObject({ time: { $gte: at(2), $lt: at(28) } });
+        if (ofSpans) expect((ofSpans[0].$match.$or as Document[]).map((m) => m.time), name).toEqual(edges);
       }
     }
   });
@@ -221,8 +273,7 @@ describe('MongoDB hourly span totals', () => {
 
   it('broken totals are read around, not reported', async () => {
     await refreshAll();
-    await db().collection('span_totals').updateMany({}, { $set: { q: 'x', w: 'y', time: at(5) } });
-    await db().collection('span_totals').updateMany({}, [{ $set: { q: [{ q: 'x', n: 1 }] } }]);
+    await db().collection('span_totals').updateMany({}, { $set: { q: Buffer.from([200]) } });
     const result = await engine.aggregateSpans({ projectId: P1, ...ALL });
     expect(result.groups[0].stored).toBe(180);
     await db().collection('span_totals_state').updateMany({}, { $unset: { floor: '' } });
@@ -241,7 +292,7 @@ describe('MongoDB hourly span totals', () => {
   });
 
   it('builds the history newest first, reads what is missing from the spans, and goes on after a crash', async () => {
-    const t = totals() as unknown as { rebuild(owner: string, p: string | null, hour: number): Promise<boolean> };
+    const t = totals() as unknown as Private;
     const rebuild = t.rebuild;
     const built: number[] = [];
     t.rebuild = async function (owner, p, hour) {
@@ -266,9 +317,12 @@ describe('MongoDB hourly span totals', () => {
   it('a build that died half way leaves documents nobody reads, and the next one replaces them', async () => {
     await refreshAll();
     const hour = at(7);
-    await db().collection('span_totals').insertOne({ project_id: P1, service_name: 'ghost', operation_name: 'x', kind: null, status_code: null, parent_span_id: null, time: hour, n: 5, w: 5, wd: 5, mw: 1, b: [], q: [], v: new ObjectId() });
-    await db().collection('span_totals_dirty').insertOne({ p: null, from: hour, to: at(8), pending: true, at: new Date(Date.now() - PENDING_TIMEOUT_MS - 1000) });
+    await db().collection('span_totals').insertOne(ghost('ghost', hour));
+    await totals().marks.enter([{ p: null, from: hour, to: at(8) }], true);
     await expectExact();
+    await refreshAll();
+    expect(await marks()).toBe(1);
+    await ageMarks(PENDING_TIMEOUT_MS + 1000);
     await refreshAll();
     expect(await marks()).toBe(0);
     expect(await db().collection('span_totals').countDocuments({ service_name: 'ghost' })).toBe(0);
@@ -287,7 +341,7 @@ describe('MongoDB hourly span totals', () => {
   it('several processes refresh together without doubling anything', async () => {
     const others = [1, 2, 3].map(() => {
       const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
-      totalsOf(e).settleMs = 0;
+      totalsOf(e).settleMs = NO_WAIT;
       return e;
     });
     await Promise.all(others.map((e) => e.refreshSpanTotals()));
@@ -302,12 +356,12 @@ describe('MongoDB hourly span totals', () => {
 
   it('a refresher that lost its lease leaves its hour to be read from the spans and built again', async () => {
     await refreshAll();
-    const rebuild = (totals() as unknown as { rebuild(owner: string, p: string | null, hour: number): Promise<boolean> }).rebuild.bind(totals());
+    const rebuild = (totals() as unknown as Private).rebuild.bind(totals());
     const renew = totals().ledger.renew.bind(totals().ledger);
     // Another refresher builds the hour after a delete, while the slow one is about to finish.
     totals().ledger.renew = async () => {
       totals().ledger.renew = renew;
-      await db().collection('span_totals').insertOne({ project_id: P1, service_name: 'deleted', operation_name: 'x', kind: null, status_code: null, parent_span_id: null, time: at(9), n: 1, w: 1, wd: 1, mw: 1, b: [], q: [], v: new ObjectId() });
+      await db().collection('span_totals').insertOne(ghost('deleted', at(9)));
       return false;
     };
     expect(await rebuild('nobody', null, at(9).getTime())).toBe(false);
@@ -336,7 +390,10 @@ describe('MongoDB hourly span totals', () => {
     const docs = await db().collection('span_totals').find({ time: at(8), project_id: P1 }).toArray();
     expect(docs.reduce((sum, d) => sum + d.n, 0)).toBe(206);
     for (const d of docs) {
-      expect(d.q.reduce((sum: number, e: { n: number }) => sum + e.n, 0)).toBe(d.n);
+      const sums = new QuantaSums();
+      sums.addEncoded(null, d.q.buffer);
+      expect([...sums.percentiles([0.5])][0].stored).toBe(d.n);
+      expect(d.t).toBeGreaterThan(0);
       expect(d.b.reduce((sum: number, e: { w: number }) => sum + e.w, 0)).toBe(d.w);
     }
   });
@@ -348,7 +405,7 @@ describe('MongoDB hourly span totals', () => {
   it('late spans count at once, in built and in empty hours, and are folded in by a refresh', async () => {
     await refreshAll();
     await ingest([span(at(3, 5)), span(at(4, 5)), span(at(12, 5), { projectId: P2 }), span(at(-200, 5)), span(at(3, 9), { serviceName: 'new one' })]);
-    expect(await marks()).toBe(3);
+    expect(await marks()).toBe(4);
     await expectExact();
     await expectExact({ from: at(-220), to: at(30) });
     await refreshAll();
@@ -366,7 +423,7 @@ describe('MongoDB hourly span totals', () => {
     expect(await engine.refreshSpanTotals()).toBe(true);
     expect(await marks()).toBe(1);
     await expectExact();
-    await db().collection('span_totals_dirty').updateMany({}, { $set: { at: new Date(Date.now() - 61_000) } });
+    await ageMarks(61_000);
     await ingest([span(at(3, 6))]);
     await refreshAll();
     expect(await marks()).toBe(0);
@@ -376,12 +433,12 @@ describe('MongoDB hourly span totals', () => {
   it('a refresh while late spans are being written does not lose them', async () => {
     await refreshAll();
     const late = [span(at(6, 1)), span(at(6, 2))];
-    const token = await totals().beforeInsert(late);
+    const token = await announce(late);
     await refreshAll();
     expect(await marks()).toBe(1);
     await insertRaw(late);
     await expectExact();
-    await totals().release(token);
+    await totals().landed(token);
     await refreshAll();
     expect(await marks()).toBe(0);
     await expectExact();
@@ -390,10 +447,10 @@ describe('MongoDB hourly span totals', () => {
   it('a writer that dies after its insert is caught when its mark times out', async () => {
     await refreshAll();
     const late = [span(at(6, 1))];
-    await totals().beforeInsert(late);
+    await announce(late);
     await insertRaw(late);
     await expectExact();
-    await db().collection('span_totals_dirty').updateMany({}, { $set: { at: new Date(Date.now() - PENDING_TIMEOUT_MS - 1000) } });
+    await ageMarks(PENDING_TIMEOUT_MS + 1000);
     await refreshAll();
     expect(await marks()).toBe(0);
     await expectExact();
@@ -402,11 +459,11 @@ describe('MongoDB hourly span totals', () => {
   it('an hour built while a batch for it is on its way stays marked', async () => {
     await totals().refresh(at(20, TOTALS_LAG_MS).getTime());
     const late = [span(at(20, 5))];
-    const token = await totals().beforeInsert(late);
+    const token = await announce(late);
     await totals().refresh(at(21, TOTALS_LAG_MS).getTime());
     expect((await state())!.watermark).toEqual(at(21));
     await insertRaw(late);
-    await totals().release(token);
+    await totals().landed(token);
     await expectExact();
     await totals().refresh(at(21, TOTALS_LAG_MS).getTime());
     await expectExact();
@@ -425,7 +482,7 @@ describe('MongoDB hourly span totals', () => {
     const result = await engine.ingestSpans([span(at(3))]);
     (engine as unknown as { spansCol: unknown }).spansCol = col;
     expect(result.failed).toBe(1);
-    expect(await db().collection('span_totals_dirty').countDocuments({ pending: true })).toBe(1);
+    expect(await db().collection('span_totals_dirty').countDocuments({ 'w.0': { $exists: true } })).toBe(1);
   });
 
   // --------------------------------------------------------------------------
@@ -531,5 +588,400 @@ describe('MongoDB hourly span totals', () => {
     await refreshAll();
     expect(await marks()).toBe(1);
     await expectExact();
+  });
+
+  // --------------------------------------------------------------------------
+  // Findings of the review
+  // --------------------------------------------------------------------------
+
+  /** Deletes as a version without totals does. */
+  const deleteRaw = async (filter: Document, projectId: string, range: { from: Date; to: Date }): Promise<void> => {
+    await db().collection('spans').deleteMany(filter);
+    await reference.deleteSpansByTimeRange({ projectId, ...range });
+  };
+  const EVER = { from: new Date(0), to: new Date('2100-01-01T00:00:00Z') };
+
+  it('C1 an older version that ran in between is noticed at the next start, and everything is built again', async () => {
+    await refreshAll();
+    await insertRaw([span(at(3, 5)), span(at(17, 5))]);
+    await deleteRaw({ project_id: P2 }, P2, EVER);
+    // What 1.8 leaves at every start.
+    await db().collection('spans').createIndex({ project_id: 1, time: -1 }, { name: 'idx_span_time' });
+    const next = new MongoDBEngine(CONFIG, { client: client! });
+    await next.initialize();
+    expect(await state()).toBeNull();
+    expect(await db().collection('span_totals').countDocuments()).toBe(0);
+    await expectExact();
+    await refreshAll();
+    await expectExact();
+    expect(await usedTotals()).toBe(true);
+    // A normal start keeps them.
+    await new MongoDBEngine(CONFIG, { client: client! }).initialize();
+    expect(await usedTotals()).toBe(true);
+  });
+
+  /** Runs the self check as often as it takes to see every hour. */
+  const checkAll = async (): Promise<void> => {
+    for (let i = 0; i < 40; i++) {
+      await db().collection('span_totals_state').updateMany({}, { $unset: { checkedAt: '' } });
+      await refreshAll();
+    }
+  };
+
+  it('C1 the self check finds writes and deletes without a mark, replaced spans, and projects that are gone', async () => {
+    await refreshAll();
+    await insertRaw([span(at(3, 5)), span(at(25, 5))]);
+    await deleteRaw({ project_id: P2 }, P2, EVER);
+    // As many spans as before in this hour, but others.
+    const hour = { from: at(12), to: at(13, -1) };
+    const before = await db().collection('spans').countDocuments({ project_id: P1, time: { $gte: hour.from, $lte: hour.to } });
+    await deleteRaw({ project_id: P1, time: { $gte: hour.from, $lte: hour.to } }, P1, hour);
+    await insertRaw(Array.from({ length: before }, (_, i) => span(at(12, 1 + i))));
+    await checkAll();
+    await expectExact();
+    expect(await db().collection('span_totals').countDocuments({ project_id: P2 })).toBe(0);
+    expect(await marks()).toBe(0);
+    expect(await usedTotals()).toBe(true);
+  }, 60_000);
+
+  it('C1 the self check looks at the last day more often than at the history, and at nothing twice a minute', async () => {
+    await refreshAll();
+    const checkHour = vi.spyOn(totals() as unknown as { checkHour(projects: string[], hour: number): Promise<void> }, 'checkHour');
+    await engine.refreshSpanTotals();
+    expect(checkHour).not.toHaveBeenCalled();
+    for (let i = 0; i < 24; i++) {
+      await db().collection('span_totals_state').updateMany({}, { $unset: { checkedAt: '' } });
+      await engine.refreshSpanTotals();
+    }
+    const hours = checkHour.mock.calls.map(([, hour]) => hour);
+    checkHour.mockRestore();
+    const watermark = (await state())!.watermark!.getTime();
+    for (let h = 1; h <= 24; h++) expect(hours).toContain(watermark - h * HOUR);
+    expect(hours.length).toBe(48);
+  });
+
+  it('I1 the old time index goes only after the server confirmed the new one', async () => {
+    const spans = db().collection('spans');
+    await spans.dropIndex('idx_span_time_id');
+    await spans.createIndex({ project_id: 1, time: -1 }, { name: 'idx_span_time' });
+    const names = async () => (await spans.indexes()).map((i) => i.name);
+    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    const inner = e as unknown as { spansCol(): unknown; swapTimeIndex(): Promise<void>; timeIndexReady: boolean };
+    const spansCol = inner.spansCol.bind(e);
+    // The client gives up, the server goes on: the index is listed while it is being built.
+    inner.spansCol = () => new Proxy(spans, {
+      get(target, name) {
+        if (name === 'createIndex') return async (...args: Parameters<typeof spans.createIndex>) => {
+          await target.createIndex(...args);
+          throw new Error('connection timed out');
+        };
+        const value = Reflect.get(target, name) as unknown;
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    await expect(inner.swapTimeIndex()).rejects.toThrow('timed out');
+    expect(await names()).toEqual(expect.arrayContaining(['idx_span_time', 'idx_span_time_id']));
+    expect((await e.querySpans({ projectId: P1, ...ALL, limit: 5 })).spans).toHaveLength(5);
+    // The next refresh asks again, and this time gets its answer.
+    inner.spansCol = spansCol;
+    await e.refreshSpanTotals();
+    await expect.poll(() => inner.timeIndexReady).toBe(true);
+    expect(await names()).not.toContain('idx_span_time');
+  });
+
+  it('I2 a refresher that stalls after taking the lease does not drop marks placed meanwhile', async () => {
+    await totals().refresh(at(10, TOTALS_LAG_MS).getTime());
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    totalsOf(other).settleMs = NO_WAIT;
+    const slow = totals();
+    const acquire = slow.ledger.acquire.bind(slow.ledger);
+    slow.ledger.acquire = async (now) => {
+      slow.ledger.acquire = acquire;
+      const lease = await acquire(now);
+      // Stalled for longer than its lease: another one builds on, then a late span arrives in an hour it built.
+      await db().collection('span_totals_state').updateMany({}, { $set: { lockUntil: new Date(0) } });
+      await totalsOf(other).refresh(at(20, TOTALS_LAG_MS).getTime());
+      await ingest([span(at(15, 5))]);
+      return lease;
+    };
+    await slow.refresh(at(10, TOTALS_LAG_MS).getTime());
+    expect(await marks()).toBe(1);
+    await expectExact();
+    await totalsOf(other).refresh(at(20, TOTALS_LAG_MS).getTime());
+    expect(await marks()).toBe(0);
+    await expectExact();
+  });
+
+  /** The marks collection refuses every write while `run` runs. */
+  const withoutMarks = async (run: () => Promise<void>): Promise<void> => {
+    await db().command({ collMod: 'span_totals_dirty', validator: { never: true }, validationLevel: 'strict' });
+    try {
+      await run();
+    } finally {
+      await db().command({ collMod: 'span_totals_dirty', validator: {} });
+    }
+  };
+
+  it('I3 spans are stored when their hours cannot be marked, read right at once, and marked as soon as it works', async () => {
+    await refreshAll();
+    await withoutMarks(async () => {
+      await ingest([span(new Date()), span(at(4, 5))]);
+      expect(await marks()).toBe(0);
+      await expectExact();
+    });
+    await engine.refreshSpanTotals();
+    await refreshAll();
+    await expectExact();
+    // Any other process reads them from the totals now.
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    expect((await other.aggregateSpans({ projectId: P1, ...ALL })).groups[0].stored).toBe(181);
+    expect(await marks()).toBe(0);
+  });
+
+  it('I3 switched off, writes and deletes touch nothing of the totals, and switching on starts from nothing', async () => {
+    await refreshAll();
+    const off = new MongoDBEngine(CONFIG, { client: client!, spanTotals: false });
+    await off.initialize();
+    expect(await state()).toBeNull();
+    const unmarked = [span(at(3, 5))];
+    expect((await off.ingestSpans(unmarked)).failed).toBe(0);
+    await reference.ingestSpans(unmarked);
+    expect(await marks()).toBe(0);
+    await withoutMarks(async () => {
+      const late = [span(at(4, 5)), span(at(5, 5))];
+      expect((await off.ingestSpans(late)).failed).toBe(0);
+      await reference.ingestSpans(late);
+      await off.deleteSpansByTimeRange({ projectId: P1, from: at(7), to: at(8) });
+      await reference.deleteSpansByTimeRange({ projectId: P1, from: at(7), to: at(8) });
+      expect(await off.refreshSpanTotals()).toBe(true);
+    });
+    expect(await db().collection('span_totals').countDocuments()).toBe(0);
+    await expectExact();
+    await refreshAll();
+    await expectExact();
+    expect(await usedTotals()).toBe(true);
+  });
+
+  it('I4 the lease and the mark are renewed between the slices of an hour, and a lost lease ends the work', async () => {
+    await ingest(Array.from({ length: 100 }, (_, i) => span(at(8, i * 35_000))));
+    const t = totals();
+    const sliceSpans = t.sliceSpans;
+    t.sliceSpans = 20;
+    const renew = vi.spyOn(t.ledger, 'renew');
+    const touch = vi.spyOn(t.marks, 'touch');
+    try {
+      await refreshAll();
+      expect(renew.mock.calls.length).toBeGreaterThan(30 * 2 + 4);
+      expect(touch.mock.calls.length).toBeGreaterThan(30 * 2 + 4);
+      await expectExact();
+      renew.mockClear();
+      renew.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      expect(await (t as unknown as Private).rebuild('nobody', null, at(8).getTime())).toBe(false);
+      expect(renew).toHaveBeenCalledTimes(2);
+    } finally {
+      t.sliceSpans = sliceSpans;
+      renew.mockRestore();
+      touch.mockRestore();
+    }
+    await expectExact();
+  });
+
+  it('I4 a slice that runs out of time is cut and grouped again, and counts once', async () => {
+    const t = totals() as unknown as { spans: () => object };
+    const spans = t.spans;
+    let timeouts = 2;
+    t.spans = () => new Proxy(spans(), {
+      get(target, name) {
+        const value = Reflect.get(target, name) as unknown;
+        if (name === 'aggregate' && timeouts > 0) {
+          timeouts--;
+          return () => ({ toArray: () => Promise.reject(Object.assign(new Error('operation exceeded time limit'), { code: 50 })) });
+        }
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    try {
+      await refreshAll();
+    } finally {
+      t.spans = spans;
+    }
+    expect(timeouts).toBe(0);
+    await expectExact();
+  });
+
+  it('I5 what is recent goes by the clock of the server, not by that of the writer', async () => {
+    await refreshAll();
+    const behind = 8 * 60_000;
+    const real = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() - behind);
+    try {
+      const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+      // Four minutes old for the writer, twelve for the server.
+      const late = [span(new Date(real() - behind - 4 * 60_000))];
+      await e.ingestSpans(late);
+      await reference.ingestSpans(late);
+      const mark = await db().collection('span_totals_dirty').findOne({});
+      expect(mark).not.toBeNull();
+      expect(Math.abs(mark!.since.getTime() - real())).toBeLessThan(5_000);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('I5 a clock that jumps is compared with the server again', async () => {
+    const serverNow = vi.spyOn(totals().ledger, 'serverNow');
+    const real = Date.now;
+    try {
+      await totals().clock.now();
+      serverNow.mockClear();
+      await totals().clock.now();
+      expect(serverNow).not.toHaveBeenCalled();
+      vi.spyOn(Date, 'now').mockImplementation(() => real() + 60_000);
+      expect(Math.abs((await totals().clock.now()) - real())).toBeLessThan(5_000);
+      expect(serverNow).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    // Back in step for the tests after this one.
+    await totals().clock.now();
+  });
+
+  it('I6 however many late batches, one mark per project and hour, or day', async () => {
+    await refreshAll();
+    for (let i = 0; i < 30; i++) await ingest([span(at(3, i)), span(at(4, i))]);
+    expect(await marks()).toBe(2);
+    const many = rangesOf(Array.from({ length: 2_000 }, (_, i) => ({ projectId: P1, time: at(0).getTime() - i * HOUR })));
+    expect(many.length).toBeLessThanOrEqual(85);
+    for (const r of many) expect(r.to.getTime() - r.from.getTime()).toBe(24 * HOUR);
+    await refreshAll();
+    expect(await marks()).toBe(0);
+    await expectExact();
+  });
+
+  it('I6 young marks do not hide one that waited long enough', async () => {
+    await refreshAll();
+    totals().settleMs = 60_000;
+    await ingest([span(at(2, 5))]);
+    await ageMarks(61_000);
+    const old = await db().collection('span_totals_dirty').findOne({});
+    await db().collection('span_totals_dirty').insertMany(Array.from({ length: 5_200 }, (_, i) => ({
+      _id: `young ${i}` as never, p: `other ${i}`, from: at(29), to: at(30), w: [], rev: 1, since: new Date(),
+    })));
+    expect(await engine.refreshSpanTotals()).toBe(true);
+    expect(await db().collection('span_totals_dirty').countDocuments({ _id: old!._id })).toBe(0);
+    await expectExact();
+  });
+
+  it('a mark entered again while its hour is rebuilt stays', async () => {
+    await refreshAll();
+    await ingest([span(at(3, 5))]);
+    const t = totals() as unknown as Private;
+    const rebuild = t.rebuild;
+    t.rebuild = async function (owner, p, hour) {
+      t.rebuild = rebuild;
+      const ok = await rebuild.call(this, owner, p, hour);
+      await ingest([span(at(3, 6))]);
+      return ok;
+    };
+    await engine.refreshSpanTotals();
+    t.rebuild = rebuild;
+    expect(await marks()).toBe(1);
+    await expectExact();
+    await refreshAll();
+    expect(await marks()).toBe(0);
+    await expectExact();
+  });
+
+  it('M1 a rebuild that wakes up after its mark timed out marks its hour again', async () => {
+    await refreshAll();
+    const t = totals();
+    const renew = t.ledger.renew.bind(t.ledger);
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    totalsOf(other).settleMs = NO_WAIT;
+    const insertMany = t.totals;
+    let frozen = false;
+    // Frozen between the grouping and the write: meanwhile spans are deleted and the hour is built by another.
+    t.totals = () => new Proxy(insertMany.call(t), {
+      get(target, name) {
+        const value = Reflect.get(target, name) as unknown;
+        if (name !== 'insertMany' || frozen) return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        return async (...args: Parameters<typeof target.insertMany>) => {
+          frozen = true;
+          await deleteBoth({ projectId: P1, from: at(6), to: at(7) });
+          await ageMarks(PENDING_TIMEOUT_MS + 1000);
+          await totalsOf(other).refresh();
+          expect(await marks()).toBe(0);
+          return target.insertMany(...args);
+        };
+      },
+    });
+    t.ledger.renew = async () => false;
+    try {
+      expect(await (t as unknown as Private).rebuild('frozen', P1, at(6).getTime())).toBe(false);
+    } finally {
+      t.totals = insertMany;
+      t.ledger.renew = renew;
+    }
+    expect(frozen).toBe(true);
+    expect(await marks()).toBe(1);
+    await expectExact();
+    await refreshAll();
+    expect(await marks()).toBe(0);
+    await expectExact();
+  });
+
+  it('M2 slow marked hours do not hold back the clock', async () => {
+    await totals().refresh(at(20, TOTALS_LAG_MS).getTime());
+    await ingest([span(at(3, 5))]);
+    const t = totals() as unknown as { rebuildMarked(): Promise<boolean> };
+    const rebuildMarked = t.rebuildMarked;
+    // The marks take the whole run.
+    t.rebuildMarked = async () => {
+      vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000);
+      return false;
+    };
+    try {
+      await totals().refresh(at(25, TOTALS_LAG_MS).getTime());
+      vi.restoreAllMocks();
+      await totals().refresh(at(25, TOTALS_LAG_MS).getTime());
+    } finally {
+      vi.restoreAllMocks();
+      t.rebuildMarked = rebuildMarked;
+    }
+    expect((await state())!.watermark).toEqual(at(22));
+    await expectExact();
+  });
+
+  it('M3 spans of the same millisecond come by span id ascending in both directions, whatever the pages cut', async () => {
+    const spans = [...'hbfdagce'].map((spanId, i) => span(at(31, i < 5 ? 0 : 1), { spanId, ...(i % 3 === 0 ? { projectId: P2 } : {}) }));
+    spans.push(span(at(30, 59), { spanId: 'x' }), span(at(32), { spanId: 'b2' }));
+    await ingest(spans);
+    const range = { from: at(30, 1), to: at(33) };
+    for (const projectId of [P1, [P1, P2]]) {
+      for (const sortOrder of ['asc', 'desc'] as const) {
+        for (const limit of [1, 2, 3, 4, 20]) {
+          for (let offset = 0; offset < 11; offset++) {
+            const p = { projectId, ...range, sortBy: 'start_time' as const, sortOrder, limit, offset };
+            const [got, want] = [await engine.querySpans(p), await reference.querySpans(p)];
+            expect(got.spans.map((s) => s.spanId), JSON.stringify(p)).toEqual(want.spans.map((s) => s.spanId));
+          }
+        }
+      }
+    }
+  }, 30_000);
+
+  it('M4 a server before 5.0 is left alone', async () => {
+    const old = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true });
+    (old as unknown as { serverMajor: number }).serverMajor = 4;
+    expect(await old.refreshSpanTotals()).toBe(true);
+    expect(await state()).toBeNull();
+  });
+
+  it('M6 a purge takes spans from before 1970 along', async () => {
+    await ingest([span(new Date(Date.UTC(1969, 5, 1)), { projectId: P2, serviceName: 'old name' })]);
+    await refreshAll();
+    await engine.deleteSpansByTimeRange({ projectId: P2, ...EVER });
+    expect(await db().collection('spans').countDocuments({ project_id: P2 })).toBe(0);
+    expect(await db().collection('span_totals').countDocuments({ project_id: P2 })).toBe(0);
   });
 });

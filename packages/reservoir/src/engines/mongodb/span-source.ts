@@ -1,13 +1,13 @@
 // ============================================================================
 // What the span analytics pipelines read: spans, or hourly totals plus spans
 // ============================================================================
-// The pipelines of apm-queries.ts start with the documents of a SpanSource and
-// add up its accumulators. RAW_SPANS reads the spans. totalsSource reads the
-// hourly documents of span-totals.ts for the hours they answer for, and the
-// spans of the rest of the range reshaped into documents of the same form, so
-// grouping, order and limits have one implementation. Percentiles are the one
-// difference: `$percentile` has no weights, so over totals they come from
-// quantaPercentilesPipeline, with the rank rule of quantilesOfQuanta.
+// The pipelines of apm-queries.ts start with the groups of a SpanSource.
+// RAW_SPANS groups the spans. totalsSource groups the hourly documents of
+// span-totals.ts for the hours they answer for and the spans of the rest of the
+// range, each with its own sums, and adds the two up: order, limits and
+// everything after the groups have one implementation. Percentiles are the one
+// difference: `$percentile` has no weights, so over totals they come from the
+// stored quanta (quanta.ts).
 
 import type { Document } from 'mongodb';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
@@ -29,34 +29,75 @@ export function bucketIndexExpr(bounds: readonly number[] = LATENCY_HISTOGRAM_BO
 /** The percentiles of every span analytics read. */
 export const PERCENTILES = [0.5, 0.95, 0.99];
 
-/** The parts of a document a pipeline needs besides its measures (the spans of a mixed read only compute those). */
-export type SpanSourceNeed = 'quanta' | 'buckets';
+/** The index of `spans` on project, time and span id: the span list, the edges of the totals and their self check. */
+export const SPAN_TIME_INDEX = 'idx_span_time_id';
+
+/** The sums of a group: weighted count, errors and durations, stored spans, largest weight. */
+export type SpanMeasure = 'count' | 'errors' | 'sum' | 'stored' | 'weight';
+
+export interface SpanGrouping {
+  /** The group key, over the fields of a span. `bucket` is the latency bucket index, when `buckets` is set. */
+  id: (bucket: Document | string) => unknown;
+  buckets?: boolean;
+  /** Name in the rows and measure of every sum. */
+  sums: Record<string, SpanMeasure>;
+  /** Further accumulators, over spans only. */
+  extra?: Document;
+  /** Stages between the filter and the group, over the fields of a span. */
+  before?: Document[];
+}
 
 export interface SpanSource {
   collection: 'spans' | 'span_totals';
-  /** The stages that leave the documents matching a span filter (buildSpanFilter, entrySpanMatch) with a `time` range. */
-  from(filter: Document, need?: SpanSourceNeed): Document[];
-  /** `$group` accumulators: weighted count, errors and duration sum, stored spans, largest weight. */
-  count: Document;
-  errors: Document;
-  sum: Document;
-  stored: Document;
-  weight: Document;
-  /** Stages that leave one document per latency bucket (after `from(filter, 'buckets')`), and its bucket index. */
-  buckets: { stages: Document[]; index: Document | string };
+  /** The stages that filter (buildSpanFilter, entrySpanMatch, with a `time` range) and group. */
+  grouped(filter: Document, grouping: SpanGrouping): Document[];
+  /** The stages that leave a document when anything matches the filter. */
+  any(filter: Document): Document[];
+}
+
+/** A source with hourly totals, which can also read the quanta of the groups. */
+export interface TotalsSource extends SpanSource {
+  /**
+   * The quanta of the groups `id`: rows of the totals (`g` the key, `q` the
+   * encoded quanta) and, when part of the range is not built, rows of the spans
+   * (`_id.g` the key, `_id.q` a quantum, `n` its spans).
+   */
+  quanta(filter: Document, id: unknown, before: Document[]): { totals: Document[]; spans: Document[] | null };
 }
 
 const ERROR: Document = { $eq: ['$status_code', 'ERROR'] };
 
-export const RAW_SPANS: SpanSource = {
-  collection: 'spans',
-  from: (filter) => [{ $match: filter }],
+type Accumulators = Record<SpanMeasure, Document>;
+
+const OF_SPANS: Accumulators = {
   count: { $sum: sampleWeightExpr() },
   errors: { $sum: { $cond: [ERROR, sampleWeightExpr(), 0] } },
   sum: { $sum: { $multiply: [sampleWeightExpr(), '$duration_ms'] } },
   stored: { $sum: 1 },
   weight: { $max: sampleWeightExpr() },
-  buckets: { stages: [], index: bucketIndexExpr() },
+};
+
+const OF_TOTALS: Accumulators = {
+  count: { $sum: '$w' },
+  errors: { $sum: { $cond: [ERROR, '$w', 0] } },
+  sum: { $sum: '$wd' },
+  stored: { $sum: '$n' },
+  weight: { $max: '$mw' },
+};
+
+const accumulate = (sums: SpanGrouping['sums'], of: Accumulators): Document =>
+  Object.fromEntries(Object.entries(sums).map(([name, measure]) => [name, of[measure]]));
+
+const groupSpans = (filter: Document, { id, sums, extra, before }: SpanGrouping): Document[] => [
+  { $match: filter },
+  ...(before ?? []),
+  { $group: { _id: id(bucketIndexExpr()), ...accumulate(sums, OF_SPANS), ...extra } },
+];
+
+export const RAW_SPANS: SpanSource = {
+  collection: 'spans',
+  grouped: groupSpans,
+  any: (filter) => [{ $match: filter }, { $limit: 1 }],
 };
 
 // ----------------------------------------------------------------------------
@@ -90,11 +131,6 @@ export function durationQuantumExpr(): Document {
   };
 }
 
-/** quantumValue of a quantum field. */
-const quantumValueExpr = (quantum: string): Document => ({
-  $add: [quantum, byPowerOfTwo(quantum, (power) => (quantumWidth(2 ** power) - 1) / 2)],
-});
-
 /** The dimension fields of a totals document. The root flag keeps the field of the spans: null for a root, '-' for any other. */
 const TOTALS_DIMENSIONS: Document = {
   project_id: '$project_id',
@@ -105,7 +141,7 @@ const TOTALS_DIMENSIONS: Document = {
   parent_span_id: { $cond: [{ $in: [{ $ifNull: ['$parent_span_id', ''] }, ['']] }, null, '-'] },
 };
 
-const WEIGHTED_DURATION: Document = { $multiply: [sampleWeightExpr(), '$duration_ms'] };
+const HOUR_OF_SPAN: Document = { $dateTrunc: { date: '$time', unit: 'hour' } };
 
 /**
  * The totals documents of the spans of `match` (one hour): `_id` the
@@ -118,11 +154,12 @@ export function hourlyTotalsPipeline(match: Document): Document[] {
     { $match: match },
     {
       $group: {
-        _id: { ...TOTALS_DIMENSIONS, time: { $dateTrunc: { date: '$time', unit: 'hour' } }, b: bucketIndexExpr(), q: durationQuantumExpr() },
+        _id: { ...TOTALS_DIMENSIONS, time: HOUR_OF_SPAN, b: bucketIndexExpr(), q: durationQuantumExpr() },
         n: { $sum: 1 },
         w: { $sum: sampleWeightExpr() },
-        wd: { $sum: WEIGHTED_DURATION },
+        wd: OF_SPANS.sum,
         mw: { $max: sampleWeightExpr() },
+        t: { $sum: { $subtract: ['$time', HOUR_OF_SPAN] } },
       },
     },
     {
@@ -132,27 +169,11 @@ export function hourlyTotalsPipeline(match: Document): Document[] {
         w: { $sum: '$w' },
         wd: { $sum: '$wd' },
         mw: { $max: '$mw' },
+        t: { $sum: '$t' },
         q: { $push: { b: '$_id.b', q: '$_id.q', n: '$n', w: '$w' } },
       },
     },
   ];
-}
-
-/** One span as a totals document; `time` stays the one of the span, which falls in the same buckets as its hour. */
-function spanAsTotals(need?: SpanSourceNeed): Document {
-  return {
-    $project: {
-      _id: 0,
-      ...TOTALS_DIMENSIONS,
-      time: 1,
-      n: { $literal: 1 },
-      w: sampleWeightExpr(),
-      wd: WEIGHTED_DURATION,
-      mw: sampleWeightExpr(),
-      ...(need === 'buckets' ? { b: [{ b: bucketIndexExpr(), w: sampleWeightExpr() }] } : {}),
-      ...(need === 'quanta' ? { q: [{ q: durationQuantumExpr(), n: { $literal: 1 } }] } : {}),
-    },
-  };
 }
 
 const HOUR = 3_600_000;
@@ -160,80 +181,54 @@ const HOUR = 3_600_000;
 const timeClause = (r: VolumeRange): Document => ({ [r.fromExclusive ? '$gt' : '$gte']: r.from, [r.toExclusive ? '$lt' : '$lte']: r.to });
 
 /** Reads the whole hours of `hours` (half-open, ascending, not empty) from the totals and the ranges of `raw` from the spans. */
-export function totalsSource(hours: { from: Date; to: Date }[], raw: VolumeRange[]): SpanSource {
+export function totalsSource(hours: { from: Date; to: Date }[], raw: VolumeRange[]): TotalsSource {
   // One range with its missing hours left out is one index scan, whatever the number of gaps.
   const gaps: Date[] = [];
   hours.slice(1).forEach((piece, i) => {
     for (let t = hours[i].to.getTime(); t < piece.from.getTime(); t += HOUR) gaps.push(new Date(t));
   });
   const built = { $gte: hours[0].from, $lt: hours[hours.length - 1].to, ...(gaps.length > 0 ? { $nin: gaps } : {}) };
+  const ofTotals = (filter: Document): Document => ({ $match: { ...filter, time: built } });
+  const ofSpans = (filter: Document): Document | null => {
+    const ranges = raw.map((r) => ({ ...filter, time: timeClause(r) }));
+    if (ranges.length === 0) return null;
+    return ranges.length === 1 ? ranges[0] : { $or: ranges };
+  };
   return {
     collection: 'span_totals',
-    from: (filter, need) => {
-      const ranges = raw.map((r) => ({ ...filter, time: timeClause(r) }));
+    grouped: (filter, grouping) => {
+      const { id, buckets, sums, before } = grouping;
+      const rest = ofSpans(filter);
+      const addUp = Object.entries(sums).map(([name, measure]) => [name, { [measure === 'weight' ? '$max' : '$sum']: `$${name}` }]);
       return [
-        { $match: { ...filter, time: built } },
-        ...(ranges.length > 0
-          ? [{ $unionWith: { coll: 'spans', pipeline: [{ $match: ranges.length === 1 ? ranges[0] : { $or: ranges } }, spanAsTotals(need)] } }]
+        ofTotals(filter),
+        ...(before ?? []),
+        ...(buckets ? [{ $unwind: '$b' }, { $set: { w: '$b.w' } }] : []),
+        { $group: { _id: id('$b.b'), ...accumulate(sums, OF_TOTALS) } },
+        ...(rest
+          ? [
+            { $unionWith: { coll: 'spans', pipeline: groupSpans(rest, { ...grouping, extra: undefined }) } },
+            { $group: { _id: '$_id', ...Object.fromEntries(addUp) } },
+          ]
           : []),
       ];
     },
-    count: { $sum: '$w' },
-    errors: { $sum: { $cond: [ERROR, '$w', 0] } },
-    sum: { $sum: '$wd' },
-    stored: { $sum: '$n' },
-    weight: { $max: '$mw' },
-    buckets: { stages: [{ $unwind: '$b' }, { $set: { w: '$b.w' } }], index: '$b.b' },
+    any: (filter) => {
+      const rest = ofSpans(filter);
+      return [
+        ofTotals(filter),
+        { $limit: 1 },
+        ...(rest ? [{ $unionWith: { coll: 'spans', pipeline: [{ $match: rest }, { $limit: 1 }] } }, { $limit: 1 }] : []),
+      ];
+    },
+    quanta: (filter, id, before) => {
+      const rest = ofSpans(filter);
+      // A constant key has to be a literal in $project.
+      const g = id ?? { $literal: null };
+      return {
+        totals: [ofTotals(filter), ...before, { $project: { _id: 0, g, q: 1 } }],
+        spans: rest ? [{ $match: rest }, ...before, { $group: { _id: { g, q: durationQuantumExpr() }, n: { $sum: 1 } } }] : null,
+      };
+    },
   };
-}
-
-// ----------------------------------------------------------------------------
-// Percentiles over totals
-// ----------------------------------------------------------------------------
-
-/**
- * PERCENTILES (`p`) and stored spans (`stored`) per `id` over the documents
- * `from` leaves (they carry `q`), as quantilesOfQuanta computes them: the
- * quanta of a group in order with a running count, the value of a rank being
- * the first quantum whose running count is above it. All on the server and in
- * stages that can spill to disk, so any number of groups can be ordered by a
- * percentile and none is collected into one document.
- */
-export function quantaPercentilesPipeline(from: Document[], id: unknown): Document[] {
-  const ranks = PERCENTILES.map((p) => ({ $multiply: [p, { $subtract: ['$t', 1] }] }));
-  const valueAt = (rank: Document): Document => ({ $min: { $cond: [{ $gt: ['$c', rank] }, '$v', null] } });
-  return [
-    ...from,
-    { $project: { _id: 0, g: id ?? { $literal: null }, q: 1 } },
-    { $unwind: '$q' },
-    { $group: { _id: { g: '$g', q: '$q.q' }, n: { $sum: '$q.n' } } },
-    {
-      $setWindowFields: {
-        partitionBy: '$_id.g',
-        sortBy: { '_id.q': 1 },
-        output: {
-          c: { $sum: '$n', window: { documents: ['unbounded', 'current'] } },
-          t: { $sum: '$n', window: { documents: ['unbounded', 'unbounded'] } },
-        },
-      },
-    },
-    { $set: { v: quantumValueExpr('$_id.q') } },
-    {
-      $group: {
-        _id: '$_id.g',
-        stored: { $first: '$t' },
-        ...Object.fromEntries(ranks.flatMap((rank, i) => [
-          [`low${i}`, valueAt({ $floor: rank })],
-          [`high${i}`, valueAt({ $ceil: rank })],
-          [`part${i}`, { $first: { $subtract: [rank, { $floor: rank }] } }],
-        ])),
-      },
-    },
-    {
-      $project: {
-        stored: 1,
-        p: PERCENTILES.map((_, i) => ({ $add: [`$low${i}`, { $multiply: [{ $subtract: [`$high${i}`, `$low${i}`] }, `$part${i}`] }] })),
-      },
-    },
-  ];
 }

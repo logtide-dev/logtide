@@ -1,4 +1,4 @@
-import { MongoClient, type Db, type Collection, type Document, MongoBulkWriteError, type ObjectId, type WriteError } from 'mongodb';
+import { MongoClient, type Db, type Collection, type Document, MongoBulkWriteError, type WriteError } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
@@ -104,8 +104,9 @@ import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
-import { MongoSpanTotals } from './span-totals.js';
-import { RAW_SPANS, totalsSource, type SpanSource } from './span-source.js';
+import { BEGINNING, MongoSpanTotals, type Announced } from './span-totals.js';
+import { QuantaSums, TooManyQuantaError } from './quanta.js';
+import { PERCENTILES, RAW_SPANS, SPAN_TIME_INDEX, totalsSource, type SpanSource, type TotalsSource } from './span-source.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import { scalarTextExpr } from './json-path.js';
 import { escapeRegex } from './text-query.js';
@@ -163,15 +164,17 @@ import {
   entrySpanMatch,
   isTraceSpanMatchActive,
   latencyHistogramPipeline,
-  operationPercentilesPipeline,
+  operationQuanta,
   operationStatsPipeline,
-  serviceHealthPercentilesPipeline,
+  serviceHealthQuanta,
   serviceHealthPipeline,
   spanSort,
   spanTimeseriesPipeline,
-  timeseriesPercentilesPipeline,
+  timeseriesQuanta,
+  topByPercentile,
+  type QuantaRead,
   withPercentiles,
-  spanAggregatePercentilesPipeline,
+  spanAggregateQuanta,
   spanAggregatePipeline,
   spanAggregateSeriesPipeline,
   spanSeriesPoints,
@@ -230,6 +233,15 @@ export interface MongoDBEngineOptions {
   analyticsTimeoutMs?: number;
   /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
   spanTotals?: boolean;
+}
+
+/** A write without marks on the span totals. */
+const NOTHING_ANNOUNCED: Announced = { token: null, ranges: [] };
+
+interface GroupPercentiles {
+  _id: unknown;
+  stored: number;
+  p: number[];
 }
 
 /** The filters of a span analytics read that decide whether the hourly totals can answer it. */
@@ -422,6 +434,7 @@ export class MongoDBEngine extends StorageEngine {
     // Create indexes
     await this.createLogsIndexes(db);
     await this.logVolume().ensureIndexes();
+    await this.distrustOldTotals();
     await this.spanTotals().ensureIndexes();
     await this.createSpansIndexes(db);
     await this.createTracesIndexes(db);
@@ -956,7 +969,7 @@ export class MongoDBEngine extends StorageEngine {
     if (projects.length > 0) {
       deleted += (await this.deleteByTimeRange({ projectId: projects, from: new Date(0), to: cutoff })).deleted;
     }
-    deleted += await this.deleteSpans(null, new Date(-8.64e15), new Date(cutoff.getTime() - 1));
+    deleted += await this.deleteSpans(null, BEGINNING, new Date(cutoff.getTime() - 1));
     for (const name of ['metrics', 'metric_exemplars']) {
       deleted += (await db.collection(name).deleteMany({ time: { $lt: cutoff } }, { ...ctxOpts() })).deletedCount;
     }
@@ -975,18 +988,17 @@ export class MongoDBEngine extends StorageEngine {
     const col = this.spansCol();
 
     // Before the insert, so no hour with older spans is read from its totals
-    // while they land. The marks of an insert whose outcome is unknown stay
-    // until they time out.
-    let marks: ObjectId[] = [];
+    // while they land.
+    const totals = this.usesTotals ? this.spanTotals() : null;
+    const write = (await totals?.beforeInsert(spans)) ?? NOTHING_ANNOUNCED;
     try {
-      marks = await this.spanTotals().beforeInsert(spans);
       const docs = spans.map(toMongoSpanDoc);
       const result = await col.insertMany(docs, { ...ctxOpts(), ordered: false });
-      await this.releaseSpanMarks(marks);
+      await totals?.landed(write);
       return { ingested: result.insertedCount, failed: spans.length - result.insertedCount, durationMs: Date.now() - start };
     } catch (err) {
       if (err instanceof MongoBulkWriteError) {
-        await this.releaseSpanMarks(marks);
+        await totals?.landed(write);
         const inserted = err.result?.insertedCount ?? 0;
         return {
           ingested: inserted,
@@ -995,6 +1007,7 @@ export class MongoDBEngine extends StorageEngine {
           errors: extractWriteErrors(err),
         };
       }
+      await totals?.uncertain(write);
       return {
         ingested: 0,
         failed: spans.length,
@@ -1045,16 +1058,16 @@ export class MongoDBEngine extends StorageEngine {
     const offset = params.offset ?? 0;
 
     const filter = buildSpanFilter(params);
+    const opts = { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, events: 0, links: 0 } : { _id: 0 } };
+    const sort = spanSort(params);
+    const readPage = async (): Promise<Document[]> => {
+      const page = await col.find(filter, opts).sort(sort).skip(offset).limit(limit).toArray();
+      return sort.time === 1 ? this.oldestFirstTies(page, filter, opts) : page;
+    };
 
     const [docs, total] = await this.runTimed(() => Promise.all([
       // limit(0) is no limit for MongoDB.
-      limit > 0
-        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, events: 0, links: 0 } : { _id: 0 } })
-          .sort(spanSort(params))
-          .skip(offset)
-          .limit(limit)
-          .toArray()
-        : [],
+      limit > 0 ? readPage() : [],
       col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
     ]));
 
@@ -1066,6 +1079,31 @@ export class MongoDBEngine extends StorageEngine {
       offset,
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /**
+   * A page sorted by time through idx_span_time_id backwards has the spans of
+   * one millisecond by span id descending; the contract has them ascending in
+   * both directions. Inside the page that is a matter of sorting. The page may
+   * cut the first and the last millisecond: there it holds the spans at the
+   * same places of the other order, which are read again.
+   */
+  private async oldestFirstTies(page: Document[], filter: Document, opts: Document): Promise<Document[]> {
+    const col = this.spansCol();
+    const groups: Document[][] = [];
+    for (const doc of page) {
+      const last = groups[groups.length - 1];
+      if (last && Number(last[0].time) === Number(doc.time)) last.push(doc);
+      else groups.push([doc]);
+    }
+    const ordered = await Promise.all(groups.map(async (group, i) => {
+      if (i > 0 && i < groups.length - 1) return group.reverse();
+      const tie = { $and: [filter, { time: group[0].time }] };
+      const { projection: _all, ...countOpts } = opts;
+      const before = i === 0 ? await col.countDocuments({ $and: [tie, { span_id: { $gt: group[0].span_id } }] }, countOpts) : 0;
+      return col.find(tie, opts).sort({ span_id: 1 }).skip(before).limit(group.length).toArray();
+    }));
+    return ordered.flat();
   }
 
   async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
@@ -1186,7 +1224,7 @@ export class MongoDBEngine extends StorageEngine {
     const { groupBy, orderBy, orderDirection, limit, bucketSeconds } = normalized;
     const valuesOf = (r: SpanAggregateResult) => r.groups.map((g) => g.values);
     const onlyFields = groupBy.every((d) => 'field' in d);
-    return this.readSpans(onlyFields ? normalized : null, async (src, strategy) => {
+    return this.readSpans(onlyFields ? normalized : null, async (src, strategy, percentilesOf) => {
       const run = (pipeline: Document[]) => this.runSpans(src, pipeline);
       let result: SpanAggregateResult;
       if (strategy === 'buckets' && isPercentileOrder(orderBy)) {
@@ -1194,12 +1232,13 @@ export class MongoDBEngine extends StorageEngine {
       } else if (strategy === 'quanta' && isPercentileOrder(orderBy)) {
         // The order comes from the percentiles: those first, then the numbers of the groups they put on top.
         const { total } = spanAggregatePipeline(normalized, strategy, src);
-        const [ranked, totalRows] = await Promise.all([run(spanAggregatePercentilesPipeline(normalized, null, src)), total ? run(total) : null]);
-        const order = valuesOf(assembleSpanAggregate(ranked, null, groupBy.length));
+        const [percentiles, totalRows] = await Promise.all([percentilesOf(spanAggregateQuanta(normalized, null)), total ? run(total) : null]);
+        const order = topByPercentile(normalized, percentiles);
         const { top } = spanAggregatePipeline({ ...normalized, orderBy: 'count', onlyGroups: order }, strategy, src);
-        const rows = new Map((ranked.length > 0 ? await run(top) : []).map((r) => [JSON.stringify(r._id), r]));
-        const inOrder = ranked.flatMap((r) => rows.get(JSON.stringify(r._id)) ?? []);
-        result = assembleSpanAggregate(withPercentiles(inOrder, ranked), totalRows, groupBy.length);
+        const rows = order.length > 0 ? await run(top) : [];
+        result = assembleSpanAggregate(withPercentiles(rows, percentiles), totalRows, groupBy.length);
+        const place = new Map(order.map((values, i) => [JSON.stringify(values), i]));
+        result.groups.sort((a, b) => place.get(JSON.stringify(a.values))! - place.get(JSON.stringify(b.values))!);
       } else {
         const { top, total } = spanAggregatePipeline(normalized, strategy, src);
         const [rows, totalRows] = await Promise.all([run(top), total ? run(total) : null]);
@@ -1208,7 +1247,7 @@ export class MongoDBEngine extends StorageEngine {
           const bucketRows = await run(spanAggregateBucketsPipeline(normalized, valuesOf(result)));
           result = { ...result, groups: withBucketPercentiles(result.groups, bucketRows, groupBy.length) };
         } else if (strategy === 'quanta' && result.groups.length > 0) {
-          const percentiles = await run(spanAggregatePercentilesPipeline(normalized, valuesOf(result), src));
+          const percentiles = await percentilesOf(spanAggregateQuanta(normalized, valuesOf(result)));
           result = assembleSpanAggregate(withPercentiles(rows, percentiles), totalRows, groupBy.length);
         }
       }
@@ -1217,7 +1256,7 @@ export class MongoDBEngine extends StorageEngine {
       const top = valuesOf(result);
       const [seriesRows, percentiles] = await Promise.all([
         run(spanAggregateSeriesPipeline({ ...normalized, bucketSeconds }, top, strategy, src)),
-        strategy === 'quanta' ? run(spanAggregatePercentilesPipeline(normalized, top, src, bucketSeconds)) : null,
+        strategy === 'quanta' ? percentilesOf(spanAggregateQuanta(normalized, top, bucketSeconds)) : null,
       ]);
       const points = spanSeriesPoints(percentiles ? withPercentiles(seriesRows, percentiles) : seriesRows, groupBy.length, strategy);
       return { ...result, groups: attachSpanSeries(result.groups, points) };
@@ -1392,12 +1431,12 @@ export class MongoDBEngine extends StorageEngine {
       match.time = timeFilter;
     }
 
-    const rows = await this.readSpans(from && to ? { projectId, from, to } : null, async (src, strategy) => {
+    const rows = await this.readSpans(from && to ? { projectId, from, to } : null, async (src, strategy, percentilesOf) => {
       const read = (pipeline: Document[]) => this.getDb().collection(src.collection).aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
       if (strategy !== 'quanta') return read(serviceHealthPipeline(match));
       const [stats, percentiles] = await Promise.all([
         read(serviceHealthPipeline(match, strategy, src)),
-        read(serviceHealthPercentilesPipeline(match, src)),
+        percentilesOf(serviceHealthQuanta(match)),
       ]);
       return withPercentiles(stats, percentiles);
     });
@@ -1421,12 +1460,12 @@ export class MongoDBEngine extends StorageEngine {
     const normalized = normalizeSpanTimeseriesParams(params);
     if (normalized.projectIds.length === 0) return [];
 
-    const rows = await this.readSpans({ ...normalized, projectId: normalized.projectIds }, async (src, strategy) => {
+    const rows = await this.readSpans({ ...normalized, projectId: normalized.projectIds }, async (src, strategy, percentilesOf) => {
       const read = (pipeline: Document[]) => this.getDb().collection(src.collection).aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
       if (strategy !== 'quanta') return read(spanTimeseriesPipeline(normalized));
       const [buckets, percentiles] = await Promise.all([
         read(spanTimeseriesPipeline(normalized, strategy, src)),
-        read(timeseriesPercentilesPipeline(normalized, src)),
+        percentilesOf(timeseriesQuanta(normalized)),
       ]);
       return withPercentiles(buckets, percentiles);
     });
@@ -1452,7 +1491,10 @@ export class MongoDBEngine extends StorageEngine {
     const start = Date.now();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const services = params.serviceName ? [params.serviceName].flat() : undefined;
-    const deleted = await this.deleteSpans([...new Set(pids)], params.from, params.to, services);
+    // From 1970 on means everything: the few spans with an older time go too,
+    // or a purged project would leave them, and their names, behind.
+    const from = params.from.getTime() <= 0 ? BEGINNING : params.from;
+    const deleted = await this.deleteSpans([...new Set(pids)], from, params.to, services);
     // Trace summaries ending in the range go with their spans, unless only some
     // services of the traces are being deleted. A trace never starts after it
     // ends: the bound on start_time is there for the index.
@@ -1468,18 +1510,20 @@ export class MongoDBEngine extends StorageEngine {
   /**
    * Deletes the spans of [from, to] (projects, or null for all) and their
    * hourly totals. The hours are marked first; when the delete fails the marks
-   * stay pending, since the server may still be at it.
+   * stay until they time out, since the server may still be at it.
    */
   private async deleteSpans(projects: string[] | null, from: Date, to: Date, services?: string[]): Promise<number> {
     const totals = this.spanTotals();
-    const marks = await totals.beforeDelete(projects, from, to);
+    const write = this.usesTotals ? await totals.beforeDelete(projects, from, to) : NOTHING_ANNOUNCED;
     const scope = {
       ...(projects !== null ? { project_id: { $in: projects } } : {}),
       ...(services !== undefined ? { service_name: { $in: services } } : {}),
     };
-    const deleted = await totals.deleteSpans(scope, from, to, marks, ctxOpts());
-    await totals.deleteWholeHours(projects, from, to, services);
-    await this.releaseSpanMarks(marks);
+    const deleted = await totals.deleteSpans(scope, from, to, write, ctxOpts());
+    if (this.usesTotals) {
+      await totals.deleteWholeHours(scope, from, to, write);
+      await totals.landed(write);
+    }
     return deleted;
   }
 
@@ -1489,11 +1533,11 @@ export class MongoDBEngine extends StorageEngine {
     const normalized = normalizeOperationStatsParams(params);
     const limit = normalized.limit ?? OPERATION_STATS_DEFAULT_LIMIT;
     const scope = { projectId: normalized.projectId, from: normalized.from, to: normalized.to };
-    return this.readSpans(scope, async (src, strategy) => {
+    return this.readSpans(scope, async (src, strategy, percentilesOf) => {
       const run = async (mode: EntryMode): Promise<OperationStat[]> => {
         const rows = await this.runSpans(src, operationStatsPipeline({ ...normalized, limit }, mode, strategy, src));
         const full = strategy === 'quanta' && rows.length > 0
-          ? withPercentiles(rows, await this.runSpans(src, operationPercentilesPipeline(normalized, mode, src, rows)))
+          ? withPercentiles(rows, await percentilesOf(operationQuanta(normalized, mode, rows)))
           : rows;
         return assembleOperationStats(full, strategy, limit);
       };
@@ -1520,7 +1564,7 @@ export class MongoDBEngine extends StorageEngine {
   /** Whether the scope (project, service, range) has a span of an entry kind. */
   private async hasEntryKinds(src: SpanSource, scope: { projectId: string; service?: string; from: Date; to: Date }): Promise<boolean> {
     const match = entrySpanMatch(scope, 'kinds', DEFAULT_OPERATION_KINDS);
-    const rows = await this.runSpans(src, [...src.from(match), { $limit: 1 }, { $project: { _id: 0, kind: 1 } }]);
+    const rows = await this.runSpans(src, [...src.any(match), { $project: { _id: 0, kind: 1 } }]);
     return rows.length > 0;
   }
 
@@ -1531,35 +1575,60 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   /**
+   * Percentiles and stored spans per group over totals. The quanta are added up
+   * here as they arrive (quanta.ts); the spans of hours that are not built are
+   * counted per quantum by the server.
+   */
+  private async percentilesOver(src: TotalsSource, { filter, id, before }: QuantaRead): Promise<GroupPercentiles[]> {
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true, batchSize: 2_000 };
+    const { totals, spans } = src.quanta(filter, id, before);
+    const sums = new QuantaSums();
+    const addTotals = async (): Promise<void> => {
+      for await (const row of this.getDb().collection(src.collection).aggregate(totals, { ...opts, promoteBuffers: true })) {
+        sums.addEncoded(row.g, row.q as Uint8Array);
+      }
+    };
+    const addSpans = async (): Promise<void> => {
+      if (!spans) return;
+      for await (const { _id, n } of this.spansCol().aggregate(spans, opts)) sums.addSpans(_id.g, Number(_id.q), Number(n));
+    };
+    await this.runTimed(() => Promise.all([addTotals(), addSpans()]));
+    return [...sums.percentiles(PERCENTILES)];
+  }
+
+  /**
    * Runs a span analytics read over the hourly totals when `scope` allows it,
    * else over the spans. Totals that cannot be read never fail the request:
    * the spans answer instead (except after a timeout, which they would only
    * repeat). Null is a read only the spans can answer.
    */
-  private async readSpans<T>(scope: TotalsScope | null, read: (src: SpanSource, strategy: PercentileStrategy) => Promise<T>): Promise<T> {
+  private async readSpans<T>(
+    scope: TotalsScope | null,
+    read: (src: SpanSource, strategy: PercentileStrategy, percentilesOf: (quanta: QuantaRead) => Promise<GroupPercentiles[]>) => Promise<T>,
+  ): Promise<T> {
     const strategy = await this.percentileStrategy();
     const src = scope ? await this.totalsFor(scope) : null;
     if (src) {
       try {
-        return await read(src, 'quanta');
+        return await read(src, 'quanta', (quanta) => this.percentilesOver(src, quanta));
       } catch (err) {
         if (err instanceof QueryTimeoutError || asQueryTimeout(err, 0, 'mongodb')) throw err;
-        console.warn('[MongoDB] reading the span totals failed; reading the spans instead:', err);
+        // With that many groups the totals are about as many as the spans.
+        if (!(err instanceof TooManyQuantaError)) console.warn('[MongoDB] reading the span totals failed; reading the spans instead:', err);
       }
     }
-    return read(RAW_SPANS, strategy);
+    return read(RAW_SPANS, strategy, () => Promise.reject(new Error('Spans have no stored quanta')));
   }
 
   /** The hourly totals for a read of `scope`, or null when the spans have to answer it. */
-  private async totalsFor(scope: TotalsScope): Promise<SpanSource | null> {
-    if (this.options.spanTotals === false) return null;
+  private async totalsFor(scope: TotalsScope): Promise<TotalsSource | null> {
+    if (!this.usesTotals) return null;
     if (scope.to.getTime() - scope.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
     if (scope.bucketSeconds !== undefined && scope.bucketSeconds % 3600 !== 0) return null;
     // Only the spans know their exact duration and their attributes.
     if (scope.minDurationMs !== undefined || scope.maxDurationMs !== undefined) return null;
     if (scope.attributeFilters && scope.attributeFilters.length > 0) return null;
-    // $setWindowFields needs MongoDB 5.0.
-    if (this.serverMajor !== undefined && this.serverMajor < 5) return null;
+    if (!(await this.canBuildTotals())) return null;
     const projects = [scope.projectId ?? []].flat();
     if (projects.length === 0) return null;
     try {
@@ -2287,17 +2356,65 @@ export class MongoDBEngine extends StorageEngine {
     return this.totals;
   }
 
-  /** Releases the marks of a write that landed; a failure never changes its result (the marks time out and their hours are rebuilt). */
-  private async releaseSpanMarks(marks: ObjectId[]): Promise<void> {
-    try {
-      await this.spanTotals().release(marks);
-    } catch (err) {
-      console.warn('[MongoDB] releasing the marks of the span totals failed; they expire and their hours are rebuilt:', err);
-    }
+  private get usesTotals(): boolean {
+    return this.options.spanTotals !== false;
   }
 
+  /** The totals are built with $dateTrunc, which needs MongoDB 5.0. An unknown version is tried. */
+  private async canBuildTotals(): Promise<boolean> {
+    await this.percentileStrategy();
+    return this.serverMajor === undefined || this.serverMajor === -1 || this.serverMajor >= 5;
+  }
+
+  /**
+   * Switched off, nothing is marked or built, and what there is goes: the
+   * writes of meanwhile left no marks, so it could not be trusted once the
+   * switch is back on.
+   */
   async refreshSpanTotals(): Promise<boolean> {
-    return this.spanTotals().refresh();
+    if (!this.usesTotals) {
+      await this.spanTotals().reset();
+      return true;
+    }
+    if (!this.timeIndexReady) void this.swapTimeIndex().catch(() => undefined);
+    return (await this.canBuildTotals()) ? this.spanTotals().refresh() : true;
+  }
+
+  private timeIndexReady = false;
+  private timeIndexSwap: Promise<void> | null = null;
+
+  /**
+   * Creates the project and time index with the span id and drops its
+   * predecessor `idx_span_time`. On a large collection the build outlives the
+   * client, which gives up after 30 s while the server goes on: only an answer
+   * of the server that the index is there lets the old one go. Until then this
+   * is tried again by every refresh, and reads use the old index.
+   */
+  private swapTimeIndex(): Promise<void> {
+    this.timeIndexSwap ??= (async () => {
+      try {
+        const spans = this.spansCol();
+        await spans.createIndex({ project_id: 1, time: -1, span_id: 1 }, { name: SPAN_TIME_INDEX });
+        if (await this.hasOldTimeIndex()) await spans.dropIndex('idx_span_time');
+        this.timeIndexReady = true;
+      } finally {
+        this.timeIndexSwap = null;
+      }
+    })();
+    return this.timeIndexSwap;
+  }
+
+  private async hasOldTimeIndex(): Promise<boolean> {
+    return (await this.spansCol().indexes()).some((i) => i.name === 'idx_span_time');
+  }
+
+  /**
+   * A version without totals creates `idx_span_time` at every start. With
+   * totals already there it ran after they were begun, and what it wrote and
+   * deleted left no marks: they are built again from nothing.
+   */
+  private async distrustOldTotals(): Promise<void> {
+    if (!this.usesTotals || (await this.hasOldTimeIndex())) await this.spanTotals().reset();
   }
 
   async refreshLogVolume(): Promise<void> {
@@ -2377,10 +2494,7 @@ export class MongoDBEngine extends StorageEngine {
   private async createSpansIndexes(db: Db): Promise<void> {
     const col = db.collection('spans');
     await safeCreateIndex(col, { project_id: 1, trace_id: 1, start_time: 1 }, 'idx_span_trace');
-    // span_id makes the default order of the span list an index order. It
-    // replaces idx_span_time, its prefix in older databases.
-    await safeCreateIndex(col, { project_id: 1, time: -1, span_id: -1 }, 'idx_span_time_id');
-    await col.indexExists('idx_span_time_id').then((ready) => (ready ? col.dropIndex('idx_span_time') : undefined)).catch(() => undefined);
+    await this.swapTimeIndex().catch(() => undefined);
     // The nightly retention deletes by time alone.
     await safeCreateIndex(col, { time: 1 }, 'idx_span_retention');
     await safeCreateIndex(col, { span_id: 1, project_id: 1 }, 'idx_span_id');
