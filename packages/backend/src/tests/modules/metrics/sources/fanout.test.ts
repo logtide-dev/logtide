@@ -6,7 +6,7 @@ const P1 = '33333333-3333-4333-8333-333333333333';
 const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   getMetricSources: vi.fn(),
-  getMetricNames: vi.fn(),
+  metricNames: [] as string[],
   getServiceHealthStats: vi.fn(),
   getOperationStats: vi.fn(),
   querySpans: vi.fn(),
@@ -16,10 +16,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../modules/metrics/query/service.js', () => ({
   metricQueryService: { run: mocks.run },
 }));
+vi.mock('../../../../modules/metrics/sources/snapshot.js', async () =>
+  (await import('./fake-snapshot.js')).fakeSnapshotModule((p) => mocks.getMetricSources(p), () => mocks.metricNames),
+);
 vi.mock('../../../../database/reservoir.js', () => ({
   reservoir: {
-    getMetricSources: mocks.getMetricSources,
-    getMetricNames: mocks.getMetricNames,
     getServiceHealthStats: mocks.getServiceHealthStats,
     getOperationStats: mocks.getOperationStats,
     querySpans: mocks.querySpans,
@@ -38,7 +39,6 @@ import {
   listHosts,
   listServices,
   getServiceDetail,
-  sourceMetricNames,
 } from '../../../../modules/metrics/sources/service.js';
 
 const to = new Date();
@@ -99,25 +99,6 @@ describe('sliceWindow', () => {
     expect(slices[0].from).toBe(0);
     expect(slices[23].to).toBe(24_000);
     for (let i = 1; i < slices.length; i++) expect(slices[i].from).toBe(slices[i - 1].to + 1);
-  });
-});
-
-describe('sourceMetricNames', () => {
-  it('asks the reservoir once, filtered on the resource attribute, with a generous limit', async () => {
-    mocks.getMetricNames.mockResolvedValue({
-      names: [
-        { name: 'system.cpu.utilization.total', type: 'gauge' },
-        { name: 'system.cpu.utilization.total', type: 'sum' },
-        { name: 'a.metric', type: 'gauge' },
-      ],
-    });
-    const names = await sourceMetricNames(ctx, 'host.name', 'web-1');
-    expect(names).toEqual(['a.metric', 'system.cpu.utilization.total']);
-    expect(mocks.getMetricNames).toHaveBeenCalledTimes(1);
-    const params = mocks.getMetricNames.mock.calls[0][0];
-    expect(params.filters).toEqual([{ scope: 'resource', key: 'host.name', op: 'eq', values: ['web-1'] }]);
-    expect(params.limit).toBeGreaterThan(1000);
-    expect(mocks.getMetricSources).not.toHaveBeenCalled();
   });
 });
 
@@ -320,7 +301,7 @@ describe('large fleets (N1)', () => {
   });
 
   it('a single host page reads the signals of that host, not the busiest one', async () => {
-    // getMetricSources returns every host; the page asks for one of them.
+    // The sources hold every host; the page asks for one of them.
     mocks.getMetricSources.mockResolvedValue({ sources: ['busy', 'quiet', 'idle'].map((h) => metricSource(h)) });
     const cpu: Record<string, number> = { busy: 90, quiet: 4, idle: 1 };
     // Like the engine: without a host filter, limit N keeps the N highest series.

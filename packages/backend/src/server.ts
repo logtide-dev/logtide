@@ -73,6 +73,7 @@ import streamTicketRoutes from './modules/streaming/stream-ticket-routes.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
+import { stopMetricSources } from './modules/metrics/sources/registry.js';
 import { readFileSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
@@ -345,6 +346,8 @@ async function start() {
     await notificationManager.shutdown();
     await shutdownInternalLogging();
     await Promise.all([app.close(), shutdownReservoir()]);
+    // After the last request: what they stored is written too.
+    await stopMetricSources();
     process.exit(0);
   };
 

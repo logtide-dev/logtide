@@ -36,6 +36,7 @@ import { reservoir, reservoirReady } from './database/reservoir.js';
 import { db } from './database/connection.js';
 import { runProjectHealthPass } from './modules/project-health/index.js';
 import { runHardwarePass } from './modules/hardware/evaluation.js';
+import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 import { HARDWARE_EVALUATION_INTERVAL_MS } from '@logtide/shared';
 
 // Initialize internal logging via @logtide/core hub
@@ -1037,6 +1038,37 @@ async function refreshSpanTotals() {
 
 setInterval(refreshSpanTotals, 60 * 1000);
 setTimeout(refreshSpanTotals, 20 * 1000);
+
+// ============================================================================
+// Metric sources of the points stored before 1.9 (until done, then hourly)
+// ============================================================================
+// Fills the table behind the host and service pages, one slice at a time with
+// a rest after each; several workers may run it (lease in the database). The
+// first run waits for the new backend to be up and recording what comes in.
+
+let isFillingMetricSources = false;
+let nextMetricSourcesFill: ReturnType<typeof setTimeout> | undefined;
+
+async function fillMetricSources() {
+  if (isFillingMetricSources) return;
+  isFillingMetricSources = true;
+  clearTimeout(nextMetricSourcesFill);
+  let next: number | null = 60 * 1000;
+  try {
+    next = await context.runAsSystem('cron:metric-sources', () => backfillMetricSources());
+  } catch (error) {
+    console.error('[Worker] Metric sources fill failed, trying again in a minute:', error);
+    if (isInternalLoggingEnabled()) {
+      hub.captureLog('error', `Metric sources fill failed: ${(error as Error).message}`, {});
+    }
+  } finally {
+    isFillingMetricSources = false;
+  }
+  if (next !== null) nextMetricSourcesFill = setTimeout(fillMetricSources, next);
+}
+
+setInterval(fillMetricSources, 60 * 60 * 1000);
+setTimeout(fillMetricSources, 2 * 60 * 1000);
 
 // Graceful shutdown
 async function gracefulShutdown(signal: string) {

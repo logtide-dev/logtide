@@ -1043,6 +1043,22 @@ export interface MetricCatalogTable {
   last_seen_at: Timestamp;
 }
 
+export interface MetricSourcesTable {
+  project_id: string;
+  host_name: string;
+  service_name: string;
+  metric_name: string;
+  first_seen_at: Timestamp;
+  last_seen_at: Timestamp;
+}
+
+export interface MetricSourcesStateTable {
+  id: Generated<number>;
+  engine: string;
+  covered_from: Timestamp | null;
+  lease_until: Timestamp | null;
+}
+
 export interface HardwareHostsTable {
   id: Generated<string>;
   organization_id: string;
@@ -1463,6 +1479,9 @@ export interface Database {
   hardware_hosts: HardwareHostsTable;
   // Metric catalog (migration 081)
   metric_catalog: MetricCatalogTable;
+  // Metric sources (migration 095)
+  metric_sources: MetricSourcesTable;
+  metric_sources_state: MetricSourcesStateTable;
   // PII masking
   pii_masking_rules: PiiMaskingRulesTable;
   organization_pii_salts: OrganizationPiiSaltsTable;
