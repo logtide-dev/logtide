@@ -456,11 +456,11 @@ export class TraceTotals {
   }
 
   /**
-   * The nightly check: compares every total with `traces`, and touches the
+   * The nightly check: compares every total that counts with `traces`, and touches the
    * hours that differ. Also removes what a process that died during a count or
    * a delete left behind.
    */
-  async verify(from: Date, to: Date, floors: Map<string, number>, signal: AbortSignal): Promise<number> {
+  async verify(build: string, from: Date, to: Date, floors: Map<string, number>, signal: AbortSignal): Promise<number> {
     if (!(await this.exist())) return 0;
     for (const [name, value] of floors) await this.removeBelow(name, value, signal);
     const oldest = traceHour(to.getTime()) - MAX_HOURS;
@@ -472,12 +472,15 @@ export class TraceTotals {
          SELECT project_id, h FROM (
            SELECT project_id, ${HOUR_SQL} AS h, 1 AS side, toInt64(1) AS n, toInt64(error = 1) AS e, toInt64(span_count) AS s, toInt64(duration_ms) AS ms
              FROM (SELECT *, duration_ms FROM traces FINAL) WHERE start_time >= {from:DateTime64(3)} AND start_time <= {to:DateTime64(3)}
-           UNION ALL SELECT project_id, hour, -1, -toInt64(traces), -toInt64(errors), -toInt64(spans), -toInt64(duration_sum) FROM ${HOURLY_TOTALS} FINAL WHERE ${hours}
+           UNION ALL SELECT project_id, hour, -1, -toInt64(traces), -toInt64(errors), -toInt64(spans), -toInt64(duration_sum)
+             FROM (SELECT * FROM ${HOURLY_TOTALS} FINAL WHERE ${hours}) AS c
+             LEFT JOIN (SELECT project_id, hour, sum(token) AS touch FROM ${HOURLY_TOUCHED} WHERE ${hours} GROUP BY project_id, hour) AS t USING (project_id, hour)
+             WHERE token = sipHash64({build:String}) + touch
          ) GROUP BY project_id, h
          HAVING min(side) = -1 AND (sum(n) != 0 OR sum(e) != 0 OR sum(s) != 0 OR sum(ms) != 0)
          LIMIT 10000
        ) GROUP BY p SETTINGS max_threads = 2`,
-      { ...params, from: toDateTime64(from), to: toDateTime64(to) }, signal,
+      { ...params, build, from: toDateTime64(from), to: toDateTime64(to) }, signal,
     );
     for (const { p, hours: differing } of wrong) await this.long.command(TOUCH_HOURS_SQL, { p, hours: differing }, signal);
     return wrong.reduce((total, w) => total + w.hours.length, 0);

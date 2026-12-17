@@ -555,7 +555,7 @@ export class TracesByHour {
         await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone: still.slice(i, i + 500) }, signal);
       }
     }
-    const wrong = (await this.totals?.verify(from, to, floors, signal)) ?? 0;
+    const wrong = (await this.totals?.verify(ready.name, from, to, floors, signal)) ?? 0;
     if (wrong > 0) this.log(`The totals of ${wrong} hours of traces differ from traces; they are counted again`);
     if (before.size === 0) return;
     const gaps = [...(await differing())].filter(([key, r]) => before.has(key) && !still.includes(r.p)).map(([, r]) => r);
