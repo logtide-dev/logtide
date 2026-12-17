@@ -355,6 +355,38 @@ describe('ClickHouse span totals (integration)', () => {
     expect(await count(`system.tables WHERE database = currentDatabase() AND name = 'spans' AND position(create_table_query, '${SPAN_TOTALS_PROJECTION}') > 0`)).toBe(0);
   });
 
+  it('an older version may write and delete next to it, also while the totals are switched off or gone', async () => {
+    const totals = await start();
+    const spans = await start({ spanTotals: false });
+    await ingest(totals, randomSpans(75, 300));
+    // The statements of 1.8: no column of 1.9, no knowledge of the totals.
+    const old = async (seed: number) => {
+      await client.insert({
+        table: 'spans', format: 'JSONEachRow',
+        values: randomSpans(seed, 100).map((s) => ({
+          time: s.time.getTime(), span_id: s.spanId, trace_id: s.traceId, parent_span_id: s.parentSpanId ?? null, project_id: s.projectId, service_name: s.serviceName,
+          operation_name: s.operationName, start_time: s.startTime.getTime(), end_time: s.endTime.getTime(), duration_ms: s.durationMs, kind: s.kind ?? null, status_code: s.statusCode ?? null,
+        })),
+      });
+      await command("ALTER TABLE spans DELETE WHERE project_id = 'p1' AND time <= {to:DateTime64(3)}", { to: (BASE + seed * HOUR / 10) / 1000 });
+      await command("ALTER TABLE spans DELETE IN PARTITION ID '20261101' WHERE project_id = 'p2'");
+    };
+    await old(76);
+    await compare(spans, totals, 'next to an older version');
+    await settled();
+    await compare(spans, totals, 'deleted by an older version');
+    await command(`ALTER TABLE spans DROP PROJECTION ${SPAN_TOTALS_PROJECTION}`);
+    await settled();
+    await old(150);
+    await settled();
+    const again = await start();
+    await compare(spans, again, 'switched on again');
+    await refreshed({ refresh: () => again.refreshSpanTotals() });
+    await settled();
+    expect(await bare()).toBe(0);
+    await compare(spans, again, 'built again');
+  }, 120_000);
+
   it('reads the spans when they are few or most have no totals', async () => {
     await oldTable();
     const engine = await start({ spanTotalsMinSpans: 100 });
