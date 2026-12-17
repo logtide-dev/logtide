@@ -112,11 +112,73 @@ describe('compileJsonFilters', () => {
     expect(r.conditions[0]).not.toContain("a'");
   });
 
-  it('works on span attribute columns', () => {
-    for (const column of ['attributes', 'resource_attributes', 's.attributes', 's.resource_attributes'] as JsonColumn[]) {
-      const r = compileJsonFilters([mf({ key: 'http.route', op: 'equals', value: '/x' })], column, 1);
-      expect(r.conditions[0]).toBe(`(${scalar(`COALESCE(${column} -> ($1::text[])[1], ${column} -> ($1::text[])[2] -> ($1::text[])[3])`)} = $2)`);
-    }
+  describe('equality on span attribute columns', () => {
+    const compile = (filter: MetadataFilter, column: JsonColumn = 'attributes') => compileJsonFilters([filter], column, 1);
+
+    it('a plain key is containment alone', () => {
+      expect(compile(mf({ key: 'env', op: 'equals', value: 'prod' }))).toEqual({
+        conditions: ['(attributes @> ANY($1::jsonb[]))'],
+        values: [['{"env":"prod"}']],
+        nextIdx: 2,
+      });
+    });
+
+    it('a dotted key tries its nested forms behind a look at their first keys, then the resolved text', () => {
+      for (const column of ['attributes', 'resource_attributes', 's.attributes', 's.resource_attributes'] as JsonColumn[]) {
+        const r = compile(mf({ key: 'http.route', op: 'equals', value: '/x' }), column);
+        expect(r.conditions).toEqual([
+          `((${column} @> ANY($1::jsonb[])) OR (${column} ?| $2::text[] AND ${column} @> ANY($3::jsonb[])` +
+            ` AND ${scalar(`COALESCE(${column} -> ($4::text[])[1], ${column} -> ($4::text[])[2] -> ($4::text[])[3])`)} = ANY($5::text[])))`,
+        ]);
+        expect(r.values).toEqual([['{"http.route":"/x"}'], ['http'], ['{"http":{"route":"/x"}}'], ['http.route', 'http', 'route'], ['/x']]);
+      }
+    });
+
+    it('numbers and booleans are looked up in both forms, numbers compare their text too (1.50 is not 1.5)', () => {
+      const n = compile(mf({ key: 'n', op: 'equals', value: '1.5' }));
+      expect(n.conditions).toEqual(['(attributes @> ANY($1::jsonb[]) AND attributes ->> $2::text = ANY($3::text[]))']);
+      expect(n.values).toEqual([['{"n":"1.5"}', '{"n":1.5}'], 'n', ['1.5']]);
+      expect(compile(mf({ key: 'b', op: 'equals', value: 'true' })).values).toEqual([['{"b":"true"}', '{"b":true}']]);
+      for (const value of ['007', '1e3', '+1', '.5', '5.', 'NaN', '', ' 1', '0x10']) {
+        expect(compile(mf({ key: 'n', op: 'equals', value })).values, value).toEqual([[JSON.stringify({ n: value })]]);
+      }
+      // Beyond the precision of a JavaScript number the digits stay as typed.
+      expect(compile(mf({ key: 'n', op: 'equals', value: '12345678901234567890' })).values[0]).toContain('{"n":12345678901234567890}');
+    });
+
+    it('in looks every value up', () => {
+      expect(compile(mf({ key: 'env', op: 'in', values: ['a', 'b'] })).values).toEqual([['{"env":"a"}', '{"env":"b"}']]);
+    });
+
+    it('keys and values are JSON escaped and bound', () => {
+      const r = compile(mf({ key: `a'"\\`, op: 'equals', value: `x"}'; DROP TABLE spans; --` }));
+      expect(r.conditions[0]).not.toContain('DROP');
+      expect(JSON.parse((r.values[0] as string[])[0])).toEqual({ [`a'"\\`]: `x"}'; DROP TABLE spans; --` });
+    });
+
+    it('what jsonb cannot hold, huge numbers, long lists and very deep keys keep the text comparison', () => {
+      const text = (f: MetadataFilter) => {
+        const [sql] = compile(f).conditions;
+        expect(sql).not.toContain('@>');
+        expect(sql).toContain('jsonb_typeof');
+      };
+      text(mf({ key: 'a', op: 'equals', value: 'x\0y' }));
+      text(mf({ key: 'a\0', op: 'equals', value: 'x' }));
+      text(mf({ key: 'a', op: 'equals', value: 'x\uD800' }));
+      text(mf({ key: 'a', op: 'equals', value: '\uDC00x' }));
+      text(mf({ key: 'a', op: 'equals', value: '9'.repeat(1001) }));
+      text(mf({ key: 'a', op: 'in', values: Array.from({ length: 201 }, (_, i) => `v${i}`) }));
+      text(mf({ key: 'a', op: 'in', values: [] }));
+      text(mf({ key: 'a.'.repeat(100), op: 'equals', value: 'x' }));
+      expect(compile(mf({ key: 'a', op: 'equals', value: '\u{1F600}' })).conditions[0]).toContain('@>');
+    });
+
+    it('other operators and logs metadata stay on the text', () => {
+      for (const f of [mf({ key: 'a', op: 'not_equals', value: 'x' }), mf({ key: 'a', op: 'not_in', values: ['x'] }), mf({ key: 'a', op: 'contains', value: 'x' })]) {
+        expect(compile(f).conditions[0]).not.toContain('@>');
+      }
+      expect(compile(mf({ key: 'a', op: 'equals', value: 'x' }), 'metadata').conditions[0]).not.toContain('@>');
+    });
   });
 
   it('rejects an unknown column', () => {
