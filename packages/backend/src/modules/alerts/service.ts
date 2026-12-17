@@ -1,5 +1,6 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
 import { db } from '../../database/connection.js';
+import { writeCompressed } from '../../database/compressed-writes.js';
 import type {
   LogLevel,
   MetadataFilter,
@@ -1341,14 +1342,17 @@ export class AlertsService {
    * Mark alert as notified
    */
   async markAsNotified(historyId: string, error?: string) {
-    await db
-      .updateTable('alert_history')
-      .set({
-        notified: error ? false : true,
-        error: error || null,
-      })
-      .where('id', '=', historyId)
-      .execute();
+    // No time filter: the statement also reaches the compressed chunks.
+    await writeCompressed(db, (trx) =>
+      trx
+        .updateTable('alert_history')
+        .set({
+          notified: error ? false : true,
+          error: error || null,
+        })
+        .where('id', '=', historyId)
+        .execute()
+    );
   }
 
   /**

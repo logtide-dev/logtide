@@ -238,6 +238,17 @@ export interface TimescaleEngineOptions {
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
 const TRACE_UPSERT_CHUNK = 1000;
 
+/**
+ * Before a DELETE on a hypertable with compressed chunks. TimescaleDB moves the
+ * matching rows out of the compressed part while the statement runs, and a
+ * bitmap scan does not see them: the statement deletes the rows that were not
+ * compressed, reports success and leaves the others (with RETURNING, the next
+ * one fails with "attempted to delete invisible tuple"). The planner picks such
+ * a scan once a compressed chunk has late rows and statistics. Index and
+ * sequential scans, also below a join, do see them (2.23.1).
+ */
+const WHOLE_DELETE_SQL = "SELECT set_config('enable_bitmapscan', 'off', true)";
+
 /** Every spans column but `events` and `links`: what querySpans reads with omitEventsAndLinks (both are TOASTed JSONB). */
 const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
@@ -819,9 +830,9 @@ export class TimescaleEngine extends StorageEngine {
       {
         run: async (a, b, lifted) => {
           const { sql, values } = statement(a, b);
-          if (!lifted) return Number((await this.runQuery(sql, values)).rowCount ?? 0);
           return this.inTransaction(async (run) => {
-            await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
+            await run(WHOLE_DELETE_SQL);
+            if (lifted) await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
             return Number((await run(sql, values)).rowCount ?? 0);
           });
         },

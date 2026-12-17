@@ -1,4 +1,5 @@
 import { db } from '../../database/connection.js';
+import { writeCompressed } from '../../database/compressed-writes.js';
 import { sql } from 'kysely';
 import { reservoir } from '../../database/reservoir.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
@@ -687,15 +688,20 @@ export class RetentionService {
 
     for (const org of orgs) {
       try {
-        const res = await sql<{ count: string }>`
-          WITH deleted AS (
-            DELETE FROM audit_log
-            WHERE organization_id = ${org.id}
-              AND time < NOW() - make_interval(days => ${org.audit_retention_days})
-            RETURNING 1
-          ) SELECT COUNT(*)::text AS count FROM deleted
-        `.execute(db);
-        const deleted = Number(res.rows[0]?.count ?? 0);
+        // audit_log chunks older than 30 days are compressed. With the cutoff
+        // as a value and no RETURNING, TimescaleDB drops whole compressed
+        // batches instead of decompressing them (a backlog of more than
+        // 100,000 entries would go over its decompression limit), and still
+        // counts their rows.
+        const deleted = await writeCompressed(db, async (trx) => {
+          const { rows } = await sql<{ cutoff: Date }>`
+            SELECT NOW() - make_interval(days => ${org.audit_retention_days}) AS cutoff
+          `.execute(trx);
+          const res = await sql`
+            DELETE FROM audit_log WHERE organization_id = ${org.id} AND time < ${rows[0].cutoff}
+          `.execute(trx);
+          return Number(res.numAffectedRows ?? 0);
+        });
         total += deleted;
         results.push({ organizationId: org.id, entriesDeleted: deleted });
       } catch (err) {
