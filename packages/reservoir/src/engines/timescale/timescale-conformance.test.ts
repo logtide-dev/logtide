@@ -105,7 +105,8 @@ export async function createTimescaleSpecificsReservoir(schema: string): Promise
   const target = resolveConformanceTarget('timescale', timescaleTestEnv());
   await prepareDatabase(target);
   await withClient(target, (client) => client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`));
-  const reservoir = Reservoir.fromEngine(new TimescaleEngine({ ...target.config, schema }));
+  // Few spans: the totals would not be worth reading, and the suite wants them read.
+  const reservoir = Reservoir.fromEngine(new TimescaleEngine({ ...target.config, schema }, { spanTotalsMinSpans: 0 }));
   await reservoir.initialize();
   return reservoir;
 }

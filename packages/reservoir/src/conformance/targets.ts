@@ -319,7 +319,8 @@ async function resetNamespace(target: ConformanceTarget, timeoutMs: number): Pro
 function constructEngine(target: ConformanceTarget): StorageEngine {
   switch (target.engine) {
     case 'timescale':
-      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA });
+      // The suite is too small for the span totals to be worth reading, and wants them read.
+      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA }, { spanTotalsMinSpans: 0 });
     case 'clickhouse':
       // Short flush windows and synchronous trace summaries: the suite reads
       // its writes back immediately. Every trace range goes to the by-hour

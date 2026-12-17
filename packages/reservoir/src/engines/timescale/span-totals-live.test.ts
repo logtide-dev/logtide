@@ -11,7 +11,7 @@ import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { durationQuantum } from '../../core/duration-quantum.js';
 import type { SpanRecord } from '../../core/types.js';
-import { buildHoursSql, checkHourSql, lockSpanTotalsSql, markedSpanDeleteSql, missingHoursSql, NEGATED_LATENCY_BOUNDS } from './span-totals.js';
+import { buildHoursSql, checkHoursSql, lockSpanTotalsSql, markedSpanDeleteSql, missingHoursSql, NEGATED_LATENCY_BOUNDS } from './span-totals.js';
 import { TimescaleEngine } from './timescale-engine.js';
 
 const DEFAULT_URL = 'postgresql://logtide_test:test_password@localhost:5433/ux16_rts';
@@ -64,7 +64,7 @@ describe('hourly span totals', () => {
     if (!live) return skip();
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     const config = { host: '', port: 0, database: '', schema: SCHEMA };
-    engine = new TimescaleEngine(config, { pool });
+    engine = new TimescaleEngine(config, { pool, spanTotalsMinSpans: 0 });
     spansOnly = new TimescaleEngine(config, { pool, skipInitialize: true, spanTotals: false });
     await engine.initialize();
     await pool.query(`SELECT set_chunk_time_interval('${SCHEMA}.spans', INTERVAL '1 day')`);
@@ -97,7 +97,9 @@ describe('hourly span totals', () => {
     const result = await engine.ingestSpans(spans);
     if (result.failed > 0) throw new Error(`Seeding spans failed: ${JSON.stringify(result.errors ?? [])}`);
   };
+  /** A refresh some time after the last change: hours are built again once they are quiet. */
   const refresh = async (by = engine) => {
+    await pool.query(`UPDATE ${SCHEMA}.span_totals_changes SET changed_at = changed_at - INTERVAL '6 minutes'`);
     for (let i = 0; i < 200; i++) if (await by.refreshSpanTotals()) return;
     throw new Error('The span totals are never finished');
   };
@@ -158,7 +160,7 @@ describe('hourly span totals', () => {
   it('a build that dies leaves nothing, and the next one goes on', async () => {
     const client = await connect();
     await client.query(lockSpanTotalsSql(SCHEMA));
-    await client.query(buildHoursSql(SCHEMA, false), [at(5), at(9), [...NEGATED_LATENCY_BOUNDS]]);
+    await client.query(buildHoursSql(SCHEMA, false), [at(5), at(9), [...NEGATED_LATENCY_BOUNDS], SCHEMA]);
     // Another process finds the lock taken and has nothing to do.
     expect(await engine.refreshSpanTotals()).toBe(true);
     await client.query('ROLLBACK');
@@ -169,7 +171,7 @@ describe('hourly span totals', () => {
   });
 
   it('several processes build each hour once', async () => {
-    const others = Array.from({ length: 4 }, () => new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true }));
+    const others = Array.from({ length: 4 }, () => new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true, spanTotalsMinSpans: 0 }));
     await Promise.all(others.map((e) => e.refreshSpanTotals()));
     await refresh();
     expect(await check()).toBe(true);
@@ -304,8 +306,12 @@ describe('hourly span totals', () => {
     expect((await stored(engine, A)).stored).not.toBe((await stored(spansOnly, A)).stored);
     const built = await count('span_totals_hours');
     await pool.query(`UPDATE ${SCHEMA}.span_totals_hours SET checked_at = NOW() - INTERVAL '1 day'`);
+    // Right as soon as the hours are compared, before any of them is built again.
     for (let i = 0; i < built; i++) await engine.refreshSpanTotals();
     expect(await count('span_totals_hours', "checked_at < NOW() - INTERVAL '1 hour'")).toBe(0);
+    expect(await changed()).toEqual([3, 8]);
+    expect(await check()).toBe(true);
+    await refresh();
     expect(await check()).toBe(true);
     expect(await changed()).toEqual([]);
   }, 60_000);
@@ -317,7 +323,7 @@ describe('hourly span totals', () => {
     await pool.query(`UPDATE ${SCHEMA}.span_totals_hours SET checked_at = NOW() - INTERVAL '1 day'`);
     await pool.query(`DELETE FROM ${SCHEMA}.span_totals_hours WHERE hour >= '${at(HOURS).toISOString()}'`);
     await refresh();
-    for (let h = 0; h < HOURS; h++) await pool.query(checkHourSql(SCHEMA), [at(h), at(h + 1)]);
+    await pool.query(checkHoursSql(SCHEMA), [at(0), at(HOURS)]);
     expect(await count('span_totals_changes')).toBe(0);
   });
 
@@ -357,21 +363,203 @@ describe('hourly span totals', () => {
     expect((await stored(spansOnly, A)).stored).toBe(HOURS * PER_HOUR + 1);
   });
 
-  it('switched off it still keeps the totals right, so that they can be switched on again', async () => {
+  it('switched off it keeps nothing, and nothing from before is trusted when it is switched on again', async () => {
     const off = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true, spanTotals: false });
     await refresh();
-    expect((await off.ingestSpans([span(A, at(4, 5))])).failed).toBe(0);
-    await off.deleteSpansByTimeRange({ projectId: B, from: at(0), to: at(5) });
     expect(await check()).toBe(true);
-    await refresh(off);
+    // Another process still has them on: its reads are right from the first unmarked write.
+    expect((await off.ingestSpans([span(A, at(4, 5))])).failed).toBe(0);
+    expect(await changed()).toEqual([]);
+    expect(await check()).toBe(false);
+    await off.deleteSpansByTimeRange({ projectId: B, from: at(0), to: at(5) });
+    expect(await check()).toBe(false);
+    // Nor does it build while the other one may go on writing.
+    await refresh();
+    expect(await count('span_totals_hours')).toBe(0);
+    expect(await off.refreshSpanTotals()).toBe(true);
+    for (const table of ['span_totals', 'span_totals_volume', 'span_totals_changes']) expect(await count(table), table).toBe(0);
+    expect(await check()).toBe(false);
+    await pool.query(`UPDATE ${SCHEMA}.span_totals_state SET unmarked_at = NOW() - INTERVAL '11 minutes'`);
+    await refresh();
     expect(await check()).toBe(true);
   });
+
+  it('trusts nothing after a silence of the refresh: an older version may have written meanwhile', async () => {
+    await refresh();
+    await pool.query(`DELETE FROM ${SCHEMA}.spans WHERE project_id = $1 AND time < $2`, [A, at(5)]);
+    await pool.query(`UPDATE ${SCHEMA}.span_totals_state SET refreshed_at = NOW() - INTERVAL '11 minutes'`);
+    // At once, before the first refresh.
+    expect(await check()).toBe(false);
+    await refresh();
+    expect(await check()).toBe(true);
+  });
+
+  it('finds unmarked writes of the last two days within a few refreshes', async () => {
+    const recent = new Date(Math.floor(Date.now() / HOUR) * HOUR - 5 * HOUR);
+    await ingest([span(A, recent)]);
+    await refresh();
+    await pool.query(`UPDATE ${SCHEMA}.spans SET duration_ms = 999 WHERE time = $1`, [recent]);
+    const range = { from: new Date(recent.getTime() - 10 * HOUR), to: new Date(recent.getTime() + HOUR) };
+    expect((await stored(engine, A, range)).sumMs).toBe(100);
+    await pool.query(`UPDATE ${SCHEMA}.span_totals_hours SET checked_at = checked_at - INTERVAL '3 minutes'`);
+    await engine.refreshSpanTotals();
+    expect((await stored(engine, A, range)).sumMs).toBe(999);
+  });
+
+  it('a span the build could not see, though it removed its change, is found before the build ends', async () => {
+    // What happens when the first late span of a compressed chunk is committed between the plan of the build and its snapshot.
+    let missed = false;
+    const meddling = {
+      query: pool.query.bind(pool),
+      connect: async () => {
+        const client = await pool.connect();
+        return {
+          query: async (sql: string, params?: unknown[]) => {
+            const result = await client.query(sql, params as unknown[]);
+            if (/^WITH seen AS/.test(sql) && !missed && (params![0] as Date) <= at(4) && (params![1] as Date) > at(4)) {
+              missed = true;
+              const t = at(4, 5).toISOString();
+              await pool.query(`INSERT INTO ${SCHEMA}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                VALUES ('${t}', 'missed', 'missed', '${A}', 'api', 'op', '${t}', '${t}', 7)`);
+            }
+            return result;
+          },
+          release: (err?: Error) => client.release(err),
+        };
+      },
+    };
+    const config = { host: '', port: 0, database: '', schema: SCHEMA };
+    await refresh(new TimescaleEngine(config, { pool: meddling as unknown as pg.Pool, skipInitialize: true, spanTotalsMinSpans: 0 }));
+    expect(missed).toBe(true);
+    expect(await check()).toBe(true);
+    await refresh();
+    expect(await check()).toBe(true);
+  });
+
+  it('an hour with a trickle of late spans waits until it is quiet, or for half an hour', async () => {
+    await refresh();
+    const marks = (sql: string) => pool.query(`UPDATE ${SCHEMA}.span_totals_changes SET changed_at = NOW() - INTERVAL '${sql}'`);
+    await ingest([span(A, at(4, 1))]);
+    await marks('20 minutes');
+    await ingest([span(A, at(4, 2))]);
+    await engine.refreshSpanTotals();
+    expect(await changed()).toEqual([4]);
+    expect(await check()).toBe(true);
+    await marks('31 minutes');
+    await ingest([span(A, at(4, 3))]);
+    await engine.refreshSpanTotals();
+    expect(await changed()).toEqual([]);
+    await ingest([span(A, at(4, 4))]);
+    await marks('6 minutes');
+    await engine.refreshSpanTotals();
+    expect(await changed()).toEqual([]);
+    expect(await check()).toBe(true);
+  });
+
+  it('a range with few spans is read from the spans, whatever is built', async () => {
+    const normal = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true });
+    await refresh();
+    expect((await stored(normal, A)).percentiles).toBe('exact');
+    const { rows } = await pool.query(`SELECT SUM(spans)::int AS n FROM ${SCHEMA}.span_totals_volume WHERE project_id = $1`, [A]);
+    expect(rows[0].n).toBe(HOURS * PER_HOUR);
+    // Many spans, but hardly fewer quanta; then many spans in few of them.
+    const volume = (spans: number, quanta: number) => pool.query(`UPDATE ${SCHEMA}.span_totals_volume SET spans = ${spans}, quanta = ${quanta}`);
+    await volume(1_000_000, 900_000);
+    expect((await stored(normal, A)).percentiles).toBe('exact');
+    await volume(1_000_000, 100_000);
+    expect((await stored(normal, A)).percentiles).toBe('approximate');
+    // A change of the moment does not turn the whole range over.
+    await ingest([span(A, at(4, 1))]);
+    expect((await stored(normal, A)).percentiles).toBe('approximate');
+  });
+
+  it('hours and days of a time zone with half an hour come from the spans', async () => {
+    const { host, port, database, username: user, password } = live!.config;
+    const kolkata = new pg.Pool({ host, port, database, user, password, max: 2, options: '-c timezone=Asia/Kolkata' });
+    try {
+      await refresh();
+      const config = { host: '', port: 0, database: '', schema: SCHEMA };
+      const [on, off] = [{ spanTotalsMinSpans: 0 }, { spanTotals: false }].map((o) => new TimescaleEngine(config, { pool: kolkata, skipInitialize: true, ...o }));
+      for (const p of [{ bucket: 'hour' as const }, { bucket: 'day' as const }, { bucketSeconds: 7200 }]) {
+        const counts = async (e: TimescaleEngine) => (await e.getSpanTimeseries({ projectIds: [A], ...ALL, ...p })).map((b) => [b.time.getTime(), b.spanCount]);
+        expect(await counts(on), JSON.stringify(p)).toEqual(await counts(off));
+      }
+    } finally {
+      await kolkata.end();
+    }
+  });
+
+  it('retention drops the spans when the lock of the totals cannot be had, and says so when it cannot drop them', async () => {
+    await refresh();
+    const impatient = engine as unknown as { spanTotalsWaitSql: string };
+    const patient = impatient.spanTotalsWaitSql;
+    impatient.spanTotalsWaitSql = "SELECT set_config('statement_timeout', '200', true)";
+    const builder = await connect();
+    await builder.query(lockSpanTotalsSql(SCHEMA));
+    await engine.dropOlderThan(at(HOURS));
+    expect(await count('spans', `time < '${at(HOURS).toISOString()}'`)).toBe(0);
+    await builder.query('ROLLBACK');
+    await refresh();
+    expect(await count('span_totals')).toBe(0);
+    await check();
+
+    await ingest([span(A, at(1))]);
+    const { rows } = await pool.query(`SELECT chunk_schema || '.' || chunk_name AS chunk FROM timescaledb_information.chunks WHERE hypertable_schema = $1 AND hypertable_name = 'spans'`, [SCHEMA]);
+    await builder.query('BEGIN');
+    await builder.query(`LOCK TABLE ${rows[0].chunk} IN ACCESS SHARE MODE`);
+    const { host, port, database, username: user, password } = live!.config;
+    const short = new pg.Pool({ host, port, database, user, password, max: 2, options: '-c statement_timeout=300' });
+    try {
+      const other = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool: short, skipInitialize: true });
+      (other as unknown as { spanTotalsWaitSql: string }).spanTotalsWaitSql = impatient.spanTotalsWaitSql;
+      await expect(other.dropOlderThan(at(HOURS))).rejects.toThrow(/timeout/);
+      expect(await count('spans', `time < '${at(HOURS).toISOString()}'`)).toBe(1);
+      await builder.query('ROLLBACK');
+
+      // With the time limit of reads on the pool, a purge and a drop still wait for a build.
+      (other as unknown as { spanTotalsWaitSql: string }).spanTotalsWaitSql = patient;
+      await builder.query('BEGIN');
+      await builder.query(lockSpanTotalsSql(SCHEMA));
+      setTimeout(() => void builder.query('ROLLBACK'), 800);
+      await other.deleteSpansByTimeRange({ projectId: B, ...ALL });
+      expect((await other.dropOlderThan(at(HOURS))).deleted).toBe(0);
+      expect(await count('spans', `time < '${at(HOURS).toISOString()}'`)).toBe(0);
+    } finally {
+      await short.end();
+    }
+  }, 60_000);
+
+  it('a chunk that a late span made again has none of the hours of the dropped one', async () => {
+    await refresh();
+    await pool.query(`SELECT drop_chunks('${SCHEMA}.spans', older_than => $1::timestamptz)`, [at(HOURS)]);
+    await ingest([span(A, at(5))]);
+    await engine.refreshSpanTotals();
+    for (const p of [A, B]) expect((await stored(engine, p)).stored).toBe(p === A ? 1 : 0);
+    expect(await count('span_totals', `project_id = '${B}'`)).toBe(0);
+  });
+
+  it('hours that cannot be compared are forgotten, and the others are still built', async () => {
+    await ingest([span(A, at(-30))]);
+    await refresh();
+    await pool.query(`DELETE FROM ${SCHEMA}.span_totals_hours WHERE hour < $1`, [at(0)]);
+    await pool.query(`UPDATE ${SCHEMA}.span_totals_hours SET checked_at = NOW() - INTERVAL '1 day'`);
+    const { rows } = await pool.query(`SELECT chunk_schema || '.' || chunk_name AS chunk FROM timescaledb_information.chunks
+      WHERE hypertable_schema = $1 AND hypertable_name = 'spans' AND range_start = $2`, [SCHEMA, at(0)]);
+    const blocker = await connect();
+    await blocker.query(`LOCK TABLE ${rows[0].chunk} IN ACCESS EXCLUSIVE MODE`);
+    (engine as unknown as { spanTotalsPieceTimeoutMs: number }).spanTotalsPieceTimeoutMs = 100;
+    await refresh();
+    await blocker.query('ROLLBACK');
+    expect(await count('span_totals_hours', `hour >= '${at(0).toISOString()}' AND hour < '${at(HOURS).toISOString()}'`)).toBeLessThan(HOURS);
+    expect(await count('span_totals_hours', `hour = '${at(-30).toISOString()}'`)).toBe(1);
+    await check();
+  }, 60_000);
 
   it('without the tables, or with broken ones, everything works from the spans', async () => {
     await refresh();
     await pool.query(`ALTER TABLE ${SCHEMA}.span_totals DROP COLUMN wd`);
     expect(await check()).toBe(false);
-    await pool.query(`DROP TABLE ${SCHEMA}.span_totals, ${SCHEMA}.span_totals_hours, ${SCHEMA}.span_totals_changes`);
+    await pool.query(`DROP TABLE ${SCHEMA}.span_totals, ${SCHEMA}.span_totals_hours, ${SCHEMA}.span_totals_changes, ${SCHEMA}.span_totals_volume, ${SCHEMA}.span_totals_state`);
     await ingest([span(A, at(4, 5))]);
     expect(await engine.refreshSpanTotals()).toBe(true);
     expect(await check()).toBe(false);
