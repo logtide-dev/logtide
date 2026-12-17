@@ -308,12 +308,14 @@ describe('host page', () => {
       h.getHostSource.mockImplementationOnce(() => new Promise(() => undefined));
       render(Page);
       await waitFor(() => expect(h.getHostSource).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(200_000);
+      await vi.advanceTimersByTimeAsync(150_000);
       expect(h.getHostSource).toHaveBeenCalledTimes(1);
-      // Asking by hand still works.
+      // Asking by hand still works, and once it answered the refresh goes on.
       await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
       expect(h.getHostSource).toHaveBeenCalledTimes(2);
       expect(await screen.findByRole('tablist')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitFor(() => expect(h.getHostSource).toHaveBeenCalledTimes(3));
     } finally {
       vi.useRealTimers();
     }

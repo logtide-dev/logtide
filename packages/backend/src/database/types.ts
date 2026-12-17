@@ -1057,6 +1057,9 @@ export interface MetricSourcesStateTable {
   engine: string;
   covered_from: Timestamp | null;
   lease_until: Timestamp | null;
+  heartbeat_at: Timestamp | null;
+  hole_from: Timestamp | null;
+  hole_to: Timestamp | null;
 }
 
 export interface HardwareHostsTable {

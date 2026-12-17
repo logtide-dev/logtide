@@ -345,12 +345,43 @@ describe('metrics sources page', () => {
       h.getSources.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
       render(Page);
       await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(200_000);
+      await vi.advanceTimersByTimeAsync(150_000);
       expect(h.getSources).toHaveBeenCalledTimes(1);
       answer({ hosts: HOSTS, services: SERVICES });
       expect(await screen.findByTestId('hosts-section')).toBeTruthy();
       await vi.advanceTimersByTimeAsync(60_000);
       await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a request that never answers does not stop the refresh for good', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      h.getSources.mockImplementationOnce(() => new Promise(() => undefined));
+      render(Page);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(1));
+      // Asked again by hand, answered: the lost one no longer holds the refresh back.
+      await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(await screen.findByTestId('hosts-section')).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(3));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes again once a request has hung for a few minutes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      h.getSources.mockImplementationOnce(() => new Promise(() => undefined));
+      render(Page);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(150_000);
+      expect(h.getSources).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(90_000);
+      await waitFor(() => expect(h.getSources.mock.calls.length).toBeGreaterThanOrEqual(2));
     } finally {
       vi.useRealTimers();
     }

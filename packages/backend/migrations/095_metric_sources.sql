@@ -7,9 +7,9 @@
 -- path (in batches, in the background), read by the host, service and Sources
 -- pages, which read every point of the range before.
 --
--- The worker fills in the points stored before the upgrade, newest first.
--- metric_sources_state says how far back it is; older ranges are read from the
--- points until then. Additive only.
+-- The worker fills in the points stored before the upgrade, newest first, and
+-- any time no backend wrote the table for. metric_sources_state says what the
+-- table can vouch for; the rest is read from the points. Additive only.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS metric_sources (
@@ -22,10 +22,12 @@ CREATE TABLE IF NOT EXISTS metric_sources (
   last_seen_at timestamptz NOT NULL
 ) WITH (fillfactor = 70);
 
--- Not unique: overlapping rows are harmless (readers merge them). No index
--- carries last_seen_at, so moving it forward is a heap-only update.
+-- Not unique: overlapping rows are harmless (readers merge them).
 CREATE INDEX IF NOT EXISTS idx_metric_sources_project_host
   ON metric_sources (project_id, host_name, service_name, metric_name);
+-- The rows of a window, whatever the retention keeps.
+CREATE INDEX IF NOT EXISTS idx_metric_sources_project_last_seen
+  ON metric_sources (project_id, last_seen_at);
 
 CREATE TABLE IF NOT EXISTS metric_sources_state (
   id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
@@ -34,5 +36,11 @@ CREATE TABLE IF NOT EXISTS metric_sources_state (
   -- metric_sources is complete from here on; null: not started
   covered_from timestamptz,
   -- One worker at a time
-  lease_until timestamptz
+  lease_until timestamptz,
+  -- Last sign of life of a backend that writes the table
+  heartbeat_at timestamptz,
+  -- A time the table may miss (no backend wrote it, or one died with rows
+  -- not written yet): read from the points until the worker fills it in
+  hole_from timestamptz,
+  hole_to timestamptz
 );

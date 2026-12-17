@@ -6,12 +6,20 @@ import { createTestContext, createTestProject } from '../../../helpers/index.js'
 import { metricsService } from '../../../../modules/metrics/service.js';
 import { retentionService } from '../../../../modules/retention/index.js';
 import { backfillMetricSources } from '../../../../modules/metrics/sources/backfill.js';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { sql } from 'kysely';
+import { pool } from '../../../../database/connection.js';
+import { STORAGE_ENGINE } from '../../../../database/storage-config.js';
 import {
   flushMetricSources,
+  metricSourcesSize,
   noteMetricSources,
+  pruneMetricSources,
   resetMetricSources,
   RUN_GAP_MS,
+  SOURCE_MAX_ENTRIES,
   SOURCE_WRITE_MS,
+  startMetricSources,
 } from '../../../../modules/metrics/sources/registry.js';
 import { loadSourceSnapshot, TAIL_MS, type SourceScope } from '../../../../modules/metrics/sources/snapshot.js';
 import { getHostDetail, getServiceDetail, listSourceIndex, listSources } from '../../../../modules/metrics/sources/service.js';
@@ -174,7 +182,8 @@ describe('metric sources', () => {
 
   it('gives the answers of a read of every point, before, during and after the history is filled in', async () => {
     for (const [what, from, to] of WINDOWS) await expectSameAnswers(scope(from, to), `nothing filled in, ${what}`);
-    for (let i = 0; i < 3; i++) await backfillMetricSources(now);
+    // The first call finds where the history starts (the newest point), then an hour each.
+    for (let i = 0; i < 4; i++) await backfillMetricSources(now);
     expect(new Date((await state())!.covered_from!).getTime()).toBe(now - 3 * HOUR);
     for (const [what, from, to] of WINDOWS) await expectSameAnswers(scope(from, to), `three hours filled in, ${what}`);
     await fillHistory();
@@ -318,6 +327,8 @@ describe('metric sources', () => {
     await db.insertInto('metric_sources').values({ project_id: a, host_name: 'old', service_name: '', metric_name: 'm', first_seen_at: new Date(now), last_seen_at: new Date(now) }).execute();
     await backfillMetricSources(now);
     expect((await runs(a)).some((r) => r.host_name === 'old')).toBe(false);
+    expect(new Date((await state())!.covered_from!).getTime()).toBe(now);
+    await backfillMetricSources(now);
     expect(new Date((await state())!.covered_from!).getTime()).toBe(now - HOUR);
   });
 
@@ -327,10 +338,174 @@ describe('metric sources', () => {
     expect((await state())!.covered_from).toBeNull();
     expect((await state())!.lease_until).toBeNull();
     await backfillMetricSources(now);
-    expect(read.mock.calls[1][0].from.getTime()).toBe(now - HOUR / 2);
+    await backfillMetricSources(now);
+    expect(read.mock.calls[2][0].from.getTime()).toBe(now - HOUR / 2);
     expect(new Date((await state())!.covered_from!).getTime()).toBe(now - HOUR / 2);
     read.mockRestore();
     await fillHistory();
     await expectSameAnswers(scope(700, 0), 'after a failure');
+  });
+
+  // ---------------------------------------------------------------------------
+  // Review of 66b3d586
+  // ---------------------------------------------------------------------------
+
+  it('I1: a source back after a silence has the newest point of a window that ends in the past', async () => {
+    const back: Point[] = [];
+    for (let m = 600; m >= 400; m -= 20) back.push([m, 'back', 'agent', 'system.cpu.utilization.total']);
+    for (let m = 260; m >= 0; m -= 20) back.push([m, 'back', 'agent', 'system.cpu.utilization.total']);
+    const points = records(back, a, org);
+    await reservoir.ingestMetrics(points);
+    // Written by ingestion, oldest row first, then the history.
+    noteMetricSources([...records(story('a'), a, org), ...points], a);
+    noteMetricSources(records(story('b'), b, org), b);
+    await flushMetricSources({ all: true });
+    // The table vouches for every time; filling in the history would also rewrite the rows, in another order.
+    await db
+      .insertInto('metric_sources_state')
+      .values({ id: 1, engine: STORAGE_ENGINE, covered_from: new Date(now - 48 * HOUR) })
+      .onConflict((oc) => oc.column('id').doUpdateSet({ covered_from: new Date(now - 48 * HOUR) }))
+      .execute();
+    await expectSameAnswers(scope(500, 108), 'back after a silence');
+    const [host] = (await loadSourceSnapshot(scope(500, 108))).sources('host.name', { only: 'back' });
+    expect(host.lastSeen.getTime()).toBe(now - 120 * MIN);
+  });
+
+  it('I2: a write that fails puts the whole stretch back, not its two ends', async () => {
+    await fillHistory();
+    const queued: Point[] = [];
+    for (let m = 200; m >= 20; m -= 10) queued.push([m, 'queued', 'agent', 'system.cpu.utilization.total']);
+    const points = records(queued, a, org);
+    await reservoir.ingestMetrics(points);
+    noteMetricSources(points, a);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+      throw new Error('connection timeout');
+    });
+    await flushMetricSources({ all: true });
+    await flushMetricSources({ all: true });
+    const rows = (await runs(a)).filter((r) => r.host_name === 'queued');
+    expect(rows.map((r) => [new Date(r.first_seen_at).getTime(), new Date(r.last_seen_at).getTime()])).toEqual([[now - 200 * MIN, now - 20 * MIN]]);
+    await expectSameAnswers(scope(150, 92), 'after a failed write');
+  });
+
+  it('I3: the Sources list does not load every row into the process (200,000 short lived hosts)', async () => {
+    await fillHistory();
+    // Pods: one row each, alive ten minutes somewhere in the last day.
+    await sql`
+      INSERT INTO metric_sources (project_id, host_name, service_name, metric_name, first_seen_at, last_seen_at)
+      SELECT ${a}::uuid, 'pod-' || lpad(i::text, 6, '0'), 'shop', 'app.requests',
+             to_timestamp(${Math.floor(now / 1000)} - (i % 1440) * 60 - 600), to_timestamp(${Math.floor(now / 1000)} - (i % 1440) * 60)
+      FROM generate_series(1, 200000) i
+    `.execute(db);
+    await sql`ANALYZE metric_sources`.execute(db);
+    const delay = monitorEventLoopDelay({ resolution: 10 });
+    const heap = process.memoryUsage().heapUsed;
+    delay.enable();
+    const index = await listSourceIndex({ organizationId: org, projectIds: [a, b], from: new Date(now - 24 * HOUR), to: new Date(now) });
+    delay.disable();
+    expect(index.hosts).toHaveLength(5000);
+    expect(index.hosts.slice(0, 4).map((h) => h.name)).toEqual(['db', 'nas', 'once', 'pod-000001']);
+    expect(index.services.find((s) => s.name === 'shop')!.metricCount).toBe(2);
+    // The worst stall of the event loop, and what stayed on the heap.
+    expect(delay.max / 1e6).toBeLessThan(250);
+    expect(process.memoryUsage().heapUsed - heap).toBeLessThan(60 * 1024 * 1024);
+  });
+
+  it('M1: retention waits for the writers instead of deadlocking with them', async () => {
+    const holder = await pool.connect();
+    try {
+      await holder.query(`SELECT pg_advisory_lock(hashtext('metric_sources'))`);
+      let done = false;
+      const prune = pruneMetricSources([a], new Date(now - HOUR)).then(() => (done = true));
+      await new Promise((r) => setTimeout(r, 500));
+      expect(done).toBe(false);
+      await holder.query(`SELECT pg_advisory_unlock(hashtext('metric_sources'))`);
+      await prune;
+      expect(done).toBe(true);
+    } finally {
+      holder.release();
+    }
+  });
+
+  it('M2: many sparse points of one series are noted fast and written in a few statements', async () => {
+    const sparse = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ time: new Date(now - i * 2 * HOUR), metricName: 'm', resourceAttributes: { 'host.name': 'sparse' } }));
+    const started = performance.now();
+    noteMetricSources(sparse(20_000), b);
+    expect(performance.now() - started).toBeLessThan(150);
+    resetMetricSources();
+    noteMetricSources(sparse(5_000), a);
+    const transaction = vi.spyOn(db, 'transaction');
+    expect(await flushMetricSources({ all: true })).toBe(5_000);
+    expect(transaction.mock.calls.length).toBeLessThanOrEqual(5);
+    expect((await runs(a)).filter((r) => r.host_name === 'sparse')).toHaveLength(5_000);
+    // Writing them again merges with what is there.
+    noteMetricSources(sparse(5_000), a);
+    await flushMetricSources({ all: true });
+    expect((await runs(a)).filter((r) => r.host_name === 'sparse')).toHaveLength(5_000);
+  });
+
+  it('M5: the list in memory is bounded and forgets what went quiet', async () => {
+    const many = (n: number, prefix: string) =>
+      Array.from({ length: n }, (_, i) => ({ time: new Date(now), metricName: 'm', resourceAttributes: { 'host.name': `${prefix}${i}` } }));
+    noteMetricSources(many(SOURCE_MAX_ENTRIES + 10_000, 'h'), a);
+    await flushMetricSources({ all: true });
+    expect(metricSourcesSize()).toBeLessThanOrEqual(SOURCE_MAX_ENTRIES);
+    expect(SOURCE_MAX_ENTRIES).toBeLessThanOrEqual(50_000);
+    await flushMetricSources({ all: true, now: Date.now() + 2 * RUN_GAP_MS });
+    expect(metricSourcesSize()).toBe(0);
+  });
+
+  it('numeric host names are one host, whoever wrote the row', async () => {
+    await fillHistory();
+    const numeric = records([[30, 'x', 'agent', 'system.uptime']], a, org).flatMap((r) =>
+      [1e21, 1e-7, 42, -7, 0.5, -1.5e-8, 123456789012345680000, 2 ** 40, true].map((value) => ({ ...r, resourceAttributes: { 'host.name': value, 'service.name': 'agent' } })),
+    ) as unknown as MetricRecord[];
+    await reservoir.ingestMetrics(numeric);
+    noteMetricSources(numeric, a);
+    await flushMetricSources({ all: true });
+    // Only the names every engine prints the same are in the table; the time of the others is read from the points.
+    expect((await runs(a)).filter((r) => r.metric_name === 'system.uptime').map((r) => r.host_name).sort()).toEqual(['-7', '42', 'true']);
+    expect((await state())!.hole_to).not.toBeNull();
+    await expectSameAnswers(scope(60, 20), 'numeric names, the hole read from the points');
+    await fillHistory();
+    expect((await state())!.hole_to).toBeNull();
+    await expectSameAnswers(scope(60, 20), 'numeric names, filled in');
+  });
+
+  it('points stored before the upgrade with a clock ahead are found once their time comes', async () => {
+    const ahead = records([[-120, 'ahead', 'agent', 'system.uptime'], [-125, 'ahead', 'agent', 'system.uptime']], a, org);
+    await reservoir.ingestMetrics(ahead);
+    await fillHistory();
+    const later = now + 3 * HOUR;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    const window = { organizationId: org, projectIds: [a, b], from: new Date(now + HOUR), to: new Date(later) };
+    expect((await loadSourceSnapshot(window)).sources('host.name').map((h) => h.value)).toEqual(['ahead']);
+    expect((await fromPoints(window)).hosts.map((h) => h.value)).toEqual(['ahead']);
+  });
+
+  it('what an older version or a crashed process left out is read from the points, then filled in', async () => {
+    await fillHistory();
+    await startMetricSources(now);
+    // Down to 1.8.2 for two hours: points stored, nothing written to the table.
+    const gone = records([[50, 'old-version', 'agent', 'system.uptime'], [30, 'old-version', 'agent', 'system.uptime']], a, org);
+    await reservoir.ingestMetrics(gone);
+    await db.updateTable('metric_sources_state').set({ heartbeat_at: new Date(now - 2 * HOUR) }).execute();
+    // A crash: noted, never written.
+    const lost = records([[3, 'crashed', 'agent', 'system.uptime']], a, org);
+    await reservoir.ingestMetrics(lost);
+    noteMetricSources(lost, a);
+    resetMetricSources();
+    await startMetricSources(now);
+    for (const [what, from, to] of [['hour', 60, 0], ['past', 60, 20], ['crash', 10, 2]] as const) {
+      await expectSameAnswers(scope(from, to), `before filling, ${what}`);
+    }
+    await fillHistory();
+    expect((await state())!.hole_to).toBeNull();
+    expect((await runs(a)).map((r) => r.host_name)).toEqual(expect.arrayContaining(['old-version', 'crashed']));
+    for (const [what, from, to] of [['hour', 60, 0], ['past', 60, 20], ['crash', 10, 2]] as const) {
+      await expectSameAnswers(scope(from, to), `filled, ${what}`);
+    }
   });
 });

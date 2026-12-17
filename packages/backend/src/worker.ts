@@ -1040,11 +1040,13 @@ setInterval(refreshSpanTotals, 60 * 1000);
 setTimeout(refreshSpanTotals, 20 * 1000);
 
 // ============================================================================
-// Metric sources of the points stored before 1.9 (until done, then hourly)
+// Metric sources of the points no backend wrote them for (every minute)
 // ============================================================================
-// Fills the table behind the host and service pages, one slice at a time with
-// a rest after each; several workers may run it (lease in the database). The
-// first run waits for the new backend to be up and recording what comes in.
+// Fills the table behind the host and service pages: the history before 1.9,
+// then holes (a backend that died, an older version run for a while). One
+// slice at a time with a rest after each; several workers may run it (lease in
+// the database). The first run waits for the new backend to be up and
+// recording what comes in.
 
 let isFillingMetricSources = false;
 let nextMetricSourcesFill: ReturnType<typeof setTimeout> | undefined;
@@ -1067,7 +1069,7 @@ async function fillMetricSources() {
   if (next !== null) nextMetricSourcesFill = setTimeout(fillMetricSources, next);
 }
 
-setInterval(fillMetricSources, 60 * 60 * 1000);
+setInterval(fillMetricSources, 60 * 1000);
 setTimeout(fillMetricSources, 2 * 60 * 1000);
 
 // Graceful shutdown

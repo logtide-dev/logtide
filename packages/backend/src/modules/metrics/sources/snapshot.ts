@@ -1,12 +1,12 @@
 /**
  * Who sent which metric in a window, for the Sources, host and service pages.
  *
- * Read from metric_sources (registry.ts), which costs what the sources of the
- * scope are and not what they sent. The points themselves are read only for
- * the newest minutes of the window (not written to the table yet) and for the
- * part older than what the table covers, while the worker still fills it in
- * after an upgrade (backfill.ts). The answers are the ones a read of every
- * point gives.
+ * Read from metric_sources (registry.ts), grouped in Postgres, which costs
+ * what the sources of the window are and not what they sent. The points
+ * themselves are read only where the table cannot vouch for them: the newest
+ * minutes of the window (not written yet), the part older than the history
+ * the worker has filled in after an upgrade, and holes (backfill.ts). The
+ * answers are the ones a read of every point gives.
  */
 import { sql } from 'kysely';
 import { HOST_METRIC_PREFIXES } from '@logtide/shared';
@@ -20,6 +20,8 @@ export type SourceKey = 'host.name' | 'service.name';
 
 /** The end of the window always read from the points: longer than the registry takes to write. */
 export const TAIL_MS = 7 * 60_000;
+/** Hosts, and services, a snapshot lists at most (byte order). */
+export const SNAPSHOT_LIMIT = 5000;
 const MAX_CO_VALUES = 20;
 
 export interface SourceScope {
@@ -29,128 +31,62 @@ export interface SourceScope {
   to: Date;
 }
 
-/** One project, host, service and metric name with the newest point in the window. */
-interface SourceRow {
-  projectId: string;
-  host: string;
-  service: string;
-  metric: string;
-  last: number;
-}
-
 export type SnapshotSource = Omit<MetricSource, 'pointCount'>;
 
-const isHostMetric = (name: string): boolean => HOST_METRIC_PREFIXES.some((p) => name.startsWith(p));
-/** Byte order, like the storage engines. */
-const byBytes = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+interface Grouped {
+  value: string;
+  projects: string[];
+  last: number;
+  names: number;
+  co: string[] | null;
+}
 
 export class SourceSnapshot {
-  constructor(private readonly rows: SourceRow[]) {}
+  constructor(
+    private readonly hosts: SnapshotSource[],
+    /** Services of more than host level metrics: an agent is not a service. */
+    private readonly services: SnapshotSource[],
+    private readonly names: string[] = [],
+  ) {}
 
-  /** One entry per value of `key`, in byte order. */
-  sources(
-    key: SourceKey,
-    options: { coKey?: SourceKey; excludeHostMetrics?: boolean; only?: string; limit?: number } = {},
-  ): SnapshotSource[] {
-    const field = key === 'host.name' ? 'host' : 'service';
-    const coField = options.coKey === undefined ? null : options.coKey === 'host.name' ? 'host' : 'service';
-    const found = new Map<string, { projects: Set<string>; names: Set<string>; co: Set<string>; last: number }>();
-    for (const row of this.rows) {
-      const value = row[field];
-      if (value === '' || (options.only !== undefined && value !== options.only)) continue;
-      if (options.excludeHostMetrics && isHostMetric(row.metric)) continue;
-      let s = found.get(value);
-      if (!s) found.set(value, (s = { projects: new Set(), names: new Set(), co: new Set(), last: -Infinity }));
-      s.projects.add(row.projectId);
-      s.names.add(row.metric);
-      if (coField !== null && row[coField] !== '') s.co.add(row[coField]);
-      if (row.last > s.last) s.last = row.last;
-    }
-    return [...found.entries()]
-      .sort(([a], [b]) => byBytes(a, b))
+  /** One entry per value of `key`, in byte order. Services always leave host metrics out. */
+  sources(key: SourceKey, options: { coKey?: SourceKey; excludeHostMetrics?: true; only?: string; limit?: number } = {}): SnapshotSource[] {
+    return (key === 'host.name' ? this.hosts : this.services)
+      .filter((s) => options.only === undefined || s.value === options.only)
       .slice(0, options.limit)
-      .map(([value, s]) => ({
-        value,
-        projectIds: [...s.projects].sort(),
-        lastSeen: new Date(s.last),
-        metricCount: s.names.size,
-        co: options.coKey === undefined ? {} : { [options.coKey]: [...s.co].sort(byBytes).slice(0, MAX_CO_VALUES) },
-      }));
+      .map((s) => (options.coKey === undefined ? { ...s, co: {} } : s));
   }
 
-  /** Metric names a source sent, sorted. */
-  metricNames(key: SourceKey, value: string): string[] {
-    const field = key === 'host.name' ? 'host' : 'service';
-    const names = new Set<string>();
-    for (const row of this.rows) if (row[field] === value) names.add(row.metric);
-    return [...names].sort();
+  /** Metric names the source of the snapshot (`only`) sent, sorted. */
+  metricNames(_key: SourceKey, _value: string): string[] {
+    return this.names;
   }
 }
 
-/** Where metric_sources is complete from, ms; null when it cannot be used at all. */
-async function coveredFrom(): Promise<number | null> {
-  const row = await db.selectFrom('metric_sources_state').select(['engine', 'covered_from']).where('id', '=', 1).executeTakeFirst();
-  if (!row || row.engine !== STORAGE_ENGINE || row.covered_from === null) return null;
-  return new Date(row.covered_from).getTime();
+interface State {
+  /** The table vouches for [covered, ∞) apart from the hole; null: for nothing. */
+  covered: number | null;
+  hole: [number, number] | null;
 }
 
-interface RunRow {
-  project_id: string;
-  host_name: string;
-  service_name: string;
-  metric_name: string;
-  first_seen_at: Date;
-  last_seen_at: Date;
+async function readState(): Promise<State> {
+  const row = await db
+    .selectFrom('metric_sources_state')
+    .select(['engine', 'covered_from', 'hole_from', 'hole_to'])
+    .where('id', '=', 1)
+    .executeTakeFirst();
+  if (!row || row.engine !== STORAGE_ENGINE || row.covered_from === null) return { covered: null, hole: null };
+  const hole: [number, number] | null =
+    row.hole_from !== null && row.hole_to !== null ? [new Date(row.hole_from).getTime(), new Date(row.hole_to).getTime()] : null;
+  return { covered: new Date(row.covered_from).getTime(), hole };
 }
 
-/**
- * Rows of the table that touch the window. For one host also the rows that say
- * whether its services are real ones (they send more than host metrics, from
- * any host): `services` are the ones already seen on it in the points.
- */
-async function readRuns(scope: SourceScope, only: { key: SourceKey; value: string } | undefined, services: string[]): Promise<RunRow[]> {
-  const projects = sql`m.project_id = ANY(${scope.projectIds}::uuid[])`;
-  const window = sql`m.last_seen_at >= ${scope.from} AND m.first_seen_at <= ${scope.to}`;
-  const columns = sql`m.project_id, m.host_name, m.service_name, m.metric_name, m.first_seen_at, m.last_seen_at`;
-  const source = sql`metric_sources m JOIN projects p ON p.id = m.project_id AND p.organization_id = ${scope.organizationId}`;
-  if (only === undefined) {
-    return (await sql<RunRow>`SELECT ${columns} FROM ${source} WHERE ${projects} AND ${window}`.execute(db)).rows;
-  }
-  if (only.key === 'service.name') {
-    return (await sql<RunRow>`SELECT ${columns} FROM ${source} WHERE ${projects} AND ${window} AND m.service_name = ${only.value}`.execute(db)).rows;
-  }
-  const own = (await sql<RunRow>`SELECT ${columns} FROM ${source} WHERE ${projects} AND ${window} AND m.host_name = ${only.value}`.execute(db)).rows;
-  const wanted = new Set([...services, ...own.map((r) => r.service_name)]);
-  for (const r of own) if (!isHostMetric(r.metric_name)) wanted.delete(r.service_name);
-  wanted.delete('');
-  if (wanted.size === 0) return own;
-  const hostMetrics = HOST_METRIC_PREFIXES.map((p) => `${p}%`);
-  const others = await sql<RunRow>`
-    SELECT ${columns} FROM ${source}
-    WHERE ${projects} AND ${window} AND m.service_name = ANY(${[...wanted]}::text[])
-      AND NOT (m.metric_name LIKE ANY(${hostMetrics}::text[]))
-  `.execute(db);
-  return [...own, ...others.rows];
-}
+/** Newest point per project, host, service and metric name, from the points. */
+class PointRows {
+  private readonly rows = new Map<string, { projectId: string; host: string; service: string; metric: string; last: number }>();
 
-/**
- * The sources of a scope. With `only`, the answers about that host or service
- * (and whether the services of that host are real) are complete, the others
- * are not.
- */
-export async function loadSourceSnapshot(scope: SourceScope, only?: { key: SourceKey; value: string }): Promise<SourceSnapshot> {
-  if (scope.projectIds.length === 0) return new SourceSnapshot([]);
-  const from = scope.from.getTime();
-  const to = scope.to.getTime();
-  const rows = new Map<string, SourceRow>();
-  const keyOf = (r: Omit<SourceRow, 'last'>): string => `${r.projectId}\0${r.host}\0${r.service}\0${r.metric}`;
-  const add = (row: SourceRow): void => {
-    const key = keyOf(row);
-    const known = rows.get(key);
-    if (!known) rows.set(key, row);
-    else if (row.last > known.last) known.last = row.last;
-  };
-  const readPoints = async (start: number, end: number): Promise<void> => {
+  async read(scope: SourceScope, start: number, end: number): Promise<void> {
+    if (start > end) return;
     const { series } = await reservoir.getMetricSourceSeries({
       organizationId: scope.organizationId,
       projectId: scope.projectIds,
@@ -159,34 +95,145 @@ export async function loadSourceSnapshot(scope: SourceScope, only?: { key: Sourc
       keys: ['host.name', 'service.name'],
     });
     for (const s of series) {
-      add({ projectId: s.projectId, host: s.values['host.name'], service: s.values['service.name'], metric: s.metricName, last: s.lastSeen.getTime() });
+      const row = { projectId: s.projectId, host: s.values['host.name'], service: s.values['service.name'], metric: s.metricName, last: s.lastSeen.getTime() };
+      const key = `${row.projectId}\0${row.host}\0${row.service}\0${row.metric}`;
+      const known = this.rows.get(key);
+      if (!known || row.last > known.last) this.rows.set(key, row);
     }
-  };
+  }
 
-  const covered = await coveredFrom();
+  /** As a table for SQL. */
+  get table() {
+    const rows = [...this.rows.values()];
+    return sql`(SELECT * FROM unnest(
+      ${rows.map((r) => r.projectId)}::uuid[],
+      ${rows.map((r) => r.host)}::text[],
+      ${rows.map((r) => r.service)}::text[],
+      ${rows.map((r) => r.metric)}::text[],
+      ${rows.map((r) => new Date(r.last).toISOString())}::timestamptz[]
+    ) AS r(project_id, host_name, service_name, metric_name, last_seen_at))`;
+  }
+}
+
+/**
+ * Groups the table and the points read into hosts, services and the names of
+ * `only`, in one statement. `unsure`: a row goes on past the window and the
+ * points read do not have its newest point before `to`.
+ */
+async function group(
+  scope: SourceScope,
+  points: PointRows,
+  useTable: boolean,
+  tailFrom: number,
+  only: { key: SourceKey; value: string } | undefined,
+): Promise<{ unsure: boolean; hosts: Grouped[]; services: Grouped[]; names: string[] | null }> {
+  const window = sql`m.project_id = ANY(${scope.projectIds}::uuid[]) AND m.last_seen_at >= ${scope.from} AND m.first_seen_at <= ${scope.to}`;
+  // For one host also the rows that say whether its services are real ones (from any host).
+  const onlyRuns =
+    only === undefined
+      ? sql``
+      : only.key === 'service.name'
+        ? sql`AND m.service_name = ${only.value}`
+        : sql`AND (m.host_name = ${only.value} OR m.service_name IN (
+            SELECT m2.service_name FROM metric_sources m2
+            WHERE m2.project_id = ANY(${scope.projectIds}::uuid[]) AND m2.host_name = ${only.value}
+              AND m2.last_seen_at >= ${scope.from} AND m2.first_seen_at <= ${scope.to}
+            UNION SELECT service_name FROM raw WHERE host_name = ${only.value}))`;
+  const hostFilter = only === undefined ? sql`` : only.key === 'host.name' ? sql`AND host_name = ${only.value}` : sql`AND false`;
+  const serviceFilter =
+    only === undefined
+      ? sql``
+      : only.key === 'service.name'
+        ? sql`AND service_name = ${only.value}`
+        : sql`AND service_name IN (SELECT service_name FROM u WHERE host_name = ${only.value})`;
+  const names =
+    only === undefined
+      ? sql`NULL::json`
+      : sql`(SELECT json_agg(DISTINCT metric_name) FROM u WHERE ${sql.ref(only.key === 'host.name' ? 'host_name' : 'service_name')} = ${only.value})`;
+  const grouped = (key: 'host_name' | 'service_name', co: 'host_name' | 'service_name', filter: ReturnType<typeof sql>, extra: ReturnType<typeof sql>) => sql`
+    (SELECT coalesce(json_agg(g ORDER BY g.value COLLATE "C"), '[]') FROM (
+      SELECT ${sql.ref(key)} AS value,
+             array_agg(DISTINCT project_id::text ORDER BY project_id::text) AS projects,
+             round(extract(epoch FROM max(last_seen_at)) * 1000)::bigint AS last,
+             count(DISTINCT metric_name) AS names,
+             (array_agg(DISTINCT ${sql.ref(co)} COLLATE "C" ORDER BY ${sql.ref(co)} COLLATE "C") FILTER (WHERE ${sql.ref(co)} <> ''))[1:${sql.lit(MAX_CO_VALUES)}] AS co
+      FROM u WHERE ${sql.ref(key)} <> '' ${extra} ${filter}
+      GROUP BY 1 ORDER BY ${sql.ref(key)} COLLATE "C" LIMIT ${SNAPSHOT_LIMIT}
+    ) g)`;
+  const notHostMetric = sql`AND NOT EXISTS (SELECT 1 FROM unnest(${[...HOST_METRIC_PREFIXES]}::text[]) x WHERE starts_with(metric_name, x))`;
+  const result = await sql<{ r: { unsure: boolean; hosts: Grouped[]; services: Grouped[]; names: string[] | null } }>`
+    WITH raw AS ${points.table},
+    runs AS (
+      SELECT m.project_id, m.host_name, m.service_name, m.metric_name, m.last_seen_at
+      FROM metric_sources m JOIN projects p ON p.id = m.project_id AND p.organization_id = ${scope.organizationId}
+      WHERE ${useTable} AND ${window} ${onlyRuns}
+    ),
+    u AS (
+      SELECT * FROM runs WHERE last_seen_at <= ${scope.to}
+      UNION ALL SELECT * FROM raw
+    )
+    SELECT json_build_object(
+      'unsure', EXISTS (
+        SELECT 1 FROM runs m WHERE m.last_seen_at > ${scope.to} AND NOT EXISTS (
+          SELECT 1 FROM raw r
+          WHERE r.last_seen_at >= ${new Date(tailFrom)} AND r.project_id = m.project_id AND r.host_name = m.host_name
+            AND r.service_name = m.service_name AND r.metric_name = m.metric_name)),
+      'hosts', ${grouped('host_name', 'service_name', hostFilter, sql``)},
+      'services', ${grouped('service_name', 'host_name', serviceFilter, notHostMetric)},
+      'names', ${names}
+    ) AS r
+  `.execute(db);
+  return result.rows[0].r;
+}
+
+const toSources = (rows: Grouped[], coKey: SourceKey): SnapshotSource[] =>
+  rows.map((g) => ({
+    value: g.value,
+    projectIds: g.projects,
+    lastSeen: new Date(Number(g.last)),
+    metricCount: Number(g.names),
+    co: { [coKey]: g.co ?? [] },
+  }));
+
+/**
+ * The sources of a scope. With `only`, the answers about that host or service
+ * (and whether the services of that host are real) are complete, the others
+ * are not.
+ */
+export async function loadSourceSnapshot(scope: SourceScope, only?: { key: SourceKey; value: string }): Promise<SourceSnapshot> {
+  if (scope.projectIds.length === 0) return new SourceSnapshot([], []);
+  const from = scope.from.getTime();
+  const to = scope.to.getTime();
+  const points = new PointRows();
+
+  const { covered, hole } = await readState();
   const tailFrom = Math.max(from, Math.min(to, Date.now()) - TAIL_MS);
-  if (covered === null || covered >= tailFrom || from >= tailFrom) {
-    await readPoints(from, to);
-    return new SourceSnapshot([...rows.values()]);
+  const useTable = covered !== null && covered < tailFrom && from < tailFrom;
+  if (!useTable) {
+    await points.read(scope, from, to);
+  } else {
+    // What the table cannot vouch for: the newest minutes, the history not
+    // filled in yet, a hole.
+    await Promise.all([
+      points.read(scope, tailFrom, to),
+      ...(covered > from ? [points.read(scope, from, Math.min(covered, to))] : []),
+      ...(hole !== null && hole[0] <= to && hole[1] >= from ? [points.read(scope, Math.max(from, hole[0]), Math.min(to, hole[1]))] : []),
+    ]);
   }
-  await Promise.all([readPoints(tailFrom, to), ...(covered > from ? [readPoints(from, covered)] : [])]);
 
-  const services = only?.key === 'host.name' ? [...rows.values()].filter((r) => r.host === only.value).map((r) => r.service) : [];
-  // The end of a row is a point: in the window, it is the newest one of that
-  // source. A row that goes on past the window has a point every RUN_GAP_MS at
-  // least, so its newest one before `to` is in that last stretch. The tail
-  // just read has it for whoever sends often; for the others (a window that
-  // ends in the past, a metric sent every half an hour) the stretch is read.
-  let unsure = false;
-  for (const r of await readRuns(scope, only, services)) {
-    const row = { projectId: r.project_id, host: r.host_name, service: r.service_name, metric: r.metric_name };
-    const last = new Date(r.last_seen_at).getTime();
-    if (last <= to) {
-      add({ ...row, last });
-      continue;
-    }
-    if (!rows.has(keyOf(row))) unsure = true;
+  let result = await group(scope, points, useTable, tailFrom, only);
+  if (result.unsure) {
+    // The end of a row is a point: in the window, it is the newest one of that
+    // source. A row that goes on past the window has a point every RUN_GAP_MS
+    // at least, so its newest one before `to` is in that last stretch. The
+    // tail has it for whoever sends often; for the others (a window that ends
+    // in the past, a metric sent every half an hour) the stretch is read.
+    await points.read(scope, Math.max(from, to - RUN_GAP_MS), to);
+    result = await group(scope, points, useTable, Math.max(from, to - RUN_GAP_MS), only);
   }
-  if (unsure) await readPoints(Math.max(from, to - RUN_GAP_MS), to);
-  return new SourceSnapshot([...rows.values()]);
+  return new SourceSnapshot(
+    toSources(result.hosts, 'service.name'),
+    toSources(result.services, 'host.name'),
+    [...new Set(result.names ?? [])].sort(),
+  );
 }

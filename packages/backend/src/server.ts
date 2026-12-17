@@ -73,7 +73,7 @@ import streamTicketRoutes from './modules/streaming/stream-ticket-routes.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
-import { stopMetricSources } from './modules/metrics/sources/registry.js';
+import { startMetricSources, stopMetricSources } from './modules/metrics/sources/registry.js';
 import { readFileSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
@@ -353,6 +353,9 @@ async function start() {
 
   process.on('SIGINT', () => shutdown());
   process.on('SIGTERM', () => shutdown());
+
+  // Marks what a backend that stopped may not have written, before taking metrics.
+  await startMetricSources();
 
   try {
     await app.listen({ port: PORT, host: HOST });
