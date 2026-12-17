@@ -92,3 +92,106 @@ describe('deletes over compressed chunks', () => {
     }
   }, 120_000);
 });
+
+describe('deletes over compressed chunks with late rows', () => {
+  const LATE_SCHEMA = 'reservoir_ts_late_delete';
+  // Metrics want a UUID.
+  const project = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const PURGED = project(0);
+  const KEPT = project(1);
+  const HOURS = 5;
+  const PER_HOUR = 300;
+  const TABLES = ['logs', 'spans', 'metrics', 'metric_exemplars'] as const;
+  const all = { projectId: PURGED, from: new Date(0), to: new Date('2100-01-01T00:00:00Z') };
+  let pool: pg.Pool | null = null;
+  let engine: TimescaleEngine;
+
+  const at = (i: number, step: number) => new Date(BASE + i * step);
+  const write = async (by: TimescaleEngine, prefix: string, n: number) => {
+    const step = (HOURS * 3_600_000) / n;
+    const rows = Array.from({ length: n }, (_, i) => i);
+    // Enough projects for an index to be worth it: one of 12 is purged.
+    for (const projectId of Array.from({ length: 12 }, (_, i) => project(i))) {
+      await by.ingest(rows.map((i) => ({ time: at(i, step), projectId, service: 'api', level: 'info' as const, message: `m ${i}` })));
+      const spans = await by.ingestSpans(rows.map((i) => ({
+        time: at(i, step), startTime: at(i, step), endTime: at(i, step), durationMs: 0, spanId: `${prefix}-${projectId}-${i}`, traceId: `${projectId}-${i % 50}`,
+        projectId, serviceName: 'api', operationName: 'op',
+      })));
+      const metrics = await by.ingestMetrics(rows.map((i) => ({
+        time: at(i, step), organizationId: '00000000-0000-4000-8000-000000000001', projectId, metricName: 'm', metricType: 'gauge' as const, value: i, serviceName: 'api',
+        exemplars: [{ exemplarValue: i }],
+      })));
+      if (spans.failed + metrics.failed > 0) throw new Error(`Seeding failed: ${JSON.stringify([spans.errors, metrics.errors])}`);
+    }
+  };
+  const count = async (table: string, projectId: string) =>
+    Number((await pool!.query(`SELECT COUNT(*) AS n FROM ${LATE_SCHEMA}.${table} WHERE project_id = $1`, [projectId])).rows[0].n);
+
+  beforeAll(async () => {
+    const env = { ...process.env, RESERVOIR_TIMESCALE_URL: process.env.RESERVOIR_TIMESCALE_URL || DEFAULT_URL };
+    pool = await resolveSubject('timescale', async () => {
+      const target = resolveConformanceTarget('timescale', env);
+      await probeConformanceTarget(target);
+      const { host, port, database, username: user, password } = target.config;
+      // The plan of a big table, whatever the planner thinks of this small one.
+      return new pg.Pool({ host, port, database, user, password, max: 3, options: '-c enable_seqscan=off -c enable_indexscan=off' });
+    }, isConformanceRequired());
+  }, 120_000);
+
+  beforeEach(async ({ skip }) => {
+    if (!pool) return skip();
+    await pool.query('CREATE EXTENSION IF NOT EXISTS timescaledb');
+    await pool.query(`DROP SCHEMA IF EXISTS ${LATE_SCHEMA} CASCADE`);
+    engine = new TimescaleEngine({ host: '', port: 0, database: '', schema: LATE_SCHEMA }, { pool });
+    await engine.initialize();
+    await write(engine, 'old', PER_HOUR * HOURS);
+    for (const [table, segmentby] of [['logs', 'project_id'], ['spans', 'project_id, trace_id'], ['metrics', 'project_id, metric_name'], ['metric_exemplars', 'project_id']]) {
+      await pool.query(`ALTER TABLE ${LATE_SCHEMA}.${table} SET (timescaledb.compress, timescaledb.compress_segmentby = '${segmentby}', timescaledb.compress_orderby = 'time DESC')`);
+      // As the migrations: with an aggregate on the table a delete cannot drop whole batches.
+      await pool.query(`CREATE MATERIALIZED VIEW ${LATE_SCHEMA}.${table}_hourly WITH (timescaledb.continuous) AS
+        SELECT time_bucket('1 hour', time) AS bucket, project_id, COUNT(*) AS n FROM ${LATE_SCHEMA}.${table} GROUP BY 1, 2 WITH NO DATA`);
+      await pool.query(`SELECT compress_chunk(c) FROM show_chunks('${LATE_SCHEMA}.${table}') c`);
+    }
+    await write(engine, 'late', 60);
+    for (const table of TABLES) await pool.query(`ANALYZE ${LATE_SCHEMA}.${table}`);
+  }, 120_000);
+
+  afterAll(async () => {
+    await pool?.query(`DROP SCHEMA IF EXISTS ${LATE_SCHEMA} CASCADE`);
+    await pool?.end();
+  }, 60_000);
+
+  const total = PER_HOUR * HOURS + 60;
+
+  it('a plain delete leaves the compressed rows behind: why the engine does more', async () => {
+    await pool!.query(`DELETE FROM ${LATE_SCHEMA}.spans WHERE project_id = $1 AND time >= $2 AND time <= $3`, [PURGED, all.from, all.to]);
+    expect(await count('spans', PURGED)).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['logs', () => engine.deleteByTimeRange(all)],
+    ['spans', () => engine.deleteSpansByTimeRange(all)],
+    ['metrics', () => engine.deleteMetricsByTimeRange(all)],
+    ['metric_exemplars', () => engine.deleteMetricsByTimeRange({ ...all, metricName: 'm' })],
+  ] as const)('a purge of %s deletes every row at the first run', async (table, purge) => {
+    const { deleted } = await purge();
+    expect(await count(table, PURGED)).toBe(0);
+    expect(deleted).toBe(total);
+    expect(await count(table, KEPT)).toBe(total);
+  }, 60_000);
+
+  it('a retention cutoff inside an hour deletes up to it, and again with more late rows', async () => {
+    const cutoff = new Date(BASE + 2.5 * 3_600_000);
+    const before = { projectId: [PURGED, KEPT], from: new Date(0), to: cutoff };
+    for (let i = 0; i < 2; i++) {
+      await engine.deleteByTimeRange(before);
+      await engine.deleteSpansByTimeRange(before);
+      await engine.deleteMetricsByTimeRange(before);
+      for (const table of TABLES) {
+        const { rows } = await pool!.query(`SELECT COUNT(*)::int AS n FROM ${LATE_SCHEMA}.${table} WHERE project_id = ANY($1) AND time < $2`, [before.projectId, cutoff]);
+        expect(rows[0].n, `${table}, run ${i + 1}`).toBe(0);
+      }
+      if (i === 0) await write(engine, 'later', 40);
+    }
+  }, 60_000);
+});
