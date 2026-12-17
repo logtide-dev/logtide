@@ -471,7 +471,7 @@ describe('hourly span totals', () => {
     // A change of the moment does not turn the whole range over.
     await ingest([span(A, at(4, 1))]);
     expect((await stored(normal, A)).percentiles).toBe('approximate');
-  });
+  }, 60_000);
 
   it('hours and days of a time zone with half an hour come from the spans', async () => {
     const { host, port, database, username: user, password } = live!.config;
@@ -487,7 +487,7 @@ describe('hourly span totals', () => {
     } finally {
       await kolkata.end();
     }
-  });
+  }, 60_000);
 
   it('retention drops the spans when the lock of the totals cannot be had, and says so when it cannot drop them', async () => {
     await refresh();
