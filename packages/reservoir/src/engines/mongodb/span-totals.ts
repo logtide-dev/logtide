@@ -100,6 +100,12 @@ const RETRY_MS = 10_000;
  */
 export const SPAN_TOTALS_MIN_SPANS = 100_000;
 export const SPAN_TOTALS_MIN_RATIO = 4;
+/**
+ * Most of a range read from the spans next to the totals: the spans of a mixed
+ * read are grouped beside the totals, which on 15M spans with half the history
+ * built was slower than the spans alone for two reads of three.
+ */
+export const SPAN_TOTALS_MAX_RAW_SHARE = 0.25;
 /** Both are judged by the newest spans of the range. */
 const SAMPLE_SPANS = 10_000;
 

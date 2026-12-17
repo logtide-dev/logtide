@@ -273,9 +273,9 @@ describe('MongoDB hourly span totals', () => {
     await ingest([...dense, ...thin]);
     await refreshAll();
     const reader = (spanTotalsMinSpans?: number) => new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans });
-    const used = async (e: MongoDBEngine, projectId: string): Promise<boolean> => {
+    const used = async (e: MongoDBEngine, projectId: string, from = at(9)): Promise<boolean> => {
       reads = [];
-      const r = await e.aggregateSpans({ projectId, from: at(9), to: at(16) });
+      const r = await e.aggregateSpans({ projectId, from, to: at(16) });
       expect(r.groups[0].stored).toBe(1_200);
       return reads.some((x) => x.collection === 'span_totals' && x.pipeline.some((s) => s.$group?.count));
     };
@@ -283,6 +283,11 @@ describe('MongoDB hourly span totals', () => {
     expect(await used(reader(1_000), 'thin')).toBe(false);
     expect(await used(reader(), 'dense')).toBe(false);
     expect(await used(reader(0), 'thin')).toBe(true);
+    // Half of the range not built: the spans alone are faster.
+    await db().collection('span_totals_state').updateMany({}, { $set: { floor: at(10) } });
+    expect(await used(reader(1_000), 'dense', at(9, 30 * 60_000))).toBe(true);
+    expect(await used(reader(1_000), 'dense', at(4))).toBe(false);
+    expect(await used(reader(0), 'dense', at(4))).toBe(true);
   });
 
   it('spanTotals false reads the spans', async () => {

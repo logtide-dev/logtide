@@ -104,7 +104,7 @@ import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
-import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
+import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MAX_RAW_SHARE, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
 import { QuantaSums, TooManyQuantaError } from './quanta.js';
 import { PERCENTILES, RAW_SPANS, SPAN_TIME_INDEX, totalsSource, type SpanSource, type TotalsSource } from './span-source.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
@@ -1638,6 +1638,8 @@ export class MongoDBEngine extends StorageEngine {
       const { aggregate: hours, raw } = splitByStaleMinutes(scope, await totals.staleSpans(projects, scope.from, scope.to), 3_600_000);
       if (hours.length === 0) return null;
       const minSpans = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_SPANS;
+      const rawMs = raw.reduce((sum, r) => sum + r.to.getTime() - r.from.getTime(), 0);
+      if (minSpans > 0 && rawMs > SPAN_TOTALS_MAX_RAW_SHARE * (scope.to.getTime() - scope.from.getTime())) return null;
       const worth = await totals.worthReading(projects, hours[0].from, hours[hours.length - 1].to, minSpans);
       return worth ? totalsSource(hours, raw) : null;
     } catch (err) {
