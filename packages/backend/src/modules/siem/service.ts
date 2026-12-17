@@ -1,5 +1,6 @@
 import { Kysely, sql, Expression, SqlBool } from 'kysely';
 import type { Database, Severity } from '../../database/types';
+import { writeCompressed } from '../../database/compressed-writes.js';
 import type { PackCategory } from '@logtide/shared';
 import type {
   DetectionEvent,
@@ -336,7 +337,7 @@ export class SiemService {
     // detection_count would be inflated by events that were never updated.
     const owned = await this.db
       .selectFrom('detection_events')
-      .select('id')
+      .select(['id', 'time'])
       .where('id', 'in', detectionEventIds)
       .where('organization_id', '=', organizationId)
       .execute();
@@ -355,13 +356,22 @@ export class SiemService {
       )
       .execute();
 
-    // Update detection_events to set incident_id (always scoped to org)
-    await this.db
-      .updateTable('detection_events')
-      .set({ incident_id: incidentId })
-      .where('id', 'in', ownedIds)
-      .where('organization_id', '=', organizationId)
-      .execute();
+    // Update detection_events to set incident_id (always scoped to org).
+    // Events older than 14 days are in compressed chunks: the time range keeps
+    // TimescaleDB from decompressing every batch of the organization (over
+    // 100,000 rows the statement would fail). A Date drops the microseconds,
+    // hence the upper bound one millisecond further.
+    const times = owned.map((r) => new Date(r.time).getTime());
+    await writeCompressed(this.db, (trx) =>
+      trx
+        .updateTable('detection_events')
+        .set({ incident_id: incidentId })
+        .where('id', 'in', ownedIds)
+        .where('organization_id', '=', organizationId)
+        .where('time', '>=', new Date(Math.min(...times)))
+        .where('time', '<', new Date(Math.max(...times) + 1))
+        .execute()
+    );
 
     // Update incident detection_count (scoped to org)
     await this.db
