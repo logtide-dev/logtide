@@ -396,7 +396,7 @@ describe('hourly trace totals', () => {
     await pool.query(`UPDATE ${SCHEMA}.trace_totals_changes SET at = at - INTERVAL '31 minutes'`);
     await engine.upsertTraces([trace(A, at(4, 5))]);
     // Changes that come during a refresh wait for the next one.
-    const keeperRun = keeper as unknown as { buildChanged(run: unknown, started: Date): Promise<boolean> };
+    const keeperRun = keeper as unknown as { buildChanged(run: unknown, started: string): Promise<boolean> };
     const buildChanged = keeperRun.buildChanged.bind(keeper);
     let calls = 0;
     vi.spyOn(keeperRun, 'buildChanged').mockImplementation(async (run, started) => {
@@ -526,4 +526,33 @@ describe('hourly trace totals', () => {
     const { rows: [decided] } = await pool.query(builtTraceHoursSql(SCHEMA), [[A], at(0), at(HOURS), 1]);
     expect(decided.worth).toBe(false);
   });
+
+  it('a deleted project leaves no totals after the next refresh, quiet period or not', async () => {
+    await refresh();
+    const keeper = totalsOf(engine);
+    keeper.quietMs = 5 * 60_000;
+    keeper.maxMs = 30 * 60_000;
+    const rowsOf = (p: string) => count(`SELECT COUNT(*) AS n FROM @trace_totals WHERE project_id = '${p}'`);
+    expect(await rowsOf(B)).toBeGreaterThan(0);
+    // As the cascade of a project delete does: no engine call, only the trigger.
+    await pool.query(`DELETE FROM ${SCHEMA}.traces WHERE project_id = $1`, [B]);
+    await engine.refreshSpanTotals();
+    expect(await rowsOf(B)).toBe(0);
+    // A purge whose drop gave up because a build held the rows.
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await engine.upsertTraces([trace(A, at(3))]);
+    const build = await connect();
+    await build.query('BEGIN');
+    await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
+    await build.query('COMMIT');
+    expect(await rowsOf(A)).toBeGreaterThan(0);
+    await engine.refreshSpanTotals();
+    expect(await rowsOf(A)).toBe(0);
+    // Hours with traces left keep their quiet period.
+    await engine.upsertTraces([trace(PROJECTS[2], at(5))]);
+    await engine.refreshSpanTotals();
+    expect(await changes()).toBe(1);
+  }, 60_000);
 });

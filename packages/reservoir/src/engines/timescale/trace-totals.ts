@@ -241,14 +241,18 @@ export function buildTraceHoursSql(s: string): string {
  * `n`. A pair is due once nothing changed it for $3 ms, or its first change
  * is $4 ms old, and only for changes from before $2 (the start of the refresh):
  * a trickle of late traces gets its hour built every few minutes, not at every
- * call, and never twice in one.
+ * call, and never twice in one. An hour of a project with no trace left is
+ * due at once: a purge must not leave names behind for minutes.
  */
 export function rebuildTraceHoursSql(s: string): string {
   return (
-    `WITH scope AS MATERIALIZED (SELECT project_id, hour AS since, hour + INTERVAL '1 hour' AS before FROM ${s}.trace_totals_changes` +
-    ` WHERE hour >= (SELECT floor FROM ${s}.trace_totals_state) AND hour < (SELECT until FROM ${s}.trace_totals_state) GROUP BY project_id, hour` +
-    " HAVING MAX(at) < LEAST($2::timestamptz, clock_timestamp() - $3::float8 * INTERVAL '1 millisecond')" +
-    " OR MIN(at) < LEAST($2::timestamptz, clock_timestamp() - $4::float8 * INTERVAL '1 millisecond') ORDER BY MIN(at), hour DESC, project_id LIMIT $1)," +
+    `WITH scope AS MATERIALIZED (SELECT c.project_id, c.hour AS since, c.hour + INTERVAL '1 hour' AS before FROM ${s}.trace_totals_changes c` +
+    ` WHERE c.hour >= (SELECT floor FROM ${s}.trace_totals_state) AND c.hour < (SELECT until FROM ${s}.trace_totals_state) GROUP BY c.project_id, c.hour` +
+    " HAVING MAX(c.at) < LEAST($2::timestamptz, clock_timestamp() - $3::float8 * INTERVAL '1 millisecond')" +
+    " OR MIN(c.at) < LEAST($2::timestamptz, clock_timestamp() - $4::float8 * INTERVAL '1 millisecond')" +
+    // An hour of a project with no trace left (a purge, a project deleted): its names go now, not after the quiet period.
+    ` OR (MIN(c.at) < $2::timestamptz AND NOT EXISTS (SELECT 1 FROM ${s}.traces t WHERE t.project_id = c.project_id AND t.start_time >= c.hour AND t.start_time < c.hour + INTERVAL '1 hour'))` +
+    ' ORDER BY MIN(c.at), c.hour DESC, c.project_id LIMIT $1),' +
     ` seen AS (DELETE FROM ${s}.trace_totals_changes c USING scope x WHERE c.project_id = x.project_id AND c.hour = x.since),` +
     ` stale AS (DELETE FROM ${s}.trace_totals t USING scope x WHERE t.project_id = x.project_id AND t.detail IN (TRUE, FALSE) AND t.hour = x.since),` +
     ` detail AS MATERIALIZED (${groupedSql(s, 'scope')}), stored AS (${storeSql(s)}) SELECT COUNT(*)::int AS n FROM scope`
@@ -491,11 +495,9 @@ export class TraceTotals {
       });
     } catch (err) {
       if (isMissingTraceTotals(err)) return;
-      if ((err as { code?: unknown } | null)?.code === '55P03') {
-        console.warn('[TimescaleEngine] trace totals of a delete are left to the next build: a build holds them');
-        return;
-      }
-      throw err;
+      if ((err as { code?: unknown } | null)?.code !== '55P03') throw err;
+      // Its hours have no traces left, so the next refresh builds them at once (rebuildTraceHoursSql).
+      console.warn('[TimescaleEngine] trace totals of a delete are left to the next refresh: a build holds them');
     }
   }
 
@@ -507,7 +509,8 @@ export class TraceTotals {
   async refresh(): Promise<boolean> {
     const started = Date.now();
     // The changes carry the clock of the database: the start is read there too.
-    let begun: Date;
+    // As text: a Date would cut it to the millisecond, and a change of the same millisecond would wait a refresh.
+    let begun: string;
     /** One piece of at most `pace.size`; false when there was nothing to do. */
     const piece = async (pace: Pace, work: (run: Run, state: Record<string, unknown>) => Promise<boolean>): Promise<boolean> => {
       const at = Date.now();
@@ -522,7 +525,7 @@ export class TraceTotals {
       }
     };
     try {
-      begun = new Date((await this.run('SELECT clock_timestamp() AS now')).rows[0].now as string);
+      begun = String((await this.run('SELECT clock_timestamp()::text AS now')).rows[0].now);
       try {
         await this.locked(false, (run, state) => this.check(run, state));
       } catch (err) {
@@ -562,7 +565,7 @@ export class TraceTotals {
     return true;
   }
 
-  private async buildChanged(run: Run, started: Date): Promise<boolean> {
+  private async buildChanged(run: Run, started: string): Promise<boolean> {
     return Number((await run(rebuildTraceHoursSql(this.s), [this.pairs.size, started, this.quietMs, this.maxMs])).rows[0]?.n ?? 0) > 0;
   }
 
