@@ -38,6 +38,7 @@ export class StorageSnapshotJob {
       .selectFrom('organizations')
       .select(['retention_days'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
     if (!org) {
       console.warn(`[StorageSnapshot] org ${organizationId} not found, skipping`);

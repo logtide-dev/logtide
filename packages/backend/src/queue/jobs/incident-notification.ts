@@ -118,6 +118,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     .selectFrom('organizations')
     .select(['id', 'name'])
     .where('id', '=', data.organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
 
   if (!org) {

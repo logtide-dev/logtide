@@ -277,7 +277,10 @@ async function processFiringNotification(data: AlertNotificationData) {
       .selectFrom('organizations')
       .select(['name'])
       .where('id', '=', data.organization_id)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
+    // Queued before the organization was deleted: nobody is left to tell.
+    if (!org) return;
 
     // Get project name if applicable
     let projectName: string | null = null;

@@ -184,6 +184,7 @@ export async function notifyProjectHealth(
     .selectFrom('organizations')
     .select(['id', 'name'])
     .where('id', '=', project.organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
   if (!org) return;
 

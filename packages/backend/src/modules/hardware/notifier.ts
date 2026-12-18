@@ -127,6 +127,7 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
     .selectFrom('organizations')
     .select(['id', 'name'])
     .where('id', '=', host.organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
   if (!org) return;
 

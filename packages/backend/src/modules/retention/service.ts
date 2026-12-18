@@ -90,6 +90,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['name', 'retention_days'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!currentOrg) {
@@ -131,6 +132,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id', 'name', 'retention_days'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!org) {
@@ -418,6 +420,7 @@ export class RetentionService {
     const organizations = await db
       .selectFrom('organizations')
       .select(['id', 'name', 'retention_days'])
+      .where('deleted_at', 'is', null)
       .execute();
 
     const orgProjects = await db
@@ -658,6 +661,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!org) throw new Error('Organization not found');
@@ -681,6 +685,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id', 'audit_retention_days'])
       .where('audit_retention_days', 'is not', null)
+      .where('deleted_at', 'is', null)
       .execute();
 
     const results: AuditRetentionSummary['results'] = [];
