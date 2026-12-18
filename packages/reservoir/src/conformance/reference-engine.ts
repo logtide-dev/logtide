@@ -62,6 +62,8 @@ import {
   type DistinctResult,
   type IngestMetricsResult,
   type MetricAggregateParams,
+  type MetricsOverviewParams,
+  type MetricsOverviewResult,
   type MetricAggregateResult,
   type MetricAggregationFn,
   type MetricHistogramValue,
@@ -1364,6 +1366,33 @@ export class ReferenceEngine {
         };
       });
     return { metricName: params.metricName, metricType: params.metricType ?? 'gauge', timeseries };
+  }
+
+  /** Exact: every point of the range (engines with hourly totals may add the rest of the first hour). */
+  async getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult> {
+    const groups = new Map<string, StoredMetricRecord[]>();
+    for (const m of this.matchMetrics(params)) {
+      const key = JSON.stringify([m.serviceName, m.metricName]);
+      groups.set(key, [...(groups.get(key) ?? []), m]);
+    }
+    const services = new Map<string, MetricsOverviewResult['services'][number]['metrics']>();
+    for (const points of groups.values()) {
+      const values = points.map((m) => m.value);
+      const latest = points.reduce((a, b) => (b.time > a.time ? b : a));
+      const { serviceName, metricName, metricType } = latest;
+      const list = services.get(serviceName) ?? [];
+      list.push({
+        metricName, metricType, serviceName, latestValue: latest.value,
+        avgValue: values.reduce((a, b) => a + b, 0) / values.length,
+        minValue: Math.min(...values), maxValue: Math.max(...values), pointCount: points.length,
+      });
+      services.set(serviceName, list);
+    }
+    return {
+      services: [...services.entries()]
+        .sort(([a], [b]) => compareByteOrder(a, b))
+        .map(([serviceName, metrics]) => ({ serviceName, metrics: metrics.sort((a, b) => compareByteOrder(a.metricName, b.metricName)) })),
+    };
   }
 
   async getMetricLabelKeys(params: MetricLabelParams): Promise<MetricLabelResult> {
