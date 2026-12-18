@@ -31,7 +31,7 @@ import { buildTraceConditions, traceConditionParts, traceFacetsOneReadSql, trace
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
 import {
-  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
+  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
   tracesOfRangeSql, type HourSpan,
 } from './traces-by-hour-sql.js';
 
@@ -253,6 +253,7 @@ export class TraceTotals {
   private seenFloors = new Map<string, number>();
   /** Projects whose count failed, until when they are left out. */
   private failing = new Map<string, number>();
+  private indexed = false;
 
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner, options: TraceTotalsOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
@@ -396,7 +397,14 @@ export class TraceTotals {
     try {
       if (!(await this.exist())) {
         for (const table of [HOURLY_TOTALS, HOURLY_TOUCHED]) await this.long.command(`CREATE TABLE IF NOT EXISTS ${table} ${TABLES[table]}`);
-        await this.long.command(ADD_END_INDEX);
+      }
+      // traces_hourly of a build before the index: once per process.
+      if (!this.indexed) {
+        const [index] = await this.long.rows(
+          "SELECT 1 AS one FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = {table:String} AND name = 'end_min'", { table: HOURLY },
+        );
+        if (!index) await this.long.command(ADD_END_INDEX);
+        this.indexed = true;
       }
       const before = await this.moment();
       if (before.id === '' || before.pending) return;

@@ -629,6 +629,15 @@ describe('ClickHouse traces by hour (integration)', () => {
     for (const t of touches) expect(Number(t.n)).toBeLessThan(60_000);
   }, 60_000);
 
+  it('a traces_hourly of a build before the index on end_time gets it', async () => {
+    await start();
+    await command(`ALTER TABLE ${HOURLY} DROP INDEX end_min`);
+    const indexed = async () => count('system.data_skipping_indices', `database = currentDatabase() AND table = '${HOURLY}' AND name = 'end_min'`);
+    expect(await indexed()).toBe(0);
+    await byHour().pass();
+    expect(await indexed()).toBe(1);
+  }, 30_000);
+
   it('reads of long ranges cost few statements, and short ranges and small projects no more than before', async () => {
     const writer = await start();
     await writer.upsertTraces(Array.from({ length: 48 }, (_, h) => partial(`t${h}`, h * HOUR, h * HOUR + 5)));

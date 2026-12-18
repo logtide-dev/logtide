@@ -28,9 +28,10 @@ const SEQ_SQL = 'toUInt64(toUnixTimestamp64Milli(now64(3))) * 1000000 + least(ro
 // No partition key: one insert block may touch at most 100 partitions, and a
 // flush carries the traces of every project, whatever their clock says.
 // Deletes select by end, while the table is sorted by start hour: this lets a delete skip every granule that ends after its cutoff.
-const END_INDEX = 'INDEX end_min end_time TYPE minmax GRANULARITY 1';
+const END_INDEX_DEFINITION = 'end_min end_time TYPE minmax GRANULARITY 1';
+const END_INDEX = `INDEX ${END_INDEX_DEFINITION}`;
 /** For traces_hourly tables created without END_INDEX; parts written before it get it with their next merge. */
-export const ADD_END_INDEX = `ALTER TABLE ${HOURLY} ADD INDEX IF NOT EXISTS ${END_INDEX}`;
+export const ADD_END_INDEX = `ALTER TABLE ${HOURLY} ADD INDEX IF NOT EXISTS ${END_INDEX_DEFINITION}`;
 
 export const TABLES: Record<string, string> = {
   [HOURLY]: `(
