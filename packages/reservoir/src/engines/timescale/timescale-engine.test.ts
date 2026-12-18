@@ -1032,7 +1032,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('applies service and kind filters', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
@@ -1050,7 +1050,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('filters operation_name for a string or a list', async () => {
-      mockQuery.mockResolvedValue({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValue({ rows: [{ count: 1000 }] });
       await engine.connect();
 
       await engine.querySpans({ projectId: 'proj-1', operationName: 'GET /x', from: new Date('2024-01-01'), to: new Date('2024-01-02') });
@@ -1066,7 +1066,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('applies attribute filters and the sort to count and page alike', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
@@ -1088,7 +1088,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('falls back to start_time ASC for an unknown sort key', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
@@ -1105,7 +1105,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('count and page run on one connection under the time limit; a timeout is a QueryTimeoutError', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
       const scope = { projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-02') };
@@ -1184,7 +1184,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('matches operation and attributes on one span; count and page share the WHERE', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
@@ -1215,7 +1215,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('defaults to start_time desc with a trace_id tie-break and no span block', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ count: 0 }] });
+      mockQuery.mockResolvedValueOnce({ rows: [{ count: 1000 }] });
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
@@ -1943,7 +1943,7 @@ describe('TimescaleEngine trace list, facets and volume connections', () => {
         most = Math.max(most, ++running);
         await new Promise((resolve) => setTimeout(resolve, 1));
         running--;
-        return { rows: [], rowCount: 0 };
+        return { rows: / AS count /.test(sql) ? [{ count: 1 }] : [], rowCount: 0 };
       }),
       release,
     };
