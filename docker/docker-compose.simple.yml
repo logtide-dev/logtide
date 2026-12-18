@@ -71,6 +71,11 @@ x-backend-env: &backend-env
   CLICKHOUSE_SPAN_TOTALS: ${CLICKHOUSE_SPAN_TOTALS:-}
   STORAGE_ENGINE: timescale
 
+# Time zone of the LogTide containers (TZ in .env). The databases stay on
+# UTC: ClickHouse refuses an empty TZ and returns times in its own zone.
+x-tz-conf: &tz-conf
+  TZ: ${TZ:-}
+
 services:
   postgres:
     image: timescale/timescaledb:latest-pg16
@@ -132,7 +137,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-backend
     depends_on:
       postgres:
@@ -154,7 +159,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-worker
     depends_on:
       backend:
@@ -169,6 +174,7 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
+      <<: *tz-conf
       NODE_ENV: production
       # auto: the browser uses the host the UI was opened on + BACKEND_PORT
       PUBLIC_API_URL: ${PUBLIC_API_URL:-auto}

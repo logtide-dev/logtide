@@ -141,7 +141,8 @@ describe('database/reservoir (unit)', () => {
             const base = state.instances.reservoirs[0];
             expect(base.engine).toBe('clickhouse');
             expect(base.config).toEqual({ host: 'ch', port: 8123 });
-            expect(base.options).toEqual({ tableName: 'logs', skipInitialize: false });
+            // Span totals are opt-in on ClickHouse (CLICKHOUSE_SPAN_TOTALS).
+            expect(base.options).toEqual({ tableName: 'logs', skipInitialize: false, spanTotals: false });
             // No buffer, so no saturation warning
             expect(warn).not.toHaveBeenCalled();
         });
@@ -151,7 +152,7 @@ describe('database/reservoir (unit)', () => {
             vi.stubEnv('CLICKHOUSE_TRACES_BY_HOUR', 'false');
             const mod = await load();
             await mod.reservoirReady;
-            expect(state.instances.reservoirs[0].options).toEqual({ tableName: 'logs', skipInitialize: false, tracesByHour: false });
+            expect(state.instances.reservoirs[0].options).toEqual({ tableName: 'logs', skipInitialize: false, spanTotals: false, tracesByHour: false });
         });
 
         it('uses mongodb config when STORAGE_ENGINE=mongodb', async () => {
