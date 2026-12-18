@@ -46,11 +46,16 @@ Designed for teams that need **GDPR compliance**, **full data ownership**, and *
 ### Logs Explorer
 ![LogTide Logs](docs/images/logs.png)
 
-### Performance & Metrics
+### Hosts and services
 ![LogTide Metrics](docs/images/metrics.png)
 
 ### Distributed Tracing
 ![LogTide Traces](docs/images/traces.png)
+
+![LogTide Trace](docs/images/trace.png)
+
+### AI conversations
+![LogTide AI conversations](docs/images/conversations.png)
 
 ### Error Groups
 ![LogTide Errors](docs/images/errors.png)
