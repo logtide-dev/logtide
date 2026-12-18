@@ -327,6 +327,26 @@ describe('ClickHouse traces by hour (integration)', () => {
     expect(runs).toBeLessThanOrEqual(2);
   }, 30_000);
 
+  it('a read waits for a slow settle no longer than reading traces would take', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10), partial('b', 5 * HOUR, 5 * HOUR + 10)]);
+    await engine.disconnect();
+    const slow = byHour({ readWaitMs: 5_000, graceMs: 60_000, rowShare: 0.5, totalsFrom: 0 }, runner({
+      command: async (query, params) => {
+        if (query.startsWith(`INSERT INTO ${HOURLY_SPLIT}`)) await new Promise((r) => setTimeout(r, 3_000));
+        return command(query, params);
+      },
+    }));
+    const started = Date.now();
+    const answer = await slow.read({ from: at(0), to: at(DAY), projectIds: ['p1'] }, async (floor) => floor, {
+      details: false, read: async () => 'totals' as unknown as number,
+    });
+    // A few rows in traces: reading them is quicker than any wait, so the read goes there at once.
+    expect(answer).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await slow.settle();
+  }, 30_000);
+
   it('throws a result away when the tables changed while it was read', async () => {
     await start();
     for (const change of [
@@ -361,11 +381,16 @@ describe('ClickHouse traces by hour (integration)', () => {
   /** The reads that use totals, over one range: far fewer than everyRead, for the tests that compare often. */
   async function expectSameTotals(engine: ClickHouseEngine, from: number, to: number, why = ''): Promise<void> {
     const range = { projectId: ['p1', 'p2'], from: at(from), to: at(to) };
+    // Which root or service name a split trace shows follows the server clock in the tables by hour (older than the
+    // totals, see the report): counts and lists without names against `traces`, names against the read by hour.
+    const unnamed = (list: TraceRecord[]) => list.map(({ serviceName: _s, rootServiceName: _r, rootOperationName: _o, ...t }) => t);
     const read = (e: ClickHouseEngine) => Promise.all([
-      e.getTraceStats(range), e.getTraceFacets(range), e.getTraceVolume({ ...range, bucketSeconds: 3600 }),
+      e.getTraceStats(range), e.getTraceVolume({ ...range, bucketSeconds: 3600 }),
       e.queryTraces({ ...range, limit: 40 }), e.queryTraces({ ...range, limit: 10, offset: 60, sortOrder: 'asc' }), e.getTraceStats({ ...range, error: true }),
-    ]).then(([stats, facets, volume, a, b, errors]) => [stats, facets, volume, a.traces, a.total, b.traces, errors]);
+    ]).then(([stats, volume, a, b, errors]) => [stats, volume, unnamed(a.traces), a.total, unnamed(b.traces), errors]);
+    const names = (e: ClickHouseEngine) => Promise.all([e.getTraceFacets(range), e.queryTraces({ ...range, limit: 40 }).then((p) => p.traces)]);
     expect(await read(engine), why).toEqual(await read(await plain()));
+    expect(await names(engine), why).toEqual(await names(await start({ tracesByHourOptions: NO_TOTALS })));
   }
 
   it('totals answer the whole hours of a range as traces does, for any filter, order and page', async () => {
@@ -620,7 +645,9 @@ describe('ClickHouse traces by hour (integration)', () => {
     await fill();
     await byHour().settle();
     await command(`OPTIMIZE TABLE ${HOURLY} FINAL`);
-    const [{ t0 }] = await rows<{ t0: string }>('SELECT toString(now64(6)) AS t0');
+    // The server clock may step back a little (Docker VM): a margin, and a pause so the margin holds no earlier statement.
+    await new Promise((r) => setTimeout(r, 4_000));
+    const [{ t0 }] = await rows<{ t0: string }>("SELECT toString(now64(6) - toIntervalSecond(2)) AS t0");
     await engine.dropOlderThan(at(DAY));
     await command('SYSTEM FLUSH LOGS');
     const touches = await rows<{ n: string }>(

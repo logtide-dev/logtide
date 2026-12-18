@@ -86,6 +86,9 @@ export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHo
 /** Keys handled by one statement; parts of traces larger than 10 times this are left to verify(). */
 const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
+/** Rows of `traces FINAL` read per second by the reads of a range (list and stats over 30M to 60M rows on bench190: 5M to 6.4M). */
+const READ_RATE = 5_000_000;
+const MIN_WAIT_MS = 200;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
 /** Waits for `work` up to `ms`. Aborts its statements then, so that none keeps a connection busy. */
@@ -115,7 +118,8 @@ type Range = { from: Date; to: Date; projectIds?: string[] };
 /** The by-hour tables of one database, as one process sees them. */
 export class TracesByHour {
   private readonly o: Omit<typeof DEFAULTS, 'totals'> & TracesByHourOptions;
-  private readonly totals: TraceTotals | null;
+  private readonly totals: TraceTotals;
+  private readonly readsTotals: boolean;
   /** The build that the last window read found in use. */
   private seenBuild: string | null = null;
   private stopped = false;
@@ -130,7 +134,9 @@ export class TracesByHour {
   /** `run` serves the reads, `long` (no time limit) the rest. */
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner = run, options: TracesByHourOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
-    this.totals = this.o.totals === false ? null : new TraceTotals(run, long, this.o.totals);
+    // Every process touches and checks the totals; `totals: false` only keeps this one from reading and counting them.
+    this.totals = new TraceTotals(run, long, this.o.totals === false ? {} : this.o.totals);
+    this.readsTotals = this.o.totals !== false;
   }
 
   stop(): void {
@@ -191,9 +197,9 @@ export class TracesByHour {
         return after?.state.id === state?.id && after?.state.floor === state?.floor && (!check || check.passed(after!.extra));
       };
       const size = first ? this.size(first.extra) : null;
-      const totals = byTotals && range.projectIds && this.totals?.spansHours(range) && size && size.whole >= this.o.totalsFrom ? this.totals : null;
+      const totals = byTotals && range.projectIds && this.readsTotals && this.totals.spansHours(range) && size && size.whole >= this.o.totalsFrom ? this.totals : null;
       const byHour = size !== null && this.narrows(size);
-      if (state && (byHour || totals) && (await this.settled())) {
+      if (state && (byHour || totals) && (await this.settled(this.waitFor(size!)))) {
         const plan = (await totals?.plan(range, range.projectIds!, state, byTotals!.details)) ?? null;
         if (plan && (byHour || this.fewRaw(range, plan.raw) || this.narrows(await this.estimate(range, plan.raw)))) {
           const result = await byTotals!.read(plan);
@@ -277,6 +283,14 @@ export class TracesByHour {
     return this.size(row);
   }
 
+  /**
+   * How long a read may wait for settle(): never longer than reading `traces` instead would take, by its estimated
+   * rows at READ_RATE, and at least MIN_WAIT_MS so that a flush of a small install is still read by hour.
+   */
+  private waitFor({ whole }: Size): number {
+    return whole === Infinity ? this.o.readWaitMs : Math.min(this.o.readWaitMs, Math.max(MIN_WAIT_MS, (whole / READ_RATE) * 1000));
+  }
+
   /** Whether the hours left to read are few enough to need no estimate: the first and last of a long range. */
   private fewRaw({ from, to }: Range, raw: HourSpan[]): boolean {
     const hours = raw.reduce((total, [a, b]) => total + b - a + 1, 0);
@@ -284,9 +298,9 @@ export class TracesByHour {
   }
 
   /** False when settle() takes too long. */
-  private async settled(): Promise<boolean> {
+  private async settled(maxMs = this.o.readWaitMs): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), this.o.readWaitMs); });
+    const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), maxMs); });
     try {
       return await Promise.race([this.settle().then(() => true), late]);
     } finally {
@@ -345,13 +359,13 @@ export class TracesByHour {
       }
       const source = `SELECT project_id, trace_id FROM ${table} WHERE _part IN {names:Array(String)}`;
       const started = Date.now();
-      const touches = this.totals !== null && (await this.totals.exist());
+      const touches = await this.totals.exist();
       // The touch first: were the process to die in between, the next one would not see any more which splits are new.
       const floors = this.floors;
       if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`), { names, ...floors });
       await this.long.command(recordSplitsSql(source), { names });
       // An hour may be counted quietMs after its last touch, and the splits must be there by then; this measures from before the touch.
-      if (touches && Date.now() - started > this.totals!.quietMs * 0.8) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
+      if (touches && Date.now() - started > this.totals.quietMs * 0.8) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
     }
   }
 
@@ -385,7 +399,7 @@ export class TracesByHour {
     try {
       await this.settle();
       await this.audit(Number(ready.value));
-      if (this.o.build && !this.stopped) await this.totals?.keep(Number(ready.value), () => this.stopped);
+      if (this.o.build && this.readsTotals && !this.stopped) await this.totals.keep(Number(ready.value), () => this.stopped);
     } catch (err) {
       if (!(err instanceof BacklogError)) throw err;
       this.log(`${err.message}; the trace summaries by hour start again`);
@@ -556,7 +570,7 @@ export class TracesByHour {
     const ready = state.find((s) => s.step === 'ready');
     if (!ready) return;
     const floors = new Map(state.filter((s) => s.step === 'floor').map((s) => [s.name, Number(s.value)]));
-    const named = [HOURLY, HOURLY_SPLIT, ...((await this.totals?.exist()) ? [HOURLY_TOTALS, HOURLY_TOUCHED] : [])];
+    const named = [HOURLY, HOURLY_SPLIT, ...((await this.totals.exist()) ? [HOURLY_TOTALS, HOURLY_TOUCHED] : [])];
     const orphans = async () => (await this.long.rows<{ p: string }>(
       `SELECT DISTINCT project_id AS p FROM (${named.map((table) => `SELECT DISTINCT project_id FROM ${table}`).join(' UNION ALL ')})
        WHERE project_id NOT IN (SELECT DISTINCT project_id FROM traces) SETTINGS max_threads = 2`, {}, signal,
@@ -584,7 +598,7 @@ export class TracesByHour {
         await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone: still.slice(i, i + 500) }, signal);
       }
     }
-    const wrong = (await this.totals?.verify(ready.name, from, to, floors, signal)) ?? 0;
+    const wrong = (await this.totals.verify(ready.name, from, to, floors, signal)) ?? 0;
     if (wrong > 0) this.log(`The totals of ${wrong} hours of traces differ from traces; they are counted again`);
     if (before.size === 0) return;
     const gaps = [...(await differing())].filter(([key, r]) => before.has(key) && !still.includes(r.p)).map(([, r]) => r);
