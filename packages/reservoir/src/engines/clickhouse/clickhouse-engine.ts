@@ -195,6 +195,8 @@ import {
 
 import { ensureAggregatingTracesTable } from './traces-table.js';
 import { TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
+import { tracesOfWindowSql } from './traces-by-hour-sql.js';
+import { bucketsOfHours, facetsByTotals, needsDetails, pageByTotals, statsByTotals, totalsCanAnswer, volumeByTotals, type TotalsPlan } from './trace-totals.js';
 import {
   ensureDailyPartitions,
   isDaily,
@@ -304,6 +306,8 @@ export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefine
   return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
 }
 
+/** Trace lists of ranges up to this long are read in one statement (traceWindowRows). */
+const TRACE_WINDOW_MS = 10 * 60_000;
 /** The columns of a trace summary that mapClickHouseRowToTraceRecord reads. */
 const TRACE_COLUMNS =
   'trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name, start_time, end_time, duration_ms, span_count, error';
@@ -1291,16 +1295,21 @@ export class ClickHouseEngine extends StorageEngine {
 
   /**
    * Runs a range read of traces, by hour where that is correct and cheaper
-   * (TracesByHour.read), otherwise with `floor` null on `traces`.
+   * (TracesByHour.read), otherwise with `floor` null on `traces`. `byTotals`
+   * answers from the hourly totals where they know the filters of the read.
    */
   private readTraces<T>(
-    params: { from: Date; to: Date; projectId?: string | string[] },
+    params: TraceQueryParams,
     query: (floor: number | null) => Promise<T>,
+    byTotals?: (plan: TotalsPlan) => Promise<T | undefined>,
+    details = byTotals !== undefined && needsDetails(params),
   ): Promise<T> {
     if (!this.tracesByHour || this.options.tracesByHour === false) return query(null);
-    const { from, to, projectId } = params;
-    const projectIds = projectId ? (Array.isArray(projectId) ? projectId : [projectId]) : undefined;
-    return this.tracesByHour.read({ from, to, ...(projectIds ? { projectIds } : {}) }, query);
+    return this.tracesByHour.read(this.traceRange(params), query, byTotals && totalsCanAnswer(params) ? { details, read: byTotals } : undefined);
+  }
+
+  private traceRange({ from, to, projectId }: TraceQueryParams): { from: Date; to: Date; projectIds?: string[] } {
+    return { from, to, ...(projectId ? { projectIds: Array.isArray(projectId) ? projectId : [projectId] } : {}) };
   }
 
   /** Resolves when the background daily-partition move of this process is over. */
@@ -1732,11 +1741,17 @@ export class ClickHouseEngine extends StorageEngine {
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
-    const { total, rows } = await this.readTraces(params, (floor) => this.traceListRows(params, limit, offset, floor));
-    if (total === undefined) {
+    const { total, rows } =
+      (await this.traceWindowRows(params, limit, offset)) ??
+      (await this.readTraces(
+        params, (floor) => this.traceListRows(params, limit, offset, floor),
+        params.sortBy === 'duration' ? undefined : (plan) => pageByTotals(params, TRACE_COLUMNS, limit, offset, plan, (native, op) => this.runNativeTimed(native, op)),
+      ));
+    if (total === undefined || params.skipTotal) {
+      // skipTotal: no total in the answer. The totals path may still know it, which makes hasMore exact.
       return {
         traces: rows.slice(0, limit).map(mapClickHouseRowToTraceRecord),
-        hasMore: rows.length > limit,
+        hasMore: total === undefined ? rows.length > limit : offset + Math.min(rows.length, limit) < total,
         limit,
         offset,
         executionTimeMs: Date.now() - start,
@@ -1750,6 +1765,22 @@ export class ClickHouseEngine extends StorageEngine {
       offset,
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /** First page and total of a range of minutes in one read, for the live tail, which polls every second; undefined when that is not possible. */
+  private async traceWindowRows(params: TraceQueryParams, limit: number, offset: number): Promise<{ total: number; rows: Record<string, unknown>[] } | undefined> {
+    const ms = params.to.getTime() - params.from.getTime();
+    if (!this.tracesByHour || this.options.tracesByHour === false || !params.projectId || offset > 0 || limit < 1 || ms < 0 || ms > TRACE_WINDOW_MS) return undefined;
+    return this.tracesByHour.readWindow(this.traceRange(params), async () => {
+      const queryParams: Record<string, unknown> = { p_limit: limit };
+      const source = tracesOfWindowSql(params, queryParams);
+      const where = buildTraceConditions(params, queryParams).join(' AND ');
+      const rows = await this.runNativeTimed(
+        { query: `SELECT ${TRACE_COLUMNS}, count() OVER () AS total FROM ${source} WHERE ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32}`, parameters: [queryParams] },
+        'trace-window',
+      );
+      return { total: Number(rows[0]?.total ?? 0), rows };
+    });
   }
 
   private async traceListRows(
@@ -1783,7 +1814,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** One read under the analytics time limit (runNativeTimed). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
-    const rows = await this.readTraces(params, (floor) => this.runNativeTimed(traceFacetsOneReadSql(params, limit, floor), 'trace-facets'));
+    const rows = await this.readTraces(
+      params, (floor) => this.runNativeTimed(traceFacetsOneReadSql(params, limit, floor), 'trace-facets'),
+      (plan) => facetsByTotals(params, limit, plan, (native, op) => this.runNativeTimed(native, op)), true,
+    );
     const counts = (facet: string) =>
       rows.filter((r) => r.facet === facet).map((r) => ({ value: String(r.value), count: Number(r.n) }));
     const status = new Map(counts('s').map((r) => [r.value, r.count]));
@@ -1873,7 +1907,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** Trace totals under the analytics time limit (runNativeTimed). */
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
     const normalized = normalizeTraceStatsParams(params);
-    const [row] = await this.readTraces(normalized, (floor) => this.runNativeTimed(traceStatsSql(normalized, floor), 'trace-stats'));
+    const [row] = await this.readTraces(
+      normalized, (floor) => this.runNativeTimed(traceStatsSql(normalized, floor), 'trace-stats'),
+      (plan) => statsByTotals(normalized, plan, (native, op) => this.runNativeTimed(native, op)),
+    );
     // avg() over no row is NaN.
     if (Number(row.total) === 0) return { total: 0, errorCount: 0, spanCount: 0, avgDurationMs: 0, maxDurationMs: 0 };
     return {
@@ -1888,7 +1925,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** Trace counts per bucket under the analytics time limit (runNativeTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
-    const rows = await this.readTraces(normalized, (floor) => this.runNativeTimed(traceVolumeSql(normalized, floor), 'trace-volume'));
+    const rows = await this.readTraces(
+      normalized, (floor) => this.runNativeTimed(traceVolumeSql(normalized, floor), 'trace-volume'),
+      bucketsOfHours(normalized.bucketSeconds) ? (plan) => volumeByTotals(normalized, plan, (native, op) => this.runNativeTimed(native, op)) : undefined,
+    );
     return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 
