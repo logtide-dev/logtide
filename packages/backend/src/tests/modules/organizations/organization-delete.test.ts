@@ -32,6 +32,7 @@ import {
     seedOrganization,
     uid,
     ODD_TIMES,
+    withoutBookkeeping,
     refreshTotals,
     totalsOf,
     type Seeded,
@@ -450,7 +451,7 @@ for (const engine of ['clickhouse', 'mongodb'] as const) {
             // ClickHouse deletes are mutations, applied in the background.
             const after = await eventually(() => engineRows(res, engine, config!, t), (r) => Object.values(r).every((n) => n === 0));
             expect(Object.fromEntries(Object.entries(after).filter(([, n]) => n !== 0))).toEqual({});
-            expect(await engineRows(res, engine, config!, o)).toEqual(otherBefore);
+            expect(withoutBookkeeping(await engineRows(res, engine, config!, o))).toEqual(withoutBookkeeping(otherBefore));
             expectAllZero(await rowsOf(target));
         }, 180_000);
 

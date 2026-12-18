@@ -27,6 +27,7 @@ import {
     seedOrganization,
     uid,
     purgeMine,
+    withoutBookkeeping,
 } from '../../helpers/org-data.js';
 
 const orgService = new OrganizationsService();
@@ -308,7 +309,7 @@ for (const engine of ['clickhouse', 'mongodb'] as const) {
 
             const after = await eventually(() => engineRows(res, engine, config!, owned), (r) => Object.values(r).every((n) => n === 0));
             expect(Object.fromEntries(Object.entries(after).filter(([, n]) => n !== 0))).toEqual({});
-            expect(await engineRows(res, engine, config!, kept)).toEqual(keptBefore);
+            expect(withoutBookkeeping(await engineRows(res, engine, config!, kept))).toEqual(withoutBookkeeping(keptBefore));
             expectAllZero(await rowsOf(a.owned));
         }, 180_000);
     });

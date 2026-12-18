@@ -347,3 +347,15 @@ export async function totalsOf(projectIds: string[]): Promise<Record<string, num
 export async function refreshTotals(res: { refreshSpanTotals(): Promise<boolean> }): Promise<void> {
     for (let i = 0; i < 200; i++) if (await res.refreshSpanTotals()) return;
 }
+
+/**
+ * The rows of another organization to compare before and after a purge,
+ * without the queues the trace summaries by hour of ClickHouse keep and empty
+ * on their own in the background: traces_hourly_touched (hours to count
+ * again) and traces_hourly_new (arrivals not yet sorted into hours).
+ */
+const BOOKKEEPING = new Set(['traces_hourly_touched', 'traces_hourly_new']);
+
+export function withoutBookkeeping(rows: Record<string, number>): Record<string, number> {
+    return Object.fromEntries(Object.entries(rows).filter(([table]) => !BOOKKEEPING.has(table)));
+}
