@@ -33,7 +33,10 @@
   // Inside the traces page its views are one page: the link keeps the filters and the range.
   function childHref(item: NavItem): string {
     if (pathname !== '/dashboard/traces' || !item.id.startsWith('traces-')) return item.href;
-    const target = parseTraceFilters(new URL(item.href, 'http://local')).tab;
+    // Conversations has a page of its own: only the views of this page take its filters.
+    const itemUrl = new URL(item.href, 'http://local');
+    if (itemUrl.pathname !== '/dashboard/traces') return item.href;
+    const target = parseTraceFilters(itemUrl).tab;
     const url = traceViewUrl(new URL(pathname + search, 'http://local'), target);
     return url.pathname + url.search;
   }
