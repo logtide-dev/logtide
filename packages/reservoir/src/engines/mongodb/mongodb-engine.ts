@@ -104,7 +104,17 @@ import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
+import { collapseTraceSummaries } from '../../core/trace-merge.js';
 import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MAX_RAW_SHARE, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
+import {
+  leftHoursExpr,
+  MongoTraceTotals,
+  splitCountPipeline,
+  splitFacetPipeline,
+  splitStatsPipeline,
+  splitVolumePipeline,
+  type TraceSplit,
+} from './trace-totals.js';
 import { QuantaSums, TooManyQuantaError } from './quanta.js';
 import { PERCENTILES, RAW_SPANS, SPAN_TIME_INDEX, totalsSource, type SpanSource, type TotalsSource } from './span-source.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
@@ -235,6 +245,8 @@ export interface MongoDBEngineOptions {
   spanTotals?: boolean;
   /** Spans a range must have before a read uses the totals. Default SPAN_TOTALS_MIN_SPANS; 0 uses them wherever they are (tests). */
   spanTotalsMinSpans?: number;
+  /** Traces a range must have before a trace read uses the totals. Default TRACE_TOTALS_MIN_TRACES; 0 uses them wherever they are (tests). */
+  traceTotalsMinTraces?: number;
 }
 
 /** A write without marks on the span totals. */
@@ -438,6 +450,7 @@ export class MongoDBEngine extends StorageEngine {
     await this.logVolume().ensureIndexes();
     await this.distrustOldTotals();
     await this.spanTotals().ensureIndexes();
+    await this.traceTotals().ensureIndexes();
     await this.createSpansIndexes(db);
     await this.createTracesIndexes(db);
     await this.createMetricsIndexes(db);
@@ -975,7 +988,7 @@ export class MongoDBEngine extends StorageEngine {
     for (const name of ['metrics', 'metric_exemplars']) {
       deleted += (await db.collection(name).deleteMany({ time: { $lt: cutoff } }, { ...ctxOpts() })).deletedCount;
     }
-    deleted += (await this.tracesCol().deleteMany({ end_time: { $lt: cutoff } }, { ...ctxOpts() })).deletedCount;
+    deleted += await this.traceTotals().deleteTraces(null, BEGINNING, new Date(cutoff.getTime() - 1), this.usesTotals, ctxOpts());
     return { deleted, executionTimeMs: Date.now() - start };
   }
 
@@ -1021,13 +1034,15 @@ export class MongoDBEngine extends StorageEngine {
 
   async upsertTraces(traces: TraceRecord[]): Promise<void> {
     if (traces.length === 0) return;
+    const rows = collapseTraceSummaries(traces);
     // One bulkWrite, one pipeline upsert per trace: the merge reads only the
     // stored summary (never the spans), so concurrent batches serialize on the
     // document. Literal values go through $literal so a name starting with `$`
     // is never read as a field path. Root names are only written when the
     // batch carried the root span, and service_name is kept from the first.
     const lit = (v: unknown) => ({ $literal: v });
-    const ops = traces.map((trace) => ({
+    const totals = this.usesTotals && (await this.canBuildTotals()) ? this.traceTotals() : null;
+    const op = (trace: TraceRecord, trail: boolean) => ({
       updateOne: {
         filter: { trace_id: trace.traceId, project_id: trace.projectId },
         update: [
@@ -1042,14 +1057,16 @@ export class MongoDBEngine extends StorageEngine {
               span_count: { $add: [{ $ifNull: ['$span_count', 0] }, trace.spanCount] },
               error: { $or: [{ $ifNull: ['$error', false] }, trace.error] },
               updated_at: '$$NOW',
+              ...(trail ? { left_hours: leftHoursExpr(trace.startTime) } : {}),
             },
           },
           { $set: { duration_ms: { $subtract: [{ $toLong: '$end_time' }, { $toLong: '$start_time' }] } } },
         ],
         upsert: true,
       },
-    }));
-    await this.tracesCol().bulkWrite(ops, { ordered: true });
+    });
+    if (totals) await totals.upsert(rows, op);
+    else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
   }
 
   /** Page and count in parallel, both under the analytics time limit (maxTimeMS). */
@@ -1162,17 +1179,17 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter = buildTraceFilter(params);
 
-    const [docs, total] = await this.runTimed(() => Promise.all([
+    const [docs, total] = await this.readTraces(skipTotal ? null : params, (split) => this.runTimed(() => Promise.all([
       // limit(0) is no limit for MongoDB.
       fetchLimit > 0
-        ? col.find(filter, { ...ctxOpts(), ...this.timedOpts(), projection: { _id: 0 } })
-          .sort(sort)
-          .skip(offset)
-          .limit(fetchLimit)
-          .toArray()
+        ? this.tracePage(filter, sort, offset, fetchLimit)
         : [],
-      skipTotal ? Promise.resolve(undefined) : col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
-    ]));
+      skipTotal
+        ? Promise.resolve(undefined)
+        : split
+          ? this.runSplit(splitCountPipeline(params, split)).then(([row]) => toNumber(row?.n ?? 0))
+          : col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
+    ])));
 
     if (total === undefined) {
       return {
@@ -1193,16 +1210,37 @@ export class MongoDBEngine extends StorageEngine {
     };
   }
 
+  /**
+   * A page of traces in the order of `sort`. No index has the trace id that
+   * breaks its ties, so with the plain query the server sorts the whole range.
+   * The key of the last row is found first, in the order of an index alone; then
+   * only the rows up to it and those that share it are sorted.
+   */
+  private async tracePage(filter: Document, sort: Document, offset: number, limit: number): Promise<Document[]> {
+    const col = this.tracesCol();
+    const opts = { ...ctxOpts(), ...this.timedOpts() };
+    const [key, direction] = Object.entries(sort)[0] as [string, 1 | -1];
+    const last = await col.find(filter, { ...opts, projection: { _id: 0, [key]: 1 } }).sort({ [key]: direction }).skip(offset + limit - 1).limit(1).toArray().then(([row]) => row);
+    const page = (bounded: Document) => col.find(bounded, { ...opts, projection: { _id: 0, left_hours: 0 } }).sort(sort).skip(offset).limit(limit).toArray();
+    if (!last) return page(filter);
+    const rows = await page({ $and: [filter, { [key]: { [direction === 1 ? '$lte' : '$gte']: last[key] } }] });
+    // A summary above the edge moved past it between the two reads: the page is short of what is there.
+    return rows.length < limit ? page(filter) : rows;
+  }
+
   /** The three facet reads in parallel, each under the analytics time limit (maxTimeMS). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
-    const run = (facet: TraceFacetKind) => {
+    const run = (facet: TraceFacetKind, split: TraceSplit | null) => {
       const scope = scopes[facet];
+      if (split) return this.runSplit(splitFacetPipeline(scope, split, facet, limit));
       const col = traceBaseCollection(scope) === 'spans' ? this.spansCol() : this.tracesCol();
       return col.aggregate(traceFacetPipeline(scope, facet, limit), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray();
     };
-    const [status, services, operations] = await this.runTimed(() => Promise.all([run('status'), run('services'), run('operations')]));
+    const { limit: _limit, ...all } = params;
+    const [status, services, operations] = await this.readTraces(all, (split) =>
+      this.runTimed(() => Promise.all([run('status', split), run('services', split), run('operations', split)])));
     const values = (rows: Document[]) => rows.map((r) => ({ value: String(r._id), count: toNumber(r.n) }));
     return {
       status: {
@@ -1325,8 +1363,10 @@ export class MongoDBEngine extends StorageEngine {
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
     const normalized = normalizeTraceStatsParams(params);
     const col = traceBaseCollection(normalized) === 'spans' ? this.spansCol() : this.tracesCol();
-    const [row] = await this.runTimed(() =>
-      col.aggregate(traceStatsPipeline(normalized), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray());
+    const [row] = await this.readTraces(normalized, (split) => this.runTimed(() =>
+      split
+        ? this.runSplit(splitStatsPipeline(normalized, split))
+        : col.aggregate(traceStatsPipeline(normalized), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray()));
     if (!row) return { total: 0, errorCount: 0, spanCount: 0, avgDurationMs: 0, maxDurationMs: 0 };
     return {
       total: toNumber(row.total),
@@ -1341,8 +1381,10 @@ export class MongoDBEngine extends StorageEngine {
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
     const col = traceBaseCollection(normalized) === 'spans' ? this.spansCol() : this.tracesCol();
-    const rows = await this.runTimed(() =>
-      col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray());
+    const rows = await this.readTraces(normalized, (split) => this.runTimed(() =>
+      split
+        ? this.runSplit(splitVolumePipeline(normalized, split))
+        : col.aggregate(traceVolumePipeline(normalized), { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray()));
     return rows.map((r) => ({ time: new Date(toNumber(r._id)), total: toNumber(r.n), errors: toNumber(r.e) }));
   }
 
@@ -1498,14 +1540,8 @@ export class MongoDBEngine extends StorageEngine {
     const from = params.from.getTime() <= 0 ? BEGINNING : params.from;
     const deleted = await this.deleteSpans([...new Set(pids)], from, params.to, services);
     // Trace summaries ending in the range go with their spans, unless only some
-    // services of the traces are being deleted. A trace never starts after it
-    // ends: the bound on start_time is there for the index.
-    if (!params.serviceName) {
-      await this.tracesCol().deleteMany(
-        { project_id: { $in: pids }, start_time: { $lte: params.to }, end_time: { $gte: params.from, $lte: params.to } },
-        { ...ctxOpts() },
-      );
-    }
+    // services of the traces are being deleted.
+    if (!params.serviceName) await this.traceTotals().deleteTraces([...new Set(pids)], from, params.to, this.usesTotals, ctxOpts());
     return { deleted, executionTimeMs: Date.now() - start };
   }
 
@@ -2364,6 +2400,37 @@ export class MongoDBEngine extends StorageEngine {
     return this.totals;
   }
 
+  private tracesPerHour: MongoTraceTotals | null = null;
+
+  /** The hand-kept hourly trace totals (see trace-totals.ts). */
+  private traceTotals(): MongoTraceTotals {
+    this.tracesPerHour ??= new MongoTraceTotals(this.getDb(), () => this.tracesCol(), () => ({ ...ctxOpts(), ...this.analyticsOpts() }));
+    return this.tracesPerHour;
+  }
+
+  /** readSpans for the trace summaries: `read` gets the hours it can take from the totals, or null to read the traces. */
+  private async readTraces<T>(params: (TraceQueryParams & { bucketSeconds?: number }) | null, read: (split: TraceSplit | null) => Promise<T>): Promise<T> {
+    let split: TraceSplit | null = null;
+    try {
+      if (params && this.usesTotals && (await this.canBuildTotals())) split = await this.traceTotals().split(params, this.options.traceTotalsMinTraces);
+    } catch (err) {
+      console.warn('[MongoDB] the state of the trace totals cannot be read; reading the traces instead:', err);
+    }
+    if (split) {
+      try {
+        return await read(split);
+      } catch (err) {
+        if (err instanceof QueryTimeoutError || asQueryTimeout(err, 0, 'mongodb')) throw err;
+        console.warn('[MongoDB] reading the trace totals failed; reading the traces instead:', err);
+      }
+    }
+    return read(null);
+  }
+
+  private runSplit(pipeline: Document[]): Promise<Document[]> {
+    return this.traceTotals().totals().aggregate(pipeline, { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true }).toArray();
+  }
+
   private get usesTotals(): boolean {
     return this.options.spanTotals !== false;
   }
@@ -2382,10 +2449,20 @@ export class MongoDBEngine extends StorageEngine {
   async refreshSpanTotals(): Promise<boolean> {
     if (!this.usesTotals) {
       await this.spanTotals().reset();
+      await this.traceTotals().reset();
       return true;
     }
     if (!this.timeIndexReady) void this.swapTimeIndex().catch(() => undefined);
-    return (await this.canBuildTotals()) ? this.spanTotals().refresh() : true;
+    if (!(await this.canBuildTotals())) return true;
+    // One that fails does not keep the other from its turn.
+    let spans = false;
+    let traces = false;
+    try {
+      spans = await this.spanTotals().refresh();
+    } finally {
+      traces = await this.traceTotals().refresh();
+    }
+    return spans && traces;
   }
 
   private timeIndexReady = false;
@@ -2422,7 +2499,9 @@ export class MongoDBEngine extends StorageEngine {
    * deleted left no marks: they are built again from nothing.
    */
   private async distrustOldTotals(): Promise<void> {
-    if (!this.usesTotals || (await this.hasOldTimeIndex())) await this.spanTotals().reset();
+    if (this.usesTotals && !(await this.hasOldTimeIndex())) return;
+    await this.spanTotals().reset();
+    await this.traceTotals().reset();
   }
 
   async refreshLogVolume(): Promise<void> {

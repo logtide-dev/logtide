@@ -124,6 +124,7 @@ import {
 import type { NativeQuery } from '../../core/query-translator.js';
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor, encodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { deleteTimeRange } from './range-delete.js';
+import { isMissingTraceTotals, TraceTotals, traceTotalsSchemaSql, traceTotalsScope, type TraceTotalsPlan } from './trace-totals.js';
 import { TimescaleQueryTranslator } from './query-translator.js';
 import {
   SqlParams,
@@ -155,6 +156,7 @@ import {
   assembleSpanAggregate,
   spanOrderSql,
   spanTimeseriesSql,
+  traceCountSql,
   traceFacetSql,
   traceVolumeSql,
   traceOrderSql,
@@ -233,6 +235,8 @@ export interface TimescaleEngineOptions {
   analyticsTimeoutMs?: number;
   /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
   spanTotals?: boolean;
+  /** Traces a range must have before a trace read uses the totals. Default TRACE_TOTALS_MIN_TRACES; 0 uses them wherever they are (tests). */
+  traceTotalsMinTraces?: number;
 }
 
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
@@ -254,6 +258,9 @@ const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
+
+/** A statement on the client of withTimedClient. */
+type TimedRun = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
@@ -508,6 +515,7 @@ export class TimescaleEngine extends StorageEngine {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_project_time ON ${s}.spans (project_id, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_service ON ${s}.spans (service_name, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_operation ON ${s}.spans (operation_name, time DESC)`);
+    for (const statement of traceTotalsSchemaSql(s)) await pool.query(statement);
   }
 
   async migrate(_version: string): Promise<void> {
@@ -929,14 +937,12 @@ export class TimescaleEngine extends StorageEngine {
    * affected; 0 lifts the limit of the pool as well. A statement timeout
    * rejects with QueryTimeoutError.
    */
-  private async withTimedClient<T>(
-    read: (run: (sql: string, params?: unknown[]) => Promise<pg.QueryResult>) => Promise<T>,
-  ): Promise<T> {
+  private async withTimedClient<T>(read: (run: TimedRun) => Promise<T>, begin = 'BEGIN'): Promise<T> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     const client = await this.getPool().connect();
     let broken: Error | undefined;
     try {
-      await client.query('BEGIN');
+      await client.query(begin);
       await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
       const result = await read((sql, params = []) => client.query(ctxComment() + sql, params as any[]));
       await client.query('COMMIT');
@@ -1203,18 +1209,18 @@ export class TimescaleEngine extends StorageEngine {
     const offset = params.offset ?? 0;
 
     const { conditions, values, nextIdx } = buildTraceConditions(params, 1, s);
-    let idx = nextIdx;
     const where = `WHERE ${conditions.join(' AND ')}`;
 
-    const { total, rows } = await this.withTimedClient(async (run) => {
-      const countResult = params.skipTotal ? null : await run(`SELECT COUNT(*)::int AS count FROM ${s}.traces ${where}`, values);
+    const { total, rows } = await this.withTraceTotals(params.skipTotal ? null : params, async (run, totals) => {
+      const count = traceCountSql(s, params, totals);
+      const countResult = params.skipTotal ? null : await run(count.query as string, count.parameters);
       const result = await run(
         `SELECT * FROM ${s}.traces ${where}
        ${traceOrderSql(params)}
-       LIMIT $${idx++} OFFSET $${idx++}`,
+       LIMIT $${nextIdx} OFFSET $${nextIdx + 1}`,
         [...values, params.skipTotal ? limit + 1 : limit, offset],
       );
-      return { total: countResult ? countResult.rows[0]?.count ?? 0 : undefined, rows: result.rows };
+      return { total: countResult ? Number(countResult.rows[0]?.count ?? 0) : undefined, rows: result.rows };
     });
 
     if (total === undefined) {
@@ -1240,9 +1246,10 @@ export class TimescaleEngine extends StorageEngine {
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
-    const { status, services, operations } = await this.withTimedClient(async (query) => {
+    const { limit: _limit, ...scope } = params;
+    const { status, services, operations } = await this.withTraceTotals(scope, async (query, totals) => {
       const run = async (facet: TraceFacetKind) => {
-        const native = traceFacetSql(this.schema, scopes[facet], facet, limit);
+        const native = traceFacetSql(this.schema, scopes[facet], facet, limit, totals);
         return (await query(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
       };
       return { status: await run('status'), services: await run('services'), operations: await run('operations') };
@@ -1340,8 +1347,11 @@ export class TimescaleEngine extends StorageEngine {
 
   /** Trace totals under the analytics time limit (runTimed). */
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
-    const native = traceStatsSql(this.schema, normalizeTraceStatsParams(params));
-    const row = (await this.runTimed(native.query as string, native.parameters ?? [])).rows[0];
+    const normalized = normalizeTraceStatsParams(params);
+    const { rows: [row] } = await this.withTraceTotals(normalized, (run, totals) => {
+      const native = traceStatsSql(this.schema, normalized, totals);
+      return run(native.query as string, native.parameters ?? []);
+    });
     return {
       total: Number(row.total),
       errorCount: Number(row.errors),
@@ -1353,8 +1363,11 @@ export class TimescaleEngine extends StorageEngine {
 
   /** Trace counts per bucket under the analytics time limit (runTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
-    const native = traceVolumeSql(this.schema, normalizeTraceVolumeParams(params));
-    const result = await this.runTimed(native.query as string, native.parameters ?? []);
+    const normalized = normalizeTraceVolumeParams(params);
+    const result = await this.withTraceTotals(normalized, (run, totals) => {
+      const native = traceVolumeSql(this.schema, normalized, totals);
+      return run(native.query as string, native.parameters ?? []);
+    });
     return result.rows.map((r) => ({
       time: new Date(Number(r.bucket_s) * 1000),
       total: Number(r.n),
@@ -1478,6 +1491,41 @@ export class TimescaleEngine extends StorageEngine {
     return run('root');
   }
 
+  /**
+   * Runs the statements of a trace read on one client under the analytics time
+   * limit (withTimedClient), with the plan of the hours they can take from the
+   * trace totals, or without one to read the traces: for a read the totals
+   * cannot answer, before any of its hours is built, when they would not save
+   * work, and whenever they cannot be read. With a plan, plan and read run in
+   * one REPEATABLE READ transaction: a summary that moves meanwhile is counted
+   * once, where it was.
+   */
+  private async withTraceTotals<T>(params: Parameters<typeof traceTotalsScope>[0] | null, read: (run: TimedRun, totals?: TraceTotalsPlan) => Promise<T>): Promise<T> {
+    const scope = params && traceTotalsScope(params);
+    if (!scope || this.options.spanTotals === false) return this.withTimedClient((run) => read(run));
+    try {
+      return await this.withTimedClient(async (run) => read(run, (await this.traceTotals().plan(scope, run)) ?? undefined), 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    } catch (err) {
+      // Out of time with the totals, the traces would take longer still.
+      if (asQueryTimeout(err, 0, 'timescale')) throw err;
+      if (!isMissingTraceTotals(err)) console.warn('[TimescaleEngine] Trace totals not usable, reading the traces:', err instanceof Error ? err.message : err);
+      return this.withTimedClient((run) => read(run));
+    }
+  }
+
+  private traceTotalsKeeper: TraceTotals | null = null;
+
+  /** The hourly trace totals (see trace-totals.ts). */
+  private traceTotals(): TraceTotals {
+    this.traceTotalsKeeper ??= new TraceTotals(this.schema, (sql, params) => this.runQuery(sql, params), (work) => this.inTransaction(work), this.options.traceTotalsMinTraces);
+    return this.traceTotalsKeeper;
+  }
+
+  /** Builds the hourly trace totals (the span totals of TimescaleDB come with their own branch, which calls both). */
+  override async refreshSpanTotals(): Promise<boolean> {
+    return this.traceTotals().refresh();
+  }
+
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
     // Same validation as the client, for direct engine calls.
     const normalized = normalizeSpanTimeseriesParams(params);
@@ -1518,6 +1566,7 @@ export class TimescaleEngine extends StorageEngine {
         `DELETE FROM ${s}.traces WHERE project_id = ANY($1) AND end_time >= $2 AND end_time <= $3 AND start_time <= $3`,
         [pids, params.from, params.to],
       );
+      await this.traceTotals().drop(pids, params.from, params.to);
     }
 
     return { deleted, executionTimeMs: Date.now() - start };

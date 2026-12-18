@@ -53,7 +53,7 @@ export const TOTALS_LAG_MS = 10 * MINUTE;
  * mark. Safe while an insert takes less than TOTALS_LAG_MS minus this (5
  * minutes): the hour of such a span cannot be built before the span is there.
  */
-const FRESH_MS = 5 * MINUTE;
+export const FRESH_MS = 5 * MINUTE;
 /**
  * A marked hour is rebuilt once its mark waits for this long, so an hour that
  * gets late spans all the time is rebuilt every few minutes and not at every run.
@@ -69,7 +69,7 @@ const RUN_BUDGET_MS = 10_000;
  * on it (socketTimeoutMS) while the server goes on. Far below the lease too,
  * which is renewed between statements.
  */
-const STATEMENT_MS = 25_000;
+export const STATEMENT_MS = 25_000;
 /** A large hour is grouped in slices of about this many spans. */
 const SLICE_SPANS = 200_000;
 /** An hour with more spans than this counts as this many. */
@@ -81,7 +81,7 @@ const MIN_SLICE_MS = 1_000;
  * dimensions anyway.
  */
 const MAX_PENDING_DOCS = 20_000;
-const WRITE_BATCH = 1_000;
+export const WRITE_BATCH = 1_000;
 /** Marks handled by one run, the longest waiting first. */
 const MARKS_PER_RUN = 2_000;
 /** The self check runs once a minute, for at most this long. */
@@ -113,8 +113,8 @@ const SAMPLE_SPANS = 10_000;
 export const BEGINNING = new Date(-8.64e15);
 const END = new Date(8.64e15);
 
-const floorHour = (ms: number): number => Math.floor(ms / HOUR) * HOUR;
-const timeOf = (t: Date | string | number): number => new Date(t).getTime();
+export const floorHour = (ms: number): number => Math.floor(ms / HOUR) * HOUR;
+export const timeOf = (t: Date | string | number): number => new Date(t).getTime();
 
 type Timed = { projectId: string; time: Date | string };
 
@@ -136,6 +136,13 @@ export interface Announced {
   ranges: MarkedRange[];
 }
 
+/** Prefix of the collections of the totals, and the field of the source collection their hours are cut by. */
+export interface TotalsNames {
+  name: string;
+  time: 'time' | 'start_time';
+}
+
+/** The keeper of the span totals. trace-totals.ts keeps those of the traces by the same rules, with its own documents (writeHour, hourSums). */
 export class MongoSpanTotals {
   readonly ledger: RollupLedger;
   readonly marks: SpanMarks;
@@ -151,17 +158,18 @@ export class MongoSpanTotals {
   private retry: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private readonly db: Db,
-    private readonly spans: () => Collection,
+    protected readonly db: Db,
+    protected readonly spans: () => Collection,
     readOpts: () => Document = () => ({}),
+    protected readonly names: TotalsNames = { name: 'span_totals', time: 'time' },
   ) {
-    this.ledger = new RollupLedger(db, 'span_totals_state', readOpts);
+    this.ledger = new RollupLedger(db, `${names.name}_state`, readOpts);
     this.clock = new ServerClock(() => this.ledger.serverNow());
-    this.marks = new SpanMarks(() => db.collection<SpanMark>('span_totals_dirty'), () => this.clock.now(), readOpts);
+    this.marks = new SpanMarks(() => db.collection<SpanMark>(`${names.name}_dirty`), () => this.clock.now(), readOpts);
   }
 
   totals(): Collection {
-    return this.db.collection('span_totals');
+    return this.db.collection(this.names.name);
   }
 
   async ensureIndexes(): Promise<void> {
@@ -247,6 +255,12 @@ export class MongoSpanTotals {
     if (!write.token) await this.landed(write);
   }
 
+  /** Marks ranges that turned out to be touched by a write that has landed; this process remembers what it cannot mark. */
+  protected async markLanded(ranges: MarkedRange[]): Promise<void> {
+    for (const range of ranges) this.unmarked.set(range, { landed: true });
+    await this.markAgain();
+  }
+
   /** Marks what could not be marked before its write; what fails again stays, and is tried again later. */
   private async markAgain(): Promise<void> {
     const ranges = [...this.unmarked].filter(([, { landed }]) => landed).map(([range]) => range);
@@ -306,7 +320,7 @@ export class MongoSpanTotals {
   }
 
   /** Tells that a long write is still going on. */
-  private async beat(write: Announced): Promise<void> {
+  protected async beat(write: Announced): Promise<void> {
     if (write.token) await this.marks.touch(write.token);
   }
 
@@ -368,7 +382,7 @@ export class MongoSpanTotals {
   /** Builds one hour (one project or all) from the spans; false when the lease was lost, and the hour stays marked. */
   private async rebuild(owner: string, p: string | null, hour: number): Promise<boolean> {
     const [from, to] = [new Date(hour), new Date(hour + HOUR)];
-    const scope: Document = { ...(p !== null ? { project_id: p } : {}), time: { $gte: from, $lt: to } };
+    const scope: Document = { ...(p !== null ? { project_id: p } : {}), [this.names.time]: { $gte: from, $lt: to } };
     const own = await this.marks.enter([{ p, from, to }], true);
     const v = new ObjectId();
     /** Between any two steps: the lease and the mark live on, or this rebuild is over. */
@@ -380,6 +394,23 @@ export class MongoSpanTotals {
       await this.marks.leave(own);
       return false;
     };
+    if (!(await this.writeHour(scope, hour, v, goesOn))) return false;
+    for (;;) {
+      if (!(await goesOn())) return false;
+      try {
+        await this.totals().deleteMany({ ...(p !== null ? { project_id: p } : {}), time: { $gte: from, $lt: to }, v: { $ne: v } }, { maxTimeMS: STATEMENT_MS });
+        break;
+      } catch (err) {
+        if (!asQueryTimeout(err, STATEMENT_MS, 'mongodb')) throw err;
+      }
+    }
+    if (!(await goesOn())) return false;
+    await this.marks.withdraw(own);
+    return true;
+  }
+
+  /** Inserts the documents of an hour of `scope` under the version `v`; false as soon as `goesOn` says so. */
+  protected async writeHour(scope: Document, hour: number, v: ObjectId, goesOn: () => Promise<boolean>): Promise<boolean> {
     const pending = new Map<string, Building>();
     const flush = async (): Promise<boolean> => {
       const docs = [...pending.values()].map(({ id, b, q, ...measures }) => ({
@@ -421,29 +452,17 @@ export class MongoSpanTotals {
       if (at < hour + HOUR && !(await goesOn())) return false;
       if (pending.size >= MAX_PENDING_DOCS && !(await flush())) return false;
     }
-    if (!(await flush())) return false;
-    for (;;) {
-      if (!(await goesOn())) return false;
-      try {
-        await this.totals().deleteMany({ ...scope, v: { $ne: v } }, { maxTimeMS: STATEMENT_MS });
-        break;
-      } catch (err) {
-        if (!asQueryTimeout(err, STATEMENT_MS, 'mongodb')) throw err;
-      }
-    }
-    if (!(await goesOn())) return false;
-    await this.marks.withdraw(own);
-    return true;
+    return flush();
   }
 
   /** The newest hour of [from, to) with a span or with totals (one project or all), null when there is none. */
   private async newestHour(p: string | null, from: Date, to: Date): Promise<number | null> {
-    const scope = { ...(p !== null ? { project_id: p } : {}), time: { $gte: from, $lt: to } };
-    const newest = async (col: Collection): Promise<number> => {
-      const doc = await col.find(scope, { projection: { _id: 0, time: 1 } }).sort({ time: -1 }).limit(1).next();
-      return doc ? floorHour(timeOf(doc.time)) : -Infinity;
+    const newest = async (col: Collection, time: string): Promise<number> => {
+      const scope = { ...(p !== null ? { project_id: p } : {}), [time]: { $gte: from, $lt: to } };
+      const doc = await col.find(scope, { projection: { _id: 0, [time]: 1 } }).sort({ [time]: -1 }).limit(1).next();
+      return doc ? floorHour(timeOf(doc[time])) : -Infinity;
     };
-    const hour = Math.max(...(await Promise.all([newest(this.spans()), newest(this.totals())])));
+    const hour = Math.max(...(await Promise.all([newest(this.spans(), this.names.time), newest(this.totals(), 'time')])));
     return Number.isFinite(hour) ? hour : null;
   }
 
@@ -497,8 +516,8 @@ export class MongoSpanTotals {
     if (recent < oldestRecent || recent >= watermark) recent = watermark - HOUR;
     if (recent >= floor) await this.checkOrSkip([...projects], recent);
 
-    const oldest = await this.spans().find({}, { projection: { _id: 0, time: 1 } }).sort({ time: 1 }).limit(1).next();
-    const hours = oldest ? (watermark - Math.max(floor, timeOf(oldest.time))) / HOUR : 0;
+    const oldest = await this.spans().find({}, { projection: { _id: 0, [this.names.time]: 1 } }).sort({ [this.names.time]: 1 }).limit(1).next();
+    const hours = oldest ? (watermark - Math.max(floor, timeOf(oldest[this.names.time]))) / HOUR : 0;
     let past = Math.min(watermark, state.checkedPast?.getTime() ?? watermark);
     for (let left = Math.max(1, Math.ceil(hours / CHECK_RUNS)); left > 0 && performance.now() < deadline; left--) {
       const hour = await this.newestHour(null, new Date(floor), new Date(past));
@@ -523,6 +542,19 @@ export class MongoSpanTotals {
 
   private async checkHour(projects: string[], hour: number): Promise<void> {
     const [from, to] = [new Date(hour), new Date(hour + HOUR)];
+    const { stored: spans, totals } = await this.hourSums(projects, from, to);
+    const differ = projects.filter((p) => spans.get(p) !== totals.get(p));
+    if (differ.length === 0) return;
+    const marked = await this.marks.touching(differ, from, new Date(hour + HOUR - 1));
+    const known = new Set(marked.map((m) => m.p));
+    if (known.has(null)) return;
+    // Waiting like any other mark: a read that chose its hours before this one
+    // could count an hour twice while it is rebuilt.
+    await this.marks.add(differ.filter((p) => !known.has(p)).map((p) => ({ p, from, to })));
+  }
+
+  /** What the self check compares, per project: from the source, then from the totals. */
+  protected async hourSums(projects: string[], from: Date, to: Date): Promise<{ stored: Map<string, string>; totals: Map<string, string> }> {
     const range = { $gte: from, $lt: to };
     const sums = async (col: Collection, n: unknown, t: unknown, hint?: string): Promise<Map<string, string>> => {
       const rows = await col
@@ -534,16 +566,9 @@ export class MongoSpanTotals {
       return new Map(rows.map((r) => [String(r._id), `${Number(r.n)} ${Number(r.t)}`]));
     };
     // The spans first: one written in between makes a difference that is not there, never hides one.
-    const spans = await sums(this.spans(), 1, { $subtract: ['$time', from] }, SPAN_TIME_INDEX);
+    const stored = await sums(this.spans(), 1, { $subtract: ['$time', from] }, SPAN_TIME_INDEX);
     const totals = await sums(this.totals(), '$n', '$t');
-    const differ = projects.filter((p) => spans.get(p) !== totals.get(p));
-    if (differ.length === 0) return;
-    const marked = await this.marks.touching(differ, from, new Date(hour + HOUR - 1));
-    const known = new Set(marked.map((m) => m.p));
-    if (known.has(null)) return;
-    // Waiting like any other mark: a read that chose its hours before this one
-    // could count an hour twice while it is rebuilt.
-    await this.marks.add(differ.filter((p) => !known.has(p)).map((p) => ({ p, from, to })));
+    return { stored, totals };
   }
 
   /**

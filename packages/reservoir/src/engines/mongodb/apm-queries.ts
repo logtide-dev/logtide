@@ -267,7 +267,7 @@ export function traceStatsPipeline(params: TraceStatsParams): Document[] {
 export type TraceFacetKind = 'status' | 'services' | 'operations';
 
 /** Root service of a trace document: the root service, or its own service while the root is unknown. */
-const ROOT_SERVICE_EXPR: Document = {
+export const ROOT_SERVICE_EXPR: Document = {
   $cond: [{ $in: [{ $ifNull: ['$root_service_name', ''] }, ['']] }, '$service_name', '$root_service_name'],
 };
 
@@ -297,7 +297,7 @@ export function traceFacetPipeline(params: TraceQueryParams, facet: TraceFacetKi
  * keeps the sign of the date, so the remainder is made non-negative first:
  * the start is never after the date, before 1970 too.
  */
-function bucketStartMs(field: '$time' | '$start_time', bucketSeconds: number): Document {
+export function bucketStartMs(field: '$time' | '$start_time', bucketSeconds: number): Document {
   const ms = { $toLong: field };
   const size = bucketSeconds * 1000;
   return { $subtract: [ms, { $mod: [{ $add: [{ $mod: [ms, size] }, size] }, size] }] };

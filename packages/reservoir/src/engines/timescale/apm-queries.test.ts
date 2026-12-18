@@ -298,7 +298,7 @@ describe('trace root filters and facets', () => {
   it('facet reads group, order by count then byte order and bind the limit', () => {
     const params = { from, to, projectId: 'p1', operationExact: INJECTION };
     const status = traceFacetSql('public', params, 'status', 20);
-    expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::int AS n FROM public\.traces WHERE .* GROUP BY error$/);
+    expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::bigint AS n FROM public\.traces WHERE .* GROUP BY error$/);
     const services = traceFacetSql('public', params, 'services', 7);
     expect(services.query).toContain(`ORDER BY n DESC, COALESCE(NULLIF(root_service_name, ''), service_name) COLLATE "C" ASC LIMIT $5`);
     expect(services.parameters).toEqual([from, to, 'p1', INJECTION, 7]);
