@@ -57,6 +57,14 @@ async function setup() {
   return { pool, engine: new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true }) };
 }
 
+// TimescaleDB 2.29.2 fixed deletes on compressed chunks: the tests that show the
+// old behaviour only run on the versions that have it.
+async function hasOldDeletes(pool: pg.Pool): Promise<boolean> {
+  const { rows } = await pool.query("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'");
+  const [major, minor, patch] = String(rows[0]?.extversion ?? '0').split('.').map(Number);
+  return major < 2 || (major === 2 && (minor < 29 || (minor === 29 && (patch || 0) < 2)));
+}
+
 describe('deletes over compressed chunks', () => {
   let live: Awaited<ReturnType<typeof setup>> | null = null;
   let pool: pg.Pool;
@@ -79,8 +87,17 @@ describe('deletes over compressed chunks', () => {
     Number((await pool.query(`SELECT COUNT(*) AS n FROM ${SCHEMA}.${table} WHERE project_id = $1`, [projectId])).rows[0].n);
   const all = { projectId: PURGED, from: new Date(0), to: new Date('2100-01-01T00:00:00Z') };
 
-  it('one statement goes over the limit', async () => {
-    await expect(pool.query(`DELETE FROM ${SCHEMA}.spans WHERE project_id = $1`, [PURGED])).rejects.toThrow(/decompression limit/);
+  it('one statement goes over the limit', async ({ skip }) => {
+    if (!(await hasOldDeletes(pool))) return skip();
+    // In a transaction rolled back: the rows stay for the next test whatever happens.
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await expect(client.query(`DELETE FROM ${SCHEMA}.spans WHERE project_id = $1`, [PURGED])).rejects.toThrow(/decompression limit/);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   it('deletes every span, log and summary of the project and nothing of another one', async () => {
@@ -163,7 +180,8 @@ describe('deletes over compressed chunks with late rows', () => {
 
   const total = PER_HOUR * HOURS + 60;
 
-  it('a plain delete leaves the compressed rows behind: why the engine does more', async () => {
+  it('a plain delete leaves the compressed rows behind: why the engine does more', async ({ skip }) => {
+    if (!(await hasOldDeletes(pool!))) return skip();
     await pool!.query(`DELETE FROM ${LATE_SCHEMA}.spans WHERE project_id = $1 AND time >= $2 AND time <= $3`, [PURGED, all.from, all.to]);
     expect(await count('spans', PURGED)).toBeGreaterThan(0);
   });
