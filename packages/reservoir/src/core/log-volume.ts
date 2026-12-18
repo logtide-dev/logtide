@@ -36,15 +36,16 @@ export interface VolumeRange {
 /**
  * The whole minutes inside a range (half-open, minute aligned) and the raw
  * edge ranges around them, which together cover the range exactly. `minutes`
- * is null when the range holds no whole minute.
+ * is null when the range holds no whole minute. `unitMs` splits by another
+ * unit (the hourly span totals use hours).
  */
-export function splitWholeMinutes(range: VolumeRange): { minutes: { from: Date; to: Date } | null; edges: VolumeRange[] } {
+export function splitWholeMinutes(range: VolumeRange, unitMs = MINUTE_MS): { minutes: { from: Date; to: Date } | null; edges: VolumeRange[] } {
   const fromMs = range.from.getTime();
   const toMs = range.to.getTime();
-  let start = Math.ceil(fromMs / MINUTE_MS) * MINUTE_MS;
-  if (range.fromExclusive && start === fromMs) start += MINUTE_MS;
-  const end = Math.floor(toMs / MINUTE_MS) * MINUTE_MS;
-  if (end - start < MINUTE_MS) return { minutes: null, edges: [range] };
+  let start = Math.ceil(fromMs / unitMs) * unitMs;
+  if (range.fromExclusive && start === fromMs) start += unitMs;
+  const end = Math.floor(toMs / unitMs) * unitMs;
+  if (end - start < unitMs) return { minutes: null, edges: [range] };
   const edges: VolumeRange[] = [];
   if (start > fromMs) edges.push({ from: range.from, to: new Date(start), fromExclusive: range.fromExclusive, toExclusive: true });
   if (end < toMs || !range.toExclusive) edges.push({ from: new Date(end), to: range.to, fromExclusive: false, toExclusive: range.toExclusive });
@@ -59,14 +60,15 @@ export type StaleSpan = [number, number];
  * ranges (read as logs) that cover the rest exactly: the partial minutes at
  * the edges and every minute touched by a stale span. Adjacent raw ranges
  * are merged. `aggregate` is empty when no whole minute is left, and `raw`
- * is then the range itself.
+ * is then the range itself. `unitMs` as in splitWholeMinutes.
  */
 export function splitByStaleMinutes(
   range: VolumeRange,
   stale: StaleSpan[],
+  unitMs = MINUTE_MS,
 ): { aggregate: { from: Date; to: Date }[]; raw: VolumeRange[] } {
-  const floorMinute = (ms: number) => Math.floor(ms / MINUTE_MS) * MINUTE_MS;
-  const { minutes, edges } = splitWholeMinutes(range);
+  const floorMinute = (ms: number) => Math.floor(ms / unitMs) * unitMs;
+  const { minutes, edges } = splitWholeMinutes(range, unitMs);
   if (!minutes) return { aggregate: [], raw: [range] };
   const start = minutes.from.getTime();
   const end = minutes.to.getTime();
@@ -74,7 +76,7 @@ export function splitByStaleMinutes(
   const holes = stale
     .map(([lo, hi]) => [
       Math.max(start, Number.isFinite(lo) ? floorMinute(lo) : -Infinity),
-      Math.min(end, Number.isFinite(hi) ? floorMinute(hi) + MINUTE_MS : Infinity),
+      Math.min(end, Number.isFinite(hi) ? floorMinute(hi) + unitMs : Infinity),
     ] as const)
     .filter(([lo, hi]) => lo < hi)
     .sort((x, y) => x[0] - y[0]);

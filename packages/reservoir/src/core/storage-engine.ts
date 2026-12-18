@@ -66,6 +66,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -204,6 +206,10 @@ export abstract class StorageEngine {
   /** Distinct metric sources: values of one resource attribute (1.8) */
   async getMetricSources(_params: MetricSourcesParams): Promise<MetricSourcesResult> {
     throw new NotImplementedError('getMetricSources', this.constructor.name);
+  }
+
+  async getMetricSourceSeries(_params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    throw new NotImplementedError('getMetricSourceSeries', this.constructor.name);
   }
 
   /** Metadata keys of the most recent logs, one nested level (1.6) */

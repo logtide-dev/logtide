@@ -5,6 +5,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { hub } from '@logtide/core';
 import { auditLogService } from '../audit-log/index.js';
+import { pruneMetricSources } from '../metrics/sources/registry.js';
 
 // ============================================================================
 // Types
@@ -303,6 +304,7 @@ export class RetentionService {
     for (const [signal, run] of [
       ['spans', () => reservoir.deleteSpansByTimeRange(range)],
       ['metrics', () => reservoir.deleteMetricsByTimeRange(range)],
+      ['metric sources', () => pruneMetricSources(projectIds, cutoffDate)],
     ] as const) {
       try {
         await run();
@@ -471,6 +473,7 @@ export class RetentionService {
     let maxRetentionError: string | undefined;
     try {
       await reservoir.dropOlderThan(maxCutoff);
+      await pruneMetricSources(null, maxCutoff);
     } catch (err) {
       maxRetentionError = err instanceof Error ? err.message : String(err);
       console.error('[Retention] Max retention drop failed, the next run tries again:', maxRetentionError);

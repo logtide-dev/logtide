@@ -270,8 +270,10 @@ describe('buildSpanFilter', () => {
 });
 
 describe('spanSort', () => {
-  it('defaults to start_time ascending with a span_id tie-break', () => {
-    expect(spanSort({})).toEqual({ start_time: 1, span_id: 1 });
+  it('defaults to time (the start time) ascending with a span_id tie-break', () => {
+    expect(spanSort({})).toEqual({ time: 1, span_id: -1 });
+    // The same index backwards, so ties are reversed too.
+    expect(spanSort({ sortBy: 'start_time', sortOrder: 'desc' })).toEqual({ time: -1, span_id: 1 });
   });
 
   it('sortBy duration maps to duration_ms', () => {
@@ -286,8 +288,8 @@ describe('spanSort', () => {
   });
 
   it('an unknown value falls back to start_time', () => {
-    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ start_time: 1, span_id: 1 });
-    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ start_time: 1, span_id: 1 });
+    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ time: 1, span_id: -1 });
+    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ time: 1, span_id: -1 });
   });
 });
 
@@ -470,7 +472,9 @@ describe('MongoDBEngine span and trace queries', () => {
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const result = await engine.queryTraces({ ...traceBase, sortBy: 'duration', sortOrder: 'asc' });
     expect(calls.find((c) => c.op === 'find')!.col).toBe('traces');
-    expect(calls.find((c) => c.op === 'sort')!.args[0]).toEqual({ duration_ms: 1, trace_id: 1 });
+    // The edge of the page by the index order first, then the page with the tie break; the fake has
+    // fewer rows than the edge read promised, so the page is read again without the edge.
+    expect(calls.filter((c) => c.op === 'sort').map((c) => c.args[0])).toEqual([{ duration_ms: 1 }, { duration_ms: 1, trace_id: 1 }, { duration_ms: 1, trace_id: 1 }]);
     expect(result.traces.map((t) => t.traceId)).toEqual(['t1']);
   });
 
@@ -609,21 +613,16 @@ describe('assembleOperationStats', () => {
 });
 
 describe('MongoDBEngine operation stats wiring', () => {
-  function fakeSpansDb(answers: Document[][], probe: Document | null = null) {
+  function fakeSpansDb(answers: Document[][]) {
     const pipelines: Document[][] = [];
-    const finds: Document[] = [];
     const collection = {
       aggregate: vi.fn((pipeline: Document[]) => {
         pipelines.push(pipeline);
         const rows = answers.shift() ?? [];
         return { toArray: async () => rows };
       }),
-      findOne: vi.fn(async (filter: Document) => {
-        finds.push(filter);
-        return probe;
-      }),
     };
-    return { db: { collection: vi.fn(() => collection) }, pipelines, finds };
+    return { db: { collection: vi.fn(() => collection) }, pipelines };
   }
   const native = { _id: { s: 'web', o: 'page' }, count: 3, errors: 0, sum: 30, weight: 1, p: [10, 10, 10] };
 
@@ -660,11 +659,12 @@ describe('MongoDBEngine operation stats wiring', () => {
   });
 
   it('latency histogram decides the entry mode before the operation filter', async () => {
-    const { db, pipelines, finds } = fakeSpansDb([[{ _id: 0, n: 2 }, { _id: 16, n: 1 }]], null);
+    const { db, pipelines } = fakeSpansDb([[], [{ _id: 0, n: 2 }, { _id: 16, n: 1 }]]);
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const result = await engine.getLatencyHistogram({ ...statsBase, service: 'worker', operation: 'job loop' });
-    expect(finds[0]).toEqual({ project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'worker', kind: { $in: ['SERVER', 'CONSUMER'] } });
-    expect(pipelines[0][0].$match).toMatchObject({ parent_span_id: { $in: [null, ''] }, operation_name: 'job loop' });
+    expect(pipelines[0][0].$match).toEqual({ project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'worker', kind: { $in: ['SERVER', 'CONSUMER'] } });
+    expect(pipelines[0][1]).toEqual({ $limit: 1 });
+    expect(pipelines[1][0].$match).toMatchObject({ parent_span_id: { $in: [null, ''] }, operation_name: 'job loop' });
     expect(result.bounds).toEqual([...LATENCY_HISTOGRAM_BOUNDS_MS]);
     expect(result.counts).toHaveLength(17);
     expect(result.counts[0]).toBe(2);
@@ -682,15 +682,15 @@ describe('spanTimeseriesPipeline', () => {
 
   it('a calendar bucket keeps $dateTrunc and the plain filters', () => {
     const [match, group, sort] = spanTimeseriesPipeline({ ...tsBase, bucket: 'day', serviceName: 'api' });
-    expect(match).toEqual({ $match: { project_id: { $in: [PROJECT] }, start_time: { $gte: FROM, $lte: TO }, service_name: 'api' } });
-    expect(group.$group._id).toEqual({ $dateTrunc: { date: '$start_time', unit: 'day', binSize: 1 } });
+    expect(match).toEqual({ $match: { project_id: { $in: [PROJECT] }, time: { $gte: FROM, $lte: TO }, service_name: 'api' } });
+    expect(group.$group._id).toEqual({ $dateTrunc: { date: '$time', unit: 'day', binSize: 1 } });
     expect(group.$group.p).toEqual({ $percentile: { input: '$duration_ms', p: [0.5, 0.95, 0.99], method: 'approximate' } });
     expect(sort).toEqual({ $sort: { _id: 1 } });
   });
 
   it('bucketSeconds buckets on epoch milliseconds', () => {
     const [, group] = spanTimeseriesPipeline({ ...tsBase, bucketSeconds: 300 });
-    const ms = { $toLong: '$start_time' };
+    const ms = { $toLong: '$time' };
     expect(group.$group._id).toEqual({ $toDate: { $subtract: [ms, { $mod: [ms, 300_000] }] } });
   });
 
@@ -729,7 +729,7 @@ describe('spanTimeseriesPipeline', () => {
   it('groupByService groups and sorts on bucket and service', () => {
     const [, group, sort] = spanTimeseriesPipeline({ ...tsBase, bucket: 'hour', groupByService: true });
     expect(group.$group._id).toEqual({
-      t: { $dateTrunc: { date: '$start_time', unit: 'hour', binSize: 1 } },
+      t: { $dateTrunc: { date: '$time', unit: 'hour', binSize: 1 } },
       s: '$service_name',
     });
     expect(sort).toEqual({ $sort: { '_id.t': 1, '_id.s': 1 } });

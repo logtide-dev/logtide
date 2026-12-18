@@ -29,6 +29,21 @@ import type {
   TraceQueryParams,
 } from '../../core/types.js';
 import { bindJsonKey, compileJsonFilters } from './json-path.js';
+import { TRACE_ROOT_SERVICE_SQL, bucketStartSql, traceTotalsRelation, type TraceTotalsPlan } from './trace-totals.js';
+import {
+  latencyBucketSql,
+  NEGATED_LATENCY_BOUNDS,
+  rankedQuantaSql,
+  ROOT_SPAN_SQL,
+  SAMPLE_WEIGHT_SQL,
+  spanTotalsRelation,
+  TOTALS_MEASURES,
+  totalsBucketSql,
+  type SpanMeasures,
+  type SpanTotalsPlan,
+} from './span-totals.js';
+
+export { SAMPLE_WEIGHT_SQL };
 
 export interface SqlConditions {
   conditions: string[];
@@ -37,9 +52,6 @@ export interface SqlConditions {
 }
 
 const RESOURCE_PREFIX = 'resource.';
-
-/** The sample weight of a span row: how many spans it stands for, 1 when stored without one. */
-export const SAMPLE_WEIGHT_SQL = 'COALESCE(sample_weight, 1)';
 
 const asList = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 
@@ -129,7 +141,7 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
  * errors, sum and average weigh every span; `estimated` tells whether one
  * stands for more than itself.
  */
-function weightedSql(w: string) {
+function weightedSql(w: string): SpanMeasures {
   const count = `SUM(${w})`;
   const sumMs = `SUM(${w} * duration_ms)`;
   return {
@@ -138,6 +150,9 @@ function weightedSql(w: string) {
     sumMs,
     avgMs: `${sumMs} / ${count}`,
     estimated: `MAX(${w}) > 1`,
+    stored: 'COUNT(*)',
+    percentile: (p) => `percentile_cont(${p}) WITHIN GROUP (ORDER BY duration_ms)`,
+    percentiles: 'percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms)',
   };
 }
 
@@ -146,16 +161,55 @@ const ROW_WEIGHTED = weightedSql(SAMPLE_WEIGHT_SQL);
 /** Over the rows of spanGroupSource, which carry the weight as `w`. */
 const GROUP_WEIGHTED = weightedSql('w');
 
+/**
+ * What the reads without percentiles select from: the spans table, or with
+ * `totals` the relation that stands in for it. Both have the columns the
+ * conditions name; `lb` is the latency bucket index. `operations` says whether
+ * the conditions name the operation.
+ */
+function spanRows(schema: string, totals: SpanTotalsPlan | undefined, bind: (value: unknown) => string, operations: boolean) {
+  return totals
+    ? { from: `${spanTotalsRelation(schema, totals, bind, { quanta: false, operations })} t`, m: TOTALS_MEASURES, lb: () => 'lb' }
+    : { from: `${schema}.spans`, m: ROW_WEIGHTED, lb: () => latencyBucketSql(bind([...NEGATED_LATENCY_BOUNDS])) };
+}
+
+/**
+ * The same for reads grouped by `dims` (`as` the column, `sql` its expression
+ * over a span) that need percentiles: the spans matching `conditions`, or with
+ * `totals` their quanta ranked by group. `dim` is what to select and group by.
+ */
+function rankedSpanRows(
+  schema: string,
+  totals: SpanTotalsPlan | undefined,
+  bind: (value: unknown) => string,
+  dims: Array<{ as: string; sql: string }>,
+  conditions: string[],
+) {
+  const where = conditions.join(' AND ');
+  if (!totals) {
+    return { from: `${schema}.spans WHERE ${where}`, m: ROW_WEIGHTED, dims: dims.map((d) => (d.sql === d.as ? d.sql : `${d.sql} AS ${d.as}`)) };
+  }
+  const select = dims.map((d) => `${d.sql} AS ${d.as}`).join(', ');
+  const names = dims.map((d) => d.as);
+  const relation = spanTotalsRelation(schema, totals, bind, { quanta: true, operations: names.includes('operation_name') });
+  const rows = `SELECT ${select}, n, w, e, wd, mw, q FROM ${relation} t WHERE ${where}`;
+  return { from: `(${rankedQuantaSql(rows, names)}) s`, m: TOTALS_MEASURES, dims: names };
+}
+
+/** Start of the bucket of `size` seconds `column` falls in, since the Unix epoch. */
+const bucketSql = (column: string, size: string, totals: SpanTotalsPlan | undefined): string =>
+  totals ? totalsBucketSql(column, size) : `(floor(extract(epoch FROM ${column}) / ${size}) * ${size})::bigint`;
+
 /** Order key expressions of the top groups query (full aggregates: ORDER BY cannot use output aliases in expressions). */
-const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, string> = {
-  count: GROUP_WEIGHTED.count,
-  errorCount: GROUP_WEIGHTED.errors,
-  errorRate: `${GROUP_WEIGHTED.errors} / ${GROUP_WEIGHTED.count}`,
-  avgMs: GROUP_WEIGHTED.avgMs,
-  p50Ms: 'percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)',
-  p95Ms: 'percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)',
-  p99Ms: 'percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms)',
-  sumMs: GROUP_WEIGHTED.sumMs,
+const SPAN_AGGREGATE_ORDER_SQL: Record<SpanAggregateOrderBy, (m: SpanMeasures) => string> = {
+  count: (m) => m.count,
+  errorCount: (m) => m.errors,
+  errorRate: (m) => `${m.errors} / ${m.count}`,
+  avgMs: (m) => m.avgMs,
+  p50Ms: (m) => m.percentile(0.5),
+  p95Ms: (m) => m.percentile(0.95),
+  p99Ms: (m) => m.percentile(0.99),
+  sumMs: (m) => m.sumMs,
 };
 
 /** The JSON column and key of an attribute dimension, routed like the attribute filters. */
@@ -166,14 +220,16 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
   return { column: 'attributes', key: attribute };
 }
 
-
 /**
  * The inner select of the span aggregate: one row per matching span with
  * its group values `g0`, `g1` (scalar text of an attribute, NULL when it has
  * none) plus `time`, `status_code`, `duration_ms` and the sample weight `w`. Attribute keys are bound
- * through bindJsonKey after the span conditions.
+ * through bindJsonKey after the span conditions. With `totals` the rows are
+ * those of spanTotalsRelation instead. `from` is the FROM of the aggregates
+ * over it, kept to the groups of `where`; `percentiles` says whether they
+ * have any.
  */
-function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: string; values: unknown[]; nextIdx: number; dims: string[] } {
+function spanGroupSource(schema: string, params: SpanAggregateScope, totals: SpanTotalsPlan | undefined) {
   const { conditions, values, nextIdx } = buildSpanConditions(params, 1);
   let idx = nextIdx;
   const selects: string[] = [];
@@ -192,12 +248,31 @@ function spanGroupSource(schema: string, params: SpanAggregateScope): { sql: str
     selects.push(`${expr} AS g${i}`);
     dims.push(`g${i}`);
   });
-  const sql =
-    `SELECT ${[...selects, 'time', 'status_code', 'duration_ms', `${SAMPLE_WEIGHT_SQL} AS w`].join(', ')} FROM ${schema}.spans WHERE ${conditions.join(' AND ')}`;
-  return { sql, values, nextIdx: idx, dims };
+  const where = conditions.join(' AND ');
+  const bind = (value: unknown): string => `$${values.push(value)}`;
+  if (!totals) {
+    const sql =
+      `SELECT ${[...selects, 'time', 'status_code', 'duration_ms', `${SAMPLE_WEIGHT_SQL} AS w`].join(', ')} FROM ${schema}.spans WHERE ${where}`;
+    const from = (groups: string, _percentiles: boolean, bucket?: string) => ({
+      from: `(${sql}) s${groups}`,
+      bucket: bucket ?? '',
+    });
+    return { values, bind, dims, m: GROUP_WEIGHTED, from };
+  }
+  const operations =
+    params.operationName !== undefined || params.groupBy.some((d) => 'field' in d && d.field === 'operation');
+  const from = (groups: string, percentiles: boolean, bucket?: string) => {
+    const rows =
+      `SELECT ${[...selects, 'time', 'n', 'w', 'e', 'wd', 'mw', 'q'].join(', ')}` +
+      ` FROM ${spanTotalsRelation(schema, totals, bind, { quanta: percentiles, operations })} t WHERE ${where}`;
+    if (!percentiles) return { from: `(${rows}) s${groups}`, bucket: bucket ?? '' };
+    // The bucket is part of the group the quanta are ranked in, so it is computed below the ranking.
+    if (bucket === undefined) return { from: `(${rankedQuantaSql(rows, dims, groups)}) s`, bucket: '' };
+    const bucketed = `SELECT ${[...dims, `${bucket} AS bucket_s`].join(', ')}, n, w, e, wd, mw, q FROM (${rows}) b${groups}`;
+    return { from: `(${rankedQuantaSql(bucketed, [...dims, 'bucket_s'])}) s`, bucket: 'bucket_s' };
+  };
+  return { values, bind, dims, m: TOTALS_MEASURES, from };
 }
-
-const PERCENTILES_SQL = 'percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p';
 
 /**
  * aggregateSpans as queries over the same bound conditions: `top`, the
@@ -215,33 +290,39 @@ const PERCENTILES_SQL = 'percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (O
 export function spanAggregateSql(
   schema: string,
   params: SpanAggregateScope,
+  totals?: SpanTotalsPlan,
 ): { top: NativeQuery; total: NativeQuery | null; percentilesIncluded: boolean } {
-  const source = spanGroupSource(schema, params);
-  const percentilesIncluded = source.dims.length === 0 || isPercentileOrder(params.orderBy);
-  const values = [...source.values];
-  const bind = (value: unknown): string => `$${values.push(value)}`;
-  const where = params.onlyGroups ? spanGroupsWhere(source.dims, params.onlyGroups, bind) : '';
-  const groupBy = source.dims.length > 0 ? ` GROUP BY ${source.dims.join(', ')}` : '';
-  // Without dimensions the HAVING drops the one row of no span at all.
-  const having = params.minStored !== undefined ? ` HAVING COUNT(*) >= ${bind(params.minStored)}::bigint` : '';
-  const limitIdx = values.length + 1;
+  const percentilesIncluded = params.groupBy.length === 0 || isPercentileOrder(params.orderBy);
+  /** Both queries up to their LIMIT, each with its own parameters. */
+  const build = (select: (m: SpanMeasures, dims: string[]) => string, percentiles: boolean) => {
+    const source = spanGroupSource(schema, params, totals);
+    const { values, bind, dims, m } = source;
+    const where = params.onlyGroups ? spanGroupsWhere(dims, params.onlyGroups, bind) : '';
+    const groupBy = dims.length > 0 ? ` GROUP BY ${dims.join(', ')}` : '';
+    // Without dimensions the HAVING drops the one row of no span at all.
+    const having = params.minStored !== undefined ? ` HAVING ${m.stored} >= ${bind(params.minStored)}::bigint` : '';
+    return { values, dims, m, having, sql: `SELECT ${select(m, dims)} FROM ${source.from(where, percentiles).from}${groupBy}${having}` };
+  };
+  const t = build(
+    (m, dims) =>
+      `${[...dims, ''].join(', ')}${m.count} AS cnt, ${m.errors} AS error_count,` +
+      ` ${m.stored}::bigint AS stored, ${m.estimated} AS estimated,` +
+      ` ${m.avgMs} AS avg_ms, ${m.sumMs} AS sum_ms${percentilesIncluded ? `, ${m.percentiles} AS p` : ''}`,
+    percentilesIncluded,
+  );
   const order = [
-    `${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} ${params.orderDirection === 'asc' ? 'ASC' : 'DESC'}`,
-    ...source.dims.map((d) => `${d} COLLATE "C" ASC NULLS LAST`),
+    `${SPAN_AGGREGATE_ORDER_SQL[params.orderBy](t.m)} ${params.orderDirection === 'asc' ? 'ASC' : 'DESC'}`,
+    ...t.dims.map((d) => `${d} COLLATE "C" ASC NULLS LAST`),
   ].join(', ');
   const top: NativeQuery = {
-    query:
-      `SELECT ${[...source.dims, ''].join(', ')}${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count,` +
-      ` COUNT(*)::bigint AS stored, ${GROUP_WEIGHTED.estimated} AS estimated,` +
-      ` ${GROUP_WEIGHTED.avgMs} AS avg_ms, ${GROUP_WEIGHTED.sumMs} AS sum_ms${percentilesIncluded ? `, ${PERCENTILES_SQL}` : ''}` +
-      ` FROM (${source.sql}) s${where}${groupBy}${having || ' HAVING COUNT(*) > 0'} ORDER BY ${order} LIMIT $${limitIdx}`,
-    parameters: [...values, params.limit],
+    query: `${t.sql}${t.having ? '' : ` HAVING ${t.m.stored} > 0`} ORDER BY ${order} LIMIT $${t.values.length + 1}`,
+    parameters: [...t.values, params.limit],
   };
-  if (source.dims.length === 0) return { top, total: null, percentilesIncluded };
+  if (t.dims.length === 0) return { top, total: null, percentilesIncluded };
+  const c = build(() => '1', false);
   const total: NativeQuery = {
-    query:
-      `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${source.sql}) s${where}${groupBy}${having} LIMIT $${limitIdx}) t`,
-    parameters: [...values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
+    query: `SELECT COUNT(*)::int AS n FROM (${c.sql} LIMIT $${c.values.length + 1}) t`,
+    parameters: [...c.values, SPAN_AGGREGATE_TOTAL_GROUPS_CAP],
   };
   return { top, total, percentilesIncluded };
 }
@@ -259,12 +340,16 @@ function spanGroupsWhere(dims: string[], groups: Array<Array<string | null>>, bi
 }
 
 /** The percentiles (`p`) of the groups `groups` alone, one row per group. */
-export function spanAggregatePercentilesSql(schema: string, params: SpanAggregateScope, groups: Array<Array<string | null>>): NativeQuery {
-  const source = spanGroupSource(schema, params);
-  const values = [...source.values];
-  const where = spanGroupsWhere(source.dims, groups, (value) => `$${values.push(value)}`);
+export function spanAggregatePercentilesSql(
+  schema: string,
+  params: SpanAggregateScope,
+  groups: Array<Array<string | null>>,
+  totals?: SpanTotalsPlan,
+): NativeQuery {
+  const { values, bind, dims, m, from } = spanGroupSource(schema, params, totals);
+  const where = spanGroupsWhere(dims, groups, bind);
   return {
-    query: `SELECT ${source.dims.join(', ')}, ${PERCENTILES_SQL} FROM (${source.sql}) s${where} GROUP BY ${source.dims.join(', ')}`,
+    query: `SELECT ${dims.join(', ')}, ${m.percentiles} AS p FROM ${from(where, true).from} GROUP BY ${dims.join(', ')}`,
     parameters: values,
   };
 }
@@ -278,19 +363,18 @@ export function spanAggregateSeriesSql(
   schema: string,
   params: SpanAggregateScope & { bucketSeconds: number },
   groups: Array<Array<string | null>>,
+  totals?: SpanTotalsPlan,
 ): NativeQuery {
-  const source = spanGroupSource(schema, params);
-  const values = [...source.values];
-  const bind = (value: unknown): string => `$${values.push(value)}`;
-  const where = spanGroupsWhere(source.dims, groups, bind);
+  const { values, bind, dims, m, from } = spanGroupSource(schema, params, totals);
+  const where = spanGroupsWhere(dims, groups, bind);
   const size = bind(params.bucketSeconds);
+  const rows = from(where, true, bucketSql('time', size, totals));
   return {
     query:
-      `SELECT ${[...source.dims, ''].join(', ')}(floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
-      ` ${GROUP_WEIGHTED.count} AS cnt, ${GROUP_WEIGHTED.errors} AS error_count, COUNT(*)::bigint AS stored,` +
-      ` ${GROUP_WEIGHTED.avgMs} AS avg_ms,` +
-      ' percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p' +
-      ` FROM (${source.sql}) s${where} GROUP BY ${[...source.dims, 'bucket_s'].join(', ')} ORDER BY bucket_s ASC`,
+      `SELECT ${[...dims, ''].join(', ')}${rows.bucket} AS bucket_s,` +
+      ` ${m.count} AS cnt, ${m.errors} AS error_count, ${m.stored}::bigint AS stored,` +
+      ` ${m.avgMs} AS avg_ms, ${m.percentiles} AS p` +
+      ` FROM ${rows.from} GROUP BY ${[...dims, 'bucket_s'].join(', ')} ORDER BY bucket_s ASC`,
     parameters: values,
   };
 }
@@ -325,17 +409,18 @@ export function spanSeriesPoints(
  * ordered by time then bucket. Expects normalizeSpanHeatmapParams; every
  * value is bound.
  */
-export function spanHeatmapSql(schema: string, params: SpanFilterParams & { bucketSeconds: number }): NativeQuery {
-  const { conditions, values, nextIdx } = buildSpanConditions(params, 1);
-  const size = `$${nextIdx}`;
-  const bounds = `$${nextIdx + 1}`;
+export function spanHeatmapSql(schema: string, params: SpanFilterParams & { bucketSeconds: number }, totals?: SpanTotalsPlan): NativeQuery {
+  const { conditions, values } = buildSpanConditions(params, 1);
+  const bind = (value: unknown): string => `$${values.push(value)}`;
+  const size = bind(params.bucketSeconds);
+  const { from, m, lb } = spanRows(schema, totals, bind, params.operationName !== undefined);
   return {
     query:
-      `SELECT (floor(extract(epoch FROM time) / ${size}) * ${size})::bigint AS bucket_s,` +
-      ` ${LATENCY_HISTOGRAM_BOUNDS_MS.length} - width_bucket((-duration_ms)::float8, ${bounds}::float8[]) AS idx,` +
-      ` ${ROW_WEIGHTED.count} AS n, ${ROW_WEIGHTED.errors} AS e, ${ROW_WEIGHTED.estimated} AS estimated` +
-      ` FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
-    parameters: [...values, params.bucketSeconds, [...NEGATED_LATENCY_BOUNDS]],
+      `SELECT ${bucketSql('time', size, totals)} AS bucket_s,` +
+      ` ${lb()} AS idx,` +
+      ` ${m.count} AS n, ${m.errors} AS e, ${m.estimated} AS estimated` +
+      ` FROM ${from} WHERE ${conditions.join(' AND ')} GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC`,
+    parameters: values,
   };
 }
 
@@ -410,8 +495,13 @@ function rowGroupValues(row: { [group: `g${number}`]: unknown }, dimCount: numbe
   });
 }
 
-/** spanAggregateSql rows to the contract shape (percentiles are exact; 0 until withSpanPercentiles when the rows have none). */
-export function assembleSpanAggregate(rows: SpanAggregateRow[], totalRows: { n: number | string }[] | null, dimCount: number): SpanAggregateResult {
+/** spanAggregateSql rows to the contract shape (percentiles 0 until withSpanPercentiles when the rows have none). */
+export function assembleSpanAggregate(
+  rows: SpanAggregateRow[],
+  totalRows: { n: number | string }[] | null,
+  dimCount: number,
+  percentiles: SpanAggregateResult['percentiles'] = 'exact',
+): SpanAggregateResult {
   const groups: SpanAggregateGroup[] = rows.map((row) => ({
     values: rowGroupValues(row, dimCount),
     count: Number(row.cnt),
@@ -425,7 +515,7 @@ export function assembleSpanAggregate(rows: SpanAggregateRow[], totalRows: { n: 
     sumMs: Number(row.sum_ms),
   }));
   const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
-  return { groups, totalGroups, percentiles: 'exact', estimated: groups.some((g) => g.estimated) };
+  return { groups, totalGroups, percentiles, estimated: groups.some((g) => g.estimated) };
 }
 
 /** `groups` with the percentiles of the spanAggregatePercentilesSql rows, matched by group values. */
@@ -499,7 +589,7 @@ export function traceSpanMatchSql(
  * normalizeSpanTimeseriesParams; every value is bound, the trunc unit comes
  * from the validated union.
  */
-export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams): NativeQuery {
+export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams, totals?: SpanTotalsPlan): NativeQuery {
   const out: SqlConditions = { conditions: [], values: [], nextIdx: 1 };
   const bind = (value: unknown): string => {
     out.values.push(value);
@@ -513,26 +603,23 @@ export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams):
   if (params.kinds) out.conditions.push(`kind = ANY(${bind(params.kinds)})`);
   pushAttributeFilters(out, params.attributeFilters, '');
 
-  let bucketSelect: string;
+  let bucket: { as: string; sql: string };
   if (params.bucketSeconds !== undefined) {
     const size = bind(params.bucketSeconds);
-    bucketSelect = `(floor(extract(epoch FROM start_time) / ${size}) * ${size})::bigint AS bucket_s`;
+    bucket = { as: 'bucket_s', sql: bucketSql('start_time', size, totals) };
   } else {
-    bucketSelect = `date_trunc('${params.bucket === 'day' ? 'day' : 'hour'}', start_time) AS bucket`;
+    bucket = { as: 'bucket', sql: `date_trunc('${params.bucket === 'day' ? 'day' : 'hour'}', start_time)` };
   }
+  const service = params.groupByService ? [{ as: 'service_name', sql: 'service_name' }] : [];
+  const { from, m, dims } = rankedSpanRows(schema, totals, bind, [bucket, ...service], out.conditions);
   const query =
-    `SELECT ${bucketSelect},${params.groupByService ? ' service_name,' : ''} ${ROW_WEIGHTED.count} AS span_count,` +
-    ` ${ROW_WEIGHTED.errors} AS error_count, ${ROW_WEIGHTED.estimated} AS estimated,` +
-    ' percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50,' +
-    ' percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95,' +
-    ' percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99' +
-    ` FROM ${schema}.spans WHERE ${out.conditions.join(' AND ')}` +
+    `SELECT ${dims.join(', ')}, ${m.count} AS span_count,` +
+    ` ${m.errors} AS error_count, ${m.estimated} AS estimated,` +
+    ` ${m.percentile(0.5)} AS p50, ${m.percentile(0.95)} AS p95, ${m.percentile(0.99)} AS p99` +
+    ` FROM ${from}` +
     (params.groupByService ? ' GROUP BY 1, service_name ORDER BY 1 ASC, service_name COLLATE "C" ASC' : ' GROUP BY 1 ORDER BY 1 ASC');
   return { query, parameters: out.values };
 }
-
-/** Root service of a trace summary: the root span's service, or the trace's own service while the root is unknown. */
-export const TRACE_ROOT_SERVICE_SQL = "COALESCE(NULLIF(root_service_name, ''), service_name)";
 
 /**
  * WHERE conditions of queryTraces and getTraceFacets over `${schema}.traces`
@@ -577,26 +664,59 @@ export function buildTraceConditions(params: TraceQueryParams, startIdx: number,
  * `n` the traces and `e` those with `error` true; ascending. Expects params
  * validated by normalizeTraceVolumeParams; every value is bound.
  */
-export function traceVolumeSql(schema: string, params: TraceVolumeParams): NativeQuery {
-  const { conditions, values, nextIdx } = buildTraceConditions(params, 1, schema);
-  const size = `$${nextIdx}`;
+export function traceVolumeSql(schema: string, params: TraceVolumeParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count, errors } = traceSource(schema, params, totals);
+  const size = `$${values.push(params.bucketSeconds)}`;
+  // In float8: the numeric of extract takes most of the time of this query, and whole seconds are exact in both.
   return {
-    query:
-      `SELECT (floor(extract(epoch FROM start_time) / ${size}) * ${size})::bigint AS bucket_s, COUNT(*)::int AS n,` +
-      ` COUNT(*) FILTER (WHERE error)::int AS e FROM ${schema}.traces WHERE ${conditions.join(' AND ')}` +
-      ' GROUP BY 1 ORDER BY 1 ASC',
-    parameters: [...values, params.bucketSeconds],
+    query: `SELECT ${bucketStartSql('start_time', size)} AS bucket_s, ${count} AS n, ${errors} AS e ${from} GROUP BY 1 ORDER BY 1 ASC`,
+    parameters: values,
   };
 }
 
 /** getTraceStats: one row of totals over the traces matching buildTraceConditions, in one read; NULL average, sum and maximum when none does. */
-export function traceStatsSql(schema: string, params: TraceStatsParams): NativeQuery {
-  const { conditions, values } = buildTraceConditions(params, 1, schema);
+export function traceStatsSql(schema: string, params: TraceStatsParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count, errors, spans, avgMs, maxMs } = traceSource(schema, params, totals);
   return {
-    query:
-      'SELECT COUNT(*)::bigint AS total, (COUNT(*) FILTER (WHERE error))::bigint AS errors, SUM(span_count)::bigint AS spans,' +
-      ` AVG(duration_ms)::float8 AS avg_ms, MAX(duration_ms) AS max_ms FROM ${schema}.traces WHERE ${conditions.join(' AND ')}`,
+    query: `SELECT ${count} AS total, ${errors} AS errors, ${spans} AS spans, ${avgMs} AS avg_ms, ${maxMs} AS max_ms ${from}`,
     parameters: values,
+  };
+}
+
+/** The number of traces matching `params`, as `count`. */
+export function traceCountSql(schema: string, params: TraceQueryParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count } = traceSource(schema, params, totals);
+  return { query: `SELECT ${count} AS count ${from}`, parameters: values };
+}
+
+/**
+ * FROM and WHERE of a read over the traces matching `params`, and its
+ * measures: from the traces, or from the totals of a plan. `operations` when
+ * the read groups by root operation.
+ */
+function traceSource(schema: string, params: TraceQueryParams, totals: TraceTotalsPlan | undefined, operations = false) {
+  const { conditions, values } = buildTraceConditions(params, 1, schema);
+  const where = ` WHERE ${conditions.join(' AND ')}`;
+  if (!totals) {
+    return {
+      from: `FROM ${schema}.traces${where}`,
+      values,
+      count: 'COUNT(*)::bigint',
+      errors: '(COUNT(*) FILTER (WHERE error))::bigint',
+      spans: 'SUM(span_count)::bigint',
+      avgMs: 'AVG(duration_ms)::float8',
+      maxMs: 'MAX(duration_ms)',
+    };
+  }
+  const relation = traceTotalsRelation(schema, totals, (v) => `$${values.push(v)}`, operations || params.operationExact !== undefined);
+  return {
+    from: `FROM ${relation}${where}`,
+    values,
+    count: 'COALESCE(SUM(n), 0)::bigint',
+    errors: 'COALESCE(SUM(n) FILTER (WHERE error), 0)::bigint',
+    spans: 'SUM(spans)::bigint',
+    avgMs: '(SUM(ms) / SUM(n))::float8',
+    maxMs: 'MAX(max_ms)',
   };
 }
 
@@ -609,21 +729,15 @@ export type TraceFacetKind = 'status' | 'services' | 'operations';
  * operation, empty and null values left out, count desc then byte order
  * (`COLLATE "C"`), cut to `limit`.
  */
-export function traceFacetSql(schema: string, params: TraceQueryParams, facet: TraceFacetKind, limit: number): NativeQuery {
-  const { conditions, values, nextIdx } = buildTraceConditions(params, 1, schema);
-  const where = conditions.join(' AND ');
-  if (facet === 'status') {
-    return {
-      query: `SELECT error AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} GROUP BY error`,
-      parameters: values,
-    };
-  }
+export function traceFacetSql(schema: string, params: TraceQueryParams, facet: TraceFacetKind, limit: number, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count } = traceSource(schema, params, totals, facet === 'operations');
+  if (facet === 'status') return { query: `SELECT error AS value, ${count} AS n ${from} GROUP BY error`, parameters: values };
   const expr = facet === 'services' ? TRACE_ROOT_SERVICE_SQL : 'root_operation_name';
   return {
     query:
-      `SELECT ${expr} AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} AND ${expr} <> '' ` +
-      `GROUP BY ${expr} ORDER BY n DESC, ${expr} COLLATE "C" ASC LIMIT $${nextIdx}`,
-    parameters: [...values, limit],
+      `SELECT ${expr} AS value, ${count} AS n ${from} AND ${expr} <> '' ` +
+      `GROUP BY ${expr} ORDER BY n DESC, ${expr} COLLATE "C" ASC LIMIT $${values.push(limit)}`,
+    parameters: values,
   };
 }
 
@@ -656,18 +770,13 @@ interface EntryScope {
   operationExact?: string;
 }
 
-const ROOT_SPAN_SQL = "(parent_span_id IS NULL OR parent_span_id = '')";
-
-/** Latency thresholds for the upper-inclusive buckets, see latencyHistogramSql. */
-const NEGATED_LATENCY_BOUNDS: readonly number[] = Object.freeze([...LATENCY_HISTOGRAM_BOUNDS_MS].reverse().map((b) => -b));
-
 /** The entry kinds of a call: `kinds` when given, else DEFAULT_OPERATION_KINDS. */
 export function entryKinds(kinds: SpanKind[] | 'all' | undefined): SpanKind[] {
   return Array.isArray(kinds) ? [...kinds] : [...DEFAULT_OPERATION_KINDS];
 }
 
 /** Scope plus selection conditions shared by the entry span queries, bound from $1. */
-function entryConditions(p: EntryScope, mode: EntryMode, operation?: string): SqlConditions {
+function entryConditions(p: EntryScope, mode: EntryMode, operation: string | undefined, totals: SpanTotalsPlan | undefined): SqlConditions {
   const out: SqlConditions = { conditions: [], values: [], nextIdx: 1 };
   const bind = (value: unknown): string => {
     out.values.push(value);
@@ -676,15 +785,16 @@ function entryConditions(p: EntryScope, mode: EntryMode, operation?: string): Sq
   out.conditions.push(`project_id = ${bind(p.projectId)}`, `time >= ${bind(p.from)}`, `time <= ${bind(p.to)}`);
   if (p.service !== undefined) out.conditions.push(`service_name = ${bind(p.service)}`);
   if (mode === 'kinds') out.conditions.push(`kind = ANY(${bind(entryKinds(p.kinds))})`);
-  else if (mode === 'root') out.conditions.push(ROOT_SPAN_SQL);
+  else if (mode === 'root') out.conditions.push(totals ? 'root' : ROOT_SPAN_SQL);
   if (operation !== undefined) out.conditions.push(`operation_name = ${bind(operation)}`);
   return out;
 }
 
 /** Whether the scope has one span of the entry kinds (`LIMIT 1` probe). */
-export function entryProbeSql(schema: string, p: EntryScope): NativeQuery {
-  const { conditions, values } = entryConditions(p, 'kinds');
-  return { query: `SELECT 1 FROM ${schema}.spans WHERE ${conditions.join(' AND ')} LIMIT 1`, parameters: values };
+export function entryProbeSql(schema: string, p: EntryScope, totals?: SpanTotalsPlan): NativeQuery {
+  const { conditions, values } = entryConditions(p, 'kinds', undefined, totals);
+  const { from } = spanRows(schema, totals, (value) => `$${values.push(value)}`, false);
+  return { query: `SELECT 1 FROM ${from} WHERE ${conditions.join(' AND ')} LIMIT 1`, parameters: values };
 }
 
 /**
@@ -692,17 +802,20 @@ export function entryProbeSql(schema: string, p: EntryScope): NativeQuery {
  * errors and average, exact `percentile_cont` percentiles of the stored spans, ordered by count desc, then service and
  * operation in byte order (S6), cut to `limit`.
  */
-export function operationStatsSql(schema: string, p: EntryScope & { limit: number }, mode: EntryMode): NativeQuery {
-  const { conditions, values, nextIdx } = entryConditions(p, mode, p.operationExact);
-  values.push(p.limit);
+export function operationStatsSql(schema: string, p: EntryScope & { limit: number }, mode: EntryMode, totals?: SpanTotalsPlan): NativeQuery {
+  const { conditions, values } = entryConditions(p, mode, p.operationExact, totals);
+  const bind = (value: unknown): string => `$${values.push(value)}`;
+  const limit = bind(p.limit);
+  const group = ['service_name', 'operation_name'].map((c) => ({ as: c, sql: c }));
+  const { from, m, dims } = rankedSpanRows(schema, totals, bind, group, conditions);
   const query =
-    `SELECT service_name, operation_name, ${ROW_WEIGHTED.count} AS cnt, ` +
-    `${ROW_WEIGHTED.errors} AS error_count, ${ROW_WEIGHTED.estimated} AS estimated, ` +
-    `${ROW_WEIGHTED.avgMs} AS avg_ms, ` +
-    `percentile_cont(ARRAY[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS p ` +
-    `FROM ${schema}.spans WHERE ${conditions.join(' AND ')} ` +
+    `SELECT ${dims.join(', ')}, ${m.count} AS cnt, ` +
+    `${m.errors} AS error_count, ${m.estimated} AS estimated, ` +
+    `${m.avgMs} AS avg_ms, ` +
+    `${m.percentiles} AS p ` +
+    `FROM ${from} ` +
     `GROUP BY service_name, operation_name ` +
-    `ORDER BY cnt DESC, service_name COLLATE "C" ASC, operation_name COLLATE "C" ASC LIMIT $${nextIdx}`;
+    `ORDER BY cnt DESC, service_name COLLATE "C" ASC, operation_name COLLATE "C" ASC LIMIT ${limit}`;
   return { query, parameters: values };
 }
 
@@ -714,12 +827,17 @@ export function operationStatsSql(schema: string, p: EntryScope & { limit: numbe
  * number of bounds `>= d` is `width_bucket(-d, negated bounds ascending)`,
  * and the index is the bound count minus that.
  */
-export function latencyHistogramSql(schema: string, p: EntryScope & { operation?: string }, mode: EntryMode): NativeQuery {
-  const { conditions, values, nextIdx } = entryConditions(p, mode, p.operation);
-  values.push([...NEGATED_LATENCY_BOUNDS]);
+export function latencyHistogramSql(
+  schema: string,
+  p: EntryScope & { operation?: string },
+  mode: EntryMode,
+  totals?: SpanTotalsPlan,
+): NativeQuery {
+  const { conditions, values } = entryConditions(p, mode, p.operation, totals);
+  const { from, m, lb } = spanRows(schema, totals, (value) => `$${values.push(value)}`, p.operation !== undefined);
   const query =
-    `SELECT ${LATENCY_HISTOGRAM_BOUNDS_MS.length} - width_bucket((-duration_ms)::float8, $${nextIdx}::float8[]) AS idx, ` +
-    `${ROW_WEIGHTED.count} AS n, ${ROW_WEIGHTED.estimated} AS estimated FROM ${schema}.spans WHERE ${conditions.join(' AND ')} GROUP BY 1`;
+    `SELECT ${lb()} AS idx, ` +
+    `${m.count} AS n, ${m.estimated} AS estimated FROM ${from} WHERE ${conditions.join(' AND ')} GROUP BY 1`;
   return { query, parameters: values };
 }
 
@@ -770,15 +888,23 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
  * the range, with the p95 of the stored spans (percentile_cont over the
  * window, not a maximum of per-bucket percentiles).
  */
-export function serviceHealthSql(schema: string, projectId: string, from?: Date, to?: Date): NativeQuery {
+export function serviceHealthSql(schema: string, projectId: string, from?: Date, to?: Date, totals?: SpanTotalsPlan): NativeQuery {
   const values: unknown[] = [projectId];
   const range = optionalRangeSql('time', from, to, values);
+  const rows = rankedSpanRows(
+    schema,
+    totals,
+    (value) => `$${values.push(value)}`,
+    [{ as: 'service_name', sql: 'service_name' }],
+    [`project_id = $1${range}`],
+  );
+  const { m } = rows;
   return {
     query:
-      `SELECT service_name, ${ROW_WEIGHTED.count} AS total_calls, ${ROW_WEIGHTED.errors} AS total_errors,` +
-      ` ${ROW_WEIGHTED.avgMs} AS avg_latency_ms, ${ROW_WEIGHTED.estimated} AS estimated,` +
-      ' percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_latency_ms' +
-      ` FROM ${schema}.spans WHERE project_id = $1${range} GROUP BY service_name`,
+      `SELECT service_name, ${m.count} AS total_calls, ${m.errors} AS total_errors,` +
+      ` ${m.avgMs} AS avg_latency_ms, ${m.estimated} AS estimated,` +
+      ` ${m.percentile(0.95)} AS p95_latency_ms` +
+      ` FROM ${rows.from} GROUP BY service_name`,
     parameters: values,
   };
 }

@@ -51,6 +51,8 @@ import {
   type MetricAttrFilter,
   type MetricAttrRef,
   type MetricSourcesParams,
+  type MetricSourceSeriesParams,
+  type MetricSourceSeriesResult,
   type MetricSourcesResult,
   type CountParams,
   type CountResult,
@@ -1421,6 +1423,22 @@ export class ReferenceEngine {
         co: Object.fromEntries(coKeys.map((key) => [key, [...acc.co.get(key)!].sort(compareByteOrder).slice(0, 20)])),
       }));
     return { sources: rows };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const groups = new Map<string, MetricSourceSeriesResult['series'][number]>();
+    for (const m of this.matchMetrics({ projectId: params.projectId, organizationId: params.organizationId, from: params.from, to: params.to })) {
+      const values = Object.fromEntries(params.keys.map((key) => [key, metricAttrText(m, { scope: 'resource', key }) ?? '']));
+      if (Object.values(values).every((v) => v === '')) continue;
+      const id = JSON.stringify([m.projectId, m.metricName, values]);
+      const g = groups.get(id);
+      if (!g) groups.set(id, { projectId: m.projectId, metricName: m.metricName, values, firstSeen: new Date(m.time), lastSeen: new Date(m.time) });
+      else {
+        if (m.time < g.firstSeen) g.firstSeen = new Date(m.time);
+        if (m.time > g.lastSeen) g.lastSeen = new Date(m.time);
+      }
+    }
+    return { series: [...groups.values()] };
   }
 
   async getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult> {

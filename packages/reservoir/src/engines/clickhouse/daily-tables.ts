@@ -8,6 +8,7 @@
 // (logs) or were rare (spans).
 
 import { DAILY_PARTITION_KEY } from './repartition.js';
+import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION } from './span-totals.js';
 
 export function logsTableDdl(name: string, ifNotExists = false): string {
   return `
@@ -45,16 +46,26 @@ export function logsTableDdl(name: string, ifNotExists = false): string {
 /**
  * Columns added to the spans layout after 1.6.3, as idempotent ALTERs: they
  * bring an older spans table (the live one, or the new table of a move left
- * half-done by an older version) up to spansTableDdl.
+ * half-done by an older version) up to spansTableDdl. `totals` adds the
+ * hourly span totals, removes them (so that the tables of a move match a
+ * layout without them) or leaves them as they are: the live table, from which
+ * an install may have removed them by hand.
  */
-export function spansTableUpgrades(name: string): string[] {
+export function spansTableUpgrades(name: string, totals: 'add' | 'drop' | 'keep' = 'add'): string[] {
   return [
     `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
     `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS sample_weight Float64 DEFAULT 1`,
+    ...(totals === 'add' ? [addSpanTotalsSql(name)] : totals === 'drop' ? [`ALTER TABLE ${name} DROP PROJECTION IF EXISTS ${SPAN_TOTALS_PROJECTION}`] : []),
   ];
 }
 
-export function spansTableDdl(name: string, ifNotExists = false): string {
+/**
+ * `totals` false leaves out the hourly span totals (SPAN_TOTALS=false).
+ * `hashNames` lets ClickHouse shorten file names above 127 bytes: those of the
+ * totals reach 191, and some file systems (eCryptfs) take 143; only a server
+ * older than the setting goes without.
+ */
+export function spansTableDdl(name: string, ifNotExists = false, { totals = true, hashNames = true } = {}): string {
   return `
     CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (
       time DateTime64(3) NOT NULL,
@@ -79,11 +90,12 @@ export function spansTableDdl(name: string, ifNotExists = false): string {
       scope_version Nullable(String) DEFAULT NULL,
       sample_weight Float64 DEFAULT 1,
       INDEX idx_spans_trace_id trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
-      INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01) GRANULARITY 1
+      INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01) GRANULARITY 1${totals ? `,
+      ${SPAN_TOTALS_DDL}` : ''}
     )
     ENGINE = MergeTree()
     PARTITION BY ${DAILY_PARTITION_KEY}
     ORDER BY (project_id, trace_id, time)
-    SETTINGS index_granularity = 8192
+    SETTINGS index_granularity = 8192${hashNames ? ', replace_long_file_name_to_hash = 1' : ''}
   `;
 }

@@ -1201,6 +1201,35 @@ export interface MetricSourcesResult {
   executionTimeMs?: number;
 }
 
+/**
+ * 1.9: the same question without the answers folded together: one row per
+ * project, metric name and combination of values of some resource attributes,
+ * so one read serves every way of listing the sources.
+ */
+export interface MetricSourceSeriesParams {
+  organizationId?: string | string[];
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  /** Resource attributes to split by, e.g. ["host.name", "service.name"]. At least one. */
+  keys: string[];
+}
+
+export interface MetricSourceSeries {
+  projectId: string;
+  metricName: string;
+  /** Text value per requested key, '' when the points have none. Never all empty. */
+  values: Record<string, string>;
+  firstSeen: Date;
+  lastSeen: Date;
+}
+
+export interface MetricSourceSeriesResult {
+  /** In no particular order. */
+  series: MetricSourceSeries[];
+  executionTimeMs?: number;
+}
+
 /** Result of metric label query */
 export interface MetricLabelResult {
   keys?: string[];

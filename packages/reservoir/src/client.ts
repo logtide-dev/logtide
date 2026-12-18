@@ -52,6 +52,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -490,6 +492,11 @@ export class Reservoir implements IReservoir {
   async getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult> {
     this.ensureInitialized();
     return this.engine.getMetricSources(params);
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    this.ensureInitialized();
+    return this.engine.getMetricSourceSeries(params);
   }
 
   /**

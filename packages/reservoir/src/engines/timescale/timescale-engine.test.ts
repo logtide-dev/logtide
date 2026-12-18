@@ -5,20 +5,21 @@ import type { StorageConfig, LogRecord, SpanRecord, TraceRecord } from '../../co
 const mockQuery = vi.fn();
 const mockEnd = vi.fn();
 const mockRelease = vi.fn();
-/** A pooled client whose reads go to mockQuery; the transaction statements of the timed reads go to mockControl. */
+/**
+ * A pooled client whose reads go to mockQuery; the transaction statements of the timed reads go to mockControl,
+ * and so does the upkeep of the span totals (no hour is built here: every read is one of the spans).
+ */
 const mockControl = vi.fn(async (_sql: string, _params?: unknown[]) => ({ rows: [] }));
-const mockConnect = vi.fn(async () => ({
-  query: (sql: string, params?: unknown[]) =>
-    /^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql) ? mockControl(sql, params) : mockQuery(sql, params),
-  release: mockRelease,
-}));
+const mockRoute = (sql: string, ...params: [unknown[]?]) =>
+  /^(BEGIN|COMMIT|ROLLBACK)$|set_config|span_totals_hours|DELETE FROM public\.span_totals /.test(sql) ? mockControl(sql, ...params) : mockQuery(sql, ...params);
+const mockConnect = vi.fn(async () => ({ query: mockRoute, release: mockRelease }));
 
 vi.mock('pg', () => {
   return {
     default: {
       Pool: vi.fn(function () {
         return {
-          query: mockQuery,
+          query: mockRoute,
           end: mockEnd,
           connect: mockConnect,
         };
@@ -1218,7 +1219,7 @@ describe('TimescaleEngine', () => {
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
-      await engine.queryTraces({ projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-02') });
+      await engine.queryTraces({ projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-01T02:00:00Z') });
 
       expect(mockQuery.mock.calls[0][0] as string).not.toContain('EXISTS');
       expect(mockQuery.mock.calls[1][0] as string).toContain('ORDER BY start_time DESC, trace_id ASC');
@@ -1518,7 +1519,7 @@ describe('TimescaleEngine', () => {
   describe('deleteSpansByTimeRange', () => {
     it('deletes spans and the trace summaries that ended in the range', async () => {
       // DELETE spans
-      mockQuery.mockResolvedValueOnce({ rowCount: 5 });
+      mockQuery.mockResolvedValueOnce({ rows: [{ n: '5' }] });
       // DELETE trace summaries
       mockQuery.mockResolvedValueOnce({ rowCount: 1 });
       await engine.connect();
@@ -1544,8 +1545,7 @@ describe('TimescaleEngine', () => {
     });
 
     it('applies service filter when provided', async () => {
-      mockQuery.mockResolvedValueOnce({ rowCount: 2 });
-      mockQuery.mockResolvedValueOnce({ rowCount: 0 });
+      mockQuery.mockResolvedValueOnce({ rows: [{ n: '2' }] });
       await engine.connect();
 
       await engine.deleteSpansByTimeRange({

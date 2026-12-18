@@ -5,7 +5,7 @@
 // freely, so results compare sorted.
 
 import { describe, expect, it } from 'vitest';
-import { metricAttrLabel, type MetricAggregateParams, type MetricAggregationFn, type MetricAttrFilter, type MetricAttrRef, type MetricSourcesParams } from '../../core/types.js';
+import { metricAttrLabel, type MetricAggregateParams, type MetricAggregationFn, type MetricAttrFilter, type MetricAttrRef, type MetricSourceSeriesParams, type MetricSourcesParams } from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
 import { GRID_G1, GRID_G2, METRIC_CPU, METRIC_GRID_LATENCY, METRIC_LATENCY, METRIC_QUEUE, METRIC_REQUESTS, minutes, PROJECT_A, PROJECT_B, PROJECT_C, PROJECT_E, WINDOW } from '../corpus.js';
 
@@ -559,6 +559,36 @@ function describeMetricAttrConformance(ctx: ConformanceContext): void {
         { value: 'host-2', projectIds: [PROJECT_A], lastSeen: at(2), metricCount: 2, pointCount: 2, co: {} },
         { value: 'host-3', projectIds: [PROJECT_A], lastSeen: at(-60), metricCount: 1, pointCount: 1, co: {} },
       ]);
+    });
+
+    it('MT26 source series fold to the same answers', async () => {
+      const series = async (params: Partial<MetricSourceSeriesParams>) =>
+        (await ctx.subject().getMetricSourceSeries({ projectId: BOTH, ...WINDOW, keys: ['host.name', 'service.name'], ...params })).series
+          .map((s) => [s.projectId, s.metricName, s.values['host.name'], s.values['service.name'], new Date(s.firstSeen).getTime(), new Date(s.lastSeen).getTime()] as const)
+          .sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+      const rows = await series({});
+      expect(new Set(rows.map((r) => r.slice(0, 4).join('|'))).size).toBe(rows.length);
+      for (const [key, index] of [['host.name', 2], ['service.name', 3]] as const) {
+        const other = index === 2 ? 3 : 2;
+        const coKey = index === 2 ? 'service.name' : 'host.name';
+        const folded = sorted([...new Set(rows.map((r) => r[index]).filter((v) => v !== ''))]).map((value) => {
+          const own = rows.filter((r) => r[index] === value);
+          return {
+            value,
+            projectIds: sorted([...new Set(own.map((r) => r[0]))]),
+            lastSeen: new Date(Math.max(...own.map((r) => r[5]))).toISOString(),
+            metricCount: new Set(own.map((r) => r[1])).size,
+            co: { [coKey]: sorted([...new Set(own.map((r) => r[other]).filter((v) => v !== ''))]) },
+          };
+        });
+        expect(folded).toEqual((await sources({ key, coKeys: [coKey] })).map(({ pointCount: _points, ...rest }) => rest));
+      }
+      // The window bounds the first and last point, an unknown organization sees nothing.
+      const early = await series({ projectId: PROJECT_A, from: minutes(-120), to: minutes(10) });
+      expect(early.filter((r) => r[2] === 'host-3').map((r) => [r[4], r[5]])).toEqual([[minutes(-60).getTime(), minutes(-60).getTime()]]);
+      expect(await series({ organizationId: '00000000-0000-4000-8000-0000000000ff' })).toEqual([]);
+      // Points with none of the attributes are left out.
+      expect(await series({ keys: ['missing.key'] })).toEqual([]);
     });
 
     it('MT25 co-key values are distinct and sorted', async () => {
