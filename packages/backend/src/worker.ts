@@ -36,6 +36,7 @@ import { reservoir, reservoirReady } from './database/reservoir.js';
 import { db } from './database/connection.js';
 import { runProjectHealthPass } from './modules/project-health/index.js';
 import { runHardwarePass } from './modules/hardware/evaluation.js';
+import { hardDeleteProject, purgeDeletedOrganizations } from './modules/organizations/purge.js';
 import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 import { HARDWARE_EVALUATION_INTERVAL_MS } from '@logtide/shared';
 
@@ -656,9 +657,12 @@ async function syncSigmaRules() {
     try {
       const orgs = await db
         .selectFrom('sigma_rules')
-        .select('organization_id')
+        .innerJoin('organizations', 'organizations.id', 'sigma_rules.organization_id')
+        .select('sigma_rules.organization_id')
         .distinct()
-        .where('sigmahq_path', 'is not', null)
+        .where('sigma_rules.sigmahq_path', 'is not', null)
+        // A deleted organization waits for its purge; nothing is added to it.
+        .where('organizations.deleted_at', 'is', null)
         .execute();
 
       if (orgs.length === 0) {
@@ -769,10 +773,13 @@ async function runProjectHardDeletePurge() {
     try {
       const cutoff = new Date(Date.now() - PROJECT_HARD_DELETE_GRACE_DAYS * 24 * 60 * 60 * 1000);
 
+      // Projects of a deleted organization go with it (organization purge below).
       const projects = await db
         .selectFrom('projects')
-        .select(['id', 'name', 'organization_id'])
-        .where('deleted_at', '<', cutoff)
+        .innerJoin('organizations', 'organizations.id', 'projects.organization_id')
+        .select(['projects.id', 'projects.name', 'projects.organization_id'])
+        .where('projects.deleted_at', '<', cutoff)
+        .where('organizations.deleted_at', 'is', null)
         .execute();
 
       if (projects.length === 0) {
@@ -787,20 +794,17 @@ async function runProjectHardDeletePurge() {
 
       for (const project of projects) {
         try {
-          // Purge reservoir data (logs, spans, metrics) from all storage backends
-          const purgeResult = await reservoir.purgeProject(project.id);
-          console.log(`[Worker] Project purge: reservoir purged ${purgeResult.deleted} records for project ${project.id} (${project.name})`);
-
-          // Hard-delete the projects row; ON DELETE CASCADE handles remaining
-          // relational tables (api_keys, alert_rules, etc.)
-          // tenant-scope-ok: purge worker iterates pre-resolved project IDs from the deleted_at query above; system cron, no per-user scope needed
-          await db.deleteFrom('projects').where('id', '=', project.id).execute();
+          // Reservoir data (logs, spans, metrics) on every storage backend,
+          // the rows no cascade reaches, then the projects row (the cascade
+          // handles the remaining relational tables: api_keys, alert_rules...)
+          const reservoirRecordsDeleted = await hardDeleteProject(project.id);
+          console.log(`[Worker] Project purge: reservoir purged ${reservoirRecordsDeleted} records for project ${project.id} (${project.name})`);
 
           await auditLogService.record({
             action: 'project.hard_delete',
             target: { type: 'project', id: project.id },
             organizationId: project.organization_id,
-            metadata: { name: project.name, reservoirRecordsDeleted: purgeResult.deleted },
+            metadata: { name: project.name, reservoirRecordsDeleted },
           });
 
           succeeded++;
@@ -854,6 +858,50 @@ function scheduleNextProjectPurge() {
 }
 
 scheduleNextProjectPurge();
+
+// ============================================================================
+// Organization Purge Worker (every minute, and at start)
+// A deleted organization is gone for every API at once (deleted_at, see
+// OrganizationsService.removeOrganization); this removes its data on every
+// storage engine, its projects, then its row. It waits a few minutes after the
+// delete so the writes accepted just before (ingestion buffers) land first.
+// Each step deletes what is left, so a run cut short goes on at the next one.
+// ============================================================================
+
+const ORGANIZATION_PURGE_DELAY_MS = 5 * 60 * 1000;
+let isRunningOrganizationPurge = false;
+
+async function runOrganizationPurge() {
+  if (isRunningOrganizationPurge) return;
+  isRunningOrganizationPurge = true;
+  try {
+    await context.runAsSystem('cron:organization-purge', async () => {
+      const startTime = Date.now();
+      const { purged, failed } = await purgeDeletedOrganizations(new Date(Date.now() - ORGANIZATION_PURGE_DELAY_MS));
+      for (const org of purged) {
+        console.log(`[Worker] Organization purge: ${org.organizationId} (${org.name}) removed with ${org.projects} project(s)`);
+      }
+      for (const f of failed) {
+        console.error(`[Worker] Organization purge: failed for ${f.organizationId}, retried next run:`, f.error);
+        if (isInternalLoggingEnabled()) {
+          hub.captureLog('error', 'Organization purge failed', { organizationId: f.organizationId, error: f.error });
+        }
+      }
+      if (purged.length + failed.length > 0 && isInternalLoggingEnabled()) {
+        hub.captureLog('info', 'Organization purge completed', {
+          succeeded: purged.length, failed: failed.length, duration_ms: Date.now() - startTime,
+        });
+      }
+    });
+  } catch (error) {
+    console.error('[Worker] Organization purge failed:', error);
+  } finally {
+    isRunningOrganizationPurge = false;
+  }
+}
+
+runOrganizationPurge();
+setInterval(runOrganizationPurge, 60 * 1000);
 
 // ============================================================================
 // Service Health Monitor Checks (every 30 seconds)

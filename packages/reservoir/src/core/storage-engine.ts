@@ -158,6 +158,14 @@ export abstract class StorageEngine {
   abstract deleteByTimeRange(params: DeleteByTimeRangeParams): Promise<DeleteResult>;
 
   /**
+   * Delete every log, span, trace summary, metric (with its rollups) and
+   * exemplar of a project, whatever their time: ingestion accepts any
+   * timestamp (year 1 from a zero time, year 2150 from a broken clock), so a
+   * purge bounded in time leaves rows behind.
+   */
+  abstract purgeProject(projectId: string): Promise<DeleteResult>;
+
+  /**
    * Drop all logs, spans, traces and metrics older than `cutoff`, for every
    * project: the max-retention pass of the retention job. Engines drop whole
    * storage units where they can (TimescaleDB chunks, ClickHouse partitions),

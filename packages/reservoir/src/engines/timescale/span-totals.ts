@@ -200,7 +200,8 @@ export function markedSpanDeleteSql(s: string, deleteSql: string): string {
  */
 export function dropSpanTotalsSql(
   s: string,
-  scope: { projects: string[]; from: Date; to: Date; services?: string[] },
+  // from '-infinity': every hour up to `to` (a delete with no lower bound).
+  scope: { projects: string[]; from: Date | '-infinity'; to: Date; services?: string[] },
 ): { sql: string; values: unknown[] } {
   const { projects, from, to, services } = scope;
   const hours = "project_id = ANY($1) AND hour > $2::timestamptz - INTERVAL '1 hour' AND hour <= $3";

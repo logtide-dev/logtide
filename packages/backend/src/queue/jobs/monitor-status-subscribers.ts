@@ -62,6 +62,8 @@ export async function processStatusSubscriberNotification(
     ])
     .where('projects.id', '=', data.projectId)
     .where('projects.organization_id', '=', data.organizationId)
+    .where('projects.deleted_at', 'is', null)
+    .where('organizations.deleted_at', 'is', null)
     .executeTakeFirst();
   if (!project || project.status_page_visibility !== 'public') return;
 

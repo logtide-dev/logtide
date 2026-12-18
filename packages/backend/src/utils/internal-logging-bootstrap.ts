@@ -1,6 +1,7 @@
 import { db } from '../database/connection.js';
 import { randomBytes, createHash } from 'crypto';
 import bcrypt from 'bcrypt';
+import { INTERNAL_ORGANIZATION_SLUG } from './slug.js';
 
 /**
  * Bootstrap the internal logging setup
@@ -13,7 +14,7 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
     let organization = await db
       .selectFrom('organizations')
       .selectAll()
-      .where('slug', '=', 'logtide-internal')
+      .where('slug', '=', INTERNAL_ORGANIZATION_SLUG)
       .executeTakeFirst();
 
     if (!organization) {
@@ -72,7 +73,7 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
         .insertInto('organizations')
         .values({
           name: 'LogTide',
-          slug: 'logtide-internal',
+          slug: INTERNAL_ORGANIZATION_SLUG,
           description: 'Internal monitoring and logging',
           owner_id: ownerUser.id,
         })
@@ -124,7 +125,8 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
         .insertInto('projects')
         .values({
           organization_id: organization.id,
-          user_id: organization.owner_id,
+          // Found by its slug, so not deleted and still owned (migration 099).
+          user_id: organization.owner_id as string,
           name: 'Internal Monitoring',
           description: 'Self-monitoring logs for LogTide backend and worker',
           slug: 'internal-monitoring',

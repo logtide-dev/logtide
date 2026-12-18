@@ -127,6 +127,22 @@ describe('MongoDB hourly trace totals', () => {
     expect((await engine.getTraceStats(p)).total).toBeGreaterThan((await tracesOnly.getTraceStats(p)).total);
   });
 
+  it('purgeProject removes the trace summaries and trace totals of the project, of any time, and only those', async () => {
+    await refresh();
+    // After the build: the history of the totals does not go back to year 1.
+    await engine.upsertTraces([trace(A, new Date('0001-01-01T00:00:00Z')), trace(A, new Date('1960-06-01T00:00:00Z'))]);
+    const count = (name: string, p: string) => db().collection(name).countDocuments({ project_id: p });
+    expect(await count('trace_totals', A)).toBeGreaterThan(0);
+    const other = [await count('traces', B), await count('trace_totals', B)];
+
+    await engine.purgeProject(A);
+
+    expect([await count('traces', A), await count('trace_totals', A)]).toEqual([0, 0]);
+    expect([await count('traces', B), await count('trace_totals', B)]).toEqual(other);
+    await refresh();
+    expect(await count('trace_totals', A)).toBe(0);
+  });
+
   it('reads the traces for short ranges, filters without totals, small buckets, and when switched off', async () => {
     await refresh();
     expect(await usesTotals({ ...ALL, to: at(6) })).toBe(0);

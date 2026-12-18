@@ -489,7 +489,8 @@ export class TraceTotals {
    * read from the traces and built again. Rows a build holds make it give up
    * after a short wait, for the same reason.
    */
-  async drop(projects: string[], from: Date, to: Date): Promise<void> {
+  /** `from` '-infinity': every hour up to `to` (a delete with no lower bound). */
+  async drop(projects: string[], from: Date | '-infinity', to: Date): Promise<void> {
     try {
       await this.inTransaction(async (run) => {
         await run("SELECT set_config('lock_timeout', '2s', true)");

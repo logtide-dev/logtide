@@ -17,7 +17,8 @@ export interface InvitationPreview {
   email: string;
   role: OrgRole;
   organizationName: string;
-  inviterName: string;
+  /** null when the inviter has since deleted the account */
+  inviterName: string | null;
   expiresAt: Date;
 }
 

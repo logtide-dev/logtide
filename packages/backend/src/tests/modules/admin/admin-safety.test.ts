@@ -167,9 +167,11 @@ describe('AdminService safety guards', () => {
 
             await service.deleteOrganization(org.id);
 
-            const row = await db.selectFrom('organizations').select('id').where('id', '=', org.id).executeTakeFirst();
-            expect(row).toBeUndefined();
+            // Marked deleted at once; the purge worker removes the row.
+            const row = await db.selectFrom('organizations').select('deleted_at').where('id', '=', org.id).executeTakeFirst();
+            expect(row?.deleted_at).not.toBeNull();
             expect(spy).toHaveBeenCalledWith(key.key_hash);
+            await expect(service.deleteOrganization(org.id)).rejects.toBeInstanceOf(AdminNotFoundError);
         });
     });
 });

@@ -320,6 +320,23 @@ describe('MongoDB hourly span totals', () => {
   // Building
   // --------------------------------------------------------------------------
 
+  it('purgeProject removes the spans, the trace summaries and the totals of the project, of any time, and only those', async () => {
+    await refreshAll();
+    // After the build: the history of the totals does not go back to year 1.
+    await ingest([span(new Date('0001-01-01T00:00:00Z')), span(new Date('1960-06-01T00:00:00Z'))]);
+    const count = (name: string, p: string) => db().collection(name).countDocuments({ project_id: p });
+    expect(await count('span_totals', P1)).toBeGreaterThan(0);
+    const otherSpans = await count('spans', P2);
+    const otherTotals = await count('span_totals', P2);
+
+    await engine.purgeProject(P1);
+
+    expect([await count('spans', P1), await count('traces', P1), await count('span_totals', P1)]).toEqual([0, 0, 0]);
+    expect([await count('spans', P2), await count('span_totals', P2)]).toEqual([otherSpans, otherTotals]);
+    await refreshAll();
+    expect(await count('span_totals', P1)).toBe(0);
+  });
+
   it('reads the totals of a built hour, not its spans', async () => {
     await refreshAll();
     // Behind the engine's back: the totals still have them.

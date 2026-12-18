@@ -32,7 +32,7 @@ export class QuotaEvaluator {
 
   /**
    * Orgs to evaluate: those with at least one non-null quota entitlement row, or
-   * every org when any quota default is finite (organizations has no soft delete).
+   * every org when any quota default is finite. Deleted organizations are left out.
    * Without quota defaults, cost scales with restricted orgs, not total orgs.
    */
   private async restrictedOrgIds(): Promise<string[]> {
@@ -43,13 +43,15 @@ export class QuotaEvaluator {
       (n) => (CAPABILITIES[n] as { defaultLimit: number | null }).defaultLimit !== null
     );
     if (hasFiniteQuotaDefault) {
-      const all = await db.selectFrom('organizations').select('id').execute();
+      const all = await db.selectFrom('organizations').select('id').where('deleted_at', 'is', null).execute();
       return all.map((r) => r.id);
     }
     const rows = await db
       .selectFrom('organization_entitlements')
-      .select('organization_id')
+      .innerJoin('organizations', 'organizations.id', 'organization_entitlements.organization_id')
+      .select('organization_entitlements.organization_id')
       .distinct()
+      .where('organizations.deleted_at', 'is', null)
       .where('capability', 'in', QUOTA_CAPABILITIES)
       .where('limit_value', 'is not', null)
       .execute();

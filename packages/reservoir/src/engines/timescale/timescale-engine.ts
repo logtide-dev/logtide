@@ -317,6 +317,19 @@ const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.
  */
 const WHOLE_DELETE_SQL = "SELECT set_config('enable_bitmapscan', 'off', true)";
 
+/**
+ * Times of a delete as ISO strings: node-postgres sends a Date in local time
+ * rounded to the minute, which moves a time of year 1 (local mean time, an
+ * offset in seconds) and misses the rows at the edge.
+ */
+const isoTime = (v: unknown): unknown => (v instanceof Date ? v.toISOString() : v);
+
+/** The lower bound of the totals of a delete with no `from`: every hour. */
+const NO_LOWER_BOUND = '-infinity';
+
+/** Past the last time a purge can meet (the zod datetime of ingestion has four digit years). */
+const PURGE_END = new Date('9999-12-31T23:59:59.999Z');
+
 /** Every spans column but `events` and `links`: what querySpans reads with omitEventsAndLinks (both are TOASTed JSONB). */
 const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
@@ -904,11 +917,28 @@ export class TimescaleEngine extends StorageEngine {
 
   async deleteByTimeRange(params: DeleteByTimeRangeParams): Promise<DeleteResult> {
     const start = Date.now();
-    const deleted = await this.deleteRange(this.tableName, params.from, params.to, (from, to) => {
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const first = await this.lowerBound(this.tableName, pids, params.from, params.to);
+    if (!first) return { deleted: 0, executionTimeMs: Date.now() - start };
+    const deleted = await this.deleteRange(this.tableName, first, params.to, (from, to) => {
       const native = this.translator.translateDelete({ ...params, from, to });
       return { sql: native.query as string, values: native.parameters ?? [] };
     });
     return { deleted, executionTimeMs: Date.now() - start };
+  }
+
+  /**
+   * The lower bound of a delete: `from`, or without one the first time the
+   * projects have in the table up to `to` (a row of year 1 or 1960 included);
+   * null when there is nothing to delete.
+   */
+  private async lowerBound(table: string, pids: string[], from: Date | undefined, to: Date): Promise<Date | null> {
+    if (from) return from;
+    const { rows } = await this.runQuery(
+      `SELECT MIN(time) AS first FROM ${this.schema}.${table} WHERE project_id = ANY($1) AND time <= $2`,
+      [pids, to.toISOString()],
+    );
+    return rows[0]?.first ? new Date(rows[0].first) : null;
   }
 
   /** deleteTimeRange of one table: `statement` builds `DELETE FROM <table> WHERE ...` for a piece of the range. */
@@ -928,11 +958,12 @@ export class TimescaleEngine extends StorageEngine {
           return this.inTransaction(async (run) => {
             await run(WHOLE_DELETE_SQL);
             if (lifted) await run("SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)");
-            return execute(run, sql, values);
+            return execute(run, sql, values.map(isoTime));
           });
         },
         extent: async (a, b) => {
-          const { sql, values } = statement(a, b);
+          const { sql, values: raw } = statement(a, b);
+          const values = raw.map(isoTime);
           if (!sql.startsWith(prefix)) throw new Error(`Unexpected delete statement for ${table}`);
           const { rows } = await this.runQuery(
             `SELECT COUNT(*) AS n, MIN(time) AS first, MAX(time) AS last FROM ${this.schema}.${table} ${sql.slice(prefix.length)}`,
@@ -945,6 +976,36 @@ export class TimescaleEngine extends StorageEngine {
       from,
       to,
     );
+  }
+
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    const s = this.schema;
+    // Spans with their trace summaries and their span and trace totals, from
+    // the first span there is (year 1 included) to whatever is the last.
+    let deleted = (await this.deleteSpansByTimeRange({ projectId, to: PURGE_END })).deleted;
+    // The other tables between the first and the last time the project
+    // actually has there, so deleteRange cuts the compressed part into pieces
+    // as usual and a row of year 1 or 2150 is not missed. Exemplars before
+    // their metrics.
+    for (const table of [this.tableName, 'metric_exemplars', 'metrics']) {
+      const { rows } = await this.runQuery(
+        `SELECT MIN(time) AS first, MAX(time) AS last FROM ${s}.${table} WHERE project_id = $1`,
+        [projectId],
+      );
+      if (!rows[0]?.first) continue;
+      const first = new Date(rows[0].first);
+      // Milliseconds: one more so the microseconds of the last row are in.
+      const last = new Date(new Date(rows[0].last).getTime() + 1);
+      const n = await this.deleteRange(table, first, last, (a, b) => ({
+        sql: `DELETE FROM ${s}.${table} WHERE project_id = $1 AND time >= $2 AND time <= $3`,
+        values: [projectId, a, b],
+      }));
+      if (table !== 'metric_exemplars') deleted += n;
+    }
+    // Summaries left without spans (a trace whose spans were deleted apart).
+    await this.runQuery(`DELETE FROM ${s}.traces WHERE project_id = $1`, [projectId]);
+    return { deleted, executionTimeMs: Date.now() - start };
   }
 
   async dropOlderThan(cutoff: Date): Promise<DeleteResult> {
@@ -1904,25 +1965,31 @@ export class TimescaleEngine extends StorageEngine {
       sql: `DELETE FROM ${s}.spans WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${services ? ' AND service_name = ANY($4)' : ''}`,
       values: services ? [pids, from, to, services] : [pids, from, to],
     });
+    // Without `from`, the spans from the first one there is (year 1 included),
+    // and the totals and summaries of every hour up to `to`.
+    const first = await this.lowerBound('spans', pids, params.from, params.to);
+    const totalsFrom = params.from ?? NO_LOWER_BOUND;
     const unmarked = await this.writesUnmarked();
-    let deleted: number;
+    let deleted = 0;
     try {
-      deleted = await (unmarked
-        ? this.deleteRange('spans', params.from, params.to, statement)
-        : this.deleteRange('spans', params.from, params.to, statement, async (run, sql, values) => {
-          const { rows } = await run(markedSpanDeleteSql(s, sql), values);
-          return Number(rows[0]?.n ?? 0);
-        }));
+      if (first) {
+        deleted = await (unmarked
+          ? this.deleteRange('spans', first, params.to, statement)
+          : this.deleteRange('spans', first, params.to, statement, async (run, sql, values) => {
+            const { rows } = await run(markedSpanDeleteSql(s, sql), values);
+            return Number(rows[0]?.n ?? 0);
+          }));
+      }
       // Under the lock, so that no build that still saw the spans ends after this.
       await this.inTransaction(async (run) => {
         await run(this.spanTotalsWaitSql);
         await run(lockSpanTotalsSql(s));
-        const totals = dropSpanTotalsSql(s, { projects: pids, from: params.from, to: params.to, services });
+        const totals = dropSpanTotalsSql(s, { projects: pids, from: totalsFrom, to: params.to, services });
         await run(totals.sql, totals.values);
       });
     } catch (err) {
       if (!isMissingSpanTotals(err)) throw err;
-      deleted = await this.deleteRange('spans', params.from, params.to, statement);
+      deleted = first ? await this.deleteRange('spans', first, params.to, statement) : 0;
     }
 
     // Trace summaries ending in the range go with their spans, unless only some
@@ -1931,10 +1998,12 @@ export class TimescaleEngine extends StorageEngine {
     // starts after it ends: the bound on start_time is there for the index.
     if (!services) {
       await this.runQuery(
-        `DELETE FROM ${s}.traces WHERE project_id = ANY($1) AND end_time >= $2 AND end_time <= $3 AND start_time <= $3`,
-        [pids, params.from, params.to],
+        params.from
+          ? `DELETE FROM ${s}.traces WHERE project_id = ANY($1) AND end_time >= $3 AND end_time <= $2 AND start_time <= $2`
+          : `DELETE FROM ${s}.traces WHERE project_id = ANY($1) AND end_time <= $2 AND start_time <= $2`,
+        [pids, params.to.toISOString(), ...(params.from ? [params.from.toISOString()] : [])],
       );
-      await this.traceTotals().drop(pids, params.from, params.to);
+      await this.traceTotals().drop(pids, params.from ?? NO_LOWER_BOUND, params.to);
     }
 
     return { deleted, executionTimeMs: Date.now() - start };
@@ -2765,15 +2834,22 @@ export class TimescaleEngine extends StorageEngine {
 
     // Exemplars first: they carry the project and the time of their metric.
     const ofMetrics = filters.length > 0 ? ` AND metric_id IN (SELECT id FROM ${s}.metrics WHERE ${where})` : '';
-    await this.deleteRange('metric_exemplars', params.from, params.to, (from, to) => ({
-      sql: `DELETE FROM ${s}.metric_exemplars WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${ofMetrics}`,
-      values: [pids, from, to, ...filters],
-    }));
+    // Without a lower bound, each table from the first time it has.
+    const firstExemplar = await this.lowerBound('metric_exemplars', pids, params.from, params.to);
+    if (firstExemplar) {
+      await this.deleteRange('metric_exemplars', firstExemplar, params.to, (from, to) => ({
+        sql: `DELETE FROM ${s}.metric_exemplars WHERE project_id = ANY($1) AND time >= $2 AND time <= $3${ofMetrics}`,
+        values: [pids, from, to, ...filters],
+      }));
+    }
 
-    const deleted = await this.deleteRange('metrics', params.from, params.to, (from, to) => ({
-      sql: `DELETE FROM ${s}.metrics WHERE ${where}`,
-      values: [pids, from, to, ...filters],
-    }));
+    const firstMetric = await this.lowerBound('metrics', pids, params.from, params.to);
+    const deleted = firstMetric
+      ? await this.deleteRange('metrics', firstMetric, params.to, (from, to) => ({
+          sql: `DELETE FROM ${s}.metrics WHERE ${where}`,
+          values: [pids, from, to, ...filters],
+        }))
+      : 0;
 
     return { deleted, executionTimeMs: Date.now() - start };
   }

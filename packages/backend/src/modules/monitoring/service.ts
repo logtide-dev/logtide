@@ -399,6 +399,9 @@ export class MonitorService {
       ])
       .where('organizations.slug', '=', orgSlug)
       .where('projects.slug', '=', projectSlug)
+      // Soft-deleted projects keep their slug, and may share it with an active one.
+      .where('projects.deleted_at', 'is', null)
+      .where('organizations.deleted_at', 'is', null)
       .executeTakeFirst();
     return row ?? null;
   }

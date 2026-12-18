@@ -315,6 +315,14 @@ const TRACE_COLUMNS =
 export const DEFAULT_INSERT_FLUSH_MS = 2_000;
 export const DEFAULT_TRACE_SUMMARY_FLUSH_MS = 10_000;
 
+/**
+ * Partitions (daily YYYYMMDD or monthly YYYYMM ids) of days before 1970. The
+ * min_time and max_time of their parts in system.parts overflow (a 1900 row
+ * reads 2042), so only the id tells their time.
+ */
+const BEFORE_1970_PARTITION =
+  "(match(partition_id, '^[0-9]{8}$') AND toUInt32(partition_id) < 19700101 OR match(partition_id, '^[0-9]{6}$') AND toUInt32(partition_id) < 197001)";
+
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
   private analyticsClient: ClickHouseClient | null = null;
@@ -1324,12 +1332,13 @@ export class ClickHouseEngine extends StorageEngine {
    * daily partitions a retention day rewrites that day only, and a mutation
    * that would change nothing is never queued.
    */
+  /** `from` absent: no lower bound (rows before 1970 included). */
   private async deleteInPartitions(
     table: string,
     where: string,
     params: Record<string, unknown>,
-    from: Date,
-    to: Date,
+    from: Date | null | undefined,
+    to: Date | null,
   ): Promise<void> {
     const run = this.repartitionRunner(this.getClient());
     if (await repartitionPending(run, table)) {
@@ -1337,12 +1346,20 @@ export class ClickHouseEngine extends StorageEngine {
         `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
       );
     }
+    // The times of a part of rows before 1970 overflow (see BEFORE_1970_PARTITION):
+    // without a lower bound those partitions are always candidates.
+    const bounds = [
+      ...(from ? ['max_time >= toDateTime({from:DateTime64(3)})'] : []),
+      ...(to ? ['min_time <= toDateTime({to:DateTime64(3)})'] : []),
+    ];
+    const inRange = bounds.length > 0
+      ? `AND (max_time = toDateTime(0) OR (${bounds.join(' AND ')})${from ? '' : ` OR ${BEFORE_1970_PARTITION}`})`
+      : '';
     const partitions = await run.rows<{ partition_id: string }>(
       `SELECT partition_id FROM system.parts
-       WHERE database = currentDatabase() AND table = {t:String} AND active
-         AND (max_time = toDateTime(0) OR (max_time >= toDateTime({from:DateTime64(3)}) AND min_time <= toDateTime({to:DateTime64(3)})))
+       WHERE database = currentDatabase() AND table = {t:String} AND active ${inRange}
        GROUP BY partition_id ORDER BY partition_id`,
-      { t: table, from: toDateTime64(from), to: toDateTime64(to) },
+      { t: table, ...(from ? { from: toDateTime64(from) } : {}), ...(to ? { to: toDateTime64(to) } : {}) },
     );
     for (const { partition_id: pid } of partitions) {
       if (!/^[A-Za-z0-9_-]+$/.test(pid)) continue;
@@ -2029,14 +2046,15 @@ export class ClickHouseEngine extends StorageEngine {
     await this.spanTotalsOf().unblockDeletes();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
+    // Without `from` no lower bound: the time parameters stop at 1970, rows before it go too.
     const conditions = [
       `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
+      ...(params.from ? [`time >= {p_from:DateTime64(3)}`] : []),
       `time <= {p_to:DateTime64(3)}`,
     ];
     const queryParams: Record<string, unknown> = {
       p_pids: pids,
-      p_from: toDateTime64(params.from),
+      ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
       p_to: toDateTime64(params.to),
     };
 
@@ -2053,6 +2071,31 @@ export class ClickHouseEngine extends StorageEngine {
     // services of the traces are being deleted.
     if (!params.serviceName) await this.traceSummaries().delete({ projectIds: pids, from: params.from, to: params.to });
 
+    return { deleted: 0, executionTimeMs: Date.now() - start };
+  }
+
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    // No time condition: the time parameters stop at 1970 (toDateTime64), and
+    // stored times are saturated to 1900..2299, so a range would miss some.
+    // One mutation per table, not one per partition: an organization purge
+    // runs this for every project in a row, and a table refuses deletes for
+    // everyone past 1,000 unfinished mutations (number_of_mutations_to_throw).
+    const where = 'project_id IN {p_pids:Array(String)}';
+    const params = { p_pids: [projectId] };
+    // A delete queued behind one that keeps failing (a span totals build) would never run.
+    await this.spanTotalsOf().unblockDeletes();
+    const run = this.repartitionRunner(this.getClient());
+    for (const table of [this.tableName, 'spans', 'metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
+      if ((table === this.tableName || table === 'spans') && (await repartitionPending(run, table))) {
+        throw new Error(
+          `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
+        );
+      }
+      await this.runCommand({ query: `ALTER TABLE ${table} DELETE WHERE ${where}`, query_params: params });
+    }
+    // Summaries end before the last time ClickHouse can hold.
+    await this.traceSummaries().delete({ projectIds: [projectId], to: new Date('2299-12-31T23:59:59.999Z') });
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }
 
@@ -2077,6 +2120,20 @@ export class ClickHouseEngine extends StorageEngine {
       );
       for (const { partition_id: pid } of expired) {
         if (!/^[A-Za-z0-9_-]+$/.test(pid)) continue;
+        await this.runCommand({ query: `ALTER TABLE ${table} DROP PARTITION ID '${pid}'` });
+      }
+      // Rows before 1970 (a zero time from a client: year 1 is stored as
+      // 1900) overflow min_time and max_time in system.parts (2042 for 1900),
+      // so the drop above never sees their partitions. Their id still names
+      // the day or month, wholly before any cutoff: drop them by it.
+      const early = await run.rows<{ partition_id: string }>(
+        `SELECT partition_id FROM system.parts
+         WHERE database = currentDatabase() AND table = {t:String} AND active AND ${BEFORE_1970_PARTITION}
+         GROUP BY partition_id`,
+        { t: table },
+      );
+      for (const { partition_id: pid } of early) {
+        if (!/^[0-9]+$/.test(pid)) continue;
         await this.runCommand({ query: `ALTER TABLE ${table} DROP PARTITION ID '${pid}'` });
       }
     }
@@ -2828,14 +2885,12 @@ export class ClickHouseEngine extends StorageEngine {
     const start = Date.now();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
-    const conditions = [
-      `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
-      `time <= {p_to:DateTime64(3)}`,
-    ];
+    // Without `from` no lower bound: the time parameters stop at 1970, rows before it go too.
+    const lower = params.from ? [`time >= {p_from:DateTime64(3)}`] : [];
+    const conditions = [`project_id IN {p_pids:Array(String)}`, ...lower, `time <= {p_to:DateTime64(3)}`];
     const queryParams: Record<string, unknown> = {
       p_pids: pids,
-      p_from: toDateTime64(params.from),
+      ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
       p_to: toDateTime64(params.to),
     };
 
@@ -2857,19 +2912,32 @@ export class ClickHouseEngine extends StorageEngine {
     });
 
     // Also delete exemplars for the same time range / project
-    const exemplarConditions = [
-      `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
-      `time <= {p_to:DateTime64(3)}`,
-    ];
+    const exemplarConditions = [`project_id IN {p_pids:Array(String)}`, ...lower, `time <= {p_to:DateTime64(3)}`];
     await this.runCommand({
       query: `ALTER TABLE metric_exemplars DELETE WHERE ${exemplarConditions.join(' AND ')}`,
       query_params: {
         p_pids: pids,
-        p_from: toDateTime64(params.from),
+        ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
         p_to: toDateTime64(params.to),
       },
     });
+
+    // The rollups are fed by views on insert, so a delete of points leaves
+    // them be. Buckets wholly inside the range go too; the two edge buckets of
+    // a partial range keep their counts (all of them go on a project purge).
+    const rollupConditions = conditions.filter((c) => !c.startsWith('time '));
+    // The end of a bucket by the calendar (addHours / addDays), so a 25-hour
+    // day of a server not on UTC is not cut short.
+    for (const [table, end] of [['metrics_hourly_rollup', 'addHours(bucket, 1)'], ['metrics_daily_rollup', 'addDays(bucket, 1)']] as const) {
+      await this.runCommand({
+        query: `ALTER TABLE ${table} DELETE WHERE ${[
+          ...rollupConditions,
+          ...(params.from ? ['bucket >= {p_from:DateTime64(3)}'] : []),
+          `${end} <= {p_to:DateTime64(3)}`,
+        ].join(' AND ')}`,
+        query_params: queryParams,
+      });
+    }
 
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }

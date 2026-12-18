@@ -500,20 +500,12 @@ export class Reservoir implements IReservoir {
   }
 
   /**
-   * Hard-purge all logs, spans, and metrics for a project.
-   * Implements IReservoir.purgeProject by calling the three time-range delete
-   * methods with the full time span so nothing is left behind.
+   * Hard-purge all logs, spans, trace summaries, metrics and exemplars of a
+   * project, whatever their time (see StorageEngine.purgeProject).
    */
   async purgeProject(projectId: string): Promise<DeleteResult> {
     this.ensureInitialized();
-    const from = new Date(0);
-    const to = new Date('2100-01-01T00:00:00Z');
-    const [logs, spans, metrics] = await Promise.all([
-      this.engine.deleteByTimeRange({ projectId, from, to }),
-      this.engine.deleteSpansByTimeRange({ projectId, from, to }),
-      this.engine.deleteMetricsByTimeRange({ projectId, from, to }),
-    ]);
-    return { deleted: logs.deleted + spans.deleted + metrics.deleted };
+    return this.engine.purgeProject(projectId);
   }
 
   getEngineType(): EngineType {

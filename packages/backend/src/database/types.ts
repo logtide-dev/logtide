@@ -159,9 +159,13 @@ export interface OrganizationsTable {
   name: string;
   slug: string;
   description: string | null;
-  owner_id: string;
+  // null only once the owner deleted the account (migration 099); the
+  // organization is then deleted too and waits for the purge.
+  owner_id: ColumnType<string | null, string, string>;
   retention_days: Generated<number>; // 1-365 days, default 90
   audit_retention_days: number | null;
+  // Set when the organization is deleted; the purge worker removes the row (migration 098).
+  deleted_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -180,7 +184,8 @@ export interface OrganizationInvitationsTable {
   email: string;
   role: OrgRole;
   token: string;
-  invited_by: string;
+  // null once the inviter deleted the account: the invitation stays valid (migration 101).
+  invited_by: ColumnType<string | null, string, string>;
   expires_at: Timestamp;
   accepted_at: Timestamp | null;
   created_at: Generated<Timestamp>;
@@ -191,7 +196,8 @@ export type StatusPageVisibility = 'disabled' | 'public' | 'password' | 'members
 export interface ProjectsTable {
   id: Generated<string>;
   organization_id: string;
-  user_id: string; // Keep for tracking who created the project
+  // Who created the project; null once that account is deleted (migration 099).
+  user_id: ColumnType<string | null, string, string>;
   name: string;
   slug: string;
   description: string | null;
@@ -743,7 +749,8 @@ export interface IncidentAlertsTable {
 export interface IncidentCommentsTable {
   id: Generated<string>;
   incident_id: string;
-  user_id: string;
+  // null once the author deleted the account (migration 101).
+  user_id: ColumnType<string | null, string, string>;
   comment: string;
   edited: Generated<boolean>;
   edited_at: Timestamp | null;

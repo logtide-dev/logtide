@@ -79,48 +79,20 @@ describe('Reservoir', () => {
       await expect(reservoir.purgeProject('p1')).rejects.toThrow('Reservoir not initialized');
     });
 
-    it('delegates to all three engine delete methods and sums deleted counts', async () => {
+    it('delegates to the engine purge, which has no time bounds', async () => {
       const reservoir = new Reservoir('timescale', config);
       const r = reservoir as any;
       r.initialized = true;
       r.engine = {
-        deleteByTimeRange: vi.fn().mockResolvedValue({ deleted: 5 }),
-        deleteSpansByTimeRange: vi.fn().mockResolvedValue({ deleted: 3 }),
-        deleteMetricsByTimeRange: vi.fn().mockResolvedValue({ deleted: 2 }),
+        purgeProject: vi.fn().mockResolvedValue({ deleted: 10 }),
+        deleteByTimeRange: vi.fn(),
       };
 
       const result = await reservoir.purgeProject('test-project-id');
 
       expect(result.deleted).toBe(10);
-      expect(r.engine.deleteByTimeRange).toHaveBeenCalledWith({
-        projectId: 'test-project-id',
-        from: new Date(0),
-        to: new Date('2100-01-01T00:00:00Z'),
-      });
-      expect(r.engine.deleteSpansByTimeRange).toHaveBeenCalledWith({
-        projectId: 'test-project-id',
-        from: new Date(0),
-        to: new Date('2100-01-01T00:00:00Z'),
-      });
-      expect(r.engine.deleteMetricsByTimeRange).toHaveBeenCalledWith({
-        projectId: 'test-project-id',
-        from: new Date(0),
-        to: new Date('2100-01-01T00:00:00Z'),
-      });
-    });
-
-    it('returns zero deleted when engine returns empty counts', async () => {
-      const reservoir = new Reservoir('timescale', config);
-      const r = reservoir as any;
-      r.initialized = true;
-      r.engine = {
-        deleteByTimeRange: vi.fn().mockResolvedValue({ deleted: 0 }),
-        deleteSpansByTimeRange: vi.fn().mockResolvedValue({ deleted: 0 }),
-        deleteMetricsByTimeRange: vi.fn().mockResolvedValue({ deleted: 0 }),
-      };
-
-      const result = await reservoir.purgeProject('empty-project');
-      expect(result.deleted).toBe(0);
+      expect(r.engine.purgeProject).toHaveBeenCalledWith('test-project-id');
+      expect(r.engine.deleteByTimeRange).not.toHaveBeenCalled();
     });
   });
 });

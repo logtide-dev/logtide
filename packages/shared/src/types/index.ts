@@ -92,7 +92,8 @@ export interface OrganizationInvitation {
   organizationId: string;
   email: string;
   role: OrgRole;
-  invitedBy: string;
+  /** null once the inviter deleted the account; the invitation stays valid. */
+  invitedBy: string | null;
   expiresAt: Date;
   acceptedAt?: Date;
   createdAt: Date;
@@ -102,8 +103,9 @@ export interface PendingInvitation {
   id: string;
   email: string;
   role: OrgRole;
-  invitedBy: string;
-  inviterName: string;
+  /** null once the inviter deleted the account; the invitation stays valid. */
+  invitedBy: string | null;
+  inviterName: string | null;
   expiresAt: Date;
   createdAt: Date;
 }

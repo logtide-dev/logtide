@@ -327,6 +327,11 @@ function ctxOpts(): { comment?: string } {
   return c ? { comment: c } : {};
 }
 
+/** Time condition of a delete: without `from` no lower bound (rows of year 1 or 1960 included). */
+function inRange(from: Date | undefined, to: Date): Document {
+  return from ? { $gte: from, $lte: to } : { $lte: to };
+}
+
 export class MongoDBEngine extends StorageEngine {
   private mongoClient: MongoClient | null = null;
   private ownsClient: boolean;
@@ -972,15 +977,64 @@ export class MongoDBEngine extends StorageEngine {
     const native = this.translator.translateDelete(params);
     const filter = native.query as Document;
     const projects = [...new Set(Array.isArray(params.projectId) ? params.projectId : [params.projectId])];
-    const token = await this.logVolume().beforeDelete(projects, params.from, params.to);
+    // Without a lower bound the log volume marks start at the first log there
+    // is (a log of year 1 or 1960 included), not at some fixed date.
+    let from = params.from;
+    if (!from) {
+      const [first] = await col
+        .aggregate([{ $match: filter }, { $group: { _id: null, first: { $min: '$time' } } }], { ...ctxOpts() })
+        .toArray();
+      if (!first?.first) return { deleted: 0, executionTimeMs: Date.now() - start };
+      from = new Date(first.first);
+    }
+    const token = await this.logVolume().beforeDelete(projects, from, params.to);
     try {
       const result = await col.deleteMany(filter, { ...ctxOpts() });
       return { deleted: result.deletedCount, executionTimeMs: Date.now() - start };
     } finally {
-      await this.logVolume().afterDelete(projects, params.from, params.to, token).catch((err) => {
+      await this.logVolume().afterDelete(projects, from, params.to, token).catch((err) => {
         console.warn('[MongoDB] log volume after-delete check failed; the pending mark expires and is rebuilt:', err);
       });
     }
+  }
+
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    const db = this.getDb();
+    let deleted = 0;
+    // Logs through deleteByTimeRange, between the first and the last time the
+    // project has, so the log volume counts follow; the rest whatever the time.
+    const [extent] = await this.logsCol()
+      .aggregate([{ $match: { project_id: projectId } }, { $group: { _id: null, first: { $min: '$time' }, last: { $max: '$time' } } }], { ...ctxOpts() })
+      .toArray();
+    if (extent?.first) {
+      const to = new Date(new Date(extent.last).getTime() + 1); // `to` is exclusive there
+      deleted += (await this.deleteByTimeRange({ projectId, from: new Date(extent.first), to })).deleted;
+    }
+    // Spans and trace summaries through deleteSpansByTimeRange, from the first
+    // time there is (BEGINNING) to the last one, so the span and trace totals
+    // of their hours go with them.
+    const latest = async (col: Collection<Document>, field: string): Promise<number> => {
+      const [row] = await col
+        .aggregate([{ $match: { project_id: projectId } }, { $group: { _id: null, last: { $max: `$${field}` } } }], { ...ctxOpts() })
+        .toArray();
+      return row?.last ? new Date(row.last).getTime() : Number.NEGATIVE_INFINITY;
+    };
+    const last = Math.max(await latest(this.spansCol(), 'time'), await latest(this.tracesCol(), 'end_time'));
+    // Up to the end of the hour of the last one, so that every hour is deleted
+    // whole and its totals go at once (a partial hour is only marked for a rebuild).
+    const HOUR_MS = 3_600_000;
+    if (Number.isFinite(last)) {
+      const to = new Date(Math.floor(last / HOUR_MS) * HOUR_MS + HOUR_MS - 1);
+      deleted += (await this.deleteSpansByTimeRange({ projectId, to })).deleted;
+    }
+    for (const name of ['metric_exemplars', 'metrics']) {
+      const n = (await db.collection(name).deleteMany({ project_id: projectId }, { ...ctxOpts() })).deletedCount;
+      if (name !== 'metric_exemplars') deleted += n;
+    }
+    // Summaries left without spans (a trace whose spans were deleted apart).
+    await this.tracesCol().deleteMany({ project_id: projectId }, { ...ctxOpts() });
+    return { deleted, executionTimeMs: Date.now() - start };
   }
 
   async dropOlderThan(cutoff: Date): Promise<DeleteResult> {
@@ -990,7 +1044,8 @@ export class MongoDBEngine extends StorageEngine {
     // Logs go through deleteByTimeRange so the log volume rollup stays exact.
     const projects = (await this.logsCol().distinct('project_id', { time: { $lt: cutoff } }, { ...ctxOpts() })) as string[];
     if (projects.length > 0) {
-      deleted += (await this.deleteByTimeRange({ projectId: projects, from: new Date(0), to: cutoff })).deleted;
+      // No lower bound: logs before 1970 (a zero time) expire too.
+      deleted += (await this.deleteByTimeRange({ projectId: projects, to: cutoff })).deleted;
     }
     deleted += await this.deleteSpans(null, BEGINNING, new Date(cutoff.getTime() - 1));
     for (const name of ['metrics', 'metric_exemplars']) {
@@ -1562,7 +1617,7 @@ export class MongoDBEngine extends StorageEngine {
     const services = params.serviceName ? [params.serviceName].flat() : undefined;
     // From 1970 on means everything: the few spans with an older time go too,
     // or a purged project would leave them, and their names, behind.
-    const from = params.from.getTime() <= 0 ? BEGINNING : params.from;
+    const from = !params.from || params.from.getTime() <= 0 ? BEGINNING : params.from;
     const deleted = await this.deleteSpans([...new Set(pids)], from, params.to, services);
     // Trace summaries ending in the range go with their spans, unless only some
     // services of the traces are being deleted.
@@ -2232,7 +2287,7 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter: Document = {
       project_id: { $in: pids },
-      time: { $gte: params.from, $lte: params.to },
+      time: inRange(params.from, params.to),
     };
 
     if (params.metricName) {
@@ -2259,7 +2314,7 @@ export class MongoDBEngine extends StorageEngine {
     } else {
       exemplarFilter = {
         project_id: { $in: pids },
-        time: { $gte: params.from, $lte: params.to },
+        time: inRange(params.from, params.to),
       };
     }
 

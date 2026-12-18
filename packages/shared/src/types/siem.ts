@@ -117,13 +117,14 @@ export interface IncidentFilters {
 export interface IncidentComment {
   id: string;
   incidentId: string;
-  userId: string;
+  /** null once the author deleted the account: the comment stays with the incident. */
+  userId: string | null;
   comment: string;
   edited: boolean;
   editedAt: Date | string | null;
   createdAt: Date | string;
-  userName?: string;
-  userEmail?: string;
+  userName?: string | null;
+  userEmail?: string | null;
 }
 
 export interface CreateIncidentCommentInput {

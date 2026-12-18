@@ -193,6 +193,7 @@ export class DigestGeneratorService {
         .selectFrom('organizations')
         .select(['name'])
         .where('id', '=', organizationId)
+        .where('deleted_at', 'is', null)
         .executeTakeFirst();
 
       if (!organization) {

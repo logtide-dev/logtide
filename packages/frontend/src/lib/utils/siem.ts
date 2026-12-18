@@ -174,7 +174,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
     ${comments.map((c) => `
     <div class="comment">
       <div class="comment-header">
-        <span class="comment-author">${escapeHtml(c.userName || 'Unknown')}</span>
+        <span class="comment-author">${escapeHtml(c.userName || (c.userId === null ? 'Deleted user' : 'Unknown'))}</span>
         <span class="comment-time">${formatShortDate(c.createdAt as string)}</span>
       </div>
       <div class="comment-text">${escapeHtml(c.comment)}</div>
