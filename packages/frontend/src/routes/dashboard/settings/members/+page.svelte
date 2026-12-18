@@ -486,7 +486,7 @@
                     </Badge>
                   </TableCell>
                   <TableCell class="text-sm text-muted-foreground">
-                    {invitation.inviterName}
+                    {invitation.inviterName ?? 'Deleted user'}
                   </TableCell>
                   <TableCell>
                     <div class="flex items-center gap-1 text-sm text-muted-foreground">

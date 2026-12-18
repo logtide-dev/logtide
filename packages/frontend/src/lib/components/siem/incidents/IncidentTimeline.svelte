@@ -53,7 +53,8 @@
 
 	function authorOf(c: IncidentComment): { name: string; email?: string } {
 		const member = members.find((m) => m.user.id === c.userId);
-		const name = c.userName || member?.user.name || c.userEmail || 'Unknown user';
+		// No user id: the author deleted the account, the comment stayed.
+		const name = c.userName || member?.user.name || c.userEmail || (c.userId === null ? 'Deleted user' : 'Unknown user');
 		return { name, email: c.userEmail || member?.user.email };
 	}
 

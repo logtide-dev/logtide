@@ -357,7 +357,8 @@ export class IncidentsService {
     const rows = await this.db
       .selectFrom('incident_comments')
       .innerJoin('incidents', 'incidents.id', 'incident_comments.incident_id')
-      .innerJoin('users', 'users.id', 'incident_comments.user_id')
+      // Left: the comment of a deleted account stays, without an author.
+      .leftJoin('users', 'users.id', 'incident_comments.user_id')
       .select([
         'incident_comments.id',
         'incident_comments.incident_id',

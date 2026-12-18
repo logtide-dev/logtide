@@ -1,7 +1,8 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
+import type { Database } from '../../database/types.js';
 import { auditLogService } from '../audit-log/service.js';
 import {
   dropOrganizationCaches,
@@ -446,23 +447,44 @@ export class UsersService {
     // remove them. Memberships elsewhere, personal access tokens, identities
     // and pending tokens go with the row (cascade); projects created in
     // organizations of others stay (creator set to null, migration 099).
-    const { orgs, sessions } = await db.transaction().execute(async (trx) => {
-      const owned = await trx
-        .selectFrom('organizations')
-        .select('id')
-        .where('owner_id', '=', userId)
-        .where('deleted_at', 'is', null)
-        .forUpdate()
-        .execute();
-      const orgs: DeletedOrganization[] = [];
-      for (const { id } of owned) {
-        const removed = await markOrganizationDeleted(trx, id);
-        if (removed) orgs.push(removed);
-      }
-      const sessions = await trx.deleteFrom('sessions').where('user_id', '=', userId).returning('token').execute();
-      await trx.deleteFrom('users').where('id', '=', userId).execute();
-      return { orgs, sessions };
-    });
+    // The self-monitoring organization is the instance's, not the user's: it
+    // passes to another administrator instead (none: it stays without owner),
+    // so internal logging goes on.
+    const run = () =>
+      db.transaction().execute(async (trx) => {
+        const owned = await trx
+          .selectFrom('organizations')
+          .select(['id', 'slug'])
+          .where('owner_id', '=', userId)
+          .where('deleted_at', 'is', null)
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        const orgs: DeletedOrganization[] = [];
+        for (const { id, slug } of owned) {
+          if (slug === INTERNAL_ORGANIZATION_SLUG) {
+            await handOverInternalOrganization(trx, id, userId);
+            continue;
+          }
+          const removed = await markOrganizationDeleted(trx, id);
+          if (removed) orgs.push(removed);
+        }
+        const sessions = await trx.deleteFrom('sessions').where('user_id', '=', userId).returning('token').execute();
+        await trx.deleteFrom('users').where('id', '=', userId).execute();
+        return { orgs, sessions };
+      });
+
+    // A writer adding rows to two of the user's organizations takes their
+    // locks in its own order and can deadlock with the delete: PostgreSQL then
+    // cancels one of them. Once more, then the error.
+    let result: Awaited<ReturnType<typeof run>>;
+    try {
+      result = await run();
+    } catch (err) {
+      if ((err as { code?: string }).code !== '40P01') throw err;
+      result = await run();
+    }
+    const { orgs, sessions } = result;
 
     // Cached sessions would stay valid until their TTL.
     for (const s of sessions) await CacheManager.invalidateSession(s.token);
@@ -491,3 +513,29 @@ export class UsersService {
 }
 
 export const usersService = new UsersService();
+
+/** Slug of the organization of the instance's own logs (utils/internal-logging-bootstrap.ts). */
+const INTERNAL_ORGANIZATION_SLUG = 'logtide-internal';
+
+/**
+ * Gives the self-monitoring organization to the first other administrator
+ * (owner and member), so an account delete does not stop internal logging.
+ * Without one it keeps no owner and no member, and goes on logging.
+ */
+async function handOverInternalOrganization(trx: Transaction<Database>, organizationId: string, leavingUserId: string): Promise<void> {
+  const admin = await trx
+    .selectFrom('users')
+    .select('id')
+    .where('is_admin', '=', true)
+    .where('disabled', '=', false)
+    .where('id', '!=', leavingUserId)
+    .orderBy('created_at', 'asc')
+    .executeTakeFirst();
+  if (!admin) return;
+  await trx.updateTable('organizations').set({ owner_id: admin.id, updated_at: new Date() }).where('id', '=', organizationId).execute();
+  await trx
+    .insertInto('organization_members')
+    .values({ organization_id: organizationId, user_id: admin.id, role: 'owner' })
+    .onConflict((oc) => oc.columns(['organization_id', 'user_id']).doUpdateSet({ role: 'owner' }))
+    .execute();
+}

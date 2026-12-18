@@ -83,13 +83,15 @@ export class OrganizationsService {
     }
   }
 
-  /** Count organizations a user owns (organization_members role 'owner'). */
+  /** Count organizations a user owns (owner_id), deleted ones waiting for the purge included. */
   async countOwnedOrganizations(userId: string): Promise<number> {
+    // By owner, deleted ones included until the purge removes them: a delete
+    // frees its slot only once its data is gone, so delete and create again
+    // cannot go past the limit.
     const row = await db
-      .selectFrom('organization_members')
+      .selectFrom('organizations')
       .select((eb) => eb.fn.countAll().as('count'))
-      .where('user_id', '=', userId)
-      .where('role', '=', 'owner')
+      .where('owner_id', '=', userId)
       .executeTakeFirst();
     return Number(row?.count ?? 0);
   }

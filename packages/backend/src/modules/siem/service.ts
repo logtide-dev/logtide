@@ -521,7 +521,8 @@ export class SiemService {
   ): Promise<IncidentComment[]> {
     const results = await this.db
       .selectFrom('incident_comments')
-      .innerJoin('users', 'users.id', 'incident_comments.user_id')
+      // Left: the comment of a deleted account stays, without an author.
+      .leftJoin('users', 'users.id', 'incident_comments.user_id')
       .select([
         'incident_comments.id',
         'incident_comments.incident_id',

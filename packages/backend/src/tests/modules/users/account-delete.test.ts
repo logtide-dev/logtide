@@ -9,6 +9,8 @@ import { OrganizationsService } from '../../../modules/organizations/service.js'
 import { purgeOrganization } from '../../../modules/organizations/purge.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { createTestProject, createTestUser } from '../../helpers/factories.js';
+import { incidentsService } from '../../../modules/incidents/service.js';
+import { invitationsService } from '../../../modules/invitations/service.js';
 import { createTestSession } from '../../helpers/auth.js';
 import {
     SOON,
@@ -176,6 +178,78 @@ describe('account delete (TimescaleDB)', () => {
         const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expectAllZero(await rowsOf(a.owned));
+    });
+});
+
+describe('account delete keeps what belongs to others (TimescaleDB)', () => {
+    it('comments, status changes and invitations in organizations of others stay, without their author', async () => {
+        const a = await seedAccount('records');
+        const incident = await sql<{ id: string }>`
+            INSERT INTO incidents (organization_id, title, severity) VALUES (${a.shared.org.id}, 'breach', 'high') RETURNING id
+        `.execute(db);
+        const incidentId = incident.rows[0].id;
+        await sql`INSERT INTO incident_comments (incident_id, user_id, comment) VALUES (${incidentId}, ${a.user.id}, 'looking')`.execute(db);
+        await sql`INSERT INTO incident_history (incident_id, user_id, action) VALUES (${incidentId}, ${a.user.id}, 'status_changed')`.execute(db);
+        const token = uid();
+        await db
+            .insertInto('organization_invitations')
+            .values({ organization_id: a.shared.org.id, email: `new-${uid()}@example.com`, token, invited_by: a.user.id, expires_at: SOON(), role: 'member' } as any)
+            .execute();
+
+        await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
+
+        const comments = await incidentsService.listComments(incidentId, a.shared.org.id);
+        expect(comments?.map((c) => ({ comment: c.comment, userId: c.userId, userName: c.userName ?? null }))).toEqual([
+            { comment: 'looking', userId: null, userName: null },
+        ]);
+        expect(await count(sql`SELECT count(*)::int AS n FROM incident_history WHERE incident_id = ${incidentId} AND user_id IS NULL`)).toBe(1);
+
+        const invitation = await invitationsService.getInvitationByToken(token);
+        expect(invitation?.invitation.invitedBy).toBeNull();
+        expect(invitation?.inviterName).toBeNull();
+        const pending = await invitationsService.getPendingInvitations(a.shared.org.id, a.shared.owner.id);
+        // Next to the one the owner sent when the organization was seeded.
+        expect(pending).toHaveLength(2);
+        expect(pending.filter((p) => p.invitedBy === null).map((p) => p.inviterName)).toEqual([null]);
+    });
+
+    it('the self-monitoring organization passes to another administrator', async () => {
+        const a = await seedAccount('internal');
+        const other = await createTestUser({ email: `admin-${uid()}@example.com` });
+        await db.updateTable('users').set({ is_admin: true }).where('id', 'in', [a.user.id, other.id]).execute();
+        await db.updateTable('organizations').set({ slug: 'logtide-internal' }).where('id', '=', a.owned.org.id).execute();
+
+        await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
+
+        const org = await db.selectFrom('organizations').select(['deleted_at', 'owner_id']).where('id', '=', a.owned.org.id).executeTakeFirstOrThrow();
+        expect(org).toEqual({ deleted_at: null, owner_id: other.id });
+        expect(await orgService.getMemberRole(a.owned.org.id, other.id)).toBe('owner');
+        // Its projects, keys and data keep working for the instance's own logs.
+        expect(await count(sql`SELECT count(*)::int AS n FROM projects WHERE organization_id = ${a.owned.org.id} AND deleted_at IS NULL`)).toBe(2);
+        expect(await count(sql`SELECT count(*)::int AS n FROM api_keys k JOIN projects p ON p.id = k.project_id WHERE p.organization_id = ${a.owned.org.id}`)).toBe(1);
+    });
+
+    it('a writer locking two organizations of the user in the other order does not make the delete fail', async () => {
+        const a = await seedAccount('deadlock');
+        const second = await seedOrganization('deadlock-second');
+        await db.updateTable('organizations').set({ owner_id: a.user.id }).where('id', '=', second.org.id).execute();
+        const [first, last] = [a.owned.org.id, second.org.id].sort();
+        const one = await createTestUser({ email: `w1-${uid()}@example.com` });
+        const two = await createTestUser({ email: `w2-${uid()}@example.com` });
+
+        let deleting: Promise<void> | undefined;
+        await db.transaction().execute(async (trx) => {
+            // Holds the organization the delete locks last...
+            await trx.insertInto('organization_members').values({ organization_id: last, user_id: one.id, role: 'member' }).execute();
+            deleting = usersService.deleteUser(a.user.id, a.user.plainPassword as string);
+            await new Promise((r) => setTimeout(r, 500));
+            // ...then wants the one the delete already holds: a deadlock, one side is cancelled.
+            await trx.insertInto('organization_members').values({ organization_id: first, user_id: two.id, role: 'member' }).execute().catch(() => undefined);
+        }).catch(() => undefined);
+
+        await expect(deleting).resolves.toBeUndefined();
+        expect(await usersService.getUserById(a.user.id)).toBeNull();
+        expect(await count(sql`SELECT count(*)::int AS n FROM organizations WHERE id IN (${first}, ${last}) AND deleted_at IS NOT NULL`)).toBe(2);
     });
 });
 

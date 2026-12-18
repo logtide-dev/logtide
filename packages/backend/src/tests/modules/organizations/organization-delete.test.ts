@@ -52,7 +52,8 @@ async function expectGoneEverywhere(app: FastifyInstance, s: Seeded, sessionToke
     expect(await apiKeysService.verifyApiKey(s.apiKey)).toBeNull();
     expect(await accessTokensService.verify(s.accessToken)).toBeNull();
     expect(await orgService.getUserOrganizations(s.owner.id)).toEqual([]);
-    expect(await orgService.countOwnedOrganizations(s.owner.id)).toBe(0);
+    // Still counted against the owner's limit until the purge frees it.
+    expect(await orgService.countOwnedOrganizations(s.owner.id)).toBe(1);
     expect(await monitorService.getProjectByOrgAndSlug(s.org.slug, s.projects[0].slug)).toBeNull();
 
     const ext = createExtensionOrgs('orgdel-test');
@@ -125,6 +126,8 @@ describe('organization delete (TimescaleDB)', () => {
         expect(run.purged[0].projects).toBe(2);
         expectAllZero(await rowsOf(target));
         expect(await rowsOf(other)).toEqual(otherBefore);
+        // The new organization with the same name; the deleted one no longer counts.
+        expect(await orgService.countOwnedOrganizations(target.owner.id)).toBe(1);
 
         const kept = await db
             .selectFrom('audit_log')
@@ -346,6 +349,20 @@ describe('organization delete: rows of any time, writes to a deleted organizatio
         expectAllZero(await rowsOf(s));
     });
 
+    it('a deleted organization keeps its slot in the owner limit until the purge', async () => {
+        const s = await seedOrganization('cap');
+        await db.updateTable('users').set({ max_organizations: 1 }).where('id', '=', s.owner.id).execute();
+        expect((await orgService.getUserOrganizationLimits(s.owner.id)).canCreate).toBe(false);
+
+        await orgService.removeOrganization(s.org.id);
+        const waiting = await orgService.getUserOrganizationLimits(s.owner.id);
+        expect({ owned: waiting.owned, canCreate: waiting.canCreate }).toEqual({ owned: 1, canCreate: false });
+
+        await purgeOrganization(s.org.id);
+        const purged = await orgService.getUserOrganizationLimits(s.owner.id);
+        expect({ owned: purged.owned, canCreate: purged.canCreate }).toEqual({ owned: 0, canCreate: true });
+    });
+
     it('a rename racing the delete does not write a slug back', async () => {
         const s = await seedOrganization('rename');
         await orgService.removeOrganization(s.org.id);
@@ -398,6 +415,27 @@ for (const engine of ['clickhouse', 'mongodb'] as const) {
             expect(Object.fromEntries(Object.entries(after).filter(([, n]) => n !== 0))).toEqual({});
             expect(await engineRows(res, engine, config!, o)).toEqual(otherBefore);
             expectAllZero(await rowsOf(target));
+        }, 180_000);
+
+        it.skipIf(engine !== 'clickhouse')('purges a project with one mutation per table, not one per day', async () => {
+            const target = await seedOrganization(`${engine}-days`, { telemetry: false });
+            const [p] = target.projects.map((x) => x.id);
+            const days = Array.from({ length: 20 }, (_, i) => new Date(Date.now() - (i + 1) * 86_400_000));
+            await seedEngine(res, [p], target.org.id, days);
+            await eventually(() => engineRows(res, engine, config!, [p]), (r) => r.logs === 20);
+
+            await orgService.removeOrganization(target.org.id);
+            await purgeOrganization(target.org.id, { reservoir: res });
+
+            const base = `http://${config!.host}:${config!.port}/?database=${config!.database}&user=${config!.username}&password=${encodeURIComponent(config!.password)}`;
+            const q = `SELECT table, count() FROM system.mutations WHERE database = currentDatabase() AND position(command, '${p}') > 0 GROUP BY table ORDER BY table FORMAT TSV`;
+            const perTable = Object.fromEntries(
+                (await (await fetch(`${base}&query=${encodeURIComponent(q)}`)).text())
+                    .split('\n').filter(Boolean).map((line) => line.split('\t')).map(([t, n]) => [t, Number(n)]),
+            );
+            expect(perTable.logs).toBe(1);
+            expect(perTable.spans).toBe(1);
+            expect(Math.max(...Object.values(perTable) as number[])).toBe(1);
         }, 180_000);
 
         it('purges rows of any time (year 1, 1960, 2150)', async () => {

@@ -1256,7 +1256,7 @@ export class ClickHouseEngine extends StorageEngine {
    * daily partitions a retention day rewrites that day only, and a mutation
    * that would change nothing is never queued.
    */
-  /** `from` and `to` absent: every partition (a purge, whatever the time of the rows); `from` alone absent: no lower bound. */
+  /** `from` absent: no lower bound (rows before 1970 included). */
   private async deleteInPartitions(
     table: string,
     where: string,
@@ -1871,11 +1871,18 @@ export class ClickHouseEngine extends StorageEngine {
     const start = Date.now();
     // No time condition: the time parameters stop at 1970 (toDateTime64), and
     // stored times are saturated to 1900..2299, so a range would miss some.
+    // One mutation per table, not one per partition: an organization purge
+    // runs this for every project in a row, and a table refuses deletes for
+    // everyone past 1,000 unfinished mutations (number_of_mutations_to_throw).
     const where = 'project_id IN {p_pids:Array(String)}';
     const params = { p_pids: [projectId] };
-    await this.deleteInPartitions(this.tableName, where, params, null, null);
-    await this.deleteInPartitions('spans', where, params, null, null);
-    for (const table of ['metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
+    const run = this.repartitionRunner(this.getClient());
+    for (const table of [this.tableName, 'spans', 'metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
+      if ((table === this.tableName || table === 'spans') && (await repartitionPending(run, table))) {
+        throw new Error(
+          `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
+        );
+      }
       await this.runCommand({ query: `ALTER TABLE ${table} DELETE WHERE ${where}`, query_params: params });
     }
     // Summaries end before the last time ClickHouse can hold.

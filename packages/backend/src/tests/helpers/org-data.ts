@@ -173,7 +173,10 @@ export async function compressAndMaterialize(): Promise<void> {
         await sql`SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks(${table}::regclass, older_than => now() - interval '1 day') c`.execute(db);
     }
     for (const view of ['logs_hourly_stats', 'logs_daily_stats', 'spans_hourly_stats', 'metrics_hourly_stats', 'detection_events_hourly_stats', 'monitor_uptime_daily']) {
-        await sql`CALL refresh_continuous_aggregate(${view}::regclass, NULL, NULL)`.execute(db);
+        // Up to a day ago only: the old rows get materialized, and the watermark
+        // never moves past now (with rows of 2150 and no end it would, and the
+        // aggregates would stop showing new data to every other test).
+        await sql`CALL refresh_continuous_aggregate(${view}::regclass, NULL, now() - interval '1 day')`.execute(db);
     }
 }
 

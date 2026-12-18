@@ -298,7 +298,7 @@ export class InvitationsService {
 
     const invitations = await db
       .selectFrom('organization_invitations')
-      .innerJoin('users', 'organization_invitations.invited_by', 'users.id')
+      .leftJoin('users', 'organization_invitations.invited_by', 'users.id') // the inviter may have deleted the account
       .select([
         'organization_invitations.id',
         'organization_invitations.email',
@@ -331,12 +331,13 @@ export class InvitationsService {
   async getInvitationByToken(token: string): Promise<{
     invitation: OrganizationInvitation;
     organizationName: string;
-    inviterName: string;
+    /** null once the inviter deleted the account. */
+    inviterName: string | null;
   } | null> {
     const result = await db
       .selectFrom('organization_invitations')
       .innerJoin('organizations', 'organization_invitations.organization_id', 'organizations.id')
-      .innerJoin('users', 'organization_invitations.invited_by', 'users.id')
+      .leftJoin('users', 'organization_invitations.invited_by', 'users.id') // the inviter may have deleted the account
       .select([
         'organization_invitations.id',
         'organization_invitations.organization_id',

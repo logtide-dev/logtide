@@ -184,7 +184,8 @@ export interface OrganizationInvitationsTable {
   email: string;
   role: OrgRole;
   token: string;
-  invited_by: string;
+  // null once the inviter deleted the account: the invitation stays valid (migration 101).
+  invited_by: ColumnType<string | null, string, string>;
   expires_at: Timestamp;
   accepted_at: Timestamp | null;
   created_at: Generated<Timestamp>;
@@ -748,7 +749,8 @@ export interface IncidentAlertsTable {
 export interface IncidentCommentsTable {
   id: Generated<string>;
   incident_id: string;
-  user_id: string;
+  // null once the author deleted the account (migration 101).
+  user_id: ColumnType<string | null, string, string>;
   comment: string;
   edited: Generated<boolean>;
   edited_at: Timestamp | null;
