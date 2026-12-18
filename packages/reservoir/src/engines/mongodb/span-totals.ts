@@ -108,6 +108,14 @@ export const SPAN_TOTALS_MIN_RATIO = 4;
 export const SPAN_TOTALS_MAX_RAW_SHARE = 0.25;
 /** Both are judged by the newest spans of the range. */
 const SAMPLE_SPANS = 10_000;
+/**
+ * Above this many projects the newest spans cannot be read in order from the
+ * index (the planner sorts every key of the range): the totals are judged by
+ * a bounded number of their own documents instead.
+ */
+const SAMPLE_PROJECTS = 50;
+/** Server limit of each statement of worthReading. */
+const DECIDE_MS = 2_000;
 
 /** Before any span, and after any. */
 export const BEGINNING = new Date(-8.64e15);
@@ -153,7 +161,7 @@ export class MongoSpanTotals {
   constructor(
     private readonly db: Db,
     private readonly spans: () => Collection,
-    readOpts: () => Document = () => ({}),
+    private readonly readOpts: () => Document = () => ({}),
   ) {
     this.ledger = new RollupLedger(db, 'span_totals_state', readOpts);
     this.clock = new ServerClock(() => this.ledger.serverNow());
@@ -329,25 +337,53 @@ export class MongoSpanTotals {
   // Readers
   // --------------------------------------------------------------------------
 
-  /** Spans of time the totals must not answer for: outside [floor, watermark), and every mark of the projects. */
-  async staleSpans(projects: string[], from: Date, to: Date): Promise<StaleSpan[]> {
+  /**
+   * Spans of time the totals must not answer for: outside [floor, watermark),
+   * and every mark of the projects. `epoch` names the totals they were read
+   * with (see stillValid).
+   */
+  async staleSpans(projects: string[], from: Date, to: Date): Promise<{ stale: StaleSpan[]; epoch: string }> {
     const [state, marks] = await Promise.all([this.ledger.state(), this.marks.touching(projects, from, to)]);
-    if (!state?.watermark || !state.floor) return [[-Infinity, Infinity]];
+    const epoch = String(state?.epoch ?? '');
+    if (!state?.watermark || !state.floor) return { stale: [[-Infinity, Infinity]], epoch };
     const own = [...this.unmarked.keys()].filter((r) => r.p === null || projects.includes(r.p));
-    return [
-      [-Infinity, state.floor.getTime() - 1],
-      [state.watermark.getTime(), Infinity],
-      ...[...marks, ...own].map((m): StaleSpan => [m.from.getTime(), m.to.getTime() - 1]),
-    ];
+    return {
+      stale: [
+        [-Infinity, state.floor.getTime() - 1],
+        [state.watermark.getTime(), Infinity],
+        ...[...marks, ...own].map((m): StaleSpan => [m.from.getTime(), m.to.getTime() - 1]),
+      ],
+      epoch,
+    };
+  }
+
+  /**
+   * Whether totals read under `epoch` were still there all along: a reset
+   * (which renews the epoch) in the middle of a read may have dropped them,
+   * and a dropped document reads as zero.
+   */
+  async stillValid(epoch: string): Promise<boolean> {
+    const state = await this.ledger.state();
+    return state?.watermark !== undefined && String(state.epoch ?? '') === epoch;
   }
 
   /** Whether the totals of [from, to) save work (see SPAN_TOTALS_MIN_SPANS), at the cost of a few thousand index entries. */
   async worthReading(projects: string[], from: Date, to: Date, minSpans: number): Promise<boolean> {
     if (minSpans <= 0) return true;
-    const sample = Math.min(SAMPLE_SPANS, minSpans);
+    const opts = { ...this.readOpts(), maxTimeMS: DECIDE_MS };
     const scope = { project_id: { $in: projects } };
+    if (projects.length > SAMPLE_PROJECTS) {
+      // Enough documents to hold minSpans at the least ratio: when they hold
+      // fewer spans, either there are not enough or they are too thin.
+      const documents = Math.ceil(minSpans / SPAN_TOTALS_MIN_RATIO);
+      const [sums] = await this.totals()
+        .aggregate([{ $match: { ...scope, time: { $gte: from, $lt: to } } }, { $limit: documents }, { $group: { _id: null, n: { $sum: '$n' }, d: { $sum: 1 } } }], opts)
+        .toArray();
+      return Number(sums?.n ?? 0) >= minSpans && Number(sums.n) >= SPAN_TOTALS_MIN_RATIO * Number(sums.d);
+    }
+    const sample = Math.min(SAMPLE_SPANS, minSpans);
     const last = await this.spans()
-      .find({ ...scope, time: { $gte: from, $lt: to } }, { projection: { _id: 0, time: 1 } })
+      .find({ ...scope, time: { $gte: from, $lt: to } }, { ...opts, projection: { _id: 0, time: 1 } })
       .sort({ time: -1 })
       .skip(sample - 1)
       .limit(1)
@@ -357,7 +393,7 @@ export class MongoSpanTotals {
     const spans = (sample * (to.getTime() - from.getTime())) / Math.max(1, to.getTime() - since);
     if (spans < minSpans) return false;
     const enough = Math.floor(sample / SPAN_TOTALS_MIN_RATIO);
-    const documents = await this.totals().countDocuments({ ...scope, time: { $gte: new Date(floorHour(since)), $lt: to } }, { limit: enough + 1 });
+    const documents = await this.totals().countDocuments({ ...scope, time: { $gte: new Date(floorHour(since)), $lt: to } }, { ...opts, limit: enough + 1 });
     return documents <= enough;
   }
 

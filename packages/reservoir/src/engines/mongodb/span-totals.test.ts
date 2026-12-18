@@ -17,7 +17,7 @@ import { durationQuantum, quantilesOfQuanta } from '../../core/duration-quantum.
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
 import type { SpanRecord, StorageConfig } from '../../core/types.js';
 import { MongoDBEngine } from './mongodb-engine.js';
-import { encodeQuanta, QuantaSums, quantumAt, quantumIndex, TooManyQuantaError } from './quanta.js';
+import { encodeQuanta, QUANTA_LIMITS, QuantaSums, quantumAt, quantumIndex, TooManyQuantaError } from './quanta.js';
 import { PENDING_TIMEOUT_MS, rangesOf } from './span-marks.js';
 import { bucketIndexExpr, durationQuantumExpr } from './span-source.js';
 import { TOTALS_LAG_MS, type MongoSpanTotals } from './span-totals.js';
@@ -200,7 +200,7 @@ describe('MongoDB hourly span totals', () => {
   it('a read with more groups than fit in memory goes to the spans', async () => {
     const sums = new QuantaSums();
     expect(() => {
-      for (let i = 0; i < 200_000; i++) sums.addSpans(i, 1, 1);
+      for (let i = 0; i < 400_000; i++) sums.addSpans(i, 1, 1);
     }).toThrow(TooManyQuantaError);
     await refreshAll();
     const add = vi.spyOn(QuantaSums.prototype, 'addEncoded').mockImplementation(() => {
@@ -1120,10 +1120,10 @@ describe('MongoDB hourly span totals', () => {
     expect(ran).toBe(false);
     expect(await rows).toHaveLength(10_000);
     expect(ran).toBe(true);
-    // 100,000 groups of 32 counters each are over the limit.
+    // 400,000 groups of 32 counters each are over the limit.
     const many = new QuantaSums();
     expect(() => {
-      for (let g = 0; g < 100_000; g++) many.addSpans(g, 1, 1);
+      for (let g = 0; g < 400_000; g++) many.addSpans(g, 1, 1);
     }).toThrow(TooManyQuantaError);
   });
 
@@ -1153,5 +1153,119 @@ describe('MongoDB hourly span totals', () => {
       rebuild.mockRestore();
     }
     await expectExact();
+  });
+
+  // --------------------------------------------------------------------------
+  // Follow-ups of the third review
+  // --------------------------------------------------------------------------
+
+  /** An engine that applies the rule of SPAN_TOTALS_MIN_SPANS, with a limit these few spans reach. */
+  const ruled = (spanTotalsMinSpans = 100) => {
+    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans });
+    totalsOf(e).settleMs = NO_WAIT;
+    return e;
+  };
+
+  it('F1 one decision for the reads of one page, kept for a minute', async () => {
+    await refreshAll();
+    const e = ruled();
+    const decide = vi.spyOn(totalsOf(e), 'worthReading');
+    const page = { projectId: P1, ...ALL };
+    await e.aggregateSpans({ ...page, groupBy: [{ field: 'service' }] });
+    await e.getSpanHeatmap({ ...page, bucketSeconds: 3600 });
+    await e.getOperationStats(page);
+    expect(decide).toHaveBeenCalledTimes(1);
+    await e.aggregateSpans({ projectId: P2, ...ALL });
+    expect(decide).toHaveBeenCalledTimes(2);
+  });
+
+  it('F2 the decision runs under a time limit and the comment of the request, and many projects are judged by the totals', async () => {
+    await refreshAll();
+    const decisions: Document[] = [];
+    const listen = (event: { commandName: string; command: Document }) => {
+      if (['find', 'count', 'aggregate'].includes(event.commandName) && JSON.stringify(event.command).includes('"$in"')) decisions.push(event.command);
+    };
+    client!.on('commandStarted', listen);
+    try {
+      await ruled().aggregateSpans({ projectId: P1, ...ALL });
+      // A sample of the spans, then a limited count of the totals.
+      const few = decisions.filter((c) => c.find === 'spans' || (c.aggregate === 'span_totals' && JSON.stringify(c.pipeline).includes('$limit')));
+      expect(few.map((c) => c.find ?? c.aggregate)).toEqual(['spans', 'span_totals']);
+      // Its own limit, far below the 30 s of the read it decides for.
+      for (const c of few) expect(c.maxTimeMS).toBeLessThanOrEqual(2_000);
+      decisions.length = 0;
+      const many = [P1, ...Array.from({ length: 60 }, (_, i) => `nobody ${i}`)];
+      reads = [];
+      await ruled().aggregateSpans({ projectId: many, ...ALL });
+      expect(decisions.some((c) => c.find === 'spans')).toBe(false);
+      expect(decisions.some((c) => c.aggregate === 'span_totals' && c.maxTimeMS <= 2_000)).toBe(true);
+    } finally {
+      client!.off('commandStarted', listen);
+    }
+    // 180 spans of P1 in about 170 documents: too thin, whatever the way of judging.
+    expect(await totalsOf(engine).worthReading([P1, ...Array.from({ length: 60 }, (_, i) => `x${i}`)], at(0), at(30), 100)).toBe(false);
+    expect(await totalsOf(engine).worthReading([P1, ...Array.from({ length: 60 }, (_, i) => `x${i}`)], at(0), at(30), 0)).toBe(true);
+    const dense = Array.from({ length: 1_200 }, (_, i) => span(at(10, i * 2_000), { projectId: 'dense', operationName: `op ${i % 4}` }));
+    await ingest(dense);
+    await refreshAll();
+    expect(await totalsOf(engine).worthReading(['dense', ...Array.from({ length: 60 }, (_, i) => `x${i}`)], at(0), at(30), 1_000)).toBe(true);
+  });
+
+  it('F3 the spans of a mixed read are grouped by millisecond, and quantized here', async () => {
+    await refreshAll();
+    reads = [];
+    await engine.aggregateSpans({ projectId: P1, ...ALL, groupBy: [{ field: 'service' }], bucketSeconds: 3600 });
+    const ofQuanta = reads.filter((r) => r.collection === 'spans' && JSON.stringify(r.pipeline).includes('"ms"'));
+    expect(ofQuanta.length).toBeGreaterThan(0);
+    // The quantum expression binds `ms`.
+    for (const r of ofQuanta) expect(JSON.stringify(r.pipeline)).not.toContain('$$ms');
+    await expectExact();
+    const sums = new QuantaSums();
+    sums.addSpans('g', 100.7, 2);
+    sums.addSpans('g', 101, 1);
+    expect((await sums.percentiles([0.5]))[0]).toEqual({ _id: 'g', stored: 3, p: quantilesOfQuanta([[100, 3]], [0.5]) });
+  });
+
+  it('F4 a read with too many groups goes to the spans before any quanta are read', async () => {
+    await refreshAll();
+    const limits = { ...QUANTA_LIMITS };
+    const add = vi.spyOn(QuantaSums.prototype, 'addEncoded');
+    try {
+      // Room for 20 groups: hourly points of one service over 30 hours are more.
+      QUANTA_LIMITS.counters = 20 * QUANTA_LIMITS.perGroup;
+      reads = [];
+      const r = await engine.getSpanTimeseries({ projectIds: [P1], ...ALL, bucket: 'hour' });
+      expect(add).not.toHaveBeenCalled();
+      expect(r.length).toBe(30);
+      expect(reads.at(-1)!.collection).toBe('spans');
+      await engine.getServiceHealthStats(P1, ALL.from, ALL.to);
+      expect(add).toHaveBeenCalled();
+    } finally {
+      Object.assign(QUANTA_LIMITS, limits);
+      add.mockRestore();
+    }
+    await expectExact();
+  });
+
+  it('F5 a read during a reset does not count dropped totals as nothing', async () => {
+    await refreshAll();
+    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
+    const inner = e as unknown as { runSpans(src: unknown, pipeline: Document[]): Promise<Document[]> };
+    const runSpans = inner.runSpans.bind(e);
+    let reset = false;
+    inner.runSpans = async (src, pipeline) => {
+      // The hours are chosen; the totals go before they are read.
+      if (!reset && (src as { collection: string }).collection === 'span_totals') {
+        reset = true;
+        await totals().reset();
+        // A refresher starts again at once: a range, but none of its hours built yet.
+        await db().collection('span_totals_state').updateOne({}, { $set: { watermark: at(30), floor: at(0) } });
+      }
+      return runSpans(src, pipeline);
+    };
+    const r = await e.aggregateSpans({ projectId: P1, ...ALL, groupBy: [{ field: 'service' }] });
+    expect(reset).toBe(true);
+    const want = await reference.aggregateSpans({ projectId: P1, ...ALL, groupBy: [{ field: 'service' }] });
+    expect(r.groups.map((g) => [g.values, g.stored])).toEqual(want.groups.map((g) => [g.values, g.stored]));
   });
 });

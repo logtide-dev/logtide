@@ -52,11 +52,19 @@ export function encodeQuanta(counts: Map<number, number>): Buffer {
 export class TooManyQuantaError extends Error {}
 
 /**
- * Memory of one QuantaSums, as counters of 4 bytes (32 MB): about 50 groups
- * of hourly points over a month of ordinary durations. A read that needs more
- * is answered from the spans.
+ * Memory of one QuantaSums, as counters of 4 bytes (48 MB). A read is let in
+ * when its groups times COUNTERS_PER_GROUP fit (fitsQuanta), before any work:
+ * 62,500 groups, such as 50 groups of hourly points over a month. The limit
+ * also stops a read whose groups turn out wider.
  */
-export const MAX_COUNTERS = 8_000_000;
+export const QUANTA_LIMITS = {
+  counters: 12_000_000,
+  /** Counters a group is expected to need: its quanta up to about 8 s. */
+  perGroup: 192,
+};
+
+/** Whether the quanta of `groups` groups are expected to fit in one QuantaSums. */
+export const fitsQuanta = (groups: number): boolean => groups * QUANTA_LIMITS.perGroup <= QUANTA_LIMITS.counters;
 /** Groups handled between two yields to the event loop. */
 const GROUPS_PER_TURN = 2_000;
 
@@ -79,7 +87,7 @@ export class QuantaSums {
 
   private reserve(counters: number): void {
     this.counters += counters;
-    if (this.counters > MAX_COUNTERS) throw new TooManyQuantaError('The groups of this read need too much memory');
+    if (this.counters > QUANTA_LIMITS.counters) throw new TooManyQuantaError('The groups of this read need too much memory');
   }
 
   private grow(group: { counts: Uint32Array }, index: number): Uint32Array {
@@ -118,10 +126,10 @@ export class QuantaSums {
     }
   }
 
-  /** `n` spans at the duration quantum `quantum`. */
-  addSpans(id: unknown, quantum: number, n: number): void {
+  /** `n` spans of `durationMs` (the server groups them by whole millisecond). */
+  addSpans(id: unknown, durationMs: number, n: number): void {
     const group = this.group(id);
-    const index = quantumIndex(durationQuantum(quantum));
+    const index = quantumIndex(durationQuantum(durationMs));
     QuantaSums.add(this.grow(group, index), index, n);
   }
 
