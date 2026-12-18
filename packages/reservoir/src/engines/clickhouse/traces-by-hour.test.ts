@@ -200,7 +200,9 @@ describe('ClickHouse traces by hour (integration)', () => {
     const names = await tables();
     for (const name of [...names.filter((n) => n.endsWith('_mv')), ...names.filter((n) => !n.endsWith('_mv'))]) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
   }
+  let byHourOnly: Promise<ClickHouseEngine> | undefined;
   const closeAll = async () => {
+    byHourOnly = undefined;
     for (const process of processes.splice(0)) process.stop();
     await Promise.all(engines.splice(0).map((e) => e.disconnect()));
   };
@@ -390,7 +392,8 @@ describe('ClickHouse traces by hour (integration)', () => {
     ]).then(([stats, volume, a, b, errors]) => [stats, volume, unnamed(a.traces), a.total, unnamed(b.traces), errors]);
     const names = (e: ClickHouseEngine) => Promise.all([e.getTraceFacets(range), e.queryTraces({ ...range, limit: 40 }).then((p) => p.traces)]);
     expect(await read(engine), why).toEqual(await read(await plain()));
-    expect(await names(engine), why).toEqual(await names(await start({ tracesByHourOptions: NO_TOTALS })));
+    byHourOnly ??= start({ tracesByHourOptions: NO_TOTALS }); // one per test: starting an engine costs a second or two
+    expect(await names(engine), why).toEqual(await names(await byHourOnly));
   }
 
   it('totals answer the whole hours of a range as traces does, for any filter, order and page', async () => {
