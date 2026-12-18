@@ -1,2 +1,2 @@
 /** The one place to bump the displayed app version. */
-export const APP_VERSION = 'v1.8.2';
+export const APP_VERSION = 'v1.9.0';
