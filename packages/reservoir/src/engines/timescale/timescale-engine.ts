@@ -235,6 +235,8 @@ export interface TimescaleEngineOptions {
   analyticsTimeoutMs?: number;
   /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
   spanTotals?: boolean;
+  /** Traces a range must have before a trace read uses the totals. Default TRACE_TOTALS_MIN_TRACES; 0 uses them wherever they are (tests). */
+  traceTotalsMinTraces?: number;
 }
 
 /** Rows per multi-row trace upsert (11 parameters each, far below the 65535 limit). */
@@ -256,6 +258,9 @@ const SPAN_LIST_COLUMNS =
   'time, span_id, trace_id, parent_span_id, organization_id, project_id, service_name, operation_name, ' +
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
+
+/** A statement on the client of withTimedClient. */
+type TimedRun = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
@@ -932,14 +937,12 @@ export class TimescaleEngine extends StorageEngine {
    * affected; 0 lifts the limit of the pool as well. A statement timeout
    * rejects with QueryTimeoutError.
    */
-  private async withTimedClient<T>(
-    read: (run: (sql: string, params?: unknown[]) => Promise<pg.QueryResult>) => Promise<T>,
-  ): Promise<T> {
+  private async withTimedClient<T>(read: (run: TimedRun) => Promise<T>, begin = 'BEGIN'): Promise<T> {
     const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
     const client = await this.getPool().connect();
     let broken: Error | undefined;
     try {
-      await client.query('BEGIN');
+      await client.query(begin);
       await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
       const result = await read((sql, params = []) => client.query(ctxComment() + sql, params as any[]));
       await client.query('COMMIT');
@@ -1208,7 +1211,7 @@ export class TimescaleEngine extends StorageEngine {
     const { conditions, values, nextIdx } = buildTraceConditions(params, 1, s);
     const where = `WHERE ${conditions.join(' AND ')}`;
 
-    const { total, rows } = await this.withTraceTotals(params.skipTotal ? null : params, (totals) => this.withTimedClient(async (run) => {
+    const { total, rows } = await this.withTraceTotals(params.skipTotal ? null : params, async (run, totals) => {
       const count = traceCountSql(s, params, totals);
       const countResult = params.skipTotal ? null : await run(count.query as string, count.parameters);
       const result = await run(
@@ -1218,7 +1221,7 @@ export class TimescaleEngine extends StorageEngine {
         [...values, params.skipTotal ? limit + 1 : limit, offset],
       );
       return { total: countResult ? Number(countResult.rows[0]?.count ?? 0) : undefined, rows: result.rows };
-    }));
+    });
 
     if (total === undefined) {
       return {
@@ -1244,13 +1247,13 @@ export class TimescaleEngine extends StorageEngine {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
     const scopes = traceFacetScopes(params);
     const { limit: _limit, ...scope } = params;
-    const { status, services, operations } = await this.withTraceTotals(scope, (totals) => this.withTimedClient(async (query) => {
+    const { status, services, operations } = await this.withTraceTotals(scope, async (query, totals) => {
       const run = async (facet: TraceFacetKind) => {
         const native = traceFacetSql(this.schema, scopes[facet], facet, limit, totals);
         return (await query(native.query as string, native.parameters)).rows as { value: unknown; n: number }[];
       };
       return { status: await run('status'), services: await run('services'), operations: await run('operations') };
-    }));
+    });
     return {
       status: {
         error: status.filter((r) => r.value === true).reduce((sum, r) => sum + Number(r.n), 0),
@@ -1345,9 +1348,9 @@ export class TimescaleEngine extends StorageEngine {
   /** Trace totals under the analytics time limit (runTimed). */
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
     const normalized = normalizeTraceStatsParams(params);
-    const { rows: [row] } = await this.withTraceTotals(normalized, (totals) => {
+    const { rows: [row] } = await this.withTraceTotals(normalized, (run, totals) => {
       const native = traceStatsSql(this.schema, normalized, totals);
-      return this.runTimed(native.query as string, native.parameters ?? []);
+      return run(native.query as string, native.parameters ?? []);
     });
     return {
       total: Number(row.total),
@@ -1361,9 +1364,9 @@ export class TimescaleEngine extends StorageEngine {
   /** Trace counts per bucket under the analytics time limit (runTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
-    const result = await this.withTraceTotals(normalized, (totals) => {
+    const result = await this.withTraceTotals(normalized, (run, totals) => {
       const native = traceVolumeSql(this.schema, normalized, totals);
-      return this.runTimed(native.query as string, native.parameters ?? []);
+      return run(native.query as string, native.parameters ?? []);
     });
     return result.rows.map((r) => ({
       time: new Date(Number(r.bucket_s) * 1000),
@@ -1489,30 +1492,24 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
-   * Runs a trace read with the plan of the hours it can take from the trace
-   * totals, or without one to read the traces: for a read the totals cannot
-   * answer, before any of its hours is built, and whenever they cannot be read.
+   * Runs the statements of a trace read on one client under the analytics time
+   * limit (withTimedClient), with the plan of the hours they can take from the
+   * trace totals, or without one to read the traces: for a read the totals
+   * cannot answer, before any of its hours is built, when they would not save
+   * work, and whenever they cannot be read. With a plan, plan and read run in
+   * one REPEATABLE READ transaction: a summary that moves meanwhile is counted
+   * once, where it was.
    */
-  private async withTraceTotals<T>(params: Parameters<typeof traceTotalsScope>[0] | null, read: (totals?: TraceTotalsPlan) => Promise<T>): Promise<T> {
+  private async withTraceTotals<T>(params: Parameters<typeof traceTotalsScope>[0] | null, read: (run: TimedRun, totals?: TraceTotalsPlan) => Promise<T>): Promise<T> {
     const scope = params && traceTotalsScope(params);
-    if (!scope || this.options.spanTotals === false) return read();
-    const unusable = (err: unknown) => {
-      if (!isMissingTraceTotals(err)) console.warn('[TimescaleEngine] Trace totals not usable, reading the traces:', err instanceof Error ? err.message : err);
-    };
-    let totals: TraceTotalsPlan | null = null;
+    if (!scope || this.options.spanTotals === false) return this.withTimedClient((run) => read(run));
     try {
-      totals = await this.traceTotals().plan(scope);
-    } catch (err) {
-      unusable(err);
-    }
-    if (!totals) return read();
-    try {
-      return await read(totals);
+      return await this.withTimedClient(async (run) => read(run, (await this.traceTotals().plan(scope, run)) ?? undefined), 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     } catch (err) {
       // Out of time with the totals, the traces would take longer still.
       if (asQueryTimeout(err, 0, 'timescale')) throw err;
-      unusable(err);
-      return read();
+      if (!isMissingTraceTotals(err)) console.warn('[TimescaleEngine] Trace totals not usable, reading the traces:', err instanceof Error ? err.message : err);
+      return this.withTimedClient((run) => read(run));
     }
   }
 
@@ -1520,7 +1517,7 @@ export class TimescaleEngine extends StorageEngine {
 
   /** The hourly trace totals (see trace-totals.ts). */
   private traceTotals(): TraceTotals {
-    this.traceTotalsKeeper ??= new TraceTotals(this.schema, (sql, params) => this.runQuery(sql, params), (work) => this.inTransaction(work));
+    this.traceTotalsKeeper ??= new TraceTotals(this.schema, (sql, params) => this.runQuery(sql, params), (work) => this.inTransaction(work), this.options.traceTotalsMinTraces);
     return this.traceTotalsKeeper;
   }
 

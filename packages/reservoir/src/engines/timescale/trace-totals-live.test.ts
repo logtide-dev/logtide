@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget, resolveSubject } from '../../conformance/index.js';
 import type { TraceQueryParams, TraceRecord } from '../../core/types.js';
 import { TimescaleEngine } from './timescale-engine.js';
-import { buildTraceHoursSql, checkTraceHoursSql, closedTraceHoursSql, rebuildTraceHoursSql } from './trace-totals.js';
+import { buildTraceHoursSql, checkTraceHoursSql, closedTraceHoursSql, rebuildTraceHoursSql, type TraceTotals } from './trace-totals.js';
 
 const DEFAULT_URL = 'postgresql://logtide_test:test_password@localhost:5433/ux16_rts';
 const SCHEMA = 'reservoir_ts_trace_totals';
@@ -23,6 +23,15 @@ const at = (hours: number, ms = 0) => new Date(BASE + hours * HOUR + ms);
 const PROJECTS = ['project-a', 'project-b', 'project-c'];
 const [A, B] = PROJECTS;
 const ALL = { projectId: A, from: at(0), to: at(HOURS) };
+const NO_WAIT = -10_000;
+
+const totalsOf = (e: TimescaleEngine): TraceTotals => (e as unknown as { traceTotals(): TraceTotals }).traceTotals();
+/** Changed hours are built at the next refresh (the quiet period is for production). */
+function keeperOf(e: TimescaleEngine): TimescaleEngine {
+  totalsOf(e).quietMs = NO_WAIT;
+  totalsOf(e).maxMs = NO_WAIT;
+  return e;
+}
 
 let serial = 0;
 function trace(projectId: string, start: Date, extra: Partial<TraceRecord> = {}): TraceRecord {
@@ -71,7 +80,7 @@ describe('hourly trace totals', () => {
     if (!live) return skip();
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
     const config = { host: '', port: 0, database: '', schema: SCHEMA };
-    engine = new TimescaleEngine(config, { pool });
+    engine = keeperOf(new TimescaleEngine(config, { pool, traceTotalsMinTraces: 0 }));
     tracesOnly = new TimescaleEngine(config, { pool, skipInitialize: true, spanTotals: false });
     await engine.initialize();
     await engine.upsertTraces(PROJECTS.flatMap((p) =>
@@ -234,7 +243,7 @@ describe('hourly trace totals', () => {
     await build.query('SELECT COUNT(*) FROM pg_class');
     // The snapshot of the build is taken; this one comes after it.
     await engine.upsertTraces([trace(A, at(3, 5), { durationMs: 99_999 })]);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
     await build.query('COMMIT');
     expect(await changes()).toBe(1);
     await expectEqual(ALL);
@@ -249,12 +258,12 @@ describe('hourly trace totals', () => {
     const build = await connect();
     await build.query('BEGIN');
     await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
     const purge = engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
     await new Promise((r) => setTimeout(r, 200));
     await build.query('COMMIT');
     await purge;
-    expect(await count(`SELECT COUNT(*) AS n FROM @trace_totals WHERE project_id = '${A}'`)).toBe(0);
+    // Rows the build wrote from before the delete are in hours it marked: read from the traces, gone at the next build.
     expect((await engine.getTraceStats(ALL)).total).toBe(0);
     await refresh();
     expect(await count(`SELECT COUNT(*) AS n FROM @trace_totals WHERE project_id = '${A}'`)).toBe(0);
@@ -289,7 +298,7 @@ describe('hourly trace totals', () => {
     await engine.upsertTraces([trace(A, at(2)), trace(B, at(4))]);
     await dying.query('BEGIN');
     await dying.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await dying.query(rebuildTraceHoursSql(SCHEMA), [10]);
+    await dying.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
     // While it holds the lock the others have nothing to do, and writers do not wait.
     expect(await engine.refreshSpanTotals()).toBe(true);
     await engine.upsertTraces([trace(A, at(2))]);
@@ -302,7 +311,7 @@ describe('hourly trace totals', () => {
 
   it('several processes refresh and write at once', async () => {
     const r = random(7);
-    const others = [1, 2].map(() => new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true }));
+    const others = [1, 2].map(() => keeperOf(new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true, traceTotalsMinTraces: 0 })));
     let writing = true;
     const ids = Array.from({ length: 30 }, (_, i) => `shared-${i}`);
     const writer = async () => {
@@ -346,10 +355,11 @@ describe('hourly trace totals', () => {
 
   it('works from the traces without the tables, and stores traces when a change cannot be written', async () => {
     await refresh();
-    await pool.query(`ALTER TABLE ${SCHEMA}.trace_totals_changes ADD CONSTRAINT broken CHECK (project_id <> '${A}') NOT VALID`);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await pool.query(`DROP TABLE ${SCHEMA}.trace_totals_changes`);
     await engine.upsertTraces([trace(A, at(3), { traceId: 'kept' })]);
     expect(await engine.getTraceById('kept', A)).not.toBeNull();
-    await pool.query(`DROP TABLE ${SCHEMA}.trace_totals, ${SCHEMA}.trace_totals_state, ${SCHEMA}.trace_totals_changes`);
+    await pool.query(`DROP TABLE ${SCHEMA}.trace_totals, ${SCHEMA}.trace_totals_state`);
     await engine.upsertTraces([trace(A, at(3), { traceId: 'kept too' })]);
     expect(await engine.getTraceById('kept too', A)).not.toBeNull();
     await expectEqual(ALL);
@@ -365,5 +375,135 @@ describe('hourly trace totals', () => {
     const plan = rows.map((x) => x['QUERY PLAN']).join('\n');
     expect(plan).toContain('idx_traces_project');
     expect(plan).not.toContain('Seq Scan on traces');
+  });
+
+  it('a trickle of late traces gets its hour built once it is quiet, or after a while, and never twice in one refresh', async () => {
+    await refresh();
+    const keeper = totalsOf(engine);
+    keeper.quietMs = 5 * 60_000;
+    keeper.maxMs = 30 * 60_000;
+    const rebuilds = async () => (await statements(() => engine.refreshSpanTotals())).filter((q) => q.includes('trace_totals_changes c USING scope')).length;
+    await engine.upsertTraces([trace(A, at(3))]);
+    await engine.refreshSpanTotals();
+    // Changed a moment ago: it waits, and is read from the traces meanwhile.
+    expect(await changes()).toBe(1);
+    await expectEqual(ALL);
+    await pool.query(`UPDATE ${SCHEMA}.trace_totals_changes SET at = at - INTERVAL '6 minutes'`);
+    await engine.refreshSpanTotals();
+    expect(await changes()).toBe(0);
+    // A steady trickle: the newest change keeps it from being quiet, the oldest makes it due after 30 minutes.
+    await engine.upsertTraces([trace(A, at(4))]);
+    await pool.query(`UPDATE ${SCHEMA}.trace_totals_changes SET at = at - INTERVAL '31 minutes'`);
+    await engine.upsertTraces([trace(A, at(4, 5))]);
+    // Changes that come during a refresh wait for the next one.
+    const keeperRun = keeper as unknown as { buildChanged(run: unknown, started: Date): Promise<boolean> };
+    const buildChanged = keeperRun.buildChanged.bind(keeper);
+    let calls = 0;
+    vi.spyOn(keeperRun, 'buildChanged').mockImplementation(async (run, started) => {
+      calls++;
+      const built = await buildChanged(run, started);
+      if (built) await engine.upsertTraces([trace(A, at(4, 9))]);
+      return built;
+    });
+    expect(await rebuilds()).toBeGreaterThan(0);
+    expect(calls).toBeGreaterThan(1);
+    expect(await changes()).toBe(1);
+    vi.restoreAllMocks();
+    await expectEqual(ALL);
+  });
+
+  it('reads the traces when the totals would not save work, and decides once for the reads of a page', async () => {
+    await refresh();
+    const config = { host: '', port: 0, database: '', schema: SCHEMA };
+    const small = new TimescaleEngine(config, { pool, skipInitialize: true, traceTotalsMinTraces: 1_000_000 });
+    expect(uses(await statements(() => readAll(small, ALL)))).toBe(0);
+    const big = new TimescaleEngine(config, { pool, skipInitialize: true, traceTotalsMinTraces: 50 });
+    const seen = await statements(() => readAll(big, ALL));
+    expect(uses(seen)).toBe(6);
+    // The decision is made by the first read of the page; the others take it as it is.
+    expect(seen.filter((q) => q.includes('$4::bigint <= 0')).length).toBe(4);
+    // Not worth it at the first read of a range: the reads that follow within a minute agree, even when it would be now.
+    const late = new TimescaleEngine(config, { pool, skipInitialize: true, traceTotalsMinTraces: HOURS * 4 + 10 });
+    expect(uses(await statements(() => late.getTraceStats(ALL)))).toBe(0);
+    await engine.upsertTraces(Array.from({ length: 20 }, (_, i) => trace(A, at(5, i))));
+    await refresh();
+    expect(uses(await statements(() => readAll(late, ALL)))).toBe(0);
+    (totalsOf(late) as unknown as { worthFor: Map<string, unknown> }).worthFor.clear();
+    expect(uses(await statements(() => readAll(late, ALL)))).toBe(6);
+    await expectEqual(ALL);
+    // Few traces per row of operations: not worth it either.
+    await engine.upsertTraces(Array.from({ length: 50 }, (_, i) => trace(A, at(2, i), { rootOperationName: `op ${i}` })));
+    await refresh();
+    const sparse = new TimescaleEngine(config, { pool, skipInitialize: true, traceTotalsMinTraces: 50 });
+    expect(uses(await statements(() => readAll(sparse, ALL)))).toBe(0);
+  });
+
+  it('plans and reads in one snapshot: a trace that moves between the two is counted once', async () => {
+    await refresh();
+    const t = trace(A, at(1, 10));
+    await engine.upsertTraces([t]);
+    await refresh();
+    // From a built hour into the first one of the range, which is cut and read from the traces.
+    const p = { ...ALL, from: at(0, HOUR / 2) };
+    const expected = (await tracesOnly.getTraceStats(p)).total;
+    const keeper = totalsOf(engine);
+    const other = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool, skipInitialize: true, spanTotals: false });
+    keeper.afterPlan = async () => {
+      keeper.afterPlan = undefined;
+      await other.upsertTraces([{ ...t, startTime: at(0, HOUR / 2 + 5), spanCount: 0 }]);
+    };
+    expect((await engine.getTraceStats(p)).total).toBe(expected);
+    expect((await engine.getTraceStats(p)).total).toBe(expected);
+  });
+
+  it('a TRUNCATE that cannot forget the totals fails, and a write whose change waits for a lock fails rather than going unmarked', async () => {
+    await refresh();
+    const holder = await connect();
+    await holder.query('BEGIN');
+    await holder.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
+    const writer = await connect();
+    await writer.query("BEGIN; SET LOCAL lock_timeout = '500ms'");
+    await expect(writer.query(`TRUNCATE ${SCHEMA}.traces`)).rejects.toThrow(/lock timeout/);
+    await writer.query('ROLLBACK');
+    await holder.query('ROLLBACK');
+    await holder.query('BEGIN');
+    await holder.query(`LOCK TABLE ${SCHEMA}.trace_totals_changes IN ACCESS EXCLUSIVE MODE`);
+    await writer.query("BEGIN; SET LOCAL lock_timeout = '500ms'");
+    await expect(writer.query(`DELETE FROM ${SCHEMA}.traces WHERE project_id = '${A}'`)).rejects.toThrow(/lock timeout/);
+    await writer.query('ROLLBACK');
+    await holder.query('ROLLBACK');
+    await expectEqual(ALL);
+  });
+
+  it('a check that fails skips its hours and the building goes on', async () => {
+    await refresh();
+    await pool.query(`UPDATE ${SCHEMA}.trace_totals_state SET check_before = NULL, checked_at = NULL`);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const keeper = totalsOf(engine) as unknown as { check(): Promise<void> };
+    vi.spyOn(keeper, 'check').mockRejectedValue(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+    await engine.upsertTraces([trace(A, at(3), { error: true })]);
+    expect(await engine.refreshSpanTotals()).toBe(true);
+    expect(await changes()).toBe(0);
+    const { rows: [state] } = await pool.query(`SELECT check_before FROM ${SCHEMA}.trace_totals_state`);
+    expect(state.check_before).not.toBeNull();
+    await expectEqual(ALL);
+  });
+
+  it('a delete does not wait for a build that holds the state or rows of its project', async () => {
+    await refresh();
+    await engine.upsertTraces([trace(A, at(3))]);
+    const build = await connect();
+    await build.query('BEGIN');
+    await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const started = Date.now();
+    await engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await build.query('COMMIT');
+    expect((await engine.getTraceStats(ALL)).total).toBe(0);
+    await refresh();
+    expect(await count(`SELECT COUNT(*) AS n FROM @trace_totals WHERE project_id = '${A}'`)).toBe(0);
+    await expectEqual({ ...ALL, projectId: B });
   });
 });

@@ -10,12 +10,13 @@
 -- schema must match this one. Additive and idempotent; traces gets triggers
 -- and no new index or column.
 --
--- Deleting a project or an organization removes its traces by cascade, hence
--- the same cascade here: service and operation names must not outlive it.
+-- No foreign key to projects: a project delete must not wait for a build that
+-- holds rows of it. Its traces go by cascade, the trigger marks their hours,
+-- and the next build of those hours leaves no row of it behind.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS trace_totals (
-  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  project_id UUID NOT NULL,
   hour TIMESTAMPTZ NOT NULL,          -- UTC hour of the trace start
   detail BOOLEAN NOT NULL,            -- FALSE: the row of all operations together
   service_name TEXT NOT NULL,
@@ -34,7 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_trace_totals_project_hour ON trace_totals (projec
 -- Append only (no unique key), so that writers of traces never wait for each other.
 CREATE TABLE IF NOT EXISTS trace_totals_changes (
   project_id UUID NOT NULL,
-  hour TIMESTAMPTZ NOT NULL
+  hour TIMESTAMPTZ NOT NULL,
+  at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()  -- built again once quiet, see CHANGE_QUIET_MS
 );
 
 CREATE INDEX IF NOT EXISTS idx_trace_totals_changes ON trace_totals_changes (project_id, hour);
@@ -52,29 +54,34 @@ INSERT INTO trace_totals_state DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 -- A trigger sees a summary before and after its change, so it knows the hour a
 -- trace leaves when an earlier span arrives. Traces of an hour that cannot be
--- built yet need no change. Storing a trace must not fail because of its
--- totals: a change that cannot be written is found by the daily check.
+-- built yet need no change. A change that cannot be written for lack of the
+-- table or of the right to it is a warning, found by the daily check; anything
+-- else (a lock that times out) fails the write. A TRUNCATE that cannot forget
+-- the totals fails.
 CREATE OR REPLACE FUNCTION trace_totals_mark() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
   closed CONSTANT TIMESTAMPTZ := date_trunc('hour', clock_timestamp() - INTERVAL '5 minutes', 'UTC');
 BEGIN
-  IF TG_OP = 'INSERT' THEN
-    INSERT INTO trace_totals_changes (project_id, hour)
-      SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM new_rows WHERE start_time < closed GROUP BY 1, 2;
-  ELSIF TG_OP = 'UPDATE' THEN
-    INSERT INTO trace_totals_changes (project_id, hour)
-      SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM old_rows WHERE start_time < closed
-      UNION SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM new_rows WHERE start_time < closed;
-  ELSIF TG_OP = 'DELETE' THEN
-    INSERT INTO trace_totals_changes (project_id, hour)
-      SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM old_rows WHERE start_time < closed GROUP BY 1, 2;
-  ELSE
-    UPDATE trace_totals_state SET floor = NULL, until = NULL;
+  IF TG_OP = 'TRUNCATE' THEN
+    UPDATE trace_totals_state SET floor = NULL, until = NULL, check_before = NULL;
     DELETE FROM trace_totals;
+    RETURN NULL;
   END IF;
-  RETURN NULL;
-EXCEPTION WHEN OTHERS THEN
-  RAISE WARNING 'trace totals: change not recorded: %', SQLERRM;
+  BEGIN
+    IF TG_OP = 'INSERT' THEN
+      INSERT INTO trace_totals_changes (project_id, hour)
+        SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM new_rows WHERE start_time < closed GROUP BY 1, 2;
+    ELSIF TG_OP = 'UPDATE' THEN
+      INSERT INTO trace_totals_changes (project_id, hour)
+        SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM old_rows WHERE start_time < closed
+        UNION SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM new_rows WHERE start_time < closed;
+    ELSE
+      INSERT INTO trace_totals_changes (project_id, hour)
+        SELECT project_id, date_trunc('hour', start_time, 'UTC') FROM old_rows WHERE start_time < closed GROUP BY 1, 2;
+    END IF;
+  EXCEPTION WHEN undefined_table OR insufficient_privilege THEN
+    RAISE WARNING 'trace totals: change not recorded: %', SQLERRM;
+  END;
   RETURN NULL;
 END $$;
 

@@ -40,6 +40,19 @@ const HOUR_MS = 3_600_000;
 const LATE_AFTER_MINUTES = 5;
 /** An hour is built this long after its end. */
 const HOUR_SETTLE_MINUTES = 15;
+/** A changed hour is built again once nothing changed it for QUIET, or when its first change is MAX old. */
+export const CHANGE_QUIET_MS = 5 * 60_000;
+export const CHANGE_MAX_MS = 30 * 60_000;
+/**
+ * A read takes the totals only when they save it real work: from this many
+ * traces in the built hours of its range on, with at least
+ * TRACE_TOTALS_MIN_RATIO traces per row of operations. Below, the traces
+ * answer about as fast, and with every hour from one place.
+ */
+export const TRACE_TOTALS_MIN_TRACES = 100_000;
+export const TRACE_TOTALS_MIN_RATIO = 2;
+/** How long the decision for a range holds, so that the reads of one page agree. */
+const WORTH_CACHE_MS = 60_000;
 /** Runs of built hours one read takes from the totals; with more, the shortest are read from the traces. */
 const MAX_RUNS = 24;
 
@@ -129,7 +142,8 @@ export function traceTotalsSchemaSql(s: string): string[] {
     `CREATE INDEX IF NOT EXISTS idx_trace_totals_project_hour ON ${s}.trace_totals (project_id, detail, hour)`,
     `CREATE TABLE IF NOT EXISTS ${s}.trace_totals_changes (
       project_id TEXT NOT NULL,
-      hour TIMESTAMPTZ NOT NULL
+      hour TIMESTAMPTZ NOT NULL,
+      at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
     )`,
     `CREATE INDEX IF NOT EXISTS idx_trace_totals_changes ON ${s}.trace_totals_changes (project_id, hour)`,
     `CREATE TABLE IF NOT EXISTS ${s}.trace_totals_state (
@@ -144,19 +158,25 @@ export function traceTotalsSchemaSql(s: string): string[] {
     DECLARE
       closed CONSTANT TIMESTAMPTZ := ${hourOf(`clock_timestamp() - INTERVAL '${LATE_AFTER_MINUTES} minutes'`)};
     BEGIN
-      IF TG_OP = 'INSERT' THEN
-        ${mark} ${late('new_rows')} GROUP BY 1, 2;
-      ELSIF TG_OP = 'UPDATE' THEN
-        ${mark} ${late('old_rows')} UNION ${late('new_rows')};
-      ELSIF TG_OP = 'DELETE' THEN
-        ${mark} ${late('old_rows')} GROUP BY 1, 2;
-      ELSE
-        UPDATE ${s}.trace_totals_state SET floor = NULL, until = NULL;
+      IF TG_OP = 'TRUNCATE' THEN
+        -- No handler: a TRUNCATE that cannot forget the totals must not happen.
+        UPDATE ${s}.trace_totals_state SET floor = NULL, until = NULL, check_before = NULL;
         DELETE FROM ${s}.trace_totals;
+        RETURN NULL;
       END IF;
-      RETURN NULL;
-    EXCEPTION WHEN OTHERS THEN
-      RAISE WARNING 'trace totals: change not recorded: %', SQLERRM;
+      BEGIN
+        IF TG_OP = 'INSERT' THEN
+          ${mark} ${late('new_rows')} GROUP BY 1, 2;
+        ELSIF TG_OP = 'UPDATE' THEN
+          ${mark} ${late('old_rows')} UNION ${late('new_rows')};
+        ELSE
+          ${mark} ${late('old_rows')} GROUP BY 1, 2;
+        END IF;
+      -- Only what cannot be fixed by waiting: no table, no right to it. The check
+      -- finds those hours. A lock that times out fails the write instead.
+      EXCEPTION WHEN undefined_table OR insufficient_privilege THEN
+        RAISE WARNING 'trace totals: change not recorded: %', SQLERRM;
+      END;
       RETURN NULL;
     END $$`,
     trigger('INSERT', 'REFERENCING NEW TABLE AS new_rows'),
@@ -215,11 +235,20 @@ export function buildTraceHoursSql(s: string): string {
   );
 }
 
-/** Builds the $1 newest pairs of project and hour with changes again, inside the built hours; returns how many there were as `n`. */
+/**
+ * Builds again at most $1 pairs of project and hour with changes inside the
+ * built hours, those waiting longest first; returns how many there were as
+ * `n`. A pair is due once nothing changed it for $3 ms, or its first change
+ * is $4 ms old, and only for changes from before $2 (the start of the refresh):
+ * a trickle of late traces gets its hour built every few minutes, not at every
+ * call, and never twice in one.
+ */
 export function rebuildTraceHoursSql(s: string): string {
   return (
-    `WITH scope AS MATERIALIZED (SELECT DISTINCT project_id, hour AS since, hour + INTERVAL '1 hour' AS before FROM ${s}.trace_totals_changes` +
-    ` WHERE hour >= (SELECT floor FROM ${s}.trace_totals_state) AND hour < (SELECT until FROM ${s}.trace_totals_state) ORDER BY hour DESC, project_id LIMIT $1),` +
+    `WITH scope AS MATERIALIZED (SELECT project_id, hour AS since, hour + INTERVAL '1 hour' AS before FROM ${s}.trace_totals_changes` +
+    ` WHERE hour >= (SELECT floor FROM ${s}.trace_totals_state) AND hour < (SELECT until FROM ${s}.trace_totals_state) GROUP BY project_id, hour` +
+    " HAVING MAX(at) < LEAST($2::timestamptz, clock_timestamp() - $3::float8 * INTERVAL '1 millisecond')" +
+    " OR MIN(at) < LEAST($2::timestamptz, clock_timestamp() - $4::float8 * INTERVAL '1 millisecond') ORDER BY MIN(at), hour DESC, project_id LIMIT $1)," +
     ` seen AS (DELETE FROM ${s}.trace_totals_changes c USING scope x WHERE c.project_id = x.project_id AND c.hour = x.since),` +
     ` stale AS (DELETE FROM ${s}.trace_totals t USING scope x WHERE t.project_id = x.project_id AND t.detail IN (TRUE, FALSE) AND t.hour = x.since),` +
     ` detail AS MATERIALIZED (${groupedSql(s, 'scope')}), stored AS (${storeSql(s)}) SELECT COUNT(*)::int AS n FROM scope`
@@ -300,11 +329,18 @@ export function traceTotalsScope(p: Omit<TraceQueryParams, 'limit'> & { bucketSe
   return { projects, from: p.from, to: p.to };
 }
 
-/** The built part of [$2, $3) as `since` and `before`, null before anything is built, and in it the `changed` hours of the projects $1 in epoch milliseconds. */
+/**
+ * The built part of [$2, $3) as `since` and `before`, null before anything is
+ * built, in it the `changed` hours of the projects $1 in epoch milliseconds,
+ * and whether the totals are `worth` reading (see TRACE_TOTALS_MIN_TRACES; $4
+ * traces at least, 0 for always).
+ */
 export function builtTraceHoursSql(s: string): string {
   return (
     'SELECT b.since, b.before, (SELECT array_agg(DISTINCT extract(epoch FROM c.hour)::float8 * 1000)' +
-    ` FROM ${s}.trace_totals_changes c WHERE c.project_id = ANY($1) AND c.hour >= b.since AND c.hour < b.before) AS changed` +
+    ` FROM ${s}.trace_totals_changes c WHERE c.project_id = ANY($1) AND c.hour >= b.since AND c.hour < b.before) AS changed,` +
+    ` (SELECT $4::bigint <= 0 OR (COALESCE(SUM(n) FILTER (WHERE NOT detail), 0) >= $4::bigint AND COALESCE(SUM(n) FILTER (WHERE NOT detail), 0) >= ${TRACE_TOTALS_MIN_RATIO} * COUNT(*) FILTER (WHERE detail))` +
+    ` FROM ${s}.trace_totals t WHERE t.project_id = ANY($1) AND t.detail IN (TRUE, FALSE) AND t.hour >= b.since AND t.hour < b.before) AS worth` +
     ` FROM (SELECT GREATEST(floor, $2::timestamptz) AS since, LEAST(until, $3::timestamptz) AS before FROM ${s}.trace_totals_state WHERE floor IS NOT NULL) b`
   );
 }
@@ -372,20 +408,47 @@ export class TraceTotals {
   private readonly hours = new Pace(MAX_PIECE_HOURS);
   private readonly pairs = new Pace(MAX_PIECE_PAIRS);
 
+  /** See CHANGE_QUIET_MS and CHANGE_MAX_MS (tests set them below 0). */
+  quietMs = CHANGE_QUIET_MS;
+  maxMs = CHANGE_MAX_MS;
+  /** Tests: runs between the plan and the read. */
+  afterPlan?: () => Promise<void>;
+  /** Whether the totals were worth reading for a range, by projects and range to the minute. */
+  private readonly worthFor = new Map<string, { worth: boolean; at: number }>();
+
   constructor(
     private readonly s: string,
     private readonly run: Run,
     private readonly inTransaction: <T>(work: (run: Run) => Promise<T>) => Promise<T>,
+    /** See TRACE_TOTALS_MIN_TRACES; 0 reads the totals wherever they are. */
+    private readonly minTraces = TRACE_TOTALS_MIN_TRACES,
   ) {}
 
-  /** Splits the range of a scope into what is read from the totals and what from the traces; null when nothing is built in it. */
-  async plan(scope: TraceTotalsScope): Promise<TraceTotalsPlan | null> {
+  /**
+   * Splits the range of a scope into what is read from the totals and what
+   * from the traces; null when nothing is built in it, or when the totals
+   * would not save work. `run` is the transaction of the read: the plan and
+   * the read see the same summaries. Whether the totals are worth it is decided
+   * once for the reads of a page (WORTH_CACHE_MS), so that they agree.
+   */
+  async plan(scope: TraceTotalsScope, run: Run = this.run): Promise<TraceTotalsPlan | null> {
     const first = new Date(Math.ceil(scope.from.getTime() / HOUR_MS) * HOUR_MS);
     // The end is inclusive: a range to 10:00 has the 9 o'clock hour whole and one instant of the next.
     const last = new Date(Math.floor(scope.to.getTime() / HOUR_MS) * HOUR_MS);
-    const [row] = (await this.run(builtTraceHoursSql(this.s), [scope.projects, first, last])).rows;
+    const now = Date.now();
+    const key = JSON.stringify([[...scope.projects].sort(), Math.floor(scope.from.getTime() / 60_000), Math.floor(scope.to.getTime() / 60_000)]);
+    const known = this.worthFor.get(key);
+    const decided = known && now - known.at < WORTH_CACHE_MS ? known.worth : undefined;
+    if (decided === false) return null;
+    const [row] = (await run(builtTraceHoursSql(this.s), [scope.projects, first, last, decided ? 0 : this.minTraces])).rows;
+    await this.afterPlan?.();
     const [since, before] = [dateOf(row?.since), dateOf(row?.before)];
-    if (!since || !before) return null;
+    // Nothing built yet is no decision: the first hours may be built before the next read.
+    if (decided === undefined && since && before) {
+      if (this.worthFor.size > 1_000) this.worthFor.clear();
+      this.worthFor.set(key, { worth: Boolean(row.worth), at: now });
+    }
+    if (!since || !before || !(decided || row.worth)) return null;
     const changed = new Set(((row.changed as unknown[] | null) ?? []).map((ms) => Math.round(Number(ms))));
     const hours: Date[] = [];
     for (let h = since.getTime(); h < before.getTime(); h += HOUR_MS) if (!changed.has(h)) hours.push(new Date(h));
@@ -408,12 +471,26 @@ export class TraceTotals {
     });
   }
 
-  /** After the traces of [from, to] are deleted, under the lock: no build that still saw them ends after this. */
+  /**
+   * After the traces of [from, to] are deleted: their totals go, so that a
+   * purge leaves no names behind. It does not wait for a build: rows a build
+   * writes from before the delete come with hours the delete marked, which are
+   * read from the traces and built again. Rows a build holds make it give up
+   * after a short wait, for the same reason.
+   */
   async drop(projects: string[], from: Date, to: Date): Promise<void> {
     try {
-      await this.locked(true, (run) => run(dropTraceTotalsSql(this.s), [projects, from, to]));
+      await this.inTransaction(async (run) => {
+        await run("SELECT set_config('lock_timeout', '2s', true)");
+        await run(dropTraceTotalsSql(this.s), [projects, from, to]);
+      });
     } catch (err) {
-      if (!isMissingTraceTotals(err)) throw err;
+      if (isMissingTraceTotals(err)) return;
+      if ((err as { code?: unknown } | null)?.code === '55P03') {
+        console.warn('[TimescaleEngine] trace totals of a delete are left to the next build: a build holds them');
+        return;
+      }
+      throw err;
     }
   }
 
@@ -424,6 +501,8 @@ export class TraceTotals {
    */
   async refresh(): Promise<boolean> {
     const started = Date.now();
+    // The changes carry the clock of the database: the start is read there too.
+    let begun: Date;
     /** One piece of at most `pace.size`; false when there was nothing to do. */
     const piece = async (pace: Pace, work: (run: Run, state: Record<string, unknown>) => Promise<boolean>): Promise<boolean> => {
       const at = Date.now();
@@ -438,11 +517,20 @@ export class TraceTotals {
       }
     };
     try {
-      await this.locked(false, (run, state) => this.check(run, state));
+      begun = new Date((await this.run('SELECT clock_timestamp() AS now')).rows[0].now as string);
+      try {
+        await this.locked(false, (run, state) => this.check(run, state));
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code === '55P03' || code === '42P01') throw err;
+        // A check that fails (an hour too big, a statement timeout) must not stop the building: its hours are skipped.
+        console.warn('[TimescaleEngine] the check of the trace totals skips some hours:', err instanceof Error ? err.message : err);
+        await this.locked(false, (run, state) => this.skipCheck(run, state)).catch(() => undefined);
+      }
       for (;;) {
         const closed = dateOf((await this.run(closedTraceHoursSql(this.s))).rows[0]?.closed);
         const ended = closed !== null && (await piece(this.hours, (run, state) => this.buildEnded(run, state, closed)));
-        const changed = await piece(this.pairs, (run) => this.buildChanged(run));
+        const changed = await piece(this.pairs, (run) => this.buildChanged(run, begun));
         const history = await piece(this.hours, (run, state) => this.buildHistory(run, state));
         if (!ended && !changed && !history) return true;
         if (Date.now() - started > BUDGET_MS) return false;
@@ -469,8 +557,8 @@ export class TraceTotals {
     return true;
   }
 
-  private async buildChanged(run: Run): Promise<boolean> {
-    return Number((await run(rebuildTraceHoursSql(this.s), [this.pairs.size])).rows[0]?.n ?? 0) > 0;
+  private async buildChanged(run: Run, started: Date): Promise<boolean> {
+    return Number((await run(rebuildTraceHoursSql(this.s), [this.pairs.size, started, this.quietMs, this.maxMs])).rows[0]?.n ?? 0) > 0;
   }
 
   /** The newest hours with traces before the floor; with none left, everything before is known to be empty. */
@@ -491,21 +579,38 @@ export class TraceTotals {
 
   /** The next few built hours before `check_before`, going back; at the end it starts over a day after the last start. */
   private async check(run: Run, state: Record<string, unknown>): Promise<void> {
+    const piece = await this.nextCheck(run, state);
+    if (!piece) return;
+    await run(checkTraceHoursSql(this.s), [piece.start, piece.end]);
+    await this.checked(run, state, piece.start);
+  }
+
+  /** Moves the check past the hours it would look at now, without looking. */
+  private async skipCheck(run: Run, state: Record<string, unknown>): Promise<void> {
+    const piece = await this.nextCheck(run, state);
+    if (piece) await this.checked(run, state, piece.start);
+  }
+
+  private async checked(run: Run, state: Record<string, unknown>, start: Date): Promise<void> {
+    await run(`UPDATE ${this.s}.trace_totals_state SET check_before = $1${dateOf(state.check_before) ? '' : ', checked_at = NOW()'}`, [start]);
+  }
+
+  /** The hours the check looks at next, null when it rests (and then notes that). */
+  private async nextCheck(run: Run, state: Record<string, unknown>): Promise<{ start: Date; end: Date } | null> {
     const until = dateOf(state.until);
-    if (!until) return;
+    if (!until) return null;
     const begun = dateOf(state.check_before);
-    if (!begun && state.checked_at && Date.now() - new Date(state.checked_at as string).getTime() < 20 * HOUR_MS) return;
+    if (!begun && state.checked_at && Date.now() - new Date(state.checked_at as string).getTime() < 20 * HOUR_MS) return null;
     const [around] = (await run(traceHoursAroundSql(this.s, true), [begun ?? until])).rows;
     const [newest, oldest] = [dateOf(around?.newest), dateOf(around?.oldest)];
     const floor = dateOf(state.floor);
     if (!newest || !oldest || (floor && newest < floor)) {
       await run(`UPDATE ${this.s}.trace_totals_state SET check_before = NULL, checked_at = COALESCE(checked_at, NOW())`);
-      return;
+      return null;
     }
     const hours = Math.min(MAX_PIECE_HOURS, Math.ceil((until.getTime() - oldest.getTime()) / HOUR_MS / CHECK_RUNS));
     const end = new Date(newest.getTime() + HOUR_MS);
     const start = new Date(Math.max(floor?.getTime() ?? -Infinity, end.getTime() - Math.max(1, hours) * HOUR_MS));
-    await run(checkTraceHoursSql(this.s), [start, end]);
-    await run(`UPDATE ${this.s}.trace_totals_state SET check_before = $1${begun ? '' : ', checked_at = NOW()'}`, [start]);
+    return { start, end };
   }
 }
