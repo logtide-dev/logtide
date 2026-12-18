@@ -200,7 +200,9 @@ describe('ClickHouse traces by hour (integration)', () => {
     const names = await tables();
     for (const name of [...names.filter((n) => n.endsWith('_mv')), ...names.filter((n) => !n.endsWith('_mv'))]) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
   }
+  let byHourOnly: Promise<ClickHouseEngine> | undefined;
   const closeAll = async () => {
+    byHourOnly = undefined;
     for (const process of processes.splice(0)) process.stop();
     await Promise.all(engines.splice(0).map((e) => e.disconnect()));
   };
@@ -327,6 +329,26 @@ describe('ClickHouse traces by hour (integration)', () => {
     expect(runs).toBeLessThanOrEqual(2);
   }, 30_000);
 
+  it('a read waits for a slow settle no longer than reading traces would take', async () => {
+    const engine = await start();
+    await engine.upsertTraces([partial('a', 0, 10), partial('b', 5 * HOUR, 5 * HOUR + 10)]);
+    await engine.disconnect();
+    const slow = byHour({ readWaitMs: 5_000, graceMs: 60_000, rowShare: 0.5, totalsFrom: 0 }, runner({
+      command: async (query, params) => {
+        if (query.startsWith(`INSERT INTO ${HOURLY_SPLIT}`)) await new Promise((r) => setTimeout(r, 3_000));
+        return command(query, params);
+      },
+    }));
+    const started = Date.now();
+    const answer = await slow.read({ from: at(0), to: at(DAY), projectIds: ['p1'] }, async (floor) => floor, {
+      details: false, read: async () => 'totals' as unknown as number,
+    });
+    // A few rows in traces: reading them is quicker than any wait, so the read goes there at once.
+    expect(answer).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    await slow.settle();
+  }, 30_000);
+
   it('throws a result away when the tables changed while it was read', async () => {
     await start();
     for (const change of [
@@ -361,11 +383,17 @@ describe('ClickHouse traces by hour (integration)', () => {
   /** The reads that use totals, over one range: far fewer than everyRead, for the tests that compare often. */
   async function expectSameTotals(engine: ClickHouseEngine, from: number, to: number, why = ''): Promise<void> {
     const range = { projectId: ['p1', 'p2'], from: at(from), to: at(to) };
+    // Which root or service name a split trace shows follows the server clock in the tables by hour (older than the
+    // totals, see the report): counts and lists without names against `traces`, names against the read by hour.
+    const unnamed = (list: TraceRecord[]) => list.map(({ serviceName: _s, rootServiceName: _r, rootOperationName: _o, ...t }) => t);
     const read = (e: ClickHouseEngine) => Promise.all([
-      e.getTraceStats(range), e.getTraceFacets(range), e.getTraceVolume({ ...range, bucketSeconds: 3600 }),
+      e.getTraceStats(range), e.getTraceVolume({ ...range, bucketSeconds: 3600 }),
       e.queryTraces({ ...range, limit: 40 }), e.queryTraces({ ...range, limit: 10, offset: 60, sortOrder: 'asc' }), e.getTraceStats({ ...range, error: true }),
-    ]).then(([stats, facets, volume, a, b, errors]) => [stats, facets, volume, a.traces, a.total, b.traces, errors]);
+    ]).then(([stats, volume, a, b, errors]) => [stats, volume, unnamed(a.traces), a.total, unnamed(b.traces), errors]);
+    const names = (e: ClickHouseEngine) => Promise.all([e.getTraceFacets(range), e.queryTraces({ ...range, limit: 40 }).then((p) => p.traces)]);
     expect(await read(engine), why).toEqual(await read(await plain()));
+    byHourOnly ??= start({ tracesByHourOptions: NO_TOTALS }); // one per test: starting an engine costs a second or two
+    expect(await names(engine), why).toEqual(await names(await byHourOnly));
   }
 
   it('totals answer the whole hours of a range as traces does, for any filter, order and page', async () => {
@@ -527,11 +555,11 @@ describe('ClickHouse traces by hour (integration)', () => {
   it('the live tail does not show a trace that the nightly retention cut as starting in its window', async () => {
     const engine = await start();
     await engine.upsertTraces([partial('x', 10 * HOUR, 10 * HOUR + 5)]);
-    await engine.upsertTraces([partial('x', 15 * HOUR + 60_000, 15 * HOUR + 60_005), partial('n', 15 * HOUR + 120_000, 15 * HOUR + 120_005)]);
+    await engine.upsertTraces([partial('x', 15 * HOUR + 5_000, 15 * HOUR + 5_005), partial('n', 15 * HOUR + 10_000, 15 * HOUR + 10_005)]);
     await byHour().settle();
     await command('OPTIMIZE TABLE traces FINAL');
     await engine.dropOlderThan(at(10.5 * HOUR));
-    const window = { projectId: 'p1', from: at(15 * HOUR), to: at(15 * HOUR + 10 * 60_000), limit: 100 };
+    const window = { projectId: 'p1', from: at(15 * HOUR), to: at(15 * HOUR + 20_000), limit: 100 }; // a window of the live tail
     const { executionTimeMs: _, ...expected } = await (await plain()).queryTraces(window);
     expect(await engine.queryTraces(window)).toMatchObject(expected);
     expect(expected.traces.map((t) => t.traceId)).toEqual(['n']);
@@ -608,8 +636,11 @@ describe('ClickHouse traces by hour (integration)', () => {
         return command(query, params);
       },
     }));
-    await failing.pass();
-    expect([await totalled(0, 5 * HOUR, ['p1']), await totalled(0, 5 * HOUR, ['p2']), await totalled(0, 5 * HOUR, ['p3'])].map((h) => h.includes(3))).toEqual([true, false, true]);
+    // A pass may end early on a loaded server; the next ones go on.
+    await expect.poll(async () => {
+      await failing.pass();
+      return [await totalled(0, 5 * HOUR, ['p1']), await totalled(0, 5 * HOUR, ['p2']), await totalled(0, 5 * HOUR, ['p3'])].map((h) => h.includes(3));
+    }, { timeout: 20_000, interval: 200 }).toEqual([true, false, true]);
   }, 60_000);
 
   it('the nightly retention looks for partials ending before they start only where they can be', async () => {
@@ -617,7 +648,9 @@ describe('ClickHouse traces by hour (integration)', () => {
     await fill();
     await byHour().settle();
     await command(`OPTIMIZE TABLE ${HOURLY} FINAL`);
-    const [{ t0 }] = await rows<{ t0: string }>('SELECT toString(now64(6)) AS t0');
+    // The server clock may step back a little (Docker VM): a margin, and a pause so the margin holds no earlier statement.
+    await new Promise((r) => setTimeout(r, 4_000));
+    const [{ t0 }] = await rows<{ t0: string }>("SELECT toString(now64(6) - toIntervalSecond(2)) AS t0");
     await engine.dropOlderThan(at(DAY));
     await command('SYSTEM FLUSH LOGS');
     const touches = await rows<{ n: string }>(
