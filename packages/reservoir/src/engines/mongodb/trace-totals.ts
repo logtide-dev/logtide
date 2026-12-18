@@ -89,7 +89,29 @@ export class MongoTraceTotals extends MongoSpanTotals {
         return true;
       }
     }
+    try {
+      await this.dropEmptyHours();
+    } catch (err) {
+      console.warn('[MongoDB] trace totals of deleted traces are left to their rebuild:', err);
+    }
     return super.refresh(nowOverride);
+  }
+
+  /**
+   * Removes the totals of marked hours whose project has no trace left in
+   * them, without waiting for the quiet period: a purge must not leave names
+   * behind for minutes, when a build that read the traces before the delete
+   * wrote its documents after it. Such an hour is read from the traces anyway
+   * while it is marked, and has nothing to count twice.
+   */
+  private async dropEmptyHours(): Promise<void> {
+    const marks = await this.marks.col().find({ p: { $ne: null } }, { projection: { _id: 0, p: 1, from: 1, to: 1 } }).limit(1_000).toArray();
+    for (const { p, from, to } of marks) {
+      const scope = { project_id: p, time: { $gte: from, $lt: to } };
+      if (!(await this.totals().findOne(scope, { projection: { _id: 1 } }))) continue;
+      if (await this.spans().findOne({ project_id: p, start_time: { $gte: from, $lt: to } }, { projection: { _id: 1 } })) continue;
+      await this.totals().deleteMany(scope, { maxTimeMS: STATEMENT_MS });
+    }
   }
 
   // --------------------------------------------------------------------------

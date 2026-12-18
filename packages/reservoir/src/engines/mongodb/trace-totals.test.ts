@@ -460,4 +460,31 @@ describe('MongoDB hourly trace totals', () => {
     expect(during.traces).toHaveLength(5);
     expect(during.hasMore).toBe(true);
   });
+
+  it('a purged project leaves no totals after the next refresh, also when a build wrote them after the delete', async () => {
+    await refresh();
+    const keeper = totals();
+    keeper.quietMs = 5 * 60_000;
+    keeper.settleMs = 5 * 60_000;
+    try {
+      // What a build that read the traces before the purge writes after it.
+      const late = await db().collection('trace_totals').find({ project_id: A }).toArray();
+      expect(late.length).toBeGreaterThan(0);
+      await engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
+      expect(await db().collection('trace_totals').countDocuments({ project_id: A })).toBe(0);
+      await db().collection('trace_totals').insertMany(late);
+      expect((await engine.getTraceStats(ALL)).total).toBe(0);
+      await engine.refreshSpanTotals();
+      expect(await db().collection('trace_totals').countDocuments({ project_id: A })).toBe(0);
+      // A project with traces left keeps its totals until its hours are built again.
+      const kept = await db().collection('trace_totals').countDocuments({ project_id: B });
+      await engine.upsertTraces([{ ...trace(B, at(4)), error: true }]);
+      await engine.refreshSpanTotals();
+      expect(await db().collection('trace_totals').countDocuments({ project_id: B })).toBe(kept);
+      await expectEqual({ ...ALL, projectId: B });
+    } finally {
+      keeper.quietMs = NO_WAIT;
+      keeper.settleMs = NO_WAIT;
+    }
+  });
 });
