@@ -399,16 +399,22 @@ describe('ClickHouse span totals (integration)', () => {
           operation_name: s.operationName, start_time: s.startTime.getTime(), end_time: s.endTime.getTime(), duration_ms: s.durationMs, kind: s.kind ?? null, status_code: s.statusCode ?? null,
         })),
       });
+    };
+    // Mutations run in the background: compare only once they are done, or the two reads
+    // of a comparison can see the data before and after one.
+    const oldDelete = async (seed: number) => {
       await command("ALTER TABLE spans DELETE WHERE project_id = 'p1' AND time <= {to:DateTime64(3)}", { to: (BASE + seed * HOUR / 10) / 1000 });
       await command("ALTER TABLE spans DELETE IN PARTITION ID '20261101' WHERE project_id = 'p2'");
     };
     await old(76);
     await compare(spans, totals, 'next to an older version');
+    await oldDelete(76);
     await settled();
     await compare(spans, totals, 'deleted by an older version');
     await command(`ALTER TABLE spans DROP PROJECTION ${SPAN_TOTALS_PROJECTION}`);
     await settled();
     await old(150);
+    await oldDelete(150);
     await settled();
     const again = await start();
     await compare(spans, again, 'switched on again');

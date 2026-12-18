@@ -49,8 +49,8 @@ const SPANS: SpanRecord[] = [
   span(P1, 4_001, 20),
   // Names a pattern match of SPECIAL_OP would also accept.
   span(P1, 1_000, 5, { operationName: SPECIAL_OP }),
-  span(P1, 1_000, 6, { operationName: SPECIAL_OP.replace('%', 'zz') }),
-  span(P1, 1_000, 7, { operationName: SPECIAL_OP.replace('_', 'b') }),
+  span(P1, 1_000, 6, { operationName: SPECIAL_OP.replaceAll('%', 'zz') }),
+  span(P1, 1_000, 7, { operationName: SPECIAL_OP.replaceAll('_', 'b') }),
   span(P2, 1_000, 20),
   span(P2, 1_000, 50),
 ];
