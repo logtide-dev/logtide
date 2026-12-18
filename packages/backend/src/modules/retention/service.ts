@@ -261,6 +261,15 @@ export class RetentionService {
    * Note: On ClickHouse, mutations are async so `result.deleted` returns 0
    * immediately. The actual deletion happens in the background.
    */
+  /**
+   * Logs dated before 1970 (a zero time from a client, year 1) in one delete
+   * with no lower bound: the batches below start at the oldest log found from
+   * 1970 on, and ClickHouse cannot read before 1970 at all.
+   */
+  private async deleteLogsBefore1970(projectIds: string[]): Promise<number> {
+    return (await reservoir.deleteByTimeRange({ projectId: projectIds, to: new Date(0) })).deleted;
+  }
+
   private async batchDeleteLogs(projectIds: string[], cutoffDate: Date, rangeStart: Date): Promise<number> {
     let totalDeleted = 0;
     const windowMs = RetentionService.BATCH_WINDOW_MS;
@@ -289,7 +298,8 @@ export class RetentionService {
    */
   private async deleteSignalsBefore(projectIds: string[], cutoffDate: Date, retentionDays: number): Promise<string | undefined> {
     const failed: string[] = [];
-    const range = { projectId: projectIds, from: new Date(0), to: cutoffDate };
+    // No lower bound: rows before 1970 (year 1 from a zero time) expire too.
+    const range = { projectId: projectIds, to: cutoffDate };
     for (const [signal, run] of [
       ['spans', () => reservoir.deleteSpansByTimeRange(range)],
       ['metrics', () => reservoir.deleteMetricsByTimeRange(range)],
@@ -344,6 +354,7 @@ export class RetentionService {
 
       const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
       const signalsError = await this.deleteSignalsBefore(projectIds, cutoffDate, retentionDays);
+      const early = await this.deleteLogsBefore1970(projectIds);
 
       // Find oldest log to know where to start the batch window (reservoir: works with any engine)
       const oldestResult = await reservoir.query({
@@ -354,9 +365,9 @@ export class RetentionService {
         sortOrder: 'asc',
       });
 
-      let totalDeleted = 0;
+      let totalDeleted = early;
       if (oldestResult.logs.length > 0) {
-        totalDeleted = await this.batchDeleteLogs(projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
+        totalDeleted += await this.batchDeleteLogs(projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
       }
       const executionTimeMs = Date.now() - startTime;
 
@@ -514,6 +525,8 @@ export class RetentionService {
         const outcome = signalsError ? { error: signalsError } : {};
         if (signalsError) failedCount += group.orgs.length;
         failuresCounted = signalsError !== undefined;
+        const early = await this.deleteLogsBefore1970(group.projectIds);
+        totalDeleted += early;
 
         // Find oldest log in this group to know where to start batching (reservoir: works with any engine)
         const oldestResult = await reservoir.query({
@@ -531,7 +544,7 @@ export class RetentionService {
               organizationId: org.id,
               organizationName: org.name,
               retentionDays,
-              logsDeleted: 0,
+              logsDeleted: early,
               executionTimeMs: Date.now() - groupStart,
               ...outcome,
             });
@@ -539,9 +552,9 @@ export class RetentionService {
           continue;
         }
 
-        const deleted = await this.batchDeleteLogs(group.projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
+        const deleted = early + (await this.batchDeleteLogs(group.projectIds, cutoffDate, new Date(oldestResult.logs[0].time)));
         const groupTime = Date.now() - groupStart;
-        totalDeleted += deleted;
+        totalDeleted += deleted - early;
 
         /* v8 ignore next 7 -- telemetry, disabled in tests */
         if (deleted > 0 && logging) {

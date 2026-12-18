@@ -287,6 +287,14 @@ const TRACE_COLUMNS =
 export const DEFAULT_INSERT_FLUSH_MS = 2_000;
 export const DEFAULT_TRACE_SUMMARY_FLUSH_MS = 10_000;
 
+/**
+ * Partitions (daily YYYYMMDD or monthly YYYYMM ids) of days before 1970. The
+ * min_time and max_time of their parts in system.parts overflow (a 1900 row
+ * reads 2042), so only the id tells their time.
+ */
+const BEFORE_1970_PARTITION =
+  "(match(partition_id, '^[0-9]{8}$') AND toUInt32(partition_id) < 19700101 OR match(partition_id, '^[0-9]{6}$') AND toUInt32(partition_id) < 197001)";
+
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
   private analyticsClient: ClickHouseClient | null = null;
@@ -1248,12 +1256,12 @@ export class ClickHouseEngine extends StorageEngine {
    * daily partitions a retention day rewrites that day only, and a mutation
    * that would change nothing is never queued.
    */
-  /** `from` and `to` null: every partition (a purge, whatever the time of the rows). */
+  /** `from` and `to` absent: every partition (a purge, whatever the time of the rows); `from` alone absent: no lower bound. */
   private async deleteInPartitions(
     table: string,
     where: string,
     params: Record<string, unknown>,
-    from: Date | null,
+    from: Date | null | undefined,
     to: Date | null,
   ): Promise<void> {
     const run = this.repartitionRunner(this.getClient());
@@ -1262,14 +1270,20 @@ export class ClickHouseEngine extends StorageEngine {
         `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
       );
     }
-    const inRange = from && to
-      ? 'AND (max_time = toDateTime(0) OR (max_time >= toDateTime({from:DateTime64(3)}) AND min_time <= toDateTime({to:DateTime64(3)})))'
+    // The times of a part of rows before 1970 overflow (see BEFORE_1970_PARTITION):
+    // without a lower bound those partitions are always candidates.
+    const bounds = [
+      ...(from ? ['max_time >= toDateTime({from:DateTime64(3)})'] : []),
+      ...(to ? ['min_time <= toDateTime({to:DateTime64(3)})'] : []),
+    ];
+    const inRange = bounds.length > 0
+      ? `AND (max_time = toDateTime(0) OR (${bounds.join(' AND ')})${from ? '' : ` OR ${BEFORE_1970_PARTITION}`})`
       : '';
     const partitions = await run.rows<{ partition_id: string }>(
       `SELECT partition_id FROM system.parts
        WHERE database = currentDatabase() AND table = {t:String} AND active ${inRange}
        GROUP BY partition_id ORDER BY partition_id`,
-      { t: table, ...(from && to ? { from: toDateTime64(from), to: toDateTime64(to) } : {}) },
+      { t: table, ...(from ? { from: toDateTime64(from) } : {}), ...(to ? { to: toDateTime64(to) } : {}) },
     );
     for (const { partition_id: pid } of partitions) {
       if (!/^[A-Za-z0-9_-]+$/.test(pid)) continue;
@@ -1825,14 +1839,15 @@ export class ClickHouseEngine extends StorageEngine {
     const start = Date.now();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
+    // Without `from` no lower bound: the time parameters stop at 1970, rows before it go too.
     const conditions = [
       `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
+      ...(params.from ? [`time >= {p_from:DateTime64(3)}`] : []),
       `time <= {p_to:DateTime64(3)}`,
     ];
     const queryParams: Record<string, unknown> = {
       p_pids: pids,
-      p_from: toDateTime64(params.from),
+      ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
       p_to: toDateTime64(params.to),
     };
 
@@ -1889,6 +1904,20 @@ export class ClickHouseEngine extends StorageEngine {
       );
       for (const { partition_id: pid } of expired) {
         if (!/^[A-Za-z0-9_-]+$/.test(pid)) continue;
+        await this.runCommand({ query: `ALTER TABLE ${table} DROP PARTITION ID '${pid}'` });
+      }
+      // Rows before 1970 (a zero time from a client: year 1 is stored as
+      // 1900) overflow min_time and max_time in system.parts (2042 for 1900),
+      // so the drop above never sees their partitions. Their id still names
+      // the day or month, wholly before any cutoff: drop them by it.
+      const early = await run.rows<{ partition_id: string }>(
+        `SELECT partition_id FROM system.parts
+         WHERE database = currentDatabase() AND table = {t:String} AND active AND ${BEFORE_1970_PARTITION}
+         GROUP BY partition_id`,
+        { t: table },
+      );
+      for (const { partition_id: pid } of early) {
+        if (!/^[0-9]+$/.test(pid)) continue;
         await this.runCommand({ query: `ALTER TABLE ${table} DROP PARTITION ID '${pid}'` });
       }
     }
@@ -2603,14 +2632,12 @@ export class ClickHouseEngine extends StorageEngine {
     const start = Date.now();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
-    const conditions = [
-      `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
-      `time <= {p_to:DateTime64(3)}`,
-    ];
+    // Without `from` no lower bound: the time parameters stop at 1970, rows before it go too.
+    const lower = params.from ? [`time >= {p_from:DateTime64(3)}`] : [];
+    const conditions = [`project_id IN {p_pids:Array(String)}`, ...lower, `time <= {p_to:DateTime64(3)}`];
     const queryParams: Record<string, unknown> = {
       p_pids: pids,
-      p_from: toDateTime64(params.from),
+      ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
       p_to: toDateTime64(params.to),
     };
 
@@ -2632,16 +2659,12 @@ export class ClickHouseEngine extends StorageEngine {
     });
 
     // Also delete exemplars for the same time range / project
-    const exemplarConditions = [
-      `project_id IN {p_pids:Array(String)}`,
-      `time >= {p_from:DateTime64(3)}`,
-      `time <= {p_to:DateTime64(3)}`,
-    ];
+    const exemplarConditions = [`project_id IN {p_pids:Array(String)}`, ...lower, `time <= {p_to:DateTime64(3)}`];
     await this.runCommand({
       query: `ALTER TABLE metric_exemplars DELETE WHERE ${exemplarConditions.join(' AND ')}`,
       query_params: {
         p_pids: pids,
-        p_from: toDateTime64(params.from),
+        ...(params.from ? { p_from: toDateTime64(params.from) } : {}),
         p_to: toDateTime64(params.to),
       },
     });
@@ -2656,7 +2679,7 @@ export class ClickHouseEngine extends StorageEngine {
       await this.runCommand({
         query: `ALTER TABLE ${table} DELETE WHERE ${[
           ...rollupConditions,
-          'bucket >= {p_from:DateTime64(3)}',
+          ...(params.from ? ['bucket >= {p_from:DateTime64(3)}'] : []),
           `${end} <= {p_to:DateTime64(3)}`,
         ].join(' AND ')}`,
         query_params: queryParams,

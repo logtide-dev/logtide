@@ -153,7 +153,7 @@ export class MongoDBQueryTranslator extends QueryTranslator {
     }
 
     // Time range: from inclusive, to exclusive (matches ClickHouse pattern)
-    filter.time = { $gte: params.from, $lt: params.to };
+    filter.time = params.from ? { $gte: params.from, $lt: params.to } : { $lt: params.to };
 
     if (params.service !== undefined) {
       filter.service = this.toMongoFilter(params.service);

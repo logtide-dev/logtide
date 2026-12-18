@@ -283,7 +283,8 @@ export interface TopValuesResult {
 /** Parameters for deleting logs by time range */
 export interface DeleteByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   service?: string | string[];
   level?: LogLevel | LogLevel[];
@@ -904,7 +905,8 @@ export interface SpanTimeseriesBucket {
 /** Parameters for deleting spans by time range */
 export interface DeleteSpansByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   serviceName?: string | string[];
 }
@@ -1217,7 +1219,8 @@ export interface IngestMetricsResult {
 /** Parameters for deleting metrics by time range */
 export interface DeleteMetricsByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   metricName?: string | string[];
   serviceName?: string | string[];

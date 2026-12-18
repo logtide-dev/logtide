@@ -1220,7 +1220,7 @@ export class ReferenceEngine {
     const services = params.serviceName === undefined ? null : [params.serviceName].flat();
     const before = this.spans.length;
     this.spans = this.spans.filter(
-      (s) => !(projects.includes(s.projectId) && s.time >= params.from && s.time <= params.to && (!services || services.includes(s.serviceName))),
+      (s) => !(projects.includes(s.projectId) && (!params.from || s.time >= params.from) && s.time <= params.to && (!services || services.includes(s.serviceName))),
     );
     return { deleted: before - this.spans.length };
   }

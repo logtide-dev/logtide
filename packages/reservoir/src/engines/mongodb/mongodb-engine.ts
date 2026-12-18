@@ -278,6 +278,11 @@ function ctxOpts(): { comment?: string } {
   return c ? { comment: c } : {};
 }
 
+/** Time condition of a delete: without `from` no lower bound (rows of year 1 or 1960 included). */
+function inRange(from: Date | undefined, to: Date): Document {
+  return from ? { $gte: from, $lte: to } : { $lte: to };
+}
+
 export class MongoDBEngine extends StorageEngine {
   private mongoClient: MongoClient | null = null;
   private ownsClient: boolean;
@@ -920,12 +925,22 @@ export class MongoDBEngine extends StorageEngine {
     const native = this.translator.translateDelete(params);
     const filter = native.query as Document;
     const projects = [...new Set(Array.isArray(params.projectId) ? params.projectId : [params.projectId])];
-    const token = await this.logVolume().beforeDelete(projects, params.from, params.to);
+    // Without a lower bound the log volume marks start at the first log there
+    // is (a log of year 1 or 1960 included), not at some fixed date.
+    let from = params.from;
+    if (!from) {
+      const [first] = await col
+        .aggregate([{ $match: filter }, { $group: { _id: null, first: { $min: '$time' } } }], { ...ctxOpts() })
+        .toArray();
+      if (!first?.first) return { deleted: 0, executionTimeMs: Date.now() - start };
+      from = new Date(first.first);
+    }
+    const token = await this.logVolume().beforeDelete(projects, from, params.to);
     try {
       const result = await col.deleteMany(filter, { ...ctxOpts() });
       return { deleted: result.deletedCount, executionTimeMs: Date.now() - start };
     } finally {
-      await this.logVolume().afterDelete(projects, params.from, params.to, token).catch((err) => {
+      await this.logVolume().afterDelete(projects, from, params.to, token).catch((err) => {
         console.warn('[MongoDB] log volume after-delete check failed; the pending mark expires and is rebuilt:', err);
       });
     }
@@ -959,7 +974,8 @@ export class MongoDBEngine extends StorageEngine {
     // Logs go through deleteByTimeRange so the log volume rollup stays exact.
     const projects = (await this.logsCol().distinct('project_id', { time: { $lt: cutoff } }, { ...ctxOpts() })) as string[];
     if (projects.length > 0) {
-      deleted += (await this.deleteByTimeRange({ projectId: projects, from: new Date(0), to: cutoff })).deleted;
+      // No lower bound: logs before 1970 (a zero time) expire too.
+      deleted += (await this.deleteByTimeRange({ projectId: projects, to: cutoff })).deleted;
     }
     for (const name of ['spans', 'metrics', 'metric_exemplars']) {
       deleted += (await db.collection(name).deleteMany({ time: { $lt: cutoff } }, { ...ctxOpts() })).deletedCount;
@@ -1422,7 +1438,7 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter: Document = {
       project_id: { $in: pids },
-      time: { $gte: params.from, $lte: params.to },
+      time: inRange(params.from, params.to),
     };
 
     if (params.serviceName) {
@@ -1436,7 +1452,7 @@ export class MongoDBEngine extends StorageEngine {
     // ends: the bound on start_time is there for the index.
     if (!params.serviceName) {
       await this.tracesCol().deleteMany(
-        { project_id: { $in: pids }, start_time: { $lte: params.to }, end_time: { $gte: params.from, $lte: params.to } },
+        { project_id: { $in: pids }, start_time: { $lte: params.to }, end_time: inRange(params.from, params.to) },
         { ...ctxOpts() },
       );
     }
@@ -1986,7 +2002,7 @@ export class MongoDBEngine extends StorageEngine {
 
     const filter: Document = {
       project_id: { $in: pids },
-      time: { $gte: params.from, $lte: params.to },
+      time: inRange(params.from, params.to),
     };
 
     if (params.metricName) {
@@ -2013,7 +2029,7 @@ export class MongoDBEngine extends StorageEngine {
     } else {
       exemplarFilter = {
         project_id: { $in: pids },
-        time: { $gte: params.from, $lte: params.to },
+        time: inRange(params.from, params.to),
       };
     }
 
