@@ -1270,4 +1270,61 @@ describe('MongoDB hourly span totals', () => {
     const want = await reference.aggregateSpans({ projectId: P1, ...ALL, groupBy: [{ field: 'service' }] });
     expect(r.groups.map((g) => [g.values, g.stored])).toEqual(want.groups.map((g) => [g.values, g.stored]));
   });
+
+  it('F1 a rebuild that loses its lease to a reset writes nothing of its old version', async () => {
+    await refreshAll();
+    await ingest([span(at(6, 5))]);
+    const t = totals();
+    const other = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, spanTotalsMinSpans: 0 });
+    totalsOf(other).settleMs = NO_WAIT;
+    totalsOf(other).quietMs = NO_WAIT;
+    const spans = (t as unknown as { spans: () => object }).spans;
+    const original = t.totals;
+    let resetDone = false;
+    const seen: unknown[][] = [];
+    // Between the grouping of the hour and its write: a reset, and another refresher builds everything again.
+    (t as unknown as { spans: () => object }).spans = () => new Proxy(spans(), {
+      get(target, name) {
+        const value = Reflect.get(target, name) as unknown;
+        if (name !== 'aggregate' || resetDone) return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        return (...args: unknown[]) => {
+          const cursor = (value as (...a: unknown[]) => { toArray(): Promise<Document[]> }).apply(target, args);
+          return {
+            toArray: async () => {
+              const rows = await cursor.toArray();
+              resetDone = true;
+              await t.reset();
+              for (let i = 0; i < 50; i++) if (await totalsOf(other).refresh()) break;
+              return rows;
+            },
+          };
+        };
+      },
+    });
+    // Whatever the old rebuild still writes, reads right after it must stay right.
+    t.totals = () => new Proxy(original.call(t), {
+      get(target, name) {
+        const value = Reflect.get(target, name) as unknown;
+        if (name !== 'insertMany' || !resetDone) return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+        return async (...args: unknown[]) => {
+          const done = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+          const p = { projectId: P1, ...ALL };
+          seen.push([(await engine.aggregateSpans(p)).groups[0].stored, (await reference.aggregateSpans(p)).groups[0].stored]);
+          return done;
+        };
+      },
+    });
+    const lease = (await t.ledger.acquire(await t.ledger.serverNow()))!;
+    try {
+      expect(await (t as unknown as Private).rebuild(lease.owner, null, at(6).getTime())).toBe(false);
+    } finally {
+      (t as unknown as { spans: unknown }).spans = spans;
+      t.totals = original;
+    }
+    expect(resetDone).toBe(true);
+    for (const [got, want] of seen) expect(got).toBe(want);
+    await expectExact();
+    await refreshAll();
+    await expectExact();
+  });
 });

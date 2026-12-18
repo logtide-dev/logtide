@@ -191,7 +191,10 @@ export class MongoSpanTotals {
     try {
       // Before 7.0 dropping a collection that is not there is an error.
       await this.totals().drop().catch(() => undefined);
-      await this.marks.col().drop().catch(() => undefined);
+      // Marks with a writer stay: a write or a rebuild still at work elsewhere
+      // keeps its hour on the spans until it is over, and the first write of a
+      // rebuild that lost its lease to this reset lands inside its own mark.
+      await this.marks.col().deleteMany({ w: { $size: 0 } });
       await this.ensureIndexes();
     } finally {
       await this.ledger.free(owner);
@@ -429,7 +432,8 @@ export class MongoSpanTotals {
       }));
       pending.clear();
       for (let i = 0; i < docs.length; i += WRITE_BATCH) {
-        if (i > 0 && !(await goesOn())) return false;
+        // Every batch, the first one too: a rebuild that lost its lease must write nothing more.
+        if (!(await goesOn())) return false;
         await this.totals().insertMany(docs.slice(i, i + WRITE_BATCH), { ordered: false });
       }
       return true;
