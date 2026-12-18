@@ -591,6 +591,12 @@ function describeMetricAttrConformance(ctx: ConformanceContext): void {
       expect(await series({ keys: ['missing.key'] })).toEqual([]);
     });
 
+    it('MT34 the overview keeps the points of the hour the range starts in', async () => {
+      // Engines that read hourly totals count the whole first hour; none may drop it.
+      const { services } = await ctx.subject().getMetricsOverview({ projectId: PROJECT_A, from: minutes(10), to: minutes(30) });
+      expect(services.flatMap((s) => s.metrics.map((m) => m.metricName))).toContain(METRIC_REQUESTS);
+    });
+
     it('MT25 co-key values are distinct and sorted', async () => {
       expect(await sources({ projectId: PROJECT_C, key: 'host.name', coKeys: ['service.instance.id', 'service.name'] })).toEqual([
         {

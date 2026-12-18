@@ -40,6 +40,11 @@ describe('SidebarNav', () => {
     expect(query('traces-list').has('tab')).toBe(false);
   });
 
+  it('from the traces page, Conversations still opens its own page', () => {
+    const { container } = render(SidebarNav, { props: { pathname: '/dashboard/traces', search: '?project=p1&range=24h', isAdmin: false } });
+    expect(container.querySelector('[data-nav-item="traces-conversations"]')!.getAttribute('href')).toBe('/dashboard/traces/conversations');
+  });
+
   it('outside the traces page the views are plain links', () => {
     const { container } = render(SidebarNav, { props: { pathname: '/dashboard/traces/abc', search: '?span=s1', isAdmin: false } });
     expect(container.querySelector('[data-nav-item="traces-map"]')!.getAttribute('href')).toBe('/dashboard/traces?tab=map');

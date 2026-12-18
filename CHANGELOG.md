@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [1.9.1] - 2026-12-18
+
+### Fixed
+
+- **Conversations link in the sidebar did nothing from the trace list**: inside the traces page the sidebar rewrites the links of its views to keep the filters, and it rewrote Conversations (a page of its own) to the trace list too. It now opens the conversations page from everywhere.
+- **Metrics overview missing the start of the range** (TimescaleDB and ClickHouse): the overview read hourly totals and left out the hour the range starts in, so in the first minutes of every hour the overview of the last hour was empty and later it missed up to an hour of points. That hour now counts whole. The MCP tool `metrics_overview` reads the same overview.
 
 
 ## [1.9.0] - 2026-12-18

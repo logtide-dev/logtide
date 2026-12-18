@@ -66,6 +66,7 @@ export type ConformanceSubject = Pick<
   | 'getMetricLabelValues'
   | 'getMetricSources'
   | 'getMetricSourceSeries'
+  | 'getMetricsOverview'
   | 'ingestSpans'
   | 'upsertTrace'
   | 'upsertTraces'

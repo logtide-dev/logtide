@@ -2977,7 +2977,8 @@ export class ClickHouseEngine extends StorageEngine {
         max(max_value) AS mx
       FROM metrics_hourly_rollup
       WHERE project_id IN {p_pids:Array(String)}
-        AND bucket >= {p_from:DateTime64(3)}
+        -- The hour the range starts in counts whole: leaving it out lost its points.
+        AND bucket >= toStartOfHour({p_from:DateTime64(3)})
         AND bucket <= {p_to:DateTime64(3)}
         ${serviceFilter}
       GROUP BY metric_name, service_name
