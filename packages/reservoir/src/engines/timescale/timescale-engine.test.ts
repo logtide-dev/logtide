@@ -1540,7 +1540,8 @@ describe('TimescaleEngine', () => {
 
       const tracesSql = mockQuery.mock.calls[1][0] as string;
       expect(tracesSql).toContain('DELETE FROM public.traces');
-      expect(tracesSql).toContain('end_time <= $3');
+      // Summaries ending in the range: from is optional, so it comes third.
+      expect(tracesSql).toContain('end_time >= $3 AND end_time <= $2');
       expect(tracesSql).not.toContain('spans');
     });
 

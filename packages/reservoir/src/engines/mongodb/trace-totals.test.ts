@@ -364,7 +364,8 @@ describe('MongoDB hourly trace totals', () => {
     await readAll(engine, ALL);
     const stages = (plan: unknown): string => JSON.stringify(plan);
     const p = { ...ALL, from: at(1, 60_000), to: at(20, 1_800_000) };
-    const split = (await totals().split(p))!;
+    // No minimum: this data set is far below the size where reads use the totals.
+    const split = (await totals().split(p, 0))!;
     const { splitStatsPipeline } = await import('./trace-totals.js');
     const explained = stages(await db().collection('trace_totals').aggregate(splitStatsPipeline(p, split)).explain('queryPlanner'));
     expect(explained).toContain('idx_totals_read');

@@ -1401,8 +1401,9 @@ describe('TimescaleEngine - Metrics', () => {
       const params2 = mockQuery.mock.calls[1][1] as unknown[];
       expect(params1).toEqual(params2);
       expect(params1[0]).toEqual(['proj-1']);
-      expect(params1[1]).toEqual(new Date('2024-01-01'));
-      expect(params1[2]).toEqual(new Date('2024-01-02'));
+      // Times go as ISO strings: node-postgres sends a Date in local time.
+      expect(params1[1]).toBe('2024-01-01T00:00:00.000Z');
+      expect(params1[2]).toBe('2024-01-02T00:00:00.000Z');
     });
 
     it('should include optional metricName and serviceName filters', async () => {
