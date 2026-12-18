@@ -62,6 +62,8 @@ export interface TracesByHourOptions {
   readWaitMs?: number;
   /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
   rowShare?: number;
+  /** Live tail windows longer than half a minute are read by key when they hold at most this many partials (readWindow). */
+  windowTraces?: number;
   /** Totals answer for projects with this many traces. A smaller one is counted faster than the totals are looked up. */
   totalsFrom?: number;
   /** How long a delete waits for one statement before it fails. The server goes on with it. */
@@ -79,7 +81,7 @@ export interface TracesByHourOptions {
 
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, windowTraces: 2_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
@@ -88,7 +90,6 @@ const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
 /** Rows of `traces FINAL` read per second by the reads of a range (list and stats over 30M to 60M rows on bench190: 5M to 6.4M). */
 const READ_RATE = 5_000_000;
-const MIN_WAIT_MS = 200;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
 /** Waits for `work` up to `ms`. Aborts its statements then, so that none keeps a connection busy. */
@@ -222,8 +223,10 @@ export class TracesByHour {
    * minutes; undefined when it has to go through read(). That source needs no
    * settle(), so a poll of the live tail is two statements.
    */
-  async readWindow<T>(range: Range, query: () => Promise<T>): Promise<T | undefined> {
+  async readWindow<T>(range: Range, query: () => Promise<T>, counted = false): Promise<T | undefined> {
     try {
+      // It costs a key lookup per trace in the window: a longer window first counts them, and is read this way only when they are few.
+      if (counted && (await this.windowTraces(range)) > this.o.windowTraces) return undefined;
       // The same build before and after, and no delete reached the range: the tables were complete all the time.
       const before = this.seenBuild ?? (await this.usable(range))?.state.id ?? null;
       const result = before === null ? undefined : await query();
@@ -235,6 +238,16 @@ export class TracesByHour {
       this.seenBuild = null;
       return undefined; // read() finds out and says why
     }
+  }
+
+  /** Partial summaries in traces_hourly that start in the range: an upper bound of its traces. */
+  private async windowTraces({ from, to, projectIds }: Range): Promise<number> {
+    const [row] = await this.run.rows<{ n: string }>(
+      `SELECT count() AS n FROM ${HOURLY} WHERE project_id IN {pids:Array(String)} AND hour >= {a:Int32} AND hour <= {b:Int32}
+         AND start_time >= {from:DateTime64(3)} AND start_time <= {to:DateTime64(3)}`,
+      { pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()), from: toDateTime64(from), to: toDateTime64(to) },
+    );
+    return Number(row.n);
   }
 
   /** Whether the tables are in use at all. */
@@ -285,10 +298,10 @@ export class TracesByHour {
 
   /**
    * How long a read may wait for settle(): never longer than reading `traces` instead would take, by its estimated
-   * rows at READ_RATE, and at least MIN_WAIT_MS so that a flush of a small install is still read by hour.
+   * rows at READ_RATE. A small project then reads `traces` right after a flush, which is what costs it least.
    */
   private waitFor({ whole }: Size): number {
-    return whole === Infinity ? this.o.readWaitMs : Math.min(this.o.readWaitMs, Math.max(MIN_WAIT_MS, (whole / READ_RATE) * 1000));
+    return whole === Infinity ? this.o.readWaitMs : Math.min(this.o.readWaitMs, (whole / READ_RATE) * 1000);
   }
 
   /** Whether the hours left to read are few enough to need no estimate: the first and last of a long range. */
@@ -393,7 +406,7 @@ export class TracesByHour {
     const has = await this.exists(HOURLY_STATE);
     const [ready] = has ? await this.long.rows<{ value: string }>(`SELECT value FROM ${HOURLY_STATE} WHERE step = 'ready'`) : [];
     if (!ready) {
-      if (this.o.build) await this.tryBuild();
+      if (this.o.build && !this.stopped) await this.tryBuild(); // a stopping process starts no build: it would hold the lock past its end
       return;
     }
     try {
@@ -438,7 +451,7 @@ export class TracesByHour {
    */
   async build(): Promise<boolean> {
     const id = randomUUID();
-    if (!(await this.lock(id))) return false;
+    if (this.stopped || !(await this.lock(id))) return false;
     const mine = async () => (await this.long.rows<{ comment: string }>(
       `SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = '${HOURLY_LOCK}'`,
     ))[0]?.comment === id;
@@ -483,7 +496,8 @@ export class TracesByHour {
       `SELECT 1000 * dateDiff('second', metadata_modification_time, now()) AS ms FROM system.tables WHERE database = currentDatabase() AND name = '${HOURLY_LOCK}'`,
     );
     if (held) {
-      if (Number(held.ms) <= this.o.staleMs) return false;
+      // A negative staleMs takes every lock for stale (tests): the age itself is negative after the server clock steps back.
+      if (this.o.staleMs >= 0 && Number(held.ms) <= this.o.staleMs) return false;
       await this.long.command(`DROP TABLE IF EXISTS ${HOURLY_LOCK} SYNC`);
       await sleep(Math.min(5_000, this.o.staleMs)); // a holder past its last check has written its mark by then, and clear() removes it
     }
