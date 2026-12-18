@@ -330,7 +330,7 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
       );
     case 'mongodb':
       // The suite is too small for the span totals to be worth reading, and wants them read.
-      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0 });
+      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0, traceTotalsMinTraces: 0 });
   }
 }
 

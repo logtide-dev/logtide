@@ -95,7 +95,7 @@ describe('MongoDB hourly trace totals', () => {
       if (e.commandName === 'aggregate') reads.push(String(e.command.aggregate));
       if (e.commandName === 'find' && e.command.find === 'traces') finds.push(e.command);
     });
-    engine = new MongoDBEngine(CONFIG, { client: c });
+    engine = new MongoDBEngine(CONFIG, { client: c, traceTotalsMinTraces: 0 });
     tracesOnly = new MongoDBEngine(CONFIG, { client: c, spanTotals: false });
     await engine.initialize();
   }, 60_000);
@@ -318,7 +318,7 @@ describe('MongoDB hourly trace totals', () => {
   it('several processes refresh and write at once', async () => {
     const r = random(7);
     const others = [1, 2].map(() => {
-      const e = new MongoDBEngine(CONFIG, { client: client! });
+      const e = new MongoDBEngine(CONFIG, { client: client!, traceTotalsMinTraces: 0 });
       const keeper = (e as unknown as { traceTotals(): MongoTraceTotals }).traceTotals();
       keeper.settleMs = NO_WAIT;
       keeper.quietMs = NO_WAIT;
@@ -380,4 +380,84 @@ describe('MongoDB hourly trace totals', () => {
       }
     }
   }, 30_000);
+
+  it('a changed hour waits until it is quiet, or until its first change is old', async () => {
+    await refresh();
+    const keeper = totals();
+    keeper.quietMs = 5 * 60_000;
+    try {
+      await engine.upsertTraces([{ ...trace(A, at(3)), error: true }]);
+      await engine.upsertTraces([trace(A, at(3, 9))]);
+      await engine.refreshSpanTotals();
+      expect(await marks()).toBe(1);
+      expect(await usesTotals()).toBe(6);
+      await expectEqual();
+      await db().collection('trace_totals_dirty').updateMany({}, { $set: { changed: new Date(Date.now() - 6 * 60_000) } });
+      await refresh();
+      expect(await marks()).toBe(0);
+      await expectEqual();
+    } finally {
+      keeper.quietMs = NO_WAIT;
+    }
+  });
+
+  it('reads the traces when the totals would not save work, and decides once for the reads of a page', async () => {
+    await refresh();
+    const small = new MongoDBEngine(CONFIG, { client: client!, traceTotalsMinTraces: 1_000_000 });
+    reads = [];
+    await readAll(small, ALL);
+    expect(reads).not.toContain('trace_totals');
+    const late = new MongoDBEngine(CONFIG, { client: client!, traceTotalsMinTraces: HOURS * 4 + 10 });
+    reads = [];
+    await late.getTraceStats(ALL);
+    expect(reads).not.toContain('trace_totals');
+    await engine.upsertTraces(Array.from({ length: 20 }, (_, i) => trace(A, at(5, i))));
+    await refresh();
+    // Decided at the first read of the range: the reads that follow within a minute agree.
+    reads = [];
+    await readAll(late, ALL);
+    expect(reads).not.toContain('trace_totals');
+    ((late as unknown as { traceTotals(): { worthFor: Map<string, unknown> } }).traceTotals()).worthFor.clear();
+    reads = [];
+    await readAll(late, ALL);
+    // Six reads, and the count of the decision.
+    expect(reads.filter((c) => c === 'trace_totals')).toHaveLength(7);
+    await expectEqual();
+  });
+
+  it('a page stays whole when a trace above its edge moves past it between the two reads', async () => {
+    const p = { ...ALL, skipTotal: true, limit: 5 };
+    const before = await engine.queryTraces(p);
+    expect(before.hasMore).toBe(true);
+    const top = before.traces[0];
+    const proto = Object.getPrototypeOf(engine) as { tracesCol(this: MongoDBEngine): unknown };
+    const tracesCol = proto.tracesCol;
+    let moved = false;
+    vi.spyOn(proto, 'tracesCol').mockImplementation(function (this: MongoDBEngine) {
+      const col = tracesCol.call(this) as { find: (...a: unknown[]) => { toArray: () => Promise<unknown[]> } };
+      return new Proxy(col, {
+        get(target, name, receiver) {
+          if (name !== 'find') return Reflect.get(target, name, receiver);
+          return (...args: unknown[]) => {
+            const cursor = target.find(...args) as unknown as { limit(n: number): unknown; toArray: () => Promise<unknown[]> };
+            const toArray = cursor.toArray.bind(cursor);
+            cursor.toArray = async () => {
+              const rows = await toArray();
+              if (!moved && (args[1] as { projection?: Record<string, unknown> })?.projection?.start_time === 1) {
+                moved = true;
+                await tracesOnly.upsertTraces([{ ...top, startTime: at(0, 1), endTime: at(0, 2), spanCount: 0 }]);
+              }
+              return rows;
+            };
+            return cursor;
+          };
+        },
+      });
+    });
+    const during = await engine.queryTraces(p);
+    vi.restoreAllMocks();
+    expect(moved).toBe(true);
+    expect(during.traces).toHaveLength(5);
+    expect(during.hasMore).toBe(true);
+  });
 });

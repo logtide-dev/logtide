@@ -26,9 +26,22 @@ import { splitByStaleMinutes, type VolumeRange } from '../../core/log-volume.js'
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import type { TraceQueryParams, TraceRecord, TraceVolumeParams } from '../../core/types.js';
 import { bucketStartMs, buildTraceFilter, isTraceSpanMatchActive, ROOT_SERVICE_EXPR, type TraceFacetKind } from './apm-queries.js';
-import { BEGINNING, floorHour, FRESH_MS, MongoSpanTotals, STATEMENT_MS, timeOf, WRITE_BATCH, type Announced } from './span-totals.js';
+import { BEGINNING, floorHour, FRESH_MS, MongoSpanTotals, SPAN_TOTALS_MAX_RAW_SHARE, STATEMENT_MS, timeOf, WRITE_BATCH, type Announced } from './span-totals.js';
 
 const HOUR = 3_600_000;
+/**
+ * A read takes the totals only when they save it real work: from this many
+ * traces in the built hours of its range on, with at least
+ * TRACE_TOTALS_MIN_RATIO traces per document of operations, and with most of
+ * the range built (SPAN_TOTALS_MAX_RAW_SHARE). Below, the traces answer about
+ * as fast.
+ */
+export const TRACE_TOTALS_MIN_TRACES = 100_000;
+export const TRACE_TOTALS_MIN_RATIO = 2;
+/** Both are judged by the newest traces of the range. */
+const SAMPLE_TRACES = 10_000;
+/** How long the decision for a range holds, so that the reads of one page agree. */
+const WORTH_CACHE_MS = 60_000;
 const FAILED: Document = { $eq: ['$error', true] };
 
 /** Start and trail of a stored summary. */
@@ -268,11 +281,58 @@ export class MongoTraceTotals extends MongoSpanTotals {
   // --------------------------------------------------------------------------
 
   /** What a read takes from the totals and what from the traces; null when the traces have to answer all of it. */
-  async split(p: TraceQueryParams & { bucketSeconds?: number }): Promise<TraceSplit | null> {
+  /**
+   * What a read takes from the totals and what from the traces; null when the
+   * traces have to answer all of it, or would answer as fast. Whether the
+   * totals are worth it is decided once for the reads of a page
+   * (WORTH_CACHE_MS), so that they agree.
+   *
+   * The marks are read before the read itself, and a standalone server has no
+   * snapshot for both: a summary that moves between hours in that moment can
+   * be counted twice or not at all by that one response.
+   */
+  async split(p: TraceQueryParams & { bucketSeconds?: number }, minTraces = TRACE_TOTALS_MIN_TRACES): Promise<TraceSplit | null> {
     if (!traceTotalsCanAnswer(p)) return null;
-    const range = { from: p.from, to: p.to };
-    const { aggregate, raw } = splitByStaleMinutes(range, await this.staleSpans([p.projectId ?? []].flat(), p.from, p.to), HOUR);
-    return aggregate.length > 0 ? { built: aggregate, raw } : null;
+    const projects = [p.projectId ?? []].flat();
+    const key = JSON.stringify([[...projects].sort(), Math.floor(p.from.getTime() / 60_000), Math.floor(p.to.getTime() / 60_000)]);
+    const now = Date.now();
+    const known = this.worthFor.get(key);
+    const decided = known && now - known.at < WORTH_CACHE_MS ? known.worth : undefined;
+    if (decided === false) return null;
+    const { aggregate, raw } = splitByStaleMinutes({ from: p.from, to: p.to }, await this.staleSpans(projects, p.from, p.to), HOUR);
+    if (aggregate.length === 0) return null;
+    if (decided === undefined) {
+      const rawMs = raw.reduce((sum, r) => sum + r.to.getTime() - r.from.getTime(), 0);
+      const worth =
+        minTraces <= 0 ||
+        (rawMs <= SPAN_TOTALS_MAX_RAW_SHARE * (p.to.getTime() - p.from.getTime()) &&
+          (await this.tracesWorthReading(projects, aggregate[0].from, aggregate[aggregate.length - 1].to, minTraces)));
+      if (this.worthFor.size > 1_000) this.worthFor.clear();
+      this.worthFor.set(key, { worth, at: now });
+      if (!worth) return null;
+    }
+    return { built: aggregate, raw };
+  }
+
+  private readonly worthFor = new Map<string, { worth: boolean; at: number }>();
+
+  /** worthReading for the traces, at the cost of a few thousand index entries. */
+  private async tracesWorthReading(projects: string[], from: Date, to: Date, minTraces: number): Promise<boolean> {
+    const sample = Math.min(SAMPLE_TRACES, minTraces);
+    const scope = { project_id: { $in: projects } };
+    const last = await this.spans()
+      .find({ ...scope, start_time: { $gte: from, $lt: to } }, { projection: { _id: 0, start_time: 1 } })
+      .sort({ start_time: -1 })
+      .skip(sample - 1)
+      .limit(1)
+      .next();
+    if (!last) return false;
+    const since = timeOf(last.start_time);
+    const traces = (sample * (to.getTime() - from.getTime())) / Math.max(1, to.getTime() - since);
+    if (traces < minTraces) return false;
+    const enough = Math.floor(sample / TRACE_TOTALS_MIN_RATIO);
+    const documents = await this.totals().countDocuments({ ...scope, detail: true, time: { $gte: new Date(floorHour(since)), $lt: to } }, { limit: enough + 1 });
+    return documents <= enough;
   }
 }
 

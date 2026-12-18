@@ -245,6 +245,8 @@ export interface MongoDBEngineOptions {
   spanTotals?: boolean;
   /** Spans a range must have before a read uses the totals. Default SPAN_TOTALS_MIN_SPANS; 0 uses them wherever they are (tests). */
   spanTotalsMinSpans?: number;
+  /** Traces a range must have before a trace read uses the totals. Default TRACE_TOTALS_MIN_TRACES; 0 uses them wherever they are (tests). */
+  traceTotalsMinTraces?: number;
 }
 
 /** A write without marks on the span totals. */
@@ -1219,8 +1221,11 @@ export class MongoDBEngine extends StorageEngine {
     const opts = { ...ctxOpts(), ...this.timedOpts() };
     const [key, direction] = Object.entries(sort)[0] as [string, 1 | -1];
     const last = await col.find(filter, { ...opts, projection: { _id: 0, [key]: 1 } }).sort({ [key]: direction }).skip(offset + limit - 1).limit(1).toArray().then(([row]) => row);
-    const upTo = last ? { $and: [filter, { [key]: { [direction === 1 ? '$lte' : '$gte']: last[key] } }] } : filter;
-    return col.find(upTo, { ...opts, projection: { _id: 0, left_hours: 0 } }).sort(sort).skip(offset).limit(limit).toArray();
+    const page = (bounded: Document) => col.find(bounded, { ...opts, projection: { _id: 0, left_hours: 0 } }).sort(sort).skip(offset).limit(limit).toArray();
+    if (!last) return page(filter);
+    const rows = await page({ $and: [filter, { [key]: { [direction === 1 ? '$lte' : '$gte']: last[key] } }] });
+    // A summary above the edge moved past it between the two reads: the page is short of what is there.
+    return rows.length < limit ? page(filter) : rows;
   }
 
   /** The three facet reads in parallel, each under the analytics time limit (maxTimeMS). */
@@ -2407,7 +2412,7 @@ export class MongoDBEngine extends StorageEngine {
   private async readTraces<T>(params: (TraceQueryParams & { bucketSeconds?: number }) | null, read: (split: TraceSplit | null) => Promise<T>): Promise<T> {
     let split: TraceSplit | null = null;
     try {
-      if (params && this.usesTotals && (await this.canBuildTotals())) split = await this.traceTotals().split(params);
+      if (params && this.usesTotals && (await this.canBuildTotals())) split = await this.traceTotals().split(params, this.options.traceTotalsMinTraces);
     } catch (err) {
       console.warn('[MongoDB] the state of the trace totals cannot be read; reading the traces instead:', err);
     }
