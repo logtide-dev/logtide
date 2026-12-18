@@ -10,6 +10,7 @@ import {
   type DeletedOrganization,
 } from '../organizations/service.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
+import { INTERNAL_ORGANIZATION_SLUG } from '../../utils/slug.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { assertStrongPassword } from '../../lib/password-policy.js';
 
@@ -462,7 +463,7 @@ export class UsersService {
           .execute();
         const orgs: DeletedOrganization[] = [];
         for (const { id, slug } of owned) {
-          if (slug === INTERNAL_ORGANIZATION_SLUG) {
+          if (await isInternalOrganization(trx, id, slug, userId)) {
             await handOverInternalOrganization(trx, id, userId);
             continue;
           }
@@ -514,8 +515,24 @@ export class UsersService {
 
 export const usersService = new UsersService();
 
-/** Slug of the organization of the instance's own logs (utils/internal-logging-bootstrap.ts). */
-const INTERNAL_ORGANIZATION_SLUG = 'logtide-internal';
+/**
+ * Whether an organization is the self-monitoring one, as the setup in
+ * utils/internal-logging-bootstrap.ts makes it: its slug (reserved for users
+ * since 1.9, but an older instance may hold a user's organization with it),
+ * an administrator as owner, and its "Internal Monitoring" project.
+ */
+async function isInternalOrganization(trx: Transaction<Database>, organizationId: string, slug: string, ownerId: string): Promise<boolean> {
+  if (slug !== INTERNAL_ORGANIZATION_SLUG) return false;
+  const owner = await trx.selectFrom('users').select('is_admin').where('id', '=', ownerId).executeTakeFirst();
+  if (!owner?.is_admin) return false;
+  const project = await trx
+    .selectFrom('projects')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('name', '=', 'Internal Monitoring')
+    .executeTakeFirst();
+  return project !== undefined;
+}
 
 /**
  * Gives the self-monitoring organization to the first other administrator

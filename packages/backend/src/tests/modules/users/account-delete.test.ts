@@ -217,7 +217,9 @@ describe('account delete keeps what belongs to others (TimescaleDB)', () => {
         const a = await seedAccount('internal');
         const other = await createTestUser({ email: `admin-${uid()}@example.com` });
         await db.updateTable('users').set({ is_admin: true }).where('id', 'in', [a.user.id, other.id]).execute();
+        // As the self-monitoring setup makes it: its slug, an administrator as owner, its project.
         await db.updateTable('organizations').set({ slug: 'logtide-internal' }).where('id', '=', a.owned.org.id).execute();
+        await createTestProject({ organizationId: a.owned.org.id, userId: a.user.id, name: 'Internal Monitoring' });
 
         await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
 
@@ -225,8 +227,33 @@ describe('account delete keeps what belongs to others (TimescaleDB)', () => {
         expect(org).toEqual({ deleted_at: null, owner_id: other.id });
         expect(await orgService.getMemberRole(a.owned.org.id, other.id)).toBe('owner');
         // Its projects, keys and data keep working for the instance's own logs.
-        expect(await count(sql`SELECT count(*)::int AS n FROM projects WHERE organization_id = ${a.owned.org.id} AND deleted_at IS NULL`)).toBe(2);
+        expect(await count(sql`SELECT count(*)::int AS n FROM projects WHERE organization_id = ${a.owned.org.id} AND deleted_at IS NULL`)).toBe(3);
         expect(await count(sql`SELECT count(*)::int AS n FROM api_keys k JOIN projects p ON p.id = k.project_id WHERE p.organization_id = ${a.owned.org.id}`)).toBe(1);
+    });
+
+    it('an organization of a user that only took the internal slug is deleted with the account, not handed over', async () => {
+        // Possible before 1.9 reserved the slug: a user's own organization named "LogTide Internal".
+        const a = await seedAccount('squatter');
+        const admin = await createTestUser({ email: `admin-${uid()}@example.com` });
+        await db.updateTable('users').set({ is_admin: true }).where('id', '=', admin.id).execute();
+        await db.updateTable('organizations').set({ slug: 'logtide-internal' }).where('id', '=', a.owned.org.id).execute();
+        await createTestProject({ organizationId: a.owned.org.id, userId: a.user.id, name: 'Internal Monitoring' });
+
+        await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
+
+        const org = await db.selectFrom('organizations').select(['deleted_at', 'owner_id']).where('id', '=', a.owned.org.id).executeTakeFirstOrThrow();
+        expect(org.deleted_at).not.toBeNull();
+        expect(org.owner_id).toBeNull();
+        expect(await orgService.getMemberRole(a.owned.org.id, admin.id)).toBeNull();
+    });
+
+    it('nobody can take the internal slug: not by name, not by choosing it', async () => {
+        const user = await createTestUser({ email: `slug-${uid()}@example.com` });
+        const named = await orgService.createOrganization({ userId: user.id, name: 'LogTide Internal' });
+        expect(named.slug).toBe('logtide-internal-1');
+        await expect(orgService.updateOrganization(named.id, user.id, { slug: 'logtide-internal' })).rejects.toThrow('reserved');
+        const renamed = await orgService.updateOrganization(named.id, user.id, { name: 'LogTide Internal' });
+        expect(renamed.slug).not.toBe('logtide-internal');
     });
 
     it('a writer locking two organizations of the user in the other order does not make the delete fail', async () => {

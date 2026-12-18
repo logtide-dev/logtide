@@ -5,7 +5,7 @@ import { notificationsService } from '../notifications/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { config } from '../../config/index.js';
 import { withLimitLock } from '../../capabilities/limit-lock.js';
-import { validateSlug, isConfiguredReservedSlug } from '../../utils/slug.js';
+import { validateSlug, isConfiguredReservedSlug, INTERNAL_ORGANIZATION_SLUG } from '../../utils/slug.js';
 import { CacheManager } from '../../utils/cache.js';
 import { capabilities } from '../../capabilities/facade.js';
 import { startOfUtcMonth } from '../../capabilities/month.js';
@@ -73,7 +73,7 @@ export class OrganizationsService {
         .where('slug', '=', slug)
         .executeTakeFirst();
 
-      if (!existing && !isConfiguredReservedSlug(slug)) {
+      if (!existing && !isConfiguredReservedSlug(slug) && slug !== INTERNAL_ORGANIZATION_SLUG) {
         return slug;
       }
 
@@ -344,7 +344,8 @@ export class OrganizationsService {
 
       if (input.slug !== undefined) {
         // Explicit slug from user: validate + global uniqueness check
-        const validationError = validateSlug(input.slug);
+        // Keeping the slug it has is always allowed (the internal organization's is reserved).
+        const validationError = input.slug === org.slug ? null : validateSlug(input.slug);
         if (validationError) {
           throw new Error(validationError);
         }
@@ -374,7 +375,7 @@ export class OrganizationsService {
             .where('slug', '=', slug)
             .where('id', '!=', organizationId)
             .executeTakeFirst();
-          const reserved = slug !== org.slug && isConfiguredReservedSlug(slug);
+          const reserved = slug !== org.slug && (isConfiguredReservedSlug(slug) || slug === INTERNAL_ORGANIZATION_SLUG);
           if (!existing && !reserved) break;
           slug = `${baseSlug}-${counter++}`;
         }

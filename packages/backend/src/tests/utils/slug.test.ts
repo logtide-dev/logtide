@@ -31,6 +31,7 @@ describe('validateSlug', () => {
 
   it('exposes the expected reserved list', () => {
     expect(RESERVED_SLUGS).toEqual(new Set([
+      'logtide-internal',
       'api', 'admin', 'dashboard', 'status', 'auth',
       'login', 'signup', 'logout', '_app', 'health',
     ]));
