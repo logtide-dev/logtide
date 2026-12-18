@@ -16,7 +16,7 @@
 // moves when an earlier span arrives. The hours a batch changes are therefore
 // those its traces are in before the write, and any hour they were in until
 // it was over, which other writers may have moved them through meanwhile. An
-// update that moves a summary leaves that trail in it (`left_hours`), and a
+// update that moves a summary leaves that trail in it (`left_starts`), and a
 // batch looks at the summaries before it writes, and after it at those that
 // were there already.
 
@@ -52,12 +52,14 @@ interface Place {
 
 const keyOf = (projectId: string, traceId: string): string => `${projectId}|${traceId}`;
 
-/** `left_hours` in the update of upsertTraces: the hours a summary was in before, `start` being the start of the batch. */
-export function leftHoursExpr(start: Date): Document {
-  // Not $dateTrunc: storing a trace must not need a newer server than the rest of the engine.
-  const hour = { $subtract: ['$start_time', { $mod: [{ $add: [{ $mod: [{ $toLong: '$start_time' }, HOUR] }, HOUR] }, HOUR] }] };
-  const moved = { $concatArrays: [{ $ifNull: ['$left_hours', []] }, [hour]] };
-  return { $cond: [{ $lt: [start, '$start_time'] }, { $cond: [{ $lt: [start, hour] }, moved, '$left_hours'] }, '$left_hours'] };
+/**
+ * `left_starts` in the update of upsertTraces: the starts a summary had
+ * before, `start` being the start of the batch. The starts and not their
+ * hours: the hour of a date in an update expression cost more than the rest of
+ * the update together (36 ms more for a batch of 200).
+ */
+export function leftStartsExpr(start: Date): Document {
+  return { $cond: [{ $lt: [start, '$start_time'] }, { $concatArrays: [{ $ifNull: ['$left_starts', []] }, ['$start_time']] }, '$left_starts'] };
 }
 
 export class MongoTraceTotals extends MongoSpanTotals {
@@ -98,16 +100,16 @@ export class MongoTraceTotals extends MongoSpanTotals {
     const docs = await this.spans()
       .find(
         { trace_id: { $in: traces.map((t) => t.traceId) }, project_id: { $in: [...new Set(traces.map((t) => t.projectId))] } },
-        { projection: { _id: 0, trace_id: 1, project_id: 1, start_time: 1, left_hours: 1 }, batchSize: traces.length + 1 },
+        { projection: { _id: 0, trace_id: 1, project_id: 1, start_time: 1, left_starts: 1 }, batchSize: traces.length + 1 },
       )
       .toArray();
-    return new Map(docs.map((d) => [keyOf(d.project_id, d.trace_id), { start: timeOf(d.start_time), left: ((d.left_hours ?? []) as Date[]).map(timeOf) }]));
+    return new Map(docs.map((d) => [keyOf(d.project_id, d.trace_id), { start: timeOf(d.start_time), left: ((d.left_starts ?? []) as Date[]).map(timeOf) }]));
   }
 
   /**
    * Merges `traces` (each once) into their stored summaries, with the hours
    * they touch marked. `op` is the update of one; with `trail` it also writes
-   * leftHoursExpr.
+   * leftStartsExpr.
    */
   async upsert(traces: TraceRecord[], op: (trace: TraceRecord, trail: boolean) => AnyBulkWriteOperation<Document>): Promise<void> {
     // Without it the hours are all taken from the second look.
@@ -151,7 +153,7 @@ export class MongoTraceTotals extends MongoSpanTotals {
         const place = after.get(key);
         if (!place) continue;
         const known = new Set(before.get(key)?.left);
-        for (const hour of [floorHour(place.start), ...place.left.filter((h) => !known.has(h))]) {
+        for (const hour of [place.start, ...place.left.filter((s) => !known.has(s))].map(floorHour)) {
           const id = `${t.projectId}|${hour}`;
           if (hour <= fresh && !marked.has(id)) ranges.set(id, { p: t.projectId, from: new Date(hour), to: new Date(hour + HOUR) });
         }
