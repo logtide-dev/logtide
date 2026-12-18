@@ -527,11 +527,11 @@ describe('ClickHouse traces by hour (integration)', () => {
   it('the live tail does not show a trace that the nightly retention cut as starting in its window', async () => {
     const engine = await start();
     await engine.upsertTraces([partial('x', 10 * HOUR, 10 * HOUR + 5)]);
-    await engine.upsertTraces([partial('x', 15 * HOUR + 60_000, 15 * HOUR + 60_005), partial('n', 15 * HOUR + 120_000, 15 * HOUR + 120_005)]);
+    await engine.upsertTraces([partial('x', 15 * HOUR + 5_000, 15 * HOUR + 5_005), partial('n', 15 * HOUR + 10_000, 15 * HOUR + 10_005)]);
     await byHour().settle();
     await command('OPTIMIZE TABLE traces FINAL');
     await engine.dropOlderThan(at(10.5 * HOUR));
-    const window = { projectId: 'p1', from: at(15 * HOUR), to: at(15 * HOUR + 10 * 60_000), limit: 100 };
+    const window = { projectId: 'p1', from: at(15 * HOUR), to: at(15 * HOUR + 20_000), limit: 100 }; // a window of the live tail
     const { executionTimeMs: _, ...expected } = await (await plain()).queryTraces(window);
     expect(await engine.queryTraces(window)).toMatchObject(expected);
     expect(expected.traces.map((t) => t.traceId)).toEqual(['n']);

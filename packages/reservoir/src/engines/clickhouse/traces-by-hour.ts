@@ -55,7 +55,10 @@ export interface TracesByHourOptions {
   retryMs?: number;
   /** The tables of one insert are committed one after the other: wait this long before trusting a part to be everywhere. */
   graceMs?: number;
-  /** How long a read waits for settle() before it reads `traces`. */
+  /**
+   * How long a read waits for settle() before it reads `traces`. Settle after a large flush takes a second or two
+   * (a touch and the splits, each a key lookup per arrival), while `traces` costs the whole history.
+   */
   readWaitMs?: number;
   /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
   rowShare?: number;
@@ -76,7 +79,7 @@ export interface TracesByHourOptions {
 
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 1_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
