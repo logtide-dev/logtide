@@ -60,7 +60,9 @@ export interface TotalsSource extends SpanSource {
   /**
    * The quanta of the groups `id`: rows of the totals (`g` the key, `q` the
    * encoded quanta) and, when part of the range is not built, rows of the spans
-   * (`_id.g` the key, `_id.q` a quantum, `n` its spans).
+   * (`_id.g` the key, `_id.ms` a duration in whole milliseconds, `n` its spans).
+   * The quantum of those is taken in QuantaSums: as an expression it cost the
+   * server three times the grouping itself.
    */
   quanta(filter: Document, id: unknown, before: Document[]): { totals: Document[]; spans: Document[] | null };
 }
@@ -227,7 +229,7 @@ export function totalsSource(hours: { from: Date; to: Date }[], raw: VolumeRange
       const g = id ?? { $literal: null };
       return {
         totals: [ofTotals(filter), ...before, { $project: { _id: 0, g, q: 1 } }],
-        spans: rest ? [{ $match: rest }, ...before, { $group: { _id: { g, q: durationQuantumExpr() }, n: { $sum: 1 } } }] : null,
+        spans: rest ? [{ $match: rest }, ...before, { $group: { _id: { g, ms: { $max: [0, { $floor: '$duration_ms' }] } }, n: { $sum: 1 } } }] : null,
       };
     },
   };

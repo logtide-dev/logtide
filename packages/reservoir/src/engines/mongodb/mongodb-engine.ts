@@ -117,7 +117,7 @@ import {
   splitVolumePipeline,
   type TraceSplit,
 } from './trace-totals.js';
-import { QuantaSums, TooManyQuantaError } from './quanta.js';
+import { fitsQuanta, QuantaSums, TooManyQuantaError } from './quanta.js';
 import { PERCENTILES, RAW_SPANS, SPAN_TIME_INDEX, totalsSource, type SpanSource, type TotalsSource } from './span-source.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import { scalarTextExpr } from './json-path.js';
@@ -252,6 +252,10 @@ export interface MongoDBEngineOptions {
   /** Traces a range must have before a trace read uses the totals. Default TRACE_TOTALS_MIN_TRACES; 0 uses them wherever they are (tests). */
   traceTotalsMinTraces?: number;
 }
+
+/** How long a decision of worthReading is kept, and how many (as on TimescaleDB). */
+const TOTALS_WORTH_TTL_MS = 60_000;
+const TOTALS_WORTH_ENTRIES = 1_000;
 
 /** A write without marks on the span totals. */
 const NOTHING_ANNOUNCED: Announced = { token: null, ranges: [] };
@@ -1298,7 +1302,8 @@ export class MongoDBEngine extends StorageEngine {
       } else if (strategy === 'quanta' && isPercentileOrder(orderBy)) {
         // The order comes from the percentiles: those first, then the numbers of the groups they put on top.
         const { total } = spanAggregatePipeline(normalized, strategy, src);
-        const [percentiles, totalRows] = await Promise.all([percentilesOf(spanAggregateQuanta(normalized, null)), total ? run(total) : null]);
+        const totalRows = total ? await run(total) : null;
+        const percentiles = await percentilesOf(spanAggregateQuanta(normalized, null), totalRows ? toNumber(totalRows[0]?.n ?? 0) : 1);
         const order = topByPercentile(normalized, percentiles);
         const { top } = spanAggregatePipeline({ ...normalized, orderBy: 'count', onlyGroups: order }, strategy, src);
         const rows = order.length > 0 ? await run(top) : [];
@@ -1313,17 +1318,15 @@ export class MongoDBEngine extends StorageEngine {
           const bucketRows = await run(spanAggregateBucketsPipeline(normalized, valuesOf(result)));
           result = { ...result, groups: withBucketPercentiles(result.groups, bucketRows, groupBy.length) };
         } else if (strategy === 'quanta' && result.groups.length > 0) {
-          const percentiles = await percentilesOf(spanAggregateQuanta(normalized, valuesOf(result)));
+          const percentiles = await percentilesOf(spanAggregateQuanta(normalized, valuesOf(result)), result.groups.length);
           result = assembleSpanAggregate(withPercentiles(rows, percentiles), totalRows, groupBy.length);
         }
       }
       if (bucketSeconds === undefined || result.groups.length === 0) return result;
       // Only the top groups get a series: one pipeline restricted to their values.
       const top = valuesOf(result);
-      const [seriesRows, percentiles] = await Promise.all([
-        run(spanAggregateSeriesPipeline({ ...normalized, bucketSeconds }, top, strategy, src)),
-        strategy === 'quanta' ? percentilesOf(spanAggregateQuanta(normalized, top, bucketSeconds)) : null,
-      ]);
+      const seriesRows = await run(spanAggregateSeriesPipeline({ ...normalized, bucketSeconds }, top, strategy, src));
+      const percentiles = strategy === 'quanta' ? await percentilesOf(spanAggregateQuanta(normalized, top, bucketSeconds), seriesRows.length) : null;
       const points = spanSeriesPoints(percentiles ? withPercentiles(seriesRows, percentiles) : seriesRows, groupBy.length, strategy);
       return { ...result, groups: attachSpanSeries(result.groups, points) };
     });
@@ -1504,10 +1507,8 @@ export class MongoDBEngine extends StorageEngine {
     const rows = await this.readSpans(from && to ? { projectId, from, to } : null, async (src, strategy, percentilesOf) => {
       const read = (pipeline: Document[]) => this.getDb().collection(src.collection).aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
       if (strategy !== 'quanta') return read(serviceHealthPipeline(match));
-      const [stats, percentiles] = await Promise.all([
-        read(serviceHealthPipeline(match, strategy, src)),
-        percentilesOf(serviceHealthQuanta(match)),
-      ]);
+      const stats = await read(serviceHealthPipeline(match, strategy, src));
+      const percentiles = await percentilesOf(serviceHealthQuanta(match), stats.length);
       return withPercentiles(stats, percentiles);
     });
 
@@ -1533,10 +1534,8 @@ export class MongoDBEngine extends StorageEngine {
     const rows = await this.readSpans({ ...normalized, projectId: normalized.projectIds }, async (src, strategy, percentilesOf) => {
       const read = (pipeline: Document[]) => this.getDb().collection(src.collection).aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
       if (strategy !== 'quanta') return read(spanTimeseriesPipeline(normalized));
-      const [buckets, percentiles] = await Promise.all([
-        read(spanTimeseriesPipeline(normalized, strategy, src)),
-        percentilesOf(timeseriesQuanta(normalized)),
-      ]);
+      const buckets = await read(spanTimeseriesPipeline(normalized, strategy, src));
+      const percentiles = await percentilesOf(timeseriesQuanta(normalized), buckets.length);
       return withPercentiles(buckets, percentiles);
     });
 
@@ -1601,7 +1600,7 @@ export class MongoDBEngine extends StorageEngine {
       const run = async (mode: EntryMode): Promise<OperationStat[]> => {
         const rows = await this.runSpans(src, operationStatsPipeline({ ...normalized, limit }, mode, strategy, src));
         const full = strategy === 'quanta' && rows.length > 0
-          ? withPercentiles(rows, await percentilesOf(operationQuanta(normalized, mode, rows)))
+          ? withPercentiles(rows, await percentilesOf(operationQuanta(normalized, mode, rows), rows.length))
           : rows;
         return assembleOperationStats(full, strategy, limit);
       };
@@ -1643,7 +1642,9 @@ export class MongoDBEngine extends StorageEngine {
    * here as they arrive (quanta.ts); the spans of hours that are not built are
    * counted per quantum by the server.
    */
-  private async percentilesOver(src: TotalsSource, { filter, id, before }: QuantaRead): Promise<GroupPercentiles[]> {
+  private async percentilesOver(src: TotalsSource, { filter, id, before }: QuantaRead, groups: number): Promise<GroupPercentiles[]> {
+    // Refused before any work: the spans answer such a read about as fast.
+    if (!fitsQuanta(groups)) throw new TooManyQuantaError(`${groups} groups are too many for the span totals`);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true, batchSize: 2_000 };
     const { totals, spans } = src.quanta(filter, id, before);
     const sums = new QuantaSums();
@@ -1654,7 +1655,7 @@ export class MongoDBEngine extends StorageEngine {
     };
     const addSpans = async (): Promise<void> => {
       if (!spans) return;
-      for await (const { _id, n } of this.spansCol().aggregate(spans, opts)) sums.addSpans(_id.g, Number(_id.q), Number(n));
+      for await (const { _id, n } of this.spansCol().aggregate(spans, opts)) sums.addSpans(_id.g, Number(_id.ms), Number(n));
     };
     await this.runTimed(() => Promise.all([addTotals(), addSpans()]));
     return sums.percentiles(PERCENTILES);
@@ -1668,13 +1669,15 @@ export class MongoDBEngine extends StorageEngine {
    */
   private async readSpans<T>(
     scope: TotalsScope | null,
-    read: (src: SpanSource, strategy: PercentileStrategy, percentilesOf: (quanta: QuantaRead) => Promise<GroupPercentiles[]>) => Promise<T>,
+    read: (src: SpanSource, strategy: PercentileStrategy, percentilesOf: (quanta: QuantaRead, groups: number) => Promise<GroupPercentiles[]>) => Promise<T>,
   ): Promise<T> {
     const strategy = await this.percentileStrategy();
-    const src = scope ? await this.totalsFor(scope) : null;
-    if (src) {
+    const chosen = scope ? await this.totalsFor(scope) : null;
+    if (chosen) {
+      const { src, epoch } = chosen;
       try {
-        return await read(src, 'quanta', (quanta) => this.percentilesOver(src, quanta));
+        const result = await read(src, 'quanta', (quanta, groups) => this.percentilesOver(src, quanta, groups));
+        if (await this.spanTotals().stillValid(epoch)) return result;
       } catch (err) {
         if (err instanceof QueryTimeoutError || asQueryTimeout(err, 0, 'mongodb')) throw err;
         // With that many groups the totals are about as many as the spans.
@@ -1684,8 +1687,27 @@ export class MongoDBEngine extends StorageEngine {
     return read(RAW_SPANS, strategy, () => Promise.reject(new Error('Spans have no stored quanta')));
   }
 
-  /** The hourly totals for a read of `scope`, or null when the spans have to answer it. */
-  private async totalsFor(scope: TotalsScope): Promise<TotalsSource | null> {
+  /**
+   * Whether the totals save work for these projects and range (worthReading),
+   * kept for a minute by projects and range in minutes: the parts of one page
+   * take the same path, and pay for the decision once.
+   */
+  private readonly totalsWorth = new Map<string, { worth: boolean; until: number }>();
+
+  private async worthReading(projects: string[], scope: TotalsScope, from: Date, to: Date, minSpans: number): Promise<boolean> {
+    const minute = (d: Date) => Math.floor(d.getTime() / 60_000);
+    const key = `${[...projects].sort().join(',')}|${minute(scope.from)}|${minute(scope.to)}`;
+    const now = performance.now();
+    const known = this.totalsWorth.get(key);
+    if (known && known.until > now) return known.worth;
+    const worth = await this.spanTotals().worthReading(projects, from, to, minSpans);
+    if (this.totalsWorth.size >= TOTALS_WORTH_ENTRIES) this.totalsWorth.clear();
+    this.totalsWorth.set(key, { worth, until: now + TOTALS_WORTH_TTL_MS });
+    return worth;
+  }
+
+  /** The hourly totals for a read of `scope` and the epoch they belong to, or null when the spans have to answer it. */
+  private async totalsFor(scope: TotalsScope): Promise<{ src: TotalsSource; epoch: string } | null> {
     if (!this.usesTotals) return null;
     if (scope.to.getTime() - scope.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
     if (scope.bucketSeconds !== undefined && scope.bucketSeconds % 3600 !== 0) return null;
@@ -1697,13 +1719,14 @@ export class MongoDBEngine extends StorageEngine {
     if (projects.length === 0) return null;
     try {
       const totals = this.spanTotals();
-      const { aggregate: hours, raw } = splitByStaleMinutes(scope, await totals.staleSpans(projects, scope.from, scope.to), 3_600_000);
+      const { stale, epoch } = await totals.staleSpans(projects, scope.from, scope.to);
+      const { aggregate: hours, raw } = splitByStaleMinutes(scope, stale, 3_600_000);
       if (hours.length === 0) return null;
       const minSpans = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_SPANS;
       const rawMs = raw.reduce((sum, r) => sum + r.to.getTime() - r.from.getTime(), 0);
       if (minSpans > 0 && rawMs > SPAN_TOTALS_MAX_RAW_SHARE * (scope.to.getTime() - scope.from.getTime())) return null;
-      const worth = await totals.worthReading(projects, hours[0].from, hours[hours.length - 1].to, minSpans);
-      return worth ? totalsSource(hours, raw) : null;
+      const worth = await this.worthReading(projects, scope, hours[0].from, hours[hours.length - 1].to, minSpans);
+      return worth ? { src: totalsSource(hours, raw), epoch } : null;
     } catch (err) {
       console.warn('[MongoDB] the state of the span totals cannot be read; reading the spans instead:', err);
       return null;
@@ -2489,7 +2512,9 @@ export class MongoDBEngine extends StorageEngine {
     }
     if (split) {
       try {
-        return await read(split);
+        const result = await read(split);
+        // A reset in the middle may have dropped the totals, which then read as nothing.
+        if (await this.traceTotals().stillValid(split.epoch)) return result;
       } catch (err) {
         if (err instanceof QueryTimeoutError || asQueryTimeout(err, 0, 'mongodb')) throw err;
         console.warn('[MongoDB] reading the trace totals failed; reading the traces instead:', err);
