@@ -396,6 +396,21 @@ describe('clickhouse query plans', () => {
       }
     });
 
+    it('equality on an attribute asks the attribute index, for spans and for traces', async () => {
+      const scope = { projectId: P1, from: FROM, to: TO, attributeFilters: [{ key: 'user.id', op: 'equals' as const, value: 'nobody', include_missing: false }] };
+      for (const run of [() => engine.querySpans(scope), () => engine.getSpanHeatmap({ ...scope, bucketSeconds: 60 })]) {
+        const [first] = await recorded(run);
+        const { text, steps } = await explain(first);
+        const spans = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.spans`);
+        expect(spans[0]?.skipIndexes, text).toContain('idx_spans_attributes');
+        expect(text).toMatch(/Name: idx_spans_attributes[\s\S]*?Granules: 0\//);
+      }
+      const queryParams: Record<string, unknown> = {};
+      const match = traceSpanMatchSql(scope, queryParams)!;
+      const { text } = await explain({ query: match.slice(match.indexOf('(SELECT') + 1, -1), query_params: queryParams });
+      expect(text).toMatch(/Name: idx_spans_attributes[\s\S]*?Granules: 0\//);
+    });
+
     it('the trace span-match subquery reads spans through the primary key', async () => {
       const queryParams: Record<string, unknown> = {};
       const match = traceSpanMatchSql(

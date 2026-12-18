@@ -98,7 +98,7 @@ function seedSpans(): { spans: SpanRecord[]; traces: TraceRecord[] } {
         durationMs,
         kind,
         statusCode: t % 11 === 0 && j === 0 ? 'ERROR' : 'OK',
-        attributes: { 'http.route': `/items/${t % 10}`, http: { method: 'GET' } },
+        attributes: { 'http.route': `/items/${t % 10}`, http: { method: 'GET' }, 'request.id': `req-${t}-${j}` },
         resourceAttributes: { 'service.version': `1.${t % 3}` },
       });
     }
@@ -365,15 +365,36 @@ describe('timescale query plans', () => {
     const plans = await h().plansOf((engine) =>
       engine.querySpans({
         ...spanScope,
-        operation: 'GET /items/3',
-        attributeFilters: [{ key: 'http.route', op: 'equals', value: '/items/3' }],
+        operation: 'GET /items/4',
+        attributeFilters: [{ key: 'http.route', op: 'equals', value: '/items/4' }],
         sortBy: 'duration',
         sortOrder: 'desc',
         limit: 20,
       }),
     );
     expect(plans).toHaveLength(2);
-    expectIndexed(plans, /idx_spans_operation|idx_spans_project_time/);
+    expectIndexed(plans, /idx_spans_operation|idx_spans_project_time|idx_spans_attributes/);
+  });
+
+  it('equality on an attribute uses the attribute index, for spans, traces and their facets', async () => {
+    const attributeFilters = [{ key: 'request.id', op: 'equals' as const, value: 'req-4-2', include_missing: false }];
+    const scope = { ...spanScope, attributeFilters };
+    const spans = await h().plansOf((engine) => engine.querySpans({ ...scope, limit: 20 }));
+    expect(spans).toHaveLength(2);
+    const traces = await h().plansOf((engine) => engine.queryTraces({ ...scope, limit: 20 }));
+    expect(traces).toHaveLength(2);
+    const facets = await h().plansOf((engine) => engine.getTraceFacets(scope));
+    expectIndexed([...spans, ...traces, ...facets], /idx_spans_attributes/);
+  });
+
+  it('a page that takes every match is not planned as an early stop; an offset past the end reads no page', async () => {
+    const attributeFilters = [{ key: 'request.id', op: 'equals' as const, value: 'req-4-2', include_missing: false }];
+    const [, page] = await h().capture((engine) => engine.queryTraces({ ...spanScope, attributeFilters, limit: 20 }));
+    expect(page.sql).toContain('AS MATERIALIZED');
+    expect(await h().capture((engine) => engine.queryTraces({ ...spanScope, attributeFilters, limit: 20, offset: 1 }))).toHaveLength(1);
+    const [, common] = await h().capture((engine) =>
+      engine.queryTraces({ ...spanScope, attributeFilters: [{ key: 'http.method', op: 'equals', value: 'GET', include_missing: false }], limit: 20 }));
+    expect(common.sql).not.toContain('MATERIALIZED');
   });
 
   it('the trace page of one project reads its time index in order, and its services their own index', async () => {

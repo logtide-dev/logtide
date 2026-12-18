@@ -65,6 +65,7 @@ export { describeSpanScopeConformance } from './suites/span-scope.js';
 export { describeTraceFacetsConformance } from './suites/trace-facets.js';
 export { describeTraceVolumeConformance } from './suites/trace-volume.js';
 export { describeSpanFiltersConformance } from './suites/span-filters.js';
+export { describeAttributeSearchConformance } from './suites/attribute-search.js';
 export { describeSpanAggregateConformance } from './suites/span-aggregate.js';export { describeSpanConversationsConformance } from './suites/span-conversations.js';
 
 export { describeSpanHeatmapConformance } from './suites/span-heatmap.js';

@@ -544,6 +544,11 @@ export function spanOrderSql(params: Pick<SpanQueryParams, 'sortBy' | 'sortOrder
   return `ORDER BY ${key} ${order}, span_id ASC`;
 }
 
+/** The span-match block applies when an operation or at least one attribute filter is set. */
+export function isTraceSpanMatchActive(params: Pick<TraceQueryParams, 'operation' | 'attributeFilters'>): boolean {
+  return params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+}
+
 /**
  * The span-match block of queryTraces (S12, F3 contract, Wave D ruling C3):
  * active when `operation` or `attributeFilters` is set, it keeps traces
@@ -557,8 +562,7 @@ export function traceSpanMatchSql(
   startIdx: number,
   schema: string,
 ): { condition: string | null; values: unknown[]; nextIdx: number } {
-  const hasFilters = (params.attributeFilters?.length ?? 0) > 0;
-  if (params.operation === undefined && !hasFilters) return { condition: null, values: [], nextIdx: startIdx };
+  if (!isTraceSpanMatchActive(params)) return { condition: null, values: [], nextIdx: startIdx };
 
   const out: SqlConditions = { conditions: [], values: [], nextIdx: startIdx };
   out.conditions.push('s.project_id = traces.project_id', 's.trace_id = traces.trace_id');

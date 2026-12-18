@@ -168,6 +168,7 @@ import { assembleFacets, histogramRowsToResult, type FacetRow, type HistogramRow
 import {
   buildSpanConditions,
   buildTraceConditions,
+  isTraceSpanMatchActive,
   serviceDependenciesSql,
   serviceHealthSql,
   entryProbeSql,
@@ -608,6 +609,9 @@ export class TimescaleEngine extends StorageEngine {
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_project_time ON ${s}.spans (project_id, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_service ON ${s}.spans (service_name, time DESC)`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_operation ON ${s}.spans (operation_name, time DESC)`);
+    // Equality on an attribute (attribute-equality.ts). ON ONLY builds it for the
+    // chunks to come: on a big table the existing ones would block ingestion.
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_spans_attributes ON ONLY ${s}.spans USING gin (attributes jsonb_path_ops)`);
     for (const statement of traceTotalsSchemaSql(s)) await pool.query(statement);
     for (const statement of spanTotalsSchemaSql(s, this.options.projectIdType)) await pool.query(statement);
   }
@@ -1347,13 +1351,15 @@ export class TimescaleEngine extends StorageEngine {
 
     const { total, rows } = await this.withTimedClient(async (run) => {
       const countResult = await run(`SELECT COUNT(*)::int AS count FROM ${s}.spans ${where}`, values);
+      const counted: number = countResult.rows[0]?.count ?? 0;
+      if (counted <= offset) return { total: counted, rows: [] };
       const result = await run(
         `SELECT ${params.omitEventsAndLinks ? SPAN_LIST_COLUMNS : '*'} FROM ${s}.spans ${where}
        ${orderBy}
        LIMIT $${idx++} OFFSET $${idx++}`,
         [...values, limit, offset],
       );
-      return { total: countResult.rows[0]?.count ?? 0, rows: result.rows };
+      return { total: counted, rows: result.rows };
     });
 
     return {
@@ -1398,13 +1404,23 @@ export class TimescaleEngine extends StorageEngine {
     const { total, rows } = await this.withTraceTotals(params.skipTotal ? null : params, async (run, totals) => {
       const count = traceCountSql(s, params, totals);
       const countResult = params.skipTotal ? null : await run(count.query as string, count.parameters);
+      const counted: number | undefined = countResult ? Number(countResult.rows[0]?.count ?? 0) : undefined;
+      if (counted !== undefined && counted <= offset) return { total: counted, rows: [] };
+      // With a LIMIT the planner walks the traces from the newest and probes the
+      // spans of each, hoping to stop early. When the count says the page takes
+      // every match there is no early stop, and a rare attribute would probe all
+      // the traces of the range: find the matches first, as the count did.
+      const takesAll = counted !== undefined && counted <= offset + limit && isTraceSpanMatchActive(params);
+      const source = takesAll
+        ? `WITH matching AS MATERIALIZED (SELECT * FROM ${s}.traces ${where}) SELECT * FROM matching`
+        : `SELECT * FROM ${s}.traces ${where}`;
       const result = await run(
-        `SELECT * FROM ${s}.traces ${where}
+        `${source}
        ${traceOrderSql(params)}
        LIMIT $${nextIdx} OFFSET $${nextIdx + 1}`,
         [...values, params.skipTotal ? limit + 1 : limit, offset],
       );
-      return { total: countResult ? Number(countResult.rows[0]?.count ?? 0) : undefined, rows: result.rows };
+      return { total: counted, rows: result.rows };
     });
 
     if (total === undefined) {

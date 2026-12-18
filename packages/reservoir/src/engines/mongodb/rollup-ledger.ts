@@ -23,6 +23,8 @@ export interface RollupState {
   checkedAt?: Date;
   checkedRecent?: Date;
   checkedPast?: Date;
+  /** Renewed by each reset: reads compare it before and after (span totals). */
+  epoch?: unknown;
   lockUntil?: Date;
   lockOwner?: string;
 }
@@ -88,7 +90,10 @@ export class RollupLedger {
   async takeOver(owner: string, serverNow: number): Promise<boolean> {
     const result = await this.col().updateOne(
       { _id: STATE_ID },
-      { $unset: { watermark: '', floor: '', checkedAt: '', checkedRecent: '', checkedPast: '' }, $set: { lockOwner: owner, lockUntil: new Date(serverNow + LOCK_MS) } },
+      {
+        $unset: { watermark: '', floor: '', checkedAt: '', checkedRecent: '', checkedPast: '' },
+        $set: { lockOwner: owner, lockUntil: new Date(serverNow + LOCK_MS), epoch: randomUUID() },
+      },
     );
     return result.matchedCount === 1;
   }

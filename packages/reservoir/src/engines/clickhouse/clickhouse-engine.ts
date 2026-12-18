@@ -306,8 +306,8 @@ export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefine
   return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
 }
 
-/** Trace lists of ranges up to this long are read in one statement (traceWindowRows). */
-const TRACE_WINDOW_MS = 10 * 60_000;
+/** Trace lists of ranges up to this long are read in one statement (traceWindowRows): it costs a key lookup per trace, so only for the few seconds of a live tail poll. */
+const TRACE_WINDOW_MS = 30_000;
 /** The columns of a trace summary that mapClickHouseRowToTraceRecord reads. */
 const TRACE_COLUMNS =
   'trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name, start_time, end_time, duration_ms, span_count, error';
@@ -603,7 +603,7 @@ export class ClickHouseEngine extends StorageEngine {
       });
     } catch { /* index may already exist */ }
 
-    // Instrumentation scope and sample weight (1.9.0): spans tables created before lack the columns.
+    // Instrumentation scope, sample weight and attribute index (1.9.0): spans tables created before lack them.
     for (const query of spansTableUpgrades('spans', 'keep')) await this.runCommand({ query });
 
     // Hourly totals (1.9.0). Their files have long names, up to 191 bytes, and

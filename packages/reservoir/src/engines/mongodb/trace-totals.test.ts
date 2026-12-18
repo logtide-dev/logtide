@@ -536,4 +536,49 @@ describe('MongoDB hourly trace totals', () => {
       keeper.settleMs = NO_WAIT;
     }
   });
+
+  it('a rebuild without its lease writes not even its first batch', async () => {
+    await refresh();
+    const t = totals();
+    const insertMany = vi.fn();
+    const original = t.totals;
+    t.totals = () => new Proxy(original.call(t), {
+      get(target, name) {
+        if (name === 'insertMany') return insertMany;
+        const value = Reflect.get(target, name) as unknown;
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    vi.spyOn(t.ledger, 'renew').mockResolvedValue(false);
+    try {
+      const rebuild = (t as unknown as { rebuild(owner: string, p: string | null, hour: number): Promise<boolean> }).rebuild.bind(t);
+      expect(await rebuild('nobody', null, at(2).getTime())).toBe(false);
+    } finally {
+      t.totals = original;
+    }
+    expect(insertMany).not.toHaveBeenCalled();
+    await expectEqual();
+  });
+
+  it('a read during a reset does not count dropped totals as nothing', async () => {
+    await refresh();
+    const e = new MongoDBEngine(CONFIG, { client: client!, skipInitialize: true, traceTotalsMinTraces: 0 });
+    const inner = e as unknown as { runSplit(pipeline: Document[]): Promise<Document[]> };
+    const runSplit = inner.runSplit.bind(e);
+    let reset = false;
+    inner.runSplit = async (pipeline) => {
+      // The hours are chosen; the totals go before they are read.
+      if (!reset) {
+        reset = true;
+        await totals().reset();
+        // A refresher starts again at once: a range, but none of its hours built yet.
+        await db().collection('trace_totals_state').updateOne({}, { $set: { watermark: at(HOURS), floor: at(0) } });
+      }
+      return runSplit(pipeline);
+    };
+    // Only the read in flight: later ones choose their hours after the reset.
+    const got = await e.getTraceStats(ALL);
+    expect(reset).toBe(true);
+    expect(got).toEqual(await tracesOnly.getTraceStats(ALL));
+  });
 });
