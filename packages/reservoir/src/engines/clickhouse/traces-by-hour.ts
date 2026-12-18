@@ -90,7 +90,6 @@ const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
 /** Rows of `traces FINAL` read per second by the reads of a range (list and stats over 30M to 60M rows on bench190: 5M to 6.4M). */
 const READ_RATE = 5_000_000;
-const MIN_WAIT_MS = 200;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref(); });
 /** Waits for `work` up to `ms`. Aborts its statements then, so that none keeps a connection busy. */
@@ -299,10 +298,10 @@ export class TracesByHour {
 
   /**
    * How long a read may wait for settle(): never longer than reading `traces` instead would take, by its estimated
-   * rows at READ_RATE, and at least MIN_WAIT_MS so that a flush of a small install is still read by hour.
+   * rows at READ_RATE. A small project then reads `traces` right after a flush, which is what costs it least.
    */
   private waitFor({ whole }: Size): number {
-    return whole === Infinity ? this.o.readWaitMs : Math.min(this.o.readWaitMs, Math.max(MIN_WAIT_MS, (whole / READ_RATE) * 1000));
+    return whole === Infinity ? this.o.readWaitMs : Math.min(this.o.readWaitMs, (whole / READ_RATE) * 1000);
   }
 
   /** Whether the hours left to read are few enough to need no estimate: the first and last of a long range. */
@@ -407,7 +406,7 @@ export class TracesByHour {
     const has = await this.exists(HOURLY_STATE);
     const [ready] = has ? await this.long.rows<{ value: string }>(`SELECT value FROM ${HOURLY_STATE} WHERE step = 'ready'`) : [];
     if (!ready) {
-      if (this.o.build) await this.tryBuild();
+      if (this.o.build && !this.stopped) await this.tryBuild(); // a stopping process starts no build: it would hold the lock past its end
       return;
     }
     try {
@@ -452,7 +451,7 @@ export class TracesByHour {
    */
   async build(): Promise<boolean> {
     const id = randomUUID();
-    if (!(await this.lock(id))) return false;
+    if (this.stopped || !(await this.lock(id))) return false;
     const mine = async () => (await this.long.rows<{ comment: string }>(
       `SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = '${HOURLY_LOCK}'`,
     ))[0]?.comment === id;
@@ -497,7 +496,8 @@ export class TracesByHour {
       `SELECT 1000 * dateDiff('second', metadata_modification_time, now()) AS ms FROM system.tables WHERE database = currentDatabase() AND name = '${HOURLY_LOCK}'`,
     );
     if (held) {
-      if (Number(held.ms) <= this.o.staleMs) return false;
+      // A negative staleMs takes every lock for stale (tests): the age itself is negative after the server clock steps back.
+      if (this.o.staleMs >= 0 && Number(held.ms) <= this.o.staleMs) return false;
       await this.long.command(`DROP TABLE IF EXISTS ${HOURLY_LOCK} SYNC`);
       await sleep(Math.min(5_000, this.o.staleMs)); // a holder past its last check has written its mark by then, and clear() removes it
     }

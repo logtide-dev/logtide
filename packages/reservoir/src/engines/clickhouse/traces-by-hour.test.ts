@@ -201,6 +201,15 @@ describe('ClickHouse traces by hour (integration)', () => {
     for (const name of [...names.filter((n) => n.endsWith('_mv')), ...names.filter((n) => !n.endsWith('_mv'))]) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
   }
   let byHourOnly: Promise<ClickHouseEngine> | undefined;
+  /** Waits until no statement reached the database for a second: a process that just stopped may end its pass. */
+  const settledDown = async () => {
+    await expect.poll(async () => {
+      await command('SYSTEM FLUSH LOGS');
+      return Number((await rows<{ n: string }>(
+        `SELECT count() AS n FROM system.query_log WHERE current_database = '${DATABASE}' AND event_time >= now() - 1 AND query NOT LIKE '%query_log%' AND query NOT LIKE 'SYSTEM%'`,
+      ))[0].n);
+    }, { timeout: 30_000, interval: 500 }).toBe(0);
+  };
   const closeAll = async () => {
     byHourOnly = undefined;
     for (const process of processes.splice(0)) process.stop();
@@ -675,12 +684,13 @@ describe('ClickHouse traces by hour (integration)', () => {
     const writer = await start();
     await writer.upsertTraces(Array.from({ length: 48 }, (_, h) => partial(`t${h}`, h * HOUR, h * HOUR + 5)));
     await allTotalled(0, 48 * HOUR);
-    await closeAll(); // no background statements from here on
+    await closeAll();
+    await settledDown(); // no background statements from here on
     // Engines that only read: their one pass at start is over before anything is counted.
     const quiet = { ...FAST, passMs: 1e9, build: false };
     const engine = await start({ tracesByHourOptions: quiet });
     const small = await start({ tracesByHourOptions: { ...quiet, rowShare: 0.5 } });
-    await new Promise((r) => setTimeout(r, 1_000));
+    await settledDown();
     const statements = async (call: () => Promise<unknown>) => {
       const sent = async () => {
         await command('SYSTEM FLUSH LOGS');
@@ -968,6 +978,7 @@ describe('ClickHouse traces by hour (integration)', () => {
     for (const n of sweep(statements)) {
       const where = `before statement ${n} of ${statements}`;
       await closeAll();
+      await settledDown(); // the engines of the last round may still end a pass, and a build there would hold the lock
       await empty();
       const old = await existingInstall([...randomPartials(4, 20), partial('gone', 2 * DAY, 2 * DAY + 1, { projectId: 'purged' })]);
       let dead = false;
