@@ -333,15 +333,20 @@ export function traceTotalsScope(p: Omit<TraceQueryParams, 'limit'> & { bucketSe
  * The built part of [$2, $3) as `since` and `before`, null before anything is
  * built, in it the `changed` hours of the projects $1 in epoch milliseconds,
  * and whether the totals are `worth` reading (see TRACE_TOTALS_MIN_TRACES; $4
- * traces at least, 0 for always).
+ * traces at least, 0 for always). The rows of operations are counted only as
+ * far as the decision needs: with many operations they are about as many as
+ * the traces.
  */
 export function builtTraceHoursSql(s: string): string {
+  const inRange = `t.project_id = ANY($1) AND t.hour >= b.since AND t.hour < b.before`;
   return (
-    'SELECT b.since, b.before, (SELECT array_agg(DISTINCT extract(epoch FROM c.hour)::float8 * 1000)' +
+    `WITH b AS (SELECT GREATEST(floor, $2::timestamptz) AS since, LEAST(until, $3::timestamptz) AS before FROM ${s}.trace_totals_state WHERE floor IS NOT NULL),` +
+    ` traces AS (SELECT COALESCE(SUM(t.n), 0)::bigint AS n FROM ${s}.trace_totals t, b WHERE ${inRange} AND NOT t.detail)` +
+    ' SELECT b.since, b.before, (SELECT array_agg(DISTINCT extract(epoch FROM c.hour)::float8 * 1000)' +
     ` FROM ${s}.trace_totals_changes c WHERE c.project_id = ANY($1) AND c.hour >= b.since AND c.hour < b.before) AS changed,` +
-    ` (SELECT $4::bigint <= 0 OR (COALESCE(SUM(n) FILTER (WHERE NOT detail), 0) >= $4::bigint AND COALESCE(SUM(n) FILTER (WHERE NOT detail), 0) >= ${TRACE_TOTALS_MIN_RATIO} * COUNT(*) FILTER (WHERE detail))` +
-    ` FROM ${s}.trace_totals t WHERE t.project_id = ANY($1) AND t.detail IN (TRUE, FALSE) AND t.hour >= b.since AND t.hour < b.before) AS worth` +
-    ` FROM (SELECT GREATEST(floor, $2::timestamptz) AS since, LEAST(until, $3::timestamptz) AS before FROM ${s}.trace_totals_state WHERE floor IS NOT NULL) b`
+    ' CASE WHEN $4::bigint <= 0 THEN TRUE ELSE (SELECT x.n >= $4::bigint AND' +
+    ` (SELECT COUNT(*) FROM (SELECT 1 FROM ${s}.trace_totals t, b WHERE ${inRange} AND t.detail LIMIT (SELECT n / ${TRACE_TOTALS_MIN_RATIO} + 1 FROM traces)) d)` +
+    ` <= x.n / ${TRACE_TOTALS_MIN_RATIO} FROM traces x) END AS worth FROM b`
   );
 }
 

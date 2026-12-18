@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget, resolveSubject } from '../../conformance/index.js';
 import type { TraceQueryParams, TraceRecord } from '../../core/types.js';
 import { TimescaleEngine } from './timescale-engine.js';
-import { buildTraceHoursSql, checkTraceHoursSql, closedTraceHoursSql, rebuildTraceHoursSql, type TraceTotals } from './trace-totals.js';
+import { buildTraceHoursSql, builtTraceHoursSql, checkTraceHoursSql, closedTraceHoursSql, rebuildTraceHoursSql, type TraceTotals } from './trace-totals.js';
 
 const DEFAULT_URL = 'postgresql://logtide_test:test_password@localhost:5433/ux16_rts';
 const SCHEMA = 'reservoir_ts_trace_totals';
@@ -505,5 +505,25 @@ describe('hourly trace totals', () => {
     await refresh();
     expect(await count(`SELECT COUNT(*) AS n FROM @trace_totals WHERE project_id = '${A}'`)).toBe(0);
     await expectEqual({ ...ALL, projectId: B });
+  });
+
+  it('decides whether the totals are worth it without reading every row of operations', async () => {
+    // One operation per trace: the rows of operations are as many as the traces.
+    await engine.upsertTraces(Array.from({ length: 2_000 }, (_, i) => trace(A, at(i % HOURS, i), { rootOperationName: `GET /item/${i}` })));
+    await refresh();
+    const { rows: [counts] } = await pool.query(`SELECT COUNT(*) FILTER (WHERE detail) AS detail, COALESCE(SUM(n) FILTER (WHERE NOT detail), 0) AS traces FROM ${SCHEMA}.trace_totals WHERE project_id = $1`, [A]);
+    expect(Number(counts.detail)).toBeGreaterThan(2_000);
+    const { rows } = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${builtTraceHoursSql(SCHEMA)}`, [[A], at(0), at(HOURS), 1]);
+    const read: number[] = [];
+    const walk = (node: Record<string, unknown>) => {
+      if (node['Relation Name'] === 'trace_totals') read.push(Number(node['Actual Rows']) * Number(node['Actual Loops'] ?? 1));
+      for (const child of (node.Plans as Record<string, unknown>[] | undefined) ?? []) walk(child);
+    };
+    walk((rows[0]['QUERY PLAN'] as Array<{ Plan: Record<string, unknown> }>)[0].Plan);
+    // The rows of all operations together, and of operations no more than the decision needs.
+    const { rows: [all] } = await pool.query(`SELECT COUNT(*) AS n FROM ${SCHEMA}.trace_totals WHERE project_id = $1 AND NOT detail`, [A]);
+    expect(read.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(Number(all.n) + Math.floor(Number(counts.traces) / 2) + 1);
+    const { rows: [decided] } = await pool.query(builtTraceHoursSql(SCHEMA), [[A], at(0), at(HOURS), 1]);
+    expect(decided.worth).toBe(false);
   });
 });
