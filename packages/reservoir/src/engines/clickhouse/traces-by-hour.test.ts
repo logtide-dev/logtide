@@ -850,6 +850,58 @@ describe('ClickHouse traces by hour (integration)', () => {
     expect((await engine.queryTraces(window)).total).toBe(2);
   }, 60_000);
 
+  /** Statements this database received while `call` ran. */
+  async function statementsOf(call: () => Promise<unknown>): Promise<number> {
+    const sent = async () => {
+      await command('SYSTEM FLUSH LOGS');
+      return Number((await rows<{ n: string }>(
+        `SELECT count() AS n FROM system.query_log WHERE type = 'QueryFinish' AND current_database = '${DATABASE}' AND query_kind = 'Select' AND query NOT LIKE '%query_log%'`,
+      ))[0].n);
+    };
+    const before = await sent();
+    await call();
+    return (await sent()) - before;
+  }
+
+  it('a live tail window of minutes with few traces is read by key, one with many as any range', async () => {
+    const engine = await start({ tracesByHourOptions: { ...FAST, passMs: 1e9 } });
+    const from = await plain();
+    const window = { projectId: 'p1', from: at(5 * HOUR - 4 * 60_000), to: at(5 * HOUR + 60_000), limit: 100 };
+    await engine.upsertTraces([partial('early', HOUR, HOUR + 5), partial('a', 5 * HOUR - 60_000, 5 * HOUR - 59_000)]);
+    await engine.upsertTraces([partial('early', 5 * HOUR + 1_000, 5 * HOUR + 2_000), partial('b', 5 * HOUR + 2_000, 5 * HOUR + 3_000, { error: true })]);
+    const { executionTimeMs: _, ...expected } = await from.queryTraces(window);
+    expect(expected.traces.map((t) => t.traceId)).toEqual(['b', 'a']);
+    let got: unknown;
+    await engine.queryTraces(window); // the first poll of a process also looks at the state before
+    expect(await statementsOf(async () => { got = await engine.queryTraces(window); })).toBe(3); // count, window, state
+    expect(got).toMatchObject(expected);
+    const many = await start({ tracesByHourOptions: { ...FAST, passMs: 1e9, windowTraces: 1 } });
+    await many.queryTraces(window); // each process looks once whether the tables of the totals are there
+    expect(await statementsOf(async () => { got = await many.queryTraces(window); })).toBeGreaterThan(3);
+    expect(got).toMatchObject(expected);
+  }, 60_000);
+
+  it('a live tail window of minutes is exact while its traces keep growing into the next hour', async () => {
+    const engine = await start({ tracesByHourOptions: { ...FAST, graceMs: 2_000 } });
+    const ids = Array.from({ length: 40 }, (_, i) => `g${i}`);
+    await engine.upsertTraces(ids.map((id, i) => partial(id, 5 * HOUR - 3 * 60_000 + i * 1_000, 5 * HOUR - 3 * 60_000 + i * 1_000 + 5)));
+    const window = { projectId: 'p1', from: at(5 * HOUR - 4 * 60_000), to: at(5 * HOUR + 4 * 60_000), limit: 100 };
+    let writing = true;
+    const writer = (async () => {
+      const w = await plain();
+      for (let n = 0; writing; n++) await w.upsertTraces(ids.slice(n % 4 * 10, n % 4 * 10 + 10).map((id) => partial(id, 5 * HOUR + 60_000 + n * 10, 5 * HOUR + 60_000 + n * 10 + 5)));
+    })();
+    const wrong: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      const { total, traces } = await engine.queryTraces(window);
+      const early = traces.filter((t) => t.startTime.getTime() >= at(5 * HOUR).getTime()).length;
+      if (total !== 40 || new Set(traces.map((t) => t.traceId)).size !== 40 || early > 0) wrong.push(`total ${total}, ${traces.length} rows, ${early} with a later start`);
+    }
+    writing = false;
+    await writer;
+    expect(wrong).toEqual([]);
+  }, 60_000);
+
   // --------------------------------------------------------------------------
   // Upgrade, crashes and the setting
   // --------------------------------------------------------------------------

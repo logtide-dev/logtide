@@ -62,6 +62,8 @@ export interface TracesByHourOptions {
   readWaitMs?: number;
   /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
   rowShare?: number;
+  /** Live tail windows longer than half a minute are read by key when they hold at most this many partials (readWindow). */
+  windowTraces?: number;
   /** Totals answer for projects with this many traces. A smaller one is counted faster than the totals are looked up. */
   totalsFrom?: number;
   /** How long a delete waits for one statement before it fails. The server goes on with it. */
@@ -79,7 +81,7 @@ export interface TracesByHourOptions {
 
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, windowTraces: 2_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
@@ -222,8 +224,10 @@ export class TracesByHour {
    * minutes; undefined when it has to go through read(). That source needs no
    * settle(), so a poll of the live tail is two statements.
    */
-  async readWindow<T>(range: Range, query: () => Promise<T>): Promise<T | undefined> {
+  async readWindow<T>(range: Range, query: () => Promise<T>, counted = false): Promise<T | undefined> {
     try {
+      // It costs a key lookup per trace in the window: a longer window first counts them, and is read this way only when they are few.
+      if (counted && (await this.windowTraces(range)) > this.o.windowTraces) return undefined;
       // The same build before and after, and no delete reached the range: the tables were complete all the time.
       const before = this.seenBuild ?? (await this.usable(range))?.state.id ?? null;
       const result = before === null ? undefined : await query();
@@ -235,6 +239,16 @@ export class TracesByHour {
       this.seenBuild = null;
       return undefined; // read() finds out and says why
     }
+  }
+
+  /** Partial summaries in traces_hourly that start in the range: an upper bound of its traces. */
+  private async windowTraces({ from, to, projectIds }: Range): Promise<number> {
+    const [row] = await this.run.rows<{ n: string }>(
+      `SELECT count() AS n FROM ${HOURLY} WHERE project_id IN {pids:Array(String)} AND hour >= {a:Int32} AND hour <= {b:Int32}
+         AND start_time >= {from:DateTime64(3)} AND start_time <= {to:DateTime64(3)}`,
+      { pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()), from: toDateTime64(from), to: toDateTime64(to) },
+    );
+    return Number(row.n);
   }
 
   /** Whether the tables are in use at all. */

@@ -306,8 +306,13 @@ export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefine
   return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
 }
 
-/** Trace lists of ranges up to this long are read in one statement (traceWindowRows): it costs a key lookup per trace, so only for the few seconds of a live tail poll. */
-const TRACE_WINDOW_MS = 30_000;
+/**
+ * Trace lists of ranges up to this long are read in one statement (traceWindowRows), as a live tail polls them. That
+ * costs a key lookup per trace: up to TRACE_WINDOW_SHORT_MS always, up to TRACE_WINDOW_MS only when the window holds few
+ * traces (the window of a quiet project grows while nothing arrives).
+ */
+const TRACE_WINDOW_MS = 10 * 60_000;
+const TRACE_WINDOW_SHORT_MS = 30_000;
 /** The columns of a trace summary that mapClickHouseRowToTraceRecord reads. */
 const TRACE_COLUMNS =
   'trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name, start_time, end_time, duration_ms, span_count, error';
@@ -1780,7 +1785,7 @@ export class ClickHouseEngine extends StorageEngine {
         'trace-window',
       );
       return { total: Number(rows[0]?.total ?? 0), rows };
-    });
+    }, ms > TRACE_WINDOW_SHORT_MS);
   }
 
   private async traceListRows(
