@@ -2880,7 +2880,8 @@ export class TimescaleEngine extends StorageEngine {
           MIN(min_value) AS min_value,
           MAX(max_value) AS max_value
         FROM ${s}.metrics_hourly_stats
-        WHERE bucket >= $1 AND bucket <= $2
+        -- The hour the range starts in counts whole: leaving it out lost its points.
+        WHERE bucket >= time_bucket('1 hour', $1::timestamptz) AND bucket <= $2
           AND project_id = ANY($3)
           ${serviceFilter}
         GROUP BY metric_name, metric_type, service_name
