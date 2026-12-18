@@ -83,6 +83,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   MetricAttrRef,
   MetricAttrFilter,
@@ -2287,6 +2289,51 @@ export class MongoDBEngine extends StorageEngine {
         metricCount: Number(row.names),
         pointCount: Number(row.points),
         co: Object.fromEntries(coKeys.map((key, i) => [key, texts(row[`co_${i}`]).slice(0, 20)])),
+      })),
+      executionTimeMs: Date.now() - start,
+    };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const start = Date.now();
+    const db = this.getDb();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const match: Document = {
+      project_id: pids.length === 1 ? pids[0] : { $in: pids },
+      time: { $gte: params.from, $lte: params.to },
+    };
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      match.organization_id = oids.length === 1 ? oids[0] : { $in: oids };
+    }
+    const keys = [...new Set(params.keys)];
+    const values = Object.fromEntries(
+      keys.map((key, i): [string, Document] => [`v_${i}`, { $ifNull: [metricAttrTextExpr({ scope: 'resource', key }), ''] }]),
+    );
+    const rows = await db
+      .collection('metrics')
+      .aggregate(
+        [
+          { $match: match },
+          {
+            $group: {
+              _id: { project_id: '$project_id', metric_name: '$metric_name', ...values },
+              first_seen: { $min: '$time' },
+              last_seen: { $max: '$time' },
+            },
+          },
+          { $match: { $or: keys.map((_, i) => ({ [`_id.v_${i}`]: { $ne: '' } })) } },
+        ],
+        { ...ctxOpts(), allowDiskUse: true },
+      )
+      .toArray();
+    return {
+      series: rows.map((row) => ({
+        projectId: String(row._id.project_id),
+        metricName: String(row._id.metric_name),
+        values: Object.fromEntries(keys.map((key, i) => [key, String(row._id[`v_${i}`])])),
+        firstSeen: new Date(row.first_seen),
+        lastSeen: new Date(row.last_seen),
       })),
       executionTimeMs: Date.now() - start,
     };

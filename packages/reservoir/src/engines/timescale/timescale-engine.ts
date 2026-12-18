@@ -97,6 +97,8 @@ import type {
   HasSessionsParams,
   SessionSummary,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   MetricSource,
 } from '../../core/types.js';
@@ -2682,6 +2684,45 @@ export class TimescaleEngine extends StorageEngine {
     });
 
     return { sources, executionTimeMs: Date.now() - start };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const start = Date.now();
+    const s = this.schema;
+    const sqlParams = new SqlParams();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const conditions = [
+      `project_id = ANY(${sqlParams.add(pids)})`,
+      `time >= ${sqlParams.add(params.from)}`,
+      `time <= ${sqlParams.add(params.to)}`,
+    ];
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      conditions.push(`organization_id = ANY(${sqlParams.add(oids)})`);
+    }
+    const keys = [...new Set(params.keys)];
+    const columns = keys.map((key, i) => `COALESCE(${metricAttrText('resource', sqlParams.add(key))}, '') AS v_${i}`);
+    const result = await this.runQuery(
+      `SELECT * FROM (
+         SELECT project_id::text AS project_id, metric_name, ${columns.join(', ')},
+                MIN(time) AS first_seen, MAX(time) AS last_seen
+         FROM ${s}.metrics
+         WHERE ${conditions.join(' AND ')}
+         GROUP BY metrics.project_id, metric_name, ${keys.map((_, i) => i + 3).join(', ')}
+       ) g
+       WHERE ${keys.map((_, i) => `v_${i} <> ''`).join(' OR ')}`,
+      sqlParams.values,
+    );
+    return {
+      series: result.rows.map((row: Record<string, unknown>) => ({
+        projectId: row.project_id as string,
+        metricName: row.metric_name as string,
+        values: Object.fromEntries(keys.map((key, i) => [key, row[`v_${i}`] as string])),
+        firstSeen: row.first_seen as Date,
+        lastSeen: row.last_seen as Date,
+      })),
+      executionTimeMs: Date.now() - start,
+    };
   }
 
   async deleteMetricsByTimeRange(params: DeleteMetricsByTimeRangeParams): Promise<DeleteResult> {

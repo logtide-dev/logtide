@@ -65,6 +65,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -183,6 +185,7 @@ export interface IReservoir {
   getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult>;
   /** 1.8: distinct metric sources (values of a resource attribute) */
   getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult>;
+  getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult>;
 
   /**
    * Hard-purge all logs, spans, and metrics for a project across every
