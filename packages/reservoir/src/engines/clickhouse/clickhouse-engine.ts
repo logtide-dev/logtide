@@ -2627,6 +2627,21 @@ export class ClickHouseEngine extends StorageEngine {
       },
     });
 
+    // The rollups are fed by views on insert, so a delete of points leaves
+    // them be. Buckets wholly inside the range go too; the two edge buckets of
+    // a partial range keep their counts (all of them go on a project purge).
+    const rollupConditions = conditions.filter((c) => !c.startsWith('time '));
+    for (const [table, seconds] of [['metrics_hourly_rollup', 3600], ['metrics_daily_rollup', 86400]] as const) {
+      await this.runCommand({
+        query: `ALTER TABLE ${table} DELETE WHERE ${[
+          ...rollupConditions,
+          'bucket >= {p_from:DateTime64(3)}',
+          `bucket + INTERVAL ${seconds} SECOND <= {p_to:DateTime64(3)}`,
+        ].join(' AND ')}`,
+        query_params: queryParams,
+      });
+    }
+
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }
 

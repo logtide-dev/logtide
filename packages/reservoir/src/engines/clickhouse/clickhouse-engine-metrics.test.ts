@@ -1019,13 +1019,37 @@ describe('ClickHouseEngine metric operations (unit)', () => {
         to: new Date('2024-01-02T00:00:00Z'),
       });
 
-      expect(mockCommand).toHaveBeenCalledTimes(2);
+      expect(mockCommand).toHaveBeenCalledTimes(4);
 
       const exemplarCmd = mockCommand.mock.calls[1][0].query as string;
       expect(exemplarCmd).toContain('ALTER TABLE metric_exemplars DELETE WHERE');
       expect(exemplarCmd).toContain('project_id IN {p_pids:Array(String)}');
       expect(exemplarCmd).toContain('time >= {p_from:DateTime64(3)}');
       expect(exemplarCmd).toContain('time <= {p_to:DateTime64(3)}');
+    });
+
+    it('deletes the rollup buckets wholly inside the range, with the same filters', async () => {
+      await engine.deleteMetricsByTimeRange({
+        projectId: 'proj-1',
+        metricName: 'cpu',
+        serviceName: 'api',
+        from: new Date('2024-01-01T00:30:00Z'),
+        to: new Date('2024-01-03T00:00:00Z'),
+      });
+
+      const [hourly, daily] = mockCommand.mock.calls.slice(2).map((c) => c[0]);
+      expect(hourly.query).toContain('ALTER TABLE metrics_hourly_rollup DELETE WHERE');
+      expect(hourly.query).toContain('bucket >= {p_from:DateTime64(3)}');
+      expect(hourly.query).toContain('bucket + INTERVAL 3600 SECOND <= {p_to:DateTime64(3)}');
+      expect(daily.query).toContain('ALTER TABLE metrics_daily_rollup DELETE WHERE');
+      expect(daily.query).toContain('bucket + INTERVAL 86400 SECOND <= {p_to:DateTime64(3)}');
+      for (const cmd of [hourly, daily]) {
+        expect(cmd.query).toContain('project_id IN {p_pids:Array(String)}');
+        expect(cmd.query).toContain('metric_name IN {p_names:Array(String)}');
+        expect(cmd.query).toContain('service_name IN {p_svc:Array(String)}');
+        expect(cmd.query).not.toContain('time >=');
+        expect(cmd.query_params).toMatchObject({ p_names: ['cpu'], p_svc: ['api'] });
+      }
     });
 
     it('should return deleted: 0 (ClickHouse mutations are async)', async () => {
