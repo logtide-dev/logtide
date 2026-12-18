@@ -20,6 +20,7 @@ import {
   SOURCE_MAX_ENTRIES,
   SOURCE_WRITE_MS,
   startMetricSources,
+  stopMetricSources,
 } from '../../../../modules/metrics/sources/registry.js';
 import { loadSourceSnapshot, TAIL_MS, type SourceScope } from '../../../../modules/metrics/sources/snapshot.js';
 import { getHostDetail, getServiceDetail, listSourceIndex, listSources } from '../../../../modules/metrics/sources/service.js';
@@ -472,7 +473,8 @@ describe('metric sources', () => {
     }
     noteMetricSources(numeric, a);
     await flushMetricSources({ all: true });
-    expect((await runs(a)).filter((r) => r.metric_name === 'system.uptime').map((r) => r.host_name).sort()).toEqual(['-7', '42', 'true']);
+    // The others keep their service only.
+    expect((await runs(a)).filter((r) => r.metric_name === 'system.uptime').map((r) => r.host_name).sort()).toEqual(['', '-7', '42', 'true']);
     expect(await holes()).toEqual([]);
     expect(await backfillMetricSources(now)).toBeNull();
     // Small integers and booleans as 1.8 shows them; the others only while they send (the newest minutes).
@@ -481,6 +483,23 @@ describe('metric sources', () => {
     const shown = (await loadSourceSnapshot(scope(60, 20))).sources('host.name', { coKey: 'service.name' });
     expect(shown).toEqual(expected.hosts.filter((h) => !/^[-0-9.e+]+$/i.test(h.value) || kept.has(h.value)));
     expect(shown.map((h) => h.value)).toEqual(expect.arrayContaining(['-7', '42', 'true']));
+  });
+
+  it('a service whose host.name is a decimal number is still kept, without that host', async () => {
+    await fillHistory();
+    const points = records([[40, 'x', 'db', 'pg.connections'], [35, 'x', 'db', 'pg.connections']], a, org).map((r) => ({
+      ...r,
+      resourceAttributes: { 'host.name': 1.5, 'service.name': 'db' },
+    })) as unknown as MetricRecord[];
+    await reservoir.ingestMetrics(points);
+    noteMetricSources(points, a);
+    await flushMetricSources({ all: true });
+    // Outside the newest minutes of the window: from the table.
+    const [expected] = (await fromPoints(scope(60, 20))).services.filter((s) => s.value === 'db');
+    const [shown] = (await loadSourceSnapshot(scope(60, 20))).sources('service.name', { coKey: 'host.name', only: 'db' });
+    // Everything 1.8 says about the service, apart from the host it cannot keep.
+    expect(shown).toEqual({ ...expected, co: { 'host.name': [] } });
+    expect(expected.co['host.name']).toEqual(['1.5']);
   });
 
   it('R2: when the table cannot vouch for the window the pages run the reads of 1.8, nothing heavier', async () => {
@@ -549,6 +568,8 @@ describe('metric sources', () => {
   it('what an older version or a crashed process left out is read from the points, then filled in', async () => {
     await fillHistory();
     await startMetricSources(now);
+    // The timer of this process would write a fresh heartbeat over the one set below.
+    await stopMetricSources();
     // Down to 1.8.2 for two hours: points stored, nothing written to the table.
     const gone = records([[50, 'old-version', 'agent', 'system.uptime'], [30, 'old-version', 'agent', 'system.uptime']], a, org);
     await reservoir.ingestMetrics(gone);
@@ -559,6 +580,7 @@ describe('metric sources', () => {
     noteMetricSources(lost, a);
     resetMetricSources();
     await startMetricSources(now);
+    await stopMetricSources();
     for (const [what, from, to] of [['hour', 60, 0], ['past', 60, 20], ['crash', 10, 2]] as const) {
       await expectSameAnswers(scope(from, to), `before filling, ${what}`);
     }

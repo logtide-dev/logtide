@@ -69,8 +69,10 @@ let writing: Promise<number> | null = null;
  * Text form of an attribute, the one the storage engines compare: strings,
  * small integers and booleans read the same everywhere. Other numbers do not
  * (1e+21 is 1000000000000000000000 in Postgres, 1e-08 in MongoDB): undefined,
- * and the source is not kept, like a name too long for an index. Pages show
- * it only while it sends (the newest minutes are read from the points).
+ * and that name is not kept, like one too long for an index (the source keeps
+ * the other one: a service on a host named 1.5 is kept, without its host).
+ * Pages show such a name only while it sends (the newest minutes are read
+ * from the points).
  */
 export function attrText(value: unknown): string | undefined {
   if (value === undefined || value === null) return '';
@@ -117,19 +119,18 @@ export function noteMetricSources(records: readonly PointLike[], projectId: stri
     if (!projectId) return;
     const seenAt = Date.now();
     let attrs: Record<string, unknown> | undefined;
-    let host: string | undefined = '';
-    let service: string | undefined = '';
+    let host = '';
+    let service = '';
     for (const r of records) {
       // Points of one resource share the object.
       if (r.resourceAttributes !== attrs) {
         attrs = r.resourceAttributes;
-        host = attrText(attrs?.['host.name']);
-        service = attrText(attrs?.['service.name']);
+        host = attrText(attrs?.['host.name']) ?? '';
+        service = attrText(attrs?.['service.name']) ?? '';
       }
       if (host === '' && service === '') continue;
       const ms = r.time instanceof Date ? r.time.getTime() : NaN;
       if (!(ms >= 0 && ms < MAX_TIME_MS)) continue;
-      if (host === undefined || service === undefined) continue;
       const key = `${projectId}\0${host}\0${service}\0${r.metricName}`;
       let entry = entries.get(key);
       if (!entry) {
