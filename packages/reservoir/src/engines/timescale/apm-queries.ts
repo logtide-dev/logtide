@@ -29,6 +29,7 @@ import type {
   TraceQueryParams,
 } from '../../core/types.js';
 import { bindJsonKey, compileJsonFilters } from './json-path.js';
+import { TRACE_ROOT_SERVICE_SQL, bucketStartSql, traceTotalsRelation, type TraceTotalsPlan } from './trace-totals.js';
 
 export interface SqlConditions {
   conditions: string[];
@@ -531,9 +532,6 @@ export function spanTimeseriesSql(schema: string, params: SpanTimeseriesParams):
   return { query, parameters: out.values };
 }
 
-/** Root service of a trace summary: the root span's service, or the trace's own service while the root is unknown. */
-export const TRACE_ROOT_SERVICE_SQL = "COALESCE(NULLIF(root_service_name, ''), service_name)";
-
 /**
  * WHERE conditions of queryTraces and getTraceFacets over `${schema}.traces`
  * (count, page and every facet share them), bound from `startIdx`: time
@@ -577,26 +575,59 @@ export function buildTraceConditions(params: TraceQueryParams, startIdx: number,
  * `n` the traces and `e` those with `error` true; ascending. Expects params
  * validated by normalizeTraceVolumeParams; every value is bound.
  */
-export function traceVolumeSql(schema: string, params: TraceVolumeParams): NativeQuery {
-  const { conditions, values, nextIdx } = buildTraceConditions(params, 1, schema);
-  const size = `$${nextIdx}`;
+export function traceVolumeSql(schema: string, params: TraceVolumeParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count, errors } = traceSource(schema, params, totals);
+  const size = `$${values.push(params.bucketSeconds)}`;
+  // In float8: the numeric of extract takes most of the time of this query, and whole seconds are exact in both.
   return {
-    query:
-      `SELECT (floor(extract(epoch FROM start_time) / ${size}) * ${size})::bigint AS bucket_s, COUNT(*)::int AS n,` +
-      ` COUNT(*) FILTER (WHERE error)::int AS e FROM ${schema}.traces WHERE ${conditions.join(' AND ')}` +
-      ' GROUP BY 1 ORDER BY 1 ASC',
-    parameters: [...values, params.bucketSeconds],
+    query: `SELECT ${bucketStartSql('start_time', size)} AS bucket_s, ${count} AS n, ${errors} AS e ${from} GROUP BY 1 ORDER BY 1 ASC`,
+    parameters: values,
   };
 }
 
 /** getTraceStats: one row of totals over the traces matching buildTraceConditions, in one read; NULL average, sum and maximum when none does. */
-export function traceStatsSql(schema: string, params: TraceStatsParams): NativeQuery {
-  const { conditions, values } = buildTraceConditions(params, 1, schema);
+export function traceStatsSql(schema: string, params: TraceStatsParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count, errors, spans, avgMs, maxMs } = traceSource(schema, params, totals);
   return {
-    query:
-      'SELECT COUNT(*)::bigint AS total, (COUNT(*) FILTER (WHERE error))::bigint AS errors, SUM(span_count)::bigint AS spans,' +
-      ` AVG(duration_ms)::float8 AS avg_ms, MAX(duration_ms) AS max_ms FROM ${schema}.traces WHERE ${conditions.join(' AND ')}`,
+    query: `SELECT ${count} AS total, ${errors} AS errors, ${spans} AS spans, ${avgMs} AS avg_ms, ${maxMs} AS max_ms ${from}`,
     parameters: values,
+  };
+}
+
+/** The number of traces matching `params`, as `count`. */
+export function traceCountSql(schema: string, params: TraceQueryParams, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count } = traceSource(schema, params, totals);
+  return { query: `SELECT ${count} AS count ${from}`, parameters: values };
+}
+
+/**
+ * FROM and WHERE of a read over the traces matching `params`, and its
+ * measures: from the traces, or from the totals of a plan. `operations` when
+ * the read groups by root operation.
+ */
+function traceSource(schema: string, params: TraceQueryParams, totals: TraceTotalsPlan | undefined, operations = false) {
+  const { conditions, values } = buildTraceConditions(params, 1, schema);
+  const where = ` WHERE ${conditions.join(' AND ')}`;
+  if (!totals) {
+    return {
+      from: `FROM ${schema}.traces${where}`,
+      values,
+      count: 'COUNT(*)::bigint',
+      errors: '(COUNT(*) FILTER (WHERE error))::bigint',
+      spans: 'SUM(span_count)::bigint',
+      avgMs: 'AVG(duration_ms)::float8',
+      maxMs: 'MAX(duration_ms)',
+    };
+  }
+  const relation = traceTotalsRelation(schema, totals, (v) => `$${values.push(v)}`, operations || params.operationExact !== undefined);
+  return {
+    from: `FROM ${relation}${where}`,
+    values,
+    count: 'COALESCE(SUM(n), 0)::bigint',
+    errors: 'COALESCE(SUM(n) FILTER (WHERE error), 0)::bigint',
+    spans: 'SUM(spans)::bigint',
+    avgMs: '(SUM(ms) / SUM(n))::float8',
+    maxMs: 'MAX(max_ms)',
   };
 }
 
@@ -609,21 +640,15 @@ export type TraceFacetKind = 'status' | 'services' | 'operations';
  * operation, empty and null values left out, count desc then byte order
  * (`COLLATE "C"`), cut to `limit`.
  */
-export function traceFacetSql(schema: string, params: TraceQueryParams, facet: TraceFacetKind, limit: number): NativeQuery {
-  const { conditions, values, nextIdx } = buildTraceConditions(params, 1, schema);
-  const where = conditions.join(' AND ');
-  if (facet === 'status') {
-    return {
-      query: `SELECT error AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} GROUP BY error`,
-      parameters: values,
-    };
-  }
+export function traceFacetSql(schema: string, params: TraceQueryParams, facet: TraceFacetKind, limit: number, totals?: TraceTotalsPlan): NativeQuery {
+  const { from, values, count } = traceSource(schema, params, totals, facet === 'operations');
+  if (facet === 'status') return { query: `SELECT error AS value, ${count} AS n ${from} GROUP BY error`, parameters: values };
   const expr = facet === 'services' ? TRACE_ROOT_SERVICE_SQL : 'root_operation_name';
   return {
     query:
-      `SELECT ${expr} AS value, COUNT(*)::int AS n FROM ${schema}.traces WHERE ${where} AND ${expr} <> '' ` +
-      `GROUP BY ${expr} ORDER BY n DESC, ${expr} COLLATE "C" ASC LIMIT $${nextIdx}`,
-    parameters: [...values, limit],
+      `SELECT ${expr} AS value, ${count} AS n ${from} AND ${expr} <> '' ` +
+      `GROUP BY ${expr} ORDER BY n DESC, ${expr} COLLATE "C" ASC LIMIT $${values.push(limit)}`,
+    parameters: values,
   };
 }
 

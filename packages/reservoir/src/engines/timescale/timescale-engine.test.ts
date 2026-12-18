@@ -1218,7 +1218,7 @@ describe('TimescaleEngine', () => {
       mockQuery.mockResolvedValueOnce({ rows: [] });
       await engine.connect();
 
-      await engine.queryTraces({ projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-02') });
+      await engine.queryTraces({ projectId: 'proj-1', from: new Date('2024-01-01'), to: new Date('2024-01-01T02:00:00Z') });
 
       expect(mockQuery.mock.calls[0][0] as string).not.toContain('EXISTS');
       expect(mockQuery.mock.calls[1][0] as string).toContain('ORDER BY start_time DESC, trace_id ASC');
