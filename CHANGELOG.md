@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Metrics overview missing the start of the range** (TimescaleDB and ClickHouse): the overview read hourly totals and left out the hour the range starts in, so in the first minutes of every hour the overview of the last hour was empty and later it missed up to an hour of points. That hour now counts whole. The MCP tool `metrics_overview` reads the same overview.
+
 
 ## [1.9.0] - 2026-12-18
 
