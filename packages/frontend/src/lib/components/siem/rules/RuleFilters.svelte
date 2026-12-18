@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { SelectField } from '$lib/components/ui/select';
   import { MITRE_TACTICS, SIGMA_LEVELS } from '@logtide/shared';
   import { Input } from '$lib/components/ui/input';
@@ -92,14 +93,16 @@
 
 <div class="space-y-3">
   <div class="flex flex-wrap items-center gap-3">
-    <Input
-      type="search"
-      class="max-w-xs max-md:h-11 max-md:max-w-none max-md:basis-full"
+    <div class="relative w-full max-w-xs max-md:max-w-none max-md:basis-full">
+<Input
+      {@attach shortcutKey(PAGE_KEYS.search, 'Search rules')} type="search"
+      class="max-md:h-11"
       placeholder="Search rules"
       aria-label="Search rules"
       value={text}
       oninput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
     />
+</div>
     {#if $isMobile}
       <Button
         variant="outline"

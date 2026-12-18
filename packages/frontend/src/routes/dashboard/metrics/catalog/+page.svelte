@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ListKeys from '$lib/components/app/ListKeys.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -27,6 +29,8 @@
   const containerPadding = layoutStore.containerPadding;
 
   type SortKey = 'name' | 'type' | 'unit' | 'projects' | 'lastSeen';
+  let listEl = $state<HTMLElement | null>(null);
+
   const COLUMNS: Array<{ key: SortKey; label: string; class?: string }> = [
     { key: 'name', label: 'Name' },
     { key: 'type', label: 'Type' },
@@ -193,13 +197,15 @@
 
   <section class="min-w-0">
   <div class="mb-3 flex flex-wrap items-center gap-2">
-    <Input
-      type="search"
-      class="h-9 w-72"
+    <div class="relative w-72">
+<Input
+      {@attach shortcutKey(PAGE_KEYS.search, 'Search metrics')} type="search"
+      class="h-9"
       placeholder="Search metrics"
       aria-label="Search metrics"
       bind:value={searchInput}
     />
+</div>
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by prefix">
       <button
         type="button"
@@ -244,7 +250,8 @@
         : 'Metrics show up here as soon as a source sends them.'}
     />
   {:else}
-    <div class="overflow-x-auto rounded-lg border border-border">
+    <ListKeys list={listEl} />
+    <div bind:this={listEl} class="overflow-x-auto rounded-lg border border-border">
       <table class="w-full text-sm" aria-label="Metrics">
         <thead>
           <tr class="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">
@@ -267,6 +274,8 @@
         <tbody>
           {#each rows as e (e.name)}
             <tr
+              data-list-row
+              data-list-open
               class="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40"
               data-testid="catalog-row"
               onclick={() => (selectedName = e.name)}

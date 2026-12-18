@@ -30,6 +30,21 @@ import { describeMetadataPathConformance } from './suites/metadata-paths.js';
 import { describeTopValuesConformance } from './suites/top-values.js';
 import { describeMetricsConformance } from './suites/metrics.js';
 import { describeTraceUpsertConformance } from './suites/trace-upserts.js';
+import { describeTraceTimeRangeConformance } from './suites/trace-time-range.js';
+import { describeSpanScopeConformance } from './suites/span-scope.js';
+import { describeTraceFacetsConformance } from './suites/trace-facets.js';
+import { describeTraceVolumeConformance } from './suites/trace-volume.js';
+import { describeLeanReadsConformance } from './suites/lean-reads.js';
+import { describeSpanFiltersConformance } from './suites/span-filters.js';
+import { describeAttributeSearchConformance } from './suites/attribute-search.js';
+import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
+import { describeSpanConversationsConformance } from './suites/span-conversations.js';
+import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
+import { describeSpanRankConformance } from './suites/span-rank.js';
+import { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
+import { describeTraceStatsConformance } from './suites/trace-stats.js';
+import { describeSpanWeightConformance } from './suites/span-weight.js';
+import { describeSpanTotalsConformance } from './suites/span-totals.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -50,15 +65,30 @@ export type ConformanceSubject = Pick<
   | 'getMetricLabelKeys'
   | 'getMetricLabelValues'
   | 'getMetricSources'
+  | 'getMetricSourceSeries'
   | 'ingestSpans'
   | 'upsertTrace'
   | 'upsertTraces'
   | 'getTraceById'
+  | 'getSpansByTraceId'
   | 'querySpans'
   | 'queryTraces'
+  | 'getTraceFacets'
+  | 'getTraceVolume'
   | 'getOperationStats'
   | 'getLatencyHistogram'
   | 'getSpanTimeseries'
+  | 'aggregateSpans'
+  | 'getSpanConversations'
+  | 'getSpanConversationTurns'
+  | 'getSpanHeatmap'
+  | 'getSpanDurationRank'
+  | 'getSpanAttributeKeys'
+  | 'getTraceStats'
+  | 'getServiceHealthStats'
+  | 'getServiceDependencies'
+  | 'refreshSpanTotals'
+  | 'deleteSpansByTimeRange'
   | 'listSessions'
   | 'hasSessions'
   | 'close'
@@ -270,5 +300,20 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTopValuesConformance(ctx);
     describeMetricsConformance(ctx);
     describeTraceUpsertConformance(ctx);
+    describeTraceTimeRangeConformance(ctx);
+    describeSpanScopeConformance(ctx);
+    describeTraceFacetsConformance(ctx);
+    describeTraceVolumeConformance(ctx);
+    describeLeanReadsConformance(ctx);
+    describeSpanFiltersConformance(ctx);
+    describeAttributeSearchConformance(ctx);
+    describeSpanAggregateConformance(ctx);    describeSpanConversationsConformance(ctx);
+
+    describeSpanHeatmapConformance(ctx);
+    describeSpanRankConformance(ctx);
+    describeSpanAttributeKeysConformance(ctx);
+    describeTraceStatsConformance(ctx);
+    describeSpanWeightConformance(ctx);
+    describeSpanTotalsConformance(ctx);
   });
 }

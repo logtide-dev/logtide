@@ -24,8 +24,27 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
+  SpanAggregateParams,
+  SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -46,6 +65,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -108,9 +129,18 @@ export interface IReservoir {
   upsertTraces(traces: TraceRecord[]): Promise<void>;
   /** See StorageEngine.refreshLogVolume. */
   refreshLogVolume(): Promise<void>;
+  /** See StorageEngine.refreshSpanTotals. */
+  refreshSpanTotals(): Promise<boolean>;
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
-  getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]>;
-  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
+  getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
+  /** With `skipTotal: true` the count is not run and the result has no `total`. */
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
+  /** Status, root service and root operation counts, each over the traces matching every filter except its own. */
+  getTraceFacets(params: TraceFacetParams): Promise<TraceFacets>;
+  /** Traces per epoch-aligned time bucket with the number of errors; non-empty buckets only, ascending. */
+  getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]>;
   getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
   getServiceDependencies(
     projectId: string,
@@ -128,6 +158,21 @@ export interface IReservoir {
   getOperationStats(params: OperationStatsParams): Promise<OperationStat[]>;
   /** Latency distribution of entry spans over LATENCY_HISTOGRAM_BOUNDS_MS. */
   getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult>;
+  /** Span counts, errors and latency per group (zero, one or two dimensions), top groups by `orderBy`. */
+  aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult>;
+  /** Conversations (spans sharing a `gen_ai.conversation.id`) with turns, model calls, tokens and errors, sorted and paged. */
+  getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult>;
+  /** The turns (traces) of one conversation, ascending; the last `limit` when there are more. */
+  getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult>;
+
+  /** Span counts per (epoch-aligned time bucket, latency bucket over LATENCY_HISTOGRAM_BOUNDS_MS), non-empty cells only. */
+  getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap>;
+  /** Exact counts of the spans of one service and operation below and at a duration. */
+  getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank>;
+  /** Attribute and resource keys of the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching spans, most frequent first. */
+  getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]>;
+  /** Totals (traces, errors, spans, average and largest duration) over every trace matching the filters. */
+  getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult>;
 
   // Metrics
   ingestMetrics(metrics: MetricRecord[]): Promise<IngestMetricsResult>;
@@ -140,6 +185,7 @@ export interface IReservoir {
   getMetricsOverview(params: MetricsOverviewParams): Promise<MetricsOverviewResult>;
   /** 1.8: distinct metric sources (values of a resource attribute) */
   getMetricSources(params: MetricSourcesParams): Promise<MetricSourcesResult>;
+  getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult>;
 
   /**
    * Hard-purge all logs, spans, and metrics for a project across every

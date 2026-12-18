@@ -6,9 +6,11 @@
   interface Props {
     disabled?: boolean;
     class?: string;
+    /** Examples and notes of the page; the log query syntax when missing. */
+    rows?: { example: string; meaning: string }[];
+    intro?: string;
+    note?: string;
   }
-
-  let { disabled = false, class: className = '' }: Props = $props();
 
   const ROWS: { example: string; meaning: string }[] = [
     { example: "timeout", meaning: "Message contains the word" },
@@ -23,6 +25,14 @@
     { example: "-user.id:*", meaning: "Field does not exist" },
     { example: "path:*admin*", meaning: "Field contains the text" },
   ];
+
+  let {
+    disabled = false,
+    class: className = '',
+    rows = ROWS,
+    intro = 'Clauses separated by spaces must all match.',
+    note = 'Built-in keys: level, service, host, trace, session, span. Any other key is a metadata key; dot paths reach nested values.',
+  }: Props = $props();
 </script>
 
 <Popover.Root>
@@ -41,20 +51,20 @@
       </Button>
     {/snippet}
   </Popover.Trigger>
-  <Popover.Content class="w-[360px] p-3" align="end">
+  <Popover.Content class="w-[440px] max-w-[calc(100vw-1.5rem)] p-3" align="end">
     <div class="space-y-3 text-sm">
       <div>
         <p class="font-medium">Query syntax</p>
-        <p class="text-xs text-muted-foreground">Clauses separated by spaces must all match.</p>
+        <p class="text-xs text-muted-foreground">{intro}</p>
       </div>
       <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5">
-        {#each ROWS as row (row.example)}
+        {#each rows as row (row.example)}
           <dt><code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{row.example}</code></dt>
           <dd class="text-xs text-muted-foreground self-center">{row.meaning}</dd>
         {/each}
       </dl>
       <p class="text-xs text-muted-foreground">
-        Built-in keys: level, service, host, trace, session, span. Any other key is a metadata key; dot paths reach nested values.
+        {note}
       </p>
     </div>
   </Popover.Content>

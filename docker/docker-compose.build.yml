@@ -40,7 +40,7 @@ x-backend-env: &backend-env
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
-  # Hosting seams: empty = inert (see docs/cloud-seams.md)
+  # Hosting seams: empty = inert (see https://logtide.dev/docs/hosting/)
   CAPABILITY_DEFAULTS_JSON: ${CAPABILITY_DEFAULTS_JSON:-}
   LOGTIDE_ADMIN_SERVICE_TOKEN: ${LOGTIDE_ADMIN_SERVICE_TOKEN:-}
   LOGTIDE_UPGRADE_URL: ${LOGTIDE_UPGRADE_URL:-}
@@ -60,9 +60,13 @@ x-backend-env: &backend-env
   LOGTIDE_TERMS_VERSION: ${LOGTIDE_TERMS_VERSION:-}
   RESERVED_ORGANIZATION_SLUGS: ${RESERVED_ORGANIZATION_SLUGS:-}
   ANALYTICS_TIMEOUT_MS: ${ANALYTICS_TIMEOUT_MS:-}
+  SPAN_ALERT_CONCURRENCY: ${SPAN_ALERT_CONCURRENCY:-3}
   CLICKHOUSE_INSERT_FLUSH_MS: ${CLICKHOUSE_INSERT_FLUSH_MS:-}
   CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS: ${CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS:-}
   CLICKHOUSE_DAILY_PARTITIONS: ${CLICKHOUSE_DAILY_PARTITIONS:-}
+  CLICKHOUSE_TRACES_BY_HOUR: ${CLICKHOUSE_TRACES_BY_HOUR:-}
+  SPAN_TOTALS: ${SPAN_TOTALS:-}
+  CLICKHOUSE_SPAN_TOTALS: ${CLICKHOUSE_SPAN_TOTALS:-}
   STORAGE_ENGINE: ${STORAGE_ENGINE:-timescale}
   CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
   CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
@@ -75,6 +79,11 @@ x-backend-env: &backend-env
   MONGODB_USERNAME: ${MONGODB_USERNAME:-}
   MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
   MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
+
+# Time zone of the LogTide containers (TZ in .env). The databases stay on
+# UTC: ClickHouse refuses an empty TZ and returns times in its own zone.
+x-tz-conf: &tz-conf
+  TZ: ${TZ:-}
 
 services:
   postgres:
@@ -157,7 +166,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     environment:
-      <<: *backend-env
+      <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-backend
     depends_on:
       postgres:
@@ -183,7 +192,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *backend-env
+      <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-worker
     depends_on:
       backend:
@@ -204,6 +213,7 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
+      <<: *tz-conf
       NODE_ENV: production
       # auto: the browser uses the host the UI was opened on + BACKEND_PORT
       PUBLIC_API_URL: ${PUBLIC_API_URL:-auto}
@@ -279,6 +289,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
+      <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
       SYSLOG_TZ_OFFSET: ${SYSLOG_TZ_OFFSET:-0}
@@ -298,6 +309,7 @@ services:
       - ./format_metrics.lua:/fluent-bit/etc/format_metrics.lua:ro
       - /proc:/host/proc:ro
     environment:
+      <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
     depends_on:

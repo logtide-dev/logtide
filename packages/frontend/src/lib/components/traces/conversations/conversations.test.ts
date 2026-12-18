@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+
+const api = vi.hoisted(() => ({ getConversations: vi.fn(), getConversationTurns: vi.fn() }));
+vi.mock('$lib/api/traces', () => ({ tracesAPI: api }));
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => ({ page: { url: new URL('http://x/dashboard/traces/conversations?project=p1&range=24h') } }));
+
+import ConversationList from './ConversationList.svelte';
+import ConversationDetail from './ConversationDetail.svelte';
+import TurnPosition from './TurnPosition.svelte';
+import { conversationUrl, conversationsListUrl, rangeAround, turnPosition } from './conversation-links';
+
+const range = { from: '2026-12-15T00:00:00.000Z', to: '2026-12-16T00:00:00.000Z' };
+const counts = { turns: 3, calls: 5, inputTokens: 1200, outputTokens: 300, errors: 0, firstAt: range.from, lastAt: range.to, sampled: false };
+const turn = (index: number, over = {}) => ({
+  index, traceId: `t${index}`, startedAt: range.from, durationMs: 1000 * index, service: 'api', operation: 'POST /chat', calls: 1,
+  inputTokens: 10, outputTokens: 5, errors: 0, models: ['gpt-4o-mini'], tools: [], question: `question ${index}`, answer: `answer ${index}`,
+  questionTruncated: false, answerTruncated: false, spanId: `s${index}`, sampled: false, ...over,
+});
+
+beforeEach(() => {
+  api.getConversations.mockReset().mockResolvedValue({ conversations: [{ id: 'conv/1 "a"', preview: 'Where is it?', ...counts }], total: 1 });
+  api.getConversationTurns.mockReset();
+});
+
+describe('conversation links', () => {
+  it('keeps the scope of the list, with any id', () => {
+    const here = new URL('http://x/dashboard/traces/conversations?project=p1&range=24h');
+    const url = new URL(conversationUrl(here, 'a/b&c=d "e"'), 'http://x');
+    expect(url.searchParams.get('id')).toBe('a/b&c=d "e"');
+    expect(conversationsListUrl(url)).toBe('/dashboard/traces/conversations?project=p1&range=24h');
+  });
+
+  it('never asks past now, and always a range that is not empty', () => {
+    const now = Date.now();
+    const recent = rangeAround(new Date(now).toISOString());
+    expect(Date.parse(recent.to)).toBeLessThanOrEqual(now + 2000);
+    expect(Date.parse(recent.to)).toBeGreaterThan(Date.parse(recent.from));
+  });
+
+  it('places a trace, also when only the last turns are listed', () => {
+    expect(turnPosition('b', { total: 3, traceIds: ['a', 'b', 'c'] })).toEqual({ index: 2, total: 3, previous: 'a', next: 'c' });
+    expect(turnPosition('b', { total: 1002, traceIds: ['a', 'b'] })).toEqual({ index: 1002, total: 1002, previous: 'a', next: null });
+    expect(turnPosition('z', { total: 1, traceIds: ['a'] })).toBeNull();
+  });
+});
+
+describe('ConversationList', () => {
+  const props = () => ({ projectId: 'p1', range, onRefresh: vi.fn() });
+
+  it('lists what each conversation took and links to it', async () => {
+    render(ConversationList, props());
+    const link = await screen.findByRole('link', { name: /Where is it\?/ });
+    expect(new URL(link.getAttribute('href')!, 'http://x').searchParams.get('id')).toBe('conv/1 "a"');
+    expect(screen.getByText('1,500')).toHaveAttribute('title', '1,200 in, 300 out');
+    expect(api.getConversations).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', sortBy: 'lastAt', sortOrder: 'desc', limit: 50, offset: 0 }));
+  });
+
+  it('searches on Enter and goes back to the first page', async () => {
+    api.getConversations.mockResolvedValue({ conversations: [{ id: 'c', preview: null, ...counts }], total: 120 });
+    render(ConversationList, props());
+    await screen.findByText('No message recorded');
+    await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => expect(api.getConversations).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50 })));
+    const box = screen.getByRole('searchbox', { name: 'Search conversations' });
+    await fireEvent.input(box, { target: { value: ' abc ' } });
+    await fireEvent.submit(box.closest('form')!);
+    await waitFor(() => expect(api.getConversations).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'abc', offset: 0 })));
+  });
+
+  it('says what is needed when there are none, and why when it fails', async () => {
+    api.getConversations.mockResolvedValueOnce({ conversations: [], total: 0 });
+    const { unmount } = render(ConversationList, props());
+    expect(await screen.findByText(/gen_ai\.conversation\.id/)).toBeInTheDocument();
+    unmount();
+    api.getConversations.mockRejectedValueOnce(new Error('The range is too long'));
+    render(ConversationList, props());
+    expect(await screen.findByText('The range is too long')).toBeInTheDocument();
+  });
+});
+
+describe('ConversationDetail', () => {
+  const props = () => ({ projectId: 'p1', conversationId: 'c1', range, onRefresh: vi.fn() });
+
+  it('shows the turns in order with question, answer, tools and a way to the trace', async () => {
+    api.getConversationTurns.mockResolvedValue({
+      id: 'c1', total: 2, summary: { ...counts, turns: 2 }, traceIds: ['t1', 't2'],
+      turns: [turn(1, { tools: [{ name: 'get_order', durationMs: 60, error: true }] }), turn(2, { answer: null, errors: 1 })],
+    });
+    render(ConversationDetail, props());
+    const items = await screen.findAllByRole('heading', { level: 2 });
+    expect(items.map((h) => h.textContent)).toEqual(['Turn 1', 'Turn 2']);
+    expect(screen.getByText('question 1')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'Tools used' })).getByText('get_order').closest('li')).toHaveTextContent('failed');
+    expect(screen.getByText('This turn failed before an answer')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Open trace' })[0]).toHaveAttribute('href', '/dashboard/traces/t1?project=p1&span=s1');
+  });
+
+  it('loads more turns without repeating one', async () => {
+    api.getConversationTurns
+      .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ['t1', 't2', 't3'], turns: [turn(1), turn(2)] })
+      .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ['t1', 't2', 't3'], turns: [turn(2), turn(3)] });
+    render(ConversationDetail, props());
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show more turns (1 left)' }));
+    await screen.findByText('question 3');
+    expect(screen.getAllByText('question 2')).toHaveLength(1);
+    expect(api.getConversationTurns).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
+    expect(screen.queryByRole('button', { name: /Show more turns/ })).toBeNull();
+  });
+});
+
+describe('TurnPosition', () => {
+  const props = { conversationId: 'c1', traceId: 't2', startTime: range.from, projectId: 'p1' };
+
+  it('gives the place and the turns next to it', async () => {
+    api.getConversationTurns.mockResolvedValue({ id: 'c1', total: 3, summary: counts, traceIds: ['t1', 't2', 't3'], turns: [] });
+    render(TurnPosition, props);
+    expect(await screen.findByText('Turn 2 of 3')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Next turn' })).toHaveAttribute('href', '/dashboard/traces/t3?project=p1');
+    expect(api.getConversationTurns).toHaveBeenCalledWith(expect.objectContaining({ limit: 0 }));
+  });
+
+  it('still links to the conversation when the place cannot be read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    api.getConversationTurns.mockRejectedValue(new Error('down'));
+    render(TurnPosition, props);
+    expect(screen.getByRole('link', { name: /View conversation/ }).getAttribute('href')).toContain('id=c1');
+  });
+});

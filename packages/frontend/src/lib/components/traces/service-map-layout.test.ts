@@ -1,38 +1,51 @@
 import { describe, it, expect } from 'vitest';
-import { stableNodePositions } from './service-map-layout';
+import { MAP_NODE_HEIGHT, MAP_NODE_WIDTH, layoutServiceMap } from './service-map-layout';
 
-describe('stableNodePositions', () => {
-  it('is deterministic and independent of input order', () => {
-    const a = stableNodePositions(['web', 'api', 'db', 'cache'], 800, 500);
-    const b = stableNodePositions(['cache', 'db', 'web', 'api'], 800, 500);
-    for (const name of ['web', 'api', 'db', 'cache']) {
-      expect(a.get(name)).toEqual(b.get(name));
-    }
-    expect(stableNodePositions(['web', 'api'], 800, 500)).toEqual(stableNodePositions(['web', 'api'], 800, 500));
+const edge = (source: string, target: string) => ({ source, target });
+
+describe('layoutServiceMap', () => {
+  it('puts callers to the left of what they call', () => {
+    const { nodes } = layoutServiceMap(['db', 'api', 'web'], [edge('web', 'api'), edge('api', 'db'), edge('web', 'db')]);
+    expect(nodes.get('web')!.x).toBeLessThan(nodes.get('api')!.x);
+    expect(nodes.get('api')!.x).toBeLessThan(nodes.get('db')!.x);
   });
 
-  it('positions are finite and inside the box', () => {
-    const names = Array.from({ length: 12 }, (_, i) => `svc ${i} "q" ü`);
-    const positions = stableNodePositions(names, 600, 400);
-    expect(positions.size).toBe(12);
-    for (const { x, y } of positions.values()) {
-      expect(Number.isFinite(x)).toBe(true);
-      expect(Number.isFinite(y)).toBe(true);
-      expect(x).toBeGreaterThanOrEqual(0);
-      expect(x).toBeLessThanOrEqual(600);
-      expect(y).toBeGreaterThanOrEqual(0);
-      expect(y).toBeLessThanOrEqual(400);
-    }
+  it('does not depend on the input order', () => {
+    const edges = [edge('web', 'api'), edge('api', 'db'), edge('api', 'cache'), edge('db', 'api')];
+    const a = layoutServiceMap(['web', 'api', 'db', 'cache'], edges);
+    const b = layoutServiceMap(['cache', 'db', 'web', 'api'], [...edges].reverse());
+    expect([...a.nodes].sort()).toEqual([...b.nodes].sort());
+    expect(a.edges).toEqual(b.edges);
   });
 
-  it('a single node is placed at the centre', () => {
-    expect(stableNodePositions(['only'], 800, 400).get('only')).toEqual({ x: 400, y: 200 });
+  it('keeps every card inside the box and off the others, with cycles and separate groups', () => {
+    const names = Array.from({ length: 14 }, (_, i) => `svc ${i} "q" ü`);
+    const edges = names.slice(0, 8).flatMap((n, i) => [edge(n, names[(i + 1) % 8]), edge(n, names[(i + 3) % 8])]);
+    const { nodes, edges: placed, width, height } = layoutServiceMap(names, edges);
+    expect(nodes.size).toBe(14);
+    expect(placed).toHaveLength(16);
+    const boxes = [...nodes.values()];
+    boxes.forEach((a, i) => {
+      expect(a.x).toBeGreaterThanOrEqual(0);
+      expect(a.y).toBeGreaterThanOrEqual(0);
+      expect(a.x + MAP_NODE_WIDTH).toBeLessThanOrEqual(width);
+      expect(a.y + MAP_NODE_HEIGHT).toBeLessThanOrEqual(height);
+      for (const b of boxes.slice(i + 1)) {
+        expect(Math.abs(a.x - b.x) >= MAP_NODE_WIDTH || Math.abs(a.y - b.y) >= MAP_NODE_HEIGHT).toBe(true);
+      }
+    });
+    for (const e of placed) expect(e.path).not.toMatch(/NaN|undefined/);
   });
 
-  it('falls back to a default box for a zero-size container', () => {
-    const p = stableNodePositions(['a', 'b'], 0, 0);
-    for (const { x, y } of p.values()) {
-      expect(Number.isFinite(x) && Number.isFinite(y)).toBe(true);
-    }
+  it('draws a call back from the callee to the caller, starting at the callee', () => {
+    const { nodes, edges } = layoutServiceMap(['a', 'b', 'root'], [edge('root', 'a'), edge('a', 'b'), edge('b', 'a')]);
+    const back = edges.find((e) => e.edge.source === 'b')!;
+    expect(back.path.startsWith(`M${nodes.get('b')!.x},`)).toBe(true);
+    expect(back.path).toContain(` ${nodes.get('a')!.x + MAP_NODE_WIDTH},`);
+  });
+
+  it('ignores self calls and edges to unknown services, and takes an empty map', () => {
+    expect(layoutServiceMap(['a'], [edge('a', 'a'), edge('a', 'ghost')]).edges).toEqual([]);
+    expect(layoutServiceMap([], []).nodes.size).toBe(0);
   });
 });

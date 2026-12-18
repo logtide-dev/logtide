@@ -315,7 +315,183 @@ describe('Saved searches API', () => {
       expect(row.resource_id).toBe(s.id);
       expect(row.user_id).toBe(memberA.id);
     }
-    expect(rows[0].metadata).toEqual({ name: 'Audited', visibility: 'organization' });
-    expect(rows[1].metadata).toEqual({ name: 'Audited again', visibility: 'organization' });
+    expect(rows[0].metadata).toEqual({ name: 'Audited', visibility: 'organization', kind: 'logs' });
+    expect(rows[1].metadata).toEqual({ name: 'Audited again', visibility: 'organization', kind: 'logs' });
+  });
+
+  describe('trace views (kind traces)', () => {
+    const viewState = { services: ['checkout', 'cart'], status: 'errors', minDuration: 100, sortBy: 'duration', tab: 'traces' };
+
+    async function createView(actor: Actor, name: string, visibility: 'private' | 'organization' = 'private') {
+      const res = await as(actor).create({ name, visibility, kind: 'traces', state: viewState });
+      expect(res.status).toBe(201);
+      return res.body.savedSearch as { id: string; kind: string; state: unknown };
+    }
+
+    it('creates a trace view and returns its kind', async () => {
+      const res = await as(memberA).create({ name: 'Slow checkout', kind: 'traces', state: viewState });
+
+      expect(res.status).toBe(201);
+      expect(res.body.savedSearch.kind).toBe('traces');
+      expect(res.body.savedSearch.state).toEqual(viewState);
+    });
+
+    it('returns kind logs for a log search created without kind', async () => {
+      const s = await createAs(memberA, 'Plain');
+      const row = await db.selectFrom('saved_searches').select('kind').where('id', '=', s.id).executeTakeFirstOrThrow();
+      expect(row.kind).toBe('logs');
+      const list = await as(memberA).list();
+      expect(list.body.savedSearches[0].kind).toBe('logs');
+    });
+
+    it('keeps logs and trace views apart in the list', async () => {
+      const logs = await createAs(memberA, 'Log search');
+      const view = await createView(memberA, 'Trace view');
+
+      const defaultList = await as(memberA).list();
+      expect(defaultList.body.savedSearches.map((s: { id: string }) => s.id)).toEqual([logs.id]);
+
+      const logsList = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: orgId, kind: 'logs' })
+        .set('Authorization', `Bearer ${memberA.token}`);
+      expect(logsList.body.savedSearches.map((s: { id: string }) => s.id)).toEqual([logs.id]);
+
+      const tracesList = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: orgId, kind: 'traces' })
+        .set('Authorization', `Bearer ${memberA.token}`);
+      expect(tracesList.status).toBe(200);
+      expect(tracesList.body.savedSearches.map((s: { id: string }) => s.id)).toEqual([view.id]);
+    });
+
+    it('hides private views of another user and shows organization ones', async () => {
+      await createView(memberB, 'B private view');
+      const shared = await createView(memberB, 'B shared view', 'organization');
+
+      const res = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: orgId, kind: 'traces' })
+        .set('Authorization', `Bearer ${memberA.token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.savedSearches.map((s: { id: string }) => s.id)).toEqual([shared.id]);
+    });
+
+    it('rejects an unknown kind filter', async () => {
+      const res = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: orgId, kind: 'metrics' })
+        .set('Authorization', `Bearer ${memberA.token}`);
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects a free text attr with position', async () => {
+      const res = await as(memberA).create({
+        name: 'Bad attr',
+        kind: 'traces',
+        state: { ...viewState, attr: 'free text' },
+      });
+
+      expect(res.status).toBe(400);
+      expect(typeof res.body.error).toBe('string');
+      expect(Number.isInteger(res.body.position)).toBe(true);
+    });
+
+    it('accepts a valid attr', async () => {
+      const res = await as(memberA).create({
+        name: 'Good attr',
+        kind: 'traces',
+        state: { ...viewState, attr: 'http.status_code:500' },
+      });
+      expect(res.status).toBe(201);
+    });
+
+    it('rejects a logs shaped state for a traces create', async () => {
+      const res = await as(memberA).create({ name: 'Mixed', kind: 'traces', state: baseState });
+      expect(res.status).toBe(400);
+    });
+
+    it('validates a patch against the stored kind', async () => {
+      const view = await createView(memberA, 'View');
+      const bad = await as(memberA).patch(view.id, { state: baseState });
+      expect(bad.status).toBe(400);
+
+      const ok = await as(memberA).patch(view.id, { state: { services: ['api'] } });
+      expect(ok.status).toBe(200);
+      expect(ok.body.savedSearch.kind).toBe('traces');
+      expect(ok.body.savedSearch.state).toEqual({ services: ['api'] });
+
+      const log = await createAs(memberA, 'Log');
+      const badLog = await as(memberA).patch(log.id, { state: { services: ['api'] } });
+      expect(badLog.status).toBe(400);
+    });
+
+    it("returns 404 when a member patches another member's private view", async () => {
+      const view = await createView(memberA, 'A private view');
+      const res = await as(memberB).patch(view.id, { state: { services: ['api'] } });
+      expect(res.status).toBe(404);
+    });
+
+    it('rejects a bad attr on patch with position', async () => {
+      const view = await createView(memberA, 'View');
+      const res = await as(memberA).patch(view.id, { state: { attr: 'free text' } });
+      expect(res.status).toBe(400);
+      expect(Number.isInteger(res.body.position)).toBe(true);
+    });
+
+    it('counts logs and trace views together against max_per_org', async () => {
+      await db
+        .insertInto('organization_entitlements')
+        .values({ organization_id: orgId, capability: 'saved_searches.max_per_org', enabled: null, limit_value: 2 })
+        .execute();
+      const { capabilities } = await import('../../../capabilities/index.js');
+      capabilities.invalidate(orgId);
+
+      await createAs(memberA, 'Log one');
+      await createView(memberA, 'View one');
+      const res = await as(memberA).create({ name: 'View two', kind: 'traces', state: viewState });
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe('capability.saved_searches.max_per_org.limit_reached');
+    });
+
+    it('is invisible to another organization (404)', async () => {
+      const view = await createView(owner, 'Org view', 'organization');
+      const other = await createTestContext();
+      const otherSession = await createTestSession(other.user.id);
+      const stranger: Actor = { id: other.user.id, name: other.user.name, token: otherSession.token };
+
+      const patch = await as(stranger).patch(view.id, { name: 'Taken' }, other.organization.id);
+      expect(patch.status).toBe(404);
+      const del = await as(stranger).remove(view.id, other.organization.id);
+      expect(del.status).toBe(404);
+      const list = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: other.organization.id, kind: 'traces' })
+        .set('Authorization', `Bearer ${stranger.token}`);
+      expect(list.body.savedSearches).toEqual([]);
+      const read = await request(app.server)
+        .get(BASE)
+        .query({ organizationId: orgId, kind: 'traces' })
+        .set('Authorization', `Bearer ${stranger.token}`);
+      expect(read.status).toBe(403);
+    });
+
+    it('records the kind in the audit rows', async () => {
+      const view = await createView(memberA, 'Audited view');
+      await as(memberA).patch(view.id, { name: 'Audited view 2' }).expect(200);
+      await as(memberA).remove(view.id).expect(204);
+
+      const rows = await db
+        .selectFrom('audit_log')
+        .select(['action', 'metadata'])
+        .where('organization_id', '=', orgId)
+        .where('resource_type', '=', 'saved_search')
+        .orderBy('time', 'asc')
+        .execute();
+      expect(rows.map((r) => r.action)).toEqual(['search.created', 'search.updated', 'search.deleted']);
+      for (const row of rows) expect((row.metadata as { kind: string }).kind).toBe('traces');
+    });
   });
 });

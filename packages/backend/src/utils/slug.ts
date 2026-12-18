@@ -1,6 +1,12 @@
 import { config } from '../config/index.js';
 
+/** Slug of the organization of the instance's own logs (utils/internal-logging-bootstrap.ts). */
+export const INTERNAL_ORGANIZATION_SLUG = 'logtide-internal';
+
 export const RESERVED_SLUGS: ReadonlySet<string> = new Set<string>([
+  // Only the self-monitoring setup creates it: a user taking it first would
+  // have their organization adopted as the internal one.
+  INTERNAL_ORGANIZATION_SLUG,
   'api',
   'admin',
   'dashboard',

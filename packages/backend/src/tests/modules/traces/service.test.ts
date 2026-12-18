@@ -29,7 +29,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(0);
+      expect(result).toEqual({ stored: 0, maskingDropped: 0, sampledOut: 0 });
     });
 
     it('should ingest a single span', async () => {
@@ -69,7 +69,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       // Verify span was stored
       const storedSpan = await db
@@ -135,7 +135,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toBe(2);
+      expect(result.stored).toBe(2);
 
       // Verify attributes were stored as JSONB
       const storedSpan = await db
@@ -341,7 +341,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       const skewCall = recordSpy.mock.calls.find(
         ([e]) => e.type === 'ingestion.span_timestamp_skew',
@@ -388,7 +388,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       const skewCall = recordSpy.mock.calls.find(
         ([e]) => e.type === 'ingestion.span_timestamp_skew',
@@ -426,7 +426,7 @@ describe('TracesService', () => {
         context.organization.id,
       );
 
-      expect(result).toBe(1);
+      expect(result.stored).toBe(1);
 
       expect(
         recordSpy.mock.calls.find(([e]) => e.type === 'ingestion.span_timestamp_skew'),
@@ -461,7 +461,7 @@ describe('TracesService', () => {
 
       // The masked-out span is dropped pre-storage, so nothing is ingested
       // and it must not be counted as skew either.
-      expect(result).toBe(0);
+      expect(result).toEqual({ stored: 0, maskingDropped: 1, sampledOut: 0 });
       expect(
         recordSpy.mock.calls.find(([e]) => e.type === 'ingestion.span_timestamp_skew'),
       ).toBeUndefined();
@@ -479,6 +479,26 @@ describe('TracesService', () => {
 
       expect(result.traces).toEqual([]);
       expect(result.total).toBe(0);
+    });
+
+    it('skipTotal returns the rows with no total, and asks storage not to count', async () => {
+      await createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, serviceName: 'tail-a' });
+      await createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, serviceName: 'tail-b' });
+      const spy = vi.spyOn(reservoir, 'queryTraces');
+      try {
+        const skipped = await service.listTraces({ projectId: context.project.id, skipTotal: true });
+        expect(spy.mock.calls[0][0]).toMatchObject({ skipTotal: true });
+        expect(skipped.traces).toHaveLength(2);
+        expect(skipped).not.toHaveProperty('total');
+        expect(skipped.total).toBeUndefined();
+
+        spy.mockClear();
+        const counted = await service.listTraces({ projectId: context.project.id });
+        expect(spy.mock.calls[0][0]).not.toHaveProperty('skipTotal');
+        expect(counted.total).toBe(2);
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('should return traces for a project', async () => {
@@ -911,6 +931,10 @@ describe('TracesService', () => {
   // getStats
   // ==========================================================================
   describe('getStats', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     it('should return zeros when no traces exist', async () => {
       const result = await service.getStats(context.project.id);
 
@@ -1007,12 +1031,44 @@ describe('TracesService', () => {
     });
 
     it('applies the operation filter to the base stats through the span match', async () => {
-      const spy = vi.spyOn(reservoir, 'queryTraces');
+      const spy = vi.spyOn(reservoir, 'getTraceStats');
       await service.getStats(context.project.id, undefined, undefined, { service: 'checkout', operation: 'GET /x' });
       expect(spy).toHaveBeenCalledWith(
-        expect.objectContaining({ serviceName: 'checkout', operation: 'GET /x' })
+        expect.objectContaining({ projectId: context.project.id, serviceName: 'checkout', operation: 'GET /x' })
       );
     });
+
+    it.each(['timescale', 'clickhouse', 'mongodb'] as const)(
+      'on %s maps the engine totals and never loads trace records',
+      async (engine) => {
+        vi.spyOn(reservoir, 'getEngineType').mockReturnValue(engine);
+        vi.spyOn(reservoir, 'getOperationStats').mockResolvedValue([]);
+        const traceSpy = vi.spyOn(reservoir, 'queryTraces');
+        const statsSpy = vi.spyOn(reservoir, 'getTraceStats').mockResolvedValue({
+          total: 250_000, errorCount: 25_000, spanCount: 1_000_000, avgDurationMs: 602.5, maxDurationMs: 2000,
+        });
+        const from = new Date('2026-01-01T00:00:00Z');
+        const to = new Date('2026-01-02T00:00:00Z');
+
+        for (const filter of [{}, { operation: 'GET /x' }]) {
+          statsSpy.mockClear();
+          const result = await service.getStats(context.project.id, from, to, filter);
+          expect(statsSpy).toHaveBeenCalledOnce();
+          expect(statsSpy).toHaveBeenCalledWith(expect.objectContaining({ projectId: context.project.id, from, to }));
+          // The rate is over every matching trace, not over an analyzed page.
+          expect(result).toEqual({
+            total_traces: 250_000,
+            total_spans: 1_000_000,
+            avg_duration_ms: 603,
+            max_duration_ms: 2000,
+            error_count: 25_000,
+            error_rate: 0.1,
+            p95_duration_ms: 0,
+          });
+        }
+        expect(traceSpy).not.toHaveBeenCalled();
+      },
+    );
 
     it('should handle from-only filter', async () => {
       await createTestTrace({

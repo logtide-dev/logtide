@@ -8,6 +8,9 @@
   import { getEChartsTheme, getTooltipStyle, getAxisStyle } from '$lib/utils/echarts-theme';
   import { levelTone } from '$lib/utils/severity';
   import { escapeHtml } from '$lib/utils/html';
+  import EstimatedHint from './EstimatedHint.svelte';
+  import { formatMeasure } from './analyze-model';
+  import { armBrush } from './chart-brush';
   import { bucketAxisLabel, bucketInSelection, bucketLabel, brushToRange } from './histogram';
 
   interface Props {
@@ -15,9 +18,11 @@
     loading: boolean;
     selection: { minMs: number | null; maxMs: number | null };
     onBrush: (range: { minMs: number; maxMs: number | null } | null) => void;
+    /** Strip variant, as tall as the log volume histogram. */
+    compact?: boolean;
   }
 
-  let { data, loading, selection, onBrush }: Props = $props();
+  let { data, loading, selection, onBrush, compact = false }: Props = $props();
 
   let container = $state<HTMLDivElement | null>(null);
   let chart = $state.raw<echarts.ECharts | null>(null);
@@ -44,7 +49,10 @@
     }));
     return {
       backgroundColor: theme.backgroundColor,
-      grid: { left: 44, right: 16, top: 16, bottom: 40 },
+      toolbox: { show: false },
+      grid: compact
+        ? { left: 8, right: 8, top: 8, bottom: 4, containLabel: true }
+        : { left: 44, right: 16, top: 16, bottom: 40 },
       tooltip: {
         ...getTooltipStyle(),
         trigger: 'axis',
@@ -52,8 +60,9 @@
         formatter: (params: any) => {
           const p = Array.isArray(params) ? params[0] : params;
           const idx = p?.dataIndex ?? 0;
-          const count = Number(p?.value ?? 0);
-          return `${escapeHtml(bucketLabel(bounds, idx))}<br/><b>${escapeHtml(count.toLocaleString('en-US'))}</b> requests`;
+          const estimated = data?.estimated === true;
+          const count = formatMeasure(Number(p?.value ?? 0), 'count', { estimated });
+          return `${escapeHtml(bucketLabel(bounds, idx))}<br/><b>${escapeHtml(count)}</b> requests${estimated ? '<br/>estimated' : ''}`;
         },
       },
       brush: {
@@ -69,9 +78,20 @@
         type: 'category',
         data: data.counts.map((_, i) => bucketAxisLabel(bounds, i)),
         ...axis,
-        axisLabel: { ...axis.axisLabel, interval: 0, rotate: 0, fontSize: 10 },
+        axisLabel: compact
+          ? { ...axis.axisLabel, interval: 'auto', rotate: 0, fontSize: 10, hideOverlap: true }
+          : { ...axis.axisLabel, interval: 0, rotate: 0, fontSize: 10 },
+        ...(compact ? { axisTick: { show: false } } : {}),
       },
-      yAxis: { type: 'value', minInterval: 1, ...axis },
+      yAxis: compact
+        ? {
+            type: 'value',
+            minInterval: 1,
+            splitNumber: 2,
+            axisLabel: { ...axis.axisLabel, formatter: (value: number) => value.toLocaleString('en-US') },
+            splitLine: axis.splitLine,
+          }
+        : { type: 'value', minInterval: 1, ...axis },
       series: [{ type: 'bar', data: items, barCategoryGap: '15%' }],
     };
   }
@@ -90,11 +110,6 @@
       if (key === lastEmitted) return;
       lastEmitted = key;
       onBrush(mapped);
-    });
-    instance.dispatchAction({
-      type: 'takeGlobalCursor',
-      key: 'brush',
-      brushOption: { brushType: 'lineX', brushMode: 'single' },
     });
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -115,6 +130,7 @@
     const instance = chart;
     if (!instance || !data) return;
     instance.setOption(buildOption());
+    armBrush(instance, 'lineX');
   });
 
   // When the selection is removed from outside (duration chip, clear all, URL change),
@@ -137,20 +153,31 @@
   }
 </script>
 
-<div class="space-y-2">
-  <div class="flex items-center justify-between gap-2">
+<div class={compact ? '' : 'space-y-2'}>
+  <div class="flex items-center justify-between gap-2 {compact ? 'h-5' : ''}">
     <h3 class="text-sm font-medium">Latency distribution</h3>
     {#if hasSelection}
-      <Button variant="ghost" size="sm" onclick={clearSelection}>Clear selection</Button>
+      <Button variant="ghost" size="sm" class={compact ? 'h-5 px-1.5 text-xs' : ''} onclick={clearSelection}>Clear selection</Button>
     {:else if total > 0}
-      <span class="text-xs text-muted-foreground">Drag across the bars to filter by duration</span>
+      <span class="text-xs text-muted-foreground">{compact ? 'Drag to filter by duration' : 'Drag across the bars to filter by duration'}</span>
     {/if}
   </div>
   {#if loading && !data}
-    <Skeleton height="12rem" width="100%" />
+    <div class="{compact ? 'h-20 md:h-24' : 'h-48'} py-2"><Skeleton class="h-full w-full" /></div>
   {:else if !data || total === 0}
-    <EmptyState variant="no-data" title="No requests in this range" />
+    {#if compact}
+      <div class="flex h-20 items-center justify-center text-sm text-muted-foreground md:h-24">No requests in this range</div>
+    {:else}
+      <EmptyState variant="no-data" title="No requests in this range" />
+    {/if}
   {:else}
-    <div bind:this={container} class="h-48 w-full" data-testid="latency-histogram"></div>
+    <div
+      bind:this={container}
+      class="{compact ? 'h-20 cursor-crosshair md:h-24' : 'h-48'} w-full"
+      data-testid="latency-histogram"
+    ></div>
+    {#if data.estimated && !compact}
+      <EstimatedHint />
+    {/if}
   {/if}
 </div>

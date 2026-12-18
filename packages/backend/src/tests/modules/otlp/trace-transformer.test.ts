@@ -195,6 +195,76 @@ describe('OTLP Trace Transformer', () => {
 
       expect(result.spans).toEqual([]);
     });
+
+    it('carries the instrumentation scope onto every span of that scope', () => {
+      const now = BigInt(Date.now() * 1000000);
+      const result = transformOtlpToSpans({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                scope: { name: 'otel-pg', version: '0.51.0' },
+                spans: [
+                  { traceId: 'a'.repeat(32), spanId: '1'.repeat(16), name: 'q1', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'a'.repeat(32), spanId: '2'.repeat(16), name: 'q2', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+              {
+                spans: [
+                  { traceId: 'a'.repeat(32), spanId: '3'.repeat(16), name: 'q3', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.spans).toHaveLength(3);
+      expect(result.spans[0].scope_name).toBe('otel-pg');
+      expect(result.spans[0].scope_version).toBe('0.51.0');
+      expect(result.spans[1].scope_name).toBe('otel-pg');
+      expect(result.spans[1].scope_version).toBe('0.51.0');
+      expect(result.spans[2].scope_name).toBeUndefined();
+      expect(result.spans[2].scope_version).toBeUndefined();
+    });
+
+    it('counts spans dropped for invalid ids in skipped', () => {
+      const now = BigInt(Date.now() * 1000000);
+      const result = transformOtlpToSpans({
+        resourceSpans: [
+          {
+            scopeSpans: [
+              {
+                spans: [
+                  { traceId: 'b'.repeat(32), spanId: '1'.repeat(16), name: 'ok1', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'b'.repeat(32), spanId: '2'.repeat(16), name: 'ok2', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                  { traceId: 'b'.repeat(32), spanId: '0'.repeat(16), name: 'bad', startTimeUnixNano: now.toString(), endTimeUnixNano: now.toString() },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.spans).toHaveLength(2);
+      expect(result.skipped).toBe(1);
+      expect(result.traces.get('b'.repeat(32))?.span_count).toBe(2);
+    });
+
+    it('reports skipped 0 when every span is valid', () => {
+      const result = transformOtlpToSpans({
+        resourceSpans: [{ scopeSpans: [{ spans: [{ traceId: 'c1', spanId: 's1', name: 'x' }] }] }],
+      });
+      expect(result.skipped).toBe(0);
+    });
+
+    it('counts missing ids in skipped', () => {
+      const result = transformOtlpToSpans({
+        resourceSpans: [{ scopeSpans: [{ spans: [{ spanId: 's1' } as OtlpSpan, { traceId: 't1' } as OtlpSpan] }] }],
+      });
+      expect(result.spans).toEqual([]);
+      expect(result.skipped).toBe(2);
+    });
   });
 
   // ==========================================================================
@@ -1892,6 +1962,101 @@ describe('OTLP Trace Transformer', () => {
       const buffer = Buffer.from([0x0a, 0x0b, 0x0c, 0x0d]);
 
       await expect(parseOtlpTracesProtobuf(buffer)).rejects.toThrow('Failed to decode OTLP traces protobuf');
+    });
+  });
+  // ==========================================================================
+  // Payloads of older LogTide SDKs that are not strict OTLP/JSON
+  // ==========================================================================
+  describe('lenient OTLP/JSON from older SDKs', () => {
+    // What logtide-dotnet <= 0.9.4 sends: snake_case keys, numeric timestamps.
+    const dotnet = () => ({
+      resource_spans: [
+        {
+          resource: { attributes: [{ key: 'service.name', value: { string_value: 'net-svc' } }] },
+          scope_spans: [
+            {
+              spans: [
+                {
+                  trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+                  span_id: 'f49ebda0c4146293',
+                  name: 'GET /users/1',
+                  start_time_unix_nano: 1797520444262000000,
+                  end_time_unix_nano: 1797520444324000000,
+                  status: { code: 1 },
+                  attributes: [{ key: 'http.status_code', value: { string_value: '200' } }],
+                  events: [{ name: 'exception', time_unix_nano: 1797520444300000000 }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    it('reads the service name of a snake_case value', () => {
+      const { spans } = transformOtlpToSpans(parseOtlpTracesJson(dotnet()));
+      expect(spans[0].service_name).toBe('net-svc');
+      expect(spans[0].resource_attributes).toEqual({ 'service.name': 'net-svc' });
+    });
+
+    it('reads snake_case attribute values', () => {
+      const { spans } = transformOtlpToSpans(parseOtlpTracesJson(dotnet()));
+      expect(spans[0].attributes).toEqual({ 'http.status_code': '200' });
+    });
+
+    it('computes the duration from numeric timestamps', () => {
+      const { spans } = transformOtlpToSpans(parseOtlpTracesJson(dotnet()));
+      expect(spans[0].duration_ms).toBe(62);
+    });
+
+    it('reads the time of a snake_case event', () => {
+      const { spans } = transformOtlpToSpans(parseOtlpTracesJson(dotnet()));
+      expect(spans[0].events?.[0].time).toBe(new Date(1797520444300).toISOString());
+    });
+
+    // What logtide-php <= 0.8.2 sends for addEvent('x', ['k' => 'v']).
+    it('reads event attributes sent as a plain object', () => {
+      const events = transformEvents([
+        {
+          name: 'exception',
+          timeUnixNano: '1797520444300000000',
+          attributes: { 'exception.type': 'RuntimeException', retries: 2 } as never,
+        },
+      ]);
+      expect(events?.[0].attributes).toEqual({ 'exception.type': 'RuntimeException', retries: 2 });
+    });
+
+    it('keeps the other spans when the attributes of one are malformed', () => {
+      const span = (spanId: string, attributes: unknown) => ({
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId,
+        name: spanId,
+        attributes,
+      });
+      const { spans } = transformOtlpToSpans(
+        parseOtlpTracesJson({
+          resourceSpans: [
+            {
+              resource: { attributes: 'nope' },
+              scopeSpans: [
+                {
+                  spans: [
+                    span('00f067aa0ba902b1', 'nope'),
+                    span('00f067aa0ba902b2', [null, { key: 'ok', value: { boolValue: true } }]),
+                  ],
+                },
+              ],
+            },
+          ],
+        })
+      );
+      expect(spans.map((s) => s.attributes)).toEqual([{}, { ok: true }]);
+      expect(spans[0].service_name).toBe('unknown');
+    });
+
+    it('ignores events and links that are not lists', () => {
+      expect(transformEvents({} as never)).toBeUndefined();
+      expect(transformLinks({} as never)).toBeUndefined();
     });
   });
 });

@@ -108,12 +108,16 @@ function getClickHouseConfig() {
 }
 
 function createReservoir(engine: EngineType, pgPool?: pg.Pool): Reservoir {
+  // The export reads whole projects: the time limit of the dashboard queries does not apply.
+  const analyticsTimeoutMs = 0;
   if (engine === 'timescale') {
     if (!pgPool) throw new Error('pgPool required for timescale engine');
     return new Reservoir('timescale', { host: '', port: 0, database: '', username: '', password: '' }, {
       pool: pgPool,
       tableName: 'logs',
       skipInitialize: true,
+      projectIdType: 'uuid',
+      analyticsTimeoutMs,
     });
   }
 
@@ -121,6 +125,7 @@ function createReservoir(engine: EngineType, pgPool?: pg.Pool): Reservoir {
   return new Reservoir('clickhouse', chConfig, {
     tableName: 'logs',
     skipInitialize: false,
+    analyticsTimeoutMs,
   });
 }
 
@@ -339,6 +344,8 @@ async function migrateTraces(
       to: new Date('2100-01-01'),
       limit: 2000,
       offset,
+      // The loop pages by what it got; counting every page would be wasted.
+      skipTotal: true,
     });
 
     if (result.traces.length === 0) break;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bucketLabel, brushToRange, bucketInSelection } from './histogram';
+import { bucketLabel, brushToRange, bucketInSelection, histogramPercentile } from './histogram';
 
 const bounds = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 60000];
 
@@ -35,5 +35,23 @@ describe('bucketInSelection', () => {
     expect(bucketInSelection(bounds, 6, sel)).toBe(false);
     expect(bucketInSelection(bounds, 9, sel)).toBe(false);
     expect(bucketInSelection(bounds, bounds.length, { minMs: 20000, maxMs: null })).toBe(true);
+  });
+});
+
+describe('histogramPercentile', () => {
+  const h = { bounds: [10, 20, 50], counts: [0, 10, 10, 0] };
+
+  it('interpolates inside the bucket that crosses the percentile', () => {
+    expect(histogramPercentile(h, 0.5)).toBe(20);
+    expect(histogramPercentile(h, 0.25)).toBe(15);
+    expect(histogramPercentile(h, 0.75)).toBe(35);
+  });
+
+  it('pins the open last bucket to its lower bound', () => {
+    expect(histogramPercentile({ bounds: [10], counts: [0, 4] }, 0.99)).toBe(10);
+  });
+
+  it('returns 0 for an all-zero histogram', () => {
+    expect(histogramPercentile({ bounds: [10, 20], counts: [0, 0, 0] }, 0.95)).toBe(0);
   });
 });

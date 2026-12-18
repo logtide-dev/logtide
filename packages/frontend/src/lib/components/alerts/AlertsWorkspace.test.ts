@@ -29,6 +29,9 @@ vi.mock('$lib/components/EditAlertDialog.svelte', async () => ({
 vi.mock('$lib/components/alerts/metric/CreateMetricAlertDialog.svelte', async () => ({
   default: (await import('../../../test-stubs/CreateMetricAlertDialog.stub.svelte')).default,
 }));
+vi.mock('$lib/components/alerts/span/CreateSpanAlertDialog.svelte', async () => ({
+  default: (await import('../../../test-stubs/CreateSpanAlertDialog.stub.svelte')).default,
+}));
 vi.mock('$lib/components/DetectionPacksGalleryDialog.svelte', async () => ({
   default: (await import('../../../test-stubs/DetectionPacksGalleryDialog.stub.svelte')).default,
 }));
@@ -288,6 +291,47 @@ describe('AlertsWorkspace', () => {
     const dialog = await screen.findByTestId('metric-dialog');
     expect(dialog.getAttribute('data-rule')).toBe('m1');
     expect(screen.queryByTestId('edit-dialog')).toBeNull();
+  });
+
+  it('span rules open the span dialog, not the metric one, to edit and duplicate (DG06)', async () => {
+    const spanConfig = {
+      measure: 'p95Ms',
+      filters: {},
+      groupBy: [],
+      condition: 'above',
+      threshold: 500,
+      window: '5m',
+      forEvaluations: 2,
+      severity: 'high',
+      minSpans: 10,
+    };
+    h.getRules.mockResolvedValue({
+      alertRules: [rule('s1', { name: 'Slow api', projectId: 'p1', alertType: 'span', level: [], threshold: 0, spanConfig })],
+    });
+    mount();
+    expect(await screen.findByTestId('span-badge')).toHaveTextContent('Span');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Edit alert Slow api' }));
+    let dialog = await screen.findByTestId('span-dialog');
+    expect(dialog.getAttribute('data-mode')).toBe('edit');
+    expect(dialog.getAttribute('data-rule')).toBe('s1');
+    expect(screen.queryByTestId('metric-dialog')).toBeNull();
+    expect(screen.queryByTestId('edit-dialog')).toBeNull();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Duplicate alert Slow api' }));
+    dialog = await screen.findByTestId('span-dialog');
+    expect(dialog.getAttribute('data-mode')).toBe('create');
+    expect(screen.queryByTestId('metric-dialog')).toBeNull();
+  });
+
+  it('?edit=<id> of a span rule opens the span dialog', async () => {
+    h.getRules.mockResolvedValue({ alertRules: [rule('s1', { alertType: 'span', spanConfig: null })] });
+    setUrl('?edit=s1');
+    mount();
+    const dialog = await screen.findByTestId('span-dialog');
+    expect(dialog.getAttribute('data-rule')).toBe('s1');
+    expect(screen.queryByTestId('edit-dialog')).toBeNull();
+    expect(screen.queryByTestId('metric-dialog')).toBeNull();
   });
 
   it('?edit with an unknown id toasts and opens nothing', async () => {

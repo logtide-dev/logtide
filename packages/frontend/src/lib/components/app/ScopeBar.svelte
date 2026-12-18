@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
@@ -214,6 +215,7 @@
             variant="outline"
             size="sm"
             class="gap-2 max-md:h-11 max-md:w-full max-md:min-w-0 max-md:justify-start"
+            {@attach shortcutKey(PAGE_KEYS.project, 'Choose the project')}
           >
             <FolderOpen class="h-4 w-4 shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 truncate text-left">{projectLabel}</span>

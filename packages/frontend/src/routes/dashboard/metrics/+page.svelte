@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -37,7 +39,8 @@
     filterByStatus,
     filterHostRows,
     filterServiceRows,
-    formatRequestRate,
+    requestRateText,
+    signalText,
     hostHardwareHref,
     parseKind,
     parseStatusFilter,
@@ -48,10 +51,10 @@
     type KindFilter,
     type StatusFilter,
   } from '$lib/components/metrics/sources/source-model';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Search from '@lucide/svelte/icons/search';
 
   const REFRESH_MS = 60_000;
+  const STUCK_MS = 3 * REFRESH_MS;
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -106,11 +109,21 @@
 
   // Newest request wins.
   let seq = 0;
+  // The newest request while it runs, and since when.
+  let runningSeq = -1;
+  let runningSince = 0;
 
   async function load(silent: boolean) {
     const organizationId = org?.id;
     if (!organizationId) return;
+    // A background refresh never joins the newest request while it runs: on a
+    // slow server they would pile up, each one making the others slower. One
+    // that never answers (a connection lost in a sleep) stops counting after
+    // STUCK_MS, and an older one never counts.
+    if (silent && runningSeq === seq && Date.now() - runningSince < STUCK_MS) return;
     const mine = ++seq;
+    runningSeq = mine;
+    runningSince = Date.now();
     if (!silent) loading = true;
     const { from, to } = resolveRange($scopeStore.range);
     try {
@@ -129,6 +142,7 @@
       // A failed background refresh keeps the last good data on screen.
       if (!silent) data = null;
     } finally {
+      if (runningSeq === mine) runningSeq = -1;
       if (mine === seq) loading = false;
     }
   }
@@ -338,12 +352,12 @@
 {/snippet}
 
 {#snippet requestRateCell(s: ServiceSourceSummary)}
-  <SourceMeterCell signal={s.redSource ? s.requestRate : null} label="Requests per second" format={(v) => formatRequestRate(v)} />
+  <SourceMeterCell signal={s.redSource ? s.requestRate : null} label="Requests per second" format={(v) => requestRateText(v, s.requestRate.estimated)} />
 {/snippet}
 
 {#snippet errorRateCell(s: ServiceSourceSummary)}
   {#if s.redSource && s.errorRate.value !== null}
-    <span class="text-sm tabular-nums {errorTone(s.errorRate.value)}">{formatMetricValue(s.errorRate.value, s.errorRate.unit)}</span>
+    <span class="text-sm tabular-nums {errorTone(s.errorRate.value)}">{signalText(s.errorRate)}</span>
   {:else}
     <span class="text-muted-foreground" aria-label="Errors: no data">-</span>
   {/if}
@@ -384,8 +398,8 @@
     <a class="font-medium" href={serviceHref(s)}>{s.name}</a>
   </div>
   <div class="mt-2 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
-    <span>Req <b class="text-foreground">{formatRequestRate(s.requestRate.value)}</b></span>
-    <span>Err <b class="text-foreground">{formatMetricValue(s.errorRate.value, s.errorRate.unit)}</b></span>
+    <span>Req <b class="text-foreground">{requestRateText(s.requestRate.value, s.requestRate.estimated)}</b></span>
+    <span>Err <b class="text-foreground">{signalText(s.errorRate)}</b></span>
     <span>p95 <b class="text-foreground">{formatMetricValue(s.p95.value, s.p95.unit)}</b></span>
   </div>
 {/snippet}
@@ -398,8 +412,8 @@
   <PageHeader title="Hosts & services" description="Everything that sends metrics, with its health at a glance" appliesTo="organization">
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} />
-      <Button variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>
@@ -468,7 +482,7 @@
       </div>
       <div class="relative min-w-48 flex-1">
         <Search class="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <Input class="h-9 pl-8" placeholder="Filter by name, OS or service" aria-label="Filter sources" bind:value={filter} />
+        <Input class="h-9 pl-8" {@attach shortcutKey(PAGE_KEYS.search, 'Filter hosts and services')} placeholder="Filter by name, OS or service" aria-label="Filter sources" bind:value={filter} />
       </div>
     </div>
 

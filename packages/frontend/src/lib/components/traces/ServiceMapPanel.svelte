@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import type { EnrichedServiceDependencies, EnrichedServiceDependencyNode } from '$lib/api/traces';
   import ServiceMap from '$lib/components/ServiceMap.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -13,8 +14,12 @@
   import { levelTone, stateTone } from '$lib/utils/severity';
   import { serviceErrorsUrl, serviceLogsUrl } from '$lib/utils/trace-links';
   import { formatDuration } from './format';
+  import { formatCount, markEstimated } from './estimated';
+  import EstimatedHint from './EstimatedHint.svelte';
 
   interface Props {
+    /** Page controls next to the export button. */
+    actions?: Snippet;
     projectId: string;
     data: EnrichedServiceDependencies | null;
     loading: boolean;
@@ -24,9 +29,9 @@
     onViewTraces: (service: string) => void;
   }
 
-  let { projectId, data, loading, error, range, onRetry, onViewTraces }: Props = $props();
+  let { projectId, data, loading, error, range, onRetry, onViewTraces, actions }: Props = $props();
 
-  let mapRef = $state<{ exportPng: () => string | null } | undefined>();
+  let mapRef = $state<{ exportPng: () => Promise<string | null> } | undefined>();
   let selectedName = $state<string | null>(null);
 
   const selectedNode = $derived<EnrichedServiceDependencyNode | null>(
@@ -41,12 +46,16 @@
     return { label: 'Healthy', tone: stateTone('ok') };
   }
 
+  const anyEstimated = $derived(
+    !!data && (data.nodes.some((n) => n.estimated === true) || data.edges.some((e) => e.estimated === true)),
+  );
+
   function pct(rate: number): string {
     return `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
   }
 
-  function exportPng() {
-    const url = mapRef?.exportPng();
+  async function exportPng() {
+    const url = await mapRef?.exportPng();
     if (!url) return;
     const a = document.createElement('a');
     a.href = url;
@@ -57,11 +66,12 @@
   }
 </script>
 
-<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+<section aria-label="Service map" class="min-w-0 rounded-lg border bg-card text-card-foreground">
+<div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
   <div class="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
     <div class="flex items-center gap-1.5">
       <span class="inline-block size-3 rounded-full {stateTone('ok').dot}"></span>
-      <span>Healthy (under 1%)</span>
+      <span>Healthy (under 1% errors)</span>
     </div>
     <div class="flex items-center gap-1.5">
       <span class="inline-block size-3 rounded-full {levelTone('warn').dot}"></span>
@@ -76,16 +86,18 @@
       <span>Log correlation</span>
     </div>
   </div>
-  <Button variant="outline" size="sm" class="gap-2" disabled={!data || data.nodes.length === 0} onclick={exportPng}>
-    <Download class="size-4" aria-hidden="true" />
-    Export PNG
-  </Button>
+  <div class="flex flex-wrap items-center gap-2">
+    {@render actions?.()}
+    <Button variant="outline" size="sm" class="h-9 gap-2" disabled={!data || data.nodes.length === 0} onclick={exportPng}>
+      <Download class="size-4" aria-hidden="true" />
+      Export PNG
+    </Button>
+  </div>
 </div>
 
-<div class="flex flex-col gap-4 lg:flex-row">
+<div class="flex flex-col gap-4 p-3 lg:flex-row">
   <div class="min-w-0 flex-1">
-    <Card>
-      <CardContent class="pt-6">
+    <div class="rounded-md border p-3">
         {#if loading}
           <div class="flex h-[500px] items-center justify-center"><Spinner size="lg" /></div>
         {:else if error}
@@ -98,8 +110,8 @@
           <ServiceMap
             bind:this={mapRef}
             dependencies={data}
-            height="600px"
-            onNodeClick={(name) => (selectedName = name)}
+            selected={selectedName}
+            onNodeClick={(name) => (selectedName = selectedName === name ? null : name)}
           />
         {:else}
           <EmptyState
@@ -108,8 +120,10 @@
             description="Send traces with parent-child spans or logs with a trace id to see service relationships."
           />
         {/if}
-      </CardContent>
-    </Card>
+    </div>
+    {#if anyEstimated}
+      <div class="mt-2"><EstimatedHint /></div>
+    {/if}
   </div>
 
   {#if selectedNode}
@@ -137,7 +151,7 @@
           <div class="grid grid-cols-2 gap-3">
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Error rate</p>
-              <p class="text-lg font-bold {health.tone.text}">{pct(selectedNode.errorRate)}</p>
+              <p class="text-lg font-bold {health.tone.text}">{markEstimated(pct(selectedNode.errorRate), selectedNode.estimated, selectedNode.errorRate)}</p>
             </div>
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Avg latency</p>
@@ -151,7 +165,7 @@
             </div>
             <div class="rounded-lg bg-muted/50 p-3">
               <p class="text-xs text-muted-foreground">Total calls</p>
-              <p class="text-lg font-bold">{selectedNode.totalCalls.toLocaleString('en-US')}</p>
+              <p class="text-lg font-bold">{formatCount(selectedNode.totalCalls, selectedNode.estimated)}</p>
             </div>
           </div>
 
@@ -166,7 +180,7 @@
                   <div class="flex items-center justify-between text-sm">
                     <span class="truncate font-medium">{edge.target}</span>
                     <div class="flex shrink-0 items-center gap-2">
-                      <span class="tabular-nums text-muted-foreground">{edge.callCount.toLocaleString('en-US')}</span>
+                      <span class="tabular-nums text-muted-foreground">{formatCount(edge.callCount, edge.estimated)}</span>
                       {#if edge.type === 'log_correlation'}
                         <Badge variant="outline" class="px-1 py-0 text-[10px]">log</Badge>
                       {/if}
@@ -188,7 +202,7 @@
                   <div class="flex items-center justify-between text-sm">
                     <span class="truncate font-medium">{edge.source}</span>
                     <div class="flex shrink-0 items-center gap-2">
-                      <span class="tabular-nums text-muted-foreground">{edge.callCount.toLocaleString('en-US')}</span>
+                      <span class="tabular-nums text-muted-foreground">{formatCount(edge.callCount, edge.estimated)}</span>
                       {#if edge.type === 'log_correlation'}
                         <Badge variant="outline" class="px-1 py-0 text-[10px]">log</Badge>
                       {/if}
@@ -200,7 +214,7 @@
           {/if}
 
           <div class="flex flex-col gap-2">
-            <Button class="w-full" onclick={() => onViewTraces(selectedNode.name)}>View traces</Button>
+            <Button class="w-full" onclick={() => onViewTraces(selectedNode.name)}>View operations</Button>
             <Button variant="outline" class="w-full" href={serviceLogsUrl(selectedNode.name, projectId, range)}>
               View logs
             </Button>
@@ -213,3 +227,4 @@
     </div>
   {/if}
 </div>
+</section>

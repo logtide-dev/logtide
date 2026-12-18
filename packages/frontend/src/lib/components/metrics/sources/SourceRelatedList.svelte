@@ -18,7 +18,8 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import SourceStatusDot from '$lib/components/metrics/v2/SourceStatusDot.svelte';
   import SourceSignalCell from '$lib/components/metrics/v2/SourceSignalCell.svelte';
-  import { sourceHref } from './source-model';
+  import { sourceHref, requestRateText, signalText } from './source-model';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 
   interface Props {
     listKind: MetricSourceKind;
@@ -58,6 +59,11 @@
     };
   });
 
+  const anyEstimated = $derived(
+    listKind === 'service' &&
+    [...services.values()].some((s) => s.redSource && (s.requestRate.estimated || s.errorRate.estimated)),
+  );
+
   const title = $derived(listKind === 'service' ? 'services' : 'hosts');
 </script>
 
@@ -96,7 +102,7 @@
           {:else if s}
             <span class="text-sm tabular-nums text-muted-foreground">
               {#if s.redSource}
-                {formatMetricValue(s.requestRate.value, s.requestRate.unit)}, {formatMetricValue(s.errorRate.value, s.errorRate.unit)} errors, p95 {formatMetricValue(s.p95.value, s.p95.unit)}
+                {requestRateText(s.requestRate.value, s.requestRate.estimated)}, {signalText(s.errorRate)} errors, p95 {formatMetricValue(s.p95.value, s.p95.unit)}
               {:else}
                 No request data
               {/if}
@@ -106,4 +112,7 @@
       {/each}
     </ul>
   </div>
+  {#if anyEstimated}
+    <div class="mt-2"><EstimatedHint /></div>
+  {/if}
 {/if}

@@ -17,6 +17,7 @@
   import { CreateReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
+  import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
   import DangerZone from '$lib/components/app/DangerZone.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
@@ -552,6 +553,20 @@
 
           <ConnectSnippets apiKey={sessionKey} service={project.slug ?? 'my-app'} />
         </div>
+      </SettingsSection>
+    </div>
+
+    <div id="sampling" class="scroll-mt-20">
+      <SettingsSection
+        title="Sampling"
+        description="Keep a share of the traces this project receives"
+      >
+        {#if $currentOrganization}
+          <ProjectTraceSampling
+            projectId={projectId ?? ''}
+            canManage={$currentOrganization.role === 'owner' || $currentOrganization.role === 'admin'}
+          />
+        {/if}
       </SettingsSection>
     </div>
 

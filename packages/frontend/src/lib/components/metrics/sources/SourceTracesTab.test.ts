@@ -63,7 +63,7 @@ beforeEach(() => {
 describe('SourceTracesTab', () => {
   it('loads the activity of the host and the traces that touched it', async () => {
     renderTab();
-    expect((await screen.findAllByText('GET /a')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
     expect(h.getSourceTraces).toHaveBeenCalledWith('host', 'vps-app', { organizationId: 'org-1', projectIds: ['p1'], from: FROM, to: TO });
     expect(lastList()).toMatchObject({
       projectId: ['p1'],
@@ -72,6 +72,7 @@ describe('SourceTracesTab', () => {
       to: TO,
       sortBy: 'start_time',
       sortOrder: 'desc',
+      limit: 50,
       offset: 0,
     });
     expect(lastList().error).toBeUndefined();
@@ -85,7 +86,7 @@ describe('SourceTracesTab', () => {
 
   it('narrows to a service of the host and to errors', async () => {
     renderTab();
-    await screen.findAllByText('GET /a');
+    await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
     await fireEvent.click(within(screen.getByRole('group', { name: 'Service' })).getByRole('button', { name: 'orders-service' }));
     await waitFor(() => expect(lastList().attr).toBe('resource.host.name:vps-app resource.service.name:orders-service'));
     await fireEvent.click(screen.getByRole('button', { name: /Errors only/ }));
@@ -102,7 +103,7 @@ describe('SourceTracesTab', () => {
 
   it('a service page matches the spans of the service and has no service chips', async () => {
     renderTab('service', 'checkout-api');
-    await screen.findAllByText('GET /a');
+    await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
     expect(lastList().attr).toBe('resource.service.name:checkout-api');
     expect(screen.queryByRole('group', { name: 'Service' })).toBeNull();
   });
@@ -119,6 +120,30 @@ describe('SourceTracesTab', () => {
     h.getSourceTraces.mockRejectedValue(new Error('boom'));
     renderTab();
     expect(await screen.findByText(/Could not load the trace activity: boom/)).toBeTruthy();
-    expect((await screen.findAllByText('GET /a')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
+  });
+});
+
+describe('SourceTracesTab estimated totals (FW04)', () => {
+  it('marks and rounds the totals of an estimated series and explains it', async () => {
+    h.getSourceTraces.mockResolvedValue({
+      bucketSeconds: 300,
+      buckets: [{ time: FROM, requests: 23.333333333333332, errors: 1, p95: 80 }],
+      totals: { requests: 23.333333333333332, errors: 1 },
+      estimated: true,
+    });
+    renderTab();
+    const totals = await screen.findByTestId('trace-totals');
+    expect(totals.textContent).toContain('~23 requests');
+    expect(totals.textContent).toContain('~4.3% errors');
+    expect(totals.textContent).not.toContain('23.3');
+    expect(screen.getByTestId('estimated-hint')).toBeInTheDocument();
+  });
+
+  it('a stored series has no mark and no hint', async () => {
+    renderTab();
+    const totals = await screen.findByTestId('trace-totals');
+    expect(totals.textContent).not.toContain('~');
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
   });
 });

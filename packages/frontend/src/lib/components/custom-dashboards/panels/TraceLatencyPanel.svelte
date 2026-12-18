@@ -11,6 +11,7 @@
     getLegendStyle,
   } from '$lib/utils/echarts-theme';
   import type { TraceLatencyConfig } from '@logtide/shared';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 
   interface TraceLatencyRow {
     time: string;
@@ -24,6 +25,7 @@
   interface TraceLatencyData {
     series: TraceLatencyRow[];
     serviceName: string | null;
+    estimated?: boolean;
   }
 
   interface Props {
@@ -131,6 +133,9 @@
   });
 </script>
 
-<div class="w-full h-full p-3">
-  <div bind:this={chartContainer} class="w-full h-full"></div>
+<div class="flex h-full w-full flex-col p-3">
+  <div bind:this={chartContainer} class="min-h-0 w-full flex-1"></div>
+  {#if typed?.estimated === true}
+    <div class="shrink-0 pt-1"><EstimatedHint /></div>
+  {/if}
 </div>

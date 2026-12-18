@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { SelectField } from '$lib/components/ui/select';
   import type { SessionEvent } from '$lib/api/sessions';
   import { levelTone, stateTone, type Tone } from '$lib/utils/severity';
@@ -276,7 +277,7 @@
           <input
             type="text"
             aria-label="Search events"
-            placeholder="Search events"
+            {@attach shortcutKey(PAGE_KEYS.search, 'Search events')} placeholder="Search events"
             class="h-8 w-full rounded-md border border-input bg-background pl-8 pr-3 text-sm"
             bind:value={searchQuery}
           />

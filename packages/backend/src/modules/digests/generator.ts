@@ -10,6 +10,7 @@ import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer'
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 // breakdown.js only pulls in the db and the reservoir, both already loaded here.
 // capability-usage.js is NOT imported statically: it constructs five feature
 // services at module init, so it is loaded lazily inside calculateUsageSummary
@@ -21,6 +22,7 @@ import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
+import { estimatedFlag, isEstimated } from '../traces/estimated.js';
 import type { DigestJobPayload } from './scheduler.js';
 
 export interface DigestReportData {
@@ -78,8 +80,11 @@ export interface DigestReportData {
     previousSpanCount: number;
     trend: string;
     errorSpanCount: number;
+    /** Present when the counts of the period (or of the previous one) include sampled spans. */
+    estimated?: true;
+    previousEstimated?: true;
     /** Top 5 by calls desc */
-    services: Array<{ service: string; calls: number; errorRatePct: number; p95Ms: number | null }>;
+    services: Array<{ service: string; calls: number; errorRatePct: number; p95Ms: number | null; estimated?: true }>;
     /** Top 5 slowest spans in the period */
     slowestSpans: Array<{ service: string; operation: string; durationMs: number }>;
   };
@@ -188,6 +193,7 @@ export class DigestGeneratorService {
         .selectFrom('organizations')
         .select(['name'])
         .where('id', '=', organizationId)
+        .where('deleted_at', 'is', null)
         .executeTakeFirst();
 
       if (!organization) {
@@ -759,19 +765,23 @@ export class DigestGeneratorService {
       }),
     ]);
 
-    const spanCount = currentBuckets.reduce((sum, b) => sum + b.spanCount, 0);
-    const previousSpanCount = previousBuckets.reduce((sum, b) => sum + b.spanCount, 0);
+    // Rounded: the sum of the weights of sampled spans can have decimals.
+    const spanCount = Math.round(currentBuckets.reduce((sum, b) => sum + b.spanCount, 0));
+    const previousSpanCount = Math.round(previousBuckets.reduce((sum, b) => sum + b.spanCount, 0));
 
     // No traces in either window: skip the ranking queries and the section
     if (spanCount === 0 && previousSpanCount === 0) {
       return undefined;
     }
 
-    const errorSpanCount = currentBuckets.reduce((sum, b) => sum + b.errorCount, 0);
+    const errorSpanCount = Math.round(currentBuckets.reduce((sum, b) => sum + b.errorCount, 0));
 
     // getServiceHealthStats is single-project by design: query each project and
     // merge by service name.
-    const byService = new Map<string, { calls: number; errors: number; p95Ms: number | null }>();
+    const byService = new Map<
+      string,
+      { calls: number; errors: number; p95Ms: number | null; estimated: boolean }
+    >();
 
     const perProjectStats = await Promise.all(
       projectIds.map((projectId) =>
@@ -781,8 +791,9 @@ export class DigestGeneratorService {
 
     for (const stats of perProjectStats) {
       for (const stat of stats) {
-        const entry = byService.get(stat.serviceName) ?? { calls: 0, errors: 0, p95Ms: null };
+        const entry = byService.get(stat.serviceName) ?? { calls: 0, errors: 0, p95Ms: null, estimated: false };
         entry.calls += stat.totalCalls;
+        entry.estimated ||= isEstimated(stat);
         entry.errors += stat.totalErrors;
         // Worst-project p95, NOT a merged percentile: percentiles cannot be
         // combined from per-project values without the raw distribution, so the
@@ -800,28 +811,39 @@ export class DigestGeneratorService {
     const services = Array.from(byService.entries())
       .map(([service, entry]) => ({
         service,
-        calls: entry.calls,
+        calls: Math.round(entry.calls),
         errorRatePct: this.errorRate(entry.errors, entry.calls),
         p95Ms: entry.p95Ms,
+        ...estimatedFlag(entry.estimated),
       }))
       .sort((a, b) => b.calls - a.calls)
       .slice(0, 5);
 
-    const slowest = await reservoir.querySpans({
-      projectId: projectIds,
-      from: period.from,
-      to: period.to,
-      toExclusive: true,
-      sortBy: 'duration_ms',
-      sortOrder: 'desc',
-      limit: 5,
-    });
+    const slowest = await reservoir
+      .querySpans({
+        projectId: projectIds,
+        from: period.from,
+        to: period.to,
+        toExclusive: true,
+        sortBy: 'duration_ms',
+        sortOrder: 'desc',
+        limit: 5,
+        omitEventsAndLinks: true,
+      })
+      .catch((err: unknown) => {
+        // A list that takes too long is left out; it must not cost the whole digest.
+        if (!(err instanceof QueryTimeoutError)) throw err;
+        console.warn(`[DigestGenerator] Slowest spans left out: ${err.message}`);
+        return { spans: [] };
+      });
 
     return {
       spanCount,
       previousSpanCount,
       trend: this.calculateTrend(spanCount, previousSpanCount),
       errorSpanCount,
+      ...estimatedFlag(currentBuckets.some(isEstimated)),
+      ...(previousBuckets.some(isEstimated) ? { previousEstimated: true as const } : {}),
       services,
       slowestSpans: slowest.spans.map((s) => ({
         service: s.serviceName,

@@ -302,4 +302,25 @@ describe('MCP dashboard and saved search tools', () => {
     const res = await call(await userToken(w, w.alice.id, [w.p1.id]), 'list_saved_searches', {});
     expect(names(res.data.savedSearches)).toEqual(['Alice private', 'Org P1']);
   });
+
+  it('saved searches: trace views are never listed', async () => {
+    const w = await world();
+    for (const visibility of ['organization', 'private'] as const) {
+      await db
+        .insertInto('saved_searches')
+        .values({
+          organization_id: w.org.id,
+          created_by: w.alice.id,
+          name: 'Trace view ' + visibility,
+          visibility,
+          kind: 'traces',
+          state: JSON.stringify({ services: ['checkout'] }),
+        } as never)
+        .execute();
+    }
+    const org = await call(await orgToken(w, [w.p1.id, w.p2.id]), 'list_saved_searches', {});
+    expect(names(org.data.savedSearches)).toEqual(['Org P1', 'Org P1 and P2', 'Org all projects']);
+    const user = await call(await userToken(w, w.alice.id, [w.p1.id, w.p2.id]), 'list_saved_searches', {});
+    expect(names(user.data.savedSearches)).toEqual(['Alice private', 'Org P1', 'Org P1 and P2', 'Org all projects']);
+  });
 });

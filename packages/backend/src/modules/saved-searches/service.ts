@@ -8,9 +8,12 @@ import { db } from '../../database/index.js';
 import type {
   OrgRole,
   SavedSearch,
+  SavedSearchKind,
   SavedSearchState,
   SavedSearchUpdateInput,
   SavedSearchVisibility,
+  SavedTraceView,
+  TraceViewState,
 } from '@logtide/shared';
 
 /** The search does not exist in the organization, or the caller may not see it (404). */
@@ -38,7 +41,9 @@ export interface CreateSavedSearchInput {
   userId: string;
   name: string;
   visibility: SavedSearchVisibility;
-  state: SavedSearchState;
+  /** Defaults to logs. */
+  kind?: SavedSearchKind;
+  state: SavedSearchState | TraceViewState;
 }
 
 interface SavedSearchRow {
@@ -48,6 +53,7 @@ interface SavedSearchRow {
   created_by_name: string | null;
   name: string;
   visibility: SavedSearchVisibility;
+  kind: SavedSearchKind;
   state: unknown;
   created_at: Date;
   updated_at: Date;
@@ -76,6 +82,7 @@ function toSavedSearch(row: SavedSearchRow, userId: string, role: OrgRole): Save
     createdByName: row.created_by === null ? null : row.created_by_name,
     name: row.name,
     visibility: row.visibility,
+    kind: row.kind,
     state: readState(row.state),
     canEdit: canEdit(row, userId, role),
     createdAt: row.created_at.toISOString(),
@@ -95,6 +102,7 @@ export class SavedSearchesService {
         'users.name as created_by_name',
         'saved_searches.name',
         'saved_searches.visibility',
+        'saved_searches.kind',
         'saved_searches.state',
         'saved_searches.created_at',
         'saved_searches.updated_at',
@@ -128,9 +136,22 @@ export class SavedSearchesService {
     return Number(row?.count ?? 0);
   }
 
-  /** The caller's own private searches plus every organization one, by name (case-insensitive). */
-  async list(organizationId: string, userId: string, role: OrgRole): Promise<SavedSearch[]> {
+  /** The kind of a row of the organization, null when missing or not visible to that user. */
+  async findKind(id: string, organizationId: string, userId: string): Promise<SavedSearchKind | null> {
+    const row = await this.findRow(id, organizationId);
+    if (!row || !isVisibleTo(row, userId)) return null;
+    return row.kind;
+  }
+
+  /** The caller's own private searches of one kind plus every organization one, by name (case-insensitive). */
+  async list(
+    organizationId: string,
+    userId: string,
+    role: OrgRole,
+    kind: SavedSearchKind = 'logs',
+  ): Promise<SavedSearch[]> {
     const rows = await this.selectRows(organizationId)
+      .where('saved_searches.kind', '=', kind)
       .where((eb) =>
         eb.or([
           eb('saved_searches.visibility', '=', 'organization'),
@@ -143,9 +164,15 @@ export class SavedSearchesService {
     return (rows as SavedSearchRow[]).map((row) => toSavedSearch(row, userId, role));
   }
 
+  /** Saved trace views visible to the caller. */
+  async listViews(organizationId: string, userId: string, role: OrgRole): Promise<SavedTraceView[]> {
+    return (await this.list(organizationId, userId, role, 'traces')) as unknown as SavedTraceView[];
+  }
+
   /** Organization searches only, for callers with no user, such as an organization access token. */
-  async listShared(organizationId: string): Promise<SavedSearch[]> {
+  async listShared(organizationId: string, kind: SavedSearchKind = 'logs'): Promise<SavedSearch[]> {
     const rows = await this.selectRows(organizationId)
+      .where('saved_searches.kind', '=', kind)
       .where('saved_searches.visibility', '=', 'organization')
       .orderBy(sql`lower(saved_searches.name)`)
       .orderBy('saved_searches.created_at')
@@ -165,6 +192,7 @@ export class SavedSearchesService {
         created_by: input.userId,
         name: input.name,
         visibility: input.visibility,
+        kind: input.kind ?? 'logs',
         state: JSON.stringify(input.state),
       })
       .returning('id')
@@ -224,7 +252,7 @@ export class SavedSearchesService {
     organizationId: string,
     userId: string,
     role: OrgRole,
-  ): Promise<{ id: string; name: string; visibility: SavedSearchVisibility }> {
+  ): Promise<{ id: string; name: string; visibility: SavedSearchVisibility; kind: SavedSearchKind }> {
     const current = await this.findRow(id, organizationId);
     if (!current || !isVisibleTo(current, userId)) throw new SavedSearchNotFoundError();
     if (!canEdit(current, userId, role)) {
@@ -236,9 +264,9 @@ export class SavedSearchesService {
       .where('id', '=', id)
       .where('organization_id', '=', organizationId);
     if (current.created_by !== userId) query = query.where('visibility', '=', 'organization');
-    const deleted = await query.returning(['id', 'name', 'visibility']).executeTakeFirst();
+    const deleted = await query.returning(['id', 'name', 'visibility', 'kind']).executeTakeFirst();
     if (!deleted) throw new SavedSearchNotFoundError();
-    return { id: deleted.id, name: deleted.name, visibility: deleted.visibility };
+    return { id: deleted.id, name: deleted.name, visibility: deleted.visibility, kind: deleted.kind };
   }
 
   /** True when every id is a project of the organization (soft-deleted projects included). */

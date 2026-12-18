@@ -1,7 +1,7 @@
 import { writable, derived, get } from 'svelte/store';
 import { browser } from '$app/environment';
 import { goto } from '$app/navigation';
-import { matchesCombo, isTypingTarget } from '$lib/utils/keyboard';
+import { matchesCombo, isTypingTarget, isActivationTarget, openLayer } from '$lib/utils/keyboard';
 import { layoutStore } from '$lib/stores/layout';
 import { flatNavItems } from '$lib/nav/nav-items';
 
@@ -9,7 +9,8 @@ import { flatNavItems } from '$lib/nav/nav-items';
 // Types
 // ---------------------------------------------------------------------------
 
-export type ShortcutScope = 'global' | 'search' | 'dashboard' | 'traces';
+/** `page` holds the shortcuts bound to a control (see utils/page-shortcuts); they are active while it is mounted. */
+export type ShortcutScope = 'global' | 'page' | 'search' | 'dashboard' | 'traces';
 
 export type ShortcutCategory = 'navigation' | 'actions' | 'search' | 'time';
 
@@ -22,6 +23,12 @@ export interface Shortcut {
   category: ShortcutCategory;
   /** Handler - return true to preventDefault */
   action: () => void;
+  /** Checked before the key is claimed: when it returns false the shortcut is skipped and the key keeps its default. */
+  when?: (event: KeyboardEvent) => boolean;
+  /** Whether the help lists it right now; listed when missing. */
+  shown?: () => boolean;
+  /** Key text of the help when one entry stands for several combos, e.g. '1 to 9'. */
+  display?: string;
 }
 
 interface ShortcutsState {
@@ -31,6 +38,8 @@ interface ShortcutsState {
   activeScope: ShortcutScope | null;
   /** For sequence shortcuts: stores the pending first key (e.g. 'g') */
   pendingKey: string | null;
+  /** Shortcuts without a modifier key; off for people whose input types stray letters, e.g. dictation. */
+  singleKeys: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -38,6 +47,23 @@ interface ShortcutsState {
 // ---------------------------------------------------------------------------
 
 const HINT_STORAGE_KEY = 'logtide_shortcuts_hint_shown';
+const SINGLE_KEYS_STORAGE_KEY = 'logtide_single_key_shortcuts';
+
+function readSingleKeys(): boolean {
+  if (!browser) return true;
+  try {
+    return localStorage.getItem(SINGLE_KEYS_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+/** Lets the stylesheet hide the keys shown on controls (app.css). */
+function markSingleKeys(on: boolean) {
+  document.documentElement.toggleAttribute('data-single-keys-off', !on);
+}
+
+const SCOPE_ORDER = (scope: ShortcutScope) => (scope === 'global' ? 2 : scope === 'page' ? 1 : 0);
 
 // ---------------------------------------------------------------------------
 // Store
@@ -49,6 +75,7 @@ function createShortcutsStore() {
     helpModalOpen: false,
     activeScope: null,
     pendingKey: null,
+    singleKeys: readSingleKeys(),
   });
 
   // All registered shortcuts (global + page-specific)
@@ -61,11 +88,11 @@ function createShortcutsStore() {
   // Derived stores
   // ---------------------------------------------------------------------------
 
-  /** Active shortcuts = global + current scope */
+  /** Active shortcuts: the current scope first, then the controls of the page, then global. */
   const active = derived([shortcuts, state], ([$shortcuts, $state]) => {
-    return $shortcuts.filter(
-      (s) => s.scope === 'global' || s.scope === $state.activeScope
-    );
+    return $shortcuts
+      .filter((s) => s.scope === 'global' || s.scope === 'page' || s.scope === $state.activeScope)
+      .sort((a, b) => SCOPE_ORDER(a.scope) - SCOPE_ORDER(b.scope));
   });
 
   /** Active shortcuts grouped by category for the help modal (what works right now) */
@@ -128,6 +155,17 @@ function createShortcutsStore() {
     state.update((s) => ({ ...s, helpModalOpen: false }));
   }
 
+  function setSingleKeys(on: boolean) {
+    state.update((s) => ({ ...s, singleKeys: on, pendingKey: null }));
+    if (!browser) return;
+    markSingleKeys(on);
+    try {
+      localStorage.setItem(SINGLE_KEYS_STORAGE_KEY, String(on));
+    } catch {
+      // ignore
+    }
+  }
+
   function hasShownHint(): boolean {
     if (!browser) return true;
     try {
@@ -161,6 +199,10 @@ function createShortcutsStore() {
     const activeShortcuts = get(active);
 
     const typing = isTypingTarget(event);
+    // An open dialog or menu owns the plain keys; only the controls inside it keep theirs (see `when`).
+    const layerOpen = openLayer() !== null;
+    const plainKeyAllowed = (s: Shortcut) =>
+      s.combo === 'escape' || (currentState.singleKeys && (!layerOpen || s.scope === 'page')) || (s.combo === '?' && !layerOpen);
 
     // Handle pending sequence key (e.g., user pressed 'g', now waiting for second key)
     if (currentState.pendingKey) {
@@ -181,7 +223,7 @@ function createShortcutsStore() {
     }
 
     // Check for sequence starters (shortcuts with spaces like "g d")
-    if (!typing) {
+    if (!typing && currentState.singleKeys && !layerOpen) {
       const key = event.key.toLowerCase();
       const hasSequence = activeShortcuts.some((s) => s.combo.startsWith(key + ' '));
       if (hasSequence && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -204,8 +246,14 @@ function createShortcutsStore() {
       // Single-key shortcuts (no modifier) should be ignored when typing
       const hasModifier = shortcut.combo.includes('+');
       if (!hasModifier && typing) continue;
+      if (!hasModifier && !plainKeyAllowed(shortcut)) continue;
+
+      // A bare Enter or Space belongs to a focused button, link, tab or menu item: leave its
+      // native activation alone instead of cancelling it.
+      if (!hasModifier && (event.key === 'Enter' || event.key === ' ') && isActivationTarget(event)) continue;
 
       if (matchesCombo(event, shortcut.combo)) {
+        if (shortcut.when && !shortcut.when(event)) continue;
         event.preventDefault();
         shortcut.action();
         return;
@@ -223,7 +271,7 @@ function createShortcutsStore() {
       .map((item) => ({
         id: `global:go-${item.id}`,
         combo: item.shortcut as string,
-        label: `Go to ${item.label}`,
+        label: `Go to ${item.paletteLabel ?? item.label}`,
         scope: 'global' as const,
         category: 'navigation' as const,
         action: () => {
@@ -309,6 +357,7 @@ function createShortcutsStore() {
     if (!browser || installed) return;
     document.addEventListener('keydown', handleKeyDown);
     installed = true;
+    markSingleKeys(get(state).singleKeys);
     registerGlobalShortcuts();
   }
 
@@ -340,6 +389,7 @@ function createShortcutsStore() {
     openHelpModal,
     closeHelpModal,
 
+    setSingleKeys,
     hasShownHint,
     markHintShown,
 

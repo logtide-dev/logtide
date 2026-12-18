@@ -4,6 +4,7 @@
 
 import type { MetricExplorerQuery } from '../metrics/query.js';
 import type { Severity } from '../constants/siem-constants.js';
+import type { SpanAlertInstanceContext } from './span-alert.js';
 
 export type MetricAlertCondition = 'above' | 'below';
 export const METRIC_ALERT_CONDITIONS: readonly MetricAlertCondition[] = ['above', 'below'];
@@ -77,6 +78,8 @@ export interface MetricAlertInstancePayload {
    * long enough). Absent on triggered events.
    */
   reason?: MetricAlertResolveReason;
+  /** Span alert rules (1.9) only. */
+  span?: SpanAlertInstanceContext;
 }
 
 export type MetricAlertResolveReason = 'recovered' | 'no_data';

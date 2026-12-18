@@ -10,6 +10,8 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -42,9 +44,9 @@
   import SourceRelatedList from './SourceRelatedList.svelte';
   import SourceLogsTab from './SourceLogsTab.svelte';
   import SourceTracesTab from './SourceTracesTab.svelte';
-  import { RED_MISSING_HINT, formatRequestRate, buildExploreHref, catalogHrefForSource, redSourceLabel } from './source-model';
+  import { RED_MISSING_HINT, requestRateText, signalText, buildExploreHref, catalogHrefForSource, redSourceLabel } from './source-model';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
   import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import ExternalLink from '@lucide/svelte/icons/external-link';
 
@@ -56,6 +58,7 @@
   let { kind, name }: Props = $props();
 
   const REFRESH_MS = 60_000;
+  const STUCK_MS = 3 * REFRESH_MS;
 
   type TabId = 'resources' | 'overview' | 'hardware' | 'services' | 'hosts' | 'logs' | 'traces';
 
@@ -113,11 +116,21 @@
   let win = $state<{ from: string; to: string }>({ from: '', to: '' });
 
   let seq = 0;
+  // The newest request while it runs, and since when.
+  let runningSeq = -1;
+  let runningSince = 0;
 
   async function load(silent: boolean) {
     const organizationId = org?.id;
     if (!organizationId) return;
+    // A background refresh never joins the newest request while it runs: on a
+    // slow server they would pile up, each one making the others slower. One
+    // that never answers (a connection lost in a sleep) stops counting after
+    // STUCK_MS, and an older one never counts.
+    if (silent && runningSeq === seq && Date.now() - runningSince < STUCK_MS) return;
     const mine = ++seq;
+    runningSeq = mine;
+    runningSince = Date.now();
     if (!silent) loading = true;
     const { from, to } = resolveRange($scopeStore.range);
     const params = { organizationId, projectIds: scopeProjectIds, from: from.toISOString(), to: to.toISOString() };
@@ -132,6 +145,7 @@
       error = err instanceof Error ? err.message : 'Could not load this source';
       if (!silent) detail = null;
     } finally {
+      if (runningSeq === mine) runningSeq = -1;
       if (mine === seq) loading = false;
     }
   }
@@ -286,8 +300,8 @@
     }
     if (service) {
       return [
-        { id: 'rate', label: 'Requests', value: service.redSource ? formatRequestRate(service.requestRate.value) : 'n/a', hint: redSourceLabel(service.redSource) ?? undefined },
-        { id: 'errors', label: 'Errors', value: service.redSource ? fmt(service.errorRate) : 'n/a', tone: service.redSource ? percentTone(service.errorRate.value, SERVICE_ERROR_THRESHOLDS) : undefined },
+        { id: 'rate', label: 'Requests', value: service.redSource ? requestRateText(service.requestRate.value, service.requestRate.estimated) : 'n/a', hint: redSourceLabel(service.redSource) ?? undefined },
+        { id: 'errors', label: 'Errors', value: service.redSource ? signalText(service.errorRate) : 'n/a', tone: service.redSource ? percentTone(service.errorRate.value, SERVICE_ERROR_THRESHOLDS) : undefined },
         { id: 'p95', label: 'p95 latency', value: service.redSource ? fmt(service.p95) : 'n/a' },
         { id: 'hosts', label: 'Hosts', value: String(service.hosts.length) },
         { id: 'metrics', label: 'Metrics', value: service.metricNames.length.toLocaleString('en-US') },
@@ -340,8 +354,8 @@
         <LayoutDashboard class="mr-2 h-4 w-4" aria-hidden="true" />
         Customize
       </Button>
-      <Button variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>
@@ -395,6 +409,9 @@
             </div>
           {/each}
         </div>
+        {#if service?.redSource && (service.requestRate.estimated || service.errorRate.estimated)}
+          <EstimatedHint />
+        {/if}
         {#if service && !service.redSource}
           <p class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground" data-testid="red-hint">{RED_MISSING_HINT}</p>
         {/if}

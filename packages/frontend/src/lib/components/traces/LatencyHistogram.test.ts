@@ -36,6 +36,14 @@ describe('LatencyHistogram', () => {
     for (const k of Object.keys(handlers)) delete handlers[k];
   });
 
+  // echarts ignores the brush cursor when it comes before the option, so a drag would do nothing.
+  it('arms the brush after the option is set', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    const i = dispatchAction.mock.calls.map((c) => c[0].type).lastIndexOf('takeGlobalCursor');
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(dispatchAction.mock.invocationCallOrder[i]).toBeGreaterThan(setOption.mock.invocationCallOrder.at(-1)!);
+  });
+
   it('passes one bar series with counts to echarts', () => {
     render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
     const opt = lastOption();
@@ -110,5 +118,71 @@ describe('LatencyHistogram', () => {
     render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush });
     handlers.brushSelected({ batch: [{ areas: [{ coordRange: [8, 7] }] }] });
     expect(onBrush).toHaveBeenCalledWith({ minMs: 100, maxMs: 500 });
+  });
+});
+
+describe('LatencyHistogram compact', () => {
+  beforeEach(() => {
+    setOption.mockClear();
+    for (const k of Object.keys(handlers)) delete handlers[k];
+  });
+
+  it('is as tall as the log volume histogram', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {}, compact: true });
+    expect(screen.getByTestId('latency-histogram').className).toContain('md:h-24');
+  });
+
+  it('keeps the default height without compact', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(screen.getByTestId('latency-histogram').className).toContain('h-48');
+  });
+
+  it('has no toolbox in both modes', () => {
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(lastOption().toolbox).toEqual({ show: false });
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush: () => {}, compact: true });
+    expect(lastOption().toolbox).toEqual({ show: false });
+  });
+
+  it('keeps the brush behavior', () => {
+    const onBrush = vi.fn();
+    render(LatencyHistogram, { data, loading: false, selection: noSelection, onBrush, compact: true });
+    handlers.brushSelected({ batch: [{ areas: [{ coordRange: [8, 7] }] }] });
+    expect(onBrush).toHaveBeenCalledWith({ minMs: 100, maxMs: 500 });
+  });
+
+  it('shows a skeleton of the same height while loading', () => {
+    const { container } = render(LatencyHistogram, {
+      data: null,
+      loading: true,
+      selection: noSelection,
+      onBrush: () => {},
+      compact: true,
+    });
+    expect(container.querySelector('.skeleton')?.parentElement?.className).toContain('md:h-24');
+  });
+});
+
+describe('LatencyHistogram estimated', () => {
+  const tooltip = (d: typeof data & { estimated?: boolean }) => {
+    setOption.mockClear();
+    render(LatencyHistogram, { data: d, loading: false, selection: noSelection, onBrush: () => {} });
+    return lastOption().tooltip.formatter({ dataIndex: 7, value: 40.4 }) as string;
+  };
+
+  it('marks the tooltip and rounds the count when the counts are estimated', () => {
+    const html = tooltip({ ...data, estimated: true });
+    expect(html).toContain('~40');
+    expect(html).toContain('estimated');
+  });
+
+  it('shows the hint on the full chart only, so the strip keeps its height', () => {
+    render(LatencyHistogram, { data: { ...data, estimated: true }, loading: false, selection: noSelection, onBrush: () => {} });
+    expect(screen.getByTestId('estimated-hint')).toBeInTheDocument();
+  });
+
+  it('stays plain without the flag', () => {
+    expect(tooltip(data)).not.toMatch(/~|estimated/);
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
   });
 });

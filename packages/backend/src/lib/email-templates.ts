@@ -173,7 +173,7 @@ export interface MetricAlertEmailData {
   value: string;
   threshold: string;
   condition: 'above' | 'below';
-  /** "5 minutes" */
+  /** "averaged over the last 5 minutes", "over the last 5 minutes" for spans. */
   window: string;
   /** "host.name=web-1" or '' when ungrouped. */
   labels: string;
@@ -187,7 +187,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
   const rows = [
     { key: 'metric', value: data.source },
     { key: 'condition', value: `${data.condition} ${data.threshold}` },
-    { key: 'window', value: data.window },
+    { key: 'window', value: data.window.replace(/^(averaged )?over the /, '') },
     ...(data.labels ? [{ key: 'group', value: data.labels }] : []),
   ];
 
@@ -198,7 +198,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
     body:
       ui.pill('Alert triggered', 'error') +
       ui.title(data.ruleName) +
-      ui.bigNumber(data.value, `${data.source}, averaged over the last ${data.window}`, 'error') +
+      ui.bigNumber(data.value, `${data.source}, ${data.window}`, 'error') +
       ui.logBlock(rows) +
       ui.button('View alert', data.link),
     footer: { kind: 'notifications' },
@@ -208,7 +208,7 @@ export function generateMetricAlertEmail(data: MetricAlertEmailData): { html: st
 Alert triggered: ${data.ruleName}
 ${'='.repeat(50)}
 
-${data.source} is ${data.value} averaged over the last ${data.window}, ${data.condition} the threshold of ${data.threshold}.
+${data.source} is ${data.value} ${data.window}, ${data.condition} the threshold of ${data.threshold}.
 
 Details
 -------
@@ -985,6 +985,11 @@ function buildPreheader(data: DigestEmailData): string {
   return `${parts.join(', ')} for ${data.organizationName}`;
 }
 
+/** A span count, marked when it is an estimate (sampled traces). */
+function spanCountText(count: number, estimated: boolean | undefined): string {
+  return `${count.toLocaleString('en-US')}${estimated ? ' (estimated)' : ''}`;
+}
+
 export function generateDigestEmail(data: DigestEmailData): { html: string; text: string } {
   const frequencyLabel = data.frequency === 'daily' ? 'Daily' : 'Weekly';
   // A period is only quiet when nothing arrived at all: an org that ships no
@@ -1115,10 +1120,10 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
   const tracesSection = data.traces
     ? digestSectionTitle('Traces') +
       ui.statRows([
-        { label: 'Spans', value: data.traces.spanCount.toLocaleString('en-US') },
+        { label: 'Spans', value: spanCountText(data.traces.spanCount, data.traces.estimated) },
         { label: 'Span trend', value: data.traces.trend },
-        { label: 'Previous period', value: data.traces.previousSpanCount.toLocaleString('en-US') },
-        { label: 'Error spans', value: data.traces.errorSpanCount.toLocaleString('en-US') },
+        { label: 'Previous period', value: spanCountText(data.traces.previousSpanCount, data.traces.previousEstimated) },
+        { label: 'Error spans', value: spanCountText(data.traces.errorSpanCount, data.traces.estimated) },
       ]) +
       (data.traces.services.length > 0
         ? digestEmptyLine(
@@ -1128,7 +1133,7 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
             ['Service', 'Calls', 'Error Rate', 'p95 (worst)'],
             data.traces.services.map((s) => [
               s.service,
-              s.calls.toLocaleString('en-US'),
+              spanCountText(s.calls, s.estimated),
               formatPct(s.errorRatePct),
               formatMs(s.p95Ms),
             ])
@@ -1373,15 +1378,15 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
   }
   if (data.traces) {
     heading('Traces');
-    lines.push(`Spans: ${data.traces.spanCount.toLocaleString('en-US')}`);
+    lines.push(`Spans: ${spanCountText(data.traces.spanCount, data.traces.estimated)}`);
     lines.push(`Span trend: ${data.traces.trend}`);
-    lines.push(`Previous spans: ${data.traces.previousSpanCount.toLocaleString('en-US')}`);
-    lines.push(`Error spans: ${data.traces.errorSpanCount.toLocaleString('en-US')}`);
+    lines.push(`Previous spans: ${spanCountText(data.traces.previousSpanCount, data.traces.previousEstimated)}`);
+    lines.push(`Error spans: ${spanCountText(data.traces.errorSpanCount, data.traces.estimated)}`);
     if (data.traces.services.length > 0) {
       lines.push('Top services by calls (p95 is the worst project value):');
       for (const s of data.traces.services) {
         lines.push(
-          `${s.service}: ${s.calls.toLocaleString('en-US')} calls, ${formatPct(s.errorRatePct)} errors, p95 ${formatMs(s.p95Ms)}`
+          `${s.service}: ${spanCountText(s.calls, s.estimated)} calls, ${formatPct(s.errorRatePct)} errors, p95 ${formatMs(s.p95Ms)}`
         );
       }
     }

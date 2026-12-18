@@ -18,7 +18,7 @@
 	import Spinner from "$lib/components/Spinner.svelte";
 	import X from "@lucide/svelte/icons/x";
 	import AlertCircle from "@lucide/svelte/icons/alert-circle";
-	import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
 	import PreviewSummary from "./preview/PreviewSummary.svelte";
 	import PreviewTimeline from "./preview/PreviewTimeline.svelte";
 	import PreviewSamples from "./preview/PreviewSamples.svelte";
@@ -143,7 +143,7 @@
 					aria-label="Refresh preview"
 					class="h-7 w-7"
 				>
-					<RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
+					<RefreshIcon class="h-3.5 w-3.5" busy={loading} />
 				</Button>
 				<Button
 					size="icon"

@@ -935,12 +935,14 @@ describe('MongoDBEngine (integration)', () => {
       await engine.ingestSpans([
         makeSpan({
           spanId: 'span-f1',
+          time: new Date('2025-01-15T14:00:00Z'),
           projectId: 'proj-sort',
           startTime: new Date('2025-01-15T14:00:00Z'),
           durationMs: 10,
         }),
         makeSpan({
           spanId: 'span-f2',
+          time: new Date('2025-01-15T13:00:00Z'),
           projectId: 'proj-sort',
           startTime: new Date('2025-01-15T13:00:00Z'),
           durationMs: 999,
@@ -1144,6 +1146,7 @@ describe('MongoDBEngine (integration)', () => {
             spanId: `health-${i}`,
             traceId: 'trace-health',
             serviceName: 'api',
+            time: new Date('2025-03-01T10:00:00Z'),
             startTime: new Date('2025-03-01T10:00:00Z'),
             durationMs: i,
             statusCode: i <= 10 ? 'ERROR' : 'OK',
@@ -1207,6 +1210,25 @@ describe('MongoDBEngine (integration)', () => {
 
       expect(remaining.spans).toHaveLength(1);
       expect(remaining.spans[0].spanId).toBe('new-span');
+    });
+
+    it('deletes the trace summaries that ended in the range, not when only a service is deleted', async () => {
+      const trace = (traceId: string, projectId: string, day: string) => ({
+        traceId, projectId, serviceName: 'api', startTime: new Date(`${day}T12:00:00Z`), endTime: new Date(`${day}T12:00:01Z`),
+        durationMs: 1000, spanCount: 1, error: false,
+      });
+      const ids = ['purge-old', 'purge-new', 'purge-other'];
+      await engine.upsertTraces([trace(ids[0], 'proj-1', '2025-01-10'), trace(ids[1], 'proj-1', '2025-01-15'), trace(ids[2], 'proj-2', '2025-01-10')]);
+      const left = async () => {
+        const docs = await directClient.db(TEST_CONFIG.database).collection('traces').find({ trace_id: { $in: ids } }).toArray();
+        return docs.map((d) => d.trace_id).sort();
+      };
+      const range = { projectId: 'proj-1', from: new Date(0), to: new Date('2025-01-12T00:00:00Z') };
+
+      await engine.deleteSpansByTimeRange({ ...range, serviceName: 'worker' });
+      expect(await left()).toEqual([...ids].sort());
+      await engine.deleteSpansByTimeRange(range);
+      expect(await left()).toEqual(['purge-new', 'purge-other']);
     });
   });
 

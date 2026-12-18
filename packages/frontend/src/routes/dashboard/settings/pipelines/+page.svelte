@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
@@ -113,7 +114,7 @@
           </CardDescription>
         </div>
         {#if canEdit}
-          <Button onclick={() => goto('/dashboard/settings/pipelines/new')} class="gap-2">
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pipeline')} onclick={() => goto('/dashboard/settings/pipelines/new')} class="gap-2">
             <Plus class="w-4 h-4" />
             New pipeline
           </Button>
@@ -140,7 +141,7 @@
             </p>
           </div>
           {#if canEdit}
-            <Button onclick={() => goto('/dashboard/settings/pipelines/new')} class="gap-2">
+            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pipeline')} onclick={() => goto('/dashboard/settings/pipelines/new')} class="gap-2">
               <Plus class="w-4 h-4" />
               Create your first pipeline
             </Button>

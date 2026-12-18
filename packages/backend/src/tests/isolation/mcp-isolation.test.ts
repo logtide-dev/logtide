@@ -6,6 +6,7 @@ import { db } from '../../database/index.js';
 import { hooks } from '../../hooks/index.js';
 import { accessTokensService } from '../../modules/access-tokens/service.js';
 import { notificationChannelsService } from '../../modules/notification-channels/service.js';
+import { alertsService } from '../../modules/alerts/service.js';
 import { ACCESS_TOKEN_SCOPES, ACCESS_TOKEN_WRITABLE_SCOPES } from '@logtide/shared';
 import {
   truncateAllTables,
@@ -140,7 +141,18 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         rootServiceName: traceSvcMarker,
         rootOperationName: `ZZOP${key}`,
       });
-      await createTestSpan({ projectId: project.id, organizationId: org.id, traceId, serviceName: traceSvcMarker });
+      // The same conversation id in every project: what comes back must be the caller's own.
+      await createTestSpan({
+        projectId: project.id,
+        organizationId: org.id,
+        traceId,
+        serviceName: traceSvcMarker,
+        attributes: {
+          'gen_ai.conversation.id': 'zz-conv',
+          'gen_ai.operation.name': 'chat',
+          'gen_ai.input.messages': JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: `ZZQ${key}` }] }]),
+        },
+      });
       await createTestLog({ projectId: project.id, trace_id: traceId, message: `ZZTRACELOG${key}`, service: svcMarker });
       const rule = await createTestAlertRule({ organizationId: org.id, projectId: project.id, name: ruleMarker });
       await db
@@ -259,7 +271,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
           `ZZMON${key}`, `ZZSTATUS${key}`, `ZZMAINT${key}`, `ZZHOST${key}`, `ZZERR${key}`, `ZZDASH${key}`,
           `ZZINC${key}`, sessionId, monitor.id, statusIncident.id, maintenance.id, host.id, group.id, dashboard.id, incident.id,
           logMarker, svcMarker, traceSvcMarker, `ZZOP${key}`, `ZZTRACELOG${key}`, ruleMarker,
-          `ZZPROJ${key}`, project.id, traceId, log.id,
+          `ZZPROJ${key}`, project.id, traceId, log.id, `ZZQ${key}`,
         ],
       };
     }
@@ -407,6 +419,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('list_services', selector, null, {});
       await run('top_errors', selector, null, {});
       await run('search_traces', selector, null, { from: FROM });
+      await run('search_spans', selector, null, { from: FROM });
+      await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
+      await run('find_slow_traces', selector, null, { from: FROM, operation: 'test-operation' });
+      await run('compare_periods', selector, null, { currentFrom: FROM, operation: 'test-operation' });
+      await run('get_conversation', selector, null, { from: FROM, id: 'zz-conv' });
       await run('list_alert_rules', selector, null, {});
       await run('get_alert_history', selector, null, {});
       for (const seed of [t.A1, t.A2, t.B1]) {
@@ -439,6 +456,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         list_services: `ZZSVC${key}`,
         top_errors: `ZZLOG${key}`,
         search_traces: `ZZOP${key}`,
+        search_spans: `ZZTRCSVC${key}`,
+        aggregate_spans: `ZZTRCSVC${key}`,
+        find_slow_traces: `ZZTRCSVC${key}`,
+        compare_periods: `ZZTRCSVC${key}`,
+        get_conversation: `ZZQ${key}`,
         list_alert_rules: project.ruleId,
         get_alert_history: project.ruleId,
         get_log: `ZZLOG${key}`,
@@ -481,6 +503,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['list_services', () => ({})],
       ['top_errors', () => ({})],
       ['search_traces', () => ({ from: FROM })],
+      ['search_spans', () => ({ from: FROM })],
+      ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
+      ['find_slow_traces', () => ({ from: FROM, operation: 'test-operation' })],
+      ['compare_periods', () => ({ currentFrom: FROM, operation: 'test-operation' })],
+      ['get_conversation', () => ({ from: FROM, id: 'zz-conv' })],
       ['list_alert_rules', () => ({})],
       ['get_alert_history', () => ({})],
       ['get_log', (p) => ({ logId: p.logId })],
@@ -850,6 +877,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
     find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
     search_traces: { scope: 'traces', write: false, args: proj },
+    search_spans: { scope: 'traces', write: false, args: proj },
+    aggregate_spans: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), groupBy: ['service'] }) },
+    find_slow_traces: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), operation: 'test-operation' }) },
+    compare_periods: { scope: 'traces', write: false, args: proj },
+    get_conversation: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), id: 'zz-conv' }) },
     get_trace: { scope: 'traces', write: false, args: (t) => ({ ...proj(t), traceId: t.p.traceId }) },
     list_alert_rules: { scope: 'alerts', write: false, args: proj },
     get_alert_history: { scope: 'alerts', write: false, args: proj },
@@ -1161,6 +1193,104 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         expect(wide.isError, tool).toBe(true);
         expect(wide.text, tool).toBe(unknown.text);
       }
+    });
+  });
+
+  describe('span alert rules', () => {
+    const spanRuleOf = (organizationId: string, projectId: string, key: string) =>
+      alertsService.createAlertRule({
+        organizationId,
+        projectId,
+        name: `ZZSPANRULE${key}`,
+        level: [],
+        threshold: 0,
+        timeWindow: 5,
+        emailRecipients: [],
+        alertType: 'span',
+        spanConfig: {
+          measure: 'p95Ms',
+          filters: { operation: `ZZSPANOP${key}`, attr: `zz.attr:ZZSPANATTR${key}` },
+          groupBy: [],
+          condition: 'above',
+          threshold: 500,
+          window: '5m',
+          forEvaluations: 2,
+          severity: 'high',
+          minSpans: 10,
+        },
+      });
+
+    it('MR05 a foreign span rule, one of an unreachable project and a random id read the same', async () => {
+      const t = await seedTenants();
+      const own = await spanRuleOf(t.orgA.id, t.A1.id, 'OWN');
+      const sameOrg = await spanRuleOf(t.orgA.id, t.A2.id, 'SAMEORG');
+      const foreign = await spanRuleOf(t.orgB.id, t.B1.id, 'FOREIGN');
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const before = await snapshot(t.orgA.id);
+      const beforeB = await snapshot(t.orgB.id);
+
+      for (const [tool, extra] of [
+        ['update_alert_rule', { name: 'ZZRENAMED' }],
+        ['update_alert_rule', { enabled: false }],
+        ['snooze_alert_rule', { until: inAnHour() }],
+      ] as const) {
+        const unknown = await call(headers, tool, { ruleId: randomUUID(), ...extra });
+        expect(unknown.isError, tool).toBe(true);
+        for (const id of [foreign.id, sameOrg.id]) {
+          const r = await call(headers, tool, { ruleId: id, ...extra });
+          expect(r.isError, tool).toBe(true);
+          expect(r.text, tool).toBe(unknown.text);
+        }
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
+      expect(await snapshot(t.orgB.id)).toBe(beforeB);
+
+      // Reads: only the reachable span rule is listed, and no filter value of any of them is shown.
+      const rules = await call(headers, 'list_alert_rules');
+      expect(rules.isError).toBe(false);
+      const ids = (rules.data.rules as { id: string }[]).map((r) => r.id);
+      expect(ids).toContain(own.id);
+      expect(ids).not.toContain(sameOrg.id);
+      expect(ids).not.toContain(foreign.id);
+      expect(rules.text).not.toMatch(/ZZSPANOP|ZZSPANATTR|ZZSPANRULESAMEORG|ZZSPANRULEFOREIGN/);
+
+      await db.insertInto('alert_history').values({ rule_id: foreign.id, triggered_at: new Date(), log_count: 0 }).execute();
+      await db.insertInto('alert_history').values({ rule_id: sameOrg.id, triggered_at: new Date(), log_count: 0 }).execute();
+      const history = await call(headers, 'get_alert_history', { limit: 100 });
+      expect(history.isError).toBe(false);
+      expect(history.text).not.toContain(foreign.id);
+      expect(history.text).not.toContain(sameOrg.id);
+
+      // Control: the reachable rule is writable, so the failures above are about the id.
+      const ok = await call(headers, 'update_alert_rule', { ruleId: own.id, name: 'ZZRENAMED' });
+      expect(ok.isError, ok.text).toBe(false);
+    });
+
+    it('a span rule cannot be created in a project the token does not reach, or without a project', async () => {
+      const t = await seedTenants();
+      const { headers } = await personalToken(t.orgA.ownerId, {
+        allProjects: false,
+        projectIds: [t.A1.id],
+        scopes: EVERY_SCOPE,
+        writeScopes: WRITABLE_SCOPES,
+      });
+      const before = await snapshot(t.orgA.id);
+      const config = { measure: 'count', condition: 'below', threshold: 1, window: '5m', forEvaluations: 1 };
+      for (const projectId of [t.A2.id, t.B1.id, randomUUID(), undefined]) {
+        const r = await call(headers, 'create_alert_rule', {
+          name: 'ZZSPAN',
+          alertType: 'span',
+          spanConfig: config,
+          ...(projectId ? { projectId } : {}),
+        });
+        expect(r.isError, String(projectId)).toBe(true);
+      }
+      expect(await snapshot(t.orgA.id)).toBe(before);
     });
   });
 

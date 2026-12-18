@@ -14,3 +14,4 @@ export * from './metrics/index.js';
 
 // NOTE: context module is NOT re-exported here — it imports node:async_hooks
 // and is server-only. Import it explicitly from `@logtide/shared/context`.
+export * from './traces/conversation.js';

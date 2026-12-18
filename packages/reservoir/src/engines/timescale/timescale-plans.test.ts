@@ -98,7 +98,7 @@ function seedSpans(): { spans: SpanRecord[]; traces: TraceRecord[] } {
         durationMs,
         kind,
         statusCode: t % 11 === 0 && j === 0 ? 'ERROR' : 'OK',
-        attributes: { 'http.route': `/items/${t % 10}`, http: { method: 'GET' } },
+        attributes: { 'http.route': `/items/${t % 10}`, http: { method: 'GET' }, 'request.id': `req-${t}-${j}` },
         resourceAttributes: { 'service.version': `1.${t % 3}` },
       });
     }
@@ -145,6 +145,17 @@ class PlanHarness {
       query: (sql: string, params?: unknown[]) => {
         recorded.push({ sql, params: params ?? [] });
         return pool.query(sql, params as unknown[]);
+      },
+      // The timed reads run on their own client, inside a transaction.
+      connect: async () => {
+        const client = await pool.connect();
+        return {
+          query: (sql: string, params?: unknown[]) => {
+            if (!/^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql)) recorded.push({ sql, params: params ?? [] });
+            return client.query(sql, params as unknown[]);
+          },
+          release: (err?: Error) => client.release(err),
+        };
       },
     } as unknown as pg.Pool;
     this.engine = new TimescaleEngine({ host: '', port: 0, database: '', schema: SCHEMA }, { pool: recordingPool, skipInitialize: true });
@@ -354,15 +365,45 @@ describe('timescale query plans', () => {
     const plans = await h().plansOf((engine) =>
       engine.querySpans({
         ...spanScope,
-        operation: 'GET /items/3',
-        attributeFilters: [{ key: 'http.route', op: 'equals', value: '/items/3' }],
+        operation: 'GET /items/4',
+        attributeFilters: [{ key: 'http.route', op: 'equals', value: '/items/4' }],
         sortBy: 'duration',
         sortOrder: 'desc',
         limit: 20,
       }),
     );
     expect(plans).toHaveLength(2);
-    expectIndexed(plans, /idx_spans_operation|idx_spans_project_time/);
+    expectIndexed(plans, /idx_spans_operation|idx_spans_project_time|idx_spans_attributes/);
+  });
+
+  it('equality on an attribute uses the attribute index, for spans, traces and their facets', async () => {
+    const attributeFilters = [{ key: 'request.id', op: 'equals' as const, value: 'req-4-2', include_missing: false }];
+    const scope = { ...spanScope, attributeFilters };
+    const spans = await h().plansOf((engine) => engine.querySpans({ ...scope, limit: 20 }));
+    expect(spans).toHaveLength(2);
+    const traces = await h().plansOf((engine) => engine.queryTraces({ ...scope, limit: 20 }));
+    expect(traces).toHaveLength(2);
+    const facets = await h().plansOf((engine) => engine.getTraceFacets(scope));
+    expectIndexed([...spans, ...traces, ...facets], /idx_spans_attributes/);
+  });
+
+  it('a page that takes every match is not planned as an early stop; an offset past the end reads no page', async () => {
+    const attributeFilters = [{ key: 'request.id', op: 'equals' as const, value: 'req-4-2', include_missing: false }];
+    const [, page] = await h().capture((engine) => engine.queryTraces({ ...spanScope, attributeFilters, limit: 20 }));
+    expect(page.sql).toContain('AS MATERIALIZED');
+    expect(await h().capture((engine) => engine.queryTraces({ ...spanScope, attributeFilters, limit: 20, offset: 1 }))).toHaveLength(1);
+    const [, common] = await h().capture((engine) =>
+      engine.queryTraces({ ...spanScope, attributeFilters: [{ key: 'http.method', op: 'equals', value: 'GET', include_missing: false }], limit: 20 }));
+    expect(common.sql).not.toContain('MATERIALIZED');
+  });
+
+  it('the trace page of one project reads its time index in order, and its services their own index', async () => {
+    const [, page] = await h().plansOf((e) => e.queryTraces({ projectId: PROJECT_A, ...WINDOW, limit: 10 }));
+    expect(page.sql).toContain('project_id = $3');
+    expect(page.indexes).toContain('idx_traces_project_time');
+    const [services] = await h().plansOf((e) => e.getTraceServices(PROJECT_A, WINDOW.from, WINDOW.to));
+    expect(services.seqScans).toEqual([]);
+    expect(services.indexes).toContain('idx_traces_project_service');
   });
 
   it('trace operation filter probes spans by operation or trace id', async () => {

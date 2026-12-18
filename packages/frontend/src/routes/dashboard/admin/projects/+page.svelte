@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -25,7 +26,8 @@
     import { Button } from "$lib/components/ui/button";
     import { SelectField } from "$lib/components/ui/select";
     import { Input } from "$lib/components/ui/input";
-    import { FolderKanban, Database, Key, Bell, Search, RefreshCw } from "@lucide/svelte";
+    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+    import { FolderKanban, Database, Key, Bell, Search } from "@lucide/svelte";
     import { toastStore } from "$lib/stores/toast";
     import { formatCount } from "$lib/utils/format-number";
     import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from "$lib/utils/project-trash";
@@ -227,8 +229,8 @@
         description="Every project across all organizations"
     >
         {#snippet actions()}
-            <Button variant="outline" size="sm" onclick={refresh} disabled={loading}>
-                <RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" />
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} disabled={loading}>
+                <RefreshIcon class="mr-2 h-4 w-4" busy={loading} />
                 Refresh
             </Button>
         {/snippet}
@@ -268,7 +270,7 @@
                 aria-hidden="true"
             />
             <Input
-                type="search"
+                {@attach shortcutKey(PAGE_KEYS.search, 'Search projects')} type="search"
                 aria-label="Search projects by name or description"
                 placeholder="Search by name or description"
                 bind:value={searchInput}

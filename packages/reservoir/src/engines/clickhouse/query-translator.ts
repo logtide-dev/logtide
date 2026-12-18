@@ -459,8 +459,11 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
       queryParams.p_project_id = params.projectId;
     }
 
-    conditions.push(`time >= {p_from:DateTime64(3)}`);
-    queryParams.p_from = toDateTime64(params.from);
+    // Without `from` no lower bound: the time parameters stop at 1970, rows before it go too.
+    if (params.from) {
+      conditions.push(`time >= {p_from:DateTime64(3)}`);
+      queryParams.p_from = toDateTime64(params.from);
+    }
     conditions.push(`time < {p_to:DateTime64(3)}`);
     queryParams.p_to = toDateTime64(params.to);
 

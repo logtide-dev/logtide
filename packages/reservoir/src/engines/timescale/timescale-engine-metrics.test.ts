@@ -3,6 +3,11 @@ import type { StorageConfig, MetricRecord, MetricExemplar } from '../../core/typ
 
 const mockQuery = vi.fn();
 const mockEnd = vi.fn();
+/** A pooled client: its transaction statements are not counted as queries. */
+const mockConnect = async () => ({
+  query: (sql: string, ...params: unknown[]) => (/^(BEGIN|COMMIT|ROLLBACK)$|set_config/.test(sql) ? Promise.resolve({ rows: [] }) : mockQuery(sql, ...params)),
+  release: () => undefined,
+});
 
 vi.mock('pg', () => {
   return {
@@ -11,6 +16,7 @@ vi.mock('pg', () => {
         return {
           query: mockQuery,
           end: mockEnd,
+          connect: mockConnect,
         };
       }),
     },
@@ -1380,8 +1386,8 @@ describe('TimescaleEngine - Metrics', () => {
       // First call: delete exemplars
       const exSql = mockQuery.mock.calls[0][0] as string;
       expect(exSql).toContain('DELETE FROM public.metric_exemplars');
-      expect(exSql).toContain('metric_id IN');
-      expect(exSql).toContain('SELECT id FROM public.metrics');
+      // By project and time, which they share with their metric.
+      expect(exSql).not.toContain('metric_id IN');
 
       // Second call: delete metrics
       const metricSql = mockQuery.mock.calls[1][0] as string;
@@ -1395,8 +1401,9 @@ describe('TimescaleEngine - Metrics', () => {
       const params2 = mockQuery.mock.calls[1][1] as unknown[];
       expect(params1).toEqual(params2);
       expect(params1[0]).toEqual(['proj-1']);
-      expect(params1[1]).toEqual(new Date('2024-01-01'));
-      expect(params1[2]).toEqual(new Date('2024-01-02'));
+      // Times go as ISO strings: node-postgres sends a Date in local time.
+      expect(params1[1]).toBe('2024-01-01T00:00:00.000Z');
+      expect(params1[2]).toBe('2024-01-02T00:00:00.000Z');
     });
 
     it('should include optional metricName and serviceName filters', async () => {

@@ -4,6 +4,7 @@
   import ListFilter from '@lucide/svelte/icons/list-filter';
   import Ban from '@lucide/svelte/icons/ban';
   import Columns3 from '@lucide/svelte/icons/columns-3';
+  import Pin from '@lucide/svelte/icons/pin';
   import { Button } from '$lib/components/ui/button';
   import CopyButton from './CopyButton.svelte';
   import IconTip from './IconTip.svelte';
@@ -12,11 +13,20 @@
     data: Record<string, unknown>;
     onFilter?: (path: string, value: unknown, negate: boolean) => void;
     onAddColumn?: (path: string) => void;
+    /** Pin toggle on top level rows (keys the caller can resolve on its own). */
+    onPin?: (path: string) => void;
+    /** Keys currently pinned; drives the toggle state. */
+    pinned?: string[];
     /** Per-field copy value / copy path buttons. Off where the caller offers a single copy action. */
     showCopy?: boolean;
+    /**
+     * Narrow containers (the 380px span panel): fixed key column, the value takes the rest and the
+     * actions float over the right edge of the row on hover or focus instead of reserving a column.
+     */
+    compact?: boolean;
   }
 
-  let { data, onFilter, onAddColumn, showCopy = true }: Props = $props();
+  let { data, onFilter, onAddColumn, onPin, pinned = [], showCopy = true, compact = false }: Props = $props();
 
   /** Objects nested deeper than this render as a JSON string leaf. */
   const MAX_DEPTH = 8;
@@ -90,8 +100,91 @@
     return key.split(/(?<=[._-])|(?<=[a-z0-9])(?=[A-Z])/);
   }
 
+  const actionsInline = 'opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100';
+  // Hover-capable devices: overlaid at the row's right edge on a solid card background, inert while hidden.
+  // Devices without hover: a wrapped row on its own line below the value (buttons are 32px), never an overlay.
+  const actionsOverlay = [
+    'absolute right-0 top-0 bg-card opacity-0 pointer-events-none shadow-[-8px_0_8px_hsl(var(--card))] transition-opacity',
+    'focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100',
+    '[@media(hover:none)]:static [@media(hover:none)]:mt-1 [@media(hover:none)]:flex [@media(hover:none)]:flex-wrap',
+    '[@media(hover:none)]:justify-start [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none',
+  ].join(' ');
+
   const rows = $derived(entriesOf(data ?? {}));
 </script>
+
+{#snippet actions(value: unknown, path: string, depth: number, underArray: boolean)}
+    <span data-row-actions class="inline-flex items-center {compact ? actionsOverlay : actionsInline}">
+      {#if showCopy}
+        <CopyButton value={copyText(value)} ariaLabel="Copy value" tooltip="Copy value" />
+        <CopyButton value={path} ariaLabel="Copy path" tooltip="Copy field path ({path})" />
+      {/if}
+      {#if onFilter && !underArray}
+        <IconTip label="Show only logs with this value">
+          {#snippet trigger({ props })}
+            <Button
+              {...props}
+              variant="ghost"
+              size="icon"
+              class="size-8"
+              aria-label="Filter by {path}"
+              onclick={() => onFilter(path, value, false)}
+            >
+              <ListFilter />
+            </Button>
+          {/snippet}
+        </IconTip>
+        <IconTip label="Hide logs with this value">
+          {#snippet trigger({ props })}
+            <Button
+              {...props}
+              variant="ghost"
+              size="icon"
+              class="size-8"
+              aria-label="Exclude {path}"
+              onclick={() => onFilter(path, value, true)}
+            >
+              <Ban />
+            </Button>
+          {/snippet}
+        </IconTip>
+      {/if}
+      {#if onPin && depth === 0 && !underArray}
+        {@const isPinned = pinned.includes(path)}
+        <IconTip label={isPinned ? 'Unpin from the waterfall' : 'Pin as a column in the waterfall'}>
+          {#snippet trigger({ props })}
+            <Button
+              {...props}
+              variant="ghost"
+              size="icon"
+              class="size-8 {isPinned ? 'text-primary-text' : ''}"
+              aria-label={isPinned ? `Unpin ${path}` : `Pin ${path}`}
+              aria-pressed={isPinned}
+              onclick={() => onPin(path)}
+            >
+              <Pin />
+            </Button>
+          {/snippet}
+        </IconTip>
+      {/if}
+      {#if onAddColumn && !underArray}
+        <IconTip label="Add as a column to the log list">
+          {#snippet trigger({ props })}
+            <Button
+              {...props}
+              variant="ghost"
+              size="icon"
+              class="size-8"
+              aria-label="Add {path} as column"
+              onclick={() => onAddColumn(path)}
+            >
+              <Columns3 />
+            </Button>
+          {/snippet}
+        </IconTip>
+      {/if}
+    </span>
+{/snippet}
 
 <!-- `underArray`: the row sits below an array (errors.0.code). No engine matches such paths, so those rows offer Copy only. -->
 {#snippet node(key: string, value: unknown, path: string, depth: number, underArray: boolean)}
@@ -118,70 +211,24 @@
     {/if}
   {:else}
     <tr class="group border-b border-border/60 align-top last:border-0">
-      <td class="w-[35%] min-w-24 py-1 pr-3 font-mono text-xs text-muted-foreground" style="padding-left: {depth * 16 + 18}px">
+      <td class="py-1 pr-3 font-mono text-xs text-muted-foreground {compact ? 'w-[140px] min-w-[140px] max-w-[140px]' : 'w-[35%] min-w-24'}" style="padding-left: {depth * 16 + 18}px">
         <span class="[overflow-wrap:anywhere]">{#each keyParts(key) as part, i (i)}{#if i > 0}<wbr />{/if}{part}{/each}</span>
       </td>
-      <td class="py-1 pr-2 font-mono text-xs">
+      <td class="py-1 pr-2 font-mono text-xs {compact ? 'relative w-full' : ''}">
         {#if value === null}
           <span class="text-muted-foreground">null</span>
         {:else}
-          <span class="line-clamp-3 break-all">{display(value)}</span>
+          <span class="line-clamp-3 {compact ? '[overflow-wrap:anywhere]' : 'break-all'}">{display(value)}</span>
+        {/if}
+        {#if compact}
+          {@render actions(value, path, depth, underArray)}
         {/if}
       </td>
-      <td class="w-px whitespace-nowrap py-0.5 text-right">
-        <span class="inline-flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-          {#if showCopy}
-            <CopyButton value={copyText(value)} ariaLabel="Copy value" tooltip="Copy value" />
-            <CopyButton value={path} ariaLabel="Copy path" tooltip="Copy field path ({path})" />
-          {/if}
-          {#if onFilter && !underArray}
-            <IconTip label="Show only logs with this value">
-              {#snippet trigger({ props })}
-                <Button
-                  {...props}
-                  variant="ghost"
-                  size="icon"
-                  class="size-8"
-                  aria-label="Filter by {path}"
-                  onclick={() => onFilter(path, value, false)}
-                >
-                  <ListFilter />
-                </Button>
-              {/snippet}
-            </IconTip>
-            <IconTip label="Hide logs with this value">
-              {#snippet trigger({ props })}
-                <Button
-                  {...props}
-                  variant="ghost"
-                  size="icon"
-                  class="size-8"
-                  aria-label="Exclude {path}"
-                  onclick={() => onFilter(path, value, true)}
-                >
-                  <Ban />
-                </Button>
-              {/snippet}
-            </IconTip>
-          {/if}
-          {#if onAddColumn && !underArray}
-            <IconTip label="Add as a column to the log list">
-              {#snippet trigger({ props })}
-                <Button
-                  {...props}
-                  variant="ghost"
-                  size="icon"
-                  class="size-8"
-                  aria-label="Add {path} as column"
-                  onclick={() => onAddColumn(path)}
-                >
-                  <Columns3 />
-                </Button>
-              {/snippet}
-            </IconTip>
-          {/if}
-        </span>
-      </td>
+      {#if !compact}
+        <td class="w-px whitespace-nowrap py-0.5 text-right">
+          {@render actions(value, path, depth, underArray)}
+        </td>
+      {/if}
     </tr>
   {/if}
 {/snippet}

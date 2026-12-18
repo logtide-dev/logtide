@@ -14,6 +14,11 @@ import type {
   LogFacetField,
   LogFacet,
   MetadataKeyOccurrence,
+  ServiceDependency,
+  ServiceDependencyResult,
+  SpanAggregateGroup,
+  SpanAggregateOrderBy,
+  SpanAggregateSeriesPoint,
 } from './types.js';
 
 /**
@@ -35,6 +40,74 @@ export function compareByteOrder(a: string, b: string): number {
     return x - y;
   }
   return a.length - b.length;
+}
+
+// ----------------------------------------------------------------------------
+// Span aggregate groups
+// ----------------------------------------------------------------------------
+
+/** Whether `orderBy` needs the percentiles of every group before the top groups are known. */
+export function isPercentileOrder(orderBy: SpanAggregateOrderBy): orderBy is 'p50Ms' | 'p95Ms' | 'p99Ms' {
+  return orderBy === 'p50Ms' || orderBy === 'p95Ms' || orderBy === 'p99Ms';
+}
+
+/** The tie order of span aggregate groups: values compared in byte order, `null` last. */
+export function compareSpanGroupValues(a: ReadonlyArray<string | null>, b: ReadonlyArray<string | null>): number {
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = compareByteOrder(x, y);
+    if (c !== 0) return c;
+  }
+  return 0;
+}
+
+/**
+ * Gives every group its `series`: the points whose `values` equal the
+ * group's (matched by `JSON.stringify(values)`), ascending by time. Points of
+ * other groups are dropped. Returns new group objects.
+ */
+export function attachSpanSeries(
+  groups: SpanAggregateGroup[],
+  points: Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }>,
+): SpanAggregateGroup[] {
+  const byKey = new Map<string, SpanAggregateSeriesPoint[]>();
+  for (const g of groups) byKey.set(JSON.stringify(g.values), []);
+  for (const { values, point } of points) byKey.get(JSON.stringify(values))?.push(point);
+  return groups.map((g) => ({
+    ...g,
+    series: byKey.get(JSON.stringify(g.values))!.sort((a, b) => a.time.getTime() - b.time.getTime()),
+  }));
+}
+
+/** How long before and after the range the service map looks for the parents of its spans. */
+export const PARENT_MARGIN_MS = 60 * 60 * 1000;
+
+/** The range in which the parents of the spans of an optional range are read. */
+export function parentRange(from?: Date, to?: Date): { from?: Date; to?: Date } {
+  return {
+    ...(from ? { from: new Date(from.getTime() - PARENT_MARGIN_MS) } : {}),
+    ...(to ? { to: new Date(to.getTime() + PARENT_MARGIN_MS) } : {}),
+  };
+}
+
+/**
+ * The service map from its grouped calls: one edge per (source, target),
+ * marked when estimated, and a node per service with the calls it makes and
+ * receives.
+ */
+export function buildServiceDependencies(
+  calls: Array<{ source: string; target: string; callCount: number; estimated: boolean }>,
+): ServiceDependencyResult {
+  const nodeCalls = new Map<string, number>();
+  const edges = calls.map(({ source, target, callCount, estimated }): ServiceDependency => {
+    for (const service of [source, target]) nodeCalls.set(service, (nodeCalls.get(service) ?? 0) + callCount);
+    return { source, target, callCount, ...(estimated ? { estimated } : {}) };
+  });
+  return { nodes: [...nodeCalls].map(([name, callCount]) => ({ id: name, name, callCount })), edges };
 }
 
 // ----------------------------------------------------------------------------

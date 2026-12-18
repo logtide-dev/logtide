@@ -19,7 +19,14 @@ import {
 } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, WebhookEnvelope } from '@logtide/shared';
-import { formatMetricAlertLabels, formatMetricValue, METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
+import { formatMetricValue } from '@logtide/shared';
+import {
+  alertGroupKeyId,
+  alertInstanceName,
+  alertLabelsText,
+  alertValueText,
+  alertWindowText,
+} from '../../lib/metric-alert-text.js';
 import type {
   AlertNotificationData,
   AlertNotificationJobData,
@@ -88,24 +95,32 @@ function formatMinutes(minutes: number): string {
 
 /** "web-1 cpu at 95% (above 90%)" pieces of a metric alert instance. */
 function metricCopy(metric: MetricAlertInstancePayload): { labels: string; value: string; threshold: string; window: string } {
-  const minutes = METRIC_ALERT_WINDOW_MINUTES[metric.window] ?? 0;
   return {
-    labels: formatMetricAlertLabels(metric.labels),
-    value: formatMetricValue(metric.value, metric.unit, metric.source),
+    labels: alertLabelsText(metric.labels),
+    value: alertValueText(metric),
     threshold: formatMetricValue(metric.threshold, metric.unit, metric.source),
-    window: formatMinutes(minutes),
+    window: alertWindowText(metric),
   };
 }
 
 /** Rule name plus the group labels of a metric instance. */
 function instanceName(ruleName: string, metric: MetricAlertInstancePayload | undefined): string {
-  if (!metric) return ruleName;
-  const labels = formatMetricAlertLabels(metric.labels);
-  return labels ? `${ruleName} (${labels})` : ruleName;
+  return alertInstanceName(ruleName, metric?.labels);
 }
 
-function alertLink(incidentId: string | null | undefined, sigmaRuleId?: string): string {
+/** Path of the Analyze tab on the window of a span alert, null for the other rules. */
+function analyzePath(metric: MetricAlertInstancePayload | undefined): string | null {
+  return metric?.span ? `/dashboard/traces?${metric.span.analyze_query}` : null;
+}
+
+function alertLink(
+  incidentId: string | null | undefined,
+  metric: MetricAlertInstancePayload | undefined,
+  sigmaRuleId?: string
+): string {
   const frontendUrl = getFrontendUrl();
+  const analyze = analyzePath(metric);
+  if (analyze) return `${frontendUrl}${analyze}`;
   if (sigmaRuleId) return `${frontendUrl}/dashboard/security/rules/${sigmaRuleId}`;
   return incidentId ? `${frontendUrl}/dashboard/incidents/${incidentId}` : `${frontendUrl}/dashboard/alerts`;
 }
@@ -200,7 +215,7 @@ export async function dispatchAlertEnvelope(
       action: resolved ? 'resolve' : 'trigger',
       // One PagerDuty incident per metric instance, so groups resolve independently.
       dedupKey: (data.metric as MetricAlertInstancePayload | undefined)?.group_key
-        ? `alert:${alertRuleId}:${(data.metric as MetricAlertInstancePayload).group_key}`
+        ? `alert:${alertRuleId}:${alertGroupKeyId((data.metric as MetricAlertInstancePayload).group_key)}`
         : `alert:${alertRuleId}`,
       eventType: envelope.type,
       summary: pagerDutySummary(data, resolved),
@@ -208,6 +223,7 @@ export async function dispatchAlertEnvelope(
       link: typeof data.link === 'string' ? data.link : undefined,
       details: {
         alert_name: data.alert_name,
+        ...(data.alert_type ? { alert_type: data.alert_type } : {}),
         log_count: data.log_count,
         threshold: data.threshold,
         time_window: data.time_window,
@@ -261,7 +277,10 @@ async function processFiringNotification(data: AlertNotificationData) {
       .selectFrom('organizations')
       .select(['name'])
       .where('id', '=', data.organization_id)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
+    // Queued before the organization was deleted: nobody is left to tell.
+    if (!org) return;
 
     // Get project name if applicable
     let projectName: string | null = null;
@@ -383,12 +402,12 @@ async function processResolvedNotification(data: AlertResolvedNotificationData) 
       resolved_at: data.resolved_at,
       duration_seconds: durationSeconds,
       incident_id: data.incident_id,
-      link: alertLink(data.incident_id),
+      link: alertLink(data.incident_id, data.metric),
       ...(data.metric ? { metric: data.metric } : {}),
     },
   });
 
-  const groupSuffix = data.metric?.group_key ? `:${data.metric.group_key}` : '';
+  const groupSuffix = data.metric?.group_key ? `:${alertGroupKeyId(data.metric.group_key)}` : '';
   const errors = await dispatchAlertEnvelope(envelope, channels, {
     ruleId: data.rule_id,
     eventIdPrefix: `${data.rule_id}:${data.firing_since}${groupSuffix}:resolved`,
@@ -433,9 +452,9 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
       threshold: data.threshold,
       time_window: data.time_window,
       baseline_metadata: data.baseline_metadata || null,
-      link: alertLink(data.incident_id, data.event_type === 'sigma' ? data.rule_id : undefined),
+      link: alertLink(data.incident_id, data.metric, data.event_type === 'sigma' ? data.rule_id : undefined),
       ...lifecycle,
-      ...(data.metric ? { alert_type: 'metric' as const, metric: data.metric } : {}),
+      ...(data.metric ? { alert_type: data.alert_type ?? 'metric', metric: data.metric } : {}),
     },
   });
 }
@@ -488,7 +507,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       labels: c.labels,
       organizationName: data.organizationName,
       projectName: data.projectName,
-      link: alertLink(data.incident_id),
+      link: alertLink(data.incident_id, data.metric),
     });
     await transporter.sendMail({
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
@@ -551,7 +570,7 @@ function inAppCopy(data: AlertNotificationData, projectName: string | null): { t
       title: renotify ? `Alert still firing: ${name}` : `Alert triggered: ${name}`,
       message:
         `${data.metric.source} is ${c.value}, ${data.metric.condition} the threshold of ${c.threshold} ` +
-        `over the last ${c.window}${projectSuffix}${firingFor}.`,
+        `${c.window}${projectSuffix}${firingFor}.`,
     };
   }
 
@@ -587,7 +606,11 @@ async function createInAppNotifications(data: AlertNotificationData, projectName
     return;
   }
 
-  const { title, message } = inAppCopy(data, projectName);
+  const copy = inAppCopy(data, projectName);
+  const message = copy.message;
+  // notifications.title is VARCHAR(255).
+  const title = copy.title.length <= 255 ? copy.title : `${copy.title.slice(0, 252)}...`;
+  const link = analyzePath(data.metric);
 
   // Create notification for each member
   const notificationPromises = members.map((member) =>
@@ -607,6 +630,8 @@ async function createInAppNotifications(data: AlertNotificationData, projectName
         kind: data.kind ?? 'triggered',
         incidentId: data.incident_id ?? null,
         ...(data.metric ? { metric: data.metric } : {}),
+        // The app opens this path on click.
+        ...(link ? { link } : {}),
       },
     })
   );

@@ -25,8 +25,13 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -47,6 +52,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -61,6 +68,20 @@ import type {
   ListSessionsParams,
   ListSessionsResult,
   HasSessionsParams,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
+  SpanAggregateParams,
+  SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
 } from './core/types.js';
 import type { StorageEngine } from './core/storage-engine.js';
 import type { IReservoir } from './core/reservoir-interface.js';
@@ -75,8 +96,18 @@ import {
   normalizeOperationStatsParams,
   normalizeSpanQueryParams,
   normalizeSpanTimeseriesParams,
+  normalizeTraceFacetParams,
+  normalizeTraceVolumeParams,
   normalizeTraceQueryParams,
   normalizeListSessionsParams,
+  normalizeSpanConversationsParams,
+  normalizeSpanConversationTurnsParams,
+  normalizeSpanAggregateParams,
+  normalizeSpanHeatmapParams,
+  normalizeSpanDurationRankParams,
+  normalizeSpanAttributeKeysParams,
+  normalizeTraceStatsParams,
+  normalizeSpanRecord,
 } from './core/normalize.js';
 import { facetFieldName, zeroFillHistogram } from './core/aggregation-helpers.js';
 
@@ -275,7 +306,7 @@ export class Reservoir implements IReservoir {
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
     this.ensureInitialized();
-    return this.engine.ingestSpans(spans);
+    return this.engine.ingestSpans(spans.map(normalizeSpanRecord));
   }
 
   async upsertTrace(trace: TraceRecord): Promise<void> {
@@ -286,6 +317,11 @@ export class Reservoir implements IReservoir {
   async refreshLogVolume(): Promise<void> {
     this.ensureInitialized();
     return this.engine.refreshLogVolume();
+  }
+
+  async refreshSpanTotals(): Promise<boolean> {
+    this.ensureInitialized();
+    return this.engine.refreshSpanTotals();
   }
 
   async upsertTraces(traces: TraceRecord[]): Promise<void> {
@@ -299,14 +335,65 @@ export class Reservoir implements IReservoir {
     return this.engine.querySpans(normalizeSpanQueryParams(params));
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
     this.ensureInitialized();
-    return this.engine.getSpansByTraceId(traceId, projectId);
+    if (opts?.limit !== undefined && (!Number.isInteger(opts.limit) || opts.limit < 1)) {
+      throw new RangeError(`limit must be a positive integer, got ${String(opts.limit)}`);
+    }
+    return this.engine.getSpansByTraceId(traceId, projectId, opts);
   }
 
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
     this.ensureInitialized();
     return this.engine.queryTraces(normalizeTraceQueryParams(params));
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    this.ensureInitialized();
+    return this.engine.getTraceFacets(normalizeTraceFacetParams(params));
+  }
+
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    this.ensureInitialized();
+    return this.engine.getTraceVolume(normalizeTraceVolumeParams(params));
+  }
+
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    this.ensureInitialized();
+    return this.engine.aggregateSpans(normalizeSpanAggregateParams(params));
+  }
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    this.ensureInitialized();
+    return this.engine.getSpanConversations(normalizeSpanConversationsParams(params));
+  }
+
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    this.ensureInitialized();
+    return this.engine.getSpanConversationTurns(normalizeSpanConversationTurnsParams(params));
+  }
+
+
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    this.ensureInitialized();
+    return this.engine.getSpanHeatmap(normalizeSpanHeatmapParams(params));
+  }
+
+  async getSpanDurationRank(params: SpanDurationRankParams): Promise<SpanDurationRank> {
+    this.ensureInitialized();
+    return this.engine.getSpanDurationRank(normalizeSpanDurationRankParams(params));
+  }
+
+  async getSpanAttributeKeys(params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    this.ensureInitialized();
+    return this.engine.getSpanAttributeKeys(normalizeSpanAttributeKeysParams(params));
+  }
+
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    this.ensureInitialized();
+    return this.engine.getTraceStats(normalizeTraceStatsParams(params));
   }
 
   async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
@@ -407,21 +494,18 @@ export class Reservoir implements IReservoir {
     return this.engine.getMetricSources(params);
   }
 
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    this.ensureInitialized();
+    return this.engine.getMetricSourceSeries(params);
+  }
+
   /**
-   * Hard-purge all logs, spans, and metrics for a project.
-   * Implements IReservoir.purgeProject by calling the three time-range delete
-   * methods with the full time span so nothing is left behind.
+   * Hard-purge all logs, spans, trace summaries, metrics and exemplars of a
+   * project, whatever their time (see StorageEngine.purgeProject).
    */
   async purgeProject(projectId: string): Promise<DeleteResult> {
     this.ensureInitialized();
-    const from = new Date(0);
-    const to = new Date('2100-01-01T00:00:00Z');
-    const [logs, spans, metrics] = await Promise.all([
-      this.engine.deleteByTimeRange({ projectId, from, to }),
-      this.engine.deleteSpansByTimeRange({ projectId, from, to }),
-      this.engine.deleteMetricsByTimeRange({ projectId, from, to }),
-    ]);
-    return { deleted: logs.deleted + spans.deleted + metrics.deleted };
+    return this.engine.purgeProject(projectId);
   }
 
   getEngineType(): EngineType {

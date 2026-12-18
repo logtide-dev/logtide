@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { onMount, onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { authStore } from '$lib/stores/auth';
@@ -49,7 +50,7 @@
 	>
 		{#snippet actions()}
 			{#if canManage}
-				<Button onclick={() => (createOpen = true)} class="gap-2">
+				<Button {@attach shortcutKey(PAGE_KEYS.create, 'New destination')} onclick={() => (createOpen = true)} class="gap-2">
 					<Plus class="h-4 w-4" aria-hidden="true" />
 					Add destination
 				</Button>

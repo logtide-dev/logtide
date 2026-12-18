@@ -157,6 +157,44 @@ describe('AlertRulesTable', () => {
     expect((screen.getByRole('button', { name: 'Edit alert High errors' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  describe('span rules (DG05)', () => {
+    const spanConfig = {
+      measure: 'p95Ms' as const,
+      filters: { service: ['api'] },
+      groupBy: ['service'],
+      condition: 'above' as const,
+      threshold: 500,
+      window: '5m' as const,
+      forEvaluations: 2,
+      severity: 'high' as const,
+      minSpans: 10,
+    };
+
+    it('shows the Span badge and the summary', () => {
+      mount([rule({ alertType: 'span', level: [], spanConfig, lastError: null, lastErrorAt: null })]);
+      expect(screen.getByTestId('span-badge')).toHaveTextContent('Span');
+      expect(screen.getByTestId('span-summary')).toHaveTextContent('p95 duration above 500 ms for 5 minutes, grouped by service');
+    });
+
+    it('shows the last failed check, and nothing for a rule without an error', () => {
+      mount([
+        rule({ id: 'e', name: 'Failing', alertType: 'span', level: [], spanConfig, lastError: 'This query took too long.', lastErrorAt: '2026-12-16T10:00:00Z' }),
+        rule({ id: 'f', name: 'Fine', alertType: 'span', level: [], spanConfig, lastError: null, lastErrorAt: null }),
+        rule({ id: 'g', name: 'Old payload', alertType: 'span', level: [], spanConfig }),
+      ]);
+      const errors = screen.getAllByTestId('span-error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toHaveTextContent('This query took too long.');
+      expect(errors[0].className).toContain('text-destructive-text');
+    });
+
+    it('renders the error text as text, not markup', () => {
+      mount([rule({ alertType: 'span', level: [], spanConfig, lastError: '<img src=x onerror=alert(1)>', lastErrorAt: null })]);
+      expect(document.querySelector('img')).toBeNull();
+      expect(screen.getByTestId('span-error')).toHaveTextContent('<img src=x onerror=alert(1)>');
+    });
+  });
+
   it('Pending is never used here', () => {
     mount([rule({ state: 'firing' }), rule({ id: 'b', name: 'B' })]);
     expect(screen.queryByText('Pending')).toBeNull();

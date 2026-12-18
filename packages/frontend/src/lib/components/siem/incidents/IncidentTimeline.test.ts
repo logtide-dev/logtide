@@ -71,6 +71,18 @@ describe('IncidentTimeline', () => {
     expect(iDetection).toBeGreaterThan(iHistory);
   });
 
+  it('shows "Deleted user" for the comment of an account that no longer exists', () => {
+    render(IncidentTimeline, {
+      props: props({
+        entries: entries({
+          comments: [{ id: 'c2', userId: null, userName: null, userEmail: null, comment: 'left behind', createdAt: '2026-10-22T10:06:00.000Z' }],
+        }),
+      }),
+    });
+    expect(screen.getByText('Deleted user')).toBeTruthy();
+    expect(screen.getByText('left behind')).toBeTruthy();
+  });
+
   it('renders alert_trigger and monitor_check entries from sourceEvents', () => {
     render(IncidentTimeline, {
       props: props({

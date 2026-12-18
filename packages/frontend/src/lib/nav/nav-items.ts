@@ -47,6 +47,19 @@ export interface NavSection {
   items: NavItem[];
 }
 
+/** A view of the traces page: one route, told apart by `tab`, so the filters survive a change of view. */
+function traceView(tab: 'operations' | 'map' | 'analyze', label: string, paletteLabel: string, shortcut: string): NavItem {
+  return {
+    id: `traces-${tab}`,
+    label,
+    paletteLabel,
+    shortcut,
+    href: `/dashboard/traces?tab=${tab}`,
+    exact: true,
+    activeQuery: { pathPrefix: '/dashboard/traces', param: 'tab', value: tab },
+  };
+}
+
 export const NAV_SECTIONS: NavSection[] = [
   {
     id: 'home',
@@ -57,7 +70,18 @@ export const NAV_SECTIONS: NavSection[] = [
     label: 'Explore',
     items: [
       { id: 'logs', label: 'Logs', href: '/dashboard/logs', shortcut: 'g l' },
-      { id: 'traces', label: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
+      {
+        id: 'traces',
+        label: 'Traces',
+        href: '/dashboard/traces',
+        children: [
+          { id: 'traces-list', label: 'Trace list', paletteLabel: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
+          traceView('operations', 'Operations', 'Trace operations', 'g o'),
+          traceView('map', 'Service map', 'Service map', 'g v'),
+          traceView('analyze', 'Analyze', 'Analyze spans', 'g y'),
+          { id: 'traces-conversations', label: 'Conversations', paletteLabel: 'AI conversations', href: '/dashboard/traces/conversations', shortcut: 'g b' },
+        ],
+      },
       {
         id: 'metrics',
         label: 'Metrics',
@@ -72,8 +96,8 @@ export const NAV_SECTIONS: NavSection[] = [
             exact: true,
             activePrefixes: ['/dashboard/metrics/hosts/', '/dashboard/metrics/services/'],
           },
-          { id: 'metrics-explore', label: 'Explore', paletteLabel: 'Metrics explorer', href: '/dashboard/metrics/explore' },
-          { id: 'metrics-catalog', label: 'Catalog', paletteLabel: 'Metric catalog', href: '/dashboard/metrics/catalog' },
+          { id: 'metrics-explore', label: 'Explore', paletteLabel: 'Metrics explorer', href: '/dashboard/metrics/explore', shortcut: 'g q' },
+          { id: 'metrics-catalog', label: 'Catalog', paletteLabel: 'Metric catalog', href: '/dashboard/metrics/catalog', shortcut: 'g c' },
         ],
       },
       { id: 'errors', label: 'Errors', href: '/dashboard/errors', shortcut: 'g e' },
@@ -110,7 +134,7 @@ export const NAV_SECTIONS: NavSection[] = [
         shortcut: 'g r',
         exact: true,
       },
-      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules' },
+      { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
     ],
   },
   {
@@ -173,6 +197,11 @@ export function isNavItemActive(item: NavItem, pathname: string, search = ''): b
     (other) => other !== item && matchesActiveQuery(other, pathname, search),
   );
   if (claimed) return false;
+  // A page with an entry of its own does not light up the entry above it too.
+  const ownEntry = flatNavItems().some(
+    (other) => other.href.startsWith(item.href + '/') && (pathname === other.href || pathname.startsWith(other.href + '/')),
+  );
+  if (ownEntry) return false;
   if (item.exact) return pathname === item.href || (item.activePrefixes ?? []).some((p) => pathname.startsWith(p));
   const base = item.activePath ?? item.href;
   return pathname === base || pathname.startsWith(base + '/') || pathname === item.href;

@@ -16,6 +16,8 @@
 		initialValues?: AlertBuilderPrefill;
 		/** Projects for the Scope field; loaded here when the caller does not pass them. */
 		projects?: { id: string; name: string }[];
+		/** Offers span alerts in the type choice; the caller opens their dialog. */
+		onChooseSpan?: () => void;
 	}
 
 	let {
@@ -26,6 +28,7 @@
 		onOpenChange,
 		initialValues,
 		projects,
+		onChooseSpan,
 	}: Props = $props();
 
 	let submitting = $state(false);
@@ -96,6 +99,7 @@
 				submitLabel="Create alert"
 				onSubmit={handleSubmit}
 				onCancel={close}
+				{onChooseSpan}
 			/>
 		{/if}
 	</Dialog.Content>

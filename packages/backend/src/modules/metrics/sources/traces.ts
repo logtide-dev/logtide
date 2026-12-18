@@ -5,6 +5,7 @@
 
 import type { MetricSourceKind, SourceTraceBucket, SourceTraceSeries, SpanKind } from '@logtide/shared';
 import { reservoir } from '../../../database/reservoir.js';
+import { estimatedFlag, isEstimated } from '../../traces/estimated.js';
 import type { SourcesContext } from './service.js';
 
 /** A request is an entry span: one per call the source handled. */
@@ -22,7 +23,10 @@ export function pickTraceBucketSeconds(spanMs: number): number {
   return STEPS_SECONDS.find((s) => Math.ceil(seconds / s) <= TRACE_SERIES_POINTS) ?? STEPS_SECONDS[STEPS_SECONDS.length - 1];
 }
 
-/** Every bucket from the one holding `from` to the one holding `to`, empty ones at zero. */
+/**
+ * Every bucket from the one holding `from` to the one holding `to`, empty ones
+ * at zero. Counts are whole numbers (sums of sample weights can be fractions).
+ */
 export function fillTraceBuckets(
   rows: Array<{ time: Date; spanCount: number; errorCount: number; p95: number | null }>,
   from: Date,
@@ -36,8 +40,8 @@ export function fillTraceBuckets(
     const r = byStart.get(t);
     out.push({
       time: new Date(t).toISOString(),
-      requests: r?.spanCount ?? 0,
-      errors: r?.errorCount ?? 0,
+      requests: Math.round(r?.spanCount ?? 0),
+      errors: Math.round(r?.errorCount ?? 0),
       p95: r && r.spanCount > 0 && r.p95 !== null && Number.isFinite(r.p95) ? r.p95 : null,
     });
   }
@@ -68,5 +72,5 @@ export async function getSourceTraceSeries(
     (acc, b) => ({ requests: acc.requests + b.requests, errors: acc.errors + b.errors }),
     { requests: 0, errors: 0 },
   );
-  return { bucketSeconds, buckets, totals };
+  return { bucketSeconds, buckets, totals, ...estimatedFlag(rows.some(isEstimated)) };
 }

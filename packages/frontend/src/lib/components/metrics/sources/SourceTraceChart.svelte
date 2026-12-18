@@ -20,9 +20,10 @@
     variant: 'requests' | 'latency';
     buckets: SourceTraceBucket[];
     bucketSeconds: number;
+    estimated?: boolean;
   }
 
-  let { variant, buckets, bucketSeconds }: Props = $props();
+  let { variant, buckets, bucketSeconds, estimated = false }: Props = $props();
 
   let el: HTMLDivElement;
   let chart: echarts.ECharts | null = null;
@@ -32,6 +33,7 @@
     const input = {
       buckets,
       bucketSeconds,
+      estimated,
       colors: { ok: levelTone('info').chart, error: levelTone('error').chart, latency: levelTone('warn').chart },
       formatAxis: (ms: number) => formatAxisTime(ms, span),
     };

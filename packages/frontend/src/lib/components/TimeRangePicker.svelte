@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { TIME_RANGE_PRESETS, type TimeRangePreset } from "@logtide/shared";
   import Button from "$lib/components/ui/button/button.svelte";
   import * as Popover from "$lib/components/ui/popover";
@@ -41,7 +42,7 @@
 <Popover.Root bind:open>
   <Popover.Trigger>
     {#snippet child({ props })}
-      <Button {...props} type="button" variant="outline" size="sm" class="gap-2 {className}">
+      <Button {...props} type="button" variant="outline" size="sm" class="gap-2 {className}" {@attach shortcutKey(PAGE_KEYS.time, 'Choose the time range')}>
         <Clock class="h-4 w-4 shrink-0 text-muted-foreground" />
         <span class="min-w-0 flex-1 truncate text-left md:flex-none">{triggerLabel}</span>
         <ChevronDown class="h-4 w-4 shrink-0 opacity-50" />

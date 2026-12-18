@@ -8,7 +8,7 @@
  */
 import { isDiscordWebhookTarget } from '@logtide/shared';
 import type { OutboundFormatter } from './types.js';
-import { describeEvent, rawJsonFallback, type EventView, type EventViewField, type Tone } from './event-view.js';
+import { describeEvent, rawJsonFallback, withoutMarkdownLinks, type EventView, type EventViewField, type Tone } from './event-view.js';
 
 const COLOR = {
   critical: 0xdc2626,
@@ -56,7 +56,7 @@ function toColor(tone: Tone): number {
 function toField(f: EventViewField): EmbedField {
   return {
     name: truncate(f.name, LIMIT.fieldName),
-    value: truncate(f.value, LIMIT.fieldValue),
+    value: truncate(withoutMarkdownLinks(f.value), LIMIT.fieldValue),
     inline: true,
   };
 }
@@ -84,11 +84,11 @@ function enforceBudget(embed: Embed): Embed {
 
 function buildEmbed(view: EventView): Embed {
   const embed: Embed = {
-    title: truncate(view.title, LIMIT.title),
+    title: truncate(withoutMarkdownLinks(view.title), LIMIT.title),
     color: toColor(view.tone),
     fields: view.fields.slice(0, LIMIT.fields).map(toField),
   };
-  if (view.description) embed.description = truncate(view.description, LIMIT.description);
+  if (view.description) embed.description = truncate(withoutMarkdownLinks(view.description), LIMIT.description);
   if (view.link) embed.url = view.link;
   if (view.occurredAt) embed.timestamp = view.occurredAt;
   embed.footer = { text: view.orgName ? `LogTide - ${view.orgName}` : 'LogTide' };

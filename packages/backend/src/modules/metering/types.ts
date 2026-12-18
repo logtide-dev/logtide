@@ -26,6 +26,9 @@ export type MeteringEventType =
   // kept under the ingestion.* prefix (see breakdown.ts / recorder.ts).
   | 'ingestion.span_timestamp_skew'
   | 'ingestion.metric_timestamp_skew'
+  // Spans dropped by the project's trace sampling rate: accepted but not stored,
+  // so not billed. Shown on the project settings page.
+  | 'ingestion.spans_sampled_out'
   // Data sent with a revoked API key (project health check).
   | 'ingestion.revoked_key';
 

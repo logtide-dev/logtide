@@ -189,3 +189,16 @@ describe('AlertRuleForm', () => {
     expect(screen.queryByText('Alert Name *')).toBeNull();
   });
 });
+
+describe('AlertRuleForm span alerts', () => {
+  it('offers span alerts only when the caller can open their dialog', async () => {
+    const onChooseSpan = vi.fn();
+    const { unmount, onSubmit } = mount({ onChooseSpan });
+    await fireEvent.click(screen.getByRole('button', { name: /Span alert/ }));
+    expect(onChooseSpan).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    unmount();
+    mount();
+    expect(screen.queryByRole('button', { name: /Span alert/ })).toBeNull();
+  });
+});

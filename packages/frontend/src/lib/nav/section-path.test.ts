@@ -5,6 +5,7 @@ describe('sectionListPath', () => {
   const table: [string, string][] = [
     ['/dashboard/errors/abc', '/dashboard/errors'],
     ['/dashboard/traces/abc', '/dashboard/traces'],
+    ['/dashboard/traces/compare', '/dashboard/traces'],
     ['/dashboard/uptime/abc', '/dashboard/uptime'],
     ['/dashboard/incidents/abc', '/dashboard/incidents'],
     ['/dashboard/sessions/abc', '/dashboard/sessions'],

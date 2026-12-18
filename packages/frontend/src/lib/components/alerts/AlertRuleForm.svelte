@@ -22,6 +22,7 @@
 	import Bell from '@lucide/svelte/icons/bell';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
+	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import TrendingUp from '@lucide/svelte/icons/trending-up';
 
 	interface Props {
@@ -34,6 +35,8 @@
 		submitting: boolean;
 		onSubmit: (input: Omit<CreateAlertRuleInput, 'organizationId'>) => void;
 		onCancel: () => void;
+		/** Offers span alerts, which have their own dialog. */
+		onChooseSpan?: () => void;
 		submitLabel: string;
 	}
 
@@ -46,6 +49,7 @@
 		submitting,
 		onSubmit,
 		onCancel,
+		onChooseSpan,
 		submitLabel,
 	}: Props = $props();
 
@@ -183,7 +187,7 @@
 <form class="space-y-4" onsubmit={handleSubmit} novalidate>
 	<div class="space-y-2">
 		<Label>Alert type</Label>
-		<div class="grid grid-cols-2 gap-2">
+		<div class="grid grid-cols-2 gap-2 {onChooseSpan ? 'sm:grid-cols-3' : ''}">
 			<button
 				type="button"
 				aria-pressed={isThreshold}
@@ -210,6 +214,20 @@
 					<div class="text-xs text-muted-foreground">Anomaly vs baseline</div>
 				</div>
 			</button>
+			{#if onChooseSpan}
+				<button
+					type="button"
+					class="flex items-center gap-2 p-3 rounded-lg border-2 border-muted text-left transition-colors hover:border-muted-foreground/30 max-sm:col-span-2"
+					onclick={onChooseSpan}
+					disabled={submitting}
+				>
+					<GitBranch class="w-5 h-5 text-muted-foreground" />
+					<div>
+						<div class="font-medium text-sm">Span alert</div>
+						<div class="text-xs text-muted-foreground">Latency, errors or traffic of traces</div>
+					</div>
+				</button>
+			{/if}
 		</div>
 	</div>
 

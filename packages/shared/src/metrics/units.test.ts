@@ -55,6 +55,12 @@ describe('formatMetricValue', () => {
     expect(formatMetricValue(0, '%')).toBe('0%');
   });
 
+  it('keeps per minute rates per minute', () => {
+    expect(formatMetricValue(2.4, 'spans/min')).toBe('2.4/min');
+    expect(formatMetricValue(2.4, '{request}/min')).toBe('2.4/min');
+    expect(formatMetricValue(2.4, '{request}/s')).toBe('2.4/s');
+  });
+
   it('shows n/a for missing values', () => {
     expect(formatMetricValue(null, '%')).toBe('n/a');
     expect(formatMetricValue(Number.NaN, 'By')).toBe('n/a');

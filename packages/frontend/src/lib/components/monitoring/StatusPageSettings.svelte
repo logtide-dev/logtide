@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import type { Project } from '@logtide/shared';
   import type { Monitor } from '$lib/api/monitoring';
@@ -139,7 +140,7 @@
           <ExternalLink class="h-3.5 w-3.5" />
         </Button>
       {/if}
-      <Button size="sm" disabled={!canEdit || !dirty || invalid || saving} onclick={save}>
+      <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} size="sm" disabled={!canEdit || !dirty || invalid || saving} onclick={save}>
         {saving ? 'Saving...' : 'Save changes'}
       </Button>
     </div>

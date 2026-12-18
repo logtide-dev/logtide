@@ -8,6 +8,9 @@
   import { layoutStore } from '$lib/stores/layout';
   import { ProjectsAPI } from '$lib/api/projects';
   import TraceView from '$lib/components/traces/TraceView.svelte';
+  import CreateSpanAlertDialog from '$lib/components/alerts/span/CreateSpanAlertDialog.svelte';
+  import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
+  import type { CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -27,6 +30,9 @@
   const projectId = $derived(
     page.url.searchParams.get('project') || page.url.searchParams.get('projectId') || '',
   );
+
+  let alertOpen = $state(false);
+  let alertSeed = $state<CreateAlertSeed | null>(null);
 
   let resolving = $state(false);
   let unresolved = $state(false);
@@ -80,7 +86,28 @@
 </script>
 
 {#if projectId}
-  <TraceView {traceId} {projectId} />
+  <TraceView
+    {traceId}
+    {projectId}
+    onCreateAlert={$currentOrganization
+      ? (seed) => {
+          alertSeed = seed;
+          alertOpen = true;
+        }
+      : undefined}
+  />
+  {#if $currentOrganization}
+    <CreateSpanAlertDialog
+      bind:open={alertOpen}
+      organizationId={$currentOrganization.id}
+      projectId={alertSeed?.projectId ?? null}
+      seed={alertSeed?.config}
+      current={alertSeed?.current ?? null}
+      notes={alertSeed?.notes ?? []}
+      toastOnSave={false}
+      onSaved={(rule) => announceSpanAlertCreated(rule, (href) => void goto(href))}
+    />
+  {/if}
 {:else}
   <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
     {#if unresolved}

@@ -19,6 +19,8 @@ function span(over: Partial<SpanRecord> = {}): SpanRecord {
     events: null,
     links: null,
     resource_attributes: null,
+    scope_name: null,
+    scope_version: null,
     ...over,
   };
 }

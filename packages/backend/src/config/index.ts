@@ -247,6 +247,10 @@ const configSchema = z.object({
   // deployments that legitimately monitor internal services can opt in.
   MONITOR_ALLOW_PRIVATE_TARGETS: z.string().default('false').transform((val) => val === 'true'),
 
+  // Span alert rules evaluated at the same time by the worker. Never more than a
+  // quarter of the database pool (see span-pass.ts).
+  SPAN_ALERT_CONCURRENCY: z.string().default('3').transform(Number).pipe(z.number().int().min(1).max(16)),
+
   // Outbound webhook dispatcher (#218).
   WEBHOOK_MAX_ATTEMPTS: z.string().default('5').transform(Number),
   WEBHOOK_PER_ORG_CONCURRENCY: z.string().default('5').transform(Number),

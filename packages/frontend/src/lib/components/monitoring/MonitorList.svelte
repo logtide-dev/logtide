@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { monitoringStore } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
   import type { Monitor } from '$lib/api/monitoring';
@@ -208,7 +209,7 @@
   >
     {#snippet actions()}
       {#if onCreate}
-        <Button size="sm" onclick={onCreate}>
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={onCreate}>
           <Plus class="mr-2 h-4 w-4" />
           Create monitor
         </Button>
@@ -226,7 +227,7 @@
           aria-hidden="true"
         />
         <Input
-          type="search"
+          {@attach shortcutKey(PAGE_KEYS.search, 'Search monitors')} type="search"
           placeholder="Search by name, target or type"
           aria-label="Search monitors"
           bind:value={q}

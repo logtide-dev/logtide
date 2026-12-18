@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
@@ -15,7 +17,6 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import { MAX_VITAL_SAMPLES } from '$lib/components/web-vitals/format';
 
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-8 py-8');
@@ -111,7 +112,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Web vitals" description="Core Web Vitals reported by the browser SDK">
     {#snippet actions()}
-      <Button
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
         type="button"
         variant="outline"
         size="sm"
@@ -119,7 +120,7 @@
         disabled={!projectId || loading}
         onclick={() => (refreshTick += 1)}
       >
-        <RefreshCw class="h-4 w-4" aria-hidden="true" />
+        <RefreshIcon class="h-4 w-4" busy={loading} />
         Refresh
       </Button>
     {/snippet}

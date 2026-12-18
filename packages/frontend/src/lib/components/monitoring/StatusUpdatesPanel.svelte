@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -179,7 +180,7 @@
       <h2 class="text-base font-semibold">Status updates</h2>
       <p class="text-sm text-muted-foreground">Messages shown on your public status page.</p>
     </div>
-    <Button size="sm" onclick={openCreate}>
+    <Button {@attach shortcutKey(PAGE_KEYS.create, 'New status update')} size="sm" onclick={openCreate}>
       <Plus class="mr-2 h-4 w-4" />
       New status update
     </Button>

@@ -1,10 +1,12 @@
 import type { Selectable } from 'kysely';
-import type { LogLevel, MetadataFilter, MetricAlertConfig, MetricAlertInstancePayload, Severity } from '@logtide/shared';
-import { METRIC_ALERT_WINDOW_MINUTES, formatMetricAlertLabels, formatMetricValue } from '@logtide/shared';
+import type { LogLevel, MetadataFilter, MetricAlertInstancePayload, Severity } from '@logtide/shared';
+import { METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
 import type { AlertRulesTable, BaselineMetadata } from '../../database/types.js';
 // The service file, not the barrel: the barrel also pulls in the incidents
 // routes (Fastify), which the worker must not load.
 import { incidentsService } from '../incidents/service.js';
+import { describeMetricTrigger } from '../../lib/metric-alert-text.js';
+import type { InstanceRuleConfig } from './metric-evaluator.js';
 import type { AlertIncidentMetadata, AlertNotificationKind } from './types.js';
 
 /**
@@ -137,35 +139,21 @@ export interface OpenMetricAlertIncidentContext {
   title: string;
 }
 
-/** "cpu at 95% (above 90%) over the last 5 minutes for host.name=web-1" */
-export function describeMetricTrigger(metric: MetricAlertInstancePayload): string {
-  const metricName = metric.source;
-  const value = formatMetricValue(metric.value, metric.unit, metricName);
-  const threshold = formatMetricValue(metric.threshold, metric.unit, metricName);
-  const minutes = METRIC_ALERT_WINDOW_MINUTES[metric.window];
-  const labels = formatMetricAlertLabels(metric.labels);
-  return (
-    `${metric.source} at ${value} (${metric.condition} ${threshold}) ` +
-    `averaged over the last ${minutes} minute${minutes === 1 ? '' : 's'}` +
-    (labels ? ` for ${labels}` : '')
-  );
-}
-
 /**
- * Metric rules: open the rule's incident or update the active one, with the
+ * Metric and span rules: open the rule's incident or update the active one, with the
  * rule's configured severity. One incident per rule (one active incident
  * per source is a database guarantee); each instance transition adds a
  * source event carrying its labels and value.
  */
 export async function openMetricAlertIncident(
   rule: Selectable<AlertRulesTable>,
-  config: MetricAlertConfig,
+  config: InstanceRuleConfig,
   ctx: OpenMetricAlertIncidentContext
 ): Promise<string | null> {
   const minutes = METRIC_ALERT_WINDOW_MINUTES[config.window];
   const metadata: AlertIncidentMetadata = {
     ruleId: rule.id,
-    alertType: 'metric',
+    alertType: rule.alert_type,
     notification: ctx.notification,
     historyId: ctx.historyId,
     logCount: 0,
@@ -175,8 +163,8 @@ export async function openMetricAlertIncident(
     service: null,
     query: null,
     metadataFilters: [],
-    windowFrom: new Date(ctx.now.getTime() - minutes * 60_000).toISOString(),
-    windowTo: ctx.now.toISOString(),
+    windowFrom: ctx.metric.span?.window_from ?? new Date(ctx.now.getTime() - minutes * 60_000).toISOString(),
+    windowTo: ctx.metric.span?.window_to ?? ctx.now.toISOString(),
     baselineMetadata: null,
     metric: { ...ctx.metric, labels: { ...ctx.metric.labels } },
   };
@@ -187,7 +175,7 @@ export async function openMetricAlertIncident(
       projectId: rule.project_id ?? null,
       source: 'alert',
       sourceId: rule.id,
-      title: ctx.title,
+      title: incidentTitle(ctx.title),
       description: describeMetricTrigger(ctx.metric),
       severity: config.severity,
       occurredAt: ctx.now,
@@ -200,10 +188,15 @@ export async function openMetricAlertIncident(
   }
 }
 
+/** incidents.title is VARCHAR(500). */
+function incidentTitle(title: string): string {
+  return title.length <= 500 ? title : `${title.slice(0, 497)}...`;
+}
+
 /** Retitle the active incident of a grouped metric rule with the groups firing now. */
 export async function retitleMetricAlertIncident(
   rule: { id: string; organization_id: string },
-  config: MetricAlertConfig,
+  config: Pick<InstanceRuleConfig, 'severity'>,
   title: string
 ): Promise<void> {
   try {
@@ -212,7 +205,7 @@ export async function retitleMetricAlertIncident(
       source: 'alert',
       sourceId: rule.id,
       severity: config.severity,
-      title,
+      title: incidentTitle(title),
     });
   } catch (error) {
     logFailure(rule.id, error);

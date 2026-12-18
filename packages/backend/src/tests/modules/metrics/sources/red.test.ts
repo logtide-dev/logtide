@@ -14,9 +14,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../../../modules/metrics/query/service.js', () => ({
   metricQueryService: { run: mocks.run },
 }));
+vi.mock('../../../../modules/metrics/sources/snapshot.js', async () =>
+  (await import('./fake-snapshot.js')).fakeSnapshotModule((p) => mocks.getMetricSources(p)),
+);
 vi.mock('../../../../database/reservoir.js', () => ({
   reservoir: {
-    getMetricSources: mocks.getMetricSources,
     getServiceHealthStats: mocks.getServiceHealthStats,
     getOperationStats: mocks.getOperationStats,
     querySpans: mocks.querySpans,

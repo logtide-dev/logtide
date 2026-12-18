@@ -7,6 +7,7 @@ import { canShowUpgradeCta } from './upgrade-cta';
 
 const LABELS: Record<string, string> = {
   'monitors.max': 'uptime monitors',
+  'alerts.max_rules': 'alert rules',
   'status_pages.max': 'status pages',
   'members.max': 'members',
   'sourcemaps.max': 'source map files',

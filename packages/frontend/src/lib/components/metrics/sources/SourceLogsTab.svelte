@@ -12,6 +12,7 @@
     from, to         ISO window of the page
 -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import type { LogLevel, MetricSourceKind } from '@logtide/shared';
   import { logsAPI, LogQueryError, type LogEntry, type LogHistogramBucket } from '$lib/api/logs';
@@ -280,7 +281,7 @@
       {/if}
       <form class="relative ml-auto min-w-56 flex-1 sm:max-w-sm" onsubmit={applyText}>
         <Search class="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <Input class="h-9 pl-8" placeholder="Search text or field:value, Enter" aria-label="Search logs" bind:value={textDraft} />
+        <Input class="h-9 pl-8" {@attach shortcutKey(PAGE_KEYS.search, 'Search logs')} placeholder="Search text or field:value, Enter" aria-label="Search logs" bind:value={textDraft} />
       </form>
       {#if filtered}
         <Button size="sm" variant="ghost" onclick={clearFilters}>Clear</Button>

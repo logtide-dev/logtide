@@ -8,13 +8,15 @@
 // CONFORMANCE_NAMESPACE_PATTERN; shared test databases are refused.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createClient } from '@clickhouse/client';
 import {
   describeReservoirConformance,
   createConformanceReservoir,
   isConformanceRequired,
   resolveSubject,
 } from '../../conformance/index.js';
-import type { Reservoir } from '../../client.js';
+import { Reservoir } from '../../client.js';
+import { ClickHouseEngine } from './clickhouse-engine.js';
 import type {
   LogRecord,
   MetadataFilter,
@@ -365,6 +367,31 @@ describe('clickhouse apm specifics: span and trace filters', () => {
     expect(result.spans.map((s) => s.spanId)).toEqual(['c305000000000b01', 'c305000000000a02', 'c305000000000b02']);
     expect(result.total).toBe(3);
   });
+
+  it('a span sent twice (same key) is listed twice and never pushes another span off its page', async () => {
+    const projectId = '00000000-0000-4000-8000-0000c3059001';
+    const base = Date.UTC(2026, 0, 14, 10, 0, 0);
+    const sent = ['a', 'b', 'b', 'c', 'd'].map((spanId, i) => ({
+      time: new Date(base + spanId.charCodeAt(0)), spanId, traceId: 'dup', projectId, serviceName: 'api', operationName: 'op',
+      startTime: new Date(base + spanId.charCodeAt(0)), endTime: new Date(base + 1000), durationMs: 5, attributes: { n: i, id: spanId },
+    }));
+    expect((await subject().ingestSpans(sent)).failed).toBe(0);
+    const read = (limit: number, offset: number) =>
+      subject().querySpans({ projectId, from: new Date(base), to: new Date(base + 1000), limit, offset });
+    for (const size of [1, 2, 3, 5]) {
+      const ids: string[] = [];
+      for (let offset = 0; offset < 5; offset += size) {
+        const page = await read(size, offset);
+        expect(page.total).toBe(5);
+        expect(page.hasMore).toBe(offset + size < 5);
+        for (const s of page.spans) expect(s.attributes?.id).toBe(s.spanId);
+        ids.push(...page.spans.map((s) => s.spanId));
+      }
+      expect(ids, `pages of ${size}`).toEqual(['a', 'b', 'b', 'c', 'd']);
+    }
+    expect((await read(1000, 0)).spans.map((s) => s.spanId)).toEqual(['a', 'b', 'b', 'c', 'd']);
+    expect((await read(5, 0)).spans.map((s) => s.attributes?.n).sort()).toEqual([0, 1, 2, 3, 4]);
+  });
 });
 
 describe('clickhouse apm specifics: entry spans', () => {
@@ -451,5 +478,83 @@ describe('clickhouse session specifics', () => {
   it('presence ignores empty session ids', async () => {
     expect(await subject().hasSessions(window)).toBe(true);
     expect(await subject().hasSessions({ projectId: project, from: minute(6), to: minute(7) })).toBe(false);
+  });
+});
+
+// A spans table from before 1.9.0 has no scope and weight columns:
+// initialize() adds them, the spans already there read as weight 1, and spans
+// written afterwards keep their instrumentation scope and weight.
+describe('clickhouse upgrade specifics: span columns of 1.9.0', () => {
+  const database = `${CH_TEST_CONFIG.database}_scope_upgrade`;
+  const config = { ...CH_TEST_CONFIG, database };
+  const projectId = '00000000-0000-4000-8000-0000000f0101';
+  let ready = false;
+
+  const addedColumns = async (): Promise<string[]> => {
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      const rs = await admin.query({
+        query: `SELECT name FROM system.columns WHERE database = {db:String} AND table = 'spans' AND (name LIKE 'scope_%' OR name = 'sample_weight') ORDER BY name`,
+        query_params: { db: database },
+        format: 'JSONEachRow',
+      });
+      return (await rs.json<{ name: string }>()).map((r) => r.name);
+    } finally {
+      await admin.close();
+    }
+  };
+
+  beforeAll(async () => {
+    const fresh = await resolveSubject('clickhouse', () => createClickHouseSubject(database), isConformanceRequired());
+    if (!fresh) return;
+    await fresh.close();
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP PROJECTION IF EXISTS proj_span_totals` });
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS scope_name, DROP COLUMN IF EXISTS scope_version, DROP COLUMN IF EXISTS sample_weight` });
+      await admin.command({
+        query: `INSERT INTO ${database}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                VALUES ('2026-02-01 00:05:00.000', 'up-old', 'scope-upgrade', '${projectId}', 'api', 'op', '2026-02-01 00:05:00.000', '2026-02-01 00:05:00.000', 5)`,
+      });
+    } finally {
+      await admin.close();
+    }
+    ready = true;
+  }, 60_000);
+
+  beforeEach(({ skip }) => {
+    if (!ready) skip();
+  });
+
+  it('initialize adds the columns to an existing spans table', async () => {
+    expect(await addedColumns()).toEqual([]);
+    const reservoir = Reservoir.fromEngine(new ClickHouseEngine(config, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false }));
+    try {
+      await reservoir.initialize();
+      expect(await addedColumns()).toEqual(['sample_weight', 'scope_name', 'scope_version']);
+      const time = new Date('2026-02-01T00:10:00.000Z');
+      const result = await reservoir.ingestSpans([{
+        time,
+        spanId: 'up-a',
+        traceId: 'scope-upgrade',
+        projectId,
+        serviceName: 'api',
+        operationName: 'SELECT orders',
+        startTime: time,
+        endTime: new Date(time.getTime() + 5),
+        durationMs: 5,
+        scopeName: 'otel-pg',
+        scopeVersion: '0.51.0',
+        sampleWeight: 4,
+      }]);
+      expect(result.failed).toBe(0);
+      const spans = await reservoir.getSpansByTraceId('scope-upgrade', projectId);
+      expect(spans.map((s) => [s.spanId, s.scopeName, s.scopeVersion, s.sampleWeight])).toEqual([
+        ['up-old', undefined, undefined, 1],
+        ['up-a', 'otel-pg', '0.51.0', 4],
+      ]);
+    } finally {
+      await reservoir.close();
+    }
   });
 });

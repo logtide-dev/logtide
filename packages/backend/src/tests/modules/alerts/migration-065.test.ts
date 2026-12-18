@@ -19,6 +19,12 @@ const MIGRATION_083 = resolve(
   '../../../../migrations/083_metric_alert_rules.sql'
 );
 
+// And 090, which widens the same constraints again for span rules.
+const MIGRATION_090 = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../../../migrations/090_span_alerts.sql'
+);
+
 const MINUTE = 60_000;
 
 function minutesAgo(n: number): Date {
@@ -36,6 +42,7 @@ async function insertHistory(ruleId: string, triggeredAt: Date): Promise<void> {
 async function runMigration(): Promise<void> {
   await sql.raw(readFileSync(MIGRATION_065, 'utf8')).execute(db);
   await sql.raw(readFileSync(MIGRATION_083, 'utf8')).execute(db);
+  await sql.raw(readFileSync(MIGRATION_090, 'utf8')).execute(db);
 }
 
 describe('migration 065: alert rule lifecycle', () => {

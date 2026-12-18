@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page as appPage } from "$app/state";
@@ -203,13 +204,14 @@
     />
 
     <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
-        <Input
-            type="search"
+        <div class="relative w-full sm:max-w-md">
+<Input
+            {@attach shortcutKey(PAGE_KEYS.search, 'Search organizations')} type="search"
             placeholder="Search by name or slug"
             aria-label="Search organizations"
             bind:value={searchText}
-            class="sm:max-w-md"
         />
+</div>
     </div>
 
     {#if showError}

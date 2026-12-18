@@ -19,6 +19,7 @@ import { createConformanceReservoir, describeReservoirConformance, isConformance
 import type { Reservoir } from '../../client.js';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
+import { SPAN_BUCKET_GROUPS_CAP } from './apm-queries.js';
 import { MongoDBEngine } from './mongodb-engine.js';
 import type { LogRecord, MetadataFilter, QueryParams, SpanKind, SpanRecord, StorageConfig, TextQuery } from '../../core/types.js';
 
@@ -109,6 +110,7 @@ interface SpecSpan {
   status?: SpanRecord['statusCode'];
   attributes?: Record<string, unknown>;
   resourceAttributes?: Record<string, unknown>;
+  weight?: number;
 }
 
 /** Empties the specifics collections, then ingests `rows` as spans one second apart (span id = row id). */
@@ -133,6 +135,7 @@ async function seedSpans(rows: SpecSpan[]): Promise<void> {
       statusCode: row.status ?? 'OK',
       attributes: structuredClone(row.attributes ?? {}),
       ...(row.resourceAttributes !== undefined ? { resourceAttributes: structuredClone(row.resourceAttributes) } : {}),
+      ...(row.weight !== undefined ? { sampleWeight: row.weight } : {}),
     };
   });
   await subject().ingestSpans(spans);
@@ -419,6 +422,8 @@ describe('mongodb specifics', () => {
       for (let d = 1; d <= 200; d++) rows.push({ id: `a${d}`, durationMs: d, operation: 'GET /a', kind: 'SERVER', status: d > 190 ? 'ERROR' : 'OK' });
       for (let k = 1; k <= 10; k++) rows.push({ id: `b${k}`, durationMs: 100 * k, operation: 'POST /b', kind: 'SERVER' });
       rows.push({ id: 'c1', durationMs: 5, operation: 'GET /c', kind: 'SERVER' });
+      rows.push({ id: 'd1', durationMs: 10, operation: 'GET /d', kind: 'SERVER', weight: 4, status: 'ERROR' });
+      rows.push({ id: 'd2', durationMs: 20, operation: 'GET /d', kind: 'SERVER' });
       await seedSpans(rows);
 
       const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW };
@@ -430,8 +435,11 @@ describe('mongodb specifics', () => {
         expect(buckets.map((r) => [r.operation, r.count, r.errorCount])).toEqual([
           ['GET /a', 200, 10],
           ['POST /b', 10, 0],
+          ['GET /d', 5, 4],
           ['GET /c', 1, 0],
         ]);
+        expect(buckets.map((r) => [r.estimated, r.avgMs])).toEqual(native.map((r) => [r.estimated, r.avgMs]));
+        expect(buckets[2]).toMatchObject({ estimated: true, avgMs: 12 });
         expect(buckets.map((r) => r.operation)).toEqual(native.map((r) => r.operation));
         buckets.forEach((r, i) => {
           const n = native[i];
@@ -442,10 +450,129 @@ describe('mongodb specifics', () => {
             expect(gap, `${r.operation} ${key} ${r[key]} vs native ${n[key]}`).toBeLessThanOrEqual(1);
           }
         });
-        expect(buckets[2]).toMatchObject({ p50Ms: 5, p95Ms: 5, p99Ms: 5 });
+        expect(buckets[3]).toMatchObject({ p50Ms: 5, p95Ms: 5, p99Ms: 5 });
       } finally {
         await engine.disconnect();
       }
+    });
+
+    it('aggregateSpans with the buckets strategy gives the native groups, order and totals', async () => {
+      const rows: SpecSpan[] = [];
+      for (let d = 1; d <= 60; d++) {
+        rows.push({ id: `g${d}`, durationMs: d * 7, operation: d % 3 === 0 ? 'GET /x' : 'GET /y', status: d % 10 === 0 ? 'ERROR' : 'OK', attributes: d % 4 === 0 ? {} : { tier: d % 2 === 0 ? 'gold' : 'silver' }, ...(d % 5 === 0 ? { weight: d % 10 === 0 ? 4 : 2.5 } : {}) });
+      }
+      await seedSpans(rows);
+      // Documents from before 1.9.0 have no weight field at all.
+      await raw!.db(SPECIFICS_DATABASE).collection('spans').updateMany({ sample_weight: null }, { $unset: { sample_weight: '' } });
+      const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
+      await engine.connect();
+      try {
+        for (const orderBy of ['count', 'errorCount', 'errorRate', 'avgMs', 'sumMs'] as const) {
+          const params = {
+            projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }, { field: 'operation' as const }], orderBy, limit: 4, bucketSeconds: 60,
+          };
+          const native = await subject().aggregateSpans(params);
+          const buckets = await engine.aggregateSpans(params);
+          const shape = (r: typeof native) => r.groups.map((g) => [
+            g.values, g.count, g.stored, g.estimated, g.errorCount, g.sumMs, g.series!.map((p) => [p.time.toISOString(), p.count, p.stored, p.errorCount, p.avgMs.toFixed(6)]),
+          ]);
+          expect(shape(buckets), orderBy).toEqual(shape(native));
+          expect(buckets.totalGroups).toBe(native.totalGroups);
+          expect(buckets.percentiles).toBe('approximate');
+          expect([buckets.estimated, native.estimated]).toEqual([true, true]);
+          expect(native.groups.reduce((sum, g) => sum + g.stored, 0)).toBeLessThan(native.groups.reduce((sum, g) => sum + g.count, 0));
+          buckets.groups.forEach((g, i) => {
+            expect(Math.abs(g.avgMs - native.groups[i].avgMs)).toBeLessThanOrEqual(0.01);
+            for (const key of ['p50Ms', 'p95Ms', 'p99Ms'] as const) {
+              expect(Math.abs(latencyBucketIndex(g[key]) - latencyBucketIndex(native.groups[i][key]))).toBeLessThanOrEqual(1);
+            }
+          });
+        }
+        // Ordered by a percentile every group comes from the latency buckets.
+        const byP95 = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ field: 'operation' as const }], orderBy: 'p95Ms' as const };
+        const numbers = (r: Awaited<ReturnType<typeof engine.aggregateSpans>>) =>
+          r.groups.map((g) => [g.values[0], g.count, g.stored, g.estimated, g.errorCount, g.sumMs]).sort();
+        expect(numbers(await engine.aggregateSpans(byP95))).toEqual(numbers(await subject().aggregateSpans(byP95)));
+
+        // Direction, stored minimum and pinned groups mean the same with either strategy.
+        for (const orderBy of ['sumMs', 'p95Ms'] as const) {
+          const order = async (extra: object) => {
+            const params = { projectId: SPEC_PROJECT, ...SPEC_WINDOW, groupBy: [{ attribute: 'tier' }], orderBy, ...extra };
+            const [b, n] = [await engine.aggregateSpans(params), await subject().aggregateSpans(params)];
+            // The approximate percentiles of the two strategies may order close groups differently.
+            const seen = (r: typeof b) => (orderBy === 'p95Ms' ? r.groups.map((g) => String(g.values[0])).sort() : r.groups.map((g) => String(g.values[0])));
+            expect([seen(b), b.totalGroups], orderBy).toEqual([seen(n), n.totalGroups]);
+            return b.groups.map((g) => g.values[0]);
+          };
+          const desc = await order({});
+          expect(desc).toHaveLength(3);
+          expect(await order({ orderDirection: 'asc' })).toEqual([...desc].reverse());
+          // 15 spans without a tier, 15 gold, 30 silver.
+          expect(await order({ minStored: 16 })).toEqual(['silver']);
+          expect((await order({ onlyGroups: [[null], ['gold']] })).sort()).toEqual([null, 'gold'].sort());
+        }
+      } finally {
+        await engine.disconnect();
+      }
+    });
+
+    it('aggregateSpans with the buckets strategy reads a bounded number of rows, or refuses', async () => {
+      const groups = SPAN_BUCKET_GROUPS_CAP + 1;
+      await seedSpans(Array.from({ length: groups }, (_, i) => ({ id: `c${i}`, durationMs: 5, attributes: { req: `r${String(i).padStart(5, '0')}` } })));
+      const engine = new MongoDBEngine({ ...MG_TEST_CONFIG, database: SPECIFICS_DATABASE }, { percentileStrategy: 'buckets', skipInitialize: true });
+      await engine.connect();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const col = (engine as any).spansCol();
+      const read: number[] = [];
+      const aggregate = col.aggregate.bind(col);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (engine as any).spansCol = () => Object.assign(Object.create(col), {
+        aggregate: (...args: unknown[]) => ({
+          toArray: async () => {
+            const rows = await aggregate(...args).toArray();
+            read.push(rows.length);
+            return rows;
+          },
+        }),
+      });
+      try {
+        const params = {
+          projectId: SPEC_PROJECT, from: SPEC_WINDOW.from, to: new Date(SPEC_BASE + groups * 1000), groupBy: [{ attribute: 'req' }], limit: 20,
+        };
+        const byCount = await engine.aggregateSpans({ ...params, orderBy: 'count' });
+        expect(byCount.totalGroups).toBe(groups);
+        expect(byCount.groups.map((g) => g.values[0])).toEqual(Array.from({ length: 20 }, (_, i) => `r${String(i).padStart(5, '0')}`));
+        expect(byCount.groups[0]).toMatchObject({ count: 1, p50Ms: 5, p95Ms: 5, p99Ms: 5 });
+        expect(Math.max(...read), 'rows read by one query').toBeLessThanOrEqual(20);
+
+        await expect(engine.aggregateSpans({ ...params, orderBy: 'p95Ms' })).rejects.toThrow(RangeError);
+        // One group less fits the cap.
+        const fits = await engine.aggregateSpans({ ...params, orderBy: 'p95Ms', to: new Date(SPEC_BASE + (groups - 2) * 1000) });
+        expect(fits.totalGroups).toBe(SPAN_BUCKET_GROUPS_CAP);
+        expect(fits.groups).toHaveLength(20);
+      } finally {
+        await engine.disconnect();
+      }
+    }, 60_000);
+
+    // Not in the shared suites: ClickHouse clamps range bounds to the epoch (toDateTime64), so older spans are out of reach there.
+    it('time buckets before 1970 start at or before their spans and traces', async () => {
+      const old = Date.UTC(1969, 5, 1, 12, 0, 0);
+      const projectId = '00000000-0000-4000-8000-0000000f1969';
+      const offsets = [30_000, 0, 90_000];
+      await subject().ingestSpans(offsets.map((ms, i): SpanRecord => ({
+        time: new Date(old + ms), spanId: `old-${i}`, traceId: `old-${i}`, projectId, serviceName: 's', operationName: 'o',
+        startTime: new Date(old + ms), endTime: new Date(old + ms + 3), durationMs: 3, kind: 'SERVER', statusCode: 'OK',
+      })));
+      await subject().upsertTraces(offsets.map((ms, i) => ({
+        traceId: `old-${i}`, organizationId: projectId, projectId, serviceName: 's',
+        startTime: new Date(old + ms), endTime: new Date(old + ms + 3), durationMs: 3, spanCount: 1, error: false,
+      })));
+      const params = { projectId, from: new Date(old - 60_000), to: new Date(old + 120_000), bucketSeconds: 60 };
+      const expected = [[old, 2], [old + 60_000, 1]];
+      expect((await subject().getSpanHeatmap(params)).cells.map((c) => [c.time.getTime(), c.count])).toEqual(expected);
+      expect((await subject().aggregateSpans(params)).groups[0].series!.map((p) => [p.time.getTime(), p.count])).toEqual(expected);
+      expect((await subject().getTraceVolume(params)).map((b) => [b.time.getTime(), b.total])).toEqual(expected);
     });
   });
 

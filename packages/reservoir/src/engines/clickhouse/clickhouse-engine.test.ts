@@ -1061,6 +1061,7 @@ describe('ClickHouseEngine (integration)', () => {
             spanId: `health-${i}`,
             traceId: 'trace-health',
             serviceName: 'api',
+            time: new Date('2025-03-01T10:00:00Z'),
             startTime: new Date('2025-03-01T10:00:00Z'),
             durationMs: i,
             statusCode: i <= 10 ? 'ERROR' : 'OK',
@@ -1232,8 +1233,8 @@ describe('ClickHouseEngine (integration)', () => {
         await expect(
           engine.deleteByTimeRange({ projectId: 'proj-1', from: new Date(0), to: new Date('2100-01-01T00:00:00Z') }),
         ).rejects.toThrow(/paused/);
-        // The max-retention drop skips that table instead of failing.
-        await engine.dropOlderThan(new Date('2025-01-12T00:00:00Z'));
+        // The max-retention drop does the other tables and reports this one.
+        await expect(engine.dropOlderThan(new Date('2025-01-12T00:00:00Z'))).rejects.toThrow(new RegExp(`Nothing was dropped from ${TABLE_NAME} `));
         expect(await logCount()).toBe(4);
       } finally {
         await client.command({ query: `DROP TABLE IF EXISTS ${TABLE_NAME}_repartition_lock` });

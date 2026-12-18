@@ -23,6 +23,15 @@ const NEW = [
   'getLatencyHistogram',
   'listSessions',
   'hasSessions',
+  'getTraceFacets',
+  'getTraceVolume',
+  'aggregateSpans',
+  'getSpanConversations',
+  'getSpanConversationTurns',
+  'getSpanHeatmap',
+  'getSpanDurationRank',
+  'getSpanAttributeKeys',
+  'getTraceStats',
 ] as const;
 
 describe('StorageEngine 1.6 defaults', () => {
@@ -73,13 +82,19 @@ describe('Reservoir 1.6 methods', () => {
     const engineMethod = vi.fn().mockResolvedValue('ok');
     r.initialized = true;
     r.engine = { [method]: engineMethod };
-    const params = method === 'histogram'
+    const params = method === 'getTraceVolume' || method === 'getSpanHeatmap'
+      ? { projectId: 'p', from: new Date(0), to: new Date(1), bucketSeconds: 60 }
+      : method === 'histogram'
       ? { projectId: 'p', from: new Date(0), to: new Date(60_000), bucketSeconds: 60 }
       : method === 'facets'
         ? { projectId: 'p', from: new Date(0), to: new Date(1), fields: [{ builtin: 'level' }] }
         : method === 'listSessions'
           ? { projectId: 'p', from: new Date(0), to: new Date(1), limit: 10 }
-          : { projectId: 'p', from: new Date(0), to: new Date(1) };
+          : method === 'getSpanConversationTurns'
+            ? { projectId: 'p', conversationId: 'c', from: new Date(0), to: new Date(1) }
+            : method === 'getSpanDurationRank'
+            ? { projectId: 'p', from: new Date(0), to: new Date(1), serviceName: 's', operationName: 'o', durationMs: 1 }
+            : { projectId: 'p', from: new Date(0), to: new Date(1) };
     expect(await r[method](params)).toBe('ok');
     expect(engineMethod).toHaveBeenCalledOnce();
     expect(engineMethod.mock.calls[0][0]).toMatchObject({ projectId: 'p' });
@@ -104,6 +119,8 @@ it('exports the contract values from the package index', async () => {
   expect(r.DISCOVER_MAX_KEYS).toBe(500);
   expect(r.OPERATION_STATS_DEFAULT_LIMIT).toBe(100);
   expect(r.OPERATION_STATS_MAX_LIMIT).toBe(500);
+  expect(r.TRACE_FACETS_DEFAULT_LIMIT).toBe(20);
+  expect(r.TRACE_FACETS_MAX_LIMIT).toBe(100);
   expect(typeof r.NotImplementedError).toBe('function');
 });
 

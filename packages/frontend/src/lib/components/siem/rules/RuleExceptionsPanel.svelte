@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
   import type { ExceptionCondition, SigmaException } from '@logtide/shared';
   import { sigmaAPI } from '$lib/api/sigma';
@@ -151,7 +152,7 @@
     <p class="text-sm text-muted-foreground">
       Matches that fit an exception are skipped before any detection or notification is created.
     </p>
-    <Button variant="outline" onclick={() => (addOpen = true)}>
+    <Button {@attach shortcutKey(PAGE_KEYS.create, 'New exception')} variant="outline" onclick={() => (addOpen = true)}>
       <Plus aria-hidden="true" />
       Add exception
     </Button>

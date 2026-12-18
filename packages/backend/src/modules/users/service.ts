@@ -1,8 +1,16 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
+import type { Database } from '../../database/types.js';
+import { auditLogService } from '../audit-log/service.js';
+import {
+  dropOrganizationCaches,
+  markOrganizationDeleted,
+  type DeletedOrganization,
+} from '../organizations/service.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
+import { INTERNAL_ORGANIZATION_SLUG } from '../../utils/slug.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { assertStrongPassword } from '../../lib/password-policy.js';
 
@@ -432,8 +440,64 @@ export class UsersService {
       throw new Error('Invalid password');
     }
 
-    // Delete user (sessions will cascade delete)
-    await db.deleteFrom('users').where('id', '=', userId).execute();
+    // The organizations the user owns go with the account, whoever else is in
+    // them (as the account page says): marked deleted in the same transaction
+    // and purged by the worker, like an organization delete. Deleting the user
+    // row cannot take them along: their projects' logs, spans and metrics do
+    // not cascade (migration 051), and on ClickHouse and MongoDB nothing would
+    // remove them. Memberships elsewhere, personal access tokens, identities
+    // and pending tokens go with the row (cascade); projects created in
+    // organizations of others stay (creator set to null, migration 099).
+    // The self-monitoring organization is the instance's, not the user's: it
+    // passes to another administrator instead (none: it stays without owner),
+    // so internal logging goes on.
+    const run = () =>
+      db.transaction().execute(async (trx) => {
+        const owned = await trx
+          .selectFrom('organizations')
+          .select(['id', 'slug'])
+          .where('owner_id', '=', userId)
+          .where('deleted_at', 'is', null)
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        const orgs: DeletedOrganization[] = [];
+        for (const { id, slug } of owned) {
+          if (await isInternalOrganization(trx, id, slug, userId)) {
+            await handOverInternalOrganization(trx, id, userId);
+            continue;
+          }
+          const removed = await markOrganizationDeleted(trx, id);
+          if (removed) orgs.push(removed);
+        }
+        const sessions = await trx.deleteFrom('sessions').where('user_id', '=', userId).returning('token').execute();
+        await trx.deleteFrom('users').where('id', '=', userId).execute();
+        return { orgs, sessions };
+      });
+
+    // A writer adding rows to two of the user's organizations takes their
+    // locks in its own order and can deadlock with the delete: PostgreSQL then
+    // cancels one of them. Once more, then the error.
+    let result: Awaited<ReturnType<typeof run>>;
+    try {
+      result = await run();
+    } catch (err) {
+      if ((err as { code?: string }).code !== '40P01') throw err;
+      result = await run();
+    }
+    const { orgs, sessions } = result;
+
+    // Cached sessions would stay valid until their TTL.
+    for (const s of sessions) await CacheManager.invalidateSession(s.token);
+    for (const org of orgs) {
+      await dropOrganizationCaches(org);
+      await auditLogService.record({
+        action: 'org.deleted',
+        target: { type: 'organization', id: org.organizationId },
+        organizationId: org.organizationId,
+        metadata: { via: 'account_delete' },
+      });
+    }
   }
 
   /**
@@ -450,3 +514,45 @@ export class UsersService {
 }
 
 export const usersService = new UsersService();
+
+/**
+ * Whether an organization is the self-monitoring one, as the setup in
+ * utils/internal-logging-bootstrap.ts makes it: its slug (reserved for users
+ * since 1.9, but an older instance may hold a user's organization with it),
+ * an administrator as owner, and its "Internal Monitoring" project.
+ */
+async function isInternalOrganization(trx: Transaction<Database>, organizationId: string, slug: string, ownerId: string): Promise<boolean> {
+  if (slug !== INTERNAL_ORGANIZATION_SLUG) return false;
+  const owner = await trx.selectFrom('users').select('is_admin').where('id', '=', ownerId).executeTakeFirst();
+  if (!owner?.is_admin) return false;
+  const project = await trx
+    .selectFrom('projects')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('name', '=', 'Internal Monitoring')
+    .executeTakeFirst();
+  return project !== undefined;
+}
+
+/**
+ * Gives the self-monitoring organization to the first other administrator
+ * (owner and member), so an account delete does not stop internal logging.
+ * Without one it keeps no owner and no member, and goes on logging.
+ */
+async function handOverInternalOrganization(trx: Transaction<Database>, organizationId: string, leavingUserId: string): Promise<void> {
+  const admin = await trx
+    .selectFrom('users')
+    .select('id')
+    .where('is_admin', '=', true)
+    .where('disabled', '=', false)
+    .where('id', '!=', leavingUserId)
+    .orderBy('created_at', 'asc')
+    .executeTakeFirst();
+  if (!admin) return;
+  await trx.updateTable('organizations').set({ owner_id: admin.id, updated_at: new Date() }).where('id', '=', organizationId).execute();
+  await trx
+    .insertInto('organization_members')
+    .values({ organization_id: organizationId, user_id: admin.id, role: 'owner' })
+    .onConflict((oc) => oc.columns(['organization_id', 'user_id']).doUpdateSet({ role: 'owner' }))
+    .execute();
+}

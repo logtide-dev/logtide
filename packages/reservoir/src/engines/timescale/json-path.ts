@@ -19,6 +19,7 @@
 
 import { metadataPathCandidates } from '@logtide/shared';
 import type { MetadataFilter } from '../../core/types.js';
+import { attributeEqualitySql } from './attribute-equality.js';
 import { escapeIlike } from './text-query.js';
 
 export type JsonColumn = 'metadata' | 'attributes' | 'resource_attributes' | 's.attributes' | 's.resource_attributes';
@@ -94,15 +95,28 @@ export function compileJsonFilters(
   const values: unknown[] = [];
   let idx = startIdx;
 
-  for (const f of filters) {
-    const bound = bindJsonKey(column, f.key, idx);
+  const bind = (value: unknown): string => {
+    values.push(value);
+    return `$${idx++}`;
+  };
+  const bindKey = (key: string): BoundJsonKey => {
+    const bound = bindJsonKey(column, key, idx);
     values.push(...bound.values);
     idx = bound.nextIdx;
-    const { text, exists } = bound.key;
-    const bind = (value: unknown): string => {
-      values.push(value);
-      return `$${idx++}`;
-    };
+    return bound.key;
+  };
+
+  for (const f of filters) {
+    // Span attributes have an index for equality, logs `metadata` does not.
+    if (column !== 'metadata' && (f.op === 'equals' || f.op === 'in')) {
+      const wanted = f.op === 'in' ? f.values : [f.value];
+      const indexed = attributeEqualitySql(column, f.key, wanted, bind, () => `${bindKey(f.key).text} = ANY(${bind(wanted)}::text[])`);
+      if (indexed) {
+        conditions.push(indexed);
+        continue;
+      }
+    }
+    const { text, exists } = bindKey(f.key);
 
     switch (f.op) {
       case 'equals':

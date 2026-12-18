@@ -48,6 +48,30 @@ export interface ProjectSummary {
   openIncidents: number | null;
 }
 
+/** A project as the settings page reads it; `traceSampleRate` is absent until the backend sends it (read as 100). */
+export type ProjectWithSampling = Project & { traceSampleRate?: number };
+
+export interface TraceSampling {
+  /** Percent of traces kept, 0.1 to 100. */
+  rate: number;
+  storedSpans7d: number;
+  sampledOutSpans7d: number;
+  sampledOutSpans24h: number;
+  /** False when usage metering is off: the span counts are then not recorded and say nothing. */
+  meteringEnabled: boolean;
+}
+
+function toTraceSampling(body: Partial<TraceSampling> | null): TraceSampling {
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  return {
+    rate: typeof body?.rate === 'number' && Number.isFinite(body.rate) ? body.rate : 100,
+    storedSpans7d: count(body?.storedSpans7d),
+    sampledOutSpans7d: count(body?.sampledOutSpans7d),
+    sampledOutSpans24h: count(body?.sampledOutSpans24h),
+    meteringEnabled: body?.meteringEnabled !== false,
+  };
+}
+
 export class ProjectsAPI {
   constructor(private getToken: () => string | null) {}
 
@@ -197,6 +221,27 @@ export class ProjectsAPI {
     if (!response.ok) {
       throw new Error('Failed to delete project');
     }
+  }
+
+  async getTraceSampling(id: string): Promise<TraceSampling> {
+    const response = await this.request(`/projects/${id}/trace-sampling`);
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(apiErrorMessage((error as { error?: string }).error, 'Failed to load the sampling setting'));
+    }
+    return toTraceSampling(await response.json());
+  }
+
+  async setTraceSampling(id: string, rate: number): Promise<TraceSampling> {
+    const response = await this.request(`/projects/${id}/trace-sampling`, {
+      method: 'PUT',
+      body: JSON.stringify({ rate }),
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(apiErrorMessage((error as { error?: string }).error, 'Failed to save the sampling setting'));
+    }
+    return toTraceSampling(await response.json());
   }
 
   async restoreProject(organizationId: string, id: string): Promise<{ project: Project }> {

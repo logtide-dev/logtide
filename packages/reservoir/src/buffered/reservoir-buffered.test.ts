@@ -66,6 +66,23 @@ describe('ReservoirBuffered', () => {
     await buffered.stop();
   });
 
+  it('refuses a bad span sample weight before it is buffered', async () => {
+    const transport = new InMemoryTransport({ shards: 1 });
+    const enqueue = vi.spyOn(transport, 'enqueueMany');
+    const buffered = new ReservoirBuffered(mockReservoir(), {
+      transport,
+      flush: DEFAULT_FLUSH,
+      circuitBreaker: DEFAULT_BREAKER,
+      retry: DEFAULT_RETRY,
+    });
+    await transport.start();
+
+    await expect(buffered.ingestSpans([{ spanId: 's', projectId: 'p1', sampleWeight: Infinity } as never])).rejects.toThrow(RangeError);
+    expect(enqueue).not.toHaveBeenCalled();
+
+    await transport.stop();
+  });
+
   it('ingestReturning always bypasses the buffer (sync)', async () => {
     const reservoir = mockReservoir();
     const transport = new InMemoryTransport({ shards: 1 });

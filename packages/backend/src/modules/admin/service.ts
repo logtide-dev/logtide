@@ -218,10 +218,17 @@ function projectNotDeleted(column: string) {
     return sql<boolean>`NOT EXISTS (SELECT 1 FROM projects dp WHERE dp.id = ${sql.ref(column)} AND dp.deleted_at IS NOT NULL)`;
 }
 
-/** alert_history rows whose rule belongs to a soft-deleted project are excluded. */
+/** Rows of a deleted organization (waiting for the purge worker) are excluded. */
+function orgNotDeleted(column: string) {
+    return sql<boolean>`NOT EXISTS (SELECT 1 FROM organizations dorg WHERE dorg.id = ${sql.ref(column)} AND dorg.deleted_at IS NOT NULL)`;
+}
+
+/** alert_history rows whose rule belongs to a soft-deleted project or a deleted organization are excluded. */
 const alertHistoryProjectNotDeleted = sql<boolean>`NOT EXISTS (
-    SELECT 1 FROM alert_rules ar JOIN projects dp ON dp.id = ar.project_id
-    WHERE ar.id = alert_history.rule_id AND dp.deleted_at IS NOT NULL
+    SELECT 1 FROM alert_rules ar
+    LEFT JOIN projects dp ON dp.id = ar.project_id
+    JOIN organizations dorg ON dorg.id = ar.organization_id
+    WHERE ar.id = alert_history.rule_id AND (dp.deleted_at IS NOT NULL OR dorg.deleted_at IS NOT NULL)
 )`;
 
 /** Window used for per-project log counts in the admin lists and details. */
@@ -291,6 +298,7 @@ export class AdminService {
                 sql<number>`COUNT(*) FILTER (WHERE created_at >= ${weekAgo})::int`.as('week'),
                 sql<number>`COUNT(*) FILTER (WHERE created_at >= ${monthAgo})::int`.as('month'),
             ])
+            .where('deleted_at', 'is', null)
             .executeTakeFirstOrThrow();
 
         // PERFORMANCE: Single query for all project stats (soft-deleted excluded)
@@ -1002,6 +1010,7 @@ export class AdminService {
             .selectFrom('alert_rules')
             .select(sql<number>`COUNT(*)::int`.as('count'))
             .where(projectNotDeleted('alert_rules.project_id'))
+            .where(orgNotDeleted('alert_rules.organization_id'))
             .executeTakeFirstOrThrow();
 
         const activeRules = await db
@@ -1009,6 +1018,7 @@ export class AdminService {
             .select(sql<number>`COUNT(*)::int`.as('count'))
             .where('enabled', '=', true)
             .where(projectNotDeleted('alert_rules.project_id'))
+            .where(orgNotDeleted('alert_rules.organization_id'))
             .executeTakeFirstOrThrow();
 
         const disabledRules = totalRules.count - activeRules.count;
@@ -1038,6 +1048,7 @@ export class AdminService {
                 sql<number>`COUNT(*)::int`.as('rulesCount'),
             ])
             .where(projectNotDeleted('alert_rules.project_id'))
+            .where('organizations.deleted_at', 'is', null)
             .groupBy(['organizations.id', 'organizations.name'])
             .orderBy('rulesCount', 'desc')
             .limit(10)
@@ -1740,11 +1751,13 @@ export class AdminService {
                 'organizations.created_at',
                 'organizations.updated_at',
             ])
+            .where('organizations.deleted_at', 'is', null)
             .orderBy(sortExpr);
 
         let countQuery = db
             .selectFrom('organizations')
-            .select(({ fn }) => [fn.count<number>('id').as('count')]);
+            .select(({ fn }) => [fn.count<number>('id').as('count')])
+            .where('organizations.deleted_at', 'is', null);
 
         if (search) {
             const applySearch = (eb: any) =>
@@ -1843,6 +1856,7 @@ export class AdminService {
                 'updated_at',
             ])
             .where('id', '=', orgId)
+            .where('deleted_at', 'is', null)
             .executeTakeFirst();
 
         if (!org) {
@@ -1913,7 +1927,8 @@ export class AdminService {
         }[opts.sort ?? 'created_at'];
 
         const applyFilters = (eb: any) => {
-            const conds: any[] = [];
+            // Projects of a deleted organization are never listed (purged with it).
+            const conds: any[] = [eb('organizations.deleted_at', 'is', null)];
             if (deleted === 'exclude') conds.push(eb('projects.deleted_at', 'is', null));
             if (deleted === 'only') conds.push(eb('projects.deleted_at', 'is not', null));
             if (opts.organizationId) conds.push(eb('projects.organization_id', '=', opts.organizationId));
@@ -2091,6 +2106,7 @@ export class AdminService {
                 'projects.has_logs_at',
             ])
             .where('projects.id', '=', projectId)
+            .where('organizations.deleted_at', 'is', null)
             .executeTakeFirst();
 
         if (!project) {
@@ -2308,6 +2324,7 @@ export class AdminService {
                         from: since,
                         to: now,
                         limit: 100000,
+                        skipTotal: true,
                     });
 
                     // Bucket traces by hour

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { page } from '$app/state';
@@ -30,7 +32,6 @@
   import BreakdownSuggestions from '$lib/components/metrics/v2/BreakdownSuggestions.svelte';
   import AddToDashboardDialog from '$lib/components/metrics/AddToDashboardDialog.svelte';
   import CreateMetricAlertDialog from '$lib/components/alerts/metric/CreateMetricAlertDialog.svelte';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Link from '@lucide/svelte/icons/link';
   import ChartColumn from '@lucide/svelte/icons/chart-column';
   import BellPlus from '@lucide/svelte/icons/bell-plus';
@@ -225,7 +226,7 @@
       {#if !(projectsLoaded && projects.length === 0)}
         <ScopeBar mode="multi" {projects} hideZoneOnMobile />
         <div class="flex items-center">
-          <Button
+          <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
             type="button"
             variant="outline"
             size="sm"
@@ -234,7 +235,7 @@
             aria-label="Refresh"
             onclick={() => (tick += 1)}
           >
-            <RefreshCw class="h-4 w-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
+            <RefreshIcon class="h-4 w-4" busy={loading} />
           </Button>
           <SelectField
             class="h-9 w-24 rounded-l-none text-xs"

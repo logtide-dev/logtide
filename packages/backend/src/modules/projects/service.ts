@@ -107,6 +107,7 @@ const PROJECT_COLUMNS = [
   'description',
   'slug',
   'status_page_visibility',
+  'trace_sample_rate',
   'deleted_at',
   'created_at',
   'updated_at',
@@ -119,6 +120,7 @@ function mapProject(p: {
   description: string | null;
   slug: string;
   status_page_visibility: StatusPageVisibility;
+  trace_sample_rate: string;
   deleted_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -130,6 +132,7 @@ function mapProject(p: {
     description: p.description || undefined,
     slug: p.slug,
     statusPageVisibility: p.status_page_visibility,
+    traceSampleRate: Number(p.trace_sample_rate),
     deletedAt: p.deleted_at ? new Date(p.deleted_at) : null,
     createdAt: new Date(p.created_at),
     updatedAt: new Date(p.updated_at),
@@ -301,6 +304,7 @@ export class ProjectsService {
         'projects.description',
         'projects.slug',
         'projects.status_page_visibility',
+        'projects.trace_sample_rate',
         'projects.deleted_at',
         'projects.created_at',
         'projects.updated_at',
@@ -483,9 +487,17 @@ export class ProjectsService {
    * Mark that a project has received data of a given kind. Debounced in-memory
    * to avoid hammering Postgres with UPDATE on every ingest batch. Fire-and-forget
    * from the caller: failures are logged but never bubble up into ingest.
+   *
+   * `onlyIfSet` refreshes the time of a project that already has such data: the
+   * project is active although nothing of the request was stored.
    */
-  async markHasData(projectId: string, kind: DataAvailabilityKind): Promise<void> {
-    const cacheKey = `${projectId}:${kind}`;
+  async markHasData(
+    projectId: string,
+    kind: DataAvailabilityKind,
+    options: { onlyIfSet?: boolean } = {}
+  ): Promise<void> {
+    // Its own key: an update that may change nothing must not delay the first mark.
+    const cacheKey = `${projectId}:${kind}${options.onlyIfSet ? ':refresh' : ''}`;
     const lastUpdate = markHasDataLastUpdate.get(cacheKey) ?? 0;
     const now = Date.now();
     if (now - lastUpdate < MARK_HAS_DATA_DEBOUNCE_MS) return;
@@ -496,11 +508,12 @@ export class ProjectsService {
 
     const column = DATA_AVAILABILITY_COLUMNS[kind];
     try {
-      await db
+      let update = db
         .updateTable('projects')
         .set({ [column]: new Date() } as Record<string, Date>)
-        .where('id', '=', projectId)
-        .execute();
+        .where('id', '=', projectId);
+      if (options.onlyIfSet) update = update.where(column, 'is not', null);
+      await update.execute();
     } catch (err) {
       // Roll back the debounce so a later call can retry.
       markHasDataLastUpdate.delete(cacheKey);

@@ -34,6 +34,9 @@ export * from './time-range.js';
 // Re-export metric alert rule types (1.8)
 export * from './metric-alert.js';
 
+// Re-export span alert rule types (1.9)
+export * from './span-alert.js';
+
 // Re-export schema types
 export type { LogInput, IngestRequest, AlertRuleInput } from '../schemas/index.js';
 export type { MetadataFilter, MetadataFilterInput, MetadataFilterOp } from '../schemas/metadata-filter.js';
@@ -89,7 +92,8 @@ export interface OrganizationInvitation {
   organizationId: string;
   email: string;
   role: OrgRole;
-  invitedBy: string;
+  /** null once the inviter deleted the account; the invitation stays valid. */
+  invitedBy: string | null;
   expiresAt: Date;
   acceptedAt?: Date;
   createdAt: Date;
@@ -99,8 +103,9 @@ export interface PendingInvitation {
   id: string;
   email: string;
   role: OrgRole;
-  invitedBy: string;
-  inviterName: string;
+  /** null once the inviter deleted the account; the invitation stays valid. */
+  invitedBy: string | null;
+  inviterName: string | null;
   expiresAt: Date;
   createdAt: Date;
 }
@@ -120,6 +125,8 @@ export interface Project {
   description?: string;
   slug: string;
   statusPageVisibility: StatusPageVisibility;
+  /** Percent of the traces stored at ingest, 0.1 to 100; servers before 1.9 leave it out. */
+  traceSampleRate?: number;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date | null;

@@ -1,0 +1,148 @@
+import { describe, it, expect } from 'vitest';
+import { buildSpanTree, type TraceSpanLike } from './trace-tree.js';
+
+type SpanRecord = TraceSpanLike & { trace_id: string };
+
+// Minimal SpanRecord factory
+function makeSpan(
+  overrides: Partial<SpanRecord> & { span_id: string; service_name: string }
+): SpanRecord {
+  return {
+    trace_id: 'trace-1',
+    parent_span_id: null,
+    operation_name: 'op',
+    start_time: new Date(1000).toISOString(),
+    end_time: new Date(2000).toISOString(),
+    duration_ms: 1000,
+    kind: 'INTERNAL',
+    status_code: 'OK',
+    ...overrides,
+  };
+}
+
+describe('buildSpanTree', () => {
+  it('builds a parent-child tree', () => {
+    const spans: SpanRecord[] = [
+      makeSpan({ span_id: 'root', service_name: 'svc-a', start_time: new Date(1000).toISOString() }),
+      makeSpan({ span_id: 'child1', parent_span_id: 'root', service_name: 'svc-b', start_time: new Date(1100).toISOString() }),
+      makeSpan({ span_id: 'child2', parent_span_id: 'root', service_name: 'svc-c', start_time: new Date(1200).toISOString() }),
+    ];
+    const tree = buildSpanTree(spans);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].span_id).toBe('root');
+    expect(tree[0].depth).toBe(0);
+    expect(tree[0].children).toHaveLength(2);
+    expect(tree[0].children[0].span_id).toBe('child1');
+    expect(tree[0].children[0].depth).toBe(1);
+    expect(tree[0].children[1].span_id).toBe('child2');
+    expect(tree[0].children[1].depth).toBe(1);
+  });
+
+  it('treats span with unknown parent_span_id as root (orphan-as-root)', () => {
+    const spans: SpanRecord[] = [
+      makeSpan({ span_id: 'orphan', parent_span_id: 'non-existent-parent', service_name: 'svc-a' }),
+    ];
+    const tree = buildSpanTree(spans);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].span_id).toBe('orphan');
+    expect(tree[0].depth).toBe(0);
+  });
+
+  it('sorts root spans by start time', () => {
+    const spans: SpanRecord[] = [
+      makeSpan({ span_id: 'b', service_name: 'svc', start_time: new Date(2000).toISOString() }),
+      makeSpan({ span_id: 'a', service_name: 'svc', start_time: new Date(1000).toISOString() }),
+    ];
+    const tree = buildSpanTree(spans);
+    expect(tree[0].span_id).toBe('a');
+    expect(tree[1].span_id).toBe('b');
+  });
+
+  it('sorts children by start time', () => {
+    const spans: SpanRecord[] = [
+      makeSpan({ span_id: 'root', service_name: 'svc', start_time: new Date(1000).toISOString() }),
+      makeSpan({ span_id: 'c2', parent_span_id: 'root', service_name: 'svc', start_time: new Date(1300).toISOString() }),
+      makeSpan({ span_id: 'c1', parent_span_id: 'root', service_name: 'svc', start_time: new Date(1100).toISOString() }),
+    ];
+    const tree = buildSpanTree(spans);
+    expect(tree[0].children[0].span_id).toBe('c1');
+    expect(tree[0].children[1].span_id).toBe('c2');
+  });
+
+  it('computes depth for nested spans', () => {
+    const spans: SpanRecord[] = [
+      makeSpan({ span_id: 'root', service_name: 'svc', start_time: new Date(1000).toISOString() }),
+      makeSpan({ span_id: 'child', parent_span_id: 'root', service_name: 'svc', start_time: new Date(1100).toISOString() }),
+      makeSpan({ span_id: 'grandchild', parent_span_id: 'child', service_name: 'svc', start_time: new Date(1200).toISOString() }),
+    ];
+    const tree = buildSpanTree(spans);
+    expect(tree[0].depth).toBe(0);
+    expect(tree[0].children[0].depth).toBe(1);
+    expect(tree[0].children[0].children[0].depth).toBe(2);
+  });
+});
+
+describe('buildSpanTree cyclic parents', () => {
+  it('turns a two span cycle into roots instead of looping', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'a', parent_span_id: 'b', service_name: 's' }),
+      makeSpan({ span_id: 'b', parent_span_id: 'a', service_name: 's' }),
+    ]);
+    expect(tree.map((n) => n.span_id).sort()).toEqual(['a', 'b']);
+    expect(tree.every((n) => n.children.length === 0 && n.depth === 0)).toBe(true);
+  });
+
+  it('turns a self parent into a root', () => {
+    const tree = buildSpanTree([makeSpan({ span_id: 'a', parent_span_id: 'a', service_name: 's' })]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].depth).toBe(0);
+  });
+
+  it('keeps a span hanging off a cycle as a child with the right depth', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'c', parent_span_id: 'a', service_name: 's' }),
+      makeSpan({ span_id: 'a', parent_span_id: 'b', service_name: 's' }),
+      makeSpan({ span_id: 'b', parent_span_id: 'a', service_name: 's' }),
+    ]);
+    const a = tree.find((n) => n.span_id === 'a')!;
+    expect(a.children.map((n) => n.span_id)).toEqual(['c']);
+    expect(a.children[0].depth).toBe(1);
+  });
+
+  it('sets depth correctly when a child is listed before its parent', () => {
+    const tree = buildSpanTree([
+      makeSpan({ span_id: 'g', parent_span_id: 'p', service_name: 's' }),
+      makeSpan({ span_id: 'p', parent_span_id: 'r', service_name: 's' }),
+      makeSpan({ span_id: 'r', service_name: 's' }),
+    ]);
+    expect(tree[0].children[0].children[0].depth).toBe(2);
+  });
+});
+
+describe('buildSpanTree on large traces', () => {
+  it('builds a chain of 10,000 nested spans quickly and without overflowing the stack', () => {
+    const n = 10_000;
+    const spans = Array.from({ length: n }, (_, i) =>
+      makeSpan({ span_id: `s${i}`, parent_span_id: i === 0 ? null : `s${i - 1}`, service_name: 'svc', start_time: new Date(1000 + i).toISOString() })
+    );
+    spans.reverse(); // children listed before their parents
+    const t0 = performance.now();
+    const tree = buildSpanTree(spans);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(tree).toHaveLength(1);
+    let node = tree[0];
+    while (node.children.length > 0) node = node.children[0];
+    expect(node.span_id).toBe(`s${n - 1}`);
+    expect(node.depth).toBe(n - 1);
+  });
+
+  it('still breaks a cycle at the end of a long chain', () => {
+    const n = 5_000;
+    const spans = Array.from({ length: n }, (_, i) =>
+      makeSpan({ span_id: `s${i}`, parent_span_id: `s${(i + n - 1) % n}`, service_name: 'svc' })
+    );
+    const tree = buildSpanTree(spans);
+    expect(tree).toHaveLength(n);
+    expect(tree.every((t) => t.children.length === 0)).toBe(true);
+  });
+});

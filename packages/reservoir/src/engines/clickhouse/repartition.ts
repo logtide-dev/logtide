@@ -42,11 +42,19 @@ export interface RepartitionSpec {
   ddl: (name: string) => string;
   /** Row key of the delta anti-join, e.g. 'id' or '(trace_id, span_id)'. */
   key: string;
+  /**
+   * Idempotent statements (ADD COLUMN IF NOT EXISTS ...) that bring a table of
+   * an older layout up to `ddl`. Run on a new table left by an interrupted move
+   * of an older version, whose structure must match the stage table for
+   * REPLACE PARTITION.
+   */
+  upgrade?: (name: string) => string[];
 }
 
 export interface RepartitionRunner {
-  command(query: string, params?: Record<string, unknown>): Promise<void>;
-  rows<T>(query: string, params?: Record<string, unknown>): Promise<T[]>;
+  /** `signal` ends the wait, not what the server already does. */
+  command(query: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<void>;
+  rows<T>(query: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T[]>;
 }
 
 export interface RepartitionOptions {
@@ -204,6 +212,9 @@ export async function ensureDailyPartitions(
           return false;
         }
         await run.command(spec.ddl(newTable(table)));
+      } else {
+        // Left by an interrupted move, maybe of an older version with fewer columns.
+        for (const statement of spec.upgrade?.(newTable(table)) ?? []) await run.command(statement);
       }
       await run.command(`CREATE TABLE IF NOT EXISTS ${doneTable(table)} (day UInt32) ENGINE = MergeTree ORDER BY day`);
       const done = new Set(

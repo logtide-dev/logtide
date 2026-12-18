@@ -146,6 +146,10 @@ async function seedSpans(projectId: string, organizationId: string, totalSpans: 
     console.log(`  ✓ ${inserted.toLocaleString()}/${totalSpans.toLocaleString()} spans (${batchTime.toFixed(1)}s)`);
   }
 
+  // Written past the storage engine, which would have noted the hours they fall
+  // in: have every hour of the span totals built again.
+  await sql`DELETE FROM span_totals_hours`.execute(db);
+
   const totalTime = (Date.now() - startTime) / 1000;
   console.log(`Spans seeded in ${totalTime.toFixed(1)}s`);
 }

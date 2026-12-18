@@ -19,15 +19,29 @@ import {
   FACETS_SCAN_LIMIT,
   LATENCY_HISTOGRAM_BOUNDS_MS,
   OPERATION_STATS_DEFAULT_LIMIT,
+  SPAN_ATTRIBUTE_KEYS_MAX,
+  SPAN_ATTRIBUTE_KEYS_SAMPLE,
+  SPAN_AGGREGATE_DEFAULT_LIMIT,
+  SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
+  SPAN_CONVERSATION_TURNS_MAX_LIMIT,
+  SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+
+  TRACE_FACETS_DEFAULT_LIMIT,
 } from '../core/constants.js';
+import { callTokens, conversationIdOf, isModelCall } from '../core/conversation.js';
+import { traceFacetScopes } from '../core/normalize.js';
 import {
   buildFacet,
+  attachSpanSeries,
+  buildServiceDependencies,
   compareByteOrder,
+  compareSpanGroupValues,
   countMetadataKeys,
   decodeSessionCursor,
   encodeSessionCursor,
   latencyBucketIndex,
   zeroFillHistogram,
+  parentRange,
 } from '../core/aggregation-helpers.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import { mergeTraceSummary } from '../core/trace-merge.js';
@@ -37,6 +51,8 @@ import {
   type MetricAttrFilter,
   type MetricAttrRef,
   type MetricSourcesParams,
+  type MetricSourceSeriesParams,
+  type MetricSourceSeriesResult,
   type MetricSourcesResult,
   type CountParams,
   type CountResult,
@@ -84,7 +100,27 @@ import {
   type OperationStatsParams,
   type QueryParams,
   type QueryResult,
+  type ServiceDependencyResult,
+  type ServiceHealthStat,
   type SessionSummary,
+  type SpanConversation,
+  type SpanConversationsParams,
+  type SpanConversationsResult,
+  type SpanConversationTurn,
+  type SpanConversationTurnsParams,
+  type SpanConversationTurnsResult,
+  type SpanAggregateGroup,
+  type SpanAggregateParams,
+  type SpanAggregateResult,
+  type SpanAggregateSeriesPoint,
+  type SpanHeatmap,
+  type SpanHeatmapCell,
+  type SpanHeatmapParams,
+  type SpanAttributeKey,
+  type SpanAttributeKeysParams,
+  type SpanDurationRank,
+  type SpanDurationRankParams,
+  type SpanGroupDimension,
   type SpanKind,
   type SpanQueryParams,
   type SpanQueryResult,
@@ -93,9 +129,19 @@ import {
   type SpanTimeseriesParams,
   type StoredLogRecord,
   type TextQuery,
+  type TraceFacetParams,
+  type TraceFacetValue,
+  type TraceFacets,
+  type TraceVolumeBucket,
+  type TraceStatsParams,
+  type TraceStatsResult,
+  type TraceVolumeParams,
   type TraceQueryParams,
   type TraceQueryResult,
+  type TraceQueryResultWithoutTotal,
   type TraceRecord,
+  DeleteResult,
+  DeleteSpansByTimeRangeParams,
 } from '../core/types.js';
 
 const NAME = 'ReferenceEngine';
@@ -107,6 +153,24 @@ function inRange(t: number, p: { from: Date; to: Date; fromExclusive?: boolean; 
   const from = p.from.getTime();
   const to = p.to.getTime();
   return (p.fromExclusive ? t > from : t >= from) && (p.toExclusive ? t < to : t <= to);
+}
+
+/** Root service of a trace summary, or its own service while the root is unknown. */
+function rootServiceOf(t: TraceRecord): string {
+  return t.rootServiceName ? t.rootServiceName : t.serviceName;
+}
+
+/** Non-empty values counted, count desc then byte order, cut to `limit`. */
+function topFacetValues(values: (string | undefined)[], limit: number): TraceFacetValue[] {
+  const counts = new Map<string, number>();
+  for (const value of values) {
+    if (value === undefined || value === '') continue;
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || compareByteOrder(a.value, b.value))
+    .slice(0, limit);
 }
 
 function toClause(f: MetadataFilter): FieldClause {
@@ -159,6 +223,22 @@ function spanFiltersMatch(span: SpanRecord, filters: MetadataFilter[] | undefine
     }
   }
   return filtersMatch(span.attributes, attributes) && filtersMatch(span.resourceAttributes, resource);
+}
+
+/** A span's value for one group-by dimension: the field, or the attribute's scalar text; null when it has none. */
+function spanGroupValue(span: SpanRecord, dim: SpanGroupDimension): string | null {
+  if ('field' in dim) {
+    switch (dim.field) {
+      case 'service': return span.serviceName;
+      case 'operation': return span.operationName;
+      case 'kind': return span.kind ?? null;
+      case 'status': return span.statusCode ?? 'UNSET';
+    }
+  }
+  const key = dim.attribute;
+  const resource = key.startsWith(RESOURCE_PREFIX) && key.length > RESOURCE_PREFIX.length;
+  const source = resource ? span.resourceAttributes : span.attributes;
+  return metadataValueText(resolveMetadataPath(source, resource ? key.slice(RESOURCE_PREFIX.length) : key)) ?? null;
 }
 
 function hostnameOf(log: LogRecord): string | undefined {
@@ -393,12 +473,58 @@ function page<T>(rows: T[], limit: number | undefined, offset: number | undefine
   return { rows: slice, total: rows.length, hasMore: o + slice.length < rows.length, limit: l, offset: o };
 }
 
+/** Counts, errors and summed duration of spans by their sample weight (1 when absent). */
+function weighSpans(spans: SpanRecord[]): { count: number; errorCount: number; sumMs: number; estimated: boolean } {
+  const out = { count: 0, errorCount: 0, sumMs: 0, estimated: false };
+  for (const s of spans) {
+    const weight = s.sampleWeight ?? 1;
+    out.count += weight;
+    out.sumMs += weight * s.durationMs;
+    if (s.statusCode === 'ERROR') out.errorCount += weight;
+    if (weight > 1) out.estimated = true;
+  }
+  return out;
+}
+
+/** Spans ordered by `time`, then trace id in byte order. */
+const spanOrder = (a: SpanRecord, b: SpanRecord): number =>
+  a.time.getTime() - b.time.getTime() || compareByteOrder(a.traceId, b.traceId);
+
+/** Model calls, their tokens and the error spans of the spans of a conversation. */
+function conversationTotals(spans: SpanRecord[]): { calls: number; inputTokens: number; outputTokens: number; errors: number } {
+  const out = { calls: 0, inputTokens: 0, outputTokens: 0, errors: 0 };
+  for (const s of spans) {
+    if (s.statusCode === 'ERROR') out.errors += 1;
+    if (!isModelCall(s.attributes)) continue;
+    out.calls += 1;
+    out.inputTokens += callTokens(s.attributes, 'input');
+    out.outputTokens += callTokens(s.attributes, 'output');
+  }
+  return out;
+}
+
 export class ReferenceEngine {
   private logs: StoredLogRecord[] = [];
   private spans: SpanRecord[] = [];
   private metrics: StoredMetricRecord[] = [];
   private traces = new Map<string, TraceRecord>();
   private nextId = 1;
+  private rankShift = 0;
+
+  /**
+   * The same engine over the same spans whose percentiles are read some ranks
+   * below (-1) or above (1) the exact one: the two ends between which an
+   * approximate percentile may lie.
+   */
+  shifted(direction: -1 | 1): ReferenceEngine {
+    return Object.assign(Object.create(this) as ReferenceEngine, { rankShift: direction });
+  }
+
+  private percentile(sorted: number[], fraction: number): number {
+    if (this.rankShift === 0 || sorted.length < 2) return percentileCont(sorted, fraction);
+    const shift = (this.rankShift * (1.5 + sorted.length / 100)) / (sorted.length - 1);
+    return percentileCont(sorted, Math.min(1, Math.max(0, fraction + shift)));
+  }
 
   async connect(): Promise<void> {}
 
@@ -615,7 +741,7 @@ export class ReferenceEngine {
   // --------------------------------------------------------------------------
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    for (const span of spans) this.spans.push(structuredClone(span));
+    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1 });
     return { ingested: spans.length, failed: 0, durationMs: 0 };
   }
 
@@ -636,8 +762,19 @@ export class ReferenceEngine {
     return trace ? structuredClone(trace) : null;
   }
 
-  async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
-    if ('operation' in params) throw new Error('querySpans: the client maps operation to operationName before the engine');
+  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
+    const rows = this.spans.filter((s) => s.traceId === traceId && s.projectId === projectId);
+    rows.sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || compareByteOrder(a.spanId, b.spanId));
+    return structuredClone(opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows);
+  }
+
+  /**
+   * The spans matching every span filter (sort and paging aside), shared by
+   * querySpans and the span analytics methods: `time` in range, project,
+   * organization, trace, service, operation, kind, status, inclusive
+   * duration bounds and attribute filters.
+   */
+  private matchSpans(params: SpanQueryParams): SpanRecord[] {
     const projects = asList(params.projectId);
     const orgs = asList(params.organizationId);
     const traces = asList(params.traceId);
@@ -645,7 +782,7 @@ export class ReferenceEngine {
     const operations = asList(params.operationName);
     const kinds = asList(params.kind);
     const statuses = asList(params.statusCode);
-    const rows = this.spans.filter((s) =>
+    return this.spans.filter((s) =>
       (!projects || projects.includes(s.projectId))
       && (!orgs || (s.organizationId !== undefined && orgs.includes(s.organizationId)))
       && inRange(s.time.getTime(), params)
@@ -653,28 +790,264 @@ export class ReferenceEngine {
       && (!services || services.includes(s.serviceName))
       && (!operations || operations.includes(s.operationName))
       && (!kinds || (s.kind !== undefined && kinds.includes(s.kind)))
-      && (!statuses || (s.statusCode !== undefined && statuses.includes(s.statusCode)))
+      && (!statuses || statuses.includes(s.statusCode ?? 'UNSET'))
+      && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
+      && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
       && spanFiltersMatch(s, params.attributeFilters));
+  }
+
+  /**
+   * Groups the matching spans by their dimension values (attribute text or
+   * null), exact percentiles, ordered by the measure descending then the
+   * values in byte order with null last; totalGroups capped.
+   */
+  async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    const groupBy = params.groupBy ?? [];
+    const orderBy = params.orderBy ?? 'count';
+    const groups = new Map<string, { values: Array<string | null>; spans: SpanRecord[] }>();
+    for (const span of this.matchSpans(params)) {
+      const values = groupBy.map((dim) => spanGroupValue(span, dim));
+      const key = JSON.stringify(values);
+      let group = groups.get(key);
+      if (!group) {
+        group = { values, spans: [] };
+        groups.set(key, group);
+      }
+      group.spans.push(span);
+    }
+    const only = params.onlyGroups && new Set(params.onlyGroups.map((values) => JSON.stringify(values)));
+    const kept = [...groups].filter(([key, g]) => (!only || only.has(key)) && g.spans.length >= (params.minStored ?? 1));
+    const rows: SpanAggregateGroup[] = kept.map(([, g]) => {
+      const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
+      return {
+        values: g.values,
+        count,
+        errorCount,
+        stored: g.spans.length,
+        estimated,
+        avgMs: sumMs / count,
+        p50Ms: this.percentile(sorted, 0.5),
+        p95Ms: this.percentile(sorted, 0.95),
+        p99Ms: this.percentile(sorted, 0.99),
+        sumMs,
+      };
+    });
+    const measure = (g: SpanAggregateGroup): number =>
+      orderBy === 'errorRate' ? g.errorCount / g.count : g[orderBy];
+    const direction = params.orderDirection === 'asc' ? -1 : 1;
+    rows.sort((a, b) => direction * (measure(b) - measure(a)) || compareSpanGroupValues(a.values, b.values));
+    const top = rows.slice(0, params.limit ?? SPAN_AGGREGATE_DEFAULT_LIMIT);
+    return {
+      groups: params.bucketSeconds === undefined ? top : attachSpanSeries(top, this.spanSeriesPoints(params, groupBy, params.bucketSeconds)),
+      totalGroups: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+      percentiles: 'exact',
+      estimated: top.some((g) => g.estimated),
+    };
+  }
+
+  /** The spans of a conversation read, by conversation id: project, `time` range and services as in the engines. */
+  private conversationSpans(
+    params: { projectId: string; from: Date; to: Date; service?: string[] },
+  ): Array<{ id: string; span: SpanRecord }> {
+    const out: Array<{ id: string; span: SpanRecord }> = [];
+    for (const span of this.spans) {
+      if (span.projectId !== params.projectId || !inRange(span.time.getTime(), params)) continue;
+      if (params.service && !params.service.includes(span.serviceName)) continue;
+      const id = conversationIdOf(span.attributes);
+      if (id !== null) out.push({ id, span });
+    }
+    return out;
+  }
+
+  async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    const sortBy = params.sortBy ?? 'lastAt';
+    const needle = params.search?.toLowerCase();
+    const groups = new Map<string, SpanRecord[]>();
+    for (const { id, span } of this.conversationSpans({ ...params, service: asList(params.service) })) {
+      if (needle && !id.toLowerCase().includes(needle)) continue;
+      const list = groups.get(id);
+      if (list) list.push(span);
+      else groups.set(id, [span]);
+    }
+    const rows: SpanConversation[] = [...groups].map(([id, spans]) => {
+      const first = spans.reduce((a, b) => (spanOrder(b, a) < 0 ? b : a));
+      return {
+        id,
+        turns: new Set(spans.map((s) => s.traceId)).size,
+        ...conversationTotals(spans),
+        firstAt: new Date(first.time.getTime()),
+        lastAt: new Date(Math.max(...spans.map((s) => s.time.getTime()))),
+        firstTraceId: first.traceId,
+        sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+      };
+    });
+    const measure = (c: SpanConversation): number =>
+      sortBy === 'lastAt' ? c.lastAt.getTime() : sortBy === 'tokens' ? c.inputTokens + c.outputTokens : c[sortBy];
+    const direction = params.sortOrder === 'asc' ? 1 : -1;
+    rows.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
+    const offset = params.offset ?? 0;
+    return {
+      conversations: rows.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
+      total: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+    };
+  }
+
+  async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    const byTrace = new Map<string, SpanRecord[]>();
+    for (const { id, span } of this.conversationSpans(params)) {
+      if (id !== params.conversationId) continue;
+      const list = byTrace.get(span.traceId);
+      if (list) list.push(span);
+      else byTrace.set(span.traceId, [span]);
+    }
+    const turns: SpanConversationTurn[] = [...byTrace].map(([traceId, spans]) => {
+      const { calls, inputTokens, outputTokens, errors } = conversationTotals(spans);
+      return {
+        traceId,
+        startedAt: new Date(Math.min(...spans.map((s) => s.time.getTime()))),
+        calls,
+        inputTokens,
+        outputTokens,
+        errors,
+        sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+      };
+    });
+    turns.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime() || compareByteOrder(a.traceId, b.traceId));
+    const spans = [...byTrace.values()].flat();
+    return {
+      turns: turns.slice(-(params.limit ?? SPAN_CONVERSATION_TURNS_MAX_LIMIT)),
+      total: turns.length,
+      summary: spans.length === 0
+        ? null
+        : {
+            turns: turns.length,
+            ...conversationTotals(spans),
+            firstAt: new Date(Math.min(...spans.map((s) => s.time.getTime()))),
+            lastAt: new Date(Math.max(...spans.map((s) => s.time.getTime()))),
+            sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
+          },
+    };
+  }
+
+  /** Cells per (epoch multiple of `bucketSeconds` the span `time` falls in, upper-inclusive latency bucket). */
+  async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    const size = params.bucketSeconds * 1000;
+    const cells = new Map<string, SpanHeatmapCell>();
+    const spans = this.matchSpans(params);
+    for (const span of spans) {
+      const time = Math.floor(span.time.getTime() / size) * size;
+      const bucket = latencyBucketIndex(span.durationMs);
+      const key = `${time}|${bucket}`;
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { time: new Date(time), bucket, count: 0, errorCount: 0 };
+        cells.set(key, cell);
+      }
+      const weight = span.sampleWeight ?? 1;
+      cell.count += weight;
+      if (span.statusCode === 'ERROR') cell.errorCount += weight;
+    }
+    return {
+      bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
+      cells: [...cells.values()].sort((a, b) => a.time.getTime() - b.time.getTime() || a.bucket - b.bucket),
+      estimated: weighSpans(spans).estimated,
+    };
+  }
+
+  async getSpanDurationRank({ durationMs, ...scope }: SpanDurationRankParams): Promise<SpanDurationRank> {
+    const spans = this.matchSpans(scope);
+    return {
+      below: spans.filter((s) => s.durationMs < durationMs).length,
+      equal: spans.filter((s) => s.durationMs === durationMs).length,
+      total: spans.length,
+    };
+  }
+
+  /** Keys of the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching spans, counted like log metadata keys per source. */
+  async getSpanAttributeKeys({ limit, ...scope }: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    const sample = this.matchSpans(scope)
+      .sort((a, b) => b.time.getTime() - a.time.getTime())
+      .slice(0, SPAN_ATTRIBUTE_KEYS_SAMPLE);
+    const count = (source: SpanAttributeKey['source'], docs: (Record<string, unknown> | undefined)[]): SpanAttributeKey[] =>
+      countMetadataKeys(docs).map(({ key, occurrences }) => ({ key, source, count: occurrences }));
+    // The sort is stable: equal counts and keys keep `span` before `resource`.
+    return [...count('span', sample.map((s) => s.attributes)), ...count('resource', sample.map((s) => s.resourceAttributes))]
+      .sort((a, b) => b.count - a.count || compareByteOrder(a.key, b.key))
+      .slice(0, limit ?? SPAN_ATTRIBUTE_KEYS_MAX);
+  }
+
+  /** One point per (group values, epoch multiple of `bucketSeconds` the span `time` falls in). */
+  private spanSeriesPoints(
+    params: SpanQueryParams,
+    groupBy: SpanGroupDimension[],
+    bucketSeconds: number,
+  ): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
+    const size = bucketSeconds * 1000;
+    const cells = new Map<string, { values: Array<string | null>; time: number; spans: SpanRecord[] }>();
+    for (const span of this.matchSpans(params)) {
+      const values = groupBy.map((dim) => spanGroupValue(span, dim));
+      const time = Math.floor(span.time.getTime() / size) * size;
+      const key = JSON.stringify([values, time]);
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { values, time, spans: [] };
+        cells.set(key, cell);
+      }
+      cell.spans.push(span);
+    }
+    return [...cells.values()].map((c) => {
+      const sorted = c.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs } = weighSpans(c.spans);
+      return {
+        values: c.values,
+        point: {
+          time: new Date(c.time),
+          count,
+          errorCount,
+          stored: c.spans.length,
+          avgMs: sumMs / count,
+          p50Ms: this.percentile(sorted, 0.5),
+          p95Ms: this.percentile(sorted, 0.95),
+          p99Ms: this.percentile(sorted, 0.99),
+        },
+      };
+    });
+  }
+
+  async querySpans(params: SpanQueryParams): Promise<SpanQueryResult> {
+    if ('operation' in params) throw new Error('querySpans: the client maps operation to operationName before the engine');
+    const rows = this.matchSpans(params);
     const key = SPAN_SORT_KEYS[params.sortBy ?? 'start_time'] ?? SPAN_SORT_KEYS.start_time;
     const dir = params.sortOrder === 'desc' ? -1 : 1;
     rows.sort((a, b) => dir * compareValues(key(a), key(b)) || compareByteOrder(a.spanId, b.spanId));
     const { rows: spans, ...rest } = page(rows, params.limit, params.offset);
-    return { spans: structuredClone(spans), ...rest };
+    const out = structuredClone(spans);
+    if (params.omitEventsAndLinks) for (const s of out) { delete s.events; delete s.links; }
+    return { spans: out, ...rest };
   }
 
-  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult> {
+  /**
+   * The traces matching every trace filter (sort and paging aside), shared
+   * by queryTraces and getTraceFacets. The root service is the summary's
+   * root service, or the trace's own service while the root is unknown.
+   */
+  private matchTraces(params: TraceQueryParams): TraceRecord[] {
     const projects = asList(params.projectId);
     const orgs = asList(params.organizationId);
     const services = asList(params.serviceName);
+    const rootServices = asList(params.rootServiceName);
     const from = params.from.getTime();
     const to = params.to.getTime();
     const needsSpan = params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
-    const rows = [...this.traces.values()].filter((t) => {
+    return [...this.traces.values()].filter((t) => {
       const start = t.startTime.getTime();
       if (projects && !projects.includes(t.projectId)) return false;
       if (orgs && (t.organizationId === undefined || !orgs.includes(t.organizationId))) return false;
       if (start < from || start > to) return false;
       if (services && !services.includes(t.serviceName)) return false;
+      if (rootServices && !rootServices.includes(rootServiceOf(t))) return false;
+      if (params.operationExact !== undefined && t.rootOperationName !== params.operationExact) return false;
       if (params.error !== undefined && t.error !== params.error) return false;
       if (params.minDurationMs !== undefined && t.durationMs < params.minDurationMs) return false;
       if (params.maxDurationMs !== undefined && t.durationMs > params.maxDurationMs) return false;
@@ -688,23 +1061,70 @@ export class ReferenceEngine {
         && (params.operation === undefined || s.operationName === params.operation)
         && spanFiltersMatch(s, params.attributeFilters));
     });
+  }
+
+  async queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> {
+    const rows = this.matchTraces(params);
     const key = params.sortBy === 'duration' ? (t: TraceRecord) => t.durationMs : (t: TraceRecord) => t.startTime.getTime();
     const dir = params.sortOrder === 'asc' ? 1 : -1;
     rows.sort((a, b) => dir * (key(a) - key(b)) || compareByteOrder(a.traceId, b.traceId));
-    const { rows: traces, ...rest } = page(rows, params.limit, params.offset);
-    return { traces: structuredClone(traces), ...rest };
+    const { rows: traces, total, ...rest } = page(rows, params.limit, params.offset);
+    return { traces: structuredClone(traces), ...(params.skipTotal ? {} : { total }), ...rest };
+  }
+
+  async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
+    const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
+    const scopes = traceFacetScopes(params);
+    const status = { error: 0, ok: 0 };
+    for (const t of this.matchTraces(scopes.status)) {
+      if (t.error) status.error++;
+      else status.ok++;
+    }
+    return {
+      status,
+      services: topFacetValues(this.matchTraces(scopes.services).map(rootServiceOf), limit),
+      operations: topFacetValues(this.matchTraces(scopes.operations).map((t) => t.rootOperationName), limit),
+    };
+  }
+
+  async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
+    const traces = this.matchTraces(params);
+    const total = traces.length;
+    return {
+      total,
+      errorCount: traces.filter((t) => t.error).length,
+      spanCount: traces.reduce((sum, t) => sum + t.spanCount, 0),
+      avgDurationMs: total > 0 ? traces.reduce((sum, t) => sum + t.durationMs, 0) / total : 0,
+      maxDurationMs: traces.reduce((max, t) => Math.max(max, t.durationMs), 0),
+    };
+  }
+
+  /** Matching traces per epoch multiple of `bucketSeconds` (`Math.floor`), non-empty buckets ascending. */
+  async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    const size = params.bucketSeconds * 1000;
+    const buckets = new Map<number, { total: number; errors: number }>();
+    for (const t of this.matchTraces(params)) {
+      const start = Math.floor(t.startTime.getTime() / size) * size;
+      const entry = buckets.get(start) ?? { total: 0, errors: 0 };
+      entry.total++;
+      if (t.error) entry.errors++;
+      buckets.set(start, entry);
+    }
+    return [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([time, v]) => ({ time: new Date(time), ...v }));
   }
 
   /**
    * Entry spans of the project (and service) in range: kinds in `kinds`
    * (default DEFAULT_OPERATION_KINDS); with `kinds` omitted and no such span
-   * in that scope, the root spans of the same scope (plan D6).
+   * in that scope, the root spans of the same scope (plan D6). `kinds: 'all'`
+   * keeps every span of the scope, kindless ones included, with no fallback.
    */
-  private entrySpans(params: { projectId: string; service?: string; from: Date; to: Date; kinds?: SpanKind[] }): SpanRecord[] {
+  private entrySpans(params: { projectId: string; service?: string; from: Date; to: Date; kinds?: SpanKind[] | 'all' }): SpanRecord[] {
     const scope = this.spans.filter((s) =>
       s.projectId === params.projectId
       && (params.service === undefined || s.serviceName === params.service)
       && inRange(s.time.getTime(), params));
+    if (params.kinds === 'all') return scope;
     const kinds: readonly SpanKind[] = params.kinds ?? DEFAULT_OPERATION_KINDS;
     const entries = scope.filter((s) => s.kind !== undefined && kinds.includes(s.kind));
     if (entries.length > 0 || params.kinds !== undefined) return entries;
@@ -712,28 +1132,30 @@ export class ReferenceEngine {
   }
 
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
-    const groups = new Map<string, { service: string; operation: string; durations: number[]; errorCount: number }>();
+    const groups = new Map<string, { service: string; operation: string; spans: SpanRecord[] }>();
     for (const span of this.entrySpans(params)) {
+      if (params.operationExact !== undefined && span.operationName !== params.operationExact) continue;
       const key = JSON.stringify([span.serviceName, span.operationName]);
       let group = groups.get(key);
       if (!group) {
-        group = { service: span.serviceName, operation: span.operationName, durations: [], errorCount: 0 };
+        group = { service: span.serviceName, operation: span.operationName, spans: [] };
         groups.set(key, group);
       }
-      group.durations.push(span.durationMs);
-      if (span.statusCode === 'ERROR') group.errorCount++;
+      group.spans.push(span);
     }
     const rows: OperationStat[] = [...groups.values()].map((g) => {
-      const sorted = [...g.durations].sort((a, b) => a - b);
+      const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+      const { count, errorCount, sumMs, estimated } = weighSpans(g.spans);
       return {
         service: g.service,
         operation: g.operation,
-        count: sorted.length,
-        errorCount: g.errorCount,
-        avgMs: sorted.reduce((sum, d) => sum + d, 0) / sorted.length,
-        p50Ms: percentileCont(sorted, 0.5),
-        p95Ms: percentileCont(sorted, 0.95),
-        p99Ms: percentileCont(sorted, 0.99),
+        count,
+        errorCount,
+        avgMs: sumMs / count,
+        p50Ms: this.percentile(sorted, 0.5),
+        p95Ms: this.percentile(sorted, 0.95),
+        p99Ms: this.percentile(sorted, 0.99),
+        ...(estimated ? { estimated } : {}),
       };
     });
     rows.sort((a, b) => b.count - a.count || compareByteOrder(a.service, b.service) || compareByteOrder(a.operation, b.operation));
@@ -759,7 +1181,7 @@ export class ReferenceEngine {
       return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours());
     };
     const byService = params.groupByService === true;
-    const groups = new Map<string, { time: number; service?: string; durations: number[]; errors: number }>();
+    const groups = new Map<string, { time: number; service?: string; spans: SpanRecord[] }>();
     for (const s of this.spans) {
       const start = s.startTime.getTime();
       if (!params.projectIds.includes(s.projectId)) continue;
@@ -769,25 +1191,80 @@ export class ReferenceEngine {
       if (!spanFiltersMatch(s, params.attributeFilters)) continue;
       const time = bucketStart(start);
       const key = byService ? JSON.stringify([time, s.serviceName]) : String(time);
-      const group = groups.get(key) ?? { time, ...(byService ? { service: s.serviceName } : {}), durations: [], errors: 0 };
-      group.durations.push(s.durationMs);
-      if (s.statusCode === 'ERROR') group.errors++;
+      const group = groups.get(key) ?? { time, ...(byService ? { service: s.serviceName } : {}), spans: [] };
+      group.spans.push(s);
       groups.set(key, group);
     }
     return [...groups.values()]
       .sort((a, b) => a.time - b.time || compareByteOrder(a.service ?? '', b.service ?? ''))
       .map((g) => {
-        const sorted = [...g.durations].sort((a, b) => a - b);
+        const sorted = g.spans.map((s) => s.durationMs).sort((a, b) => a - b);
+        const { count, errorCount, estimated } = weighSpans(g.spans);
         return {
           time: new Date(g.time),
           ...(g.service !== undefined ? { serviceName: g.service } : {}),
-          spanCount: sorted.length,
-          errorCount: g.errors,
-          p50: percentileCont(sorted, 0.5),
-          p95: percentileCont(sorted, 0.95),
-          p99: percentileCont(sorted, 0.99),
+          spanCount: count,
+          errorCount,
+          p50: this.percentile(sorted, 0.5),
+          p95: this.percentile(sorted, 0.95),
+          p99: this.percentile(sorted, 0.99),
+          ...(estimated ? { estimated } : {}),
         };
       });
+  }
+
+  async refreshSpanTotals(): Promise<boolean> {
+    return true;
+  }
+
+  async deleteSpansByTimeRange(params: DeleteSpansByTimeRangeParams): Promise<DeleteResult> {
+    const projects = [params.projectId].flat();
+    const services = params.serviceName === undefined ? null : [params.serviceName].flat();
+    const before = this.spans.length;
+    this.spans = this.spans.filter(
+      (s) => !(projects.includes(s.projectId) && (!params.from || s.time >= params.from) && s.time <= params.to && (!services || services.includes(s.serviceName))),
+    );
+    return { deleted: before - this.spans.length };
+  }
+
+  /** Spans of the project starting inside `[from, to]` (each end optional). */
+  private spansStarted(projectId: string, from?: Date, to?: Date): SpanRecord[] {
+    return this.spans.filter((s) => s.projectId === projectId && (!from || s.startTime >= from) && (!to || s.startTime <= to));
+  }
+
+  async getServiceHealthStats(projectId: string, from?: Date, to?: Date): Promise<ServiceHealthStat[]> {
+    const services = new Map<string, SpanRecord[]>();
+    for (const s of this.spansStarted(projectId, from, to)) services.set(s.serviceName, [...(services.get(s.serviceName) ?? []), s]);
+    return [...services].map(([serviceName, spans]) => {
+      const { count, errorCount, sumMs, estimated } = weighSpans(spans);
+      return {
+        serviceName,
+        totalCalls: count,
+        totalErrors: errorCount,
+        avgLatencyMs: sumMs / count,
+        p95LatencyMs: this.percentile(spans.map((s) => s.durationMs).sort((a, b) => a - b), 0.95),
+        ...(estimated ? { estimated } : {}),
+      };
+    });
+  }
+
+  /** Calls between services: a span and its parent of another service (started around the range), in the same trace and project, by the weight of the called span. */
+  async getServiceDependencies(projectId: string, from?: Date, to?: Date): Promise<ServiceDependencyResult> {
+    const around = parentRange(from, to);
+    const parents = this.spansStarted(projectId, around.from, around.to);
+    const calls = new Map<string, { source: string; target: string; spans: SpanRecord[] }>();
+    for (const child of this.spansStarted(projectId, from, to)) {
+      const parent = parents.find((s) => s.traceId === child.traceId && s.spanId === child.parentSpanId);
+      if (!parent || parent.serviceName === child.serviceName) continue;
+      const key = JSON.stringify([parent.serviceName, child.serviceName]);
+      const call = calls.get(key) ?? { source: parent.serviceName, target: child.serviceName, spans: [] };
+      call.spans.push(child);
+      calls.set(key, call);
+    }
+    return buildServiceDependencies([...calls.values()].map(({ source, target, spans }) => {
+      const { count, estimated } = weighSpans(spans);
+      return { source, target, callCount: count, estimated };
+    }));
   }
 
   // --------------------------------------------------------------------------
@@ -948,13 +1425,28 @@ export class ReferenceEngine {
     return { sources: rows };
   }
 
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const groups = new Map<string, MetricSourceSeriesResult['series'][number]>();
+    for (const m of this.matchMetrics({ projectId: params.projectId, organizationId: params.organizationId, from: params.from, to: params.to })) {
+      const values = Object.fromEntries(params.keys.map((key) => [key, metricAttrText(m, { scope: 'resource', key }) ?? '']));
+      if (Object.values(values).every((v) => v === '')) continue;
+      const id = JSON.stringify([m.projectId, m.metricName, values]);
+      const g = groups.get(id);
+      if (!g) groups.set(id, { projectId: m.projectId, metricName: m.metricName, values, firstSeen: new Date(m.time), lastSeen: new Date(m.time) });
+      else {
+        if (m.time < g.firstSeen) g.firstSeen = new Date(m.time);
+        if (m.time > g.lastSeen) g.lastSeen = new Date(m.time);
+      }
+    }
+    return { series: [...groups.values()] };
+  }
+
   async getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     const counts = Array.from({ length: LATENCY_HISTOGRAM_BOUNDS_MS.length + 1 }, () => 0);
-    for (const span of this.entrySpans(params)) {
-      if (params.operation !== undefined && span.operationName !== params.operation) continue;
-      counts[latencyBucketIndex(span.durationMs)]++;
-    }
-    return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts };
+    const spans = this.entrySpans(params).filter((s) => params.operation === undefined || s.operationName === params.operation);
+    for (const span of spans) counts[latencyBucketIndex(span.durationMs)] += span.sampleWeight ?? 1;
+    const { estimated } = weighSpans(spans);
+    return { bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS], counts, ...(estimated ? { estimated } : {}) };
   }
 }
 

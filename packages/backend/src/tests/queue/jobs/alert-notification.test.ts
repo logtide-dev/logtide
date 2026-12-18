@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describeMetricTrigger } from '../../../lib/metric-alert-text.js';
 import { processAlertNotification, type AlertNotificationData } from '../../../queue/jobs/alert-notification.js';
 import { parseWebhookEvent } from '@logtide/shared';
 import { hooks } from '../../../hooks/index.js';
@@ -1120,6 +1121,143 @@ describe('Alert Notification Job', () => {
                     message: expect.stringContaining('(no data)'),
                     metric: { reason: 'no_data', value: 0.95 },
                 });
+            });
+        });
+
+        describe('span alert rules (1.9)', () => {
+            const ANALYZE = 'tab=analyze&project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&measure=p95&viz=table';
+            const LINK = `https://app.logtide.dev/dashboard/traces?${ANALYZE}`;
+            const span = {
+                query_id: 'p95Ms',
+                source: 'p95 duration',
+                condition: 'above' as const,
+                threshold: 500,
+                value: 650,
+                unit: 'ms',
+                window: '5m' as const,
+                for_evaluations: 2,
+                labels: { service: 'api' },
+                group_key: '["api"]',
+                span: {
+                    measure: 'p95Ms' as const,
+                    stored: 12,
+                    estimated: false,
+                    groups_capped: false,
+                    window_from: '2026-12-16T10:01:00.000Z',
+                    window_to: '2026-12-16T10:06:00.000Z',
+                    analyze_query: ANALYZE,
+                },
+            };
+            const pagerDuty = {
+                id: '00000000-0000-4000-8000-000000000012',
+                type: 'pagerduty',
+                name: 'On call',
+                enabled: true,
+                config: { routingKey: 'r'.repeat(32) },
+            };
+            const PD_URL = 'https://events.pagerduty.com/v2/enqueue';
+            const sentTo = (url: string) => enqueueMock.mock.calls.map((c) => c[0]).filter((c) => c.url === url);
+
+            it('SE10 names the kind and links the Analyze tab everywhere', async () => {
+                const { organization, project, user } = await createTestContext();
+                mockGetAlertRuleChannels.mockResolvedValueOnce([emailChannel, webhookChannel, pagerDuty]);
+                await processAlertNotification({
+                    data: firingJob(organization.id, project.id, { alert_type: 'span', metric: span, incident_id: INCIDENT_ID }),
+                });
+
+                const envelope = parseWebhookEvent(sentTo(WEBHOOK_URL)[0].payload);
+                expect(envelope.data).toMatchObject({
+                    alert_type: 'span',
+                    link: LINK,
+                    incident_id: INCIDENT_ID,
+                    metric: { span: { analyze_query: ANALYZE } },
+                });
+
+                const mail = sendMailMock.mock.calls[0][0];
+                expect(mail.subject).toBe('[Alert] Test Alert Rule (service=api) - p95 duration 650 ms above 500 ms');
+                expect(mail.text).toContain(LINK);
+                expect(mail.text).toContain('p95 duration is 650 ms over the last 5 minutes');
+                expect(mail.text + mail.html).not.toContain('averaged');
+
+                const [pd] = sentTo(PD_URL);
+                expect(pd.payload).toMatchObject({
+                    dedup_key: `alert:${RULE_ID}:["api"]`,
+                    client_url: LINK,
+                    payload: { custom_details: { alert_type: 'span' } },
+                });
+
+                const [inApp] = await notificationsOf(user.id);
+                expect(inApp.metadata).toMatchObject({ link: `/dashboard/traces?${ANALYZE}` });
+            });
+
+            it.each([
+                ['count', 'Span count', 'spans', true],
+                ['throughput', 'Throughput', 'spans/min', true],
+                ['errorRate', 'Error rate', '%', true],
+                ['avgMs', 'Average duration', 'ms', true],
+                // Percentiles are computed on the stored spans.
+                ['p95Ms', 'p95 duration', 'ms', false],
+            ])('an estimated %s says so in email, app, PagerDuty and chat', async (measure, source, unit, marked) => {
+                const { organization, project, user } = await createTestContext();
+                mockGetAlertRuleChannels.mockResolvedValueOnce([emailChannel, webhookChannel, pagerDuty]);
+                const metric = { ...span, query_id: measure, source, unit, value: 70, threshold: 50, span: { ...span.span, measure, estimated: true } };
+                await processAlertNotification({
+                    data: firingJob(organization.id, project.id, { alert_type: 'span', metric: metric as never }),
+                });
+                const mail = sendMailMock.mock.calls[0][0];
+                const [inApp] = await notificationsOf(user.id);
+                const chat = describeMetricTrigger(metric as never);
+                for (const text of [mail.subject, mail.text, mail.html, inApp.message, sentTo(PD_URL)[0].payload.payload.summary, chat]) {
+                    expect(text.includes('(estimated)')).toBe(marked);
+                }
+                expect(describeMetricTrigger({ ...metric, span: { ...metric.span, estimated: false } } as never)).not.toContain('estimated');
+            });
+
+            it('resolves with the span kind, the link and the same PagerDuty key', async () => {
+                const { organization, project } = await createTestContext();
+                mockGetAlertRuleChannels.mockResolvedValueOnce([webhookChannel, pagerDuty]);
+                await processAlertNotification({
+                    data: resolvedJob(organization.id, project.id, { alert_type: 'span', metric: { ...span, value: 100, reason: 'recovered' } }),
+                });
+                const envelope = parseWebhookEvent(sentTo(WEBHOOK_URL)[0].payload);
+                expect(envelope.data).toMatchObject({ alert_type: 'span', link: LINK, metric: { span: { stored: 12 } } });
+                expect(sentTo(PD_URL)[0].payload).toMatchObject({ event_action: 'resolve', dedup_key: `alert:${RULE_ID}:["api"]` });
+            });
+
+            it('long group keys keep distinct PagerDuty keys', async () => {
+                const { organization, project } = await createTestContext();
+                const keys: string[] = [];
+                for (const tail of ['a', 'b']) {
+                    enqueueMock.mockClear();
+                    mockGetAlertRuleChannels.mockResolvedValueOnce([pagerDuty]);
+                    await processAlertNotification({
+                        data: firingJob(organization.id, project.id, {
+                            alert_type: 'span',
+                            metric: { ...span, group_key: JSON.stringify(['x'.repeat(400) + tail]) },
+                        }),
+                    });
+                    keys.push(sentTo(PD_URL)[0].payload.dedup_key);
+                }
+                expect(new Set(keys).size).toBe(2);
+                expect(keys.every((k) => k.length <= 255 && k.startsWith(`alert:${RULE_ID}:`))).toBe(true);
+            });
+
+            it('group values are untrusted: one line, bounded, and HTML stays text', async () => {
+                const { organization, project, user } = await createTestContext();
+                mockGetAlertRuleChannels.mockResolvedValueOnce([emailChannel]);
+                const hostile = `<img src=x>\r\nBcc: a@b.c ${'y'.repeat(2000)}`;
+                await processAlertNotification({
+                    data: firingJob(organization.id, project.id, {
+                        alert_type: 'span',
+                        metric: { ...span, labels: { operation: hostile }, group_key: JSON.stringify([hostile]) },
+                    }),
+                });
+                const mail = sendMailMock.mock.calls[0][0];
+                expect(mail.subject).not.toMatch(/[\r\n]/);
+                expect(mail.subject.length).toBeLessThan(400);
+                expect(mail.html).not.toContain('<img src=x>');
+                const [inApp] = await notificationsOf(user.id);
+                expect(inApp.title.length).toBeLessThanOrEqual(255);
             });
         });
 

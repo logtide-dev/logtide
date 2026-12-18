@@ -11,6 +11,43 @@ beforeEach(() => {
   copyToClipboard.mockResolvedValue(true);
 });
 
+describe('KeyValueTable compact', () => {
+  const data = { 'db.statement': 'INSERT INTO orders (a) VALUES (1)', 'server.address': 'pg-primary.internal' };
+
+  it('does not reserve a column for the actions and overlays them on the row', () => {
+    const { container } = render(KeyValueTable, { data, compact: true, onFilter: () => {}, onPin: () => {} });
+    for (const tr of container.querySelectorAll('tr')) expect(tr.querySelectorAll('td')).toHaveLength(2);
+    const actions = container.querySelector('tr [data-row-actions]') as HTMLElement;
+    expect(actions.className).toContain('absolute');
+    expect(actions.className).toContain('bg-card');
+    expect(actions.className).toContain('group-hover:opacity-100');
+    expect(actions.className).toContain('focus-within:opacity-100');
+    expect(actions.className).toContain('pointer-events-none');
+    // No hover (touch): static wrapped row under the value instead of an overlay.
+    for (const c of ['[@media(hover:none)]:static', '[@media(hover:none)]:flex-wrap', '[@media(hover:none)]:justify-start', '[@media(hover:none)]:opacity-100', '[@media(hover:none)]:pointer-events-auto']) {
+      expect(actions.className).toContain(c);
+    }
+    // The actions live inside the value cell, after the value text.
+    expect(actions.closest('td')!.firstElementChild!.textContent).toContain('INSERT');
+  });
+
+  it('gives the key a fixed column and lets the value wrap anywhere', () => {
+    const { container } = render(KeyValueTable, { data, compact: true });
+    const row = container.querySelector('tr') as HTMLElement;
+    const [key, value] = row.querySelectorAll('td');
+    expect(key.className).toContain('w-[140px]');
+    expect(value.className).toContain('w-full');
+    expect(value.innerHTML).toContain('[overflow-wrap:anywhere]');
+    expect(value.innerHTML).not.toContain('break-all');
+  });
+
+  it('keeps the default layout without the prop', () => {
+    const { container } = render(KeyValueTable, { data, onFilter: () => {} });
+    expect(container.querySelector('tr')!.querySelectorAll('td')).toHaveLength(3);
+    expect(container.querySelector('[data-row-actions]')!.className).not.toContain('absolute');
+  });
+});
+
 describe('KeyValueTable', () => {
   it('lists keys and values of a flat object', () => {
     render(KeyValueTable, { data: { host: 'web-1', port: 8080, ok: true } });
@@ -182,5 +219,25 @@ describe('KeyValueTable', () => {
     for (const b of buttons) {
       expect((b.getAttribute('aria-label') || b.textContent || '').trim()).not.toBe('');
     }
+  });
+
+  it('offers a pin toggle on top level rows only and reports the key', async () => {
+    const onPin = vi.fn();
+    render(KeyValueTable, { data: { 'db.system': 'pg', nested: { inner: 1 } }, onPin });
+    await fireEvent.click(screen.getByRole('button', { name: 'Pin db.system' }));
+    expect(onPin).toHaveBeenCalledWith('db.system');
+    expect(screen.queryByRole('button', { name: 'Pin nested.inner' })).toBeNull();
+  });
+
+  it('marks pinned keys as pressed and names the action Unpin', () => {
+    render(KeyValueTable, { data: { a: 1, b: 2 }, onPin: vi.fn(), pinned: ['a'] });
+    const on = screen.getByRole('button', { name: 'Unpin a' });
+    expect(on.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Pin b' }).getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('has no pin button without onPin', () => {
+    render(KeyValueTable, { data: { a: 1 } });
+    expect(screen.queryByRole('button', { name: /^(Un)?[Pp]in / })).toBeNull();
   });
 });
