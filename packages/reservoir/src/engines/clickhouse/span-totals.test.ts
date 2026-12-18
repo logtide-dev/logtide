@@ -535,6 +535,71 @@ describe('ClickHouse span totals (integration)', () => {
     }, 90_000);
   }
 
+  it('without the totals on the table, a failing delete is left to ClickHouse', async () => {
+    const engine = await start({ spanDeletePatienceS: 0, spanTotals: undefined });
+    await ingest(engine, randomSpans(91, 200));
+    await command('CREATE TABLE gate (x UInt8) ENGINE = MergeTree ORDER BY x');
+    await command("ALTER TABLE spans DELETE IN PARTITION ID '20261031' WHERE project_id = 'p1' AND throwIf((SELECT count() FROM gate) = 0) = 0");
+    await expect.poll(() => count(`system.mutations WHERE ${here} AND NOT is_done AND latest_fail_reason != ''`), { timeout: 20_000 }).toBe(1);
+    const before = await rows<{ id: string }>(`SELECT mutation_id AS id FROM system.mutations WHERE ${here}`);
+    expect(await engine.refreshSpanTotals()).toBe(true);
+    await engine.deleteSpansByTimeRange({ projectId: 'p2', from: at(DAY), to: at(2 * DAY - 1) });
+    const after = await rows<{ id: string; c: string }>(`SELECT mutation_id AS id, command AS c FROM system.mutations WHERE ${here} ORDER BY create_time, mutation_id`);
+    expect(after.map((m) => m.id).slice(0, before.length)).toEqual(before.map((m) => m.id)); // nothing cancelled
+    expect(after.filter((m) => m.c.startsWith('CLEAR')).length).toBe(0);
+    expect(after.length).toBe(before.length + 1); // the new delete only
+    await command('INSERT INTO gate VALUES (1)');
+    await settled();
+  }, 60_000);
+
+  it('a delete that fails whatever the totals is queued again a few times, then left alone, and nothing piles up', async () => {
+    const engine = await start({ spanDeletePatienceS: 0 });
+    await ingest(engine, randomSpans(92, 200));
+    await command('CREATE TABLE gate (x UInt8) ENGINE = MergeTree ORDER BY x');
+    const failing = "ALTER TABLE spans DELETE IN PARTITION ID '20261031' WHERE project_id = 'p1' AND throwIf((SELECT count() FROM gate) = 0) = 0";
+    await command(failing);
+    await expect.poll(() => count(`system.mutations WHERE ${here} AND NOT is_done AND latest_fail_reason != ''`), { timeout: 20_000 }).toBe(1);
+    // A healthy retention delete of the same partition, behind it.
+    await engine.deleteSpansByTimeRange({ projectId: 'p2', from: at(DAY), to: at(2 * DAY - 1) });
+    const log: string[] = [];
+    const totals = new SpanTotals(run, (m) => log.push(m), 0);
+    const sizes: number[] = [];
+    for (let round = 0; round < 7; round++) {
+      await expect.poll(() => count(`system.mutations WHERE ${here} AND NOT is_done AND latest_fail_reason = ''`), { timeout: 20_000 }).toBe(0); // all failed once
+      await totals.unblockDeletes(0);
+      const now = await rows<{ c: string }>(`SELECT command AS c FROM system.mutations WHERE ${here} AND NOT is_done`);
+      sizes.push(now.length);
+      expect(now.filter((m) => m.c.startsWith('CLEAR')).length, `round ${round}`).toBeLessThanOrEqual(1);
+      expect(now.filter((m) => m.c.includes('throwIf')).length, `round ${round}`).toBe(1);
+    }
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(4);
+    expect(sizes.slice(-3)).toEqual([sizes[sizes.length - 1], sizes[sizes.length - 1], sizes[sizes.length - 1]]); // settled: nothing is queued any more
+    // Three times each: the bad delete, and the retention delete that fails with it (ClickHouse runs the mutations of a part together).
+    expect(log.filter((m) => m.includes('it is queued again')).length).toBe(6);
+    expect(log.filter((m) => m.includes('left as it is')).length).toBe(2);
+    await command('INSERT INTO gate VALUES (1)');
+    await settled();
+    expect(await count("spans WHERE time >= '2026-10-31 00:00:00' AND time < '2026-11-01 00:00:00'")).toBe(0);
+  }, 120_000);
+
+  it('no removal of the totals is queued while a healthy mutation or another removal is pending', async () => {
+    const sent: string[] = [];
+    const failingDelete = { id: 'm1', command: "DELETE IN PARTITION ID '20261031' WHERE project_id = 'p1'", reason: 'Memory limit exceeded', old: 1 };
+    for (const other of [
+      { id: 'm2', command: "DELETE IN PARTITION ID '20261101' WHERE project_id = 'p2'", reason: '', old: 0 },
+      { id: 'm2', command: `CLEAR PROJECTION ${SPAN_TOTALS_PROJECTION} IN PARTITION ID '20261031'`, reason: 'Memory limit exceeded', old: 0 },
+    ]) {
+      sent.length = 0;
+      const totals = new SpanTotals({
+        command: async (query: string) => { sent.push(query); },
+        rows: async <T>(query: string) => (query.includes('system.tables') ? [{ ddl: SPAN_TOTALS_DDL }] : query.includes('system.mutations') && !query.includes('count()') ? [failingDelete, other] : [{ n: 1 }]) as T[],
+      }, () => undefined, 0);
+      await totals.unblockDeletes(0);
+      expect(sent.filter((q) => q.includes('CLEAR PROJECTION')), other.command).toEqual([]);
+      expect(sent).toContain(`ALTER TABLE spans ${failingDelete.command}`);
+    }
+  });
+
   it('a failing build is cancelled at once, and a refresh never throws for a mutation', async () => {
     const engine = await start({ spanDeletePatienceS: 600 });
     await ingest(engine, randomSpans(90, 200));
