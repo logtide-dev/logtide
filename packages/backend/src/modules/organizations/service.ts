@@ -379,7 +379,7 @@ export class OrganizationsService {
         newSlug = slug;
       }
 
-      return trx
+      const row = await trx
         .updateTable('organizations')
         .set({
           ...(input.name && { name: input.name }),
@@ -388,8 +388,12 @@ export class OrganizationsService {
           updated_at: new Date(),
         })
         .where('id', '=', organizationId)
+        // Deleted meanwhile: never write a real slug back onto it.
+        .where('deleted_at', 'is', null)
         .returning(['id', 'name', 'slug', 'description', 'owner_id', 'retention_days', 'created_at', 'updated_at'])
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+      if (!row) throw new Error('Organization not found');
+      return row;
     });
 
     return {
@@ -950,7 +954,9 @@ export async function markOrganizationDeleted(
     .updateTable('organizations')
     .set({
       deleted_at: sql`now()`,
-      slug: sql`'deleted-' || id::text`,
+      // Outside the slug syntax (validateSlug), so no organization can hold
+      // it already or take it later.
+      slug: sql`'deleted:' || id::text`,
       updated_at: new Date(),
     })
     .where('id', '=', organizationId)

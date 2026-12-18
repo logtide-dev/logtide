@@ -12,6 +12,10 @@
 -- Additive and idempotent.
 -- ============================================================================
 
+-- Fail fast behind a long query instead of queueing every read and write of
+-- these tables behind the lock; the migration runs again at the next start.
+SET LOCAL lock_timeout = '10s';
+
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ NULL;
 
 -- The purge worker looks for deleted organizations every minute.
@@ -27,3 +31,5 @@ CREATE INDEX IF NOT EXISTS idx_organizations_deleted_at
 -- checked through the segment column and implies the organization.
 ALTER TABLE spans DROP CONSTRAINT IF EXISTS spans_organization_id_fkey;
 ALTER TABLE metrics DROP CONSTRAINT IF EXISTS metrics_organization_id_fkey;
+
+SET LOCAL lock_timeout TO DEFAULT;

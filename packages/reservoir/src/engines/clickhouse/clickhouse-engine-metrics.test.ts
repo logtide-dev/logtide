@@ -1040,9 +1040,9 @@ describe('ClickHouseEngine metric operations (unit)', () => {
       const [hourly, daily] = mockCommand.mock.calls.slice(2).map((c) => c[0]);
       expect(hourly.query).toContain('ALTER TABLE metrics_hourly_rollup DELETE WHERE');
       expect(hourly.query).toContain('bucket >= {p_from:DateTime64(3)}');
-      expect(hourly.query).toContain('bucket + INTERVAL 3600 SECOND <= {p_to:DateTime64(3)}');
+      expect(hourly.query).toContain('addHours(bucket, 1) <= {p_to:DateTime64(3)}');
       expect(daily.query).toContain('ALTER TABLE metrics_daily_rollup DELETE WHERE');
-      expect(daily.query).toContain('bucket + INTERVAL 86400 SECOND <= {p_to:DateTime64(3)}');
+      expect(daily.query).toContain('addDays(bucket, 1) <= {p_to:DateTime64(3)}');
       for (const cmd of [hourly, daily]) {
         expect(cmd.query).toContain('project_id IN {p_pids:Array(String)}');
         expect(cmd.query).toContain('metric_name IN {p_names:Array(String)}');

@@ -656,9 +656,12 @@ async function syncSigmaRules() {
     try {
       const orgs = await db
         .selectFrom('sigma_rules')
-        .select('organization_id')
+        .innerJoin('organizations', 'organizations.id', 'sigma_rules.organization_id')
+        .select('sigma_rules.organization_id')
         .distinct()
-        .where('sigmahq_path', 'is not', null)
+        .where('sigma_rules.sigmahq_path', 'is not', null)
+        // A deleted organization waits for its purge; nothing is added to it.
+        .where('organizations.deleted_at', 'is', null)
         .execute();
 
       if (orgs.length === 0) {

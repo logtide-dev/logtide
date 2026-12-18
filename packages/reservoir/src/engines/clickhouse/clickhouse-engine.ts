@@ -1248,12 +1248,13 @@ export class ClickHouseEngine extends StorageEngine {
    * daily partitions a retention day rewrites that day only, and a mutation
    * that would change nothing is never queued.
    */
+  /** `from` and `to` null: every partition (a purge, whatever the time of the rows). */
   private async deleteInPartitions(
     table: string,
     where: string,
     params: Record<string, unknown>,
-    from: Date,
-    to: Date,
+    from: Date | null,
+    to: Date | null,
   ): Promise<void> {
     const run = this.repartitionRunner(this.getClient());
     if (await repartitionPending(run, table)) {
@@ -1261,12 +1262,14 @@ export class ClickHouseEngine extends StorageEngine {
         `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
       );
     }
+    const inRange = from && to
+      ? 'AND (max_time = toDateTime(0) OR (max_time >= toDateTime({from:DateTime64(3)}) AND min_time <= toDateTime({to:DateTime64(3)})))'
+      : '';
     const partitions = await run.rows<{ partition_id: string }>(
       `SELECT partition_id FROM system.parts
-       WHERE database = currentDatabase() AND table = {t:String} AND active
-         AND (max_time = toDateTime(0) OR (max_time >= toDateTime({from:DateTime64(3)}) AND min_time <= toDateTime({to:DateTime64(3)})))
+       WHERE database = currentDatabase() AND table = {t:String} AND active ${inRange}
        GROUP BY partition_id ORDER BY partition_id`,
-      { t: table, from: toDateTime64(from), to: toDateTime64(to) },
+      { t: table, ...(from && to ? { from: toDateTime64(from), to: toDateTime64(to) } : {}) },
     );
     for (const { partition_id: pid } of partitions) {
       if (!/^[A-Za-z0-9_-]+$/.test(pid)) continue;
@@ -1846,6 +1849,22 @@ export class ClickHouseEngine extends StorageEngine {
     // services of the traces are being deleted.
     if (!params.serviceName) await this.traceSummaries().delete({ projectIds: pids, from: params.from, to: params.to });
 
+    return { deleted: 0, executionTimeMs: Date.now() - start };
+  }
+
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    // No time condition: the time parameters stop at 1970 (toDateTime64), and
+    // stored times are saturated to 1900..2299, so a range would miss some.
+    const where = 'project_id IN {p_pids:Array(String)}';
+    const params = { p_pids: [projectId] };
+    await this.deleteInPartitions(this.tableName, where, params, null, null);
+    await this.deleteInPartitions('spans', where, params, null, null);
+    for (const table of ['metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
+      await this.runCommand({ query: `ALTER TABLE ${table} DELETE WHERE ${where}`, query_params: params });
+    }
+    // Summaries end before the last time ClickHouse can hold.
+    await this.traceSummaries().delete({ projectIds: [projectId], to: new Date('2299-12-31T23:59:59.999Z') });
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }
 
@@ -2631,12 +2650,14 @@ export class ClickHouseEngine extends StorageEngine {
     // them be. Buckets wholly inside the range go too; the two edge buckets of
     // a partial range keep their counts (all of them go on a project purge).
     const rollupConditions = conditions.filter((c) => !c.startsWith('time '));
-    for (const [table, seconds] of [['metrics_hourly_rollup', 3600], ['metrics_daily_rollup', 86400]] as const) {
+    // The end of a bucket by the calendar (addHours / addDays), so a 25-hour
+    // day of a server not on UTC is not cut short.
+    for (const [table, end] of [['metrics_hourly_rollup', 'addHours(bucket, 1)'], ['metrics_daily_rollup', 'addDays(bucket, 1)']] as const) {
       await this.runCommand({
         query: `ALTER TABLE ${table} DELETE WHERE ${[
           ...rollupConditions,
           'bucket >= {p_from:DateTime64(3)}',
-          `bucket + INTERVAL ${seconds} SECOND <= {p_to:DateTime64(3)}`,
+          `${end} <= {p_to:DateTime64(3)}`,
         ].join(' AND ')}`,
         query_params: queryParams,
       });

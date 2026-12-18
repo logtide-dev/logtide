@@ -6,7 +6,7 @@ import { db } from '../../../database/index.js';
 import { usersRoutes } from '../../../modules/users/routes.js';
 import { usersService } from '../../../modules/users/service.js';
 import { OrganizationsService } from '../../../modules/organizations/service.js';
-import { purgeDeletedOrganizations, purgeOrganization } from '../../../modules/organizations/purge.js';
+import { purgeOrganization } from '../../../modules/organizations/purge.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { createTestProject, createTestUser } from '../../helpers/factories.js';
 import { createTestSession } from '../../helpers/auth.js';
@@ -24,6 +24,7 @@ import {
     seedEngine,
     seedOrganization,
     uid,
+    purgeMine,
 } from '../../helpers/org-data.js';
 
 const orgService = new OrganizationsService();
@@ -131,7 +132,7 @@ describe('account delete (TimescaleDB)', () => {
         // The address can sign up again.
         await createTestUser({ email: a.user.email });
 
-        const run = await purgeDeletedOrganizations(SOON());
+        const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expect(run.purged.map((p) => p.organizationId)).toEqual([a.owned.org.id]);
         expectAllZero(await rowsOf(a.owned));
@@ -160,7 +161,19 @@ describe('account delete (TimescaleDB)', () => {
         await orgService.removeOrganization(a.owned.org.id);
         await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
         expect(await usersService.getUserById(a.user.id)).toBeNull();
-        const run = await purgeDeletedOrganizations(SOON());
+
+        // Still there for the purge, not taken by a cascade: row (without its
+        // owner) and every piece of data.
+        const row = await db.selectFrom('organizations').select(['deleted_at', 'owner_id']).where('id', '=', a.owned.org.id).executeTakeFirst();
+        expect(row?.deleted_at).not.toBeNull();
+        expect(row?.owner_id).toBeNull();
+        const waiting = await rowsOf(a.owned);
+        expect(waiting.organizations).toBe(1);
+        expect(waiting.projects).toBe(2);
+        expect(waiting.logs).toBeGreaterThan(0);
+        expect(waiting.audit_log).toBeGreaterThan(0);
+
+        const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expectAllZero(await rowsOf(a.owned));
     });

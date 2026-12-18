@@ -931,6 +931,27 @@ export class MongoDBEngine extends StorageEngine {
     }
   }
 
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    const db = this.getDb();
+    let deleted = 0;
+    // Logs through deleteByTimeRange, between the first and the last time the
+    // project has, so the log volume counts follow; the rest whatever the time.
+    const [extent] = await this.logsCol()
+      .aggregate([{ $match: { project_id: projectId } }, { $group: { _id: null, first: { $min: '$time' }, last: { $max: '$time' } } }], { ...ctxOpts() })
+      .toArray();
+    if (extent?.first) {
+      const to = new Date(new Date(extent.last).getTime() + 1); // `to` is exclusive there
+      deleted += (await this.deleteByTimeRange({ projectId, from: new Date(extent.first), to })).deleted;
+    }
+    for (const name of ['spans', 'metric_exemplars', 'metrics']) {
+      const n = (await db.collection(name).deleteMany({ project_id: projectId }, { ...ctxOpts() })).deletedCount;
+      if (name !== 'metric_exemplars') deleted += n;
+    }
+    await this.tracesCol().deleteMany({ project_id: projectId }, { ...ctxOpts() });
+    return { deleted, executionTimeMs: Date.now() - start };
+  }
+
   async dropOlderThan(cutoff: Date): Promise<DeleteResult> {
     const start = Date.now();
     const db = this.getDb();

@@ -92,7 +92,8 @@ export async function hardDeleteProject(projectId: string, deps: PurgeDeps = {})
     .where('project_id', '=', projectId)
     .execute();
   for (const { release } of releases) {
-    await sourceMapsService.deleteMaps(projectId, release);
+    // Files first: the rows are what the next run goes by after a crash.
+    await sourceMapsService.deleteMaps(projectId, release, undefined, { filesFirst: true });
   }
 
   const rules = (await db.selectFrom('alert_rules').select('id').where('project_id', '=', projectId).execute()).map(
@@ -186,7 +187,14 @@ export async function purgeOrganization(
   }
 
   // The cascade takes what is left (members' settings, rules, channels...).
-  await db.deleteFrom('organizations').where('id', '=', organizationId).where('deleted_at', 'is not', null).execute();
+  // Two purges racing both get here: only the one that removed the row
+  // records it.
+  const removed = await db
+    .deleteFrom('organizations')
+    .where('id', '=', organizationId)
+    .where('deleted_at', 'is not', null)
+    .executeTakeFirst();
+  if (Number(removed.numDeletedRows ?? 0) === 0) return null;
 
   await auditLogService.record({
     action: 'org.purged',
@@ -206,16 +214,17 @@ export async function purgeOrganization(
  */
 export async function purgeDeletedOrganizations(
   deletedBefore: Date,
-  deps: PurgeDeps = {},
+  deps: PurgeDeps & { only?: string[] } = {},
 ): Promise<{ purged: OrganizationPurgeResult[]; failed: Array<{ organizationId: string; error: string }> }> {
   const db = deps.db ?? defaultDb;
-  const orgs = await db
+  let query = db
     .selectFrom('organizations')
     .select('id')
     .where('deleted_at', 'is not', null)
-    .where('deleted_at', '<', deletedBefore)
-    .orderBy('deleted_at')
-    .execute();
+    .where('deleted_at', '<', deletedBefore);
+  // Tests running side by side on one database each purge their own.
+  if (deps.only) query = query.where('id', 'in', deps.only.length > 0 ? deps.only : ['00000000-0000-0000-0000-000000000000']);
+  const orgs = await query.orderBy('deleted_at').execute();
 
   const purged: OrganizationPurgeResult[] = [];
   const failed: Array<{ organizationId: string; error: string }> = [];

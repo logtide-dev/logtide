@@ -852,6 +852,34 @@ export class TimescaleEngine extends StorageEngine {
     );
   }
 
+  async purgeProject(projectId: string): Promise<DeleteResult> {
+    const start = Date.now();
+    const s = this.schema;
+    let deleted = 0;
+    // Each table between the first and the last time the project actually has
+    // there, so deleteRange cuts the compressed part into pieces as usual and a
+    // row of year 1 or 2150 is not missed. Exemplars before their metrics.
+    for (const table of [this.tableName, 'spans', 'metric_exemplars', 'metrics']) {
+      const { rows } = await this.runQuery(
+        `SELECT MIN(time) AS first, MAX(time) AS last FROM ${s}.${table} WHERE project_id = $1`,
+        [projectId],
+      );
+      if (!rows[0]?.first) continue;
+      const first = new Date(rows[0].first);
+      // Milliseconds: one more so the microseconds of the last row are in.
+      const last = new Date(new Date(rows[0].last).getTime() + 1);
+      // As ISO strings: node-postgres sends a Date in local time with whole
+      // minutes, which moves a time of year 1 (local mean time) by seconds.
+      const n = await this.deleteRange(table, first, last, (a, b) => ({
+        sql: `DELETE FROM ${s}.${table} WHERE project_id = $1 AND time >= $2 AND time <= $3`,
+        values: [projectId, a.toISOString(), b.toISOString()],
+      }));
+      if (table !== 'metric_exemplars') deleted += n;
+    }
+    await this.runQuery(`DELETE FROM ${s}.traces WHERE project_id = $1`, [projectId]);
+    return { deleted, executionTimeMs: Date.now() - start };
+  }
+
   async dropOlderThan(cutoff: Date): Promise<DeleteResult> {
     const start = Date.now();
     const s = this.schema;

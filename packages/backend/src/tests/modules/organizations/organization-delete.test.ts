@@ -6,14 +6,14 @@ import { db } from '../../../database/index.js';
 import { organizationsRoutes } from '../../../modules/organizations/routes.js';
 import { adminRoutes } from '../../../modules/admin/routes.js';
 import { adminService } from '../../../modules/admin/service.js';
-import { OrganizationsService } from '../../../modules/organizations/service.js';
-import { hardDeleteProject, purgeDeletedOrganizations, purgeOrganization } from '../../../modules/organizations/purge.js';
+import { OrganizationsService, markOrganizationDeleted } from '../../../modules/organizations/service.js';
+import { hardDeleteProject, purgeOrganization } from '../../../modules/organizations/purge.js';
 import { apiKeysService } from '../../../modules/api-keys/service.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
 import { MonitorService } from '../../../modules/monitoring/service.js';
 import { createExtensionOrgs } from '../../../extensions/members.js';
 import { QuotaEvaluator } from '../../../capabilities/quota-evaluator.js';
-import { createTestOrganization, createTestUser } from '../../helpers/factories.js';
+import { createTestApiKey, createTestOrganization, createTestProject, createTestUser } from '../../helpers/factories.js';
 import { createTestSession } from '../../helpers/auth.js';
 
 import {
@@ -31,7 +31,9 @@ import {
     seedEngine,
     seedOrganization,
     uid,
+    ODD_TIMES,
     type Seeded,
+    purgeMine,
 } from '../../helpers/org-data.js';
 
 const orgService = new OrganizationsService();
@@ -115,9 +117,9 @@ describe('organization delete (TimescaleDB)', () => {
         expect(again.name).toBe(target.org.name);
 
         // Not yet past the purge delay: left for later.
-        expect((await purgeDeletedOrganizations(new Date(Date.now() - 5 * 60_000))).purged).toEqual([]);
+        expect((await purgeMine(new Date(Date.now() - 5 * 60_000))).purged).toEqual([]);
 
-        const run = await purgeDeletedOrganizations(SOON());
+        const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expect(run.purged.map((p) => p.organizationId)).toEqual([target.org.id]);
         expect(run.purged[0].projects).toBe(2);
@@ -133,7 +135,7 @@ describe('organization delete (TimescaleDB)', () => {
         expect(kept.map((r) => r.action)).toEqual(['org.deleted', 'org.purged']);
 
         // Nothing left to do: a second run finds nothing.
-        expect(await purgeDeletedOrganizations(SOON())).toEqual({ purged: [], failed: [] });
+        expect(await purgeMine(SOON())).toEqual({ purged: [], failed: [] });
     });
 
     it('instance admin delete goes the same way', async () => {
@@ -155,7 +157,7 @@ describe('organization delete (TimescaleDB)', () => {
 
         await expectGoneEverywhere(app, target, ownerSession.token);
 
-        const run = await purgeDeletedOrganizations(SOON());
+        const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expectAllZero(await rowsOf(target));
         expect(await rowsOf(other)).toEqual(otherBefore);
@@ -182,7 +184,7 @@ describe('organization delete (TimescaleDB)', () => {
         expect(half.projects).toBe(1);
         expect(half.audit_log).toBe(0);
 
-        const run = await purgeDeletedOrganizations(SOON());
+        const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expect(run.purged.map((p) => p.organizationId)).toEqual([target.org.id]);
         expectAllZero(await rowsOf(target));
@@ -195,26 +197,26 @@ describe('organization delete (TimescaleDB)', () => {
         await orgService.removeOrganization(b.org.id);
 
         const failing = { purgeProject: async () => { throw new Error('engine down'); } };
-        const run = await purgeDeletedOrganizations(SOON(), { reservoir: failing });
+        const run = await purgeMine(SOON(), { reservoir: failing });
         expect(run.purged).toEqual([]);
         expect(run.failed.map((f) => f.organizationId).sort()).toEqual([a.org.id, b.org.id].sort());
 
-        const retry = await purgeDeletedOrganizations(SOON());
+        const retry = await purgeMine(SOON());
         expect(retry.purged.map((p) => p.organizationId).sort()).toEqual([a.org.id, b.org.id].sort());
     });
 
     it('a deleted organization counts nowhere', async () => {
         const target = await seedOrganization('counts');
+        await db
+            .insertInto('organization_entitlements')
+            .values({ organization_id: target.org.id, capability: 'ingestion.max_bytes_monthly', limit_value: 10 } as any)
+            .execute();
         const before = await adminService.getSystemStats();
         await orgService.removeOrganization(target.org.id);
         const after = await adminService.getSystemStats();
         expect(after.organizations.total).toBe(before.organizations.total - 1);
 
         const evaluator = new QuotaEvaluator() as unknown as { restrictedOrgIds(): Promise<string[]> };
-        await db
-            .insertInto('organization_entitlements')
-            .values({ organization_id: target.org.id, capability: 'ingestion.max_bytes_monthly', limit_value: 10 } as any)
-            .execute();
         expect(await evaluator.restrictedOrgIds()).not.toContain(target.org.id);
     });
 
@@ -234,6 +236,124 @@ describe('organization delete (TimescaleDB)', () => {
     });
 });
 
+
+describe('organization delete: rows of any time, writes to a deleted organization, slugs (TimescaleDB)', () => {
+    it('the purge removes logs, spans and metrics of year 1, 1960 and 2150, also from the 30-day project purge', async () => {
+        const s = await seedOrganization('odd');
+        for (const project of s.projects) {
+            for (const time of ODD_TIMES) {
+                await sql`INSERT INTO logs (project_id, service, level, message, time) VALUES (${project.id}, 'api', 'info', 'odd', ${time.toISOString()})`.execute(db);
+                await sql`
+                    INSERT INTO spans (time, span_id, trace_id, organization_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                    VALUES (${time.toISOString()}, ${uid().slice(0, 16)}, ${uid()}, ${s.org.id}, ${project.id}, 'api', 'op', ${time.toISOString()}, ${time.toISOString()}, 1)
+                `.execute(db);
+                await sql`
+                    INSERT INTO metrics (time, organization_id, project_id, metric_name, metric_type, value, service_name)
+                    VALUES (${time.toISOString()}, ${s.org.id}, ${project.id}, 'm', 'gauge', 1, 'api')
+                `.execute(db);
+            }
+        }
+        await compressAndMaterialize();
+
+        // The 30-day project purge, on one project of an active organization.
+        await hardDeleteProject(s.projects[1].id);
+        expect(await count(sql`SELECT count(*)::int AS n FROM logs WHERE project_id = ${s.projects[1].id}`)).toBe(0);
+
+        await orgService.removeOrganization(s.org.id);
+        const run = await purgeMine(SOON());
+        expect(run.failed).toEqual([]);
+        expectAllZero(await rowsOf(s));
+    });
+
+    it('a deleted organization accepts no member, project, restore, key, token, invitation, entitlement or rule', async () => {
+        const s = await seedOrganization('closed');
+        const outsider = await createTestUser({ email: `outsider-${uid()}@example.com` });
+        await orgService.removeOrganization(s.org.id);
+        const notFound = /Organization not found/;
+
+        await expect(createExtensionOrgs('orgdel-test').addMember(s.org.id, outsider.id, 'admin')).rejects.toThrow();
+        await expect(
+            db.insertInto('organization_members').values({ organization_id: s.org.id, user_id: outsider.id, role: 'admin' }).execute(),
+        ).rejects.toThrow(notFound);
+        await expect(createTestProject({ organizationId: s.org.id, userId: outsider.id })).rejects.toThrow(notFound);
+        await expect(
+            db.updateTable('projects').set({ deleted_at: null }).where('id', '=', s.projects[0].id).execute(),
+        ).rejects.toThrow(notFound);
+        await expect(createTestApiKey({ projectId: s.projects[0].id })).rejects.toThrow(notFound);
+        await expect(
+            accessTokensService.create({
+                ownerType: 'organization', organizationId: s.org.id, userId: null, createdBy: outsider.id, name: 'x',
+                scopes: ['logs'], allProjects: true, projectIds: [], expiresAt: null,
+            }),
+        ).rejects.toThrow(notFound);
+        await expect(
+            db.insertInto('organization_invitations')
+                .values({ organization_id: s.org.id, email: `x-${uid()}@example.com`, token: uid(), invited_by: outsider.id, expires_at: SOON(), role: 'member' } as any)
+                .execute(),
+        ).rejects.toThrow(notFound);
+        await expect(
+            db.insertInto('organization_entitlements').values({ organization_id: s.org.id, capability: 'projects.max', limit_value: 5 } as any).execute(),
+        ).rejects.toThrow(notFound);
+        await expect(
+            db.insertInto('alert_rules')
+                .values({ organization_id: s.org.id, project_id: null, name: 'r', enabled: true, level: ['error'], threshold: 1, time_window: 5 } as any)
+                .execute(),
+        ).rejects.toThrow(notFound);
+
+        // Nothing changed meanwhile, and the purge still goes through.
+        expect(await count(sql`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = ${s.org.id}`)).toBe(0);
+        expect(await count(sql`SELECT count(*)::int AS n FROM projects WHERE organization_id = ${s.org.id} AND deleted_at IS NULL`)).toBe(0);
+        expect((await purgeMine(SOON())).failed).toEqual([]);
+    });
+
+    it('a member added while the delete is running waits for it and is refused', async () => {
+        const s = await seedOrganization('race');
+        const late = await createTestUser({ email: `late-${uid()}@example.com` });
+        let insert: Promise<unknown> | undefined;
+        let settledEarly = false;
+        await db.transaction().execute(async (trx) => {
+            await markOrganizationDeleted(trx, s.org.id);
+            // Another connection, as a concurrent request would use.
+            insert = db.insertInto('organization_members').values({ organization_id: s.org.id, user_id: late.id, role: 'admin' }).execute();
+            insert.then(() => { settledEarly = true; }, () => { settledEarly = true; });
+            await new Promise((r) => setTimeout(r, 300));
+            expect(settledEarly).toBe(false);
+        });
+        await expect(insert).rejects.toThrow(/Organization not found/);
+        expect(await count(sql`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = ${s.org.id}`)).toBe(0);
+    });
+
+    it('the slug of a deleted organization cannot be taken first, and the delete never collides', async () => {
+        const victim = await seedOrganization('victim');
+        const squatter = await seedOrganization('squatter');
+        // Every slug a user can choose, or a name can produce, for it.
+        await expect(orgService.updateOrganization(squatter.org.id, squatter.owner.id, { slug: `deleted:${victim.org.id}` })).rejects.toThrow();
+        await orgService.updateOrganization(squatter.org.id, squatter.owner.id, { slug: `deleted-${victim.org.id}` });
+        const named = await orgService.createOrganization({ userId: squatter.owner.id, name: `Deleted ${victim.org.id}` });
+        expect(named.slug).not.toContain(':');
+
+        await orgService.deleteOrganization(victim.org.id, victim.owner.id);
+        const row = await db.selectFrom('organizations').select('slug').where('id', '=', victim.org.id).executeTakeFirstOrThrow();
+        expect(row.slug).toBe(`deleted:${victim.org.id}`);
+    });
+
+    it('only one of several purges racing records org.purged', async () => {
+        const s = await seedOrganization('twice');
+        await orgService.removeOrganization(s.org.id);
+        const results = await Promise.allSettled([purgeOrganization(s.org.id), purgeOrganization(s.org.id), purgeOrganization(s.org.id)]);
+        expect(results.filter((r) => r.status === 'fulfilled' && r.value !== null)).toHaveLength(1);
+        expect(await count(sql`SELECT count(*)::int AS n FROM audit_log WHERE organization_id = ${s.org.id} AND action = 'org.purged'`)).toBe(1);
+        expectAllZero(await rowsOf(s));
+    });
+
+    it('a rename racing the delete does not write a slug back', async () => {
+        const s = await seedOrganization('rename');
+        await orgService.removeOrganization(s.org.id);
+        await expect(orgService.updateOrganization(s.org.id, s.owner.id, { name: 'Back' })).rejects.toThrow('Organization not found');
+        const row = await db.selectFrom('organizations').select('slug').where('id', '=', s.org.id).executeTakeFirstOrThrow();
+        expect(row.slug).toBe(`deleted:${s.org.id}`);
+    });
+});
 
 // ClickHouse and MongoDB, through the reservoir: see engineConfig.
 for (const engine of ['clickhouse', 'mongodb'] as const) {
@@ -264,7 +384,9 @@ for (const engine of ['clickhouse', 'mongodb'] as const) {
                 expect(ch.metrics_hourly_rollup).toBeGreaterThan(0);
                 expect(ch.metrics_daily_rollup).toBeGreaterThan(0);
                 expect(ch.metric_exemplars).toBe(4);
+                expect(ch.traces).toBe(4);
             }
+            expect(before.traces).toBe(4);
             const otherBefore = await engineRows(res, engine, config!, o);
 
             await orgService.removeOrganization(target.org.id);
@@ -276,6 +398,23 @@ for (const engine of ['clickhouse', 'mongodb'] as const) {
             expect(Object.fromEntries(Object.entries(after).filter(([, n]) => n !== 0))).toEqual({});
             expect(await engineRows(res, engine, config!, o)).toEqual(otherBefore);
             expectAllZero(await rowsOf(target));
+        }, 180_000);
+
+        it('purges rows of any time (year 1, 1960, 2150)', async () => {
+            const target = await seedOrganization(`${engine}-odd`, { telemetry: false });
+            const t = target.projects.map((p) => p.id);
+            await seedEngine(res, t, target.org.id, ODD_TIMES);
+            const before = await eventually(() => engineRows(res, engine, config!, t, { anyTime: true }), (r) => r.logs >= 4);
+            expect(before.logs).toBeGreaterThanOrEqual(4);
+
+            await orgService.removeOrganization(target.org.id);
+            expect(await purgeOrganization(target.org.id, { reservoir: res })).not.toBeNull();
+
+            const after = await eventually(
+                () => engineRows(res, engine, config!, t, { anyTime: true }),
+                (r) => Object.values(r).every((n) => n === 0),
+            );
+            expect(Object.fromEntries(Object.entries(after).filter(([, n]) => n !== 0))).toEqual({});
         }, 180_000);
     });
 }

@@ -15,6 +15,10 @@
 -- ON DELETE SET NULL. Quick: no data is rewritten.
 -- ============================================================================
 
+-- Fail fast behind a long query instead of queueing every read and write of
+-- these tables behind the lock; the migration runs again at the next start.
+SET LOCAL lock_timeout = '10s';
+
 ALTER TABLE organizations ALTER COLUMN owner_id DROP NOT NULL;
 ALTER TABLE organizations DROP CONSTRAINT IF EXISTS organizations_owner_id_fkey;
 ALTER TABLE organizations ADD CONSTRAINT organizations_owner_id_fkey
@@ -24,3 +28,5 @@ ALTER TABLE projects ALTER COLUMN user_id DROP NOT NULL;
 ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_user_id_fkey;
 ALTER TABLE projects ADD CONSTRAINT projects_user_id_fkey
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL;
+
+SET LOCAL lock_timeout TO DEFAULT;

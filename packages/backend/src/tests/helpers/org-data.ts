@@ -4,6 +4,7 @@ import { sql } from 'kysely';
 import { ClickHouseEngine, MongoDBEngine, Reservoir, type StorageConfig } from '@logtide/reservoir';
 import { db } from '../../database/index.js';
 import { accessTokensService } from '../../modules/access-tokens/service.js';
+import { purgeDeletedOrganizations, type PurgeDeps } from '../../modules/organizations/purge.js';
 import {
     createTestApiKey,
     createTestOrganization,
@@ -20,6 +21,14 @@ import {
 export const SOON = () => new Date(Date.now() + 60_000);
 export const DAY = 24 * 60 * 60 * 1000;
 export const uid = () => crypto.randomUUID();
+
+/** Organizations seeded by this test file: the purge runs of a file touch only those (files run side by side). */
+const mine: string[] = [];
+
+/** The worker's purge run, limited to the organizations this file seeded. */
+export function purgeMine(deletedBefore: Date, deps: PurgeDeps = {}) {
+    return purgeDeletedOrganizations(deletedBefore, { ...deps, only: [...mine] });
+}
 
 export interface Seeded {
     owner: Awaited<ReturnType<typeof createTestUser>>;
@@ -42,6 +51,7 @@ export async function seedOrganization(label: string, opts: { telemetry?: boolea
     const telemetry = opts.telemetry ?? true;
     const owner = await createTestUser({ email: `${label}-${uid()}@example.com` });
     const org = await createTestOrganization({ name: `Org ${label}`, slug: `org-${label}-${uid().slice(0, 8)}`, ownerId: owner.id });
+    mine.push(org.id);
     const old = new Date(Date.now() - 3 * DAY);
     const now = new Date();
     const projects: Array<{ id: string; slug: string }> = [];
@@ -266,14 +276,29 @@ export async function engineReservoir(engine: 'clickhouse' | 'mongodb', config: 
     return res;
 }
 
-/** Two logs, spans (with their traces) and metrics (with an exemplar) per project, one of them three days old. */
-export async function seedEngine(res: Reservoir, projectIds: string[], organizationId: string) {
-    const times = [new Date(Date.now() - 3 * DAY), new Date()];
+/** Times ingestion accepts and a purge bounded in time misses: a zero time, before 1970, after 2100. */
+export const ODD_TIMES = [new Date('0001-01-01T00:00:00Z'), new Date('1960-06-01T00:00:00Z'), new Date('2150-01-01T00:00:00Z')];
+
+/**
+ * Per project and time: a log, a span with its trace summary, a metric with
+ * an exemplar. By default two times, one of them three days old.
+ */
+export async function seedEngine(
+    res: Reservoir,
+    projectIds: string[],
+    organizationId: string,
+    times: Date[] = [new Date(Date.now() - 3 * DAY), new Date()],
+) {
     for (const projectId of projectIds) {
         await res.ingest(times.map((time) => ({ time, organizationId, projectId, service: 'api', level: 'error' as const, message: 'm' })));
-        await res.ingestSpans(times.map((time) => ({
+        const spans = times.map((time) => ({
             time, spanId: uid().slice(0, 16), traceId: uid().replace(/-/g, ''), organizationId, projectId,
             serviceName: 'api', operationName: 'GET /', startTime: time, endTime: time, durationMs: 5,
+        }));
+        await res.ingestSpans(spans);
+        await res.upsertTraces(spans.map((s) => ({
+            traceId: s.traceId, organizationId, projectId, serviceName: 'api', rootServiceName: 'api', rootOperationName: 'GET /',
+            startTime: s.startTime, endTime: s.endTime, durationMs: 5, spanCount: 1, error: false,
         })));
         await res.ingestMetrics(times.map((time) => ({
             time, organizationId, projectId, metricName: 'http.requests', metricType: 'sum' as const, value: 1, serviceName: 'api',
@@ -283,9 +308,16 @@ export async function seedEngine(res: Reservoir, projectIds: string[], organizat
 }
 
 /** What the engine holds for the projects (on ClickHouse every table with a project_id too). */
-export async function engineRows(res: Reservoir, engine: 'clickhouse' | 'mongodb', config: StorageConfig, projectIds: string[]) {
-    const from = new Date(Date.now() - 10 * DAY);
-    const to = new Date(Date.now() + DAY);
+export async function engineRows(
+    res: Reservoir,
+    engine: 'clickhouse' | 'mongodb',
+    config: StorageConfig,
+    projectIds: string[],
+    opts: { anyTime?: boolean } = {},
+) {
+    // anyTime: rows of years 1 to 9999 (ClickHouse reads stop at 1970; its table counts below do not).
+    const from = opts.anyTime ? new Date('0001-01-01T00:00:00Z') : new Date(Date.now() - 10 * DAY);
+    const to = opts.anyTime ? new Date('9999-12-31T00:00:00Z') : new Date(Date.now() + DAY);
     const logs = (await res.count({ projectId: projectIds, from, to })).count;
     const spans = (await res.querySpans({ projectId: projectIds, from, to, limit: 100 } as any)).spans.length;
     const traces = (await res.queryTraces({ projectId: projectIds, from, to, limit: 100 } as any)).traces.length;
