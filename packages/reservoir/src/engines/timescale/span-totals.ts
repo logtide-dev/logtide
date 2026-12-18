@@ -42,11 +42,14 @@ const HOUR_MS = 3_600_000;
 
 /**
  * A read uses the totals when its range has at least this many spans in built
- * hours, and SPAN_TOTALS_MIN_RATIO times as many as the totals have quanta:
- * below that reading the spans is as fast, and exact.
+ * hours, and SPAN_TOTALS_MIN_RATIO times as many as the totals have quanta of
+ * operations: below that reading the spans is as fast, and exact. Measured on
+ * TimescaleDB 2.29.2 (bench190, 2026-12-18): 100,000 spans at 1.39 spans per
+ * quantum read 1.9 times faster from the totals; 98,000 at 1.07 and 49,000 at
+ * 1.07 the same; 7,000 slower.
  */
-export const SPAN_TOTALS_MIN_SPANS = 200_000;
-export const SPAN_TOTALS_MIN_RATIO = 1.5;
+export const SPAN_TOTALS_MIN_SPANS = 100_000;
+export const SPAN_TOTALS_MIN_RATIO = 1.2;
 
 /** Runs of built hours one read takes from the totals; with more, the shortest are read from the spans. */
 export const SPAN_TOTALS_MAX_RUNS = 24;
