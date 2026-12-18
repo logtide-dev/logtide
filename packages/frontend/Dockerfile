@@ -35,6 +35,9 @@ RUN pnpm --filter '@logtide/frontend' build
 # Production stage
 FROM node:24-alpine
 
+# Install timezone management & data package
+RUN apk add --no-cache tzdata
+
 # Install pnpm
 RUN npm install -g pnpm@10
 
