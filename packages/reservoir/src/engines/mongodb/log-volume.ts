@@ -33,9 +33,9 @@
 // the watermark.
 
 import type { Collection, Db, Document, ObjectId } from 'mongodb';
-import { randomUUID } from 'node:crypto';
 import type { StaleSpan } from '../../core/log-volume.js';
 import type { LogFilterParams, LogLevel } from '../../core/types.js';
+import { RollupLedger } from './rollup-ledger.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -49,23 +49,12 @@ export const VOLUME_LAG_MS = 5 * MINUTE;
 export const VOLUME_FRESH_MS = 2 * MINUTE;
 /** One rebuild covers at most this much time, so a lease renewal comes often. */
 export const VOLUME_PIECE_MS = HOUR;
-/** A refresher that did not renew its lease for this long is presumed dead. */
-const LOCK_MS = 5 * MINUTE;
 /** A pending mark older than this belongs to a writer presumed dead. */
 const PENDING_TIMEOUT_MS = HOUR;
 /** Time budget of one refresh run. */
 const RUN_BUDGET_MS = 20_000;
 /** Count rows written per bulk write. */
 const WRITE_BATCH = 2_000;
-
-const STATE_ID = 'state';
-
-interface StateDoc {
-  _id: string;
-  watermark?: Date;
-  lockUntil?: Date;
-  lockOwner?: string;
-}
 
 interface DirtyDoc {
   _id?: ObjectId;
@@ -95,6 +84,8 @@ export interface VolumeRefreshResult {
 }
 
 export class MongoLogVolume {
+  private readonly ledger: RollupLedger;
+
   constructor(
     private readonly db: Db,
     private readonly logs: () => Collection,
@@ -102,14 +93,12 @@ export class MongoLogVolume {
     private readonly table: string,
     /** Options of the read queries ($comment of the request context, analytics maxTimeMS). */
     private readonly readOpts: () => Document = () => ({}),
-  ) {}
+  ) {
+    this.ledger = new RollupLedger(db, `${table}_volume_state`, readOpts);
+  }
 
   private stats(): Collection {
     return this.db.collection(`${this.table}_volume_minutes`);
-  }
-
-  private state(): Collection<StateDoc> {
-    return this.db.collection<StateDoc>(`${this.table}_volume_state`);
   }
 
   private dirty(): Collection<DirtyDoc> {
@@ -122,8 +111,7 @@ export class MongoLogVolume {
   }
 
   async watermark(): Promise<Date | null> {
-    const doc = await this.state().findOne({ _id: STATE_ID }, this.readOpts());
-    return doc?.watermark ?? null;
+    return (await this.ledger.state())?.watermark ?? null;
   }
 
   // --------------------------------------------------------------------------
@@ -266,12 +254,6 @@ export class MongoLogVolume {
   // Refresher
   // --------------------------------------------------------------------------
 
-  /** The MongoDB server clock: snapshots and the watermark never trust a client clock. */
-  private async serverNow(): Promise<number> {
-    const hello = await this.db.command({ hello: 1 });
-    return hello.localTime instanceof Date ? hello.localTime.getTime() : Date.now();
-  }
-
   /**
    * Rewrites the counts of [from, to) (one project or all) from the logs, at
    * most VOLUME_PIECE_MS long. Rows of newer snapshots are left alone, rows of
@@ -280,7 +262,7 @@ export class MongoLogVolume {
    */
   private async rebuild(p: string | null, from: Date, to: Date): Promise<void> {
     if (to.getTime() <= from.getTime()) return;
-    const snapshot = await this.serverNow();
+    const snapshot = await this.ledger.serverNow();
     const scope: Document = { time: { $gte: from, $lt: to }, ...(p !== null ? { project_id: p } : {}) };
     const cursor = this.logs().aggregate(
       [
@@ -323,13 +305,6 @@ export class MongoLogVolume {
     await this.stats().deleteMany({ m: { $gte: from, $lt: to }, at: { $lt: snapshot }, ...(p !== null ? { p } : {}) });
   }
 
-  /** Renews the lease; false when another refresher took it (this one then stops). */
-  private async renew(owner: string): Promise<boolean> {
-    const until = new Date((await this.serverNow()) + LOCK_MS);
-    const result = await this.state().updateOne({ _id: STATE_ID, lockOwner: owner }, { $set: { lockUntil: until } });
-    return result.matchedCount === 1;
-  }
-
   /**
    * The minutes of [from, to) holding logs or counts (one project or all), or
    * null when neither has any: a purge marks everything since 1970, and only
@@ -362,7 +337,7 @@ export class MongoLogVolume {
     to = extent[1];
     while (at < to) {
       if (Date.now() > deadline) return at;
-      if (!(await this.renew(owner))) return false;
+      if (!(await this.ledger.renew(owner))) return false;
       const next = Math.min(to, at + VOLUME_PIECE_MS);
       await this.rebuild(p, new Date(at), new Date(next));
       at = next;
@@ -379,25 +354,20 @@ export class MongoLogVolume {
    */
   async refresh(nowOverride?: number): Promise<VolumeRefreshResult> {
     const deadline = Date.now() + RUN_BUDGET_MS;
-    const owner = randomUUID();
-    const serverNow = await this.serverNow();
+    const serverNow = await this.ledger.serverNow();
     const now = nowOverride ?? serverNow;
-    await this.state().updateOne({ _id: STATE_ID }, { $setOnInsert: { _id: STATE_ID } }, { upsert: true });
-    const locked = await this.state().findOneAndUpdate(
-      { _id: STATE_ID, $or: [{ lockUntil: { $exists: false } }, { lockUntil: { $lt: new Date(serverNow) } }] },
-      { $set: { lockUntil: new Date(serverNow + LOCK_MS), lockOwner: owner } },
-      { returnDocument: 'after' },
-    );
-    if (!locked) return { ran: false, recomputedSpans: 0, watermark: await this.watermark() };
+    const lease = await this.ledger.acquire(serverNow);
+    if (!lease) return { ran: false, recomputedSpans: 0, watermark: await this.watermark() };
+    const { owner } = lease;
 
     let recomputed = 0;
     try {
-      let w = locked.watermark?.getTime();
+      let w = lease.state.watermark?.getTime();
       if (w === undefined) {
         // First run: start at the oldest log (or the target when there is none).
         const oldest = await this.logs().find({}, { projection: { time: 1, _id: 0 } }).sort({ time: 1 }).limit(1).toArray();
         w = oldest[0] ? floorMinute(timeOf(oldest[0].time)) : floorMinute(now - VOLUME_LAG_MS);
-        await this.state().updateOne({ _id: STATE_ID, lockOwner: owner }, { $set: { watermark: new Date(w) } });
+        await this.ledger.advance(owner, { watermark: new Date(w) });
       }
       const wm = w;
 
@@ -445,19 +415,15 @@ export class MongoLogVolume {
 
       const target = floorMinute(now - VOLUME_LAG_MS);
       while (w < target && Date.now() < deadline) {
-        if (!(await this.renew(owner))) break;
+        if (!(await this.ledger.renew(owner))) break;
         const next = Math.min(target, w + VOLUME_PIECE_MS);
         await this.rebuild(null, new Date(w), new Date(next));
-        const moved = await this.state().updateOne(
-          { _id: STATE_ID, lockOwner: owner, watermark: new Date(w) },
-          { $set: { watermark: new Date(next) } },
-        );
-        if (moved.modifiedCount !== 1) break;
+        if (!(await this.ledger.advance(owner, { watermark: new Date(next) }, { watermark: new Date(w) }))) break;
         w = next;
       }
       return { ran: true, recomputedSpans: recomputed, watermark: new Date(w) };
     } finally {
-      await this.state().updateOne({ _id: STATE_ID, lockOwner: owner }, { $set: { lockUntil: new Date(0) } });
+      await this.ledger.free(owner);
     }
   }
 }

@@ -935,12 +935,14 @@ describe('MongoDBEngine (integration)', () => {
       await engine.ingestSpans([
         makeSpan({
           spanId: 'span-f1',
+          time: new Date('2025-01-15T14:00:00Z'),
           projectId: 'proj-sort',
           startTime: new Date('2025-01-15T14:00:00Z'),
           durationMs: 10,
         }),
         makeSpan({
           spanId: 'span-f2',
+          time: new Date('2025-01-15T13:00:00Z'),
           projectId: 'proj-sort',
           startTime: new Date('2025-01-15T13:00:00Z'),
           durationMs: 999,

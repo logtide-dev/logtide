@@ -37,11 +37,18 @@ import type {
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toNumber } from './bson-number.js';
+import { bucketIndexExpr, PERCENTILES, RAW_SPANS, sampleWeightExpr, type SpanGrouping, type SpanSource } from './span-source.js';
+
+/** What the percentiles of a read over totals are grouped from: the filter, the group key and the stages between them. */
+export interface QuantaRead {
+  filter: Document;
+  id: unknown;
+  before: Document[];
+}
+
+export { bucketIndexExpr, sampleWeightExpr };
 
 const RESOURCE_PREFIX = 'resource.';
-
-/** The sample weight of a span document: how many spans it stands for, 1 when stored without one. */
-export const sampleWeightExpr = (): Document => ({ $ifNull: ['$sample_weight', 1] });
 
 const list = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 const eqOrIn = (values: unknown[]): unknown => (values.length === 1 ? values[0] : { $in: values });
@@ -115,9 +122,13 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
   return filter;
 }
 
-/** Sort columns accepted for spans; anything else sorts by start_time (same allowlist as the SQL engines). */
+/**
+ * Sort columns accepted for spans; anything else sorts by start time (same
+ * allowlist as the SQL engines). `time` is the start time of every span the
+ * backend stores, and the one of the two that has an index with the project.
+ */
 const SPAN_SORT_COLUMNS = new Map<string, string>([
-  ['start_time', 'start_time'],
+  ['start_time', 'time'],
   ['end_time', 'end_time'],
   ['duration_ms', 'duration_ms'],
   ['duration', 'duration_ms'],
@@ -125,10 +136,17 @@ const SPAN_SORT_COLUMNS = new Map<string, string>([
   ['operation_name', 'operation_name'],
 ]);
 
-/** Default start_time ascending; span_id breaks ties so pages are stable. */
+/**
+ * Default start time ascending; span_id breaks ties so pages are stable. One
+ * index (idx_span_time_id) serves both directions of the start time, so a page
+ * reads no more than its spans. Newest first has ties by span_id ascending, as
+ * the contract wants them in both directions; oldest first is the same index
+ * backwards, and querySpans puts the ties in order.
+ */
 export function spanSort(params: Pick<SpanQueryParams, 'sortBy' | 'sortOrder'>): Document {
-  const column = SPAN_SORT_COLUMNS.get(params.sortBy ?? '') ?? 'start_time';
-  return { [column]: params.sortOrder === 'desc' ? -1 : 1, span_id: 1 };
+  const column = SPAN_SORT_COLUMNS.get(params.sortBy ?? '') ?? 'time';
+  const direction = params.sortOrder === 'desc' ? -1 : 1;
+  return { [column]: direction, span_id: column === 'time' && direction === 1 ? -1 : 1 };
 }
 
 /** Default start_time descending; trace_id breaks ties so pages are stable. */
@@ -317,8 +335,12 @@ export function traceVolumePipeline(params: TraceVolumeParams): Document[] {
 /** `'kinds'` selects entry spans by kind, `'root'` the root spans (the fallback), `'all'` every span (`kinds: 'all'`). */
 export type EntryMode = 'kinds' | 'root' | 'all';
 
-/** `'native'` uses `$percentile` (MongoDB 7.0+); `'buckets'` derives percentiles from latency buckets. */
-export type PercentileStrategy = 'native' | 'buckets';
+/**
+ * `'native'` uses `$percentile` (MongoDB 7.0+); `'buckets'` derives percentiles
+ * from latency buckets; `'quanta'` goes with a totals source: the rows have
+ * none and get them from the quanta of a QuantaRead.
+ */
+export type PercentileStrategy = 'native' | 'buckets' | 'quanta';
 
 interface EntryScope {
   projectId: string;
@@ -326,8 +348,6 @@ interface EntryScope {
   from: Date;
   to: Date;
 }
-
-const PERCENTILES = [0.5, 0.95, 0.99];
 
 /** `$match` of the entry spans in scope for one mode. */
 export function entrySpanMatch(scope: EntryScope, mode: EntryMode, kinds: readonly SpanKind[]): Document {
@@ -338,21 +358,31 @@ export function entrySpanMatch(scope: EntryScope, mode: EntryMode, kinds: readon
   return match;
 }
 
-/**
- * Index into `LatencyHistogramResult.counts`: the number of bounds below the
- * duration, so buckets are upper-inclusive (`bounds[i - 1] < d <= bounds[i]`)
- * and durations above the last bound land in the overflow bucket.
- */
-export function bucketIndexExpr(bounds: readonly number[] = LATENCY_HISTOGRAM_BOUNDS_MS): Document {
-  return { $size: { $filter: { input: [...bounds], cond: { $lt: ['$$this', '$duration_ms'] } } } };
-}
-
-// `$group` accumulators that weigh every span by its sample weight, and the
-// largest weight (above 1 the weighted numbers are estimates).
+// `$group` accumulators over spans that weigh each by its sample weight, and
+// the largest weight (above 1 the weighted numbers are estimates). Pipelines
+// that can read the hourly totals group through their SpanSource.
 const WEIGHTED_COUNT: Document = { $sum: sampleWeightExpr() };
 const WEIGHTED_ERRORS: Document = { $sum: { $cond: [{ $eq: ['$status_code', 'ERROR'] }, sampleWeightExpr(), 0] } };
 const WEIGHTED_SUM: Document = { $sum: { $multiply: [sampleWeightExpr(), '$duration_ms'] } };
 const MAX_WEIGHT: Document = { $max: sampleWeightExpr() };
+
+/** The approximate percentiles of the spans of a group; none over totals (withPercentiles adds those). */
+const nativePercentiles = (strategy: PercentileStrategy): Document =>
+  strategy === 'native' ? { p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } } } : {};
+
+const OPERATION_STATS_ID: Document = { s: '$service_name', o: '$operation_name' };
+
+function operationStatsMatch(params: OperationStatsParams, mode: EntryMode): Document {
+  const match = entrySpanMatch(params, mode, Array.isArray(params.kinds) ? params.kinds : DEFAULT_OPERATION_KINDS);
+  if (params.operationExact !== undefined) match.operation_name = params.operationExact;
+  return match;
+}
+
+/** The percentiles of the operationStatsPipeline rows `rows`, over totals. */
+export function operationQuanta(params: OperationStatsParams, mode: EntryMode, rows: Document[]): QuantaRead {
+  const or = rows.map(({ _id }) => ({ service_name: { $eq: _id.s }, operation_name: { $eq: _id.o } }));
+  return { filter: operationStatsMatch(params, mode), id: OPERATION_STATS_ID, before: [{ $match: { $or: or } }] };
+}
 
 /**
  * Per (service, operation) stats of the entry spans. Native: weighted count,
@@ -364,22 +394,16 @@ export function operationStatsPipeline(
   params: OperationStatsParams & { limit: number },
   mode: EntryMode,
   strategy: PercentileStrategy,
+  src: SpanSource = RAW_SPANS,
 ): Document[] {
-  const match = entrySpanMatch(params, mode, Array.isArray(params.kinds) ? params.kinds : DEFAULT_OPERATION_KINDS);
-  if (params.operationExact !== undefined) match.operation_name = params.operationExact;
-  if (strategy === 'native') {
+  const match = operationStatsMatch(params, mode);
+  if (strategy !== 'buckets') {
     return [
-      { $match: match },
-      {
-        $group: {
-          _id: { s: '$service_name', o: '$operation_name' },
-          count: WEIGHTED_COUNT,
-          errors: WEIGHTED_ERRORS,
-          sum: WEIGHTED_SUM,
-          weight: MAX_WEIGHT,
-          p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
-        },
-      },
+      ...src.grouped(match, {
+        id: () => OPERATION_STATS_ID,
+        sums: { count: 'count', errors: 'errors', sum: 'sum', weight: 'weight' },
+        extra: nativePercentiles(strategy),
+      }),
       { $sort: { count: -1, '_id.s': 1, '_id.o': 1 } },
       { $limit: params.limit },
     ];
@@ -477,7 +501,7 @@ function orderStats(stats: OperationStat[], limit: number): OperationStat[] {
 
 /** OperationStat rows from operationStatsPipeline, in contract order, at most `limit`. */
 export function assembleOperationStats(rows: Document[], strategy: PercentileStrategy, limit: number): OperationStat[] {
-  if (strategy === 'native') {
+  if (strategy !== 'buckets') {
     const stats = (rows as NativeStatRow[]).map((r) => {
       const p: unknown[] = Array.isArray(r.p) ? r.p : [];
       const count = toNumber(r.count);
@@ -533,10 +557,10 @@ export function assembleOperationStats(rows: Document[], strategy: PercentileStr
 }
 
 /** Weighted latency bucket counts of the entry spans (mode decided by the caller), filtered by operation. */
-export function latencyHistogramPipeline(params: LatencyHistogramParams, mode: EntryMode): Document[] {
+export function latencyHistogramPipeline(params: LatencyHistogramParams, mode: EntryMode, src: SpanSource = RAW_SPANS): Document[] {
   const match = entrySpanMatch(params, mode, DEFAULT_OPERATION_KINDS);
   if (params.operation !== undefined) match.operation_name = params.operation;
-  return [{ $match: match }, { $group: { _id: bucketIndexExpr(), n: WEIGHTED_COUNT, weight: MAX_WEIGHT } }];
+  return src.grouped(match, { id: (bucket) => bucket, buckets: true, sums: { n: 'count', weight: 'weight' } });
 }
 
 /** The fixed bounds and one count per bucket (zero-filled) from latencyHistogramPipeline rows. */
@@ -548,7 +572,8 @@ export function assembleLatencyHistogram(rows: Document[]): LatencyHistogramResu
 }
 
 /**
- * getSpanTimeseries over spans starting inside `[from, to]` of the projects,
+ * getSpanTimeseries over spans of the projects with `time` (the start of the
+ * span, and the indexed column) inside `[from, to]`,
  * with the optional service, kinds and attribute filters (the querySpans
  * clauses). `bucketSeconds` buckets start at multiples of it since the Unix
  * epoch; otherwise `$dateTrunc` (MongoDB 5.0+) truncates to the hour or day.
@@ -557,10 +582,29 @@ export function assembleLatencyHistogram(rows: Document[]): LatencyHistogramResu
  * and service) and sorts on both (the default simple collation compares
  * bytes). Expects params validated by normalizeSpanTimeseriesParams.
  */
-export function spanTimeseriesPipeline(params: SpanTimeseriesParams): Document[] {
+export function spanTimeseriesPipeline(params: SpanTimeseriesParams, strategy: PercentileStrategy = 'native', src: SpanSource = RAW_SPANS): Document[] {
+  const { match, id } = timeseriesParts(params);
+  return [
+    ...src.grouped(match, {
+      id: () => id,
+      sums: { span_count: 'count', error_count: 'errors', weight: 'weight' },
+      extra: nativePercentiles(strategy),
+    }),
+    { $sort: params.groupByService === true ? { '_id.t': 1, '_id.s': 1 } : { _id: 1 } },
+  ];
+}
+
+/** The percentiles of the spanTimeseriesPipeline rows, over totals. */
+export function timeseriesQuanta(params: SpanTimeseriesParams): QuantaRead {
+  const { match, id } = timeseriesParts(params);
+  return { filter: match, id, before: [] };
+}
+
+/** Filter and group key of getSpanTimeseries. */
+function timeseriesParts(params: SpanTimeseriesParams): { match: Document; id: Document } {
   const match: Document = {
     project_id: { $in: [...params.projectIds] },
-    start_time: { $gte: params.from, $lte: params.to },
+    time: { $gte: params.from, $lte: params.to },
   };
   if (Array.isArray(params.serviceName)) match.service_name = { $in: [...params.serviceName] };
   else if (params.serviceName) match.service_name = params.serviceName;
@@ -570,25 +614,12 @@ export function spanTimeseriesPipeline(params: SpanTimeseriesParams): Document[]
 
   let bucket: Document;
   if (params.bucketSeconds !== undefined) {
-    const ms = { $toLong: '$start_time' };
+    const ms = { $toLong: '$time' };
     bucket = { $toDate: { $subtract: [ms, { $mod: [ms, params.bucketSeconds * 1000] }] } };
   } else {
-    bucket = { $dateTrunc: { date: '$start_time', unit: params.bucket === 'day' ? 'day' : 'hour', binSize: 1 } };
+    bucket = { $dateTrunc: { date: '$time', unit: params.bucket === 'day' ? 'day' : 'hour', binSize: 1 } };
   }
-  const grouped = params.groupByService === true;
-  return [
-    { $match: match },
-    {
-      $group: {
-        _id: grouped ? { t: bucket, s: '$service_name' } : bucket,
-        span_count: WEIGHTED_COUNT,
-        error_count: WEIGHTED_ERRORS,
-        weight: MAX_WEIGHT,
-        p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
-      },
-    },
-    { $sort: grouped ? { '_id.t': 1, '_id.s': 1 } : { _id: 1 } },
-  ];
+  return { match, id: params.groupByService === true ? { t: bucket, s: '$service_name' } : bucket };
 }
 
 // ----------------------------------------------------------------------------
@@ -643,6 +674,56 @@ function minStoredMatch(params: Pick<SpanAggregateScope, 'minStored'>): Document
   return params.minStored !== undefined ? [{ $match: { stored: { $gte: params.minStored } } }] : [];
 }
 
+const GROUP_SUMS: SpanGrouping['sums'] = { count: 'count', errors: 'errors', sum: 'sum', stored: 'stored', weight: 'weight' };
+
+/** The stages after the `$group` of the top groups: `minStored`, the order key `k` with a null flag per dimension, the limit. */
+function spanAggregateOrderStages(params: SpanAggregateScope): Document[] {
+  const flags: Document = { k: SPAN_AGGREGATE_ORDER_EXPR[params.orderBy] };
+  const sort: Document = { k: params.orderDirection === 'asc' ? 1 : -1 };
+  params.groupBy.forEach((_, i) => {
+    flags[`n${i}`] = { $cond: [{ $lte: [`$_id.g${i}`, null] }, 1, 0] };
+    sort[`n${i}`] = 1;
+    sort[`_id.g${i}`] = 1;
+  });
+  return [...minStoredMatch(params), { $addFields: flags }, { $sort: sort }, { $limit: params.limit }];
+}
+
+/**
+ * The percentiles of aggregateSpans over totals: of `groups`, or with null of
+ * every group (of `onlyGroups` when set), to order them. `bucketSeconds` splits
+ * the groups like spanAggregateSeriesPipeline.
+ */
+export function spanAggregateQuanta(params: SpanAggregateScope, groups: Array<Array<string | null>> | null, bucketSeconds?: number): QuantaRead {
+  const dims = params.groupBy.map(spanGroupExpr);
+  const only = groups ?? params.onlyGroups;
+  return {
+    filter: buildSpanFilter(params),
+    id: spanGroupId(dims, bucketSeconds !== undefined ? spanSeriesTime(bucketSeconds) : {}),
+    before: only ? spanGroupsMatch(dims, only) : [],
+  };
+}
+
+/** The group values at the top of an order by percentile, from the percentiles of every group: minStored, order and limit as in spanAggregatePipeline. */
+export function topByPercentile(params: SpanAggregateScope, rows: { _id: unknown; stored: number; p: number[] }[]): Array<Array<string | null>> {
+  const rank = { p50Ms: 0, p95Ms: 1, p99Ms: 2 }[params.orderBy as 'p50Ms' | 'p95Ms' | 'p99Ms'];
+  const sign = params.orderDirection === 'asc' ? 1 : -1;
+  return rows
+    .filter((r) => r.stored >= (params.minStored ?? 0))
+    .map((r) => ({ values: groupValues(r._id, params.groupBy.length), k: r.p[rank] }))
+    .sort((a, b) => sign * (a.k - b.k) || compareSpanGroupValues(a.values, b.values))
+    .slice(0, params.limit)
+    .map((r) => r.values);
+}
+
+/** `rows` with the percentiles of the groups with the same key. */
+export function withPercentiles(rows: Document[], percentiles: { _id: unknown; p: number[] }[]): Document[] {
+  const byId = new Map(percentiles.map((r) => [JSON.stringify(r._id), r.p]));
+  return rows.map((r) => ({ ...r, p: byId.get(JSON.stringify(r._id)) }));
+}
+
+/** The time part of the group key of a series: the epoch-aligned bucket start. */
+const spanSeriesTime = (bucketSeconds: number): Document => ({ t: { $toDate: bucketStartMs('$time', bucketSeconds) } });
+
 /**
  * aggregateSpans over `spans` (buildSpanFilter, `time` range): one `$group`
  * per group with the weighted count, errors and sum, the stored spans, the
@@ -658,40 +739,20 @@ function minStoredMatch(params: Pick<SpanAggregateScope, 'minStored'>): Document
 export function spanAggregatePipeline(
   params: SpanAggregateScope,
   strategy: PercentileStrategy,
+  src: SpanSource = RAW_SPANS,
 ): { top: Document[]; total: Document[] | null } {
   const dims = params.groupBy.map(spanGroupExpr);
-  const match: Document[] = [{ $match: buildSpanFilter(params) }, ...(params.onlyGroups ? spanGroupsMatch(dims, params.onlyGroups) : [])];
-  const flags: Document = { k: SPAN_AGGREGATE_ORDER_EXPR[params.orderBy] };
-  const sort: Document = { k: params.orderDirection === 'asc' ? 1 : -1 };
-  dims.forEach((_, i) => {
-    flags[`n${i}`] = { $cond: [{ $lte: [`$_id.g${i}`, null] }, 1, 0] };
-    sort[`n${i}`] = 1;
-    sort[`_id.g${i}`] = 1;
-  });
+  const filter = buildSpanFilter(params);
+  const grouping = { id: () => spanGroupId(dims), before: params.onlyGroups ? spanGroupsMatch(dims, params.onlyGroups) : [] };
   const top = [
-    ...match,
-    {
-      $group: {
-        _id: spanGroupId(dims),
-        count: WEIGHTED_COUNT,
-        errors: WEIGHTED_ERRORS,
-        sum: WEIGHTED_SUM,
-        stored: { $sum: 1 },
-        weight: MAX_WEIGHT,
-        ...(strategy === 'native' ? { p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } } } : {}),
-      },
-    },
-    ...minStoredMatch(params),
-    { $addFields: flags },
-    { $sort: sort },
-    { $limit: params.limit },
+    ...src.grouped(filter, { ...grouping, sums: GROUP_SUMS, extra: nativePercentiles(strategy) }),
+    ...spanAggregateOrderStages(params),
   ];
   if (dims.length === 0) return { top, total: null };
   return {
     top,
     total: [
-      ...match,
-      { $group: { _id: spanGroupId(dims), ...(params.minStored !== undefined ? { stored: { $sum: 1 } } : {}) } },
+      ...src.grouped(filter, { ...grouping, sums: params.minStored !== undefined ? { stored: 'stored' } : {} }),
       ...minStoredMatch(params),
       { $limit: SPAN_AGGREGATE_TOTAL_GROUPS_CAP },
       { $count: 'n' },
@@ -864,16 +925,16 @@ export function spanAggregateSeriesPipeline(
   params: SpanAggregateScope & { bucketSeconds: number },
   groups: Array<Array<string | null>>,
   strategy: PercentileStrategy,
+  src: SpanSource = RAW_SPANS,
 ): Document[] {
   const dims = params.groupBy.map(spanGroupExpr);
-  const stages: Document[] = [{ $match: buildSpanFilter(params) }, ...spanGroupsMatch(dims, groups)];
-  const id: Document = { t: { $toDate: bucketStartMs('$time', params.bucketSeconds) } };
-  dims.forEach((expr, i) => {
-    id[`g${i}`] = expr;
-  });
+  const filter = buildSpanFilter(params);
+  const before = spanGroupsMatch(dims, groups);
+  const id = spanGroupId(dims, spanSeriesTime(params.bucketSeconds))!;
+  const stages: Document[] = [];
   if (strategy === 'buckets') {
     id.b = bucketIndexExpr();
-    stages.push({
+    stages.push({ $match: filter }, ...before, {
       $group: {
         _id: id,
         n: { $sum: 1 },
@@ -885,16 +946,8 @@ export function spanAggregateSeriesPipeline(
       },
     });
   } else {
-    stages.push({
-      $group: {
-        _id: id,
-        count: WEIGHTED_COUNT,
-        errors: WEIGHTED_ERRORS,
-        sum: WEIGHTED_SUM,
-        stored: { $sum: 1 },
-        p: { $percentile: { input: '$duration_ms', p: PERCENTILES, method: 'approximate' } },
-      },
-    });
+    const sums: SpanGrouping['sums'] = { count: 'count', errors: 'errors', sum: 'sum', stored: 'stored' };
+    stages.push(...src.grouped(filter, { id: () => id, before, sums, extra: nativePercentiles(strategy) }));
   }
   stages.push({ $sort: { '_id.t': 1 } });
   return stages;
@@ -906,7 +959,7 @@ export function spanSeriesPoints(
   dimCount: number,
   strategy: PercentileStrategy,
 ): Array<{ values: Array<string | null>; point: SpanAggregateSeriesPoint }> {
-  if (strategy === 'native') {
+  if (strategy !== 'buckets') {
     return rows.map((r) => {
       const p: unknown[] = Array.isArray(r.p) ? r.p : [];
       return {
@@ -969,17 +1022,13 @@ export function spanSeriesPoints(
  * upper-inclusive latency bucket index of bucketIndexExpr), sorted by time
  * then bucket. Expects normalizeSpanHeatmapParams.
  */
-export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: number }): Document[] {
+export function spanHeatmapPipeline(params: SpanFilterParams & { bucketSeconds: number }, src: SpanSource = RAW_SPANS): Document[] {
   return [
-    { $match: buildSpanFilter(params) },
-    {
-      $group: {
-        _id: { t: { $toDate: bucketStartMs('$time', params.bucketSeconds) }, b: bucketIndexExpr() },
-        n: WEIGHTED_COUNT,
-        e: WEIGHTED_ERRORS,
-        weight: MAX_WEIGHT,
-      },
-    },
+    ...src.grouped(buildSpanFilter(params), {
+      id: (b) => ({ ...spanSeriesTime(params.bucketSeconds), b }),
+      buckets: true,
+      sums: { n: 'count', e: 'errors', weight: 'weight' },
+    }),
     { $sort: { '_id.t': 1, '_id.b': 1 } },
   ];
 }
@@ -1038,21 +1087,17 @@ export function spanAttributeKeysPipeline(
 
 /**
  * getServiceHealthStats over the spans of `match`: per service the weighted
- * calls, errors and summed duration, and the approximate p95 of the stored
- * spans over the whole window (`$percentile`, MongoDB 7.0+).
+ * calls, errors and summed duration, and the approximate percentiles (p95 is
+ * the one reported) of the stored spans over the whole window (`$percentile`,
+ * MongoDB 7.0+, or from the totals).
  */
-export function serviceHealthPipeline(match: Document): Document[] {
-  return [
-    { $match: match },
-    {
-      $group: {
-        _id: '$service_name',
-        total_calls: WEIGHTED_COUNT,
-        total_errors: WEIGHTED_ERRORS,
-        sum: WEIGHTED_SUM,
-        weight: MAX_WEIGHT,
-        p95_latency_ms: { $percentile: { input: '$duration_ms', p: [0.95], method: 'approximate' } },
-      },
-    },
-  ];
+export function serviceHealthPipeline(match: Document, strategy: PercentileStrategy = 'native', src: SpanSource = RAW_SPANS): Document[] {
+  return src.grouped(match, {
+    id: () => '$service_name',
+    sums: { total_calls: 'count', total_errors: 'errors', sum: 'sum', weight: 'weight' },
+    extra: nativePercentiles(strategy),
+  });
 }
+
+/** The percentiles of the serviceHealthPipeline rows, over totals. */
+export const serviceHealthQuanta = (match: Document): QuantaRead => ({ filter: match, id: '$service_name', before: [] });
