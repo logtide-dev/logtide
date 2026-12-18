@@ -4,7 +4,8 @@
  * 1.9, a change of storage engine), points of a clock that runs ahead stored
  * before the upgrade, and holes (an older version running for a while, a
  * backend that died with rows not written; see startMetricSources). Run by the
- * worker, one at a time across workers (lease), resting between slices: the
+ * worker, and for short holes by the backends too (a setup without a worker),
+ * one at a time across processes (lease), resting between slices: the
  * history of a small server is read at a fraction of one query, never all at
  * once. Pages read what is not filled in yet from the points.
  */
@@ -58,10 +59,24 @@ async function fill(projects: string[], from: number, to: number): Promise<numbe
  * One slice. Returns how long to wait before the next, or null when there is
  * nothing left to do (or another worker is at it).
  */
-export async function backfillMetricSources(now: number = Date.now()): Promise<number | null> {
+export async function backfillMetricSources(
+  now: number = Date.now(),
+  /** Backends: only holes up to this long, never the history. */
+  options: { holesUpToMs?: number } = {},
+): Promise<number | null> {
+  const holesOnly = options.holesUpToMs !== undefined;
+  // The newest hole first: the most recent pages read it.
+  const hole = await db
+    .selectFrom('metric_source_holes')
+    .selectAll()
+    .$if(holesOnly, (q) => q.where(sql<boolean>`hole_to - hole_from <= ${options.holesUpToMs ?? 0} * interval '1 millisecond'`))
+    .orderBy('hole_to', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  if (holesOnly && !hole) return null;
   await sql`INSERT INTO metric_sources_state (id, engine) VALUES (1, ${STORAGE_ENGINE}) ON CONFLICT (id) DO NOTHING`.execute(db);
   const oldest = await db.selectFrom('organizations').select((eb) => eb.fn.max('retention_days').as('days')).executeTakeFirst();
-  const end = now - Number(oldest?.days ?? 0) * 86_400_000;
+  const end = holesOnly ? now : now - Number(oldest?.days ?? 0) * 86_400_000;
 
   const state = await db
     .updateTable('metric_sources_state')
@@ -73,10 +88,10 @@ export async function backfillMetricSources(now: number = Date.now()): Promise<n
         eb('engine', '!=', STORAGE_ENGINE),
         eb('covered_from', 'is', null),
         eb('covered_from', '>', new Date(end)),
-        eb('hole_to', 'is not', null),
+        ...(hole ? [eb.val(true)] : []),
       ]),
     )
-    .returning(['engine', 'covered_from', 'hole_from', 'hole_to'])
+    .returning(['engine', 'covered_from'])
     .executeTakeFirst();
   if (!state) return null;
 
@@ -84,7 +99,7 @@ export async function backfillMetricSources(now: number = Date.now()): Promise<n
   try {
     const projects = await projectIds();
     let found: number;
-    if (state.engine !== STORAGE_ENGINE || state.covered_from === null) {
+    if (!holesOnly && (state.engine !== STORAGE_ENGINE || state.covered_from === null)) {
       if (state.engine !== STORAGE_ENGINE) {
         // The rows describe the points of another engine.
         await db.transaction().execute(async (trx) => {
@@ -101,21 +116,25 @@ export async function backfillMetricSources(now: number = Date.now()): Promise<n
       }
       await db
         .updateTable('metric_sources_state')
-        .set({ engine: STORAGE_ENGINE, covered_from: new Date(newest), hole_from: null, hole_to: null })
+        .set({ engine: STORAGE_ENGINE, covered_from: new Date(newest) })
         .where('id', '=', 1)
         .execute();
+      // tenant-scope-ok: the history starts over, so does every hole
+      await db.deleteFrom('metric_source_holes').execute();
       return 0;
     }
-    if (state.hole_from !== null && state.hole_to !== null) {
-      // Holes first: they are recent, and pages read them from the points until then.
-      const holeTo = new Date(state.hole_to).getTime();
-      const from = Math.max(new Date(state.hole_from).getTime(), holeTo - sliceMs);
+    if (hole) {
+      // Holes first: they are recent, and pages read them as 1.8 did until then.
+      const holeTo = new Date(hole.hole_to).getTime();
+      const from = Math.max(new Date(hole.hole_from).getTime(), holeTo - sliceMs);
       found = await fill(projects, from, holeTo);
-      // A backend may have made the hole larger meanwhile: then its end stays.
-      await sql`
-        UPDATE metric_sources_state SET hole_to = CASE WHEN hole_to = ${state.hole_to} THEN ${new Date(from)} ELSE hole_to END WHERE id = 1
-      `.execute(db);
-      await sql`UPDATE metric_sources_state SET hole_from = NULL, hole_to = NULL WHERE id = 1 AND hole_to <= hole_from`.execute(db);
+      if (from <= new Date(hole.hole_from).getTime()) {
+        await db.deleteFrom('metric_source_holes').where('id', '=', hole.id).execute();
+      } else {
+        await db.updateTable('metric_source_holes').set({ hole_to: new Date(from) }).where('id', '=', hole.id).execute();
+      }
+    } else if (holesOnly || state.covered_from === null) {
+      return null;
     } else {
       const covered = new Date(state.covered_from).getTime();
       const from = Math.max(end, covered - sliceMs);

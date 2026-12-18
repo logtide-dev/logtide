@@ -107,30 +107,27 @@ describe('Metric catalog routes', () => {
       await seedCatalog(a.project.id, 'system.cpu.utilization', { unit: '1' });
       await seedCatalog(a.project.id, 'system.memory.usage');
       await seedCatalog(a.project.id, 'http.server.duration', { unit: 'ms' });
-      const sent = (metricName: string, host: string, service: string) => ({
-        projectId: a.project.id,
-        metricName,
-        values: { 'host.name': host, 'service.name': service },
-        firstSeen: new Date(),
-        lastSeen: new Date(),
-      });
-      const names = vi.spyOn(reservoir, 'getMetricSourceSeries').mockResolvedValue({
-        series: [
-          sent('system.memory.usage', 'vps-app', 'api:v2'),
-          sent('system.cpu.utilization', 'vps-app', ''),
-          sent('http.server.duration', 'other', 'api'),
+      const names = vi.spyOn(reservoir, 'getMetricNames').mockResolvedValue({
+        names: [
+          { name: 'system.memory.usage', type: 'gauge' },
+          { name: 'system.cpu.utilization', type: 'gauge' },
         ],
-      });
+      } as never);
 
       const host = await get('/catalog', tokenA, { organizationId: a.organization.id, source: 'host:vps-app' });
       expect(host.status).toBe(200);
       expect(host.body.metrics.map((m: any) => m.name)).toEqual(['system.cpu.utilization', 'system.memory.usage']);
-      expect(names.mock.calls[0][0]).toMatchObject({ organizationId: a.organization.id, projectId: [a.project.id] });
+      expect(names.mock.calls[0][0]).toMatchObject({
+        projectId: [a.project.id],
+        filters: [{ scope: 'resource', key: 'host.name', op: 'eq', values: ['vps-app'] }],
+      });
 
       // combines with search; a name with a colon keeps it
       const svc = await get('/catalog', tokenA, { organizationId: a.organization.id, source: 'service:api:v2', search: 'memory' });
       expect(svc.body.metrics.map((m: any) => m.name)).toEqual(['system.memory.usage']);
+      expect(names.mock.calls[1][0].filters).toEqual([{ scope: 'resource', key: 'service.name', op: 'eq', values: ['api:v2'] }]);
 
+      names.mockResolvedValue({ names: [] } as never);
       const none = await get('/catalog', tokenA, { organizationId: a.organization.id, source: 'host:ghost' });
       expect(none.body.metrics).toEqual([]);
 

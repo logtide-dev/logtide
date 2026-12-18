@@ -110,7 +110,7 @@ const SERVICE_SOURCES = { excludeHostMetrics: true, limit: SOURCE_LIMIT } as con
  * one read of the sources, nothing else (no signals, RED or hardware).
  */
 export async function listSourceIndex(ctx: SourcesContext): Promise<MetricSourceIndex> {
-  const snapshot = await loadSourceSnapshot(ctx);
+  const snapshot = await loadSourceSnapshot(ctx, undefined, { co: false });
   const hosts = snapshot.sources('host.name', { limit: SOURCE_LIMIT });
   const services = snapshot.sources('service.name', SERVICE_SOURCES);
   const now = ref(ctx);

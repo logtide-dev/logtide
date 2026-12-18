@@ -1058,8 +1058,12 @@ export interface MetricSourcesStateTable {
   covered_from: Timestamp | null;
   lease_until: Timestamp | null;
   heartbeat_at: Timestamp | null;
-  hole_from: Timestamp | null;
-  hole_to: Timestamp | null;
+}
+
+export interface MetricSourceHolesTable {
+  id: Generated<string>;
+  hole_from: Timestamp;
+  hole_to: Timestamp;
 }
 
 export interface HardwareHostsTable {
@@ -1485,6 +1489,7 @@ export interface Database {
   // Metric sources (migration 095)
   metric_sources: MetricSourcesTable;
   metric_sources_state: MetricSourcesStateTable;
+  metric_source_holes: MetricSourceHolesTable;
   // PII masking
   pii_masking_rules: PiiMaskingRulesTable;
   organization_pii_salts: OrganizationPiiSaltsTable;

@@ -128,6 +128,8 @@ async function expectSameAnswers(scope: SourceScope, what: string): Promise<void
   }
 }
 
+const holes = () => db.selectFrom('metric_source_holes').selectAll().orderBy('hole_to', 'desc').execute();
+
 const runs = (projectId: string) =>
   db.selectFrom('metric_sources').selectAll().where('project_id', '=', projectId).orderBy('metric_name').orderBy('first_seen_at').execute();
 
@@ -145,6 +147,7 @@ describe('metric sources', () => {
     vi.restoreAllMocks();
     resetMetricSources();
     await db.deleteFrom('metric_sources_state').execute();
+    await db.deleteFrom('metric_source_holes').execute();
     now = Date.now();
     const ctx = await createTestContext();
     org = ctx.organization.id;
@@ -457,21 +460,79 @@ describe('metric sources', () => {
     expect(metricSourcesSize()).toBe(0);
   });
 
-  it('numeric host names are one host, whoever wrote the row', async () => {
+  it('R1: numeric names the engines print differently are not kept, and open no hole', async () => {
     await fillHistory();
     const numeric = records([[30, 'x', 'agent', 'system.uptime']], a, org).flatMap((r) =>
       [1e21, 1e-7, 42, -7, 0.5, -1.5e-8, 123456789012345680000, 2 ** 40, true].map((value) => ({ ...r, resourceAttributes: { 'host.name': value, 'service.name': 'agent' } })),
     ) as unknown as MetricRecord[];
     await reservoir.ingestMetrics(numeric);
+    // One of them also sends live, and replays an old point every minute.
+    for (const ago of [1, 0, 20 * 60]) {
+      noteMetricSources(records([[ago, 'x', 'agent', 'm']], a, org).map((r) => ({ ...r, resourceAttributes: { 'host.name': 1.5 } })), a);
+    }
     noteMetricSources(numeric, a);
     await flushMetricSources({ all: true });
-    // Only the names every engine prints the same are in the table; the time of the others is read from the points.
     expect((await runs(a)).filter((r) => r.metric_name === 'system.uptime').map((r) => r.host_name).sort()).toEqual(['-7', '42', 'true']);
-    expect((await state())!.hole_to).not.toBeNull();
-    await expectSameAnswers(scope(60, 20), 'numeric names, the hole read from the points');
+    expect(await holes()).toEqual([]);
+    expect(await backfillMetricSources(now)).toBeNull();
+    // Small integers and booleans as 1.8 shows them; the others only while they send (the newest minutes).
+    const expected = await fromPoints(scope(60, 20));
+    const kept = new Set(['-7', '42', 'true']);
+    const shown = (await loadSourceSnapshot(scope(60, 20))).sources('host.name', { coKey: 'service.name' });
+    expect(shown).toEqual(expected.hosts.filter((h) => !/^[-0-9.e+]+$/i.test(h.value) || kept.has(h.value)));
+    expect(shown.map((h) => h.value)).toEqual(expect.arrayContaining(['-7', '42', 'true']));
+  });
+
+  it('R2: when the table cannot vouch for the window the pages run the reads of 1.8, nothing heavier', async () => {
+    const series = vi.spyOn(reservoir, 'getMetricSourceSeries');
+    const sources = vi.spyOn(reservoir, 'getMetricSources');
+    const names = vi.spyOn(reservoir, 'getMetricNames');
+    const day = { organizationId: org, projectIds: [a, b], from: new Date(now - 24 * HOUR), to: new Date(now) };
+    const count = async (page: () => Promise<unknown>) => {
+      for (const spy of [series, sources, names]) spy.mockClear();
+      await page();
+      return [series.mock.calls.length, sources.mock.calls.length, names.mock.calls.length];
+    };
+    // Nothing filled in yet; then a hole inside the window.
+    for (const what of ['not filled in', 'a hole']) {
+      if (what === 'a hole') {
+        await fillHistory();
+        await db.insertInto('metric_source_holes').values({ hole_from: new Date(now - 5 * HOUR), hole_to: new Date(now - 4 * HOUR) }).execute();
+      }
+      expect(await count(() => listSources(day)), what).toEqual([0, 2, 0]);
+      expect(await count(() => listSourceIndex(day)), what).toEqual([0, 2, 0]);
+      expect(await count(() => getHostDetail(day, 'pve1')), what).toEqual([0, 2, 1]);
+      expect(await count(() => getServiceDetail(day, 'shop')), what).toEqual([0, 1, 1]);
+      await expectSameAnswers(scope(700, 0), what);
+    }
+    // A hole outside the window does not matter.
+    expect(await count(() => listSources({ ...day, from: new Date(now - 3 * HOUR) }))).toEqual([1, 0, 0]);
+  });
+
+  it('the heartbeat stays put while the writes fail', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const beat = async () => (await state())?.heartbeat_at ?? null;
+    vi.spyOn(db, 'transaction').mockImplementation(() => {
+      throw new Error('lock timeout');
+    });
+    noteMetricSources(records([[0, 'h', 's', 'm']], a, org), a);
+    await flushMetricSources({ all: true });
+    expect(await beat()).toBeNull();
+    vi.mocked(db.transaction).mockRestore();
+    await flushMetricSources({ all: true });
+    expect(await beat()).not.toBeNull();
+  });
+
+  it('backends fill a short hole themselves, the worker the long ones', async () => {
     await fillHistory();
-    expect((await state())!.hole_to).toBeNull();
-    await expectSameAnswers(scope(60, 20), 'numeric names, filled in');
+    await db.insertInto('metric_source_holes').values([
+      { hole_from: new Date(now - 20 * MIN), hole_to: new Date(now - 5 * MIN) },
+      { hole_from: new Date(now - 30 * HOUR), hole_to: new Date(now - 20 * HOUR) },
+    ]).execute();
+    while ((await backfillMetricSources(now, { holesUpToMs: 2 * HOUR })) !== null);
+    expect((await holes()).map((h) => new Date(h.hole_from).getTime())).toEqual([now - 30 * HOUR]);
+    await fillHistory();
+    expect(await holes()).toEqual([]);
   });
 
   it('points stored before the upgrade with a clock ahead are found once their time comes', async () => {
@@ -501,8 +562,9 @@ describe('metric sources', () => {
     for (const [what, from, to] of [['hour', 60, 0], ['past', 60, 20], ['crash', 10, 2]] as const) {
       await expectSameAnswers(scope(from, to), `before filling, ${what}`);
     }
+    expect((await holes()).map((h) => new Date(h.hole_from).getTime())).toEqual([now - 2 * HOUR - 6 * MIN]);
     await fillHistory();
-    expect((await state())!.hole_to).toBeNull();
+    expect(await holes()).toEqual([]);
     expect((await runs(a)).map((r) => r.host_name)).toEqual(expect.arrayContaining(['old-version', 'crashed']));
     for (const [what, from, to] of [['hour', 60, 0], ['past', 60, 20], ['crash', 10, 2]] as const) {
       await expectSameAnswers(scope(from, to), `filled, ${what}`);

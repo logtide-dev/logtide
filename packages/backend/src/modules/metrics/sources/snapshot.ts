@@ -2,11 +2,11 @@
  * Who sent which metric in a window, for the Sources, host and service pages.
  *
  * Read from metric_sources (registry.ts), grouped in Postgres, which costs
- * what the sources of the window are and not what they sent. The points
- * themselves are read only where the table cannot vouch for them: the newest
- * minutes of the window (not written yet), the part older than the history
- * the worker has filled in after an upgrade, and holes (backfill.ts). The
- * answers are the ones a read of every point gives.
+ * what the sources of the window are and not what they sent, plus the newest
+ * minutes of the window from the points (not written yet). When the table
+ * cannot vouch for the window (history not filled in yet after an upgrade, a
+ * hole, a window of a few minutes) the pages run the reads of 1.8, grouped by
+ * the engine. The answers are the ones a read of every point gives.
  */
 import { sql } from 'kysely';
 import { HOST_METRIC_PREFIXES } from '@logtide/shared';
@@ -23,6 +23,8 @@ export const TAIL_MS = 7 * 60_000;
 /** Hosts, and services, a snapshot lists at most (byte order). */
 export const SNAPSHOT_LIMIT = 5000;
 const MAX_CO_VALUES = 20;
+/** Metric names one source can send; far above anything real. */
+const MAX_NAMES = 10_000;
 
 export interface SourceScope {
   organizationId: string;
@@ -63,22 +65,35 @@ export class SourceSnapshot {
   }
 }
 
-interface State {
-  /** The table vouches for [covered, ∞) apart from the hole; null: for nothing. */
-  covered: number | null;
-  hole: [number, number] | null;
+/** Whether the table vouches for [from, to]: the history is filled in that far and no hole touches it. */
+async function vouches(from: number, to: number): Promise<boolean> {
+  const { rows } = await sql<{ ok: boolean }>`
+    SELECT s.engine = ${STORAGE_ENGINE} AND s.covered_from <= ${new Date(from)} AND NOT EXISTS (
+      SELECT 1 FROM metric_source_holes h WHERE h.hole_from <= ${new Date(to)} AND h.hole_to >= ${new Date(from)}
+    ) AS ok
+    FROM metric_sources_state s WHERE s.id = 1
+  `.execute(db);
+  return rows[0]?.ok === true;
 }
 
-async function readState(): Promise<State> {
-  const row = await db
-    .selectFrom('metric_sources_state')
-    .select(['engine', 'covered_from', 'hole_from', 'hole_to'])
-    .where('id', '=', 1)
-    .executeTakeFirst();
-  if (!row || row.engine !== STORAGE_ENGINE || row.covered_from === null) return { covered: null, hole: null };
-  const hole: [number, number] | null =
-    row.hole_from !== null && row.hole_to !== null ? [new Date(row.hole_from).getTime(), new Date(row.hole_to).getTime()] : null;
-  return { covered: new Date(row.covered_from).getTime(), hole };
+/** The reads of 1.8 (service.ts at 2acaf5a2), grouped by the engine. */
+async function asBefore(scope: SourceScope, only: { key: SourceKey; value: string } | undefined, co: boolean): Promise<SourceSnapshot> {
+  const base = { organizationId: scope.organizationId, projectId: scope.projectIds, from: scope.from, to: scope.to, limit: SNAPSHOT_LIMIT };
+  const strip = (sources: MetricSource[]): SnapshotSource[] => sources.map(({ pointCount: _points, ...s }) => s);
+  const [hosts, services, names] = await Promise.all([
+    only?.key === 'service.name'
+      ? Promise.resolve([])
+      : reservoir.getMetricSources({ ...base, key: 'host.name', ...(co ? { coKeys: ['service.name'] } : {}) }).then((r) => strip(r.sources)),
+    reservoir
+      .getMetricSources({ ...base, key: 'service.name', excludeMetricPrefixes: [...HOST_METRIC_PREFIXES], ...(co ? { coKeys: ['host.name'] } : {}) })
+      .then((r) => strip(r.sources)),
+    only === undefined
+      ? Promise.resolve([])
+      : reservoir
+          .getMetricNames({ ...base, limit: MAX_NAMES, filters: [{ scope: 'resource', key: only.key, op: 'eq', values: [only.value] }] })
+          .then((r) => r.names.map((n) => n.name)),
+  ]);
+  return new SourceSnapshot(hosts, services, [...new Set(names)].sort());
 }
 
 /** Newest point per project, host, service and metric name, from the points. */
@@ -123,7 +138,6 @@ class PointRows {
 async function group(
   scope: SourceScope,
   points: PointRows,
-  useTable: boolean,
   tailFrom: number,
   only: { key: SourceKey; value: string } | undefined,
 ): Promise<{ unsure: boolean; hosts: Grouped[]; services: Grouped[]; names: string[] | null }> {
@@ -166,7 +180,7 @@ async function group(
     runs AS (
       SELECT m.project_id, m.host_name, m.service_name, m.metric_name, m.last_seen_at
       FROM metric_sources m JOIN projects p ON p.id = m.project_id AND p.organization_id = ${scope.organizationId}
-      WHERE ${useTable} AND ${window} ${onlyRuns}
+      WHERE ${window} ${onlyRuns}
     ),
     u AS (
       SELECT * FROM runs WHERE last_seen_at <= ${scope.to}
@@ -198,38 +212,32 @@ const toSources = (rows: Grouped[], coKey: SourceKey): SnapshotSource[] =>
 /**
  * The sources of a scope. With `only`, the answers about that host or service
  * (and whether the services of that host are real) are complete, the others
- * are not.
+ * are not. Without `co` the co-values may be left out (the index).
  */
-export async function loadSourceSnapshot(scope: SourceScope, only?: { key: SourceKey; value: string }): Promise<SourceSnapshot> {
+export async function loadSourceSnapshot(
+  scope: SourceScope,
+  only?: { key: SourceKey; value: string },
+  options: { co?: boolean } = {},
+): Promise<SourceSnapshot> {
   if (scope.projectIds.length === 0) return new SourceSnapshot([], []);
   const from = scope.from.getTime();
   const to = scope.to.getTime();
-  const points = new PointRows();
-
-  const { covered, hole } = await readState();
   const tailFrom = Math.max(from, Math.min(to, Date.now()) - TAIL_MS);
-  const useTable = covered !== null && covered < tailFrom && from < tailFrom;
-  if (!useTable) {
-    await points.read(scope, from, to);
-  } else {
-    // What the table cannot vouch for: the newest minutes, the history not
-    // filled in yet, a hole.
-    await Promise.all([
-      points.read(scope, tailFrom, to),
-      ...(covered > from ? [points.read(scope, from, Math.min(covered, to))] : []),
-      ...(hole !== null && hole[0] <= to && hole[1] >= from ? [points.read(scope, Math.max(from, hole[0]), Math.min(to, hole[1]))] : []),
-    ]);
-  }
+  // The newest minutes are always read from the points, so only what is before them must be vouched for.
+  if (from >= tailFrom || !(await vouches(from, tailFrom))) return asBefore(scope, only, options.co !== false);
 
-  let result = await group(scope, points, useTable, tailFrom, only);
+  const points = new PointRows();
+  await points.read(scope, tailFrom, to);
+  let result = await group(scope, points, tailFrom, only);
   if (result.unsure) {
     // The end of a row is a point: in the window, it is the newest one of that
     // source. A row that goes on past the window has a point every RUN_GAP_MS
     // at least, so its newest one before `to` is in that last stretch. The
     // tail has it for whoever sends often; for the others (a window that ends
     // in the past, a metric sent every half an hour) the stretch is read.
-    await points.read(scope, Math.max(from, to - RUN_GAP_MS), to);
-    result = await group(scope, points, useTable, Math.max(from, to - RUN_GAP_MS), only);
+    const stretch = Math.max(from, to - RUN_GAP_MS);
+    await points.read(scope, stretch, to);
+    result = await group(scope, points, stretch, only);
   }
   return new SourceSnapshot(
     toSources(result.hosts, 'service.name'),

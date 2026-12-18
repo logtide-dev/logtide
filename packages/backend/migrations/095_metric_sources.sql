@@ -38,9 +38,14 @@ CREATE TABLE IF NOT EXISTS metric_sources_state (
   -- One worker at a time
   lease_until timestamptz,
   -- Last sign of life of a backend that writes the table
-  heartbeat_at timestamptz,
-  -- A time the table may miss (no backend wrote it, or one died with rows
-  -- not written yet): read from the points until the worker fills it in
-  hole_from timestamptz,
-  hole_to timestamptz
+  heartbeat_at timestamptz
+);
+
+-- Times the table may miss (no backend wrote it, or one died with rows not
+-- written yet), for every project: pages read them as before until they are
+-- filled in. One row per backend start after a silence.
+CREATE TABLE IF NOT EXISTS metric_source_holes (
+  id bigserial PRIMARY KEY,
+  hole_from timestamptz NOT NULL,
+  hole_to timestamptz NOT NULL
 );

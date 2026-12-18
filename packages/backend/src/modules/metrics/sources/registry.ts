@@ -8,9 +8,9 @@
  * Readers (snapshot.ts) take the newest minutes from the points themselves, so
  * the delay never shows. A failed write is tried again at the next tick. A
  * process that dies loses what it had not written: the next one to start marks
- * that time as a hole (startMetricSources), which readers take from the points
- * until the worker fills it in, like any time no backend wrote the table for
- * (an older version running for a while).
+ * that time as a hole (startMetricSources), which pages read as 1.8 did until
+ * it is filled in, like any time no backend wrote the table for (an older
+ * version running for a while).
  */
 import { sql, type Transaction } from 'kysely';
 import { db } from '../../../database/index.js';
@@ -62,8 +62,6 @@ interface Entry {
 }
 
 const entries = new Map<string, Entry>();
-/** Times of points the table cannot hold the name of, not marked as a hole yet. */
-let pendingHole: [number, number] | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let writing: Promise<number> | null = null;
 
@@ -71,8 +69,8 @@ let writing: Promise<number> | null = null;
  * Text form of an attribute, the one the storage engines compare: strings,
  * small integers and booleans read the same everywhere. Other numbers do not
  * (1e+21 is 1000000000000000000000 in Postgres, 1e-08 in MongoDB): undefined,
- * and the time of those points becomes a hole, read from the points and filled
- * in by the worker with the engine's own text.
+ * and the source is not kept, like a name too long for an index. Pages show
+ * it only while it sends (the newest minutes are read from the points).
  */
 export function attrText(value: unknown): string | undefined {
   if (value === undefined || value === null) return '';
@@ -131,10 +129,7 @@ export function noteMetricSources(records: readonly PointLike[], projectId: stri
       if (host === '' && service === '') continue;
       const ms = r.time instanceof Date ? r.time.getTime() : NaN;
       if (!(ms >= 0 && ms < MAX_TIME_MS)) continue;
-      if (host === undefined || service === undefined) {
-        pendingHole = pendingHole === null ? [ms, ms] : [Math.min(pendingHole[0], ms), Math.max(pendingHole[1], ms)];
-        continue;
-      }
+      if (host === undefined || service === undefined) continue;
       const key = `${projectId}\0${host}\0${service}\0${r.metricName}`;
       let entry = entries.get(key);
       if (!entry) {
@@ -202,7 +197,6 @@ async function write(all: boolean, now: number): Promise<number> {
   let done = 0;
   let count = 0;
   try {
-    await heartbeat(now);
     for (; done < taken.length; done += WRITE_CHUNK) {
       const chunk = taken.slice(done, done + WRITE_CHUNK);
       const runs = chunk.flatMap(({ entry, runs }) =>
@@ -215,6 +209,9 @@ async function write(all: boolean, now: number): Promise<number> {
         for (const run of written) entry.written = Math.max(entry.written, run[1]);
       }
     }
+    // Only once everything is written: a backend that cannot write is not alive
+    // for the table, and the next start marks its time as a hole.
+    await heartbeat(now);
   } catch (error) {
     // Back in the queue whole, with what arrived meanwhile.
     for (const { entry, runs } of taken.slice(done)) {
@@ -314,25 +311,12 @@ function runsTable(runs: readonly SourceRun[]) {
   )`;
 }
 
-/** This backend is alive and writing; and the times of points it could not write, as a hole. */
+/** This backend is alive and has written what it had. */
 async function heartbeat(now: number): Promise<void> {
-  const hole = pendingHole;
-  pendingHole = null;
-  try {
-    const from = hole === null ? null : new Date(hole[0]);
-    const to = hole === null ? null : new Date(hole[1]);
-    await sql`
-      INSERT INTO metric_sources_state (id, engine, heartbeat_at, hole_from, hole_to)
-      VALUES (1, ${STORAGE_ENGINE}, ${new Date(now)}, ${from}::timestamptz, ${to}::timestamptz)
-      ON CONFLICT (id) DO UPDATE SET
-        heartbeat_at = greatest(metric_sources_state.heartbeat_at, excluded.heartbeat_at),
-        hole_from = least(metric_sources_state.hole_from, excluded.hole_from),
-        hole_to = greatest(metric_sources_state.hole_to, excluded.hole_to)
-    `.execute(db);
-  } catch (error) {
-    if (hole !== null) pendingHole = pendingHole === null ? hole : [Math.min(pendingHole[0], hole[0]), Math.max(pendingHole[1], hole[1])];
-    throw error;
-  }
+  await sql`
+    INSERT INTO metric_sources_state (id, engine, heartbeat_at) VALUES (1, ${STORAGE_ENGINE}, ${new Date(now)})
+    ON CONFLICT (id) DO UPDATE SET heartbeat_at = greatest(metric_sources_state.heartbeat_at, excluded.heartbeat_at)
+  `.execute(db);
 }
 
 /**
@@ -345,10 +329,9 @@ async function heartbeat(now: number): Promise<void> {
 export async function startMetricSources(now: number = Date.now()): Promise<void> {
   try {
     await sql`
-      UPDATE metric_sources_state
-      SET hole_from = least(coalesce(hole_from, heartbeat_at - ${HOLE_MARGIN_MS} * interval '1 millisecond'),
-                            heartbeat_at - ${HOLE_MARGIN_MS} * interval '1 millisecond'),
-          hole_to = greatest(coalesce(hole_to, ${new Date(now)}), ${new Date(now)})
+      INSERT INTO metric_source_holes (hole_from, hole_to)
+      SELECT heartbeat_at - ${HOLE_MARGIN_MS} * interval '1 millisecond', ${new Date(now)}::timestamptz
+      FROM metric_sources_state
       WHERE id = 1 AND engine = ${STORAGE_ENGINE} AND covered_from IS NOT NULL AND heartbeat_at IS NOT NULL
     `.execute(db);
     await heartbeat(now);
@@ -391,5 +374,4 @@ export function metricSourcesSize(): number {
 /** Test hook: forget everything in memory. */
 export function resetMetricSources(): void {
   entries.clear();
-  pendingHole = null;
 }

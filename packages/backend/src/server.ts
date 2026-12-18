@@ -74,6 +74,10 @@ import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
 import { startMetricSources, stopMetricSources } from './modules/metrics/sources/registry.js';
+import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
+
+/** Holes the backends fill in themselves: a restart, not a downgrade of days. */
+const SHORT_HOLE_MS = 2 * 60 * 60 * 1000;
 import { readFileSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
@@ -356,6 +360,14 @@ async function start() {
 
   // Marks what a backend that stopped may not have written, before taking metrics.
   await startMetricSources();
+  // Short holes (a restart) are filled in by the backends too, so a setup
+  // without a worker does not keep the pages on the slower reads.
+  const fillShortHoles = setInterval(() => {
+    backfillMetricSources(Date.now(), { holesUpToMs: SHORT_HOLE_MS }).catch((error) => {
+      console.error('[Metrics] filling a metric sources hole failed, trying again in a minute:', error);
+    });
+  }, 60_000);
+  fillShortHoles.unref();
 
   try {
     await app.listen({ port: PORT, host: HOST });
