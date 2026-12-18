@@ -34,6 +34,7 @@ import type {
   TraceStatsParams,
   TraceVolumeParams,
 } from '../../core/types.js';
+import { attributeTokenClauses } from './attribute-tokens.js';
 import { compileJsonFilters, resolvedValueExpr, scalarTextExpr } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toNumber } from './bson-number.js';
@@ -74,18 +75,22 @@ export function routeAttributeFilters(filters: MetadataFilter[] | undefined): {
   return { attributes, resource };
 }
 
-/** One clause per attribute filter, for an `$and` list. */
-function attributeClauses(filters: MetadataFilter[] | undefined): Document[] {
+/**
+ * One clause per attribute filter, for an `$and` list. With the range of the
+ * read on `time`, equality on span attributes also gets its index clause.
+ */
+function attributeClauses(filters: MetadataFilter[] | undefined, time?: { from: Date; to: Date }): Document[] {
   const { attributes, resource } = routeAttributeFilters(filters);
-  return [...compileJsonFilters(attributes, 'attributes'), ...compileJsonFilters(resource, 'resource_attributes')];
+  return [...(time ? attributeTokenClauses(attributes, time.from, time.to) : []), ...compileJsonFilters(attributes, 'attributes'), ...compileJsonFilters(resource, 'resource_attributes')];
 }
 
 /**
  * Span filter of querySpans and the span analytics reads: project, window on
  * `time`, typed filters, operation, inclusive duration bounds and attribute
- * filters (every clause ANDs).
+ * filters (every clause ANDs). `attributeTokens: false` leaves out the clauses
+ * of the attribute index (spanTokenProbe), so the read plans as it did before it.
  */
-export function buildSpanFilter(params: SpanQueryParams): Document {
+export function buildSpanFilter(params: SpanQueryParams, options: { attributeTokens?: boolean } = {}): Document {
   const filter: Document = {};
   const and: Document[] = [];
 
@@ -117,9 +122,24 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
     filter.duration_ms = duration;
   }
 
-  and.push(...attributeClauses(params.attributeFilters));
+  and.push(...attributeClauses(params.attributeFilters, options.attributeTokens === false ? undefined : params));
   if (and.length > 0) filter.$and = and;
   return filter;
+}
+
+/**
+ * The spans of the project and range that carry the attribute tokens of
+ * `params` (idx_span_attributes answers it from its keys alone), or null when
+ * no filter has tokens. querySpans counts a few of them to choose its plan.
+ */
+export function spanTokenProbe(params: SpanQueryParams): Document | null {
+  if (!params.projectId) return null;
+  const tokens = attributeTokenClauses(routeAttributeFilters(params.attributeFilters).attributes, params.from, params.to);
+  if (tokens.length === 0) return null;
+  const time: Document = {};
+  time[params.fromExclusive ? '$gt' : '$gte'] = params.from;
+  time[params.toExclusive ? '$lt' : '$lte'] = params.to;
+  return { project_id: eqOrIn(list(params.projectId)), time, $and: tokens };
 }
 
 /**
@@ -191,7 +211,7 @@ function traceSpanMatch(params: TraceQueryParams): Document {
   if (params.projectId) match.project_id = eqOrIn(list(params.projectId));
   match.time = { $gte: params.from, $lte: params.to };
   if (params.operation !== undefined) match.operation_name = params.operation;
-  const clauses = attributeClauses(params.attributeFilters);
+  const clauses = attributeClauses(params.attributeFilters, params);
   if (clauses.length > 0) match.$and = clauses;
   return match;
 }
@@ -267,7 +287,7 @@ export function traceStatsPipeline(params: TraceStatsParams): Document[] {
 export type TraceFacetKind = 'status' | 'services' | 'operations';
 
 /** Root service of a trace document: the root service, or its own service while the root is unknown. */
-const ROOT_SERVICE_EXPR: Document = {
+export const ROOT_SERVICE_EXPR: Document = {
   $cond: [{ $in: [{ $ifNull: ['$root_service_name', ''] }, ['']] }, '$service_name', '$root_service_name'],
 };
 
@@ -297,7 +317,7 @@ export function traceFacetPipeline(params: TraceQueryParams, facet: TraceFacetKi
  * keeps the sign of the date, so the remainder is made non-negative first:
  * the start is never after the date, before 1970 too.
  */
-function bucketStartMs(field: '$time' | '$start_time', bucketSeconds: number): Document {
+export function bucketStartMs(field: '$time' | '$start_time', bucketSeconds: number): Document {
   const ms = { $toLong: field };
   const size = bucketSeconds * 1000;
   return { $subtract: [ms, { $mod: [{ $add: [{ $mod: [ms, size] }, size] }, size] }] };

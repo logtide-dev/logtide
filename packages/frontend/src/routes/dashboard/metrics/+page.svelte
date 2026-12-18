@@ -54,6 +54,7 @@
   import Search from '@lucide/svelte/icons/search';
 
   const REFRESH_MS = 60_000;
+  const STUCK_MS = 3 * REFRESH_MS;
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -108,11 +109,21 @@
 
   // Newest request wins.
   let seq = 0;
+  // The newest request while it runs, and since when.
+  let runningSeq = -1;
+  let runningSince = 0;
 
   async function load(silent: boolean) {
     const organizationId = org?.id;
     if (!organizationId) return;
+    // A background refresh never joins the newest request while it runs: on a
+    // slow server they would pile up, each one making the others slower. One
+    // that never answers (a connection lost in a sleep) stops counting after
+    // STUCK_MS, and an older one never counts.
+    if (silent && runningSeq === seq && Date.now() - runningSince < STUCK_MS) return;
     const mine = ++seq;
+    runningSeq = mine;
+    runningSince = Date.now();
     if (!silent) loading = true;
     const { from, to } = resolveRange($scopeStore.range);
     try {
@@ -131,6 +142,7 @@
       // A failed background refresh keeps the last good data on screen.
       if (!silent) data = null;
     } finally {
+      if (runningSeq === mine) runningSeq = -1;
       if (mine === seq) loading = false;
     }
   }

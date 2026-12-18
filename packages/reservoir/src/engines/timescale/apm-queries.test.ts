@@ -129,7 +129,7 @@ describe('spanHeatmapSql', () => {
     expect(q.query).toContain('16 - width_bucket((-duration_ms)::float8, $');
     expect(q.query).toContain('GROUP BY 1, 2 ORDER BY 1 ASC, 2 ASC');
     expect(q.query).not.toContain("/x'");
-    expect(q.parameters).toEqual(expect.arrayContaining(["/x'; --", 300, 5]));
+    expect(q.parameters).toEqual(expect.arrayContaining([[`{"route":"/x'; --"}`], 300, 5]));
     expect(q.query).not.toContain('start_time');
   });
 });
@@ -212,10 +212,18 @@ describe('buildSpanConditions', () => {
 
   it('attribute filters route resource-prefixed keys to resource_attributes', () => {
     const r = buildSpanConditions({ from, to, attributeFilters: [eq('resource.service.version', '1.2'), eq('http.route', '/x')] }, 1);
-    expect(r.conditions[2]).toContain('COALESCE(attributes -> ($3::text[])[1]');
+    expect(r.conditions[2]).toContain('(attributes @> ANY($3::jsonb[]))');
+    expect(r.conditions[2]).toContain('COALESCE(attributes -> ($6::text[])[1]');
     expect(r.conditions[2]).not.toContain('resource_attributes');
-    expect(r.conditions[3]).toContain('COALESCE(resource_attributes -> ($5::text[])[1]');
-    expect(r.values).toEqual([from, to, ['http.route', 'http', 'route'], '/x', ['service.version', 'service', 'version'], '1.2']);
+    expect(r.conditions[3]).toContain('(resource_attributes @> ANY($8::jsonb[])');
+    expect(r.conditions[3]).toContain('COALESCE(resource_attributes -> ($13::text[])[1]');
+    expect(r.values).toEqual([
+      from, to,
+      ['{"http.route":"/x"}'], ['http'], ['{"http":{"route":"/x"}}'], ['http.route', 'http', 'route'], ['/x'],
+      ['{"service.version":"1.2"}', '{"service.version":1.2}'], 'service.version', ['1.2'],
+      ['service'], ['{"service":{"version":"1.2"}}', '{"service":{"version":1.2}}'], ['service.version', 'service', 'version'], ['1.2'],
+    ]);
+    expect(r.nextIdx).toBe(15);
   });
 });
 
@@ -265,7 +273,7 @@ describe('traceSpanMatchSql', () => {
   it('attribute filters apply to the same span', () => {
     const r = traceSpanMatchSql({ from, to, attributeFilters: [eq('http.method', 'POST'), eq('resource.env', 'prod')] }, 1, 'public');
     expect(r.condition).toContain('COALESCE(s.attributes -> (');
-    expect(r.condition).toContain('jsonb_typeof(s.resource_attributes->$');
+    expect(r.condition).toMatch(/ AND \(s\.resource_attributes @> ANY\(\$\d+::jsonb\[\]\)\)\)$/);
     expect(r.condition?.match(/EXISTS/g)).toHaveLength(1);
   });
 });
@@ -298,7 +306,7 @@ describe('trace root filters and facets', () => {
   it('facet reads group, order by count then byte order and bind the limit', () => {
     const params = { from, to, projectId: 'p1', operationExact: INJECTION };
     const status = traceFacetSql('public', params, 'status', 20);
-    expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::int AS n FROM public\.traces WHERE .* GROUP BY error$/);
+    expect(status.query).toMatch(/^SELECT error AS value, COUNT\(\*\)::bigint AS n FROM public\.traces WHERE .* GROUP BY error$/);
     const services = traceFacetSql('public', params, 'services', 7);
     expect(services.query).toContain(`ORDER BY n DESC, COALESCE(NULLIF(root_service_name, ''), service_name) COLLATE "C" ASC LIMIT $5`);
     expect(services.parameters).toEqual([from, to, 'p1', INJECTION, 7]);
@@ -406,12 +414,14 @@ describe('spanTimeseriesSql', () => {
     const sql = native.query as string;
     expect(sql).toContain('service_name = ANY($4)');
     expect(sql).toContain('kind = ANY($5)');
-    expect(sql).toContain('COALESCE(attributes -> ($6::text[])[1]');
-    expect(sql).toContain('COALESCE(resource_attributes -> ($8::text[])[1]');
-    expect(sql).toContain('/ $10) * $10)::bigint AS bucket_s');
+    expect(sql).toContain('(attributes @> ANY($6::jsonb[]))');
+    expect(sql).toContain('COALESCE(attributes -> ($9::text[])[1]');
+    expect(sql).toContain('(resource_attributes @> ANY($11::jsonb[]))');
+    expect(sql).toContain('/ $16) * $16)::bigint AS bucket_s');
     expect(native.parameters).toEqual([
       ['p1', 'p2'], from, to, ['api', 'worker'], ['SERVER', 'CONSUMER'],
-      ['http.method', 'http', 'method'], 'GET', ['host.name', 'host', 'name'], 'vps-app', 60,
+      ['{"http.method":"GET"}'], ['http'], ['{"http":{"method":"GET"}}'], ['http.method', 'http', 'method'], ['GET'],
+      ['{"host.name":"vps-app"}'], ['host'], ['{"host":{"name":"vps-app"}}'], ['host.name', 'host', 'name'], ['vps-app'], 60,
     ]);
   });
 

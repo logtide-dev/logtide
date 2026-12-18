@@ -12,6 +12,8 @@
 //   traces_hourly_new    the keys of partials not looked at yet
 //   traces_hourly_split  one row per hour of each trace with partials in several
 //                        hours; those are summed over their hours when read
+//   traces_hourly_totals one row of totals per project and hour, and
+//   traces_hourly_touched  which of them still hold, see trace-totals.ts
 //   traces_hourly_state  what the reads may use, see below
 //
 // Rules that keep this from ever harming `traces`:
@@ -28,109 +30,15 @@ import { randomUUID } from 'node:crypto';
 import { QueryTimeoutError } from '../../core/errors.js';
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
+import { TraceTotals, type AfterCheck, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
+import {
+  HASH_SQL, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, OBSOLETE,
+  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
+} from './traces-by-hour-sql.js';
 
-export const HOURLY = 'traces_hourly';
-export const HOURLY_KEYS = 'traces_hourly_keys';
-export const HOURLY_NEW = 'traces_hourly_new';
-export const HOURLY_SPLIT = 'traces_hourly_split';
-export const HOURLY_STATE = 'traces_hourly_state';
-export const HOURLY_LOCK = 'traces_hourly_lock';
-
-const HOUR_MS = 3_600_000;
-/** The hour number of an instant. */
-export const traceHour = (ms: number): number => Math.max(-(2 ** 31), Math.min(2 ** 31 - 1, Math.trunc(ms / HOUR_MS)));
-const HOUR_SQL = `toInt32(intDiv(toUnixTimestamp64Milli(start_time), ${HOUR_MS}))`;
-const HASH_SQL = 'sipHash64(project_id, trace_id)';
-/** Order of arrival: the millisecond of the flush, then the row in it. Never 0. */
-const SEQ_SQL = 'toUInt64(toUnixTimestamp64Milli(now64(3))) * 1000000 + least(rowNumberInAllBlocks(), 999999)';
-
-// No partition key: one insert block may touch at most 100 partitions, and a
-// flush carries the traces of every project, whatever their clock says.
-const TABLES: Record<string, string> = {
-  [HOURLY]: `(
-      project_id String,
-      hour Int32,
-      trace_id String,
-      organization_id SimpleAggregateFunction(anyLast, Nullable(String)),
-      service_name SimpleAggregateFunction(any, LowCardinality(String)),
-      root_service_name SimpleAggregateFunction(anyLast, Nullable(String)),
-      root_operation_name SimpleAggregateFunction(anyLast, Nullable(String)),
-      start_time SimpleAggregateFunction(min, DateTime64(3)),
-      end_time SimpleAggregateFunction(max, DateTime64(3)),
-      span_count SimpleAggregateFunction(sum, UInt64),
-      error SimpleAggregateFunction(max, UInt8),
-      seq SimpleAggregateFunction(min, UInt64) CODEC(T64, ZSTD),
-      root_seq SimpleAggregateFunction(max, UInt64) CODEC(T64, ZSTD)
-    ) ENGINE = AggregatingMergeTree ORDER BY (project_id, hour, trace_id)`,
-  [HOURLY_KEYS]: `(key_hash UInt64, hour Int32, end_time SimpleAggregateFunction(max, DateTime64(3)))
-    ENGINE = AggregatingMergeTree ORDER BY (key_hash, hour) SETTINGS index_granularity = 128`,
-  [HOURLY_NEW]: '(project_id String, trace_id String) ENGINE = MergeTree ORDER BY (project_id, trace_id)',
-  [HOURLY_SPLIT]: `(project_id String, hour Int32, trace_id String, first_hour SimpleAggregateFunction(min, Int32))
-    ENGINE = AggregatingMergeTree ORDER BY (project_id, hour, trace_id)`,
-  // ready: name is the id of the build, value the first complete hour.
-  // floor: a delete reached the hours before value, of project name or of all ('*').
-  // gap:   hour value of project name lacks rows.  audit: last block of traces checked.
-  [HOURLY_STATE]: `(step String, name String, value Int64, at DateTime DEFAULT now(), slot Int64 DEFAULT if(step = 'gap', value, 0))
-    ENGINE = ReplacingMergeTree(value) ORDER BY (step, name, slot)`,
-};
-const VIEWS: Record<string, string> = {
-  [`${HOURLY}_mv`]: `TO ${HOURLY} AS SELECT project_id, ${HOUR_SQL} AS hour, trace_id, organization_id, service_name,
-      root_service_name, root_operation_name, start_time, end_time, span_count, error, ${SEQ_SQL} AS seq,
-      if(root_service_name IS NULL AND root_operation_name IS NULL, 0, seq) AS root_seq FROM traces`,
-  [`${HOURLY_KEYS}_mv`]: `TO ${HOURLY_KEYS} AS SELECT ${HASH_SQL} AS key_hash, ${HOUR_SQL} AS hour, end_time FROM traces`,
-  [`${HOURLY_NEW}_mv`]: `TO ${HOURLY_NEW} AS SELECT project_id, trace_id FROM traces`,
-};
-/** Left by unreleased versions of this file. Views first. */
-const OBSOLETE = [
-  'traces_by_hour_mv', 'trace_hours_mv', 'traces_arrived_mv', 'traces_by_hour_state', 'traces_by_hour_lock', 'traces_by_hour_snapshot',
-  'traces_by_hour', 'trace_hours', 'traces_arrived', 'traces_split',
-];
-
-/** Records every hour of the traces that `source` selects (project_id, trace_id) and that have several. */
-const recordSplitsSql = (source: string): string =>
-  `INSERT INTO ${HOURLY_SPLIT} (project_id, hour, trace_id, first_hour)
-   SELECT project_id, arrayJoin(hours), trace_id, arrayMin(hours)
-   FROM (SELECT DISTINCT project_id, trace_id, ${HASH_SQL} AS h FROM (${source})) AS arrived
-   INNER JOIN (
-     SELECT key_hash AS h, groupUniqArray(hour) AS hours FROM ${HOURLY_KEYS}
-     WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})) GROUP BY h HAVING length(hours) > 1
-   ) AS known USING (h) SETTINGS max_threads = 2`;
-
-/**
- * The rows of `traces FINAL` whose merged start is inside the range bound as
- * p_from and p_to, read by hour. `projects` scopes the read to p_pids; `floor`
- * is the hour up to which a delete reached (TracesByHour.read gives it).
- */
-export function tracesOfRangeSql(range: { from: Date; to: Date }, projects: boolean, queryParams: Record<string, unknown>, floor: number): string {
-  queryParams.p_floor = floor;
-  queryParams.p_from_hour = traceHour(range.from.getTime());
-  queryParams.p_to_hour = traceHour(range.to.getTime());
-  const project = projects ? 'project_id IN {p_pids:Array(String)}' : '1';
-  const hours = 'hour >= {p_from_hour:Int32} AND hour <= {p_to_hour:Int32}';
-  const started = (column: string) => `${column} >= {p_from:DateTime64(3)} AND ${column} <= {p_to:DateTime64(3)}`;
-  const names = ['project_id', 'trace_id', 'organization_id', 'service_name', 'root_service_name', 'root_operation_name', 'start_time', 'end_time', 'span_count', 'error'];
-  const split = `FROM ${HOURLY_SPLIT} WHERE ${project} AND ${hours}`;
-  // Hashes compare much faster than ids. The first part leaves out exactly the
-  // rows that the second one takes up, so equal hashes, or one trace id in two
-  // projects, only move a trace from one to the other.
-  const maybeSplit = `cityHash64(trace_id) IN (SELECT cityHash64(trace_id) ${split})`;
-  return (
-    `(SELECT ${names.map((n) => `t_${n} AS ${n}`).join(', ')}, toUInt32(greatest(0, dateDiff('millisecond', t_start_time, t_end_time))) AS duration_ms FROM (` +
-    `SELECT ${names.map((n) => `${n} AS t_${n}`).join(', ')} FROM ${HOURLY} FINAL WHERE ${project} AND ${hours} AND ${started('start_time')}` +
-    ` AND NOT (hour IN (SELECT hour ${split}) AND ${maybeSplit})` +
-    // The other hours of a trace that starts in the range are later ones. One
-    // that started before it, or before a delete, is not for here.
-    ' UNION ALL SELECT project_id, trace_id, anyLast(organization_id), argMin(service_name, seq), argMax(root_service_name, root_seq),' +
-    ' argMax(root_operation_name, root_seq), min(start_time) AS s, max(end_time), sum(span_count), max(error)' +
-    ` FROM ${HOURLY} WHERE ${project} AND hour IN (SELECT hour FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {p_from_hour:Int32} AND ${maybeSplit}) AND ${maybeSplit}` +
-    ` GROUP BY project_id, trace_id HAVING ${started('s')} AND (project_id, trace_id) NOT IN` +
-    ` (SELECT project_id, trace_id ${split} AND (first_hour < {p_from_hour:Int32} OR first_hour < {p_floor:Int64}))` +
-    // Started before the delete: which of its partials are left depends on what
-    // was merged at that moment, and only `traces` knows. Few, so by key.
-    ` UNION ALL SELECT ${names.join(', ')} FROM traces FINAL WHERE ${project} AND ${started('start_time')} AND (project_id, trace_id) IN` +
-    ` (SELECT project_id, trace_id ${split} AND first_hour < {p_floor:Int64})))`
-  );
-}
+export {
+  HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, traceHour,
+} from './traces-by-hour-sql.js';
 
 export interface TracesByHourOptions {
   /** Create the views when they are missing; false only keeps existing ones in order. Default true. */
@@ -151,6 +59,8 @@ export interface TracesByHourOptions {
   readWaitMs?: number;
   /** Reads by hour when that reads less than this share of the rows `traces` would; Infinity always does. */
   rowShare?: number;
+  /** Totals answer for projects with this many traces. A smaller one is counted faster than the totals are looked up. */
+  totalsFrom?: number;
   /** How long a delete waits for one statement before it fails. The server goes on with it. */
   deleteWaitMs?: number;
   /** How long the nightly check may take. */
@@ -159,15 +69,17 @@ export interface TracesByHourOptions {
   maxBacklog?: number;
   /** First complete hour of a build (test seam); default the hour after it. */
   firstHour?: number;
+  /** Totals per hour on top; false keeps none and reads none (test seam). */
+  totals?: TraceTotalsOptions | false;
   log?: (message: string) => void;
 }
 
 const DEFAULTS = {
-  build: true, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
-  readWaitMs: 1_000, rowShare: 0.5, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
+  readWaitMs: 1_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
-export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200 };
+export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
 /** Keys handled by one statement; parts of traces larger than 10 times this are left to verify(). */
 const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
@@ -189,23 +101,33 @@ async function within<T>(ms: number, message: string, work: (signal: AbortSignal
   }
 }
 const errorText = (err: unknown) => String((err as Error)?.message ?? err);
+/** A mutation that ClickHouse cancelled, for instance because another one took its parts. */
+const ABORTED = /ABORTED|Cancelled mutating parts/i;
 
 interface Part { name: string; rows: number; lo: number; hi: number; ageMs: number }
+/** Rows of the spans in traces_hourly, and of the projects in `traces`. */
+interface Size { hourly: number; whole: number }
 type Range = { from: Date; to: Date; projectIds?: string[] };
 
 /** The by-hour tables of one database, as one process sees them. */
 export class TracesByHour {
-  private readonly o: typeof DEFAULTS & TracesByHourOptions;
+  private readonly o: Omit<typeof DEFAULTS, 'totals'> & TracesByHourOptions;
+  private readonly totals: TraceTotals | null;
+  /** The build that the last window read found in use. */
+  private seenBuild: string | null = null;
   private stopped = false;
   private running: Promise<void> | null = null;
   private next: Promise<void> | null = null;
   private failures = 0;
   private buildNotBefore = 0;
   private lastMessage = '';
+  /** The floors as the last parts() saw them (floorParams). A later delete only makes a touch reach hours nobody reads. */
+  private floors: Record<string, unknown> = floorParams([]);
 
   /** `run` serves the reads, `long` (no time limit) the rest. */
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner = run, options: TracesByHourOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
+    this.totals = this.o.totals === false ? null : new TraceTotals(run, long, this.o.totals);
   }
 
   stop(): void {
@@ -222,11 +144,16 @@ export class TracesByHour {
     return (await this.long.rows('SELECT 1 AS one FROM system.tables WHERE database = currentDatabase() AND name = {table:String}', { table })).length > 0;
   }
 
+  /** The active parts of a table. Also takes the floors along for the touches of recordSplits, which follows: one round trip less. */
   private async parts(table: string): Promise<Part[]> {
-    const rows = await this.long.rows<Record<keyof Part, string | number>>(
-      `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs
-       FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
-    );
+    const [rows, floors] = await Promise.all([
+      this.long.rows<Record<keyof Part, string | number>>(
+        `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs
+         FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
+      ),
+      this.long.rows<{ name: string; value: string }>(`SELECT name, toString(value) AS value FROM ${HOURLY_STATE} FINAL WHERE step = 'floor'`).catch(() => []),
+    ]);
+    this.floors = floorParams(floors);
     return rows.map((p) => ({ name: String(p.name), rows: Number(p.rows), lo: Number(p.lo), hi: Number(p.hi), ageMs: Number(p.ageMs) }));
   }
 
@@ -245,15 +172,36 @@ export class TracesByHour {
    * in the range, otherwise on `traces`. Only a time limit of the query itself
    * is passed on: after any other trouble the answer comes from `traces`.
    * `query` gets the floor for tracesOfRangeSql, or null to read `traces`.
+   * `byTotals` answers from the totals of the hours that have them and the
+   * traces of the others; it comes first, and undefined means it could not.
    */
-  async read<T>(range: Range, query: (floor: number | null) => Promise<T>): Promise<T> {
+  async read<T>(
+    range: Range, query: (floor: number | null) => Promise<T>,
+    byTotals?: { details: boolean; read: (plan: TotalsPlan) => Promise<T | undefined> },
+  ): Promise<T> {
     try {
-      const state = await this.usable(range);
-      if (state && (await this.narrows(range)) && (await this.settled())) {
-        const result = await query(state.floor);
-        // Emptied, deleted from or found incomplete meanwhile: do not trust it.
-        const after = await this.usable(range);
-        if (after?.id === state.id && after.floor === state.floor) return result;
+      // The state and the size in one statement, and the state again after the read.
+      const sized = this.o.rowShare === Infinity ? undefined : this.estimateColumns(range);
+      const first = await this.usable(range, sized);
+      const state = first?.state ?? null;
+      // Emptied, deleted from or found incomplete meanwhile: do not trust the result.
+      const holds = async (check?: AfterCheck) => {
+        const after = await this.usable(range, check);
+        return after?.state.id === state?.id && after?.state.floor === state?.floor && (!check || check.passed(after!.extra));
+      };
+      const size = first ? this.size(first.extra) : null;
+      const totals = byTotals && range.projectIds && this.totals?.spansHours(range) && size && size.whole >= this.o.totalsFrom ? this.totals : null;
+      const byHour = size !== null && this.narrows(size);
+      if (state && (byHour || totals) && (await this.settled())) {
+        const plan = (await totals?.plan(range, range.projectIds!, state, byTotals!.details)) ?? null;
+        if (plan && (byHour || this.fewRaw(range, plan.raw) || this.narrows(await this.estimate(range, plan.raw)))) {
+          const result = await byTotals!.read(plan);
+          if (result !== undefined && (await holds(totals!.after(plan)))) return result;
+        }
+        if (byHour) {
+          const result = await query(state.floor);
+          if (await holds()) return result;
+        }
       }
     } catch (err) {
       if (err instanceof QueryTimeoutError) throw err;
@@ -262,35 +210,76 @@ export class TracesByHour {
     return query(null);
   }
 
+  /**
+   * Runs `query`, which must select from tracesOfWindowSql, for a range of
+   * minutes; undefined when it has to go through read(). That source needs no
+   * settle(), so a poll of the live tail is two statements.
+   */
+  async readWindow<T>(range: Range, query: () => Promise<T>): Promise<T | undefined> {
+    try {
+      // The same build before and after, and no delete reached the range: the tables were complete all the time.
+      const before = this.seenBuild ?? (await this.usable(range))?.state.id ?? null;
+      const result = before === null ? undefined : await query();
+      if (result === undefined) return undefined;
+      this.seenBuild = (await this.usable(range))?.state.id ?? null;
+      return this.seenBuild === before ? result : undefined;
+    } catch (err) {
+      if (err instanceof QueryTimeoutError) throw err;
+      this.seenBuild = null;
+      return undefined; // read() finds out and says why
+    }
+  }
+
   /** Whether the tables are in use at all. */
   async ready(): Promise<boolean> {
     return (await this.exists(HOURLY_STATE)) && (await this.long.rows(`SELECT 1 AS one FROM ${HOURLY_STATE} WHERE step = 'ready'`)).length > 0;
   }
 
   /** The build and the floor when every hour of the range is complete for the projects. Asked each time: any process may change it. */
-  private async usable({ from, to, projectIds }: Range): Promise<{ id: string; floor: number } | null> {
+  private async usable(
+    { from, to, projectIds }: Range, extra?: { columns: string; params: Record<string, unknown> },
+  ): Promise<{ state: { id: string; floor: number }; extra: Record<string, unknown> } | null> {
     const mine = projectIds ? 'name IN {pids:Array(String)}' : '1';
-    const [row] = await this.run.rows<{ id: string; first: string; floor: string; gaps: string }>(
+    const [row] = await this.run.rows<Record<string, unknown> & { id: string; first: string; floor: string; gaps: string }>(
       `SELECT anyIf(name, step = 'ready') AS id, anyIf(value, step = 'ready') AS first,
          maxIf(value, step = 'floor' AND (name = '*' OR ${mine})) AS floor,
-         countIf(step = 'gap' AND ${mine} AND value >= {a:Int32} AND value <= {b:Int32}) AS gaps
-       FROM ${HOURLY_STATE} WHERE step != 'audit'`,
-      { pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()) },
+         countIf(step = 'gap' AND ${mine} AND value >= {a:Int32} AND value <= {b:Int32}) AS gaps${extra ? `, ${extra.columns}` : ''}
+       FROM ${HOURLY_STATE} WHERE step IN ('ready', 'floor', 'gap')`,
+      { ...extra?.params, pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()) },
     );
     const [hour, floor] = [traceHour(from.getTime()), Number(row.floor)];
-    return row.id !== '' && hour >= Number(row.first) && hour >= floor && Number(row.gaps) === 0 ? { id: row.id, floor } : null;
+    return row.id !== '' && hour >= Number(row.first) && hour >= floor && Number(row.gaps) === 0 ? { state: { id: row.id, floor }, extra: row } : null;
   }
 
   /** Whether the range reads much less by hour than `traces` does, by the row counts of the two primary indexes. */
-  private async narrows({ from, to, projectIds }: Range): Promise<boolean> {
-    if (this.o.rowShare === Infinity) return true;
-    const project = projectIds ? 'project_id IN {pids:Array(String)}' : '1';
+  private narrows({ hourly, whole }: Size): boolean {
+    return this.o.rowShare === Infinity || hourly < whole * this.o.rowShare;
+  }
+
+  /** Columns of the estimate: rows of the spans in traces_hourly and of the projects in `traces`, from the primary indexes. */
+  private estimateColumns({ from, to, projectIds }: Range, spans: HourSpan[] = [[traceHour(from.getTime()), traceHour(to.getTime())]]) {
+    const project = projectIds ? 'project_id IN {e_pids:Array(String)}' : '1';
     const estimate = (table: string, where: string) => `(SELECT sum(rows) FROM (EXPLAIN ESTIMATE SELECT count() FROM ${table} WHERE ${where}))`;
-    const [row] = await this.run.rows<{ hourly: string | number; whole: string | number }>(
-      `SELECT ${estimate(HOURLY, `${project} AND hour >= {a:Int32} AND hour <= {b:Int32}`)} AS hourly, ${estimate('traces', project)} AS whole`,
-      { pids: projectIds ?? [], a: traceHour(from.getTime()), b: traceHour(to.getTime()) },
-    );
-    return Number(row.hourly) < Number(row.whole) * this.o.rowShare;
+    const params: Record<string, unknown> = { e_pids: projectIds ?? [] };
+    const hours = inHoursSql('hour', spans, params);
+    return { columns: `${estimate(HOURLY, `${project} AND ${hours}`)} AS e_hourly, ${estimate('traces', project)} AS e_whole`, params };
+  }
+
+  private size(row: Record<string, unknown>): Size {
+    return this.o.rowShare === Infinity ? { hourly: 0, whole: Infinity } : { hourly: Number(row.e_hourly), whole: Number(row.e_whole) };
+  }
+
+  private async estimate(range: Range, spans?: HourSpan[]): Promise<Size> {
+    if (this.o.rowShare === Infinity) return { hourly: 0, whole: Infinity };
+    const { columns, params } = this.estimateColumns(range, spans);
+    const [row] = await this.run.rows<Record<string, unknown>>(`SELECT ${columns}`, params);
+    return this.size(row);
+  }
+
+  /** Whether the hours left to read are few enough to need no estimate: the first and last of a long range. */
+  private fewRaw({ from, to }: Range, raw: HourSpan[]): boolean {
+    const hours = raw.reduce((total, [a, b]) => total + b - a + 1, 0);
+    return hours <= Math.max(3, (to.getTime() - from.getTime()) / HOUR_MS / 10);
   }
 
   /** False when settle() takes too long. */
@@ -309,8 +298,9 @@ export class TracesByHour {
   // --------------------------------------------------------------------------
 
   /**
-   * Records the hours of every split trace that arrived before the call. Reads
-   * only key hashes, so it costs what arrived. Callers that wait share one run:
+   * Records the hours of every split trace that arrived before the call, and
+   * touches the totals that the arrivals change. Reads only key hashes, so it
+   * costs what arrived. Callers that wait share one run:
    * the one after the current, which may have looked before their traces arrived.
    */
   settle(): Promise<void> {
@@ -344,14 +334,23 @@ export class TracesByHour {
     }
   }
 
-  private async recordSplits(table: string, parts: Part[]): Promise<void> {
+  /** `touch` selects among the rows those whose hours need a new total. */
+  private async recordSplits(table: string, parts: Part[], touch = '1'): Promise<void> {
     for (let i = 0; i < parts.length;) {
       const names = [parts[i].name];
       for (let rows = parts[i++].rows; i < parts.length && rows + parts[i].rows <= BATCH_ROWS; i++) {
         rows += parts[i].rows;
         names.push(parts[i].name);
       }
-      await this.long.command(recordSplitsSql(`SELECT project_id, trace_id FROM ${table} WHERE _part IN {names:Array(String)}`), { names });
+      const source = `SELECT project_id, trace_id FROM ${table} WHERE _part IN {names:Array(String)}`;
+      const started = Date.now();
+      const touches = this.totals !== null && (await this.totals.exist());
+      // The touch first: were the process to die in between, the next one would not see any more which splits are new.
+      const floors = this.floors;
+      if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`), { names, ...floors });
+      await this.long.command(recordSplitsSql(source), { names });
+      // An hour may be counted quietMs after its last touch, and the splits must be there by then; this measures from before the touch.
+      if (touches && Date.now() - started > this.totals!.quietMs * 0.8) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
     }
   }
 
@@ -385,6 +384,7 @@ export class TracesByHour {
     try {
       await this.settle();
       await this.audit(Number(ready.value));
+      if (this.o.build && !this.stopped) await this.totals?.keep(Number(ready.value), () => this.stopped);
     } catch (err) {
       if (!(err instanceof BacklogError)) throw err;
       this.log(`${err.message}; the trace summaries by hour start again`);
@@ -503,13 +503,18 @@ export class TracesByHour {
     const fresh = all.filter((p) => p.hi > block);
     const young = fresh.filter((p) => p.ageMs <= this.o.graceMs);
     await this.mark('audit', [''], block); // the other processes leave this one to us
+    // Parts are merged, so a new one holds old traces as well: those that arrived since the last audit count. A minute covers a slow insert.
+    const [seen] = await this.long.rows<{ since: string; now: string }>(
+      `SELECT maxIf(value, step = 'seen') AS since, toUnixTimestamp(now()) AS now FROM ${HOURLY_STATE}`,
+    );
     const parts = fresh.filter((p) => !young.includes(p) && p.rows <= 10 * BATCH_ROWS);
-    for (const p of parts) await this.auditPart(p, first);
+    for (const p of parts) await this.auditPart(p, first, Number(seen.since) - 60);
+    await this.mark('seen', [''], Number(seen.now));
     await this.mark('audit', [''], Math.max(block, Math.min(top, ...young.map((p) => p.lo - 1))));
   }
 
-  private async auditPart(part: Part, first: number): Promise<void> {
-    await this.recordSplits('traces', [part]); // in case the keys did not reach traces_hourly_new
+  private async auditPart(part: Part, first: number, since: number): Promise<void> {
+    await this.recordSplits('traces', [part], `toUnixTimestamp(updated_at) >= ${since}`); // in case the keys did not reach traces_hourly_new
     const rows = 'FROM traces WHERE _part = {part:String}';
     const params = { part: part.name };
     // Hours a delete reached are gone here, while a trace that goes on may still start in one of them in `traces`.
@@ -550,14 +555,15 @@ export class TracesByHour {
     const ready = state.find((s) => s.step === 'ready');
     if (!ready) return;
     const floors = new Map(state.filter((s) => s.step === 'floor').map((s) => [s.name, Number(s.value)]));
+    const named = [HOURLY, HOURLY_SPLIT, ...((await this.totals?.exist()) ? [HOURLY_TOTALS, HOURLY_TOUCHED] : [])];
     const orphans = async () => (await this.long.rows<{ p: string }>(
-      `SELECT DISTINCT project_id AS p FROM (SELECT DISTINCT project_id FROM ${HOURLY} UNION ALL SELECT DISTINCT project_id FROM ${HOURLY_SPLIT})
+      `SELECT DISTINCT project_id AS p FROM (${named.map((table) => `SELECT DISTINCT project_id FROM ${table}`).join(' UNION ALL ')})
        WHERE project_id NOT IN (SELECT DISTINCT project_id FROM traces) SETTINGS max_threads = 2`, {}, signal,
     )).map((r) => r.p);
+    const from = new Date(Math.max(0, Number(ready.value) * HOUR_MS));
+    const to = new Date(Math.trunc(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS - 1);
     const differing = async () => {
       await this.settle();
-      const from = new Date(Math.max(0, Number(ready.value) * HOUR_MS));
-      const to = new Date(Math.trunc(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS - 1);
       const params: Record<string, unknown> = { p_from: toDateTime64(from), p_to: toDateTime64(to) };
       const range = 'start_time >= {p_from:DateTime64(3)} AND start_time <= {p_to:DateTime64(3)}';
       const rows = await this.long.rows<{ p: string; h: number }>(
@@ -573,10 +579,12 @@ export class TracesByHour {
     if (gone.length > 0 || before.size > 0) await sleep(this.o.graceMs);
     const still = gone.length > 0 ? (await orphans()).filter((p) => gone.includes(p)) : [];
     for (let i = 0; i < still.length; i += 500) {
-      for (const table of [HOURLY, HOURLY_NEW, HOURLY_SPLIT]) {
+      for (const table of [HOURLY_NEW, ...named]) {
         await this.long.command(`DELETE FROM ${table} WHERE project_id IN {gone:Array(String)}`, { gone: still.slice(i, i + 500) }, signal);
       }
     }
+    const wrong = (await this.totals?.verify(ready.name, from, to, floors, signal)) ?? 0;
+    if (wrong > 0) this.log(`The totals of ${wrong} hours of traces differ from traces; they are counted again`);
     if (before.size === 0) return;
     const gaps = [...(await differing())].filter(([key, r]) => before.has(key) && !still.includes(r.p)).map(([, r]) => r);
     if (gaps.length === 0 || signal.aborted) return;
@@ -612,15 +620,29 @@ export class TracesByHour {
       if (table !== 'traces' && !(await this.exists(table))) return;
       if ((await this.long.rows(`SELECT 1 AS one FROM ${table} WHERE ${where} LIMIT 1`, params)).length === 0) return;
       // Without room on the disk, or with the merges busy, a delete waits: the retention of everyone else must not wait with it.
-      await within(this.o.deleteWaitMs, `The delete on ${table} did not finish in time; ClickHouse goes on with it, check its free disk space and its merges`,
+      const once = () => within(this.o.deleteWaitMs, `The delete on ${table} did not finish in time; ClickHouse goes on with it, check its free disk space and its merges`,
         (signal) => this.long.command(`DELETE FROM ${table} WHERE ${where}`, params, signal));
+      // Another process may delete the same rows of the totals at the same moment (TraceTotals.cleanUp); ClickHouse then
+      // cancels one of the two. A delete changes nothing the second time, so it is sent again.
+      await once().catch((err) => (ABORTED.test(errorText(err)) ? once() : Promise.reject(err)));
     };
     const now = Date.now();
+    const floor = traceHour(Math.min(to.getTime(), now)) + 1;
+    const touchCut = async () => {
+      if (await this.exists(HOURLY_TOUCHED)) await this.long.command(touchCutSql(project, ended), { ...params, f: floor });
+    };
     if (await this.exists(HOURLY_STATE)) {
-      await this.mark('floor', projectIds ?? ['*'], traceHour(Math.min(to.getTime(), now)) + 1);
+      await this.mark('floor', projectIds ?? ['*'], floor);
+      await touchCut();
     }
-    await remove('traces', `${project} AND ${ended}`);
+    try {
+      await remove('traces', `${project} AND ${ended}`);
+    } finally {
+      await touchCut(); // what was counted before the rows were gone
+    }
     await remove(HOURLY, `${project} AND ${ended}`);
+    // Below the floor no total is read any more. A purge leaves none.
+    for (const table of [HOURLY_TOTALS, HOURLY_TOUCHED]) await remove(table, projectIds && to.getTime() >= now ? project : `${project} AND hour < ${floor}`);
     if (!projectIds) {
       await remove(HOURLY_KEYS, ended);
       await remove(HOURLY_SPLIT, `hour < ${traceHour(to.getTime())}`);

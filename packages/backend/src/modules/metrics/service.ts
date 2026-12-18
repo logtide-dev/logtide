@@ -4,6 +4,7 @@ import { metering, recordMetricIngestion } from '../metering/index.js';
 import { createSkewTracker } from '../ingestion/skew.js';
 import { registerHardwareHosts } from '../hardware/registry.js';
 import { registerMetricCatalog } from './catalog/registry.js';
+import { noteMetricSources } from './sources/registry.js';
 import {
   pickAutoInterval,
   intervalSeconds,
@@ -76,6 +77,10 @@ export class MetricsService {
     // Metric catalog: type, unit and description per (project, name, type)
     // (throttled, fire-and-forget, never fails or slows ingestion).
     void registerMetricCatalog(records, projectId);
+
+    // Metric sources: which host and service sent which metric, behind the
+    // Sources pages (in memory here, written in the background).
+    noteMetricSources(records, projectId);
 
     return result.ingested;
   }

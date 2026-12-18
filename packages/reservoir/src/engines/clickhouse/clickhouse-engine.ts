@@ -120,6 +120,7 @@ import type {
   ListSessionsParams,
   ListSessionsResult,
   HasSessionsParams,
+  SpanFilterParams,
 } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
@@ -138,6 +139,7 @@ import {
   normalizeSpanDurationRankParams,
   normalizeSpanAttributeKeysParams,
   normalizeTraceStatsParams,
+  type SpanAggregateScope,
 } from '../../core/normalize.js';
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor } from '../../core/aggregation-helpers.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
@@ -181,6 +183,7 @@ import {
   traceVolumeSql,
   traceOrderSql,
   type EntryMode,
+  type EntryScope,
 } from './apm-queries.js';
 import {
   spanConversationsSql,
@@ -192,6 +195,8 @@ import {
 
 import { ensureAggregatingTracesTable } from './traces-table.js';
 import { TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
+import { tracesOfWindowSql } from './traces-by-hour-sql.js';
+import { bucketsOfHours, facetsByTotals, needsDetails, pageByTotals, statsByTotals, totalsCanAnswer, volumeByTotals, type TotalsPlan } from './trace-totals.js';
 import {
   ensureDailyPartitions,
   isDaily,
@@ -201,8 +206,11 @@ import {
   type RepartitionSpec,
 } from './repartition.js';
 import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
+import {
+  addSpanTotalsSql, plannedRows, SPAN_TOTALS_MIN_ROWS, SpanTotals, totalsHours, totalsPlansSql, totalsWin, type TotalsRange, type WholeHours,
+} from './span-totals.js';
 import { metricAttrLabel } from '../../core/types.js';
-import type { MetricSource, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
+import type { MetricSource, MetricSourceSeriesParams, MetricSourceSeriesResult, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
 import { compileMetricAttrFilters, metricAttrColumn, metricAttrLabelExpr } from './metric-attrs.js';
 import { isVolumeOnlyFilter, splitWholeMinutes } from '../../core/log-volume.js';
 import type { NativeQuery } from '../../core/query-translator.js';
@@ -222,8 +230,20 @@ export interface ClickHouseEngineOptions {
    * 0 disables it.
    */
   analyticsTimeoutMs?: number;
-  /** Reads over long ranges use the hourly span totals. Default true; false reads the spans. */
+  /**
+   * Keep hourly span totals and read long ranges from them where that saves
+   * work (see span-totals.ts). Off unless true: they pay off only for dense
+   * projects (about 10 million spans a day or more) and cost insert CPU, disk
+   * and delete time on every install. Off, nothing is added or built and
+   * nothing is read from them; totals added while it was on stay up to date
+   * until dropped by hand. A delete of spans that keeps failing is replaced
+   * either way (SpanTotals.unblockDeletes).
+   */
   spanTotals?: boolean;
+  /** Rows of spans a read must save to use them (test seam). Default SPAN_TOTALS_MIN_ROWS; 0 always uses them. */
+  spanTotalsMinSpans?: number;
+  /** How long a mutation of spans may keep failing before it is replaced (test seam). Default 5 minutes. */
+  spanDeletePatienceS?: number;
   /**
    * `async_insert_busy_timeout_ms` of the log, span and metric inserts, which
    * wait for the flush. Every flush is a new part and every part costs a
@@ -263,6 +283,12 @@ export function projectionDeclared(createTableQuery: string, name: string): bool
   return new RegExp(`\\bPROJECTION\\s+\`?${name}\`?[\\s(]`).test(createTableQuery);
 }
 
+/** Whether the hourly span totals know everything a span filter and its dimensions ask for. */
+function hasTotals(params: SpanFilterParams & Pick<SpanAggregateParams, 'groupBy'>): boolean {
+  return params.minDurationMs === undefined && params.maxDurationMs === undefined
+    && !params.attributeFilters?.length && !params.groupBy?.some((dim) => 'attribute' in dim);
+}
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** How much longer than the server limit the client of the timed reads waits for the answer. */
 const REQUEST_TIMEOUT_MARGIN_MS = 10_000;
@@ -280,6 +306,8 @@ export function analyticsRequestTimeoutMs(connectionTimeoutMs: number | undefine
   return Math.min(MAX_TIMER_MS, Math.max(server, connectionTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS));
 }
 
+/** Trace lists of ranges up to this long are read in one statement (traceWindowRows). */
+const TRACE_WINDOW_MS = 10 * 60_000;
 /** The columns of a trace summary that mapClickHouseRowToTraceRecord reads. */
 const TRACE_COLUMNS =
   'trace_id, organization_id, project_id, service_name, root_service_name, root_operation_name, start_time, end_time, duration_ms, span_count, error';
@@ -297,9 +325,20 @@ export class ClickHouseEngine extends StorageEngine {
   private tracesByHour: TracesByHour | null = null;
   private tracesByHourClient: ClickHouseClient | null = null;
   private maintaining: Promise<void> = Promise.resolve();
+  private spanTotals: SpanTotals | null = null;
+  private wholeHourZone: Promise<boolean> | null = null;
+  /** Totals or spans, per projects and range, for a minute: the reads of one page decide alike. */
+  private totalsChoices = new Map<string, { until: number; use: Promise<boolean> }>();
+  /** Whether the server takes replace_long_file_name_to_hash (older ones refuse a table that names it). */
+  private hashNames = true;
 
   private get tableName(): string {
     return this.options.tableName ?? 'logs';
+  }
+
+  /** The hourly span totals are opt-in (ClickHouseEngineOptions.spanTotals). */
+  private get totalsOn(): boolean {
+    return this.options.spanTotals === true;
   }
 
   private get traceSummaryFlushMs(): number {
@@ -535,7 +574,14 @@ export class ClickHouseEngine extends StorageEngine {
     }
 
     // Spans table
-    await this.runCommand({ query: spansTableDdl('spans', true) });
+    const totals = this.totalsOn;
+    try {
+      await this.runCommand({ query: spansTableDdl('spans', true, { totals }) });
+    } catch (err) {
+      if (!/replace_long_file_name_to_hash/.test(String((err as Error)?.message))) throw err;
+      this.hashNames = false;
+      await this.runCommand({ query: spansTableDdl('spans', true, { totals, hashNames: false }) });
+    }
 
     try {
       await this.runCommand({
@@ -549,8 +595,28 @@ export class ClickHouseEngine extends StorageEngine {
       });
     } catch { /* index may already exist */ }
 
-    // Instrumentation scope and sample weight (1.9.0): spans tables created before lack the columns.
-    for (const query of spansTableUpgrades('spans')) await this.runCommand({ query });
+    // Instrumentation scope, sample weight and attribute index (1.9.0): spans tables created before lack them.
+    for (const query of spansTableUpgrades('spans', 'keep')) await this.runCommand({ query });
+
+    // Hourly totals (1.9.0). Their files have long names, up to 191 bytes, and
+    // some file systems (eCryptfs) take 143: those would refuse every larger
+    // insert, so file names are shortened in any case (also with the totals
+    // off: an earlier start may have added them). Nothing depends on the
+    // totals themselves: refreshSpanTotals() adds them too.
+    if (this.hashNames) {
+      try {
+        await this.runCommand({ query: 'ALTER TABLE spans MODIFY SETTING replace_long_file_name_to_hash = 1' });
+      } catch {
+        this.hashNames = false; // a server without the setting
+      }
+    }
+    if (totals) {
+      try {
+        await this.runCommand({ query: addSpanTotalsSql('spans') });
+      } catch (err) {
+        console.warn('[ClickHouse] Could not add the hourly span totals, long ranges are read from the spans:', err);
+      }
+    }
 
     // Same full-copy projection as on logs (see above).
     await this.dropProjectionIfExists('spans', 'proj_service_time');
@@ -1197,7 +1263,12 @@ export class ClickHouseEngine extends StorageEngine {
     const run = this.repartitionRunner(client);
     const specs: RepartitionSpec[] = [
       { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id' },
-      { table: 'spans', ddl: (name) => spansTableDdl(name), key: '(trace_id, span_id)', upgrade: spansTableUpgrades },
+      {
+        table: 'spans',
+        ddl: (name) => spansTableDdl(name, false, { totals: this.totalsOn, hashNames: this.hashNames }),
+        key: '(trace_id, span_id)',
+        upgrade: (name) => spansTableUpgrades(name, this.totalsOn ? 'add' : 'drop'),
+      },
     ];
     try {
       for (const spec of specs) {
@@ -1224,16 +1295,21 @@ export class ClickHouseEngine extends StorageEngine {
 
   /**
    * Runs a range read of traces, by hour where that is correct and cheaper
-   * (TracesByHour.read), otherwise with `floor` null on `traces`.
+   * (TracesByHour.read), otherwise with `floor` null on `traces`. `byTotals`
+   * answers from the hourly totals where they know the filters of the read.
    */
   private readTraces<T>(
-    params: { from: Date; to: Date; projectId?: string | string[] },
+    params: TraceQueryParams,
     query: (floor: number | null) => Promise<T>,
+    byTotals?: (plan: TotalsPlan) => Promise<T | undefined>,
+    details = byTotals !== undefined && needsDetails(params),
   ): Promise<T> {
     if (!this.tracesByHour || this.options.tracesByHour === false) return query(null);
-    const { from, to, projectId } = params;
-    const projectIds = projectId ? (Array.isArray(projectId) ? projectId : [projectId]) : undefined;
-    return this.tracesByHour.read({ from, to, ...(projectIds ? { projectIds } : {}) }, query);
+    return this.tracesByHour.read(this.traceRange(params), query, byTotals && totalsCanAnswer(params) ? { details, read: byTotals } : undefined);
+  }
+
+  private traceRange({ from, to, projectId }: TraceQueryParams): { from: Date; to: Date; projectIds?: string[] } {
+    return { from, to, ...(projectId ? { projectIds: Array.isArray(projectId) ? projectId : [projectId] } : {}) };
   }
 
   /** Resolves when the background daily-partition move of this process is over. */
@@ -1487,18 +1563,104 @@ export class ClickHouseEngine extends StorageEngine {
     };
   }
 
+  async refreshSpanTotals(): Promise<boolean> {
+    if (!this.totalsOn) {
+      await this.spanTotalsOf().unblockDeletes();
+      return true;
+    }
+    return this.spanTotalsOf().refresh();
+  }
+
+  /** Also with the totals off: a delete that keeps failing is replaced either way (SpanTotals.unblockDeletes). */
+  private spanTotalsOf(): SpanTotals {
+    this.spanTotals ??= new SpanTotals(this.repartitionRunner(this.getClient()), undefined, this.options.spanDeletePatienceS);
+    return this.spanTotals;
+  }
+
+  /**
+   * Runs a span analytics read from the hourly totals where the range and its
+   * buckets allow it and it is cheaper, otherwise with `hours` null from the
+   * spans. Only a time limit of the query is passed on: after any other
+   * trouble the answer comes from the spans.
+   */
+  private async readSpanTotals<T>(
+    projectId: string | string[],
+    range: TotalsRange,
+    bucketSeconds: number | undefined,
+    read: (hours: WholeHours | null) => Promise<T>,
+  ): Promise<T> {
+    const hours = this.totalsOn ? totalsHours(range, bucketSeconds) : null;
+    if (!hours || !(await this.totalsWin(Array.isArray(projectId) ? projectId : [projectId], range, hours))) return read(null);
+    try {
+      return await read(hours);
+    } catch (err) {
+      if (asQueryTimeout(err, 0, 'clickhouse')) throw err;
+      console.warn('[ClickHouse] Reading the hourly span totals failed, reading the spans instead:', err);
+    }
+    return read(null);
+  }
+
+  /**
+   * Whether the totals save real work for this range, by the plans of both
+   * reads (totalsPlansSql): the cut days at the ends, the projection rows, and
+   * parts without totals count. Decided once a minute per projects and range,
+   * so that the reads of one page agree; false when the plans cannot be had.
+   */
+  private totalsWin(projectIds: string[], range: TotalsRange, hours: WholeHours): Promise<boolean> {
+    const minRows = this.options.spanTotalsMinSpans ?? SPAN_TOTALS_MIN_ROWS;
+    if (minRows === 0) return Promise.resolve(true);
+    // Rounded to 5 minutes: a range that ends now moves with every call, its choice does not.
+    const round = (d?: Date) => (d ? Math.floor(d.getTime() / 300_000) : null);
+    const key = JSON.stringify([[...projectIds].sort(), round(range.from), round(range.to)]);
+    const now = Date.now();
+    const known = this.totalsChoices.get(key);
+    if (known && known.until > now) return known.use;
+    if (this.totalsChoices.size > 1000) this.totalsChoices.clear();
+    const plans = totalsPlansSql(range, hours, projectIds);
+    const rows = async (plan: NativeQuery) => {
+      const rs = await this.runQuery({ query: plan.query as string, query_params: (plan.parameters as Record<string, unknown>[])[0], format: 'TabSeparatedRaw' }, 'span-totals-plan');
+      return plannedRows(await rs.text());
+    };
+    const use = Promise.all([rows(plans.spans), rows(plans.totals)])
+      .then(([spans, totals]) => totalsWin(spans, totals, minRows))
+      .catch((err) => {
+        if (!this.loggedPlanError) console.warn('[ClickHouse] Could not weigh the hourly span totals, reading the spans:', err);
+        this.loggedPlanError = true;
+        return false;
+      });
+    this.totalsChoices.set(key, { until: now + 60_000, use });
+    return use;
+  }
+
+  private loggedPlanError = false;
+
+  /** Whether the hours of the server time zone, which the calendar buckets follow, begin with those of UTC. */
+  private hoursAreWhole(): Promise<boolean> {
+    this.wholeHourZone ??= this.runNative({ query: 'SELECT timezoneOffset(now()) % 3600 = 0 AS whole', parameters: [{}] }, 'time-zone')
+      .then(([row]) => Number(row?.whole) === 1)
+      .catch(() => {
+        this.wholeHourZone = null;
+        return false;
+      });
+    return this.wholeHourZone;
+  }
+
   /** Each read is under the analytics time limit (runNativeTimed). */
   async getOperationStats(params: OperationStatsParams): Promise<OperationStat[]> {
     const scope = normalizeEntryParams(params);
-    if (scope.allKinds) return assembleOperationStats(await this.runNativeTimed(operationStatsSql(scope, 'all'), 'operation-stats'));
-    let rows = await this.runNativeTimed(operationStatsSql(scope, 'kinds'), 'operation-stats');
+    return this.readSpanTotals(scope.projectId, scope, undefined, (hours) => this.operationStats(scope, hours));
+  }
+
+  private async operationStats(scope: EntryScope, hours: WholeHours | null): Promise<OperationStat[]> {
+    if (scope.allKinds) return assembleOperationStats(await this.runNativeTimed(operationStatsSql(scope, 'all', hours), 'operation-stats'));
+    let rows = await this.runNativeTimed(operationStatsSql(scope, 'kinds', hours), 'operation-stats');
     // No row means no span of the entry kinds in scope: fall back to the
     // root spans unless the kinds were explicit (Wave D ruling C1).
     if (rows.length === 0 && !scope.kindsExplicit) {
       // An operation filter does not change which spans are the entry spans:
       // entry spans in scope with none for this operation is an empty answer.
-      if (scope.operationExact !== undefined && (await this.runNativeTimed(entryProbeSql(scope), 'probe')).length > 0) return [];
-      rows = await this.runNativeTimed(operationStatsSql(scope, 'root'), 'operation-stats');
+      if (scope.operationExact !== undefined && (await this.runNativeTimed(entryProbeSql(scope, hours), 'probe')).length > 0) return [];
+      rows = await this.runNativeTimed(operationStatsSql(scope, 'root', hours), 'operation-stats');
     }
     return assembleOperationStats(rows);
   }
@@ -1507,8 +1669,10 @@ export class ClickHouseEngine extends StorageEngine {
     // The entry selection is decided for the project and service scope, before
     // the operation filter, exactly as in getOperationStats.
     const scope = normalizeEntryParams(params);
-    const mode: EntryMode = (await this.hasRows(entryProbeSql(scope))) || scope.kindsExplicit ? 'kinds' : 'root';
-    return assembleLatencyHistogram(await this.runNative(latencyHistogramSql(scope, mode), 'latency-histogram'));
+    return this.readSpanTotals(scope.projectId, scope, undefined, async (hours) => {
+      const mode: EntryMode = (await this.hasRows(entryProbeSql(scope, hours))) || scope.kindsExplicit ? 'kinds' : 'root';
+      return assembleLatencyHistogram(await this.runNative(latencyHistogramSql(scope, mode, hours), 'latency-histogram'));
+    });
   }
 
   /** Runs a translated query and returns its JSONEachRow rows. */
@@ -1577,11 +1741,17 @@ export class ClickHouseEngine extends StorageEngine {
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
-    const { total, rows } = await this.readTraces(params, (floor) => this.traceListRows(params, limit, offset, floor));
-    if (total === undefined) {
+    const { total, rows } =
+      (await this.traceWindowRows(params, limit, offset)) ??
+      (await this.readTraces(
+        params, (floor) => this.traceListRows(params, limit, offset, floor),
+        params.sortBy === 'duration' ? undefined : (plan) => pageByTotals(params, TRACE_COLUMNS, limit, offset, plan, (native, op) => this.runNativeTimed(native, op)),
+      ));
+    if (total === undefined || params.skipTotal) {
+      // skipTotal: no total in the answer. The totals path may still know it, which makes hasMore exact.
       return {
         traces: rows.slice(0, limit).map(mapClickHouseRowToTraceRecord),
-        hasMore: rows.length > limit,
+        hasMore: total === undefined ? rows.length > limit : offset + Math.min(rows.length, limit) < total,
         limit,
         offset,
         executionTimeMs: Date.now() - start,
@@ -1595,6 +1765,22 @@ export class ClickHouseEngine extends StorageEngine {
       offset,
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /** First page and total of a range of minutes in one read, for the live tail, which polls every second; undefined when that is not possible. */
+  private async traceWindowRows(params: TraceQueryParams, limit: number, offset: number): Promise<{ total: number; rows: Record<string, unknown>[] } | undefined> {
+    const ms = params.to.getTime() - params.from.getTime();
+    if (!this.tracesByHour || this.options.tracesByHour === false || !params.projectId || offset > 0 || limit < 1 || ms < 0 || ms > TRACE_WINDOW_MS) return undefined;
+    return this.tracesByHour.readWindow(this.traceRange(params), async () => {
+      const queryParams: Record<string, unknown> = { p_limit: limit };
+      const source = tracesOfWindowSql(params, queryParams);
+      const where = buildTraceConditions(params, queryParams).join(' AND ');
+      const rows = await this.runNativeTimed(
+        { query: `SELECT ${TRACE_COLUMNS}, count() OVER () AS total FROM ${source} WHERE ${where} ${traceOrderSql(params)} LIMIT {p_limit:UInt32}`, parameters: [queryParams] },
+        'trace-window',
+      );
+      return { total: Number(rows[0]?.total ?? 0), rows };
+    });
   }
 
   private async traceListRows(
@@ -1628,7 +1814,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** One read under the analytics time limit (runNativeTimed). */
   async getTraceFacets(params: TraceFacetParams): Promise<TraceFacets> {
     const limit = params.limit ?? TRACE_FACETS_DEFAULT_LIMIT;
-    const rows = await this.readTraces(params, (floor) => this.runNativeTimed(traceFacetsOneReadSql(params, limit, floor), 'trace-facets'));
+    const rows = await this.readTraces(
+      params, (floor) => this.runNativeTimed(traceFacetsOneReadSql(params, limit, floor), 'trace-facets'),
+      (plan) => facetsByTotals(params, limit, plan, (native, op) => this.runNativeTimed(native, op)), true,
+    );
     const counts = (facet: string) =>
       rows.filter((r) => r.facet === facet).map((r) => ({ value: String(r.value), count: Number(r.n) }));
     const status = new Map(counts('s').map((r) => [r.value, r.count]));
@@ -1645,16 +1834,21 @@ export class ClickHouseEngine extends StorageEngine {
    */
   async aggregateSpans(params: SpanAggregateParams): Promise<SpanAggregateResult> {
     const normalized = normalizeSpanAggregateParams(params);
-    const { top, total } = spanAggregateSql(normalized);
+    const read = (hours: WholeHours | null) => this.spanAggregate(normalized, hours);
+    return hasTotals(normalized) ? this.readSpanTotals(normalized.projectId, normalized, normalized.bucketSeconds, read) : read(null);
+  }
+
+  private async spanAggregate(normalized: SpanAggregateScope, hours: WholeHours | null): Promise<SpanAggregateResult> {
+    const { top, total } = spanAggregateSql(normalized, hours);
     const spill = { max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) };
     const [topRows, totalRows] = await Promise.all([
       this.runNativeTimed(top, 'span-aggregate', spill),
       total ? this.runNativeTimed(total, 'span-aggregate-total', spill) : Promise.resolve(null),
     ]);
-    const result = assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length);
+    const result = assembleSpanAggregate(topRows, totalRows, normalized.groupBy.length, hours !== null);
     if (normalized.bucketSeconds === undefined || result.groups.length === 0) return result;
     // Only the top groups get a series: one query restricted to their values.
-    const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values));
+    const series = spanAggregateSeriesSql({ ...normalized, bucketSeconds: normalized.bucketSeconds }, result.groups.map((g) => g.values), hours);
     const seriesRows = await this.runNativeTimed(series, 'span-aggregate-series', spill);
     return { ...result, groups: attachSpanSeries(result.groups, spanSeriesPoints(seriesRows, normalized.groupBy.length)) };
   }
@@ -1683,7 +1877,9 @@ export class ClickHouseEngine extends StorageEngine {
 
   /** Heatmap cells under the analytics time limit (runNativeTimed); filters on `time`. */
   async getSpanHeatmap(params: SpanHeatmapParams): Promise<SpanHeatmap> {
-    const rows = await this.runNativeTimed(spanHeatmapSql(normalizeSpanHeatmapParams(params)), 'span-heatmap');
+    const normalized = normalizeSpanHeatmapParams(params);
+    const read = (hours: WholeHours | null) => this.runNativeTimed(spanHeatmapSql(normalized, hours), 'span-heatmap');
+    const rows = await (hasTotals(normalized) ? this.readSpanTotals(normalized.projectId, normalized, normalized.bucketSeconds, read) : read(null));
     return {
       bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS],
       cells: rows.map((r) => ({
@@ -1711,7 +1907,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** Trace totals under the analytics time limit (runNativeTimed). */
   async getTraceStats(params: TraceStatsParams): Promise<TraceStatsResult> {
     const normalized = normalizeTraceStatsParams(params);
-    const [row] = await this.readTraces(normalized, (floor) => this.runNativeTimed(traceStatsSql(normalized, floor), 'trace-stats'));
+    const [row] = await this.readTraces(
+      normalized, (floor) => this.runNativeTimed(traceStatsSql(normalized, floor), 'trace-stats'),
+      (plan) => statsByTotals(normalized, plan, (native, op) => this.runNativeTimed(native, op)),
+    );
     // avg() over no row is NaN.
     if (Number(row.total) === 0) return { total: 0, errorCount: 0, spanCount: 0, avgDurationMs: 0, maxDurationMs: 0 };
     return {
@@ -1726,7 +1925,10 @@ export class ClickHouseEngine extends StorageEngine {
   /** Trace counts per bucket under the analytics time limit (runNativeTimed). */
   async getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
     const normalized = normalizeTraceVolumeParams(params);
-    const rows = await this.readTraces(normalized, (floor) => this.runNativeTimed(traceVolumeSql(normalized, floor), 'trace-volume'));
+    const rows = await this.readTraces(
+      normalized, (floor) => this.runNativeTimed(traceVolumeSql(normalized, floor), 'trace-volume'),
+      bucketsOfHours(normalized.bucketSeconds) ? (plan) => volumeByTotals(normalized, plan, (native, op) => this.runNativeTimed(native, op)) : undefined,
+    );
     return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 
@@ -1787,7 +1989,7 @@ export class ClickHouseEngine extends StorageEngine {
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
-    const rows = await this.runNative(serviceHealthSql(projectId, from, to), 'service-health');
+    const rows = await this.readSpanTotals(projectId, { from, to }, undefined, (hours) => this.runNative(serviceHealthSql(projectId, from, to, hours), 'service-health'));
     return rows.map((r) => ({
       serviceName: String(r.service_name),
       totalCalls: Number(r.total_calls),
@@ -1804,7 +2006,10 @@ export class ClickHouseEngine extends StorageEngine {
     const normalized = normalizeSpanTimeseriesParams(params);
     if (normalized.projectIds.length === 0) return [];
 
-    const rows = await this.runNative(spanTimeseriesSql(normalized), 'span-timeseries');
+    const read = (hours: WholeHours | null) => this.runNative(spanTimeseriesSql(normalized, hours), 'span-timeseries');
+    const fromTotals = !normalized.attributeFilters && totalsHours(normalized, normalized.bucketSeconds) !== null
+      && (normalized.bucketSeconds !== undefined || (await this.hoursAreWhole()));
+    const rows = await (fromTotals ? this.readSpanTotals(normalized.projectIds, normalized, normalized.bucketSeconds, read) : read(null));
 
     return rows.map((r) => ({
       time: r.bucket_ms !== undefined ? new Date(Number(r.bucket_ms)) : parseClickHouseTime(r.bucket),
@@ -1820,6 +2025,8 @@ export class ClickHouseEngine extends StorageEngine {
 
   async deleteSpansByTimeRange(params: DeleteSpansByTimeRangeParams): Promise<DeleteResult> {
     const start = Date.now();
+    // A delete queued behind one that keeps failing would never run.
+    await this.spanTotalsOf().unblockDeletes();
     const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
 
     const conditions = [
@@ -2578,6 +2785,43 @@ export class ClickHouseEngine extends StorageEngine {
     });
 
     return { sources, executionTimeMs: Date.now() - start };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const start = Date.now();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const queryParams: Record<string, unknown> = {
+      p_pids: pids,
+      p_from: toDateTime64(params.from),
+      p_to: toDateTime64(params.to),
+    };
+    let where = '';
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      where = ' WHERE organization_id IN {p_oids:Array(String)}';
+      queryParams.p_oids = oids;
+    }
+    const keys = [...new Set(params.keys)];
+    const columns = keys.map(
+      (key, i) => `${metricAttrLabelExpr({ scope: 'resource', key }, `p_key_${i}`, queryParams)} AS v_${i}`,
+    );
+    const query =
+      `SELECT project_id, metric_name, ${columns.join(', ')}, min(time) AS first_seen, max(time) AS last_seen ` +
+      `FROM metrics PREWHERE project_id IN {p_pids:Array(String)} AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)}${where} ` +
+      `GROUP BY project_id, metric_name, ${keys.map((_, i) => `v_${i}`).join(', ')} ` +
+      `HAVING ${keys.map((_, i) => `v_${i} != ''`).join(' OR ')}`;
+    const resultSet = await this.runQuery({ query, query_params: queryParams, format: 'JSONEachRow' }, 'metric-source-series');
+    const rows = await resultSet.json<Record<string, unknown>>();
+    return {
+      series: rows.map((row) => ({
+        projectId: String(row.project_id),
+        metricName: String(row.metric_name),
+        values: Object.fromEntries(keys.map((key, i) => [key, String(row[`v_${i}`])])),
+        firstSeen: parseClickHouseTime(row.first_seen),
+        lastSeen: parseClickHouseTime(row.last_seen),
+      })),
+      executionTimeMs: Date.now() - start,
+    };
   }
 
   async deleteMetricsByTimeRange(params: DeleteMetricsByTimeRangeParams): Promise<DeleteResult> {

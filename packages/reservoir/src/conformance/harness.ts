@@ -36,6 +36,7 @@ import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
 import { describeLeanReadsConformance } from './suites/lean-reads.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
+import { describeAttributeSearchConformance } from './suites/attribute-search.js';
 import { describeSpanAggregateConformance } from './suites/span-aggregate.js';
 import { describeSpanConversationsConformance } from './suites/span-conversations.js';
 import { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
@@ -64,6 +65,7 @@ export type ConformanceSubject = Pick<
   | 'getMetricLabelKeys'
   | 'getMetricLabelValues'
   | 'getMetricSources'
+  | 'getMetricSourceSeries'
   | 'ingestSpans'
   | 'upsertTrace'
   | 'upsertTraces'
@@ -304,6 +306,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceVolumeConformance(ctx);
     describeLeanReadsConformance(ctx);
     describeSpanFiltersConformance(ctx);
+    describeAttributeSearchConformance(ctx);
     describeSpanAggregateConformance(ctx);    describeSpanConversationsConformance(ctx);
 
     describeSpanHeatmapConformance(ctx);

@@ -1,3 +1,4 @@
+import { clickHouseSpanTotals } from './span-totals-setting.js';
 import Redis from 'ioredis';
 import {
   Reservoir,
@@ -52,7 +53,7 @@ export function createBaseReservoir(): Reservoir {
       tableName: 'logs',
       skipInitialize: false,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
-      ...spanTotals,
+      spanTotals: clickHouseSpanTotals(process.env),
       ...(insertFlushMs !== undefined ? { insertFlushMs } : {}),
       ...(traceSummaryFlushMs !== undefined ? { traceSummaryFlushMs } : {}),
       // Escape hatch for the one-time move to daily partitions (1.6.3).
