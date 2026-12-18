@@ -472,7 +472,8 @@ describe('MongoDBEngine span and trace queries', () => {
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const result = await engine.queryTraces({ ...traceBase, sortBy: 'duration', sortOrder: 'asc' });
     expect(calls.find((c) => c.op === 'find')!.col).toBe('traces');
-    expect(calls.find((c) => c.op === 'sort')!.args[0]).toEqual({ duration_ms: 1, trace_id: 1 });
+    // The edge of the page by the index order first, then the page with the tie break.
+    expect(calls.filter((c) => c.op === 'sort').map((c) => c.args[0])).toEqual([{ duration_ms: 1 }, { duration_ms: 1, trace_id: 1 }]);
     expect(result.traces.map((t) => t.traceId)).toEqual(['t1']);
   });
 
