@@ -83,6 +83,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   MetricAttrRef,
   MetricAttrFilter,
@@ -107,7 +109,7 @@ import { MongoLogVolume, type WriteToken } from './log-volume.js';
 import { collapseTraceSummaries } from '../../core/trace-merge.js';
 import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MAX_RAW_SHARE, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
 import {
-  leftHoursExpr,
+  leftStartsExpr,
   MongoTraceTotals,
   splitCountPipeline,
   splitFacetPipeline,
@@ -1057,7 +1059,7 @@ export class MongoDBEngine extends StorageEngine {
               span_count: { $add: [{ $ifNull: ['$span_count', 0] }, trace.spanCount] },
               error: { $or: [{ $ifNull: ['$error', false] }, trace.error] },
               updated_at: '$$NOW',
-              ...(trail ? { left_hours: leftHoursExpr(trace.startTime) } : {}),
+              ...(trail ? { left_starts: leftStartsExpr(trace.startTime) } : {}),
             },
           },
           { $set: { duration_ms: { $subtract: [{ $toLong: '$end_time' }, { $toLong: '$start_time' }] } } },
@@ -1221,7 +1223,7 @@ export class MongoDBEngine extends StorageEngine {
     const opts = { ...ctxOpts(), ...this.timedOpts() };
     const [key, direction] = Object.entries(sort)[0] as [string, 1 | -1];
     const last = await col.find(filter, { ...opts, projection: { _id: 0, [key]: 1 } }).sort({ [key]: direction }).skip(offset + limit - 1).limit(1).toArray().then(([row]) => row);
-    const page = (bounded: Document) => col.find(bounded, { ...opts, projection: { _id: 0, left_hours: 0 } }).sort(sort).skip(offset).limit(limit).toArray();
+    const page = (bounded: Document) => col.find(bounded, { ...opts, projection: { _id: 0, left_starts: 0 } }).sort(sort).skip(offset).limit(limit).toArray();
     if (!last) return page(filter);
     const rows = await page({ $and: [filter, { [key]: { [direction === 1 ? '$lte' : '$gte']: last[key] } }] });
     // A summary above the edge moved past it between the two reads: the page is short of what is there.
@@ -2287,6 +2289,51 @@ export class MongoDBEngine extends StorageEngine {
         metricCount: Number(row.names),
         pointCount: Number(row.points),
         co: Object.fromEntries(coKeys.map((key, i) => [key, texts(row[`co_${i}`]).slice(0, 20)])),
+      })),
+      executionTimeMs: Date.now() - start,
+    };
+  }
+
+  async getMetricSourceSeries(params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    const start = Date.now();
+    const db = this.getDb();
+    const pids = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
+    const match: Document = {
+      project_id: pids.length === 1 ? pids[0] : { $in: pids },
+      time: { $gte: params.from, $lte: params.to },
+    };
+    if (params.organizationId) {
+      const oids = Array.isArray(params.organizationId) ? params.organizationId : [params.organizationId];
+      match.organization_id = oids.length === 1 ? oids[0] : { $in: oids };
+    }
+    const keys = [...new Set(params.keys)];
+    const values = Object.fromEntries(
+      keys.map((key, i): [string, Document] => [`v_${i}`, { $ifNull: [metricAttrTextExpr({ scope: 'resource', key }), ''] }]),
+    );
+    const rows = await db
+      .collection('metrics')
+      .aggregate(
+        [
+          { $match: match },
+          {
+            $group: {
+              _id: { project_id: '$project_id', metric_name: '$metric_name', ...values },
+              first_seen: { $min: '$time' },
+              last_seen: { $max: '$time' },
+            },
+          },
+          { $match: { $or: keys.map((_, i) => ({ [`_id.v_${i}`]: { $ne: '' } })) } },
+        ],
+        { ...ctxOpts(), allowDiskUse: true },
+      )
+      .toArray();
+    return {
+      series: rows.map((row) => ({
+        projectId: String(row._id.project_id),
+        metricName: String(row._id.metric_name),
+        values: Object.fromEntries(keys.map((key, i) => [key, String(row._id[`v_${i}`])])),
+        firstSeen: new Date(row.first_seen),
+        lastSeen: new Date(row.last_seen),
       })),
       executionTimeMs: Date.now() - start,
     };

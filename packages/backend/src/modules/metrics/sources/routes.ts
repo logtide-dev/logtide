@@ -11,9 +11,8 @@ import {
   createDashboard,
   getHostDetail,
   getServiceDetail,
-  listHosts,
-  listServices,
   listSourceIndex,
+  listSources,
   sourceMetricNames,
   type SourcesContext,
 } from './service.js';
@@ -100,8 +99,7 @@ export async function sourcesRoutes(fastify: FastifyInstance) {
   fastify.get('/', async (request: any, reply) => {
     const ctx = await readContext(request, reply);
     if (!ctx) return;
-    const [hosts, services] = await Promise.all([listHosts(ctx), listServices(ctx)]);
-    const body: MetricSourcesResponse = { hosts, services };
+    const body: MetricSourcesResponse = await listSources(ctx);
     return body;
   });
 

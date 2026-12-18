@@ -6,7 +6,6 @@
 
 import { randomUUID } from 'node:crypto';
 import {
-  HOST_METRIC_PREFIXES,
   HOST_SIGNALS,
   SOURCE_SPARK_POINTS,
   SOURCE_STALE_AFTER_MS,
@@ -27,9 +26,10 @@ import {
   type SourceSignalValue,
   type SourceSignalDef,
 } from '@logtide/shared';
-import { OPERATION_STATS_MAX_LIMIT, type MetricSource, type OperationStat } from '@logtide/reservoir';
+import { OPERATION_STATS_MAX_LIMIT, type OperationStat } from '@logtide/reservoir';
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
+import { loadSourceSnapshot, type SnapshotSource, type SourceKey, type SourceSnapshot } from './snapshot.js';
 import { customDashboardsService } from '../../custom-dashboards/service.js';
 import { metricQueryService, type ResolvedMetricQuery } from '../query/service.js';
 import {
@@ -52,10 +52,9 @@ export interface SourcesContext {
   to: Date;
 }
 
+/** Hosts, and services, one page lists at most. */
 const SOURCE_LIMIT = 5000;
 const CONCURRENCY = 6;
-/** Names one source can send; far above anything real, there is no pagination in the engines. */
-const MAX_METRIC_NAMES = 10_000;
 /** Spans read per round when looking for the newest span of each service. */
 const LAST_SPAN_BATCH = 100;
 /** Rounds of the newest-span lookup per project; keeps the call count constant. */
@@ -100,38 +99,22 @@ function ref(ctx: SourcesContext): number {
 }
 
 // ---------------------------------------------------------------------------
-// Reservoir lookups
+// Sources of the scope
 // ---------------------------------------------------------------------------
 
-async function fetchSources(
-  ctx: SourcesContext,
-  key: string,
-  extra: { coKeys?: string[]; excludeMetricPrefixes?: string[]; includeMetricPrefixes?: string[] } = {},
-): Promise<MetricSource[]> {
-  if (ctx.projectIds.length === 0) return [];
-  const res = await reservoir.getMetricSources({
-    organizationId: ctx.organizationId,
-    projectId: ctx.projectIds,
-    from: ctx.from,
-    to: ctx.to,
-    key,
-    limit: SOURCE_LIMIT,
-    ...extra,
-  });
-  return res.sources;
-}
+/** Services that send more than host level metrics: an agent is not a service. */
+const SERVICE_SOURCES = { excludeHostMetrics: true, limit: SOURCE_LIMIT } as const;
 
 /**
  * Hosts and services with their metric count and last point, for pickers:
- * two reservoir reads, nothing else (no signals, RED or hardware).
+ * one read of the sources, nothing else (no signals, RED or hardware).
  */
 export async function listSourceIndex(ctx: SourcesContext): Promise<MetricSourceIndex> {
-  const [hosts, services] = await Promise.all([
-    fetchSources(ctx, 'host.name'),
-    fetchSources(ctx, 'service.name', { excludeMetricPrefixes: [...HOST_METRIC_PREFIXES] }),
-  ]);
+  const snapshot = await loadSourceSnapshot(ctx, undefined, { co: false });
+  const hosts = snapshot.sources('host.name', { limit: SOURCE_LIMIT });
+  const services = snapshot.sources('service.name', SERVICE_SOURCES);
   const now = ref(ctx);
-  const entry = (s: MetricSource): MetricSourceIndexEntry => ({
+  const entry = (s: SnapshotSource): MetricSourceIndexEntry => ({
     name: s.value,
     metricCount: s.metricCount,
     lastSeen: s.lastSeen.toISOString(),
@@ -141,21 +124,9 @@ export async function listSourceIndex(ctx: SourcesContext): Promise<MetricSource
   return { hosts: hosts.map(entry).sort(byName), services: services.map(entry).sort(byName) };
 }
 
-/**
- * Metric names a source sent in the window: one reservoir call that keeps the
- * names with at least one point whose resource attribute equals the source.
- */
-export async function sourceMetricNames(ctx: SourcesContext, key: string, value: string): Promise<string[]> {
-  if (ctx.projectIds.length === 0) return [];
-  const res = await reservoir.getMetricNames({
-    organizationId: ctx.organizationId,
-    projectId: ctx.projectIds,
-    from: ctx.from,
-    to: ctx.to,
-    limit: MAX_METRIC_NAMES,
-    filters: [{ scope: 'resource', key, op: 'eq', values: [value] }],
-  });
-  return [...new Set(res.names.map((n) => n.name))].sort();
+/** Metric names a source sent in the window, sorted. */
+export async function sourceMetricNames(ctx: SourcesContext, key: SourceKey, value: string): Promise<string[]> {
+  return (await loadSourceSnapshot(ctx, { key, value })).metricNames(key, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -283,22 +254,14 @@ function infoString(info: Record<string, unknown>, key: string): string | undefi
 // Hosts
 // ---------------------------------------------------------------------------
 
-async function realServiceNames(ctx: SourcesContext): Promise<Set<string>> {
-  const real = await fetchSources(ctx, 'service.name', { excludeMetricPrefixes: [...HOST_METRIC_PREFIXES] });
-  return new Set(real.map((s) => s.value));
-}
-
-export async function listHosts(ctx: SourcesContext, only?: string): Promise<HostSourceSummary[]> {
-  let sources = await fetchSources(ctx, 'host.name', { coKeys: ['service.name'] });
-  if (only !== undefined) sources = sources.filter((s) => s.value === only);
+export async function listHosts(ctx: SourcesContext, only?: string, loaded?: SourceSnapshot): Promise<HostSourceSummary[]> {
+  const snapshot = loaded ?? (await loadSourceSnapshot(ctx, only === undefined ? undefined : { key: 'host.name', value: only }));
+  const sources = snapshot.sources('host.name', { coKey: 'service.name', only, limit: SOURCE_LIMIT });
   if (sources.length === 0) return [];
 
   const names = sources.map((s) => s.value);
-  const [real, signals, hardware] = await Promise.all([
-    realServiceNames(ctx),
-    loadHostSignals(ctx, names, only !== undefined),
-    loadHardware(ctx, names),
-  ]);
+  const real = new Set(snapshot.sources('service.name', SERVICE_SOURCES).map((s) => s.value));
+  const [signals, hardware] = await Promise.all([loadHostSignals(ctx, names, only !== undefined), loadHardware(ctx, names)]);
   const now = ref(ctx);
 
   return sources.map((s): HostSourceSummary => {
@@ -388,10 +351,10 @@ async function hostInfo(ctx: SourcesContext, name: string): Promise<HostSourceIn
 }
 
 export async function getHostDetail(ctx: SourcesContext, name: string): Promise<HostSourceDetail | null> {
-  const [host] = await listHosts(ctx, name);
+  const snapshot = await loadSourceSnapshot(ctx, { key: 'host.name', value: name });
+  const [host] = await listHosts(ctx, name, snapshot);
   if (!host) return null;
-  const [info, metricNames] = await Promise.all([hostInfo(ctx, name), sourceMetricNames(ctx, 'host.name', name)]);
-  return { ...host, info, metricNames };
+  return { ...host, info: await hostInfo(ctx, name), metricNames: snapshot.metricNames('host.name', name) };
 }
 
 // ---------------------------------------------------------------------------
@@ -754,11 +717,12 @@ async function loadMetricRed(ctx: SourcesContext, candidates: string[]): Promise
   return out;
 }
 
-export async function listServices(ctx: SourcesContext, only?: string): Promise<ServiceSourceSummary[]> {
-  const [metricSources, spans] = await Promise.all([
-    fetchSources(ctx, 'service.name', { coKeys: ['host.name'], excludeMetricPrefixes: [...HOST_METRIC_PREFIXES] }),
+export async function listServices(ctx: SourcesContext, only?: string, loaded?: SourceSnapshot): Promise<ServiceSourceSummary[]> {
+  const [snapshot, spans] = await Promise.all([
+    loaded ?? loadSourceSnapshot(ctx, only === undefined ? undefined : { key: 'service.name', value: only }),
     loadSpanData(ctx, only),
   ]);
+  const metricSources = snapshot.sources('service.name', { ...SERVICE_SOURCES, coKey: 'host.name', only });
   const byName = new Map(metricSources.map((s) => [s.value, s]));
   let names = [...new Set([...byName.keys(), ...spans.services])].sort();
   if (only !== undefined) names = names.filter((n) => n === only);
@@ -804,10 +768,18 @@ export async function listServices(ctx: SourcesContext, only?: string): Promise<
   });
 }
 
+/** Hosts and services of the scope, from one read of the sources. */
+export async function listSources(ctx: SourcesContext): Promise<{ hosts: HostSourceSummary[]; services: ServiceSourceSummary[] }> {
+  const snapshot = await loadSourceSnapshot(ctx);
+  const [hosts, services] = await Promise.all([listHosts(ctx, undefined, snapshot), listServices(ctx, undefined, snapshot)]);
+  return { hosts, services };
+}
+
 export async function getServiceDetail(ctx: SourcesContext, name: string): Promise<ServiceSourceDetail | null> {
-  const [svc] = await listServices(ctx, name);
+  const snapshot = await loadSourceSnapshot(ctx, { key: 'service.name', value: name });
+  const [svc] = await listServices(ctx, name, snapshot);
   if (!svc) return null;
-  const metricNames = svc.metricCount > 0 ? await sourceMetricNames(ctx, 'service.name', name) : [];
+  const metricNames = svc.metricCount > 0 ? snapshot.metricNames('service.name', name) : [];
   return { ...svc, metricNames };
 }
 
