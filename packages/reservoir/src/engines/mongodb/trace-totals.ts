@@ -104,13 +104,19 @@ export class MongoTraceTotals extends MongoSpanTotals {
    * wrote its documents after it. Such an hour is read from the traces anyway
    * while it is marked, and has nothing to count twice.
    */
+  /** Tests: runs between finding no trace in an hour and removing its totals. */
+  afterLook?: () => Promise<void>;
+
   private async dropEmptyHours(): Promise<void> {
     const marks = await this.marks.col().find({ p: { $ne: null } }, { projection: { _id: 0, p: 1, from: 1, to: 1 } }).limit(1_000).toArray();
     for (const { p, from, to } of marks) {
       const scope = { project_id: p, time: { $gte: from, $lt: to } };
-      if (!(await this.totals().findOne(scope, { projection: { _id: 1 } }))) continue;
+      // The versions there before the look: a trace that lands after it is built into another version, which stays.
+      const versions = await this.totals().distinct('v', scope);
+      if (versions.length === 0) continue;
       if (await this.spans().findOne({ project_id: p, start_time: { $gte: from, $lt: to } }, { projection: { _id: 1 } })) continue;
-      await this.totals().deleteMany(scope, { maxTimeMS: STATEMENT_MS });
+      await this.afterLook?.();
+      await this.totals().deleteMany({ ...scope, v: { $in: versions } }, { maxTimeMS: STATEMENT_MS });
     }
   }
 
