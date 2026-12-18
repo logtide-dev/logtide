@@ -111,6 +111,20 @@ const FLOORS_SQL =
   "(SELECT (arrayPushBack(groupArray(name), ''), arrayPushBack(groupArray(value), toInt64(0)), max(if(name = '*', value, 0)))" +
   ` FROM ${HOURLY_STATE} FINAL WHERE step = 'floor') AS floors`;
 const FLOOR_SQL = 'greatest(floors.3, transform(project_id, floors.1, floors.2, toInt64(0)))';
+/**
+ * The same from parameters {f_star}, {f_names} and {f_values} (floorParams):
+ * a WITH of a statement with many subqueries is evaluated in each of them,
+ * which makes settle, run before many reads, slower.
+ */
+const BOUND_FLOOR_SQL = 'greatest({f_star:Int64}, transform(project_id, {f_names:Array(String)}, {f_values:Array(Int64)}, toInt64(0)))';
+/** Parameters of BOUND_FLOOR_SQL from the floors of the state table. */
+export function floorParams(floors: { name: string; value: number | string }[]): Record<string, unknown> {
+  const own = floors.filter((f) => f.name !== '*');
+  return {
+    f_star: Number(floors.find((f) => f.name === '*')?.value ?? 0),
+    f_names: ['', ...own.map((f) => f.name)], f_values: [0, ...own.map((f) => Number(f.value))],
+  };
+}
 
 const TOUCH_SQL = `INSERT INTO ${HOURLY_TOUCHED} (project_id, hour, token, last) SELECT p, h, rand64(), now64(3)`;
 
@@ -125,14 +139,14 @@ const TOUCH_SQL = `INSERT INTO ${HOURLY_TOUCHED} (project_id, hour, token, last)
  * of a trace that a delete cut, every hour is touched when that first hour
  * moves, since which of its partials are left depends on what `traces` had
  * merged. A cut trace that goes on in later hours touches as any other.
- * `all` takes every hour of the traces.
+ * `all` takes every hour of the traces. Needs floorParams.
  */
 export const touchArrivedSql = (source: string, all = false): string =>
   `${TOUCH_SQL} FROM (
-     WITH ${FLOORS_SQL} SELECT DISTINCT project_id AS p, h FROM (
+     SELECT DISTINCT project_id AS p, h FROM (
        SELECT * FROM (
          SELECT arrived.project_id AS project_id, arrived.trace_id AS trace_id, arrayMin(hours) AS first,
-           arrayFilter(x -> x >= ${FLOOR_SQL}, hours) AS live, arrayJoin(live) AS h
+           arrayFilter(x -> x >= ${BOUND_FLOOR_SQL}, hours) AS live, arrayJoin(live) AS h
          FROM (SELECT DISTINCT project_id, trace_id, ${HASH_SQL} AS k FROM (${source})) AS arrived
          INNER JOIN (
            SELECT key_hash AS k, groupUniqArray(hour) AS hours FROM ${HOURLY_KEYS}
@@ -143,10 +157,10 @@ export const touchArrivedSql = (source: string, all = false): string =>
          WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, h, trace_id
        ) AS s USING (project_id, h, trace_id)
      ) AS ts LEFT JOIN (
-       SELECT project_id, trace_id, minIf(hour, hour >= ${FLOOR_SQL}) AS known_live, countIf(hour >= ${FLOOR_SQL}) > 0 AS has_live FROM ${HOURLY_SPLIT}
+       SELECT project_id, trace_id, minIf(hour, hour >= ${BOUND_FLOOR_SQL}) AS known_live, countIf(hour >= ${BOUND_FLOOR_SQL}) > 0 AS has_live FROM ${HOURLY_SPLIT}
        WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, trace_id
      ) AS k USING (project_id, trace_id)
-     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : `h = arrayMin(live) OR was_split = 0 OR before > first OR (least(first, if(was_split = 1, before, first)) < ${FLOOR_SQL} AND (has_live = 0 OR arrayMin(live) < known_live))`})
+     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : `h = arrayMin(live) OR was_split = 0 OR before > first OR (least(first, if(was_split = 1, before, first)) < ${BOUND_FLOOR_SQL} AND (has_live = 0 OR arrayMin(live) < known_live))`})
    ) SETTINGS max_threads = 2`;
 
 /**

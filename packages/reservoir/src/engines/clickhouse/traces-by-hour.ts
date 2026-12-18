@@ -33,7 +33,7 @@ import type { RepartitionRunner } from './repartition.js';
 import { TraceTotals, type AfterCheck, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
 import {
   HASH_SQL, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, OBSOLETE,
-  recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
+  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
 } from './traces-by-hour-sql.js';
 
 export {
@@ -79,7 +79,7 @@ const DEFAULTS = {
   readWaitMs: 1_000, rowShare: 0.5, totalsFrom: 1_000_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
-export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 200, rest: 0 } };
+export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
 /** Keys handled by one statement; parts of traces larger than 10 times this are left to verify(). */
 const BATCH_ROWS = 500_000;
 const MAX_GAPS = 10_000;
@@ -121,6 +121,8 @@ export class TracesByHour {
   private failures = 0;
   private buildNotBefore = 0;
   private lastMessage = '';
+  /** The floors as the last parts() saw them (floorParams). A later delete only makes a touch reach hours nobody reads. */
+  private floors: Record<string, unknown> = floorParams([]);
 
   /** `run` serves the reads, `long` (no time limit) the rest. */
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner = run, options: TracesByHourOptions = {}) {
@@ -142,11 +144,16 @@ export class TracesByHour {
     return (await this.long.rows('SELECT 1 AS one FROM system.tables WHERE database = currentDatabase() AND name = {table:String}', { table })).length > 0;
   }
 
+  /** The active parts of a table. Also takes the floors along for the touches of recordSplits, which follows: one round trip less. */
   private async parts(table: string): Promise<Part[]> {
-    const rows = await this.long.rows<Record<keyof Part, string | number>>(
-      `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs
-       FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
-    );
+    const [rows, floors] = await Promise.all([
+      this.long.rows<Record<keyof Part, string | number>>(
+        `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs
+         FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
+      ),
+      this.long.rows<{ name: string; value: string }>(`SELECT name, toString(value) AS value FROM ${HOURLY_STATE} FINAL WHERE step = 'floor'`).catch(() => []),
+    ]);
+    this.floors = floorParams(floors);
     return rows.map((p) => ({ name: String(p.name), rows: Number(p.rows), lo: Number(p.lo), hi: Number(p.hi), ageMs: Number(p.ageMs) }));
   }
 
@@ -339,10 +346,11 @@ export class TracesByHour {
       const started = Date.now();
       const touches = this.totals !== null && (await this.totals.exist());
       // The touch first: were the process to die in between, the next one would not see any more which splits are new.
-      if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`), { names });
+      const floors = this.floors;
+      if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`), { names, ...floors });
       await this.long.command(recordSplitsSql(source), { names });
-      // An hour may be counted quietMs after its last touch, and the splits must be there by then.
-      if (touches && Date.now() - started > this.totals!.quietMs / 2) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names });
+      // An hour may be counted quietMs after its last touch, and the splits must be there by then; this measures from before the touch.
+      if (touches && Date.now() - started > this.totals!.quietMs * 0.8) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
     }
   }
 
