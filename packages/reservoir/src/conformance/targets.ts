@@ -324,10 +324,10 @@ function constructEngine(target: ConformanceTarget): StorageEngine {
       // Short flush windows and synchronous trace summaries: the suite reads
       // its writes back immediately. Every trace range goes to the by-hour
       // tables, also those of the past that cover the few hours the suite stores,
-      // and long ranges to the span totals, however few spans they hold.
+      // and long ranges to the span totals (opt-in), however few spans they hold.
       return new ClickHouseEngine(
         { ...target.config },
-        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR, spanTotalsMinSpans: 0 },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR, spanTotals: true, spanTotalsMinSpans: 0 },
       );
     case 'mongodb':
       return new MongoDBEngine({ ...target.config });

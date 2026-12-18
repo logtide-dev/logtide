@@ -229,9 +229,13 @@ export interface ClickHouseEngineOptions {
    */
   analyticsTimeoutMs?: number;
   /**
-   * Reads over long ranges use the hourly span totals (see span-totals.ts).
-   * Default true; false reads the spans, and neither adds the totals to an
-   * existing table nor builds them. Those that exist stay up to date.
+   * Keep hourly span totals and read long ranges from them where that saves
+   * work (see span-totals.ts). Off unless true: they pay off only for dense
+   * projects (about 10 million spans a day or more) and cost insert CPU, disk
+   * and delete time on every install. Off, nothing is added or built and
+   * nothing is read from them; totals added while it was on stay up to date
+   * until dropped by hand. A delete of spans that keeps failing is replaced
+   * either way (SpanTotals.unblockDeletes).
    */
   spanTotals?: boolean;
   /** Rows of spans a read must save to use them (test seam). Default SPAN_TOTALS_MIN_ROWS; 0 always uses them. */
@@ -326,6 +330,11 @@ export class ClickHouseEngine extends StorageEngine {
 
   private get tableName(): string {
     return this.options.tableName ?? 'logs';
+  }
+
+  /** The hourly span totals are opt-in (ClickHouseEngineOptions.spanTotals). */
+  private get totalsOn(): boolean {
+    return this.options.spanTotals === true;
   }
 
   private get traceSummaryFlushMs(): number {
@@ -561,7 +570,7 @@ export class ClickHouseEngine extends StorageEngine {
     }
 
     // Spans table
-    const totals = this.options.spanTotals !== false;
+    const totals = this.totalsOn;
     try {
       await this.runCommand({ query: spansTableDdl('spans', true, { totals }) });
     } catch (err) {
@@ -1252,9 +1261,9 @@ export class ClickHouseEngine extends StorageEngine {
       { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id' },
       {
         table: 'spans',
-        ddl: (name) => spansTableDdl(name, false, { totals: this.options.spanTotals !== false, hashNames: this.hashNames }),
+        ddl: (name) => spansTableDdl(name, false, { totals: this.totalsOn, hashNames: this.hashNames }),
         key: '(trace_id, span_id)',
-        upgrade: (name) => spansTableUpgrades(name, this.options.spanTotals !== false ? 'add' : 'drop'),
+        upgrade: (name) => spansTableUpgrades(name, this.totalsOn ? 'add' : 'drop'),
       },
     ];
     try {
@@ -1546,7 +1555,7 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async refreshSpanTotals(): Promise<boolean> {
-    if (this.options.spanTotals === false) {
+    if (!this.totalsOn) {
       await this.spanTotalsOf().unblockDeletes();
       return true;
     }
@@ -1571,7 +1580,7 @@ export class ClickHouseEngine extends StorageEngine {
     bucketSeconds: number | undefined,
     read: (hours: WholeHours | null) => Promise<T>,
   ): Promise<T> {
-    const hours = this.options.spanTotals === false ? null : totalsHours(range, bucketSeconds);
+    const hours = this.totalsOn ? totalsHours(range, bucketSeconds) : null;
     if (!hours || !(await this.totalsWin(Array.isArray(projectId) ? projectId : [projectId], range, hours))) return read(null);
     try {
       return await read(hours);

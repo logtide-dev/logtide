@@ -100,7 +100,7 @@ describe('ClickHouse span totals (integration)', () => {
 
   async function start(options: ClickHouseEngineOptions = {}): Promise<ClickHouseEngine> {
     const engine = new ClickHouseEngine(CONFIG, {
-      insertFlushMs: 20, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHour: false, spanTotalsMinSpans: 0, ...options,
+      insertFlushMs: 20, traceSummaryFlushMs: 0, autoRepartition: false, tracesByHour: false, spanTotals: true, spanTotalsMinSpans: 0, ...options,
     });
     engines.push(engine);
     await engine.connect();
@@ -357,7 +357,16 @@ describe('ClickHouse span totals (integration)', () => {
     expect(await count(`system.tables WHERE database = currentDatabase() AND name = 'spans' AND position(create_table_query, '${SPAN_TOTALS_PROJECTION}') > 0`)).toBe(0);
   }, 60_000);
 
-  it('switched off on a new install: no totals, and file names are shortened all the same', async () => {
+  it('off by default and switched off on a new install: no totals, and file names are shortened all the same', async () => {
+    const byDefault = await start({ spanTotals: undefined });
+    const [first] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
+    expect(first.q).not.toContain(SPAN_TOTALS_PROJECTION);
+    expect(first.q).toContain('replace_long_file_name_to_hash = 1');
+    await ingest(byDefault, randomSpans(71, 200));
+    expect(await byDefault.refreshSpanTotals()).toBe(true);
+    expect(await count(`system.mutations WHERE ${here}`)).toBe(0);
+    expect((await byDefault.aggregateSpans({ projectId: 'p1', ...RANGES[0] })).percentiles).toBe('exact');
+    await command('DROP TABLE spans SYNC');
     await start({ spanTotals: false });
     const [table] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
     expect(table.q).not.toContain(SPAN_TOTALS_PROJECTION);
@@ -367,6 +376,14 @@ describe('ClickHouse span totals (integration)', () => {
     const [again] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
     expect(again.q).toContain(SPAN_TOTALS_PROJECTION);
     expect(again.q).toContain('replace_long_file_name_to_hash = 1');
+    // Switched off again: the totals stay, are kept up to date, and are not read.
+    const off = await start({ spanTotals: undefined });
+    await ingest(off, randomSpans(72, 200));
+    const [still] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
+    expect(still.q).toContain(SPAN_TOTALS_PROJECTION);
+    expect(await bare()).toBe(0);
+    expect((await off.aggregateSpans({ projectId: 'p1', ...RANGES[0] })).percentiles).toBe('exact');
+    expect(await off.refreshSpanTotals()).toBe(true);
   }, 60_000);
 
   it('an older version may write and delete next to it, also while the totals are switched off or gone', async () => {
@@ -488,9 +505,9 @@ describe('ClickHouse span totals (integration)', () => {
     expect(warn).not.toHaveBeenCalled();
   }, 60_000);
 
-  for (const switched of ['on', 'off after a crash'] as const) {
+  for (const switched of ['on', 'off after a crash', 'off by default'] as const) {
     it(`a delete that keeps failing is queued again and cancelled, with the totals ${switched}`, async () => {
-      const engine = await start({ spanDeletePatienceS: 0, spanTotals: switched === 'on' });
+      const engine = await start({ spanDeletePatienceS: 0, spanTotals: switched === 'on' ? true : switched === 'off after a crash' ? false : undefined });
       if (switched !== 'on') await command(addSpanTotalsSqlForTest());
       await ingest(engine, randomSpans(89, 400));
       // Fails until the gate has a row, like a delete short of memory until the totals of its partition are gone.
