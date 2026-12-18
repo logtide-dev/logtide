@@ -87,9 +87,10 @@ function attributeClauses(filters: MetadataFilter[] | undefined, time?: { from: 
 /**
  * Span filter of querySpans and the span analytics reads: project, window on
  * `time`, typed filters, operation, inclusive duration bounds and attribute
- * filters (every clause ANDs).
+ * filters (every clause ANDs). `attributeTokens: false` leaves out the clauses
+ * of the attribute index (spanTokenProbe), so the read plans as it did before it.
  */
-export function buildSpanFilter(params: SpanQueryParams): Document {
+export function buildSpanFilter(params: SpanQueryParams, options: { attributeTokens?: boolean } = {}): Document {
   const filter: Document = {};
   const and: Document[] = [];
 
@@ -121,9 +122,24 @@ export function buildSpanFilter(params: SpanQueryParams): Document {
     filter.duration_ms = duration;
   }
 
-  and.push(...attributeClauses(params.attributeFilters, params));
+  and.push(...attributeClauses(params.attributeFilters, options.attributeTokens === false ? undefined : params));
   if (and.length > 0) filter.$and = and;
   return filter;
+}
+
+/**
+ * The spans of the project and range that carry the attribute tokens of
+ * `params` (idx_span_attributes answers it from its keys alone), or null when
+ * no filter has tokens. querySpans counts a few of them to choose its plan.
+ */
+export function spanTokenProbe(params: SpanQueryParams): Document | null {
+  if (!params.projectId) return null;
+  const tokens = attributeTokenClauses(routeAttributeFilters(params.attributeFilters).attributes, params.from, params.to);
+  if (tokens.length === 0) return null;
+  const time: Document = {};
+  time[params.fromExclusive ? '$gt' : '$gte'] = params.from;
+  time[params.toExclusive ? '$lt' : '$lte'] = params.to;
+  return { project_id: eqOrIn(list(params.projectId)), time, $and: tokens };
 }
 
 /**

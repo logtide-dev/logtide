@@ -1943,7 +1943,7 @@ describe('TimescaleEngine trace list, facets and volume connections', () => {
         most = Math.max(most, ++running);
         await new Promise((resolve) => setTimeout(resolve, 1));
         running--;
-        return { rows: sql.includes('COUNT(*)::int AS count') ? [{ count: 1 }] : [], rowCount: 0 };
+        return { rows: / AS count /.test(sql) ? [{ count: 1 }] : [], rowCount: 0 };
       }),
       release,
     };

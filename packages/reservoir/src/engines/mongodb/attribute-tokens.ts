@@ -28,6 +28,13 @@ import type { MetadataFilter } from '../../core/types.js';
 
 export const ATTRIBUTE_TOKENS_FIELD = 'attribute_tokens';
 export const ATTRIBUTE_TOKENS_INDEX = { project_id: 1, [ATTRIBUTE_TOKENS_FIELD]: 1, time: 1 };
+export const ATTRIBUTE_TOKENS_INDEX_NAME = 'idx_span_attributes';
+/**
+ * Up to this many candidates the span list reads them through the index. With
+ * more, the value is common: an index in the order of the sort finds a page
+ * after a few hundred spans, the plan the list had before the tokens.
+ */
+export const ATTRIBUTE_TOKENS_RARE = 2000;
 
 const DAY_MS = 86_400_000;
 /** 15 bits of day and 38 of hash fill the 53 bits of a double. */

@@ -17,6 +17,7 @@ import { Collection, MongoClient, type Db, type Document } from 'mongodb';
 import { isConformanceRequired } from '../../conformance/index.js';
 import type { LogRecord, MetadataFilter, SpanKind, SpanRecord, StorageConfig, TraceQueryParams } from '../../core/types.js';
 import { MongoDBEngine } from './mongodb-engine.js';
+import { ATTRIBUTE_TOKENS_RARE } from './attribute-tokens.js';
 import { MongoDBQueryTranslator } from './query-translator.js';
 import { discoverKeysPipeline, facetsPipeline, histogramPipeline, listSessionsPipeline, sessionMatch } from './log-analytics.js';
 import { buildSpanFilter, latencyHistogramPipeline, operationStatsPipeline, spanAggregatePipeline, spanSort, traceMatchPipeline, traceSort } from './apm-queries.js';
@@ -387,6 +388,33 @@ describe('mongodb query plans', () => {
     } finally {
       await starting.disconnect();
       await own.dropDatabase();
+    }
+  });
+
+  it('the span list reads a rare value through the attribute index and a common one as before the tokens', async () => {
+    const projectId = '00000000-0000-4000-8000-0000000a1a0c';
+    const spans = Array.from({ length: ATTRIBUTE_TOKENS_RARE + 100 }, (_, i): SpanRecord => {
+      const time = new Date(BASE + i * 1000);
+      return {
+        time, startTime: time, endTime: time, durationMs: i % 300, spanId: `c-${i}`, traceId: `c-${i}`, projectId,
+        serviceName: 'api', operationName: 'op', attributes: { status: i % 1000 === 7 ? 'rare' : 'common' },
+      };
+    });
+    expect((await engine!.ingestSpans(spans)).failed).toBe(0);
+    const find = vi.spyOn(Collection.prototype, 'find');
+    try {
+      for (const [value, sortBy, hinted] of [['rare', 'duration', true], ['common', 'duration', false], ['rare', undefined, true], ['common', undefined, false]] as const) {
+        find.mockClear();
+        const params = { projectId, from: new Date(BASE), to: new Date(BASE + 3 * 24 * HOUR), limit: 10, sortBy, sortOrder: 'desc' as const,
+          attributeFilters: [{ key: 'status', op: 'equals', value, include_missing: false }] as MetadataFilter[] };
+        const { total } = await engine!.querySpans(params);
+        expect(total).toBe(spans.filter((s) => s.attributes!.status === value).length);
+        const [filter, options] = find.mock.calls[0] as [Document, Document];
+        expect(options.hint, `${value} ${sortBy}`).toBe(hinted ? 'idx_span_attributes' : undefined);
+        expect(JSON.stringify(filter).includes('attribute_tokens'), `${value} ${sortBy}`).toBe(hinted);
+      }
+    } finally {
+      find.mockRestore();
     }
   });
 });

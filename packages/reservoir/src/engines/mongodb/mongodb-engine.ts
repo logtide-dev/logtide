@@ -168,11 +168,12 @@ import {
   type FacetRow,
   type HistogramRow,
 } from './log-analytics.js';
-import { ATTRIBUTE_TOKENS_FIELD, ATTRIBUTE_TOKENS_INDEX, attributeTokens } from './attribute-tokens.js';
+import { ATTRIBUTE_TOKENS_FIELD, ATTRIBUTE_TOKENS_INDEX, ATTRIBUTE_TOKENS_INDEX_NAME, ATTRIBUTE_TOKENS_RARE, attributeTokens } from './attribute-tokens.js';
 import {
   assembleLatencyHistogram,
   assembleOperationStats,
   buildSpanFilter,
+  spanTokenProbe,
   buildTraceFilter,
   entrySpanMatch,
   isTraceSpanMatchActive,
@@ -1079,8 +1080,9 @@ export class MongoDBEngine extends StorageEngine {
     const limit = params.limit ?? 50;
     const offset = params.offset ?? 0;
 
-    const filter = buildSpanFilter(params);
-    const opts = { ...ctxOpts(), ...this.timedOpts(), projection: params.omitEventsAndLinks ? { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0, events: 0, links: 0 } : { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } };
+    const rare = await this.rareAttributeValues(params);
+    const filter = buildSpanFilter(params, { attributeTokens: rare });
+    const opts = { ...ctxOpts(), ...this.timedOpts(), ...(rare ? { hint: ATTRIBUTE_TOKENS_INDEX_NAME } : {}), projection: params.omitEventsAndLinks ? { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0, events: 0, links: 0 } : { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } };
     const sort = spanSort(params);
     const readPage = async (): Promise<Document[]> => {
       const page = await col.find(filter, opts).sort(sort).skip(offset).limit(limit).toArray();
@@ -1090,7 +1092,7 @@ export class MongoDBEngine extends StorageEngine {
     const [docs, total] = await this.runTimed(() => Promise.all([
       // limit(0) is no limit for MongoDB.
       limit > 0 ? readPage() : [],
-      col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts() }),
+      col.countDocuments(filter, { ...ctxOpts(), ...this.timedOpts(), ...(rare ? { hint: ATTRIBUTE_TOKENS_INDEX_NAME } : {}) }),
     ]));
 
     return {
@@ -1126,6 +1128,27 @@ export class MongoDBEngine extends StorageEngine {
       return col.find(tie, opts).sort({ span_id: 1 }).skip(before).limit(group.length).toArray();
     }));
     return ordered.flat();
+  }
+
+  /**
+   * Whether the attribute equality of a span list is rare enough to read through
+   * idx_span_attributes: a count of its candidates, stopped at
+   * ATTRIBUTE_TOKENS_RARE, answered from the index keys. The page sorts in
+   * memory, so MongoDB races every plan of such a read and keeps none: the
+   * choice is made here instead. A common value reads as before the tokens; so
+   * does every read while the index is not built yet (the hint fails).
+   */
+  private async rareAttributeValues(params: SpanQueryParams): Promise<boolean> {
+    const probe = spanTokenProbe(params);
+    if (!probe) return false;
+    try {
+      const n = await this.spansCol().countDocuments(probe, {
+        ...ctxOpts(), ...this.timedOpts(), hint: ATTRIBUTE_TOKENS_INDEX_NAME, limit: ATTRIBUTE_TOKENS_RARE + 1,
+      });
+      return n <= ATTRIBUTE_TOKENS_RARE;
+    } catch {
+      return false;
+    }
   }
 
   async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
@@ -2646,7 +2669,7 @@ export class MongoDBEngine extends StorageEngine {
     // Equality on a span attribute (attribute-tokens.ts). Not awaited on a
     // collection with data: the build does not stop the writes, and searches
     // read the range as before until it is there.
-    const building = safeCreateIndex(col, ATTRIBUTE_TOKENS_INDEX, 'idx_span_attributes');
+    const building = safeCreateIndex(col, ATTRIBUTE_TOKENS_INDEX, ATTRIBUTE_TOKENS_INDEX_NAME);
     if ((await col.findOne({}, { projection: { _id: 1 } })) === null) await building;
   }
 
