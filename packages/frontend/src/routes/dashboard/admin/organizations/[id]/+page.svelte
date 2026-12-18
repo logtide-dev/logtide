@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -391,7 +392,7 @@
                             {#if retentionError}
                                 <p class="text-sm text-destructive" role="alert">{retentionError}</p>
                             {/if}
-                            <Button onclick={saveRetention} disabled={savingRetention || !retentionDirty}>
+                            <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={saveRetention} disabled={savingRetention || !retentionDirty}>
                                 <Save class="mr-2 h-4 w-4" />
                                 {savingRetention ? "Saving..." : "Save retention"}
                             </Button>

@@ -129,6 +129,7 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     .selectFrom('organizations')
     .select(['id', 'name'])
     .where('id', '=', data.organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
 
   if (!org) {

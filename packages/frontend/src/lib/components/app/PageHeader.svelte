@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import type { Snippet } from 'svelte';
 
   interface Crumb {
@@ -13,9 +14,11 @@
     breadcrumbs?: Crumb[];
     actions?: Snippet;
     meta?: Snippet;
+    /** Tighter gap below the header, for list pages that want content high on the screen. */
+    compact?: boolean;
   }
 
-  let { title, description, appliesTo, breadcrumbs, actions, meta }: Props = $props();
+  let { title, description, appliesTo, breadcrumbs, actions, meta, compact = false }: Props = $props();
 
   const APPLIES_LABELS = {
     you: 'Applies to: You',
@@ -25,7 +28,7 @@
   } as const;
 </script>
 
-<header class="mb-6 space-y-2 {actions ? 'max-md:mb-2' : ''}">
+<header class="{compact ? 'mb-2' : 'mb-6'} space-y-2 {actions ? 'max-md:mb-2' : ''}">
   {#if breadcrumbs && breadcrumbs.length > 0}
     <nav aria-label="Breadcrumb">
       <ol class="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
@@ -34,7 +37,11 @@
           <!-- On phones the last crumb repeats the title right below it. -->
           <li class="flex items-center gap-1.5 {last && i > 0 ? 'max-md:hidden' : ''}">
             {#if crumb.href && !last}
-              <a href={crumb.href} class="hover:text-foreground hover:underline">{crumb.label}</a>
+              <a
+                href={crumb.href}
+                class="hover:text-foreground hover:underline"
+                {@attach i === breadcrumbs.length - 2 && shortcutKey(PAGE_KEYS.up, `Back to ${crumb.label}`)}
+              >{crumb.label}</a>
             {:else}
               <span aria-current={last ? 'page' : undefined} class={last ? 'text-foreground' : ''}>
                 {crumb.label}

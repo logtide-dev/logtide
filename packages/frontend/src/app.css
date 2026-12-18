@@ -62,6 +62,23 @@
     --critical: 271 81% 52%;
     --critical-foreground: 0 0% 100%;
     --critical-text: 271 75% 42%;
+    /* Categorical palette for trace services (no red: red means error). Foregrounds reach 4.5:1 on the bar. */
+    --trace-1: 217 85% 50%;
+    --trace-1-foreground: 0 0% 100%;
+    --trace-2: 38 92% 44%;
+    --trace-2-foreground: 240 10% 4%;
+    --trace-3: 125 65% 30%;
+    --trace-3-foreground: 0 0% 100%;
+    --trace-4: 262 70% 55%;
+    --trace-4-foreground: 0 0% 100%;
+    --trace-5: 185 85% 40%;
+    --trace-5-foreground: 240 10% 4%;
+    --trace-6: 330 75% 48%;
+    --trace-6-foreground: 0 0% 100%;
+    --trace-7: 24 90% 46%;
+    --trace-7-foreground: 240 10% 4%;
+    --trace-8: 195 90% 31%;
+    --trace-8-foreground: 0 0% 100%;
   }
 
   .dark {
@@ -111,6 +128,23 @@
     --critical: 271 91% 68%;
     --critical-foreground: 240 10% 4%;
     --critical-text: 270 95% 78%;
+    /* Categorical palette for trace services (no red: red means error). Foregrounds reach 4.5:1 on the bar. */
+    --trace-1: 217 90% 64%;
+    --trace-1-foreground: 240 10% 4%;
+    --trace-2: 38 92% 56%;
+    --trace-2-foreground: 240 10% 4%;
+    --trace-3: 142 60% 50%;
+    --trace-3-foreground: 240 10% 4%;
+    --trace-4: 262 85% 72%;
+    --trace-4-foreground: 240 10% 4%;
+    --trace-5: 180 65% 46%;
+    --trace-5-foreground: 240 10% 4%;
+    --trace-6: 330 80% 68%;
+    --trace-6-foreground: 240 10% 4%;
+    --trace-7: 24 90% 58%;
+    --trace-7-foreground: 240 10% 4%;
+    --trace-8: 195 85% 52%;
+    --trace-8-foreground: 240 10% 4%;
   }
 }
 
@@ -255,5 +289,60 @@
     --input: 0 0% 60%;
     --accent: 0 0% 20%;
     --accent-foreground: 0 0% 100%;
+  }
+}
+/* Rows moved through with J and K (see utils/page-shortcuts). */
+[data-list-row]:focus {
+  outline: none;
+}
+[data-list-row]:focus-visible {
+  box-shadow: inset 0 0 0 2px hsl(var(--ring));
+}
+
+/* The key of a control, drawn on it (set by utils/page-shortcuts). The empty alternative text keeps
+   it out of the accessible name; aria-keyshortcuts says it instead. */
+@media (hover: hover) and (min-width: 768px) {
+  [data-key]::after,
+  [data-key-field]::after,
+  [data-nav-key]:hover::after,
+  [data-nav-key]:focus-visible::after {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 1.125rem;
+    padding: 0 0.25rem;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-bottom-width: 2px;
+    border-radius: 0.25rem;
+    color: inherit;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 1;
+    opacity: 0.7;
+  }
+  [data-key]::after {
+    content: attr(data-key) / '';
+    margin-left: 0.25rem;
+  }
+  [data-key-field]::after {
+    content: attr(data-key-field) / '';
+    position: absolute;
+    top: 50%;
+    right: 0.5rem;
+    transform: translateY(-50%);
+    pointer-events: none;
+    color: hsl(var(--muted-foreground));
+  }
+  [data-key-field]:has(input:focus, input:not(:placeholder-shown))::after {
+    display: none;
+  }
+  [data-nav-key]:hover::after,
+  [data-nav-key]:focus-visible::after {
+    content: attr(data-nav-key) / '';
+    margin-left: auto;
+  }
+  [data-single-keys-off] :is([data-key], [data-key-field], [data-nav-key]):not([data-key-mod])::after {
+    content: none;
   }
 }

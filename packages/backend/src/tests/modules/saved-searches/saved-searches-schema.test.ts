@@ -23,6 +23,7 @@ describe('saved_searches table', () => {
 
     expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(row.visibility).toBe('private');
+    expect(row.kind).toBe('logs');
     expect(row.state).toEqual(state);
     expect(row.created_at).toBeInstanceOf(Date);
     expect(row.updated_at).toBeInstanceOf(Date);
@@ -99,5 +100,22 @@ describe('saved_searches table', () => {
       .executeTakeFirstOrThrow();
     expect(after.created_by).toBeNull();
     expect(after.name).toBe('Orphaned');
+  });
+
+  it('accepts the traces kind and rejects an unknown one', async () => {
+    const ctx = await createTestContext();
+    const base = { organization_id: ctx.organization.id, created_by: ctx.user.id, name: 'View', state: JSON.stringify({}) };
+    const row = await db
+      .insertInto('saved_searches')
+      .values({ ...base, kind: 'traces' })
+      .returning('kind')
+      .executeTakeFirstOrThrow();
+    expect(row.kind).toBe('traces');
+    await expect(
+      db
+        .insertInto('saved_searches')
+        .values({ ...base, kind: 'metrics' as any })
+        .execute(),
+    ).rejects.toThrow(/saved_searches_kind_check/);
   });
 });

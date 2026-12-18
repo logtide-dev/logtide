@@ -224,6 +224,7 @@ export async function processErrorNotification(job: IJob<ErrorNotificationJobDat
     .selectFrom('organizations')
     .select(['id', 'name'])
     .where('id', '=', data.organizationId)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
 
   if (!org) {

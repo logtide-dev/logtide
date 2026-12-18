@@ -1,4 +1,5 @@
 <script lang="ts" generics="T">
+  import ListKeys from './ListKeys.svelte';
   import type { Snippet } from 'svelte';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -32,6 +33,10 @@
     onRowClick?: (row: T) => void;
     /** Highlights a row as the active one. */
     rowActive?: (row: T) => boolean;
+    /** Tight rows and headers (36px or less per row) for dense lists. */
+    dense?: boolean;
+    /** Rounded border and a tinted header, for a table inside a results card (as the logs table). */
+    framed?: boolean;
   }
 
   let {
@@ -49,7 +54,11 @@
     onRowOpen,
     onRowClick,
     rowActive,
+    dense = false,
+    framed = false,
   }: Props = $props();
+
+  let listEl = $state<HTMLElement | null>(null);
 
   const rowClickable = $derived(!!rowHref || !!onRowClick);
 
@@ -204,8 +213,10 @@
     {/if}
   </div>
 {:else}
+<ListKeys list={listEl} />
+<div bind:this={listEl} class={framed ? 'overflow-hidden rounded-md border' : 'contents'}>
 <Table.Root>
-  <Table.Header>
+  <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
       {#if selectable}
         <Table.Head class="w-10">
@@ -219,7 +230,7 @@
         </Table.Head>
       {/if}
       {#each columns as col (col.key)}
-        <Table.Head class={col.class} aria-sort={ariaSort(col)}>
+        <Table.Head class="{dense ? 'h-9 px-3' : ''} {framed ? 'text-xs' : ''} {col.class ?? ''}" aria-sort={ariaSort(col)}>
           {#if col.sortable}
             <button
               type="button"
@@ -267,6 +278,8 @@
       {#each rows as row (rowKey(row))}
         {@const key = rowKey(row)}
         <Table.Row
+          data-list-row
+          data-list-open={rowClickable ? '' : undefined}
           data-state={selectedSet.has(key) || rowActive?.(row) ? 'selected' : undefined}
           class={rowClickable ? 'cursor-pointer' : undefined}
           onclick={(e: MouseEvent) => openRow(e, row)}
@@ -282,7 +295,7 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            <Table.Cell class={col.class}>
+            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {col.class ?? ''}">
               {@render col.cell(row)}
             </Table.Cell>
           {/each}
@@ -291,4 +304,5 @@
     {/if}
   </Table.Body>
 </Table.Root>
+</div>
 {/if}

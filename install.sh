@@ -303,7 +303,7 @@ show_completion() {
     echo -e "${BLUE}→${NC} Documentation:"
     echo "   README:           cat README.md"
     echo "   Setup Guide:      cat SETUP_GUIDE.md"
-    echo "   Architecture:     cat docs/ARCHITECTURE.md"
+    echo "   Architecture:     https://logtide.dev/docs/architecture/"
     echo ""
     echo -e "${GREEN}Happy logging! 🚀${NC}"
     echo ""

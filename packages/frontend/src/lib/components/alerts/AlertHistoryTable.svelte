@@ -13,6 +13,9 @@
 		metricAlertRangeAround,
 	} from '$lib/components/alerts/metric/metric-alert-model';
 	import { formatMetricValue, METRIC_ALERT_WINDOW_MINUTES } from '@logtide/shared';
+	import { formatSpanAlertValue, isScaledSpanMeasure } from '$lib/components/alerts/span/span-alert-model';
+	import { markEstimated } from '$lib/components/traces/estimated';
+	import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 	import { buildTraceUrl } from '$lib/components/siem/incidents/incident-model';
 	import { stateTone } from '$lib/utils/severity';
 	import Button from '$lib/components/ui/button/button.svelte';
@@ -65,6 +68,7 @@
 	function sourceLabel(r: Row): string {
 		if (r.kind === 'detection') return capitalize(r.data.category);
 		if (r.data.alertType === 'metric') return 'Metric';
+		if (r.data.alertType === 'span') return 'Span';
 		return r.data.alertType === 'rate_of_change' ? 'Anomaly' : 'Alert';
 	}
 
@@ -78,6 +82,15 @@
 	function metricValueOf(h: AlertHistory): string {
 		const m = h.metricMetadata;
 		if (!m) return '';
+		if (m.span) {
+			if (m.value === null) return '';
+			const shown = markEstimated(
+				formatSpanAlertValue(m.value, m.span.measure),
+				m.span.estimated && isScaledSpanMeasure(m.span.measure),
+				m.value
+			);
+			return `${shown} (${m.condition} ${formatSpanAlertValue(m.threshold, m.span.measure)})`;
+		}
 		const name = m.source;
 		return `${formatMetricValue(m.value, m.unit, name)} (${m.condition} ${formatMetricValue(m.threshold, m.unit, name)})`;
 	}
@@ -144,6 +157,15 @@
 	<span class="font-medium">{nameOf(r)}</span>
 	{#if r.kind === 'alert' && r.data.metricMetadata}
 		<span class="block text-xs text-muted-foreground tabular-nums" data-testid="metric-value">{metricValueOf(r.data)}</span>
+		{@const span = r.data.metricMetadata?.span}
+		{#if span?.estimated && isScaledSpanMeasure(span.measure)}
+			<div class="mt-1"><EstimatedHint stored={span.stored} /></div>
+		{/if}
+		{#if span?.groups_capped}
+			<span class="mt-0.5 block text-xs text-muted-foreground" data-testid="groups-capped">
+				More groups exist than this rule can track, so some were not checked.
+			</span>
+		{/if}
 	{/if}
 {/snippet}
 
@@ -190,7 +212,15 @@
 
 {#snippet linksCell(r: Row)}
 	<span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-		{#if r.kind === 'alert' && r.data.alertType === 'metric'}
+		{#if r.kind === 'alert' && r.data.alertType === 'span'}
+			{@const query = r.data.metricMetadata?.span?.analyze_query}
+			{#if query}
+				<a class="text-primary hover:underline" href="/dashboard/traces?{query}">Open in Analyze</a>
+			{/if}
+			{#if ruleById.has(r.data.ruleId)}
+				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+			{/if}
+		{:else if r.kind === 'alert' && r.data.alertType === 'metric'}
 			{@const href = exploreHref(r.data)}
 			{#if href}
 				<a class="text-primary hover:underline" href={href}>Open in Explore</a>

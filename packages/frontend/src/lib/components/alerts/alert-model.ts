@@ -1,6 +1,7 @@
 import { isValidFieldKey, parseLogQuery, quoteFieldValue } from '@logtide/shared';
 import type { MetadataFilter } from '@logtide/shared';
 import { summarizeMetricRule } from './metric/metric-alert-model';
+import { summarizeSpanRule } from './span/span-alert-model';
 import { writeScopeToUrl } from '$lib/stores/scope-url';
 import type { AlertBuilderPrefill, AlertHistory, AlertRule } from '$lib/api/alerts';
 
@@ -78,8 +79,11 @@ export function summarizeRule(
     AlertRule,
     'alertType' | 'threshold' | 'timeWindow' | 'deviationMultiplier' | 'baselineType'
   > &
-    Partial<Pick<AlertRule, 'metricConfig'>>
+    Partial<Pick<AlertRule, 'metricConfig' | 'spanConfig'>>
 ): string {
+  if (rule.alertType === 'span') {
+    return rule.spanConfig ? summarizeSpanRule(rule.spanConfig) : 'Span threshold';
+  }
   if (rule.alertType === 'metric') {
     return rule.metricConfig ? summarizeMetricRule(rule.metricConfig) : 'Metric threshold';
   }

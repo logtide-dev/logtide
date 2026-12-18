@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import KeyLegend from "$lib/components/app/KeyLegend.svelte";
   // Logs explorer (spec 5.4). The page owns the explorer state: the committed
   // query, the scope (shared scope store), a run window frozen at query time,
   // the loaded rows and the cursor. Every filter is a clause of `q`, so the URL,
@@ -111,7 +113,6 @@
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
   import Link from "@lucide/svelte/icons/link";
   import ListFilter from "@lucide/svelte/icons/list-filter";
-  import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Rows3 from "@lucide/svelte/icons/rows-3";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import Table2 from "@lucide/svelte/icons/table-2";
@@ -1466,13 +1467,14 @@
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
             <Button
               variant="ghost"
-              size="icon"
-              class="size-7"
+              size="sm"
+              class="h-7 px-1.5"
+              data-key="R"
               aria-label="Refresh results"
-              title="Refresh results"
+              title="Refresh results (R)"
               onclick={refresh}
             >
-              <RefreshCw class="size-3.5" />
+              <RefreshIcon class="size-3.5" busy={loading || histogramLoading || facetsLoading} />
             </Button>
           {/if}
         </div>
@@ -1586,6 +1588,7 @@
                 onScrollTopChange={handleScrollTop}
               />
             {:else}
+              <KeyLegend items={[{ keys: ["J", "K"], text: "move" }, { keys: ["Enter"], text: "details" }]} />
               <LogResultsTable
                 bind:this={resultsTable}
                 logs={rows}

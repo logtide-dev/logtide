@@ -31,6 +31,8 @@ export interface SpanRecord {
   events: Array<Record<string, unknown>> | null;
   links: Array<Record<string, unknown>> | null;
   resource_attributes: Record<string, unknown> | null;
+  scope_name: string | null;
+  scope_version: string | null;
 }
 
 export interface TracesResponse {
@@ -47,12 +49,34 @@ export interface TraceFilters {
   minDurationMs?: number;
   maxDurationMs?: number;
   operation?: string;
+  /** Root service of the trace. Arrays are sent as repeated keys, never joined. */
+  rootService?: string | string[];
+  /** Root operation name, exact match. */
+  operationExact?: string;
   /** Whitespace separated field clauses (log query grammar), metadata keys only. */
   attr?: string;
   sortBy?: 'start_time' | 'duration';
   sortOrder?: 'asc' | 'desc';
+  /** Maximum 200. */
   limit?: number;
   offset?: number;
+}
+
+export interface TraceFacetValue {
+  value: string;
+  count: number;
+}
+
+export interface TraceFacets {
+  status: { error: number; ok: number };
+  services: TraceFacetValue[];
+  operations: TraceFacetValue[];
+}
+
+export interface TraceVolumeBucket {
+  time: string;
+  total: number;
+  errors: number;
 }
 
 export interface TraceStats {
@@ -77,11 +101,15 @@ export interface OperationRow {
   p95Ms: number;
   p99Ms: number;
   throughputPerMin: number;
+  /** Counts, error rate and throughput are scaled up from sampled spans. Absent when not. */
+  estimated?: boolean;
 }
 
 export interface LatencyHistogram {
   bounds: number[];
   counts: number[];
+  /** The counts are scaled up from sampled spans. Absent when not. */
+  estimated?: boolean;
 }
 
 export interface TraceErrorGroup {
@@ -107,12 +135,15 @@ export interface ServiceDependencyNode {
   id: string;
   name: string;
   callCount: number;
+  /** True when sampling made the numbers estimates. */
+  estimated?: boolean;
 }
 
 export interface ServiceDependencyEdge {
   source: string;
   target: string;
   callCount: number;
+  estimated?: boolean;
 }
 
 export interface ServiceDependencies {
@@ -129,6 +160,7 @@ export interface EnrichedServiceDependencyNode {
   avgLatencyMs: number;
   p95LatencyMs: number | null;
   totalCalls: number;
+  estimated?: boolean;
 }
 
 export interface EnrichedServiceDependencyEdge {
@@ -136,11 +168,170 @@ export interface EnrichedServiceDependencyEdge {
   target: string;
   callCount: number;
   type: 'span' | 'log_correlation';
+  estimated?: boolean;
 }
 
 export interface EnrichedServiceDependencies {
   nodes: EnrichedServiceDependencyNode[];
   edges: EnrichedServiceDependencyEdge[];
+}
+
+
+// ---- Span analytics (GET /api/v1/spans*) ----
+
+export type SpanGroupBy = 'service' | 'operation' | 'kind' | 'status' | `attr:${string}`;
+export type SpanOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
+
+export interface SpanFilters {
+  projectId: string;
+  from: string;
+  to: string;
+  /** Arrays are sent as repeated keys, never joined on commas. */
+  service?: string | string[];
+  operation?: string;
+  kind?: string[];
+  status?: Array<'UNSET' | 'OK' | 'ERROR'>;
+  /** Whitespace separated field clauses (log query grammar). */
+  attr?: string;
+  minDurationMs?: number;
+  maxDurationMs?: number;
+}
+
+export interface SpanListFilters extends SpanFilters {
+  sortBy?: 'start_time' | 'duration';
+  sortOrder?: 'asc' | 'desc';
+  /** 1 to 200. */
+  limit?: number;
+  offset?: number;
+}
+
+export type SpanListItem = Omit<SpanRecord, 'events' | 'links'>;
+
+export interface SpanAggregateParams extends SpanFilters {
+  groupBy?: SpanGroupBy[];
+  orderBy?: SpanOrderBy;
+  limit?: number;
+  series?: boolean;
+}
+
+export interface SpanAggregatePoint {
+  time: string;
+  count: number;
+  errorCount: number;
+  errorRate: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+}
+
+export interface SpanAggregateGroup {
+  /** One value per group-by dimension; `null` is the group of spans that do not carry the attribute. */
+  values: Array<string | null>;
+  count: number;
+  errorCount: number;
+  errorRate: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  sumMs: number;
+  /** Spans stored behind this group; `count` is the estimate when `estimated`. Absent on an older server. */
+  stored?: number;
+  estimated?: boolean;
+  series?: SpanAggregatePoint[];
+}
+
+export interface SpanAggregateResponse {
+  groups: SpanAggregateGroup[];
+  totalGroups: number;
+  percentiles: 'exact' | 'approximate';
+  bucketSeconds: number | null;
+  estimated?: boolean;
+}
+
+export interface SpanHeatmapResponse {
+  bounds: number[];
+  cells: Array<{ time: string; bucket: number; count: number; errorCount: number }>;
+  bucketSeconds: number;
+  estimated?: boolean;
+}
+
+export interface SpanAttributeKey {
+  key: string;
+  source: 'span' | 'resource';
+  count: number;
+}
+
+export interface SpanRankResponse {
+  below: number;
+  equal: number;
+  total: number;
+}
+
+export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+
+interface ConversationCounts {
+  turns: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  firstAt: string;
+  lastAt: string;
+  /** The project samples its traces: some turns were never stored. */
+  sampled: boolean;
+}
+
+export interface ConversationRow extends ConversationCounts {
+  id: string;
+  /** Start of the first user message; null when none was recorded. */
+  preview: string | null;
+}
+
+/** One trace of a conversation. */
+export interface ConversationTurn {
+  /** 1-based place in the conversation. */
+  index: number;
+  traceId: string;
+  startedAt: string;
+  durationMs: number;
+  service: string;
+  operation: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  models: string[];
+  tools: Array<{ name: string; durationMs: number; error: boolean }>;
+  question: string | null;
+  answer: string | null;
+  questionTruncated: boolean;
+  answerTruncated: boolean;
+  /** The model call that gave the answer. */
+  spanId: string | null;
+  sampled: boolean;
+}
+
+export interface ConversationTurnsResponse {
+  id: string;
+  total: number;
+  summary: ConversationCounts;
+  /** Every turn in order, the last 1,000 when there are more. */
+  traceIds: string[];
+  turns: ConversationTurn[];
+}
+
+/** A failed span query. A 504 sets `timedOut`; the message is the body's `error` when there is one. */
+export class SpanQueryError extends Error {
+  status: number;
+  timedOut: boolean;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'SpanQueryError';
+    this.status = status;
+    this.timedOut = status === 504;
+  }
 }
 
 
@@ -161,14 +352,15 @@ export class TracesAPI {
   }
 
 
-  async getTraces(filters: TraceFilters): Promise<TracesResponse> {
-    const params = new URLSearchParams();
-
-    const projectIds = Array.isArray(filters.projectId) ? filters.projectId : [filters.projectId];
-    params.append('projectId', projectIds.join(','));
-    if (filters.service) {
-      const services = Array.isArray(filters.service) ? filters.service : [filters.service];
-      if (services.length > 0) params.append('service', services.join(','));
+  private appendFilters(params: URLSearchParams, filters: Partial<TraceFilters>): void {
+    if (filters.projectId !== undefined) {
+      const projectIds = Array.isArray(filters.projectId) ? filters.projectId : [filters.projectId];
+      params.append('projectId', projectIds.join(','));
+    }
+    for (const key of ['service', 'rootService'] as const) {
+      const raw = filters[key];
+      if (!raw) continue;
+      for (const value of Array.isArray(raw) ? raw : [raw]) params.append(key, value);
     }
     if (filters.error !== undefined) params.append('error', String(filters.error));
     if (filters.from) params.append('from', filters.from);
@@ -176,11 +368,17 @@ export class TracesAPI {
     if (filters.minDurationMs != null) params.append('minDurationMs', filters.minDurationMs.toString());
     if (filters.maxDurationMs != null) params.append('maxDurationMs', filters.maxDurationMs.toString());
     if (filters.operation) params.append('operation', filters.operation);
+    if (filters.operationExact) params.append('operationExact', filters.operationExact);
     if (filters.attr) params.append('attr', filters.attr);
     if (filters.sortBy) params.append('sortBy', filters.sortBy);
     if (filters.sortOrder) params.append('sortOrder', filters.sortOrder);
     if (filters.limit) params.append('limit', filters.limit.toString());
     if (filters.offset != null) params.append('offset', filters.offset.toString());
+  }
+
+  async getTraces(filters: TraceFilters): Promise<TracesResponse> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
 
     const url = `${getApiBaseUrl()}/traces?${params.toString()}`;
 
@@ -191,6 +389,45 @@ export class TracesAPI {
 
     if (!response.ok) {
       throw new Error(`Failed to fetch traces: ${response.statusText}`);
+    }
+
+    return response.json();
+  }
+
+  async getTraceFacets(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit?: number }
+  ): Promise<TraceFacets> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+
+    const response = await fetch(`${getApiBaseUrl()}/traces/facets?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace facets: ${response.statusText}`);
+    }
+
+    return response.json();
+  }
+
+  async getTraceVolume(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'from' | 'to'> & {
+      from: string;
+      to: string;
+    }
+  ): Promise<TraceVolumeBucket[]> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+
+    const response = await fetch(`${getApiBaseUrl()}/traces/volume?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace volume: ${response.statusText}`);
     }
 
     return response.json();
@@ -208,13 +445,16 @@ export class TracesAPI {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch trace: ${response.statusText}`);
+      throw Object.assign(new Error(`Failed to fetch trace: ${response.statusText}`), { status: response.status });
     }
 
     return response.json();
   }
 
-  async getTraceSpans(traceId: string, projectId: string): Promise<SpanRecord[]> {
+  async getTraceSpans(
+    traceId: string,
+    projectId: string
+  ): Promise<{ spans: SpanRecord[]; total: number }> {
     const params = new URLSearchParams();
     params.append('projectId', projectId);
 
@@ -226,11 +466,12 @@ export class TracesAPI {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to fetch trace spans: ${response.statusText}`);
+      throw Object.assign(new Error(`Failed to fetch trace spans: ${response.statusText}`), { status: response.status });
     }
 
     const data = await response.json();
-    return data.spans;
+    const spans: SpanRecord[] = data.spans ?? [];
+    return { spans, total: typeof data.total === 'number' ? data.total : spans.length };
   }
 
   async getServices(projectId: string): Promise<string[]> {
@@ -285,6 +526,10 @@ export class TracesAPI {
     from?: string;
     to?: string;
     limit?: number;
+    /** Exact operation name match. */
+    operation?: string;
+    /** `all` lists every span kind, not only entry spans. */
+    kinds?: 'all';
   }): Promise<OperationRow[]> {
     const query = new URLSearchParams();
     query.append('projectId', params.projectId);
@@ -292,6 +537,8 @@ export class TracesAPI {
     if (params.from) query.append('from', params.from);
     if (params.to) query.append('to', params.to);
     if (params.limit) query.append('limit', params.limit.toString());
+    if (params.operation) query.append('operation', params.operation);
+    if (params.kinds === 'all') query.append('kinds', 'all');
 
     const response = await fetch(`${getApiBaseUrl()}/traces/operations?${query.toString()}`, {
       method: 'GET',
@@ -396,24 +643,22 @@ export class TracesAPI {
    * the traces query (projectId, service, error). Returns an EventSource the
    * caller is responsible for closing.
    */
-  async createTracesEventSource(filters: {
-    projectId: string;
-    service?: string | string[];
-    error?: boolean;
-  }): Promise<EventSource> {
+  async createTracesEventSource(
+    filters: Pick<
+      TraceFilters,
+      'projectId' | 'service' | 'rootService' | 'error' | 'minDurationMs' | 'maxDurationMs' | 'operationExact'
+    >,
+  ): Promise<EventSource> {
+    // Same encoding as the list: array filters are repeated keys, never joined on commas.
     const params = new URLSearchParams();
-    params.append('projectId', filters.projectId);
-    if (filters.service) {
-      const services = Array.isArray(filters.service) ? filters.service : [filters.service];
-      if (services.length > 0) params.append('service', services.join(','));
-    }
-    if (filters.error !== undefined) params.append('error', String(filters.error));
+    this.appendFilters(params, filters);
     // Use a short-lived single-use ticket instead of the session token so the
     // token never appears in the SSE URL (and thus in proxy/server logs).
     const ticket = await requestStreamTicket(this.getToken());
     params.append('ticket', ticket);
     const url = `${getApiBaseUrl()}/traces/stream?${params.toString()}`;
-    return new EventSource(url, { withCredentials: true });
+    // The ticket authenticates the request. No credentials: the stream answers with a wildcard origin.
+    return new EventSource(url);
   }
 
   async getServiceMap(projectId: string, from?: string, to?: string): Promise<EnrichedServiceDependencies> {
@@ -454,6 +699,132 @@ export class TracesAPI {
     }
 
     return response.json();
+  }
+
+  // ---- Span analytics ----
+
+  private appendSpanFilters(params: URLSearchParams, f: SpanFilters): void {
+    params.append('projectId', f.projectId);
+    params.append('from', f.from);
+    params.append('to', f.to);
+    if (f.service !== undefined) {
+      for (const value of Array.isArray(f.service) ? f.service : [f.service]) params.append('service', value);
+    }
+    if (f.operation) params.append('operation', f.operation);
+    for (const value of f.kind ?? []) params.append('kind', value);
+    for (const value of f.status ?? []) params.append('status', value);
+    if (f.attr) params.append('attr', f.attr);
+    if (f.minDurationMs != null) params.append('minDurationMs', String(f.minDurationMs));
+    if (f.maxDurationMs != null) params.append('maxDurationMs', String(f.maxDurationMs));
+  }
+
+  private async getSpanJson<T>(path: string, params: URLSearchParams): Promise<T> {
+    const response = await fetch(`${getApiBaseUrl()}/spans${path}?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) {
+      let message = `The span query failed (${response.status})`;
+      try {
+        const body = await response.json();
+        if (typeof body?.error === 'string' && body.error !== '') message = body.error;
+      } catch {
+        // not JSON: keep the generic message
+      }
+      throw new SpanQueryError(message, response.status);
+    }
+    return response.json();
+  }
+
+  async searchSpans(f: SpanListFilters): Promise<{ spans: SpanListItem[]; total: number }> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, f);
+    if (f.sortBy) params.append('sortBy', f.sortBy);
+    if (f.sortOrder) params.append('sortOrder', f.sortOrder);
+    if (f.limit != null) params.append('limit', String(f.limit));
+    if (f.offset != null) params.append('offset', String(f.offset));
+    const data = await this.getSpanJson<{ spans?: SpanListItem[]; total?: number }>('', params);
+    const spans = data.spans ?? [];
+    return { spans, total: typeof data.total === 'number' ? data.total : spans.length };
+  }
+
+  aggregateSpans(p: SpanAggregateParams): Promise<SpanAggregateResponse> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, p);
+    for (const value of p.groupBy ?? []) params.append('groupBy', value);
+    if (p.orderBy) params.append('orderBy', p.orderBy);
+    if (p.limit != null) params.append('limit', String(p.limit));
+    if (p.series) params.append('series', 'true');
+    return this.getSpanJson<SpanAggregateResponse>('/aggregate', params);
+  }
+
+  getConversations(p: {
+    projectId: string;
+    from: string;
+    to: string;
+    q?: string;
+    sortBy?: ConversationSortBy;
+    sortOrder?: 'asc' | 'desc';
+    limit?: number;
+    offset?: number;
+  }): Promise<{ conversations: ConversationRow[]; total: number }> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    return this.getSpanJson('/conversations', params);
+  }
+
+  getConversationTurns(p: {
+    projectId: string;
+    id: string;
+    from: string;
+    to: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ConversationTurnsResponse> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    return this.getSpanJson('/conversations/turns', params);
+  }
+
+  getSpanHeatmap(f: SpanFilters): Promise<SpanHeatmapResponse> {
+    const params = new URLSearchParams();
+    this.appendSpanFilters(params, f);
+    return this.getSpanJson<SpanHeatmapResponse>('/heatmap', params);
+  }
+
+  async getSpanAttributeKeys(p: {
+    projectId: string;
+    from: string;
+    to: string;
+    service?: string;
+    limit?: number;
+  }): Promise<SpanAttributeKey[]> {
+    const params = new URLSearchParams();
+    params.append('projectId', p.projectId);
+    params.append('from', p.from);
+    params.append('to', p.to);
+    if (p.service) params.append('service', p.service);
+    if (p.limit != null) params.append('limit', String(p.limit));
+    const data = await this.getSpanJson<{ keys?: SpanAttributeKey[] }>('/attribute-keys', params);
+    return data.keys ?? [];
+  }
+
+  getSpanRank(p: {
+    projectId: string;
+    service: string;
+    operation: string;
+    durationMs: number;
+    from: string;
+    to: string;
+  }): Promise<SpanRankResponse> {
+    const params = new URLSearchParams();
+    params.append('projectId', p.projectId);
+    params.append('service', p.service);
+    params.append('operation', p.operation);
+    params.append('durationMs', String(p.durationMs));
+    params.append('from', p.from);
+    params.append('to', p.to);
+    return this.getSpanJson<SpanRankResponse>('/rank', params);
   }
 }
 

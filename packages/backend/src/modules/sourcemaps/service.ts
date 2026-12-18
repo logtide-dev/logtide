@@ -127,7 +127,12 @@ export class SourceMapsService {
   /**
    * Delete all source maps for a release (or a specific file).
    */
-  async deleteMaps(projectId: string, release: string, fileName?: string): Promise<number> {
+  async deleteMaps(
+    projectId: string,
+    release: string,
+    fileName?: string,
+    opts: { filesFirst?: boolean } = {}
+  ): Promise<number> {
     // Get storage paths before deleting from DB
     let query = this.db
       .selectFrom('sourcemaps')
@@ -143,6 +148,12 @@ export class SourceMapsService {
 
     if (rows.length === 0) return 0;
 
+    // A purge removes the files first and must know they are gone: a crash
+    // after the rows would leave files nothing points to any more.
+    if (opts.filesFirst) {
+      await (fileName ? this.storage.delete(projectId, release, fileName) : this.storage.delete(projectId, release));
+    }
+
     // Delete from DB
     let deleteQuery = this.db
       .deleteFrom('sourcemaps')
@@ -156,10 +167,12 @@ export class SourceMapsService {
     await deleteQuery.execute();
 
     // Delete from storage (best effort - orphaned files are acceptable)
-    if (fileName) {
-      await this.storage.delete(projectId, release, fileName).catch(() => {});
-    } else {
-      await this.storage.delete(projectId, release).catch(() => {});
+    if (!opts.filesFirst) {
+      if (fileName) {
+        await this.storage.delete(projectId, release, fileName).catch(() => {});
+      } else {
+        await this.storage.delete(projectId, release).catch(() => {});
+      }
     }
 
     return rows.length;

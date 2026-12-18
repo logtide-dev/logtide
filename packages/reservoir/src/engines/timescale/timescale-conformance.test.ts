@@ -105,7 +105,8 @@ export async function createTimescaleSpecificsReservoir(schema: string): Promise
   const target = resolveConformanceTarget('timescale', timescaleTestEnv());
   await prepareDatabase(target);
   await withClient(target, (client) => client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`));
-  const reservoir = Reservoir.fromEngine(new TimescaleEngine({ ...target.config, schema }));
+  // Few spans: the totals would not be worth reading, and the suite wants them read.
+  const reservoir = Reservoir.fromEngine(new TimescaleEngine({ ...target.config, schema }, { spanTotalsMinSpans: 0 }));
   await reservoir.initialize();
   return reservoir;
 }
@@ -663,3 +664,46 @@ describeTimescaleSpecifics(
     });
   },
 );
+
+// A spans table from before 1.9.0 has no sample_weight column: initialize()
+// adds it and the spans already there read as weight 1.
+describe('timescale upgrade specifics: span sample weight column', () => {
+  const schema = 'reservoir_ts_weight_upgrade';
+  let ready = false;
+
+  beforeAll(async () => {
+    const fresh = await resolveSubject('timescale', () => createTimescaleSpecificsReservoir(schema), isConformanceRequired());
+    if (!fresh) return;
+    await fresh.close();
+    ready = true;
+  }, 60_000);
+
+  beforeEach(({ skip }) => {
+    if (!ready) skip();
+  });
+
+  it('initialize adds the column, old rows read 1 and new ones keep their weight', async () => {
+    const target = resolveConformanceTarget('timescale', timescaleTestEnv());
+    const time = new Date(SPECIFICS_BASE);
+    await withClient(target, async (client) => {
+      await client.query(`ALTER TABLE ${schema}.spans DROP COLUMN sample_weight`);
+      await client.query(
+        `INSERT INTO ${schema}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+         VALUES ($1, 'old', 'weight-upgrade', $2, 'api', 'op', $1, $1, 5)`,
+        [time, SPECIFICS_PROJECT],
+      );
+    });
+    const reservoir = Reservoir.fromEngine(new TimescaleEngine({ ...target.config, schema }));
+    try {
+      await reservoir.initialize();
+      const result = await reservoir.ingestSpans([
+        specificsSpan('new', 'weight-upgrade', 1, { serviceName: 'api', operationName: 'op', durationMs: 5, sampleWeight: 4 }),
+      ]);
+      expect(result.failed).toBe(0);
+      const spans = await reservoir.getSpansByTraceId('weight-upgrade', SPECIFICS_PROJECT);
+      expect(spans.map((s) => [s.spanId, s.sampleWeight])).toEqual([['old', 1], ['new', 4]]);
+    } finally {
+      await reservoir.close();
+    }
+  });
+});

@@ -21,11 +21,15 @@
   import { tracesAPI, type TraceRecord } from '$lib/api/traces';
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import { formatDuration } from '$lib/components/traces/format';
-  import TraceListTable from '$lib/components/traces/TraceListTable.svelte';
+  import TraceTable from '$lib/components/traces/TraceTable.svelte';
+  import { mergeServiceOrder } from '$lib/stores/service-colors';
+  import { DEFAULT_PAGE_SIZE, type PageSize } from '$lib/utils/trace-filters';
   import Button from '$lib/components/ui/button/button.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import SourceTraceChart from './SourceTraceChart.svelte';
   import { errorRate, sourceTraceAttr, sourceTracesHref } from './source-traces';
+  import { formatCount, markEstimated } from '$lib/components/traces/estimated';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 
   interface Props {
     kind: MetricSourceKind;
@@ -39,13 +43,12 @@
 
   let { kind, name, organizationId, projectIds, services, from, to }: Props = $props();
 
-  const PAGE_SIZE = 20;
-
   let service = $state<string | null>(null);
   let errorsOnly = $state(false);
   let sortBy = $state<'start_time' | 'duration'>('start_time');
   let sortOrder = $state<'asc' | 'desc'>('desc');
   let page = $state(1);
+  let pageSize = $state<PageSize>(DEFAULT_PAGE_SIZE);
 
   // A new source or page window starts over.
   $effect(() => {
@@ -120,8 +123,8 @@
         to,
         sortBy,
         sortOrder,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
       if (mine !== listSeq) return;
       traces = res.traces;
@@ -143,6 +146,7 @@
     sortBy;
     sortOrder;
     page;
+    pageSize;
     from;
     to;
     projectIds;
@@ -166,6 +170,12 @@
   }
   const filtersActive = $derived(service !== null || errorsOnly);
 
+  const serviceOrder = $derived(mergeServiceOrder(services, traces.map((t) => t.root_service_name ?? t.service_name)));
+
+  function openTrace(traceId: string) {
+    void goto(traceDetailUrl(traceId, singleProject));
+  }
+
   const singleProject = $derived(projectIds.length === 1 ? projectIds[0] : null);
   const openHref = $derived(sourceTracesHref({ attr, errorsOnly, projectId: projectIds[0] ?? null, from, to }));
 
@@ -188,8 +198,8 @@
       <h3 class="text-sm font-medium">Traces {kind === 'host' ? 'on' : 'of'} {name}</h3>
       {#if series && totals.requests > 0}
         <p class="text-xs text-muted-foreground" data-testid="trace-totals">
-          {totals.requests.toLocaleString('en-US')} requests
-          {#if errPct !== null}· {errPct < 10 ? errPct.toFixed(1) : Math.round(errPct)}% errors{/if}
+          {formatCount(totals.requests, series.estimated)} requests
+          {#if errPct !== null}· {markEstimated(`${errPct < 10 ? errPct.toFixed(1) : Math.round(errPct)}%`, series.estimated, errPct)} errors{/if}
           {#if worstP95 !== null}· p95 peak {formatDuration(worstP95)}{/if}
         </p>
       {/if}
@@ -210,7 +220,7 @@
         <div class="rounded-lg border bg-card px-3 pt-2 pb-1">
           <p class="text-xs font-medium text-muted-foreground">Requests and errors</p>
           {#if series}
-            <SourceTraceChart variant="requests" buckets={series.buckets} bucketSeconds={series.bucketSeconds} />
+            <SourceTraceChart variant="requests" buckets={series.buckets} bucketSeconds={series.bucketSeconds} estimated={series.estimated === true} />
           {:else}
             <div class="h-36 animate-pulse rounded bg-muted/40" role="status" aria-label="Loading"></div>
           {/if}
@@ -224,6 +234,10 @@
           {/if}
         </div>
       </div>
+    {/if}
+
+    {#if series?.estimated === true && !noActivity}
+      <EstimatedHint />
     {/if}
 
     {#if noActivity && total === 0 && !listLoading && !filtersActive}
@@ -255,15 +269,18 @@
         {/if}
       </div>
 
-      <TraceListTable
+      <TraceTable
         {traces}
         projectId={singleProject ?? ''}
+        {serviceOrder}
         loading={listLoading}
         {total}
         {page}
-        pageSize={PAGE_SIZE}
+        {pageSize}
         {sortBy}
         {sortOrder}
+        focusedId={null}
+        peekId={null}
         {filtersActive}
         error={listError}
         onSort={(by, order) => {
@@ -272,8 +289,15 @@
           page = 1;
         }}
         onPageChange={(p) => (page = p)}
+        onPageSizeChange={(size) => {
+          pageSize = size;
+          page = 1;
+        }}
+        onFocus={() => {}}
+        onPeek={openTrace}
+        onOpen={openTrace}
+        onCopyId={(id) => void navigator.clipboard?.writeText(id)}
         onClearFilters={clearFilters}
-        onOpen={(traceId) => void goto(traceDetailUrl(traceId, singleProject))}
         onRetry={() => void loadList()}
       />
     {/if}

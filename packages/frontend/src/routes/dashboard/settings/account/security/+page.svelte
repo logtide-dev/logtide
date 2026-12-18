@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy, onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -163,7 +164,7 @@
           autocomplete="new-password"
         />
       </div>
-      <Button type="submit" disabled={saving} class="gap-2">
+      <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={saving} class="gap-2">
         <Save class="w-4 h-4" aria-hidden="true" />
         {saving ? 'Saving...' : 'Change password'}
       </Button>

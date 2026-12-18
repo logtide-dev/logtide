@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import type { HardwareHostSummary } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
@@ -21,7 +23,6 @@
     sortHosts,
     type HardwareStatusFilter,
   } from '$lib/components/hardware/hardware-meta';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 
   // Hardware Health of every host, across the projects in scope (all of them
   // when none is selected). A host opens the Hardware tab of its host page.
@@ -163,8 +164,8 @@
   >
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} showTime={false} />
-      <Button variant="outline" size="sm" onclick={reload} aria-label="Refresh">
-        <RefreshCw class="h-4 w-4" />
+      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reload} aria-label="Refresh">
+        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>

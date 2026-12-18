@@ -2,8 +2,20 @@ import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
-import { parseAttrFilters } from './attr-filters.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
+import { sendQueryError } from './query-errors.js';
+import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+
+/** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
+const TRACE_SPANS_MAX_LIMIT = 10000;
+
+/** Most traces one list request returns. */
+const TRACE_LIST_MAX_LIMIT = 200;
+
+/** Facet values per list: default, and the cap larger requests are clamped to. */
+const TRACE_FACETS_DEFAULT_LIMIT = 20;
+const TRACE_FACETS_MAX_LIMIT = 100;
 
 /**
  * Single-project scope for the APM read endpoints: API-key boundary via
@@ -57,20 +69,12 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       querystring: {
         type: 'object',
         properties: {
-          // projectId and service accept CSV strings to stay compatible with
-          // the existing query-string parser; we split on commas server-side.
-          projectId: { type: 'string' },
-          service: { type: 'string' },
-          error: { type: 'boolean' },
+          ...TRACE_FILTER_QUERY_PROPERTIES,
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
-          minDurationMs: { type: 'number', minimum: 0 },
-          maxDurationMs: { type: 'number', minimum: 0 },
-          operation: { type: 'string', maxLength: 500 },
-          attr: { type: 'string', maxLength: 4096 },
           sortBy: { type: 'string', enum: ['start_time', 'duration'] },
           sortOrder: { type: 'string', enum: ['asc', 'desc'] },
-          limit: { type: 'number', minimum: 1, maximum: 100, default: 50 },
+          limit: { type: 'number', minimum: 1, maximum: TRACE_LIST_MAX_LIMIT, default: 50 },
           offset: { type: 'number', minimum: 0, default: 0 },
         },
       },
@@ -78,88 +82,126 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const {
-        projectId: queryProjectId,
-        service,
-        error,
-        from,
-        to,
-        minDurationMs,
-        maxDurationMs,
-        operation,
-        attr,
-        sortBy,
-        sortOrder,
-        limit,
-        offset,
-      } = request.query as {
-        projectId?: string;
-        service?: string;
-        error?: boolean;
-        from?: string;
-        to?: string;
-        minDurationMs?: number;
-        maxDurationMs?: number;
-        operation?: string;
-        attr?: string;
+      const { sortBy, sortOrder, limit, offset } = request.query as {
         sortBy?: 'start_time' | 'duration';
         sortOrder?: 'asc' | 'desc';
         limit?: number;
         offset?: number;
       };
 
-      const attrResult = parseAttrFilters(attr);
-      if (!attrResult.ok) {
-        return reply.code(400).send({ error: attrResult.error, position: attrResult.position });
-      }
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
 
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedProjectIdRaw = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedProjectIdRaw === null) return; // 403 already sent
-      const projectIdsRaw = resolvedProjectIdRaw;
-
-      if (!projectIdsRaw) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
+      try {
+        return await tracesService.listTraces({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          error: scope.error,
+          from: scope.from,
+          to: scope.to,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+          sortBy,
+          sortOrder,
+          limit: limit || 50,
+          offset: offset || 0,
         });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
       }
+    },
+  });
 
-      const projectIds: string[] = Array.isArray(projectIdsRaw)
-        ? (projectIdsRaw as string[])
-        : String(projectIdsRaw).split(',').map((s: string) => s.trim()).filter(Boolean);
+  fastify.get('/api/v1/traces/facets', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+          // Values above the cap are clamped, not refused.
+          limit: { type: 'integer', minimum: 1, default: TRACE_FACETS_DEFAULT_LIMIT },
+        },
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
 
-      if (request.user?.id) {
-        for (const pid of projectIds) {
-          const hasAccess = await verifyProjectAccess(pid, request.user.id);
-          if (!hasAccess) {
-            return reply.code(403).send({
-              error: 'Access denied - you do not have access to this project',
-            });
-          }
-        }
+      const { limit } = request.query as { limit?: number };
+
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
+
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getFacets({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          error: scope.error,
+          from: scope.from,
+          to: scope.to,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+          limit: Math.min(limit ?? TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT),
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
       }
+    },
+  });
 
-      const services = service
-        ? service.split(',').map((s) => s.trim()).filter(Boolean)
-        : undefined;
+  fastify.get('/api/v1/traces/volume', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          ...TRACE_FILTER_QUERY_PROPERTIES,
+          from: { type: 'string', format: 'date-time' },
+          to: { type: 'string', format: 'date-time' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+    handler: async (request: any, reply) => {
+      if (!await requireFullAccess(request, reply)) return;
 
-      const result = await tracesService.listTraces({
-        projectId: projectIds.length === 1 ? projectIds[0] : projectIds,
-        service: services && services.length > 0 ? (services.length === 1 ? services[0] : services) : undefined,
-        error,
-        from: from ? new Date(from) : undefined,
-        to: to ? new Date(to) : undefined,
-        minDurationMs,
-        maxDurationMs,
-        operation: operation || undefined,
-        attributeFilters: attrResult.filters,
-        sortBy,
-        sortOrder,
-        limit: limit || 50,
-        offset: offset || 0,
-      });
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
 
-      return result;
+      const window = resolveWindow(reply, request.query.from, request.query.to);
+      if (!window) return;
+
+      try {
+        return await tracesService.getVolume({
+          projectId: scope.projectId,
+          service: scope.service,
+          rootService: scope.rootService,
+          error: scope.error,
+          from: window.from!,
+          to: window.to!,
+          minDurationMs: scope.minDurationMs,
+          maxDurationMs: scope.maxDurationMs,
+          operation: scope.operation,
+          operationExact: scope.operationExact,
+          attributeFilters: scope.attributeFilters,
+        });
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
     },
   });
 
@@ -168,47 +210,18 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
     schema: {
       description: 'Live tail traces via Server-Sent Events',
       tags: ['traces'],
+      // The same filters as the list, parsed by the same function, so the tail and the list agree.
       querystring: {
         type: 'object',
-        properties: {
-          projectId: { type: 'string' },
-          service: { type: 'string' }, // CSV of service names
-          error: { type: 'boolean' },
-        },
+        properties: { ...TRACE_FILTER_QUERY_PROPERTIES },
       },
     },
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { projectId: queryProjectId, service, error } = request.query as {
-        projectId?: string;
-        service?: string;
-        error?: boolean;
-      };
-
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedStreamProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedStreamProjectId === null) return; // 403 already sent
-      const projectId = resolvedStreamProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
-
-      const services = service
-        ? service.split(',').map((s: string) => s.trim()).filter(Boolean)
-        : undefined;
+      // Project boundary, access check and filter parsing (400 / 403 already sent when null).
+      const scope = await parseListScope(request, reply);
+      if (!scope) return;
 
       reply.raw.setHeader('Access-Control-Allow-Origin', '*');
       reply.raw.setHeader('Access-Control-Allow-Credentials', 'false');
@@ -224,13 +237,21 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const intervalId = setInterval(async () => {
         try {
           const result = await tracesService.listTraces({
-            projectId,
-            service: services && services.length > 0 ? (services.length === 1 ? services[0] : services) : undefined,
-            error,
+            projectId: scope.projectId,
+            service: scope.service,
+            rootService: scope.rootService,
+            error: scope.error,
+            minDurationMs: scope.minDurationMs,
+            maxDurationMs: scope.maxDurationMs,
+            operation: scope.operation,
+            operationExact: scope.operationExact,
+            attributeFilters: scope.attributeFilters,
             from: lastTimestamp,
             to: new Date(),
             limit: 100,
             offset: 0,
+            // Only the rows are used: the count would run every second for nothing.
+            skipTotal: true,
           });
 
           if (result.traces.length > 0) {
@@ -259,6 +280,11 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
 
           reply.raw.write(`: heartbeat\n\n`);
         } catch (e) {
+          // A poll stopped by the time limit sent nothing and moved nothing: the next one covers its window.
+          if (e instanceof QueryTimeoutError) {
+            reply.raw.write(`: heartbeat\n\n`);
+            return;
+          }
           console.error('Error in traces SSE stream:', e);
           clearInterval(intervalId);
           reply.raw.end();
@@ -279,6 +305,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         properties: {
           projectId: { type: 'string' },
           service: { type: 'string' },
+          operation: { type: 'string', maxLength: 500 },
+          kinds: { type: 'string', enum: ['all'] },
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
           limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
@@ -288,9 +316,11 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { projectId: queryProjectId, service, from, to, limit } = request.query as {
+      const { projectId: queryProjectId, service, operation, kinds, from, to, limit } = request.query as {
         projectId?: string;
         service?: string;
+        operation?: string;
+        kinds?: 'all';
         from?: string;
         to?: string;
         limit?: number;
@@ -302,15 +332,22 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, from, to);
       if (!window) return;
 
-      const operations = await tracesService.getOperations({
-        projectId,
-        service: service || undefined,
-        from: window.from,
-        to: window.to,
-        limit: limit || 50,
-      });
+      try {
+        const operations = await tracesService.getOperations({
+          projectId,
+          service: service || undefined,
+          operation: operation || undefined,
+          allKinds: kinds === 'all',
+          from: window.from,
+          to: window.to,
+          limit: limit || 50,
+        });
 
-      return { operations };
+        return { operations };
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
     },
   });
 
@@ -538,14 +575,17 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const stats = await tracesService.getStats(
-        projectId,
-        from ? new Date(from) : undefined,
-        to ? new Date(to) : undefined,
-        { service: service || undefined, operation: operation || undefined }
-      );
-
-      return stats;
+      try {
+        return await tracesService.getStats(
+          projectId,
+          from ? new Date(from) : undefined,
+          to ? new Date(to) : undefined,
+          { service: service || undefined, operation: operation || undefined }
+        );
+      } catch (err) {
+        if (sendQueryError(reply, err)) return;
+        throw err;
+      }
     },
   });
 
@@ -617,6 +657,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         type: 'object',
         properties: {
           projectId: { type: 'string' },
+          limit: { type: 'integer', minimum: 1, maximum: TRACE_SPANS_MAX_LIMIT, default: TRACE_SPANS_MAX_LIMIT },
         },
       },
     },
@@ -624,7 +665,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       if (!await requireFullAccess(request, reply)) return;
 
       const { traceId } = request.params as { traceId: string };
-      const { projectId: queryProjectId } = request.query as { projectId?: string };
+      const { projectId: queryProjectId, limit } = request.query as { projectId?: string; limit: number };
 
       // Resolve projectId enforcing API-key tenant boundary
       const resolvedSpansProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
@@ -646,9 +687,13 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const spans = await tracesService.getTraceSpans(traceId, projectId);
+      const [spans, trace] = await Promise.all([
+        tracesService.getTraceSpans(traceId, projectId, { limit }),
+        tracesService.getTrace(traceId, projectId),
+      ]);
 
-      return { spans };
+      // total = spans in the whole trace (summary), so a capped response can say so.
+      return { spans, total: trace?.span_count ?? spans.length };
     },
   });
 

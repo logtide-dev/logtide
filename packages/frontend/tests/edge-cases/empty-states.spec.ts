@@ -120,7 +120,7 @@ test.describe('Empty States', () => {
     const rules = page.getByRole('tabpanel', { name: 'Rules' });
     await expect(page.getByRole('tab', { name: 'Rules' })).toHaveAttribute('aria-selected', 'true', { timeout: 30000 });
     await expect(rules.getByRole('heading', { name: 'No alert rules' })).toBeVisible({ timeout: 20000 });
-    await expect(rules.getByText('Create a rule to be notified when logs cross a threshold or change sharply.')).toBeVisible();
+    await expect(rules.getByText('Create a rule to be notified when logs or spans cross a threshold or change sharply.')).toBeVisible();
     await expect(rules.getByRole('button', { name: 'Create alert' })).toBeVisible();
     // Only the header row and the empty-state row exist: no rule is listed
     await expect(rules.getByRole('row')).toHaveCount(2);

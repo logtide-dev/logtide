@@ -7,6 +7,7 @@ import { quoteFieldValue, type MetricSourceKind, type SourceTraceBucket } from '
 import { getAxisStyle, getTooltipStyle } from '$lib/utils/echarts-theme';
 import { writeTraceFilters } from '$lib/utils/trace-filters';
 import { formatDuration } from '$lib/components/traces/format';
+import { formatCount } from '$lib/components/traces/estimated';
 
 /**
  * Attribute filter of the trace list: traces with a span from this host (its
@@ -66,6 +67,8 @@ function baseOption(formatAxis: (ms: number) => string, bucketMs: number, starts
 export function buildRequestsOption(i: {
   buckets: SourceTraceBucket[];
   bucketSeconds: number;
+  /** The counts are estimates from sampled spans. */
+  estimated?: boolean;
   colors: TraceChartColors;
   formatAxis: (ms: number) => string;
 }): EChartsOption {
@@ -78,7 +81,7 @@ export function buildRequestsOption(i: {
     tooltip: {
       trigger: 'axis',
       ...getTooltipStyle(),
-      valueFormatter: (v) => (typeof v === 'number' ? v.toLocaleString('en-US') : String(v ?? '')),
+      valueFormatter: (v) => (typeof v === 'number' ? formatCount(v, i.estimated) : String(v ?? '')),
     },
     yAxis: { type: 'value', minInterval: 1, ...axis },
     series: [

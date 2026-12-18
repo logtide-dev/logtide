@@ -25,8 +25,27 @@ import type {
   TraceRecord,
   SpanQueryParams,
   SpanQueryResult,
+  TraceFacetParams,
+  TraceFacets,
+  TraceVolumeParams,
+  TraceVolumeBucket,
+  SpanConversationsParams,
+  SpanConversationsResult,
+  SpanConversationTurnsParams,
+  SpanConversationTurnsResult,
+  SpanAggregateParams,
+  SpanAggregateResult,
+  SpanHeatmapParams,
+  SpanHeatmap,
+  SpanDurationRankParams,
+  SpanDurationRank,
+  SpanAttributeKeysParams,
+  SpanAttributeKey,
+  TraceStatsParams,
+  TraceStatsResult,
   TraceQueryParams,
   TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestSpansResult,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -47,6 +66,8 @@ import type {
   MetricsOverviewParams,
   MetricsOverviewResult,
   MetricSourcesParams,
+  MetricSourceSeriesParams,
+  MetricSourceSeriesResult,
   MetricSourcesResult,
   LogHistogramParams,
   LogHistogramResult,
@@ -137,6 +158,14 @@ export abstract class StorageEngine {
   abstract deleteByTimeRange(params: DeleteByTimeRangeParams): Promise<DeleteResult>;
 
   /**
+   * Delete every log, span, trace summary, metric (with its rollups) and
+   * exemplar of a project, whatever their time: ingestion accepts any
+   * timestamp (year 1 from a zero time, year 2150 from a broken clock), so a
+   * purge bounded in time leaves rows behind.
+   */
+  abstract purgeProject(projectId: string): Promise<DeleteResult>;
+
+  /**
    * Drop all logs, spans, traces and metrics older than `cutoff`, for every
    * project: the max-retention pass of the retention job. Engines drop whole
    * storage units where they can (TimescaleDB chunks, ClickHouse partitions),
@@ -153,6 +182,17 @@ export abstract class StorageEngine {
    */
   async refreshLogVolume(): Promise<void> {}
 
+  /**
+   * Brings the hourly span totals up to date: builds hours that are missing,
+   * newest first, and those that changed since. One call does a bounded piece
+   * of the work and resolves true when nothing is left. Safe to call from
+   * several processes; call it about once a minute. Reads never wait for it:
+   * an hour that is not built is read from the spans.
+   */
+  async refreshSpanTotals(): Promise<boolean> {
+    return true;
+  }
+
   /** Zero-filled, epoch-aligned log volume per level (1.6) */
   async histogram(_params: LogHistogramParams): Promise<LogHistogramResult> {
     throw new NotImplementedError('histogram', this.constructor.name);
@@ -166,6 +206,10 @@ export abstract class StorageEngine {
   /** Distinct metric sources: values of one resource attribute (1.8) */
   async getMetricSources(_params: MetricSourcesParams): Promise<MetricSourcesResult> {
     throw new NotImplementedError('getMetricSources', this.constructor.name);
+  }
+
+  async getMetricSourceSeries(_params: MetricSourceSeriesParams): Promise<MetricSourceSeriesResult> {
+    throw new NotImplementedError('getMetricSourceSeries', this.constructor.name);
   }
 
   /** Metadata keys of the most recent logs, one nested level (1.6) */
@@ -210,10 +254,10 @@ export abstract class StorageEngine {
   abstract querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
 
   /** Get a single span by ID */
-  abstract getSpansByTraceId(traceId: string, projectId: string): Promise<SpanRecord[]>;
+  abstract getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
 
   /** Query traces with filters and pagination */
-  abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult>;
+  abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
 
   /** Get a single trace by ID */
   abstract getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
@@ -251,6 +295,51 @@ export abstract class StorageEngine {
   /** Latency distribution of entry spans over LATENCY_HISTOGRAM_BOUNDS_MS (1.6) */
   async getLatencyHistogram(_params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     throw new NotImplementedError('getLatencyHistogram', this.constructor.name);
+  }
+
+  /** Status, root service and root operation counts of the matching traces (1.9) */
+  async getTraceFacets(_params: TraceFacetParams): Promise<TraceFacets> {
+    throw new NotImplementedError('getTraceFacets', this.constructor.name);
+  }
+
+  /** Traces per epoch-aligned time bucket with the number of errors (1.9) */
+  async getTraceVolume(_params: TraceVolumeParams): Promise<TraceVolumeBucket[]> {
+    throw new NotImplementedError('getTraceVolume', this.constructor.name);
+  }
+
+  /** Span counts, errors and latency per group of zero, one or two dimensions (1.9 span analytics) */
+  async aggregateSpans(_params: SpanAggregateParams): Promise<SpanAggregateResult> {
+    throw new NotImplementedError('aggregateSpans', this.constructor.name);
+  }
+  /** Conversations of the spans sharing a `gen_ai.conversation.id` (1.9 conversations) */
+  async getSpanConversations(_params: SpanConversationsParams): Promise<SpanConversationsResult> {
+    throw new NotImplementedError('getSpanConversations', this.constructor.name);
+  }
+
+  /** The turns of one conversation (1.9 conversations) */
+  async getSpanConversationTurns(_params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    throw new NotImplementedError('getSpanConversationTurns', this.constructor.name);
+  }
+
+
+  /** Span counts per (time bucket, latency bucket), non-empty cells only (1.9 span analytics) */
+  async getSpanHeatmap(_params: SpanHeatmapParams): Promise<SpanHeatmap> {
+    throw new NotImplementedError('getSpanHeatmap', this.constructor.name);
+  }
+
+  /** Exact counts of the spans of one operation below and at a duration (1.9 span analytics) */
+  async getSpanDurationRank(_params: SpanDurationRankParams): Promise<SpanDurationRank> {
+    throw new NotImplementedError('getSpanDurationRank', this.constructor.name);
+  }
+
+  /** Attribute and resource keys of the newest matching spans (1.9 span analytics) */
+  async getSpanAttributeKeys(_params: SpanAttributeKeysParams): Promise<SpanAttributeKey[]> {
+    throw new NotImplementedError('getSpanAttributeKeys', this.constructor.name);
+  }
+
+  /** Totals over every trace matching the trace filters (1.9 span analytics) */
+  async getTraceStats(_params: TraceStatsParams): Promise<TraceStatsResult> {
+    throw new NotImplementedError('getTraceStats', this.constructor.name);
   }
 
   // =========================================================================

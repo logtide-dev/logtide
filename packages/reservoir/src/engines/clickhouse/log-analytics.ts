@@ -67,6 +67,15 @@ export function assembleFacets(
   return { facets: fields.map((field, i) => buildFacet(field, top[i], totals[i], limit)), sampleSize };
 }
 
+/** The distinct keys of a JSON column: a top-level key, or `parent.child` per child when its value is an object. */
+export function jsonKeysExpr(column: 'metadata' | 'attributes' | 'resource_attributes'): string {
+  return (
+    `arrayDistinct(arrayFlatten(arrayMap(kv -> if(JSONType(kv.2) = 'Object', ` +
+    `arrayMap(c -> concat(kv.1, '.', c), JSONExtractKeys(kv.2)), ` +
+    `[kv.1]), JSONExtractKeysAndValuesRaw(${column}))))`
+  );
+}
+
 /**
  * Metadata keys of the newest `sampleSize` logs of the projects in range
  * (plan S9, Wave D ruling C4): a top-level key whose value is an object
@@ -82,10 +91,6 @@ export function translateDiscoverKeys(params: DiscoverMetadataKeysParams, tableN
     p_to: toDateTime64(params.to),
     p_n: params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE,
   };
-  const keysOfLog =
-    `arrayDistinct(arrayFlatten(arrayMap(kv -> if(JSONType(kv.2) = 'Object', ` +
-    `arrayMap(c -> concat(kv.1, '.', c), JSONExtractKeys(kv.2)), ` +
-    `[kv.1]), JSONExtractKeysAndValuesRaw(metadata))))`;
   // One branch per project with an equality on project_id: only then does
   // ClickHouse read the (project_id, time) key in order and stop after p_n
   // rows; an IN list reads and sorts the metadata of the whole window.
@@ -98,7 +103,7 @@ export function translateDiscoverKeys(params: DiscoverMetadataKeysParams, tableN
     ? branches[0]
     : `SELECT metadata FROM (${branches.join(' UNION ALL ')}) ORDER BY time DESC LIMIT {p_n:UInt32}`;
   const query =
-    `SELECT key, count() AS occurrences FROM (SELECT ${keysOfLog} AS keys FROM (${sample}))` +
+    `SELECT key, count() AS occurrences FROM (SELECT ${jsonKeysExpr('metadata')} AS keys FROM (${sample}))` +
     ` ARRAY JOIN keys AS key GROUP BY key ORDER BY occurrences DESC, key ASC LIMIT ${DISCOVER_MAX_KEYS}`;
   return { query, parameters: [queryParams] };
 }

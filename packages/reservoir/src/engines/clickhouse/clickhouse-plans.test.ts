@@ -12,6 +12,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { createClient, type ClickHouseClient } from '@clickhouse/client';
+import { TRACES_ALWAYS_BY_HOUR } from './traces-by-hour.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 import { traceSpanMatchSql } from './apm-queries.js';
 import { CONFORMANCE_NAMESPACE_PATTERN, isConformanceRequired } from '../../conformance/targets.js';
@@ -185,9 +186,12 @@ describe('clickhouse query plans', () => {
     client = createClient(connection);
     explainClient = createClient(connection);
     querySpy = vi.spyOn(client, 'query');
-    engine = new ClickHouseEngine(PLANS_CONFIG, { client, insertFlushMs: 50, traceSummaryFlushMs: 0 });
+    engine = new ClickHouseEngine(PLANS_CONFIG, {
+      client, insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR,
+    });
     await engine.connect();
     await engine.initialize();
+    await engine.tracesByHourReady();
 
     const ingest = await engine.ingest(seedLogs());
     if (ingest.failed > 0) throw new Error(`Seeding logs failed: ${JSON.stringify(ingest.errors ?? [])}`);
@@ -212,7 +216,8 @@ describe('clickhouse query plans', () => {
   async function recorded(run: () => Promise<unknown>): Promise<RecordedQuery[]> {
     querySpy.mockClear();
     await run();
-    return querySpy.mock.calls.map(([args]) => args as RecordedQuery);
+    // Without the state checks around a read of traces by hour.
+    return querySpy.mock.calls.map(([args]) => args as RecordedQuery).filter((q) => !/FROM (system\.|traces_hourly_state)/.test(q.query));
   }
 
   async function explain(call: RecordedQuery): Promise<{ text: string; steps: ReadStep[] }> {
@@ -376,18 +381,34 @@ describe('clickhouse query plans', () => {
       }
     });
 
-    // EXPLAIN builds the IN set before analysing the outer read, so the plan
-    // shows the traces read narrowed by the matched trace ids and hides the
-    // spans read; the span-match subquery is explained on its own below.
-    it('trace operation match narrows the traces read to the matched trace ids', async () => {
+    // The spans read of the IN set is hidden by EXPLAIN; the span-match
+    // subquery is explained on its own below.
+    it('trace operation match reads the traces of the range through the primary key', async () => {
       const calls = await recorded(() => engine.queryTraces({ projectId: P1, from: FROM, to: TO, operation: 'op-0' }));
       expect(calls.length).toBe(2);
       for (const call of calls) {
         const { text, steps } = await explain(call);
-        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`);
-        expect(traces.length, text).toBe(1);
-        expect(traces[0].primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'trace_id']));
+        // Only traces a delete may have cut, by key.
+        for (const step of steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces`)) expect(step.primaryKey, text).toContain('trace_id');
+        const traces = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.traces_hourly`);
+        expect(traces.length, text).toBeGreaterThan(0);
+        for (const step of traces) expect(step.primaryKey, text).toEqual(expect.arrayContaining(['project_id', 'hour']));
       }
+    });
+
+    it('equality on an attribute asks the attribute index, for spans and for traces', async () => {
+      const scope = { projectId: P1, from: FROM, to: TO, attributeFilters: [{ key: 'user.id', op: 'equals' as const, value: 'nobody', include_missing: false }] };
+      for (const run of [() => engine.querySpans(scope), () => engine.getSpanHeatmap({ ...scope, bucketSeconds: 60 })]) {
+        const [first] = await recorded(run);
+        const { text, steps } = await explain(first);
+        const spans = steps.filter((s) => s.table === `${PLANS_CONFIG.database}.spans`);
+        expect(spans[0]?.skipIndexes, text).toContain('idx_spans_attributes');
+        expect(text).toMatch(/Name: idx_spans_attributes[\s\S]*?Granules: 0\//);
+      }
+      const queryParams: Record<string, unknown> = {};
+      const match = traceSpanMatchSql(scope, queryParams)!;
+      const { text } = await explain({ query: match.slice(match.indexOf('(SELECT') + 1, -1), query_params: queryParams });
+      expect(text).toMatch(/Name: idx_spans_attributes[\s\S]*?Granules: 0\//);
     });
 
     it('the trace span-match subquery reads spans through the primary key', async () => {

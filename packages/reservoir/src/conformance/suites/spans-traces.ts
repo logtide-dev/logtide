@@ -129,5 +129,12 @@ export function describeSpanTraceQueryConformance(ctx: ConformanceContext): void
         .toEqual(range('TO', 1, 10, 2));
       expect(await traces({ operation: 'GET /users', attributeFilters: [equals('resource.deployment.environment', 'prod')] })).toEqual([]);
     });
+
+    it('TQ15 limit 0 only counts', async () => {
+      const list = await ctx.subject().queryTraces({ projectId: PROJECT_A, ...WINDOW, serviceName: 'frontend', limit: 0 });
+      expect([list.traces, list.total]).toEqual([[], 3]);
+      const matched = await ctx.subject().queryTraces({ projectId: PROJECT_A, ...WINDOW, operation: 'GET /users', limit: 0 });
+      expect([matched.traces, matched.total]).toEqual([[], 3]);
+    });
   });
 }

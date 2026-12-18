@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   // Orchestration of the /dashboard page. The route file only renders this
   // component with the current URL and a navigate callback, which keeps the
   // URL sync testable without SvelteKit's router.
@@ -547,7 +548,7 @@
           <SlidersHorizontal class="w-4 h-4" />
           Variables
         </Button>
-        <Button variant="outline" onclick={() => (showAddPanel = true)} class="gap-2">
+        <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add a panel')} variant="outline" onclick={() => (showAddPanel = true)} class="gap-2">
           <Plus class="w-4 h-4" />
           Add panel
         </Button>
@@ -555,7 +556,7 @@
           <XIcon class="w-4 h-4" />
           Cancel
         </Button>
-        <Button onclick={saveEdit} disabled={$dashboardSaving} class="gap-2">
+        <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={saveEdit} disabled={$dashboardSaving} class="gap-2">
           <Save class="w-4 h-4" />
           {$dashboardSaving ? 'Saving…' : 'Save'}
         </Button>
@@ -585,7 +586,7 @@
           </Select.Content>
         </Select.Root>
         <Select.Root type="single" value={String(autoRefreshMs)} onValueChange={setAutoRefresh}>
-          <Select.Trigger class="w-auto gap-2" title="Auto-refresh" aria-label="Auto-refresh">
+          <Select.Trigger class="w-auto gap-2" title="Auto-refresh (R refreshes now)" aria-label="Auto-refresh" data-key="R">
             <RefreshCw class="w-4 h-4 shrink-0 {autoRefreshMs > 0 ? 'text-primary' : 'text-muted-foreground'}" />
             <span class="whitespace-nowrap">{autoRefreshShort}</span>
           </Select.Trigger>

@@ -10,6 +10,7 @@
 // and arrays have no text. Every key and value travels as a query parameter.
 
 import { metadataPathCandidates } from '@logtide/shared';
+import { attributeIndexHint } from './attribute-index.js';
 import type { MetadataFilter } from '../../core/types.js';
 
 export type ChJsonColumn = 'metadata' | 'attributes' | 'resource_attributes';
@@ -101,13 +102,18 @@ export function compileJsonFilters(
       queryParams[valueName] = [...(f.values ?? [])];
       return `{${valueName}:Array(String)}`;
     };
+    // `attributes` of spans has a skip index for equality; parts without it ignore the hint.
+    const hinted = (wanted: string[], predicate: string): string => {
+      const hint = column === 'attributes' ? attributeIndexHint(f.key, wanted, `${prefix}h${i}`, queryParams) : null;
+      return hint ? `(${hint} AND ${predicate})` : predicate;
+    };
     const keepMissing = f.include_missing !== false;
 
     switch (f.op) {
       case 'equals':
-        return `${scalar} = ${value()}`;
+        return hinted([f.value ?? ''], `${scalar} = ${value()}`);
       case 'in':
-        return `${scalar} IN ${values()}`;
+        return hinted(f.values ?? [], `${scalar} IN ${values()}`);
       // A value without text (null, object, array) differs from every value,
       // so include_missing: false keeps it as long as the key resolves.
       case 'not_equals': {

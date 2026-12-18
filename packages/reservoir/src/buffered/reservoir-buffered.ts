@@ -1,6 +1,7 @@
 import type { Reservoir } from '../client.js';
 import type { StorageEngine } from '../core/storage-engine.js';
 import type { IReservoir } from '../core/reservoir-interface.js';
+import { normalizeSpanRecord } from '../core/normalize.js';
 import type {
   LogRecord,
   SpanRecord,
@@ -8,6 +9,9 @@ import type {
   IngestResult,
   IngestReturningResult,
   IngestSpansResult,
+  TraceQueryParams,
+  TraceQueryResult,
+  TraceQueryResultWithoutTotal,
   IngestMetricsResult,
 } from '../core/types.js';
 import type { BufferedConfig, BufferRecord, BufferRecordKind } from './types.js';
@@ -73,7 +77,8 @@ export class ReservoirBuffered implements IReservoir {
       this.metrics.recordBypass('span', 'breaker_open', spans.length);
       return this.inner.ingestSpans(spans);
     }
-    const records: BufferRecord[] = spans.map((payload) =>
+    // The flush consumers write to the engine directly, past the client's own check.
+    const records: BufferRecord[] = spans.map(normalizeSpanRecord).map((payload) =>
       this.toBufferRecord('span', payload as unknown as { projectId: string }, payload),
     );
     const start = Date.now();
@@ -118,9 +123,15 @@ export class ReservoirBuffered implements IReservoir {
   upsertTrace(...args: Parameters<Reservoir['upsertTrace']>): ReturnType<Reservoir['upsertTrace']> { return this.inner.upsertTrace(...args); }
   upsertTraces(...args: Parameters<Reservoir['upsertTraces']>): ReturnType<Reservoir['upsertTraces']> { return this.inner.upsertTraces(...args); }
   refreshLogVolume(): ReturnType<Reservoir['refreshLogVolume']> { return this.inner.refreshLogVolume(); }
+  refreshSpanTotals(): ReturnType<Reservoir['refreshSpanTotals']> { return this.inner.refreshSpanTotals(); }
   querySpans(...args: Parameters<Reservoir['querySpans']>): ReturnType<Reservoir['querySpans']> { return this.inner.querySpans(...args); }
   getSpansByTraceId(...args: Parameters<Reservoir['getSpansByTraceId']>): ReturnType<Reservoir['getSpansByTraceId']> { return this.inner.getSpansByTraceId(...args); }
-  queryTraces(...args: Parameters<Reservoir['queryTraces']>): ReturnType<Reservoir['queryTraces']> { return this.inner.queryTraces(...args); }
+  queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
+  queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal> { return this.inner.queryTraces(params); }
+  getTraceFacets(...args: Parameters<Reservoir['getTraceFacets']>): ReturnType<Reservoir['getTraceFacets']> { return this.inner.getTraceFacets(...args); }
+  getTraceVolume(...args: Parameters<Reservoir['getTraceVolume']>): ReturnType<Reservoir['getTraceVolume']> { return this.inner.getTraceVolume(...args); }
   getTraceById(...args: Parameters<Reservoir['getTraceById']>): ReturnType<Reservoir['getTraceById']> { return this.inner.getTraceById(...args); }
   getServiceDependencies(...args: Parameters<Reservoir['getServiceDependencies']>): ReturnType<Reservoir['getServiceDependencies']> { return this.inner.getServiceDependencies(...args); }
   getTraceServices(...args: Parameters<Reservoir['getTraceServices']>): ReturnType<Reservoir['getTraceServices']> { return this.inner.getTraceServices(...args); }
@@ -132,6 +143,13 @@ export class ReservoirBuffered implements IReservoir {
   discoverMetadataKeys(...args: Parameters<Reservoir['discoverMetadataKeys']>): ReturnType<Reservoir['discoverMetadataKeys']> { return this.inner.discoverMetadataKeys(...args); }
   getOperationStats(...args: Parameters<Reservoir['getOperationStats']>): ReturnType<Reservoir['getOperationStats']> { return this.inner.getOperationStats(...args); }
   getLatencyHistogram(...args: Parameters<Reservoir['getLatencyHistogram']>): ReturnType<Reservoir['getLatencyHistogram']> { return this.inner.getLatencyHistogram(...args); }
+  aggregateSpans(...args: Parameters<Reservoir['aggregateSpans']>): ReturnType<Reservoir['aggregateSpans']> { return this.inner.aggregateSpans(...args); }
+  getSpanConversations(...args: Parameters<Reservoir['getSpanConversations']>): ReturnType<Reservoir['getSpanConversations']> { return this.inner.getSpanConversations(...args); }
+  getSpanConversationTurns(...args: Parameters<Reservoir['getSpanConversationTurns']>): ReturnType<Reservoir['getSpanConversationTurns']> { return this.inner.getSpanConversationTurns(...args); }
+  getSpanHeatmap(...args: Parameters<Reservoir['getSpanHeatmap']>): ReturnType<Reservoir['getSpanHeatmap']> { return this.inner.getSpanHeatmap(...args); }
+  getSpanDurationRank(...args: Parameters<Reservoir['getSpanDurationRank']>): ReturnType<Reservoir['getSpanDurationRank']> { return this.inner.getSpanDurationRank(...args); }
+  getSpanAttributeKeys(...args: Parameters<Reservoir['getSpanAttributeKeys']>): ReturnType<Reservoir['getSpanAttributeKeys']> { return this.inner.getSpanAttributeKeys(...args); }
+  getTraceStats(...args: Parameters<Reservoir['getTraceStats']>): ReturnType<Reservoir['getTraceStats']> { return this.inner.getTraceStats(...args); }
   listSessions(...args: Parameters<Reservoir['listSessions']>): ReturnType<Reservoir['listSessions']> { return this.inner.listSessions(...args); }
   hasSessions(...args: Parameters<Reservoir['hasSessions']>): ReturnType<Reservoir['hasSessions']> { return this.inner.hasSessions(...args); }
   queryMetrics(...args: Parameters<Reservoir['queryMetrics']>): ReturnType<Reservoir['queryMetrics']> { return this.inner.queryMetrics(...args); }
@@ -142,6 +160,7 @@ export class ReservoirBuffered implements IReservoir {
   deleteMetricsByTimeRange(...args: Parameters<Reservoir['deleteMetricsByTimeRange']>): ReturnType<Reservoir['deleteMetricsByTimeRange']> { return this.inner.deleteMetricsByTimeRange(...args); }
   getMetricsOverview(...args: Parameters<Reservoir['getMetricsOverview']>): ReturnType<Reservoir['getMetricsOverview']> { return this.inner.getMetricsOverview(...args); }
   getMetricSources(...args: Parameters<Reservoir['getMetricSources']>): ReturnType<Reservoir['getMetricSources']> { return this.inner.getMetricSources(...args); }
+  getMetricSourceSeries(...args: Parameters<Reservoir['getMetricSourceSeries']>): ReturnType<Reservoir['getMetricSourceSeries']> { return this.inner.getMetricSourceSeries(...args); }
   purgeProject(...args: Parameters<Reservoir['purgeProject']>): ReturnType<Reservoir['purgeProject']> { return this.inner.purgeProject(...args); }
   getEngineType(): ReturnType<Reservoir['getEngineType']> { return this.inner.getEngineType(); }
   getEngine(): StorageEngine { return this.inner.getEngine(); }

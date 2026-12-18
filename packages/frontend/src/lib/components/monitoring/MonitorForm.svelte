@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { monitoringStore } from '$lib/stores/monitoring';
   import { toastStore } from '$lib/stores/toast';
@@ -378,7 +379,7 @@
 
       <div class="flex justify-end gap-2 pt-2 sm:col-span-2">
         <Button type="button" variant="outline" onclick={() => (open = false)}>Cancel</Button>
-        <Button type="submit" disabled={submitting || (editing && channelsState === 'loading')}>
+        <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={submitting || (editing && channelsState === 'loading')}>
           {submitting ? 'Saving...' : editing ? 'Save changes' : 'Create monitor'}
         </Button>
       </div>

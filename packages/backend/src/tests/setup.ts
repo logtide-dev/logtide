@@ -65,6 +65,13 @@ beforeAll(async () => {
         await migrateToLatest();
         console.log('Database migrations completed');
 
+        // ClickHouse and MongoDB connect in the background. Imported here only:
+        // a static import would load the module before a test file can mock it.
+        if ((process.env.STORAGE_ENGINE ?? 'timescale') !== 'timescale') {
+            const { reservoirReady } = await import('../database/reservoir.js');
+            await reservoirReady;
+        }
+
         // Re-seed the 'local' auth provider (migration 010 seeds it, but tracked
         // migrations never re-run, so a test file that deletes the row would
         // otherwise leave the whole database without local login forever).

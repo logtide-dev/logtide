@@ -15,7 +15,7 @@ import { parseOtlpTracesJson, parseOtlpTracesProtobuf, transformOtlpToSpans } fr
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
 import { tracesService } from '../traces/service.js';
 import { config } from '../../config/index.js';
-import { db } from '../../database/index.js';
+import { getIngestProject } from '../projects/trace-sampling.js';
 import { context } from '@logtide/shared/context';
 import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
@@ -32,6 +32,24 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
     stream.on('error', reject);
   });
 };
+
+/**
+ * Success body of an export: spans dropped for invalid ids plus spans dropped
+ * because PII masking failed. errorMessage is present only when something was
+ * rejected, built from the non-zero parts.
+ */
+export function buildPartialSuccess(
+  invalidIds: number,
+  maskingDropped: number
+): { partialSuccess: { rejectedSpans: number; errorMessage?: string } } {
+  const rejectedSpans = invalidIds + maskingDropped;
+  if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
+  const parts: string[] = [];
+  const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
+  if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
+  if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
+  return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
+}
 
 const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
   // Remove default JSON parser to add our own with gzip support
@@ -161,12 +179,8 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      // Get organization_id for the project
-      const project = await db
-        .selectFrom('projects')
-        .select(['organization_id'])
-        .where('id', '=', projectId)
-        .executeTakeFirst();
+      // Organization and trace sampling rate of the project (cached for a few seconds)
+      const project = await getIngestProject(projectId, Date.now(), request.organizationId);
 
       if (!project) {
         return reply.code(401).send({
@@ -211,36 +225,32 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
         }
 
         // Transform to LogTide format
-        const { spans, traces } = transformOtlpToSpans(otlpRequest);
+        const { spans, traces, skipped } = transformOtlpToSpans(otlpRequest);
 
         if (spans.length === 0) {
-          // Empty request is valid per OTLP spec
-          return {
-            partialSuccess: {
-              rejectedSpans: 0,
-              errorMessage: '',
-            },
-          };
+          // Empty request is valid per OTLP spec; report spans dropped for bad ids.
+          return buildPartialSuccess(skipped, 0);
         }
 
         // Capability: hard-block span ingestion when over the tracing quota (#214)
         // or the combined telemetry byte quota.
         // Establish the org context so assertWithinUsageQuota can read it, then ingest.
-        await context.runAsSystem('otlp:trace-ingest', async () => {
-          await context.with({ organizationId: project.organization_id }, async () => {
-            await assertOrganizationActive(project.organization_id);
-            await assertWithinUsageQuota('tracing.max_spans_monthly');
-            await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-            await tracesService.ingestSpans(spans, traces, projectId, project.organization_id);
+        // The quotas are checked after sampling: a request with nothing left to
+        // store uses none. Sampled out spans are accepted, so not reported below.
+        const outcome = await context.runAsSystem('otlp:trace-ingest', async () => {
+          return context.with({ organizationId: project.organizationId }, async () => {
+            await assertOrganizationActive(project.organizationId);
+            return tracesService.ingestSpans(spans, traces, projectId, project.organizationId, {
+              traceSampleRate: project.traceSampleRate,
+              beforeStore: async () => {
+                await assertWithinUsageQuota('tracing.max_spans_monthly');
+                await assertWithinUsageQuota('telemetry.max_bytes_monthly');
+              },
+            });
           });
         });
 
-        return {
-          partialSuccess: {
-            rejectedSpans: 0,
-            errorMessage: '',
-          },
-        };
+        return buildPartialSuccess(skipped, outcome.maskingDropped);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 

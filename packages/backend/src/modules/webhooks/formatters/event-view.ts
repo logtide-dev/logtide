@@ -6,6 +6,9 @@
  * per-event-type switch here means a new event type is described once.
  */
 
+import { formatMetricValue, type MetricAlertInstancePayload } from '@logtide/shared';
+import { alertInstanceName, alertLabelValue, alertValueText, describeMetricTrigger } from '../../../lib/metric-alert-text.js';
+
 export type Tone = 'critical' | 'high' | 'medium' | 'low' | 'neutral' | 'success';
 
 export interface EventViewField {
@@ -70,6 +73,14 @@ function severityTone(severity: unknown): Tone {
   return 'neutral';
 }
 
+/**
+ * Discord and Teams render markdown: `[text](url)` inside telemetry values
+ * (an operation name, a group value) would become a link with any label.
+ */
+export function withoutMarkdownLinks(value: string): string {
+  return value.replace(/\](?=\()/g, ']\\');
+}
+
 /** Pretty JSON for bodies that are not an envelope; never throws. */
 export function rawJsonFallback(body: unknown): string {
   try {
@@ -106,6 +117,23 @@ function describe(envelope: Envelope): EventView {
       break;
     }
     case 'alert.triggered': {
+      const metric = data.metric as MetricAlertInstancePayload | undefined;
+      if (metric) {
+        // Metric and span rules: one group of the rule, with its own value.
+        const name = alertInstanceName(str(data.alert_name) ?? 'unnamed rule', metric.labels);
+        title = `${data.renotify === true ? 'Alert still firing' : 'Alert triggered'}: ${name}`;
+        description = describeMetricTrigger(metric);
+        tone = 'high';
+        push(fields, field('Value', alertValueText(metric)));
+        push(fields, field('Threshold', `${metric.condition} ${formatMetricValue(metric.threshold, metric.unit, metric.source)}`));
+        push(fields, field('Time window', typeof data.time_window === 'number' ? `${data.time_window} min` : null));
+        if (metric.span) {
+          for (const [key, value] of Object.entries(metric.labels)) push(fields, field(key, alertLabelValue(value)));
+          if (metric.span.estimated) push(fields, field('Estimated', 'yes, from sampled spans'));
+          if (metric.span.groups_capped) push(fields, field('Groups', 'more groups exist than the rule evaluates'));
+        }
+        break;
+      }
       // This event carries no title/message/severity (alertTriggeredDataSchema).
       title = `Alert triggered: ${str(data.alert_name) ?? 'unnamed rule'}`;
       description = `${str(data.log_count) ?? '0'} logs in ${str(data.time_window) ?? '0'} min (threshold: ${str(data.threshold) ?? '0'})`;
@@ -125,7 +153,8 @@ function describe(envelope: Envelope): EventView {
       break;
     }
     case 'alert.resolved': {
-      title = `Alert resolved: ${str(data.alert_name) ?? 'unnamed rule'}`;
+      const metric = data.metric as MetricAlertInstancePayload | undefined;
+      title = `Alert resolved: ${alertInstanceName(str(data.alert_name) ?? 'unnamed rule', metric?.labels)}`;
       description = str(data.message);
       tone = 'success';
       break;

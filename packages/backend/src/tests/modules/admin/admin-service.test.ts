@@ -418,8 +418,10 @@ describe('AdminService', () => {
 
             expect(result.message).toContain('deleted');
 
+            // Marked deleted at once (the purge worker removes the row) and gone for the admin.
             const deletedOrg = await db.selectFrom('organizations').selectAll().where('id', '=', org.id).executeTakeFirst();
-            expect(deletedOrg).toBeUndefined();
+            expect(deletedOrg?.deleted_at).not.toBeNull();
+            await expect(adminService.getOrganizationDetails(org.id)).rejects.toThrow('Organization not found');
         });
     });
 

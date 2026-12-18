@@ -2,6 +2,7 @@ import type { ColumnType } from 'kysely';
 import type {
   LogLevel,
   MetricAlertConfig,
+  SpanAlertConfig,
   MetricAlertInstancePayload,
   OrgRole,
   SpanKind,
@@ -158,9 +159,13 @@ export interface OrganizationsTable {
   name: string;
   slug: string;
   description: string | null;
-  owner_id: string;
+  // null only once the owner deleted the account (migration 099); the
+  // organization is then deleted too and waits for the purge.
+  owner_id: ColumnType<string | null, string, string>;
   retention_days: Generated<number>; // 1-365 days, default 90
   audit_retention_days: number | null;
+  // Set when the organization is deleted; the purge worker removes the row (migration 098).
+  deleted_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -179,7 +184,8 @@ export interface OrganizationInvitationsTable {
   email: string;
   role: OrgRole;
   token: string;
-  invited_by: string;
+  // null once the inviter deleted the account: the invitation stays valid (migration 101).
+  invited_by: ColumnType<string | null, string, string>;
   expires_at: Timestamp;
   accepted_at: Timestamp | null;
   created_at: Generated<Timestamp>;
@@ -190,7 +196,8 @@ export type StatusPageVisibility = 'disabled' | 'public' | 'password' | 'members
 export interface ProjectsTable {
   id: Generated<string>;
   organization_id: string;
-  user_id: string; // Keep for tracking who created the project
+  // Who created the project; null once that account is deleted (migration 099).
+  user_id: ColumnType<string | null, string, string>;
   name: string;
   slug: string;
   description: string | null;
@@ -199,6 +206,8 @@ export interface ProjectsTable {
   has_logs_at: Timestamp | null;
   has_traces_at: Timestamp | null;
   has_metrics_at: Timestamp | null;
+  // Percent of the traces stored at ingest (migration 091); pg returns NUMERIC as text.
+  trace_sample_rate: ColumnType<string, number | undefined, number>;
   deleted_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
@@ -241,7 +250,7 @@ export interface AccessTokenProjectsTable {
   project_id: string;
 }
 
-export type AlertType = 'threshold' | 'rate_of_change' | 'metric';
+export type AlertType = 'threshold' | 'rate_of_change' | 'metric' | 'span';
 export type BaselineType = 'same_time_yesterday' | 'same_day_last_week' | 'rolling_7d_avg' | 'percentile_p95';
 
 export interface BaselineMetadata {
@@ -382,6 +391,11 @@ export interface SpansTable {
   events: ColumnType<Array<Record<string, unknown>> | null, Array<Record<string, unknown>> | null, Array<Record<string, unknown>> | null>;
   links: ColumnType<Array<Record<string, unknown>> | null, Array<Record<string, unknown>> | null, Array<Record<string, unknown>> | null>;
   resource_attributes: ColumnType<Record<string, unknown> | null, Record<string, unknown> | null, Record<string, unknown> | null>;
+  // OTLP instrumentation scope (migration 087); optional on insert.
+  scope_name: ColumnType<string | null, string | null | undefined, string | null>;
+  scope_version: ColumnType<string | null, string | null | undefined, string | null>;
+  // How many spans this one stands for (migration 089); null reads as 1.
+  sample_weight: ColumnType<number | null, number | null | undefined, number | null>;
   created_at: Generated<Timestamp>;
 }
 
@@ -735,7 +749,8 @@ export interface IncidentAlertsTable {
 export interface IncidentCommentsTable {
   id: Generated<string>;
   incident_id: string;
-  user_id: string;
+  // null once the author deleted the account (migration 101).
+  user_id: ColumnType<string | null, string, string>;
   comment: string;
   edited: Generated<boolean>;
   edited_at: Timestamp | null;
@@ -1033,6 +1048,29 @@ export interface MetricCatalogTable {
   temporality: 'cumulative' | 'delta' | null;
   first_seen_at: Timestamp;
   last_seen_at: Timestamp;
+}
+
+export interface MetricSourcesTable {
+  project_id: string;
+  host_name: string;
+  service_name: string;
+  metric_name: string;
+  first_seen_at: Timestamp;
+  last_seen_at: Timestamp;
+}
+
+export interface MetricSourcesStateTable {
+  id: Generated<number>;
+  engine: string;
+  covered_from: Timestamp | null;
+  lease_until: Timestamp | null;
+  heartbeat_at: Timestamp | null;
+}
+
+export interface MetricSourceHolesTable {
+  id: Generated<string>;
+  hole_from: Timestamp;
+  hole_to: Timestamp;
 }
 
 export interface HardwareHostsTable {
@@ -1378,7 +1416,9 @@ export interface SavedSearchesTable {
   created_by: string | null;
   name: string;
   visibility: Generated<'private' | 'organization'>;
-  state: ColumnType<import('@logtide/shared').SavedSearchState, string, string>;
+  // Migration 088: 'logs' (every earlier row) or 'traces' (saved trace views)
+  kind: Generated<'logs' | 'traces'>;
+  state: ColumnType<unknown, string, string>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }
@@ -1453,6 +1493,10 @@ export interface Database {
   hardware_hosts: HardwareHostsTable;
   // Metric catalog (migration 081)
   metric_catalog: MetricCatalogTable;
+  // Metric sources (migration 095)
+  metric_sources: MetricSourcesTable;
+  metric_sources_state: MetricSourcesStateTable;
+  metric_source_holes: MetricSourceHolesTable;
   // PII masking
   pii_masking_rules: PiiMaskingRulesTable;
   organization_pii_salts: OrganizationPiiSaltsTable;
@@ -1536,6 +1580,15 @@ export interface AlertRulesTable {
 // 1.8 metric alert rules, migration 083. Declaration merging extends the tables above.
 export interface AlertRulesTable {
   metric_config: ColumnType<MetricAlertConfig | null, string | null, string | null>;
+}
+
+// 1.9 span alert rules, migration 090. Declaration merging extends the table above.
+export interface AlertRulesTable {
+  span_config: ColumnType<SpanAlertConfig | null, string | null, string | null>;
+  last_error: string | null;
+  last_error_at: Timestamp | null;
+  /** Migration 092: timeouts in a row, 0 after a success or an edit. */
+  consecutive_timeouts: Generated<number>;
 }
 
 export interface AlertHistoryTable {

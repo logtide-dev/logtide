@@ -7,6 +7,7 @@ import {
   serviceErrorsUrl,
   tracesForServiceUrl,
   errorGroupUrl,
+  compareUrl,
 } from './trace-links';
 
 const trace = {
@@ -104,6 +105,19 @@ describe('trace links', () => {
     expect(traceDetailUrl('abc', 'p1')).toBe('/dashboard/traces/abc?project=p1');
   });
 
+  it('traceDetailUrl writes span after project and skips an empty one', () => {
+    expect(traceDetailUrl('abc', 'p1', 's1')).toBe('/dashboard/traces/abc?project=p1&span=s1');
+    expect(traceDetailUrl('abc', null, 's1')).toBe('/dashboard/traces/abc?span=s1');
+    expect(traceDetailUrl('abc', 'p1', '')).toBe('/dashboard/traces/abc?project=p1');
+    expect(traceDetailUrl('abc', 'p1', null)).toBe('/dashboard/traces/abc?project=p1');
+  });
+
+  it('traceDetailUrl writes a view other than the waterfall', () => {
+    expect(traceDetailUrl('abc', 'p1', 's1', 'flame')).toBe('/dashboard/traces/abc?project=p1&span=s1&view=flame');
+    expect(traceDetailUrl('abc', 'p1', null, 'stats')).toBe('/dashboard/traces/abc?project=p1&view=stats');
+    expect(traceDetailUrl('abc', 'p1', 's1', 'waterfall')).toBe('/dashboard/traces/abc?project=p1&span=s1');
+  });
+
   it('traceDetailUrl encodes the trace id', () => {
     expect(traceDetailUrl('a/b c', 'p1')).toBe('/dashboard/traces/a%2Fb%20c?project=p1');
   });
@@ -114,5 +128,19 @@ describe('trace links', () => {
     expect(t.searchParams.get('service')).toBe('Checkout API');
     expect(t.searchParams.get('range')).toBe('1h');
     expect(errorGroupUrl('g1', 'p1')).toBe('/dashboard/errors/g1?project=p1');
+  });
+});
+
+describe('compareUrl', () => {
+  it('writes a, b and project in that order', () => {
+    expect(compareUrl('t1', 't2', 'p1')).toBe('/dashboard/traces/compare?a=t1&b=t2&project=p1');
+  });
+
+  it('encodes ids and project', () => {
+    const u = parse(compareUrl('a b&c', 'x/y', 'p=1'));
+    expect(u.pathname).toBe('/dashboard/traces/compare');
+    expect(u.searchParams.get('a')).toBe('a b&c');
+    expect(u.searchParams.get('b')).toBe('x/y');
+    expect(u.searchParams.get('project')).toBe('p=1');
   });
 });

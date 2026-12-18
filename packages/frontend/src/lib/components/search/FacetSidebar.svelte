@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shortcutKey } from '$lib/utils/page-shortcuts';
   import { LOG_LEVELS } from '@logtide/shared';
   import * as Popover from '$lib/components/ui/popover';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -132,10 +133,11 @@
     {/if}
     <Button
       variant="ghost"
-      size="icon"
-      class="size-8"
+      size="sm"
+      class="h-8 {collapsed ? 'w-8 p-0' : 'px-2'}"
+      {@attach shortcutKey('f', 'Show or hide the facets', !collapsed)}
       aria-label={collapsed ? 'Expand facets' : 'Collapse facets'}
-      title={collapsed ? 'Expand facets' : 'Collapse facets'}
+      title={collapsed ? 'Expand facets (F)' : 'Collapse facets (F)'}
       aria-expanded={!collapsed}
       aria-controls={collapsed ? undefined : `${uid}-lists`}
       onclick={() => (collapsed = !collapsed)}

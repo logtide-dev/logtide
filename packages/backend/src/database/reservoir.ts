@@ -1,3 +1,4 @@
+import { clickHouseSpanTotals } from './span-totals-setting.js';
 import Redis from 'ioredis';
 import {
   Reservoir,
@@ -18,9 +19,11 @@ import { pool } from './connection.js';
 import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage-config.js';
 
 /**
- * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the log analytics
- * reads (count, histogram, facets, key discovery) of the ClickHouse and MongoDB
- * engines. Unset keeps the engine default (30 s); 0 disables the limit.
+ * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the analytics
+ * reads: the span and trace lists, trace facets, volume and totals, operation
+ * stats and span analytics of every engine, and the log analytics (count, histogram, facets, key
+ * discovery) of ClickHouse and MongoDB. Unset keeps the engine default (30 s);
+ * 0 disables the limit, on TimescaleDB the statement_timeout of the pool too.
  */
 export function readAnalyticsTimeoutMs(env: NodeJS.ProcessEnv = process.env): number | undefined {
   return readMsSetting('ANALYTICS_TIMEOUT_MS', env);
@@ -37,8 +40,11 @@ export function readMsSetting(name: string, env: NodeJS.ProcessEnv = process.env
   return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : undefined;
 }
 
-function createBaseReservoir(): Reservoir {
+/** The engine client of STORAGE_ENGINE, with the options read from the environment. */
+export function createBaseReservoir(): Reservoir {
   const analyticsTimeoutMs = readAnalyticsTimeoutMs();
+  // Off switch of the hourly span totals (1.9.0).
+  const spanTotals = process.env.SPAN_TOTALS === 'false' ? { spanTotals: false } : {};
   if (STORAGE_ENGINE === 'clickhouse') {
     // Flush windows of the async inserts (see ClickHouseEngineOptions).
     const insertFlushMs = readMsSetting('CLICKHOUSE_INSERT_FLUSH_MS');
@@ -47,10 +53,13 @@ function createBaseReservoir(): Reservoir {
       tableName: 'logs',
       skipInitialize: false,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      spanTotals: clickHouseSpanTotals(process.env),
       ...(insertFlushMs !== undefined ? { insertFlushMs } : {}),
       ...(traceSummaryFlushMs !== undefined ? { traceSummaryFlushMs } : {}),
       // Escape hatch for the one-time move to daily partitions (1.6.3).
       ...(process.env.CLICKHOUSE_DAILY_PARTITIONS === 'false' ? { autoRepartition: false } : {}),
+      // Off switch of the trace summaries by start hour (1.9.0).
+      ...(process.env.CLICKHOUSE_TRACES_BY_HOUR === 'false' ? { tracesByHour: false } : {}),
     });
   }
   if (STORAGE_ENGINE === 'mongodb') {
@@ -58,12 +67,20 @@ function createBaseReservoir(): Reservoir {
       tableName: 'logs',
       skipInitialize: false,
       ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      ...spanTotals,
     });
   }
   return new Reservoir(
     'timescale',
     { host: '', port: 0, database: '', username: '', password: '' },
-    { pool, tableName: 'logs', skipInitialize: true, projectIdType: 'uuid' },
+    {
+      pool,
+      tableName: 'logs',
+      skipInitialize: true,
+      projectIdType: 'uuid',
+      ...(analyticsTimeoutMs !== undefined ? { analyticsTimeoutMs } : {}),
+      ...spanTotals,
+    },
   );
 }
 

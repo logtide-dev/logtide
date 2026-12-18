@@ -1,16 +1,19 @@
-import { db } from '../../database/index.js';
 import { pool } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
-import { recordSpanIngestion, metering } from '../metering/index.js';
+import { recordSpanIngestion, recordSpansSampledOut, metering } from '../metering/index.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { createSkewTracker } from '../ingestion/skew.js';
-import type { TransformedSpan, AggregatedTrace } from '../otlp/trace-transformer.js';
+import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
+import { decideSpan } from './trace-sampling.js';
+import { estimatedFlag, isEstimated } from './estimated.js';
 import type {
   SpanRecord as ReservoirSpanRecord,
   TraceRecord as ReservoirTraceRecord,
+  TraceFacets,
 } from '@logtide/reservoir';
 import type { MetadataFilter } from '@logtide/shared';
+import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATS_P95_OPERATION_LIMIT = 100;
@@ -18,6 +21,10 @@ const STATS_P95_OPERATION_LIMIT = 100;
 export interface TraceListQuery {
   projectId: string | string[];
   service?: string | string[];
+  /** Root service of the trace, any of a list. Never an empty list: leave it out. */
+  rootService?: string | string[];
+  /** Root operation, exact match. */
+  operationExact?: string;
   error?: boolean;
   from?: Date;
   to?: Date;
@@ -29,6 +36,20 @@ export interface TraceListQuery {
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  /** Do not count the matching traces: the result then has no `total`. For callers that read only the rows. */
+  skipTotal?: boolean;
+}
+
+/** Filters of the facets and volume queries: the list filters without sort and paging. */
+export type TraceScopeQuery = Omit<TraceListQuery, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'>;
+
+export interface TraceFacetsQuery extends TraceScopeQuery {
+  limit?: number;
+}
+
+export interface TraceVolumeQuery extends Omit<TraceScopeQuery, 'from' | 'to'> {
+  from: Date;
+  to: Date;
 }
 
 export interface OperationRow {
@@ -42,11 +63,15 @@ export interface OperationRow {
   p95Ms: number;
   p99Ms: number;
   throughputPerMin: number;
+  /** Present when the counts and rates include sampled spans. */
+  estimated?: true;
 }
 
 export interface LatencyHistogramData {
   bounds: number[];
   counts: number[];
+  /** Present when the counts include sampled spans. */
+  estimated?: true;
 }
 
 /**
@@ -75,9 +100,55 @@ export function percentileFromHistogram(h: LatencyHistogramData, percentile: num
   return h.bounds[h.bounds.length - 1] ?? 0;
 }
 
+/** Result of TracesService.ingestSpans. */
+export interface IngestSpansOutcome {
+  /** Spans written by the storage engine. */
+  stored: number;
+  /** Spans dropped before storage because PII masking failed (fail-closed). */
+  maskingDropped: number;
+  /** Spans left out by the trace sampling rate: accepted, not rejected. */
+  sampledOut: number;
+}
+
+export interface IngestSpansOptions {
+  /** Percent of the traces to store (the project setting), 100 when left out. */
+  traceSampleRate?: number;
+  /**
+   * Runs once, after sampling, when at least one span is going to be stored;
+   * a throw stops the request before anything is masked, stored or counted.
+   */
+  beforeStore?: () => Promise<void>;
+}
+
+/**
+ * Applies the sampling rate: the spans to store with the weight of each, null
+ * when every span counts as one. A request at 100 percent without upstream
+ * sampling (no `ot` tracestate entry) gets its own array back.
+ */
+function sampleSpans(spans: TransformedSpan[], percent: number): { kept: TransformedSpan[]; weights: number[] | null } {
+  if (percent === 100 && !spans.some((s) => s.trace_state !== undefined && s.trace_state.includes('ot='))) {
+    return { kept: spans, weights: null };
+  }
+  const kept: TransformedSpan[] = [];
+  const weights: number[] = [];
+  for (const span of spans) {
+    const decision = decideSpan({ traceId: span.trace_id, traceState: span.trace_state }, percent);
+    if (!decision.keep) continue;
+    kept.push(span);
+    weights.push(decision.weight);
+  }
+  return { kept, weights };
+}
+
 export interface TraceListResult {
   traces: TraceRecord[];
   total: number;
+}
+
+/** A list read with `skipTotal`: the rows only, `total` not computed (absent, never zero). */
+export interface TraceListResultWithoutTotal {
+  traces: TraceRecord[];
+  total?: undefined;
 }
 
 export interface TraceRecord {
@@ -108,9 +179,11 @@ export interface SpanRecord {
   events: Array<Record<string, unknown>> | null;
   links: Array<Record<string, unknown>> | null;
   resource_attributes: Record<string, unknown> | null;
+  scope_name: string | null;
+  scope_version: string | null;
 }
 
-// Service map enriched types
+// Service map enriched types. Call counts are whole numbers: sums of sample weights are rounded.
 export interface ServiceHealthStats {
   service_name: string;
   total_calls: number;
@@ -118,6 +191,7 @@ export interface ServiceHealthStats {
   error_rate: number;
   avg_latency_ms: number;
   p95_latency_ms: number | null;
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyNode {
@@ -128,6 +202,8 @@ export interface EnrichedServiceDependencyNode {
   avgLatencyMs: number;
   p95LatencyMs: number | null;
   totalCalls: number;
+  /** Present when the calls and error rate include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencyEdge {
@@ -135,6 +211,8 @@ export interface EnrichedServiceDependencyEdge {
   target: string;
   callCount: number;
   type: 'span' | 'log_correlation';
+  /** Present when the calls include sampled spans. */
+  estimated?: true;
 }
 
 export interface EnrichedServiceDependencies {
@@ -153,11 +231,27 @@ export class TracesService {
     spans: TransformedSpan[],
     traces: Map<string, AggregatedTrace>,
     projectId: string,
-    organizationId: string
-  ): Promise<number> {
-    if (spans.length === 0) return 0;
+    organizationId: string,
+    options: IngestSpansOptions = {}
+  ): Promise<IngestSpansOutcome> {
+    if (spans.length === 0) return { stored: 0, maskingDropped: 0, sampledOut: 0 };
 
-    const reservoirSpans: ReservoirSpanRecord[] = spans.map((span) => ({
+    // Sampling comes first: a span it drops costs no masking, quota or
+    // metering and is in no trace summary, which are rebuilt without it.
+    const { kept, weights } = sampleSpans(spans, options.traceSampleRate ?? 100);
+    const sampledOut = spans.length - kept.length;
+    if (kept.length === 0) {
+      recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
+      // The project sends: the health check must not call it silent. Without a
+      // stored trace it still has none to show.
+      projectsService.markHasData(projectId, 'traces', { onlyIfSet: true }).catch(() => {});
+      return { stored: 0, maskingDropped: 0, sampledOut };
+    }
+    const keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
+
+    await options.beforeStore?.();
+
+    const reservoirSpans: ReservoirSpanRecord[] = kept.map((span) => ({
       time: new Date(span.start_time),
       spanId: span.span_id,
       traceId: span.trace_id,
@@ -176,7 +270,14 @@ export class TracesService {
       events: span.events as Array<Record<string, unknown>> | undefined,
       links: span.links as Array<Record<string, unknown>> | undefined,
       resourceAttributes: span.resource_attributes || undefined,
+      scopeName: span.scope_name || undefined,
+      scopeVersion: span.scope_version || undefined,
     }));
+    if (weights) {
+      for (let i = 0; i < weights.length; i++) {
+        if (weights[i] > 1) reservoirSpans[i].sampleWeight = weights[i];
+      }
+    }
 
     // PII masking (fail-closed): mask span attributes in place and drop any
     // span whose masking fails, so unmasked attributes (request/response bodies,
@@ -204,9 +305,10 @@ export class TracesService {
     // the map above, since masking runs after it here).
     //
     // 24h is a judgement call here, not a derivation: for logs it is exactly the
-    // maximum alert time_window, so past it no rule can ever match. No alert rules
-    // run over spans, so there is no equivalent statement; the harm is weaker
-    // (invisible in trace view default time windows). Reused for consistency.
+    // maximum alert time_window, so past it no rule can ever match. Span alert
+    // rules read windows of at most an hour on start_time, so they miss a span
+    // whose clock is off by much less than that; the trace view default time
+    // windows still show it. Reused for consistency.
     //
     // Accepted limitation: a collector draining a multi-day persistent queue, or an
     // offline edge agent, produces genuinely old end_time with a correct clock and
@@ -235,13 +337,14 @@ export class TracesService {
     if (organizationId) {
       recordSpanIngestion({ spanCount: result.ingested, organizationId, projectId, spans: spansToStore });
     }
+    recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
 
     // One write for every trace summary of the request (issue #309): the
     // engines merge partial summaries, so this is correct whichever request
     // carries the root span and whether or not the spans above are still in
     // the async buffer.
     await reservoir.upsertTraces(
-      [...traces.values()].map((trace) => ({
+      [...keptTraces.values()].map((trace) => ({
         traceId: trace.trace_id,
         organizationId,
         projectId,
@@ -259,39 +362,92 @@ export class TracesService {
     // Mark the project as having traces (debounced, fire-and-forget)
     projectsService.markHasData(projectId, 'traces').catch(() => {});
 
-    return result.ingested;
+    return { stored: result.ingested, maskingDropped: failedIdx.length, sampledOut };
   }
 
-  async listTraces(query: TraceListQuery): Promise<TraceListResult> {
+  listTraces(query: TraceListQuery & { skipTotal: true }): Promise<TraceListResultWithoutTotal>;
+  listTraces(query: TraceListQuery & { skipTotal?: false }): Promise<TraceListResult>;
+  async listTraces(query: TraceListQuery): Promise<TraceListResult | TraceListResultWithoutTotal> {
     const now = new Date();
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
     const result = await reservoir.queryTraces({
-      projectId: query.projectId,
-      serviceName: query.service || undefined,
-      error: query.error,
+      ...this.scopeParams(query),
       from: query.from || thirtyDaysAgo,
       to: query.to || now,
-      minDurationMs: query.minDurationMs,
-      maxDurationMs: query.maxDurationMs,
-      operation: query.operation || undefined,
-      attributeFilters:
-        query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
       sortBy: query.sortBy,
       sortOrder: query.sortOrder,
       limit: query.limit || 50,
       offset: query.offset || 0,
+      ...(query.skipTotal ? { skipTotal: true as const } : {}),
     });
 
+    if (result.total === undefined) return { traces: result.traces.map(toTraceRecord) };
     return {
       traces: result.traces.map(toTraceRecord),
       total: result.total,
     };
   }
 
+  /** Filter fields every trace query takes, in the reservoir's names. */
+  private scopeParams(query: TraceScopeQuery) {
+    return {
+      projectId: query.projectId,
+      serviceName: query.service || undefined,
+      rootServiceName: query.rootService && query.rootService.length > 0 ? query.rootService : undefined,
+      operationExact: query.operationExact || undefined,
+      error: query.error,
+      minDurationMs: query.minDurationMs,
+      maxDurationMs: query.maxDurationMs,
+      operation: query.operation || undefined,
+      attributeFilters:
+        query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
+    };
+  }
+
+  /** Status, root service and root operation counts of the traces in scope. */
+  async getFacets(query: TraceFacetsQuery): Promise<TraceFacets> {
+    const now = new Date();
+    return reservoir.getTraceFacets({
+      ...this.scopeParams(query),
+      from: query.from || new Date(now.getTime() - 30 * DAY_MS),
+      to: query.to || now,
+      limit: query.limit,
+    });
+  }
+
+  /**
+   * Trace counts per bucket over [from, to], zero filled. The bucket size
+   * follows the window; throws a RangeError when it needs more than
+   * TRACE_VOLUME_MAX_BUCKETS buckets or the range is reversed.
+   */
+  async getVolume(query: TraceVolumeQuery): Promise<TraceVolumePoint[]> {
+    if (query.from.getTime() > query.to.getTime()) {
+      throw new RangeError('from must not be after to');
+    }
+    const { bucketSeconds, bucketCount } = planTraceVolume(query.from, query.to);
+    if (bucketCount > TRACE_VOLUME_MAX_BUCKETS) {
+      throw new RangeError(
+        `Range needs ${bucketCount} buckets, the most is ${TRACE_VOLUME_MAX_BUCKETS}; use a shorter range`
+      );
+    }
+
+    const rows = await reservoir.getTraceVolume({
+      ...this.scopeParams(query),
+      from: query.from,
+      to: query.to,
+      bucketSeconds,
+    });
+    return zeroFillVolume(rows, query.from, query.to, bucketSeconds);
+  }
+
   async getOperations(params: {
     projectId: string;
     service?: string;
+    /** Exact operation name. */
+    operation?: string;
+    /** Cover every span of the scope instead of the entry spans, kindless ones included. */
+    allKinds?: boolean;
     from?: Date;
     to?: Date;
     limit?: number;
@@ -303,6 +459,8 @@ export class TracesService {
     const stats = await reservoir.getOperationStats({
       projectId: params.projectId,
       service: params.service || undefined,
+      ...(params.operation ? { operationExact: params.operation } : {}),
+      ...(params.allKinds ? { kinds: 'all' as const } : {}),
       from,
       to,
       limit: params.limit,
@@ -320,6 +478,7 @@ export class TracesService {
         p95Ms: s.p95Ms,
         p99Ms: s.p99Ms,
         throughputPerMin: windowMinutes > 0 ? s.count / windowMinutes : 0,
+        ...estimatedFlag(isEstimated(s)),
       }))
       .sort((a, b) => b.p95Ms - a.p95Ms);
   }
@@ -340,7 +499,7 @@ export class TracesService {
       from,
       to,
     });
-    return { bounds: result.bounds, counts: result.counts };
+    return { bounds: result.bounds, counts: result.counts, ...estimatedFlag(isEstimated(result)) };
   }
 
   /**
@@ -374,6 +533,20 @@ export class TracesService {
       from,
       to,
     });
+    if (isEstimated(histogram)) {
+      // The counts are weighted, a percentile is over the stored spans. No
+      // group means the histogram fell back to root spans, kept as it is.
+      const stored = await reservoir.aggregateSpans({
+        projectId,
+        serviceName: filter.service || undefined,
+        operationName: filter.operation || undefined,
+        kind: ['SERVER', 'CONSUMER'],
+        from,
+        to,
+        limit: 1,
+      });
+      if (stored.groups.length > 0) return stored.groups[0].p95Ms;
+    }
     return percentileFromHistogram(histogram, 0.95);
   }
 
@@ -382,8 +555,12 @@ export class TracesService {
     return trace ? toTraceRecord(trace) : null;
   }
 
-  async getTraceSpans(traceId: string, projectId: string): Promise<SpanRecord[]> {
-    const spans = await reservoir.getSpansByTraceId(traceId, projectId);
+  async getTraceSpans(
+    traceId: string,
+    projectId: string,
+    opts?: { limit?: number }
+  ): Promise<SpanRecord[]> {
+    const spans = await reservoir.getSpansByTraceId(traceId, projectId, opts);
     return spans.map(toSpanRecord);
   }
 
@@ -431,17 +608,20 @@ export class TracesService {
 
     // Merge nodes: start from span-based, add log-only services
     const nodeMap = new Map<string, EnrichedServiceDependencyNode>();
+    // The calls of a node are the sum of its edges.
+    const estimatedByEdge = new Set(spanDeps.edges.filter(isEstimated).flatMap((e) => [e.source, e.target]));
 
     for (const node of spanDeps.nodes) {
       const health = healthMap.get(node.name);
       nodeMap.set(node.name, {
         id: node.name,
         name: node.name,
-        callCount: node.callCount,
+        callCount: Math.round(node.callCount),
         errorRate: health?.error_rate ?? 0,
         avgLatencyMs: health?.avg_latency_ms ?? 0,
         p95LatencyMs: health?.p95_latency_ms ?? null,
-        totalCalls: health?.total_calls ?? node.callCount,
+        totalCalls: Math.round(health?.total_calls ?? node.callCount),
+        ...estimatedFlag(estimatedByEdge.has(node.name) || health?.estimated === true),
       });
     }
 
@@ -457,7 +637,8 @@ export class TracesService {
             errorRate: health?.error_rate ?? 0,
             avgLatencyMs: health?.avg_latency_ms ?? 0,
             p95LatencyMs: health?.p95_latency_ms ?? null,
-            totalCalls: health?.total_calls ?? 0,
+            totalCalls: Math.round(health?.total_calls ?? 0),
+            ...estimatedFlag(health?.estimated === true),
           });
         }
       }
@@ -471,8 +652,9 @@ export class TracesService {
       edgeMap.set(edgeKey(edge.source, edge.target), {
         source: edge.source,
         target: edge.target,
-        callCount: edge.callCount,
+        callCount: Math.round(edge.callCount),
         type: 'span',
+        ...estimatedFlag(isEstimated(edge)),
       });
     }
 
@@ -512,6 +694,7 @@ export class TracesService {
       error_rate: s.totalCalls > 0 ? s.totalErrors / s.totalCalls : 0,
       avg_latency_ms: s.avgLatencyMs,
       p95_latency_ms: s.p95LatencyMs,
+      ...estimatedFlag(isEstimated(s)),
     }));
   }
 
@@ -568,88 +751,25 @@ export class TracesService {
       to: to ?? new Date(),
       from: from ?? new Date((to ?? new Date()).getTime() - 30 * DAY_MS),
     };
-    const p95_duration_ms = await this.getP95(projectId, p95Window.from, p95Window.to, filter);
-    // Same window as p95 so the four cards describe one population.
-    const base = await this.getBaseStats(projectId, p95Window.from, p95Window.to, filter);
-    return { ...base, p95_duration_ms };
-  }
-
-  private async getBaseStats(
-    projectId: string,
-    from?: Date,
-    to?: Date,
-    filter: { service?: string; operation?: string } = {}
-  ) {
-    // Stats require aggregation (count, sum, avg, max) - use Kysely for timescale.
-    // An operation filter is a span match, which only queryTraces can express, so
-    // it takes the generic path on every engine.
-    if (reservoir.getEngineType() === 'timescale' && !filter.operation) {
-      let query = db
-        .selectFrom('traces')
-        .where('project_id', '=', projectId);
-
-      if (filter.service) query = query.where('service_name', '=', filter.service);
-
-      if (from) query = query.where('start_time', '>=', from);
-      if (to) query = query.where('start_time', '<=', to);
-
-      const stats = await query
-        .select([
-          db.fn.count<number>('trace_id').as('total_traces'),
-          db.fn.sum<number>('span_count').as('total_spans'),
-          db.fn.avg<number>('duration_ms').as('avg_duration'),
-          db.fn.max<number>('duration_ms').as('max_duration'),
-        ])
-        .executeTakeFirst();
-
-      const errorCount = await query
-        .select(db.fn.count<number>('trace_id').as('count'))
-        .where('error', '=', true)
-        .executeTakeFirst();
-
-      return {
-        total_traces: Number(stats?.total_traces || 0),
-        total_spans: Number(stats?.total_spans || 0),
-        avg_duration_ms: Math.round(Number(stats?.avg_duration || 0)),
-        max_duration_ms: Number(stats?.max_duration || 0),
-        error_count: Number(errorCount?.count || 0),
-        error_rate: stats?.total_traces
-          ? Number(errorCount?.count || 0) / Number(stats.total_traces)
-          : 0,
-      };
-    }
-
-    // ClickHouse: query all traces and compute stats in app layer
-    const result = await reservoir.queryTraces({
-      projectId,
-      from: from || new Date(0),
-      to: to || new Date(),
-      serviceName: filter.service || undefined,
-      operation: filter.operation || undefined,
-      limit: 100000,
-    });
-
-    const traces = result.traces;
-    const totalTraces = result.total;
-    const totalSpans = traces.reduce((sum: number, t: { spanCount: number }) => sum + t.spanCount, 0);
-    const avgDuration = traces.length > 0
-      ? traces.reduce((sum: number, t: { durationMs: number }) => sum + t.durationMs, 0) / traces.length
-      : 0;
-    const maxDuration = traces.length > 0
-      ? Math.max(...traces.map((t: { durationMs: number }) => t.durationMs))
-      : 0;
-    const errorCount = traces.filter((t: { error: boolean }) => t.error).length;
-
+    // Same window as p95 so the four cards describe one population. Totals are
+    // computed by the engine over every matching trace.
+    const [p95_duration_ms, stats] = await Promise.all([
+      this.getP95(projectId, p95Window.from, p95Window.to, filter),
+      reservoir.getTraceStats({
+        projectId,
+        ...p95Window,
+        serviceName: filter.service || undefined,
+        operation: filter.operation || undefined,
+      }),
+    ]);
     return {
-      total_traces: totalTraces,
-      total_spans: totalSpans,
-      avg_duration_ms: Math.round(avgDuration),
-      max_duration_ms: maxDuration,
-      error_count: errorCount,
-      // errorCount/avg/spans are computed over the analyzed page, so the rate must
-      // use the same denominator (traces.length), not the full total_traces, which
-      // would deflate the rate whenever the result set exceeds the query cap.
-      error_rate: traces.length > 0 ? errorCount / traces.length : 0,
+      total_traces: stats.total,
+      total_spans: stats.spanCount,
+      avg_duration_ms: Math.round(stats.avgDurationMs),
+      max_duration_ms: stats.maxDurationMs,
+      error_count: stats.errorCount,
+      error_rate: stats.total > 0 ? stats.errorCount / stats.total : 0,
+      p95_duration_ms,
     };
   }
 }
@@ -685,6 +805,8 @@ function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
     events: s.events ?? null,
     links: s.links ?? null,
     resource_attributes: s.resourceAttributes ?? null,
+    scope_name: s.scopeName ?? null,
+    scope_version: s.scopeVersion ?? null,
   };
 }
 

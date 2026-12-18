@@ -7,7 +7,15 @@
   import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Progress } from '$lib/components/ui/progress';
-  import { slide } from 'svelte/transition';
+  import { slide, type SlideParams } from 'svelte/transition';
+  import type { TransitionConfig } from 'svelte/transition';
+
+  // `slide` reads the height of the node once; a node that is not laid out (the sidebar hidden, a parent
+  // being replaced) gives NaN and the browser logs "Invalid keyframe value for property height: NaNpx".
+  function safeSlide(node: Element, params: SlideParams = {}): TransitionConfig {
+    const height = parseFloat(getComputedStyle(node).height);
+    return Number.isFinite(height) ? slide(node, params) : { duration: 0 };
+  }
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
   import Circle from '@lucide/svelte/icons/circle';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -94,7 +102,7 @@
     </CardHeader>
 
     {#if !checklistState.collapsed}
-      <div transition:slide={{ duration: 200 }}>
+      <div transition:safeSlide={{ duration: 200 }}>
         <CardContent class="pt-2">
           <!-- The list scrolls on its own in a short window, so the panel never
                takes the sidebar navigation's room: the list gets half the window

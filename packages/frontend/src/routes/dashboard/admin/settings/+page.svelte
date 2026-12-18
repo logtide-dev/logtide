@@ -1,4 +1,6 @@
 <script lang="ts">
+    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { onMount } from "svelte";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import SettingsSection from "$lib/components/app/SettingsSection.svelte";
@@ -11,7 +13,7 @@
     import * as Select from "$lib/components/ui/select";
     import { adminAPI, type UserBasic } from "$lib/api/admin";
     import { toastStore } from "$lib/stores/toast";
-    import { RefreshCw, TriangleAlert } from "@lucide/svelte";
+    import { TriangleAlert } from "@lucide/svelte";
     import {
         defaultUserOptions,
         settingsFromResponse,
@@ -182,7 +184,7 @@
             >
                 Discard
             </Button>
-            <Button
+            <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')}
                 size="sm"
                 disabled={!dirty[section] || savingSection !== null}
                 onclick={() => requestSave(section)}
@@ -200,8 +202,8 @@
         description="Sign-ups, authentication and update notifications for this instance"
     >
         {#snippet actions()}
-            <Button variant="outline" size="sm" onclick={onRefresh} disabled={loading}>
-                <RefreshCw class="mr-2 h-4 w-4 {loading ? 'animate-spin' : ''}" aria-hidden="true" />
+            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={onRefresh} disabled={loading}>
+                <RefreshIcon class="mr-2 h-4 w-4" busy={loading} />
                 Refresh
             </Button>
         {/snippet}

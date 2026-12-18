@@ -1,6 +1,7 @@
 import type { IJob } from '../abstractions/types.js';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
+import { writeCompressed } from '../../database/compressed-writes.js';
 import { pipelineService } from '../../modules/log-pipeline/service.js';
 import { PipelineExecutor } from '../../modules/log-pipeline/pipeline-executor.js';
 
@@ -47,15 +48,18 @@ export async function processLogPipeline(job: IJob<LogPipelineJobData>): Promise
   // TIMESTAMPTZ, so an exact-match WHERE on time would miss rows.
   for (const update of updates) {
     try {
-      await db
-        .updateTable('logs')
-        .set({
-          metadata: sql`COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify(update.fields)}::jsonb`,
-        })
-        .where('id', '=', update.id)
-        // Defense in depth: scope the tenant-table update to the job's project.
-        .where('project_id', '=', projectId)
-        .execute();
+      // A log with an old timestamp lands in a compressed chunk.
+      await writeCompressed(db, (trx) =>
+        trx
+          .updateTable('logs')
+          .set({
+            metadata: sql`COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify(update.fields)}::jsonb`,
+          })
+          .where('id', '=', update.id)
+          // Defense in depth: scope the tenant-table update to the job's project.
+          .where('project_id', '=', projectId)
+          .execute()
+      );
     } catch (err) {
       console.error(`[Pipeline] Failed to update metadata for log ${update.id}:`, err);
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { adminAPI, type UserLimitOverride, type UserOrganizationLimitsAdmin } from '$lib/api/admin';
   import { toastStore } from '$lib/stores/toast';
   import { Button } from '$lib/components/ui/button';
@@ -144,7 +145,7 @@
     {/if}
 
     <div class="flex flex-wrap items-center gap-3">
-      <Button onclick={save} disabled={saving || !dirty}>
+      <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} onclick={save} disabled={saving || !dirty}>
         {saving ? 'Saving...' : 'Save limits'}
       </Button>
       <p class="text-sm text-muted-foreground">

@@ -15,6 +15,7 @@ import type { StorageEngine } from '../core/storage-engine.js';
 import type { EngineType, StorageConfig } from '../core/types.js';
 import { TimescaleEngine } from '../engines/timescale/timescale-engine.js';
 import { ClickHouseEngine } from '../engines/clickhouse/clickhouse-engine.js';
+import { TRACES_ALWAYS_BY_HOUR } from '../engines/clickhouse/traces-by-hour.js';
 import { MongoDBEngine } from '../engines/mongodb/mongodb-engine.js';
 
 export interface ConformanceTarget {
@@ -318,13 +319,20 @@ async function resetNamespace(target: ConformanceTarget, timeoutMs: number): Pro
 function constructEngine(target: ConformanceTarget): StorageEngine {
   switch (target.engine) {
     case 'timescale':
-      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA });
+      // The suite is too small for the span totals to be worth reading, and wants them read.
+      return new TimescaleEngine({ ...target.config, schema: TIMESCALE_CONFORMANCE_SCHEMA }, { spanTotalsMinSpans: 0 });
     case 'clickhouse':
       // Short flush windows and synchronous trace summaries: the suite reads
-      // its writes back immediately.
-      return new ClickHouseEngine({ ...target.config }, { insertFlushMs: 50, traceSummaryFlushMs: 0 });
+      // its writes back immediately. Every trace range goes to the by-hour
+      // tables, also those of the past that cover the few hours the suite stores,
+      // and long ranges to the span totals (opt-in), however few spans they hold.
+      return new ClickHouseEngine(
+        { ...target.config },
+        { insertFlushMs: 50, traceSummaryFlushMs: 0, tracesByHourOptions: TRACES_ALWAYS_BY_HOUR, spanTotals: true, spanTotalsMinSpans: 0 },
+      );
     case 'mongodb':
-      return new MongoDBEngine({ ...target.config });
+      // The suite is too small for the span totals to be worth reading, and wants them read.
+      return new MongoDBEngine({ ...target.config }, { spanTotalsMinSpans: 0, traceTotalsMinTraces: 0 });
   }
 }
 
@@ -348,8 +356,10 @@ export async function createConformanceReservoir(
   const target = resolveConformanceTarget(engine, env);
   await probeConformanceTarget(target, options.probeTimeoutMs ?? 3000);
   await resetNamespace(target, options.resetTimeoutMs ?? 30_000);
-  const reservoir = Reservoir.fromEngine(constructEngine(target));
+  const storage = constructEngine(target);
+  const reservoir = Reservoir.fromEngine(storage);
   await reservoir.initialize();
+  if (storage instanceof ClickHouseEngine) await storage.tracesByHourReady();
   return reservoir;
 }
 

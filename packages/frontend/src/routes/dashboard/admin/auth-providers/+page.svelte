@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import PageHeader from "$lib/components/app/PageHeader.svelte";
   import { onMount } from 'svelte';
   import { authStore } from '$lib/stores/auth';
@@ -308,7 +309,7 @@
     description="Sign-in providers apply to the whole instance, not to a single organization."
   >
     {#snippet actions()}
-      <Button onclick={() => { resetCreateForm(); showCreateDialog = true; }}>
+      <Button {@attach shortcutKey(PAGE_KEYS.create, 'New auth provider')} onclick={() => { resetCreateForm(); showCreateDialog = true; }}>
         <Plus class="h-4 w-4 mr-2" />
         Add provider
       </Button>

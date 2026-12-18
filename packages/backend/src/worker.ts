@@ -6,7 +6,7 @@ import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend }
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
-import { enqueueAlertNotifications } from './queue/jobs/alert-evaluation.js';
+import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -36,6 +36,8 @@ import { reservoir, reservoirReady } from './database/reservoir.js';
 import { db } from './database/connection.js';
 import { runProjectHealthPass } from './modules/project-health/index.js';
 import { runHardwarePass } from './modules/hardware/evaluation.js';
+import { hardDeleteProject, purgeDeletedOrganizations } from './modules/organizations/purge.js';
+import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
 import { HARDWARE_EVALUATION_INTERVAL_MS } from '@logtide/shared';
 
 // Initialize internal logging via @logtide/core hub
@@ -404,79 +406,41 @@ receiverEventsWorker.on('failed', (job, err) => {
   }
 });
 
-// Lock to prevent overlapping alert checks (race condition protection)
-let isCheckingAlerts = false;
-
-// Schedule alert checking every minute
-async function checkAlerts() {
-  await context.runAsSystem('cron:check-alerts', async () => {
-    // CRITICAL: Skip if already checking (prevent race condition)
-    if (isCheckingAlerts) {
-      console.warn('Alert check already in progress, skipping...');
-      return;
-    }
-
-    isCheckingAlerts = true;
-    const checkStartTime = Date.now();
-
+// Log and metric alert rules, every minute. singleFlight skips a run while the
+// previous one is still going (race condition protection).
+const checkAlerts = singleFlight('Alert check', () =>
+  context.runAsSystem('cron:check-alerts', async () => {
+    const startedAt = Date.now();
     try {
-
-      const triggeredAlerts = await alertsService.checkAlertRules();
-      const checkDuration = Date.now() - checkStartTime;
-
-      if (triggeredAlerts.length > 0) {
-        const byKind = { triggered: 0, renotify: 0, resolved: 0 };
-        for (const alert of triggeredAlerts) byKind[alert.kind]++;
-
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog('warn', `${triggeredAlerts.length} alert notification(s): ${byKind.triggered} triggered, ${byKind.renotify} renotify, ${byKind.resolved} resolved`, {
-            alertCount: triggeredAlerts.length,
-            triggeredCount: byKind.triggered,
-            renotifyCount: byKind.renotify,
-            resolvedCount: byKind.resolved,
-            alertRuleIds: triggeredAlerts.map((a) => a.rule_id),
-            checkDuration_ms: checkDuration,
-          });
-        }
-
-        // Add notification jobs to queue (one key per notification, see alert-evaluation.ts)
-        const { createQueue } = await import('./queue/connection.js');
-        const notificationQueue = createQueue<AlertNotificationJobData>('alert-notifications');
-        const queued = await enqueueAlertNotifications(triggeredAlerts, notificationQueue);
-
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog(queued === triggeredAlerts.length ? 'info' : 'error', `${queued} of ${triggeredAlerts.length} alert notification(s) queued`, {
-            queuedCount: queued,
-            alertCount: triggeredAlerts.length,
-          });
-        }
-      } else {
-        if (isInternalLoggingEnabled()) {
-          hub.captureLog('debug', `Alert check completed, no alerts triggered`, {
-            checkDuration_ms: checkDuration,
-          });
-        }
-      }
+      await queueAlertResults(await alertsService.checkAlertRules(), Date.now() - startedAt);
     } catch (error) {
-      console.error('Error checking alerts:', error);
-
-      if (isInternalLoggingEnabled()) {
-        hub.captureLog('error', `Failed to check alert rules: ${(error as Error).message}`, {
-          error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : { message: String(error) },
-        });
-      }
-    } finally {
-      // CRITICAL: Always release lock
-      isCheckingAlerts = false;
+      logAlertCheckFailure(error);
     }
-  });
-}
+  })
+);
 
-// Run alert check every minute
 setInterval(checkAlerts, 60000);
 
 // Run immediately on start
 checkAlerts();
+
+// Span alert rules, on a timer of their own: a slow span query never delays
+// the rules above. Notifications are queued rule by rule.
+const checkSpanAlerts = singleFlight('Span alert check', () =>
+  context.runAsSystem('cron:check-span-alerts', async () => {
+    const startedAt = Date.now();
+    try {
+      await alertsService.checkSpanAlertRules({
+        deliver: (results) => queueAlertResults(results, Date.now() - startedAt),
+      });
+    } catch (error) {
+      logAlertCheckFailure(error);
+    }
+  })
+);
+
+setInterval(checkSpanAlerts, 60000);
+checkSpanAlerts();
 
 // Lock to prevent overlapping auto-grouping (race condition protection)
 let isAutoGrouping = false;
@@ -693,9 +657,12 @@ async function syncSigmaRules() {
     try {
       const orgs = await db
         .selectFrom('sigma_rules')
-        .select('organization_id')
+        .innerJoin('organizations', 'organizations.id', 'sigma_rules.organization_id')
+        .select('sigma_rules.organization_id')
         .distinct()
-        .where('sigmahq_path', 'is not', null)
+        .where('sigma_rules.sigmahq_path', 'is not', null)
+        // A deleted organization waits for its purge; nothing is added to it.
+        .where('organizations.deleted_at', 'is', null)
         .execute();
 
       if (orgs.length === 0) {
@@ -806,10 +773,13 @@ async function runProjectHardDeletePurge() {
     try {
       const cutoff = new Date(Date.now() - PROJECT_HARD_DELETE_GRACE_DAYS * 24 * 60 * 60 * 1000);
 
+      // Projects of a deleted organization go with it (organization purge below).
       const projects = await db
         .selectFrom('projects')
-        .select(['id', 'name', 'organization_id'])
-        .where('deleted_at', '<', cutoff)
+        .innerJoin('organizations', 'organizations.id', 'projects.organization_id')
+        .select(['projects.id', 'projects.name', 'projects.organization_id'])
+        .where('projects.deleted_at', '<', cutoff)
+        .where('organizations.deleted_at', 'is', null)
         .execute();
 
       if (projects.length === 0) {
@@ -824,20 +794,17 @@ async function runProjectHardDeletePurge() {
 
       for (const project of projects) {
         try {
-          // Purge reservoir data (logs, spans, metrics) from all storage backends
-          const purgeResult = await reservoir.purgeProject(project.id);
-          console.log(`[Worker] Project purge: reservoir purged ${purgeResult.deleted} records for project ${project.id} (${project.name})`);
-
-          // Hard-delete the projects row; ON DELETE CASCADE handles remaining
-          // relational tables (api_keys, alert_rules, etc.)
-          // tenant-scope-ok: purge worker iterates pre-resolved project IDs from the deleted_at query above; system cron, no per-user scope needed
-          await db.deleteFrom('projects').where('id', '=', project.id).execute();
+          // Reservoir data (logs, spans, metrics) on every storage backend,
+          // the rows no cascade reaches, then the projects row (the cascade
+          // handles the remaining relational tables: api_keys, alert_rules...)
+          const reservoirRecordsDeleted = await hardDeleteProject(project.id);
+          console.log(`[Worker] Project purge: reservoir purged ${reservoirRecordsDeleted} records for project ${project.id} (${project.name})`);
 
           await auditLogService.record({
             action: 'project.hard_delete',
             target: { type: 'project', id: project.id },
             organizationId: project.organization_id,
-            metadata: { name: project.name, reservoirRecordsDeleted: purgeResult.deleted },
+            metadata: { name: project.name, reservoirRecordsDeleted },
           });
 
           succeeded++;
@@ -891,6 +858,50 @@ function scheduleNextProjectPurge() {
 }
 
 scheduleNextProjectPurge();
+
+// ============================================================================
+// Organization Purge Worker (every minute, and at start)
+// A deleted organization is gone for every API at once (deleted_at, see
+// OrganizationsService.removeOrganization); this removes its data on every
+// storage engine, its projects, then its row. It waits a few minutes after the
+// delete so the writes accepted just before (ingestion buffers) land first.
+// Each step deletes what is left, so a run cut short goes on at the next one.
+// ============================================================================
+
+const ORGANIZATION_PURGE_DELAY_MS = 5 * 60 * 1000;
+let isRunningOrganizationPurge = false;
+
+async function runOrganizationPurge() {
+  if (isRunningOrganizationPurge) return;
+  isRunningOrganizationPurge = true;
+  try {
+    await context.runAsSystem('cron:organization-purge', async () => {
+      const startTime = Date.now();
+      const { purged, failed } = await purgeDeletedOrganizations(new Date(Date.now() - ORGANIZATION_PURGE_DELAY_MS));
+      for (const org of purged) {
+        console.log(`[Worker] Organization purge: ${org.organizationId} (${org.name}) removed with ${org.projects} project(s)`);
+      }
+      for (const f of failed) {
+        console.error(`[Worker] Organization purge: failed for ${f.organizationId}, retried next run:`, f.error);
+        if (isInternalLoggingEnabled()) {
+          hub.captureLog('error', 'Organization purge failed', { organizationId: f.organizationId, error: f.error });
+        }
+      }
+      if (purged.length + failed.length > 0 && isInternalLoggingEnabled()) {
+        hub.captureLog('info', 'Organization purge completed', {
+          succeeded: purged.length, failed: failed.length, duration_ms: Date.now() - startTime,
+        });
+      }
+    });
+  } catch (error) {
+    console.error('[Worker] Organization purge failed:', error);
+  } finally {
+    isRunningOrganizationPurge = false;
+  }
+}
+
+runOrganizationPurge();
+setInterval(runOrganizationPurge, 60 * 1000);
 
 // ============================================================================
 // Service Health Monitor Checks (every 30 seconds)
@@ -1046,6 +1057,68 @@ async function refreshLogVolume() {
 
 setInterval(refreshLogVolume, 60 * 1000);
 setTimeout(refreshLogVolume, 15 * 1000);
+
+// ============================================================================
+// Hourly span totals refresh (every minute)
+// ============================================================================
+// Builds the totals behind the span analytics of long ranges. One call does a
+// bounded piece; while there is more to build (the history, after an upgrade)
+// the next one follows shortly. Several workers may run it.
+
+let isRefreshingSpanTotals = false;
+
+async function refreshSpanTotals() {
+  if (isRefreshingSpanTotals) return;
+  isRefreshingSpanTotals = true;
+  let done = true;
+  try {
+    done = await reservoir.refreshSpanTotals();
+  } catch (error) {
+    console.error('[Worker] Span totals refresh failed:', error);
+    if (isInternalLoggingEnabled()) {
+      hub.captureLog('error', `Span totals refresh failed: ${(error as Error).message}`, {});
+    }
+  } finally {
+    isRefreshingSpanTotals = false;
+  }
+  if (!done) setTimeout(refreshSpanTotals, 2 * 1000);
+}
+
+setInterval(refreshSpanTotals, 60 * 1000);
+setTimeout(refreshSpanTotals, 20 * 1000);
+
+// ============================================================================
+// Metric sources of the points no backend wrote them for (every minute)
+// ============================================================================
+// Fills the table behind the host and service pages: the history before 1.9,
+// then holes (a backend that died, an older version run for a while). One
+// slice at a time with a rest after each; several workers may run it (lease in
+// the database). The first run waits for the new backend to be up and
+// recording what comes in.
+
+let isFillingMetricSources = false;
+let nextMetricSourcesFill: ReturnType<typeof setTimeout> | undefined;
+
+async function fillMetricSources() {
+  if (isFillingMetricSources) return;
+  isFillingMetricSources = true;
+  clearTimeout(nextMetricSourcesFill);
+  let next: number | null = 60 * 1000;
+  try {
+    next = await context.runAsSystem('cron:metric-sources', () => backfillMetricSources());
+  } catch (error) {
+    console.error('[Worker] Metric sources fill failed, trying again in a minute:', error);
+    if (isInternalLoggingEnabled()) {
+      hub.captureLog('error', `Metric sources fill failed: ${(error as Error).message}`, {});
+    }
+  } finally {
+    isFillingMetricSources = false;
+  }
+  if (next !== null) nextMetricSourcesFill = setTimeout(fillMetricSources, next);
+}
+
+setInterval(fillMetricSources, 60 * 1000);
+setTimeout(fillMetricSources, 2 * 60 * 1000);
 
 // Graceful shutdown
 async function gracefulShutdown(signal: string) {

@@ -49,6 +49,20 @@ describe('/invite/[token] page', () => {
     authStore.clearAuth();
   });
 
+  it('an invitation whose inviter deleted the account still opens, without a name', async () => {
+    getInvitationByToken.mockResolvedValue({
+      email: 'invitee@example.com',
+      role: 'member',
+      organizationName: 'Acme',
+      inviterName: null,
+      expiresAt: new Date(Date.now() + 3 * 86400000),
+    });
+    render(InvitePage);
+    await screen.findByRole('button', { name: /Accept invitation/i });
+    expect(document.body.textContent).toMatch(/You have been invited to join/);
+    expect(document.body.textContent).not.toMatch(/null/);
+  });
+
   it('accepting navigates to /dashboard and shows no "successfully"', async () => {
     render(InvitePage);
     const button = await screen.findByRole('button', { name: /Accept invitation/i });

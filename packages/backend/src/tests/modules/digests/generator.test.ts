@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DIGEST_SECTION_DEFAULTS } from '@logtide/shared';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { DigestGeneratorService } from '../../../modules/digests/generator.js';
 import type { DigestJobPayload } from '../../../modules/digests/scheduler.js';
+import { generateDigestEmail } from '../../../lib/email-templates.js';
 
 vi.mock('../../../database/reservoir.js', () => ({
   reservoir: {
@@ -934,6 +936,49 @@ describe('DigestGeneratorService', () => {
       expect(spanCall.sortBy).toBe('duration_ms');
       expect(spanCall.sortOrder).toBe('desc');
       expect(spanCall.limit).toBe(5);
+    });
+
+    it('keeps the section when the slowest spans run past the time limit, and fails on other errors', async () => {
+      const bucket = { time: new Date('2026-08-15T10:00:00.000Z'), spanCount: 10, errorCount: 1, p50: null, p95: null, p99: null };
+      mockDb.execute.mockResolvedValue([{ id: 'project_1' }]);
+      mockReservoir.getSpanTimeseries.mockResolvedValue([bucket]);
+      const build = () =>
+        generator.buildReportData('org_1', 'Test Org', 'daily', { ...DIGEST_SECTION_DEFAULTS, traces: true });
+
+      mockReservoir.querySpans.mockRejectedValueOnce(new QueryTimeoutError(30_000));
+      expect((await build()).traces).toMatchObject({ spanCount: 10, errorSpanCount: 1, slowestSpans: [] });
+      mockReservoir.querySpans.mockRejectedValueOnce(new Error('connection lost'));
+      await expect(build()).rejects.toThrow('connection lost');
+    });
+
+    it('ER04 marks the numbers of sampled spans as estimated', async () => {
+      const bucket = { time: new Date('2026-08-15T10:00:00.000Z'), spanCount: 10.4, errorCount: 2.6, p50: null, p95: null, p99: null };
+      const stat = { serviceName: 'api', totalCalls: 10.4, totalErrors: 0, avgLatencyMs: 1, p95LatencyMs: 1 };
+      const build = () => {
+        mockDb.execute.mockResolvedValueOnce([{ id: 'project_1' }]);
+        return generator.buildReportData('org_1', 'Test Org', 'daily', { ...DIGEST_SECTION_DEFAULTS, traces: true });
+      };
+
+      mockReservoir.getSpanTimeseries.mockResolvedValueOnce([bucket, { ...bucket, estimated: true }]);
+      mockReservoir.getSpanTimeseries.mockResolvedValueOnce([bucket]);
+      mockReservoir.getServiceHealthStats.mockResolvedValueOnce([{ ...stat, estimated: true }, { ...stat, serviceName: 'web' }]);
+      const sampled = await build();
+      expect(sampled.traces).toMatchObject({ spanCount: 21, previousSpanCount: 10, errorSpanCount: 5, estimated: true });
+      expect(sampled.traces).not.toHaveProperty('previousEstimated');
+      expect(sampled.traces?.services.map((s) => [s.calls, s.estimated])).toEqual([[10, true], [10, undefined]]);
+      const urls = { unsubscribeUrl: 'https://x.test/u', dashboardUrl: 'https://x.test/d' };
+      const email = generateDigestEmail({ ...sampled, ...urls });
+      expect(email.text).toContain('Spans: 21 (estimated)');
+      expect(email.text).toContain('Previous spans: 10\n');
+      expect(email.text).toContain('Error spans: 5 (estimated)');
+      expect(email.text).toContain('api: 10 (estimated) calls');
+      expect(email.html).toContain('21 (estimated)');
+
+      mockReservoir.getSpanTimeseries.mockResolvedValue([bucket]);
+      mockReservoir.getServiceHealthStats.mockResolvedValue([stat]);
+      const exact = generateDigestEmail({ ...(await build()), ...urls });
+      expect(exact.text).not.toContain('(estimated)');
+      expect(exact.html).not.toContain('(estimated)');
     });
 
     it('buckets weekly span volume by day', async () => {

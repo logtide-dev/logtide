@@ -167,7 +167,7 @@ export function formatMetricValue(
     case 'count':
       return compact(value);
     case 'rate':
-      return `${compact(value)}/s`;
+      return `${compact(value)}${bare.endsWith('/min') ? '/min' : '/s'}`;
     case 'bytes':
       return scaleBytes(value * BYTE_PREFIX[bare]);
     case 'bytes_rate':

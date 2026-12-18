@@ -278,6 +278,9 @@ export function toNanos(nanos: string | bigint | number): bigint {
   }
   const value = Number(nanos);
   if (!Number.isFinite(value)) throw new Error('not a timestamp');
+  // A current timestamp in nanoseconds is past 2^53: a JSON number is off by up to
+  // 128 ns, which can fall just below a whole millisecond. Round to the microsecond.
+  if (value > Number.MAX_SAFE_INTEGER) return BigInt(Math.round(value / 1000)) * 1000n;
   return BigInt(Math.trunc(value));
 }
 
@@ -406,20 +409,50 @@ export function extractStructuredBody(
 export function attributesToRecord(
   attributes?: OtlpKeyValue[]
 ): Record<string, unknown> {
-  if (!attributes) return {};
+  if (!attributes || typeof attributes !== 'object') return {};
 
   const result: Record<string, unknown> = {};
+  if (!Array.isArray(attributes)) {
+    // logtide-php <= 0.8.2 sends event attributes as a plain { key: value } object.
+    for (const [key, value] of Object.entries(attributes as Record<string, unknown>)) {
+      result[key] = typeof value === 'string' ? sanitizeForPostgres(value) : value;
+    }
+    return result;
+  }
   for (const attr of attributes) {
+    if (!attr || typeof attr.key !== 'string') continue;
     result[attr.key] = anyValueToJs(attr.value);
   }
   return result;
 }
 
 /**
+ * JSON clients that name fields in snake_case (logtide-dotnet <= 0.9.4) send
+ * `string_value` and friends: give them the OTLP/JSON names.
+ */
+function withCamelCaseKeys(value: OtlpAnyValue): OtlpAnyValue {
+  const raw = value as Record<string, unknown>;
+  for (const key in raw) {
+    if (!key.includes('_')) return value;
+    return {
+      stringValue: raw.string_value ?? undefined,
+      boolValue: raw.bool_value ?? undefined,
+      intValue: raw.int_value ?? undefined,
+      doubleValue: raw.double_value ?? undefined,
+      arrayValue: raw.array_value ?? undefined,
+      kvlistValue: raw.kvlist_value ?? undefined,
+      bytesValue: raw.bytes_value ?? undefined,
+    } as OtlpAnyValue;
+  }
+  return value;
+}
+
+/**
  * Convert OTLP AnyValue to JavaScript value.
  */
-export function anyValueToJs(value?: OtlpAnyValue): unknown {
-  if (!value) return null;
+export function anyValueToJs(input?: OtlpAnyValue): unknown {
+  if (!input) return null;
+  const value = withCamelCaseKeys(input);
 
   if (value.stringValue !== undefined) return sanitizeForPostgres(value.stringValue);
   if (value.boolValue !== undefined) return value.boolValue;

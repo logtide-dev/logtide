@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ListKeys from '$lib/components/app/ListKeys.svelte';
 	import { onMount, onDestroy } from 'svelte';
 	import { SelectField } from '$lib/components/ui/select';
 	import { browser } from '$app/environment';
@@ -68,6 +69,7 @@
 	];
 
 	let token: string | null = null;
+	let listEl = $state<HTMLElement | null>(null);
 	let currentOrg = $state<OrganizationWithRole | null>(null);
 
 	let entries = $state<AuditLogEntry[]>([]);
@@ -444,7 +446,8 @@
 						<p class="mt-3 text-sm text-muted-foreground">No audit events found.</p>
 					</div>
 				{:else}
-					<div class="overflow-x-auto">
+					<ListKeys list={listEl} />
+					<div bind:this={listEl} class="overflow-x-auto">
 						<Table>
 							<TableHeader>
 								<TableRow>
@@ -462,6 +465,8 @@
 									{@const catInfo = getCategoryInfo(entry.category)}
 									{@const isExpanded = expandedId === entry.id}
 									<TableRow
+										data-list-row
+										data-list-open
 										class="cursor-pointer hover:bg-muted/50"
 										role="button"
 										tabindex={0}

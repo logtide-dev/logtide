@@ -59,3 +59,28 @@ export function bucketInSelection(
   if (selection.maxMs !== null && (upper === null || upper > selection.maxMs)) return false;
   return true;
 }
+
+/**
+ * Interpolated percentile (0 to 1) of the latency buckets, same method as the
+ * backend `percentileFromHistogram`. The open last bucket is pinned to its
+ * lower bound. Returns 0 for an empty histogram.
+ */
+export function histogramPercentile(h: { bounds: number[]; counts: number[] }, q: number): number {
+  const total = h.counts.reduce((sum, c) => sum + (Number.isFinite(c) ? c : 0), 0);
+  if (total <= 0) return 0;
+  const target = total * q;
+  let cumulative = 0;
+  for (let i = 0; i < h.counts.length; i++) {
+    const count = Number.isFinite(h.counts[i]) ? h.counts[i] : 0;
+    if (count <= 0) continue;
+    if (cumulative + count >= target) {
+      const lo = i === 0 ? 0 : h.bounds[i - 1];
+      if (i >= h.bounds.length) return lo;
+      const hi = h.bounds[i];
+      const fraction = (target - cumulative) / count;
+      return Math.round((lo + fraction * (hi - lo)) * 100) / 100;
+    }
+    cumulative += count;
+  }
+  return h.bounds[h.bounds.length - 1] ?? 0;
+}

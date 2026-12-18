@@ -29,7 +29,7 @@ import type {
   GeoMapConfig,
   LogTableConfig,
 } from '@logtide/shared';
-import { resolveMetadataPath, formatMetadataCell, panelTimeRangeToMs } from '@logtide/shared';
+import { resolveMetadataPath, formatMetadataCell, panelTimeRangeToMs, timeSeriesBucketSeconds } from '@logtide/shared';
 import type { PanelTimeRange } from '@logtide/shared';
 import type { RegisteredPanelType } from './panel-registry.js';
 import { dashboardService } from '../dashboard/service.js';
@@ -42,6 +42,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { sql } from 'kysely';
 import { parseGeoPlace } from '../log-pipeline/geo-place.js';
 import { COUNTRY_CENTROIDS } from './geo-centroids.js';
+import { isEstimated } from '../traces/estimated.js';
 import {
   GEO_IP_SAMPLE_LIMIT,
   IP_FIELD_PATTERN,
@@ -168,6 +169,8 @@ export interface TraceLatencyData {
     errorRate: number;
   }>;
   serviceName: string | null;
+  /** Whether the counts and rates include sampled spans. */
+  estimated: boolean;
 }
 
 export interface TraceVolumePanelData {
@@ -176,6 +179,8 @@ export interface TraceVolumePanelData {
     total: number;
     errors: number;
   }>;
+  /** Whether the counts include sampled spans. */
+  estimated: boolean;
   serviceName: string | null;
   timeRange: string;
   bucket: 'hour' | 'day';
@@ -244,13 +249,16 @@ const TIME_SERIES_BUCKET_MS: Record<TimeSeriesBucket, number> = {
   '1d': 24 * 60 * 60 * 1000,
 };
 
+const TIME_SERIES_BUCKET_BY_SECONDS: Record<number, TimeSeriesBucket> = {
+  60: '1m',
+  300: '5m',
+  900: '15m',
+  3600: '1h',
+  86400: '1d',
+};
+
 function timeSeriesBucketFor(windowMs: number): TimeSeriesBucket {
-  const hour = 60 * 60 * 1000;
-  if (windowMs <= hour) return '1m';
-  if (windowMs <= 6 * hour) return '5m';
-  if (windowMs <= 12 * hour) return '15m';
-  if (windowMs <= 14 * 24 * hour) return '1h';
-  return '1d';
+  return TIME_SERIES_BUCKET_BY_SECONDS[timeSeriesBucketSeconds(windowMs)];
 }
 
 // Bucket timestamps stepping by stepMs, epoch-floor aligned (the same rule
@@ -889,7 +897,7 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
       : await resolveProjectIdsForOrg(ctx.organizationId);
 
     if (projectIds.length === 0) {
-      return { series: [], serviceName: config.serviceName };
+      return { series: [], serviceName: config.serviceName, estimated: false };
     }
 
     const now = new Date();
@@ -909,12 +917,14 @@ const traceLatencyFetcher: PanelDataSource<TraceLatencyConfig, TraceLatencyData>
 
     return {
       serviceName: config.serviceName,
+      estimated: rows.some(isEstimated),
       series: rows.map((r) => ({
         time: r.time.toISOString(),
         p50: r.p50,
         p95: r.p95,
         p99: r.p99,
-        spanCount: r.spanCount,
+        // Sums of sample weights can be fractions.
+        spanCount: Math.round(r.spanCount),
         errorRate: r.spanCount > 0 ? r.errorCount / r.spanCount : 0,
       })),
     };
@@ -934,6 +944,7 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
     if (projectIds.length === 0) {
       return {
         series: [],
+        estimated: false,
         serviceName: config.serviceName,
         timeRange: config.timeRange,
         bucket,
@@ -956,9 +967,10 @@ const traceVolumeFetcher: PanelDataSource<TraceVolumeConfig, TraceVolumePanelDat
     return {
       series: rows.map((r) => ({
         time: r.time.toISOString(),
-        total: r.spanCount,
-        errors: r.errorCount,
+        total: Math.round(r.spanCount),
+        errors: Math.round(r.errorCount),
       })),
+      estimated: rows.some(isEstimated),
       serviceName: config.serviceName,
       timeRange: config.timeRange,
       bucket,

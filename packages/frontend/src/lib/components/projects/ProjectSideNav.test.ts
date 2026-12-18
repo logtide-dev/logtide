@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/svelte';
 import ProjectSideNav from './ProjectSideNav.svelte';
 
 describe('ProjectSideNav', () => {
-  it('renders the 7 items with deep links', () => {
+  it('renders the 8 items with deep links', () => {
     render(ProjectSideNav, { projectId: 'p1', pathname: '/dashboard/projects/p1' });
     const nav = screen.getByRole('navigation', { name: 'Project sections' });
     const links = Array.from(nav.querySelectorAll('a'));
@@ -11,6 +11,7 @@ describe('ProjectSideNav', () => {
       'Health',
       'General',
       'Connect',
+      'Sampling',
       'API keys',
       'Receivers',
       'Notifications',
@@ -20,6 +21,7 @@ describe('ProjectSideNav', () => {
       '/dashboard/projects/p1',
       '/dashboard/projects/p1/settings#general',
       '/dashboard/projects/p1/settings#connect',
+      '/dashboard/projects/p1/settings#sampling',
       '/dashboard/projects/p1/settings#api-keys',
       '/dashboard/projects/p1/settings#inbound-webhooks',
       '/dashboard/projects/p1/settings#notifications',

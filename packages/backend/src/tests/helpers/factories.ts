@@ -1,6 +1,17 @@
 import { db } from '../../database/index.js';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
+import type { IReservoir } from '@logtide/reservoir';
+
+/**
+ * The reservoir when the tests run on another engine than TimescaleDB, whose
+ * spans and traces are not the PostgreSQL rows the factories insert. Imported
+ * here only: a static import would load the module before a test can mock it.
+ */
+async function otherEngine(): Promise<IReservoir | null> {
+    if ((process.env.STORAGE_ENGINE ?? 'timescale') === 'timescale') return null;
+    return (await import('../../database/reservoir.js')).reservoir;
+}
 
 /** A password that passes the strength policy, for tests that go through the auth routes. */
 export const STRONG_TEST_PASSWORD = 'tidal-Orbit-Granite-57';
@@ -417,6 +428,27 @@ export async function createTestSpan(overrides: {
 
     const span = result.rows[0] as any;
 
+    await (await otherEngine())?.ingestSpans([{
+        time: startTime,
+        spanId,
+        traceId,
+        ...(overrides.parentSpanId ? { parentSpanId: overrides.parentSpanId } : {}),
+        organizationId: organizationId!,
+        projectId: projectId!,
+        serviceName: span.service_name,
+        operationName: span.operation_name,
+        startTime,
+        endTime,
+        durationMs,
+        kind: span.kind ?? undefined,
+        statusCode: span.status_code ?? undefined,
+        statusMessage: span.status_message ?? undefined,
+        attributes: span.attributes ?? undefined,
+        events: span.events ?? undefined,
+        links: span.links ?? undefined,
+        resourceAttributes: span.resource_attributes ?? undefined,
+    }]);
+
     return span;
 }
 
@@ -483,6 +515,20 @@ export async function createTestTrace(overrides: {
         })
         .returningAll()
         .executeTakeFirstOrThrow();
+
+    await (await otherEngine())?.upsertTraces([{
+        traceId,
+        organizationId: organizationId!,
+        projectId,
+        serviceName,
+        rootServiceName: trace.root_service_name ?? undefined,
+        rootOperationName: trace.root_operation_name ?? undefined,
+        startTime,
+        endTime,
+        durationMs,
+        spanCount: trace.span_count,
+        error: trace.error,
+    }]);
 
     return trace;
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -28,6 +29,7 @@
 	import AlertRulesTable from '$lib/components/alerts/AlertRulesTable.svelte';
 	import AlertHistoryTable from '$lib/components/alerts/AlertHistoryTable.svelte';
 	import CreateMetricAlertDialog from '$lib/components/alerts/metric/CreateMetricAlertDialog.svelte';
+	import CreateSpanAlertDialog from '$lib/components/alerts/span/CreateSpanAlertDialog.svelte';
 	import Package from '@lucide/svelte/icons/package';
 	import Plus from '@lucide/svelte/icons/plus';
 
@@ -67,6 +69,16 @@
 		metricRule = rule;
 		metricMode = mode;
 		showMetric = true;
+	}
+	// Span rules (1.9) open theirs.
+	let showSpan = $state(false);
+	let spanRule = $state<AlertRule | null>(null);
+	let spanMode = $state<'create' | 'edit'>('edit');
+
+	function openSpan(rule: AlertRule | null, mode: 'create' | 'edit') {
+		spanRule = rule;
+		spanMode = mode;
+		showSpan = true;
 	}
 	let showDelete = $state(false);
 	let ruleToDelete = $state<AlertRule | null>(null);
@@ -264,6 +276,8 @@
 				const rule = rules.find((r) => r.id === parsed.editRuleId);
 				if (rule?.alertType === 'metric') {
 					openMetric(rule, 'edit');
+				} else if (rule?.alertType === 'span') {
+					openSpan(rule, 'edit');
 				} else if (rule) {
 					ruleToEdit = rule;
 					showEdit = true;
@@ -283,6 +297,10 @@
 	function duplicate(rule: AlertRule) {
 		if (rule.alertType === 'metric') {
 			openMetric(rule, 'create');
+			return;
+		}
+		if (rule.alertType === 'span') {
+			openSpan(rule, 'create');
 			return;
 		}
 		createPrefill = {
@@ -309,6 +327,10 @@
 	function edit(rule: AlertRule) {
 		if (rule.alertType === 'metric') {
 			openMetric(rule, 'edit');
+			return;
+		}
+		if (rule.alertType === 'span') {
+			openSpan(rule, 'edit');
 			return;
 		}
 		ruleToEdit = rule;
@@ -397,7 +419,7 @@
 </script>
 
 {#snippet createButton()}
-	<Button class="gap-2" onclick={openCreate}>
+	<Button {@attach shortcutKey(PAGE_KEYS.create, 'New alert rule')} class="gap-2" onclick={openCreate}>
 		<Plus class="w-4 h-4" aria-hidden="true" />
 		Create alert
 	</Button>
@@ -438,8 +460,8 @@
 						variant="no-data"
 						title="No alert rules"
 						description={lockedProjectId
-							? `Create a rule to be notified when logs in ${projectLabelFor(lockedProjectId)} cross a threshold.`
-							: 'Create a rule to be notified when logs cross a threshold or change sharply.'}
+							? `Create a rule to be notified when logs or spans in ${projectLabelFor(lockedProjectId)} cross a threshold.`
+							: 'Create a rule to be notified when logs or spans cross a threshold or change sharply.'}
 					>
 						{#snippet actions()}
 							<Button onclick={openCreate}>Create alert</Button>
@@ -481,7 +503,7 @@
 {:else}
 	<PageHeader
 		title="Alerts"
-		description="Get notified when logs cross a threshold or change sharply."
+		description="Get notified when logs, metrics or spans cross a threshold or change sharply."
 		appliesTo="organization"
 	>
 		{#snippet actions()}
@@ -510,6 +532,10 @@
 		projectId={lockedProjectId}
 		initialValues={createPrefill}
 		{projects}
+		onChooseSpan={() => {
+			showCreate = false;
+			openSpan(null, 'create');
+		}}
 		onSuccess={reloadRules}
 	/>
 	<EditAlertDialog
@@ -524,6 +550,15 @@
 		organizationId={orgId}
 		rule={metricRule}
 		mode={metricMode}
+		onSaved={reloadRules}
+	/>
+	<CreateSpanAlertDialog
+		bind:open={showSpan}
+		organizationId={orgId}
+		projectId={lockedProjectId}
+		{projects}
+		rule={spanRule}
+		mode={spanMode}
 		onSaved={reloadRules}
 	/>
 {/if}

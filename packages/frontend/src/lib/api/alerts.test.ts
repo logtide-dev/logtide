@@ -104,3 +104,51 @@ describe('AlertsAPI errors', () => {
     await expect(api.unsnoozeAlertRule('org1', 'r1')).rejects.toThrow('Request failed');
   });
 });
+
+describe('AlertsAPI span rules', () => {
+  const api = new AlertsAPI(() => 'tok');
+  const config = {
+    measure: 'p95Ms' as const,
+    filters: {},
+    groupBy: [],
+    condition: 'above' as const,
+    threshold: 500,
+    window: '5m' as const,
+    forEvaluations: 2,
+    severity: 'high' as const,
+    minSpans: 10,
+  };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('previewSpan posts the project and the config as is, with the abort signal', async () => {
+    fetchMock.mockReturnValue(ok({ wouldFire: 2, groups: [] }));
+    const controller = new AbortController();
+    const res = await api.previewSpan({ projectId: 'p1', spanConfig: config }, { signal: controller.signal });
+    expect(res.wouldFire).toBe(2);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/api/v1/alerts/span-preview');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ projectId: 'p1', spanConfig: config });
+    expect(init.signal).toBe(controller.signal);
+  });
+
+  it('keeps the capability code of a refused request', async () => {
+    fetchMock.mockReturnValue(
+      Promise.resolve({
+        ok: false,
+        status: 403,
+        json: () => Promise.resolve({ error: 'Limit reached', code: 'capability.alerts.max_rules.limit_reached' }),
+      } as Response)
+    );
+    await expect(api.createAlertRule({ organizationId: 'o', name: 'x', alertType: 'span', projectId: 'p', spanConfig: config })).rejects.toMatchObject({
+      message: 'Limit reached',
+      code: 'capability.alerts.max_rules.limit_reached',
+      status: 403,
+    });
+  });
+});

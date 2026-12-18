@@ -7,6 +7,8 @@ import { AlertRuleChannelError, AlertRuleProjectError } from '../alerts/rule-com
 import { MaintenanceProjectError } from '../maintenances/commands.js';
 import { InvalidMonitorIdsError } from '../monitoring/component-links.js';
 import { CapabilityError } from '../../capabilities/errors.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
+import { QUERY_TIMEOUT_MESSAGE } from '../traces/query-errors.js';
 
 /** Longest from/to window a tool accepts (same cap as the log explorer). */
 export { EXPLORER_MAX_RANGE_MS as MAX_RANGE_MS } from '../query/explorer-routes.js';
@@ -103,6 +105,8 @@ export async function asToolError<T>(body: () => Promise<T>): Promise<T> {
     ) {
       throw new McpToolError(err.message);
     }
+    if (err instanceof RangeError) throw new McpToolError(err.message);
+    if (err instanceof QueryTimeoutError) throw new McpToolError(QUERY_TIMEOUT_MESSAGE);
     if (err instanceof z.ZodError) {
       throw new McpToolError(`Invalid input: ${err.issues[0]?.message ?? 'validation failed'}`);
     }

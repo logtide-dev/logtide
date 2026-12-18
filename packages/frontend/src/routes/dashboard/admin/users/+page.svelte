@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -239,7 +240,7 @@
                 aria-hidden="true"
             />
             <Input
-                type="search"
+                {@attach shortcutKey(PAGE_KEYS.search, 'Search users')} type="search"
                 aria-label="Search users by email or name"
                 placeholder="Search by email or name"
                 bind:value={searchInput}

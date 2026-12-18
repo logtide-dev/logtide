@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import type { Document } from 'mongodb';
 import {
   assembleOperationStats,
+  SPAN_BUCKET_GROUPS_CAP,
+  assembleSpanAggregate,
+  assembleSpanBucketAggregate,
   bucketIndexExpr,
   buildSpanFilter,
   buildTraceFilter,
@@ -11,15 +14,25 @@ import {
   operationStatsPipeline,
   percentilesFromBuckets,
   routeAttributeFilters,
+  spanAggregateBucketsPipeline,
+  spanAggregatePipeline,
+  spanAggregateSeriesPipeline,
+  spanHeatmapPipeline,
+  spanDurationRankPipeline,
+  spanAttributeKeysPipeline,
+  traceStatsPipeline,
   spanSort,
   spanTimeseriesPipeline,
+  traceBaseCollection,
+  traceBaseStages,
+  traceFacetPipeline,
   traceMatchPipeline,
   traceSort,
 } from './apm-queries.js';
 import { MongoDBEngine } from './mongodb-engine.js';
 import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
-import type { MetadataFilter, SpanQueryParams, StorageConfig, TraceQueryParams } from '../../core/types.js';
+import type { MetadataFilter, SpanAggregateParams, SpanQueryParams, StorageConfig, TraceQueryParams } from '../../core/types.js';
 
 const config: StorageConfig = { host: 'localhost', port: 27017, database: 'unused', username: '', password: '' };
 const PROJECT = '00000000-0000-0000-0000-000000000001';
@@ -29,7 +42,189 @@ const spanBase: SpanQueryParams = { projectId: PROJECT, from: FROM, to: TO };
 const traceBase: TraceQueryParams = { projectId: PROJECT, from: FROM, to: TO };
 const equals = (key: string, value: string): MetadataFilter => ({ key, op: 'equals', value, include_missing: false });
 
+describe('spanAggregatePipeline', () => {
+  const agg = (groupBy: SpanAggregateParams['groupBy'], strategy: 'native' | 'buckets' = 'native', extra: Partial<SpanAggregateParams> = {}) =>
+    spanAggregatePipeline({ projectId: PROJECT, from: FROM, to: TO, groupBy: groupBy ?? [], orderBy: 'count', limit: 20, ...extra }, strategy);
+  const EVIL = "x'); DROP TABLE spans; --";
+  /** Every `$literal` replaced by a marker: what is left is the pipeline shape. */
+  const shape = (doc: unknown): string => JSON.stringify(doc, (k, v) => (k === '$literal' ? '<key>' : v));
+
+  it('an attribute key only travels as a $literal, the pipeline shape is the same for any key', () => {
+    const evil = agg([{ attribute: EVIL }]);
+    const plain = agg([{ attribute: 'route' }]);
+    expect(shape(evil.top)).not.toContain('DROP');
+    expect(JSON.stringify(evil.top)).toContain(JSON.stringify({ $literal: EVIL }));
+    expect(shape(evil.top)).toBe(shape(plain.top));
+    expect(shape(evil.total)).toBe(shape(plain.total));
+  });
+
+  it('native: groups, null flags before the values, limit; total counts up to 10,000 groups', () => {
+    const { top, total } = agg([{ field: 'service' }, { attribute: 'resource.env' }], 'native', { orderBy: 'p95Ms', limit: 7 });
+    expect(top[0]).toEqual({ $match: buildSpanFilter({ projectId: PROJECT, from: FROM, to: TO }) });
+    expect(top[1].$group._id).toHaveProperty('g0');
+    expect(top[1].$group._id).toHaveProperty('g1');
+    expect(top[1].$group.p.$percentile.method).toBe('approximate');
+    expect(top[3]).toEqual({ $sort: { k: -1, n0: 1, '_id.g0': 1, n1: 1, '_id.g1': 1 } });
+    expect(top[4]).toEqual({ $limit: 7 });
+    expect(JSON.stringify(top)).toContain('resource_attributes');
+    expect(total!.slice(-2)).toEqual([{ $limit: 10_000 }, { $count: 'n' }]);
+  });
+
+  it('zero dimensions: one group of everything, no total pipeline', () => {
+    const { top, total } = agg([]);
+    expect(top[1].$group._id).toBeNull();
+    expect(total).toBeNull();
+  });
+
+  it('buckets: the server orders and cuts the groups when the order key is not a percentile, without $percentile', () => {
+    const native = agg([{ field: 'kind' }], 'native', { orderBy: 'errorRate', limit: 7 });
+    const { top, total } = agg([{ field: 'kind' }], 'buckets', { orderBy: 'errorRate', limit: 7 });
+    expect(JSON.stringify(top)).not.toContain('$percentile');
+    expect(top.slice(2)).toEqual(native.top.slice(2));
+    expect(top.at(-1)).toEqual({ $limit: 7 });
+    expect(total).toEqual(native.total);
+  });
+
+  it('buckets: one row per group with its latency buckets, for the given groups or capped one above the limit', () => {
+    const scope = { projectId: PROJECT, from: FROM, to: TO, groupBy: [{ field: 'kind' as const }], orderBy: 'p95Ms' as const, limit: 7 };
+    const all = spanAggregateBucketsPipeline(scope, null);
+    expect(all[1].$group._id).toHaveProperty('b');
+    expect(all[2].$group.buckets).toEqual({ $push: { b: '$_id.b', n: '$n' } });
+    expect(all.at(-1)).toEqual({ $limit: SPAN_BUCKET_GROUPS_CAP + 1 });
+    const some = spanAggregateBucketsPipeline(scope, [['SERVER'], [null]]);
+    expect(some[1].$match.$expr.$or).toHaveLength(2);
+    expect(some.some((stage) => '$limit' in stage)).toBe(false);
+  });
+
+  it('assembles native rows', () => {
+    const rows = [
+      { _id: { g0: 'api' }, count: 40, errors: 20, sum: 9500, stored: 4, weight: 10, p: [200, 480, 496] },
+      { _id: { g0: null }, count: 4, errors: 0, sum: 40, stored: 4, weight: 1, p: [10, 10, 10] },
+    ];
+    expect(assembleSpanAggregate(rows, [{ n: 5 }], 1)).toEqual({
+      groups: [
+        { values: ['api'], count: 40, errorCount: 20, stored: 4, estimated: true, avgMs: 237.5, p50Ms: 200, p95Ms: 480, p99Ms: 496, sumMs: 9500 },
+        { values: [null], count: 4, errorCount: 0, stored: 4, estimated: false, avgMs: 10, p50Ms: 10, p95Ms: 10, p99Ms: 10, sumMs: 40 },
+      ],
+      totalGroups: 5,
+      percentiles: 'approximate',
+      estimated: true,
+    });
+  });
+
+  const bucketRow = (g0: string | null, n: number, min: number, max: number, errors = 0) =>
+    ({ _id: { g0 }, buckets: [{ b: 3, n }], count: n, errors, sum: n * min, weight: 1, min, max });
+
+  it('orders bucket rows by a percentile: ties with null last, limit and total', () => {
+    const rows = [bucketRow('x', 2, 3, 3), bucketRow(null, 2, 4, 4), bucketRow('a', 2, 4, 4, 1), bucketRow('z', 1, 5, 5)];
+    const out = assembleSpanBucketAggregate(rows, 1, 'p95Ms', 3);
+    expect(out.groups.map((g) => g.values)).toEqual([['z'], ['a'], [null]]);
+    expect(out.totalGroups).toBe(4);
+    expect(out.percentiles).toBe('approximate');
+    expect(out.groups[1]).toEqual({ values: ['a'], count: 2, errorCount: 1, stored: 2, estimated: false, avgMs: 4, p50Ms: 4, p95Ms: 4, p99Ms: 4, sumMs: 8 });
+  });
+
+  it('more groups than the cap is a RangeError, never a cut list', () => {
+    const rows = Array.from({ length: SPAN_BUCKET_GROUPS_CAP + 1 }, (_, i) => bucketRow(`g${i}`, 1, 4, 4));
+    expect(() => assembleSpanBucketAggregate(rows, 1, 'p95Ms', 20)).toThrow(RangeError);
+    expect(() => assembleSpanBucketAggregate(rows, 1, 'p95Ms', 20)).toThrow(/5,000 groups.*Narrow the time range or the group-by/);
+    expect(assembleSpanBucketAggregate(rows.slice(1), 1, 'p95Ms', 20).totalGroups).toBe(SPAN_BUCKET_GROUPS_CAP);
+  });
+});
+
+describe('spanAggregateSeriesPipeline', () => {
+  const scope = (groupBy: SpanAggregateParams['groupBy']) =>
+    ({ projectId: PROJECT, from: FROM, to: TO, groupBy: groupBy ?? [], orderBy: 'count' as const, limit: 20, bucketSeconds: 3600 });
+
+  it('group values only as $literal, null values compare to null, epoch buckets on time', () => {
+    const p = spanAggregateSeriesPipeline(scope([{ field: 'service' }, { attribute: 'tier' }]), [['$api', 'gold'], ['web', null]], 'native');
+    const text = JSON.stringify(p);
+    expect(text).toContain(JSON.stringify({ $literal: '$api' }));
+    expect(text).toContain(JSON.stringify({ $literal: 'gold' }));
+    expect(text).not.toMatch(/"\$api"(?!})/);
+    expect(p[1].$match.$expr.$or).toHaveLength(2);
+    expect(JSON.stringify(p[1].$match.$expr.$or[1])).toContain('null');
+    expect(text).toContain('"$time"');
+    expect(p.at(-1)).toEqual({ $sort: { '_id.t': 1 } });
+  });
+
+  it('zero dimensions: no group predicate', () => {
+    const p = spanAggregateSeriesPipeline(scope([]), [[]], 'native');
+    expect(JSON.stringify(p)).not.toContain('$or');
+  });
+});
+
+describe('spanHeatmapPipeline', () => {
+  it('groups by the epoch bucket of time and the latency bucket index, sorted by time then bucket', () => {
+    const params = { projectId: PROJECT, from: FROM, to: TO, bucketSeconds: 300, minDurationMs: 5 };
+    const p = spanHeatmapPipeline(params);
+    expect(p[0]).toEqual({ $match: buildSpanFilter(params) });
+    expect(p[1].$group._id.b).toEqual(bucketIndexExpr());
+    expect(JSON.stringify(p[1].$group._id.t)).toContain('"$time"');
+    expect(JSON.stringify(p[1].$group._id.t)).toContain('300000');
+    expect(p[2]).toEqual({ $sort: { '_id.t': 1, '_id.b': 1 } });
+  });
+});
+
+describe('spanDurationRankPipeline', () => {
+  it('counts below, equal and all spans of one operation in one group', () => {
+    const params = { projectId: PROJECT, serviceName: 'api', operationName: 'GET /x', from: FROM, to: TO, durationMs: 20 };
+    const p = spanDurationRankPipeline(params);
+    expect(p).toHaveLength(2);
+    expect(p[0]).toEqual({
+      $match: { project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'api', operation_name: 'GET /x' },
+    });
+    expect(p[1].$group).toEqual({
+      _id: null,
+      below: { $sum: { $cond: [{ $lt: ['$duration_ms', 20] }, 1, 0] } },
+      equal: { $sum: { $cond: [{ $eq: ['$duration_ms', 20] }, 1, 0] } },
+      total: { $sum: 1 },
+    });
+  });
+});
+
+describe('spanAttributeKeysPipeline', () => {
+  it('samples the newest spans per project on time alone (index order), then the newest of those', () => {
+    const p = spanAttributeKeysPipeline({ projectId: ['p1', 'p2', 'p1'], from: FROM, to: TO, serviceName: 'api', limit: 7 });
+    const branch = (project_id: string) => [
+      { $match: { project_id, time: { $gte: FROM, $lte: TO }, service_name: 'api' } },
+      { $sort: { time: -1 } },
+      { $limit: 2000 },
+    ];
+    expect(p.slice(0, 3)).toEqual(branch('p1'));
+    expect(p[4].$unionWith.coll).toBe('spans');
+    expect(p[4].$unionWith.pipeline.slice(0, 3)).toEqual(branch('p2'));
+    expect(p.filter((s) => s.$unionWith)).toHaveLength(1);
+    expect(p.slice(5, 7)).toEqual([{ $sort: { time: -1 } }, { $limit: 2000 }]);
+    expect(p[p.length - 1]).toEqual({ $limit: 7 });
+    const one = spanAttributeKeysPipeline({ projectId: 'p1', from: FROM, to: TO, limit: 7 });
+    expect(one.some((s) => s.$unionWith)).toBe(false);
+  });
+});
+
+describe('traceStatsPipeline', () => {
+  it('groups the traces of the shared base stages into one row', () => {
+    for (const params of [{ ...traceBase, error: true }, { ...traceBase, operation: 'db.query' }]) {
+      const base = traceBaseStages(params);
+      const p = traceStatsPipeline(params);
+      expect(p.slice(0, base.length)).toEqual(base);
+      expect(p).toHaveLength(base.length + 1);
+      expect(p[base.length].$group._id).toBeNull();
+    }
+  });
+});
+
 describe('buildSpanFilter', () => {
+  it('duration filters merge on duration_ms and time stays the range field', () => {
+    const filter = buildSpanFilter({ ...spanBase, minDurationMs: 12.5, maxDurationMs: 300 });
+    expect(filter.duration_ms).toEqual({ $gte: 12.5, $lte: 300 });
+    expect(filter.time).toEqual({ $gte: FROM, $lte: TO });
+    expect(filter).not.toHaveProperty('start_time');
+    expect(buildSpanFilter({ ...spanBase, minDurationMs: 0 }).duration_ms).toEqual({ $gte: 0 });
+    expect(buildSpanFilter({ ...spanBase, maxDurationMs: 5 }).duration_ms).toEqual({ $lte: 5 });
+    expect(buildSpanFilter(spanBase)).not.toHaveProperty('duration_ms');
+  });
+
   it('operation and legacy operationName both filter operation_name', () => {
     expect(buildSpanFilter({ ...spanBase, operationName: 'GET /x' }).operation_name).toBe('GET /x');
     expect(buildSpanFilter({ ...spanBase, operationName: ['GET /x', 'POST /y'] }).operation_name).toEqual({ $in: ['GET /x', 'POST /y'] });
@@ -75,8 +270,10 @@ describe('buildSpanFilter', () => {
 });
 
 describe('spanSort', () => {
-  it('defaults to start_time ascending with a span_id tie-break', () => {
-    expect(spanSort({})).toEqual({ start_time: 1, span_id: 1 });
+  it('defaults to time (the start time) ascending with a span_id tie-break', () => {
+    expect(spanSort({})).toEqual({ time: 1, span_id: -1 });
+    // The same index backwards, so ties are reversed too.
+    expect(spanSort({ sortBy: 'start_time', sortOrder: 'desc' })).toEqual({ time: -1, span_id: 1 });
   });
 
   it('sortBy duration maps to duration_ms', () => {
@@ -91,8 +288,8 @@ describe('spanSort', () => {
   });
 
   it('an unknown value falls back to start_time', () => {
-    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ start_time: 1, span_id: 1 });
-    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ start_time: 1, span_id: 1 });
+    expect(spanSort({ sortBy: 'attributes; drop' as never })).toEqual({ time: 1, span_id: -1 });
+    expect(spanSort({ sortBy: 'constructor' as never })).toEqual({ time: 1, span_id: -1 });
   });
 });
 
@@ -166,6 +363,60 @@ describe('buildTraceFilter', () => {
       duration_ms: { $lte: 99 },
     });
   });
+
+  it('root service and root operation are literal values', () => {
+    const INJECTION = "x'; DROP TABLE traces; --";
+    const filter = buildTraceFilter({ ...traceBase, rootServiceName: ['a,b', '$where'], operationExact: INJECTION });
+    expect(filter.$or).toEqual([
+      { root_service_name: { $in: ['a,b', '$where'] } },
+      { root_service_name: { $in: [null, ''] }, service_name: { $in: ['a,b', '$where'] } },
+    ]);
+    expect(filter.root_operation_name).toEqual({ $eq: INJECTION });
+  });
+});
+
+describe('trace facet pipelines', () => {
+  it('without the span-match block the base is one $match on traces', () => {
+    expect(traceBaseStages(traceBase)).toEqual([{ $match: buildTraceFilter(traceBase) }]);
+    expect(traceBaseCollection(traceBase)).toBe('traces');
+  });
+
+  it('with the block the base starts on spans and ends with the trace filter', () => {
+    const params = { ...traceBase, operation: 'db.query', operationExact: 'GET /a' };
+    const stages = traceBaseStages(params);
+    expect(traceBaseCollection(params)).toBe('spans');
+    expect(stages[0].$match.operation_name).toBe('db.query');
+    expect(stages.at(-1)).toEqual({ $match: buildTraceFilter(params) });
+    expect(traceMatchPipeline(params, traceSort(params), 0, 5).slice(0, stages.length)).toEqual(stages);
+  });
+
+  it('value facets drop empty values, sort by count then value and limit', () => {
+    const pipeline = traceFacetPipeline(traceBase, 'operations', 7);
+    expect(pipeline.slice(1)).toEqual([
+      { $project: { _id: 0, v: '$root_operation_name' } },
+      { $match: { v: { $type: 'string', $ne: '' } } },
+      { $group: { _id: '$v', n: { $sum: 1 } } },
+      { $sort: { n: -1, _id: 1 } },
+      { $limit: 7 },
+    ]);
+  });
+
+  it('the engine drops each facet\'s own filter', async () => {
+    const { db, calls } = fakeDb([]);
+    const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
+    const result = await engine.getTraceFacets({ ...traceBase, error: true, rootServiceName: 'api', operationExact: 'GET /a' });
+    expect(result).toEqual({ status: { error: 0, ok: 0 }, services: [], operations: [] });
+    const matches = calls.filter((c) => c.op === 'aggregate').map((c) => (c.args[0] as Document[])[0].$match);
+    expect(matches).toHaveLength(3);
+    const [status, services, operations] = matches;
+    expect(status).not.toHaveProperty('error');
+    expect(status).toMatchObject({ root_operation_name: { $eq: 'GET /a' } });
+    expect(status.$or).toBeDefined();
+    expect(services).not.toHaveProperty('$or');
+    expect(services).toMatchObject({ error: true, root_operation_name: { $eq: 'GET /a' } });
+    expect(operations).not.toHaveProperty('root_operation_name');
+    expect(operations).toMatchObject({ error: true });
+  });
 });
 
 // ----------------------------------------------------------------------------
@@ -184,8 +435,11 @@ function fakeDb(aggregateRows: Document[] = [], findRows: Document[] = []) {
     return c;
   };
   const collection = (col: string) => ({
-    find: vi.fn((filter: Document) => { calls.push({ col, op: 'find', args: [filter] }); return cursor(findRows, col); }),
-    countDocuments: vi.fn(async () => findRows.length),
+    find: vi.fn((filter: Document, options: Document) => { calls.push({ col, op: 'find', args: [filter, options] }); return cursor(findRows, col); }),
+    countDocuments: vi.fn(async (filter: Document, options: Document) => {
+      calls.push({ col, op: 'countDocuments', args: [filter, options] });
+      return findRows.length;
+    }),
     aggregate: vi.fn((pipeline: Document[], options: Document) => {
       calls.push({ col, op: 'aggregate', args: [pipeline, options] });
       return { toArray: async () => aggregateRows };
@@ -209,6 +463,8 @@ describe('MongoDBEngine span and trace queries', () => {
     expect(find.col).toBe('spans');
     expect((find.args[0] as Document).operation_name).toBe('POST /orders');
     expect(calls.find((c) => c.op === 'sort')!.args[0]).toEqual({ duration_ms: -1, span_id: 1 });
+    expect(find.args[1]).toMatchObject({ maxTimeMS: 30_000 });
+    expect(calls.find((c) => c.op === 'countDocuments')!.args[1]).toMatchObject({ maxTimeMS: 30_000 });
   });
 
   it('queryTraces without the block reads traces with the trace sort', async () => {
@@ -216,7 +472,9 @@ describe('MongoDBEngine span and trace queries', () => {
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const result = await engine.queryTraces({ ...traceBase, sortBy: 'duration', sortOrder: 'asc' });
     expect(calls.find((c) => c.op === 'find')!.col).toBe('traces');
-    expect(calls.find((c) => c.op === 'sort')!.args[0]).toEqual({ duration_ms: 1, trace_id: 1 });
+    // The edge of the page by the index order first, then the page with the tie break; the fake has
+    // fewer rows than the edge read promised, so the page is read again without the edge.
+    expect(calls.filter((c) => c.op === 'sort').map((c) => c.args[0])).toEqual([{ duration_ms: 1 }, { duration_ms: 1, trace_id: 1 }, { duration_ms: 1, trace_id: 1 }]);
     expect(result.traces.map((t) => t.traceId)).toEqual(['t1']);
   });
 
@@ -292,7 +550,9 @@ describe('bucketIndexExpr', () => {
     expect(pipeline[0]).toEqual({
       $match: { project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'api', kind: { $in: ['SERVER', 'CONSUMER'] }, operation_name: 'GET /x' },
     });
-    expect(pipeline[1]).toEqual({ $group: { _id: bucketIndexExpr(), n: { $sum: 1 } } });
+    expect(pipeline[1]).toEqual({
+      $group: { _id: bucketIndexExpr(), n: { $sum: { $ifNull: ['$sample_weight', 1] } }, weight: { $max: { $ifNull: ['$sample_weight', 1] } } },
+    });
   });
 });
 
@@ -330,46 +590,41 @@ describe('percentilesFromBuckets', () => {
 describe('assembleOperationStats', () => {
   it('maps native rows and orders by count, then service and operation in byte order', () => {
     const rows = [
-      { _id: { s: 'b', o: 'x' }, count: 2, errors: 0, avg: 5, p: [1, 2, 3] },
-      { _id: { s: 'a', o: 'y' }, count: 2, errors: 1, avg: 4, p: [4, 5, 6] },
-      { _id: { s: 'z', o: 'q' }, count: 9, errors: 0, avg: 1, p: [1, 1, 1] },
+      { _id: { s: 'b', o: 'x' }, count: 2, errors: 0, sum: 10, weight: 1, p: [1, 2, 3] },
+      { _id: { s: 'a', o: 'y' }, count: 2, errors: 1, sum: 8, weight: 1, p: [4, 5, 6] },
+      { _id: { s: 'z', o: 'q' }, count: 9, errors: 0, sum: 9, weight: 4, p: [1, 1, 1] },
     ];
     expect(assembleOperationStats(rows, 'native', 2)).toEqual([
-      { service: 'z', operation: 'q', count: 9, errorCount: 0, avgMs: 1, p50Ms: 1, p95Ms: 1, p99Ms: 1 },
+      { service: 'z', operation: 'q', count: 9, errorCount: 0, avgMs: 1, p50Ms: 1, p95Ms: 1, p99Ms: 1, estimated: true },
       { service: 'a', operation: 'y', count: 2, errorCount: 1, avgMs: 4, p50Ms: 4, p95Ms: 5, p99Ms: 6 },
     ]);
   });
 
   it('merges bucket rows per operation', () => {
     const rows = [
-      { _id: { s: 'api', o: 'GET', b: 1 }, n: 1, errors: 0, sum: 2, min: 2, max: 2 },
-      { _id: { s: 'api', o: 'GET', b: 3 }, n: 2, errors: 1, sum: 16, min: 7, max: 9 },
+      { _id: { s: 'api', o: 'GET', b: 1 }, n: 1, count: 1, errors: 0, sum: 2, weight: 1, min: 2, max: 2 },
+      { _id: { s: 'api', o: 'GET', b: 3 }, n: 2, count: 5, errors: 4, sum: 43, weight: 4, min: 7, max: 9 },
     ];
     const [stat] = assembleOperationStats(rows, 'buckets', 100);
-    expect(stat).toMatchObject({ service: 'api', operation: 'GET', count: 3, errorCount: 1, avgMs: 6 });
+    expect(stat).toMatchObject({ service: 'api', operation: 'GET', count: 6, errorCount: 4, avgMs: 7.5, estimated: true });
     expect(stat.p50Ms).toBeGreaterThanOrEqual(2);
     expect(stat.p99Ms).toBeLessThanOrEqual(9);
   });
 });
 
 describe('MongoDBEngine operation stats wiring', () => {
-  function fakeSpansDb(answers: Document[][], probe: Document | null = null) {
+  function fakeSpansDb(answers: Document[][]) {
     const pipelines: Document[][] = [];
-    const finds: Document[] = [];
     const collection = {
       aggregate: vi.fn((pipeline: Document[]) => {
         pipelines.push(pipeline);
         const rows = answers.shift() ?? [];
         return { toArray: async () => rows };
       }),
-      findOne: vi.fn(async (filter: Document) => {
-        finds.push(filter);
-        return probe;
-      }),
     };
-    return { db: { collection: vi.fn(() => collection) }, pipelines, finds };
+    return { db: { collection: vi.fn(() => collection) }, pipelines };
   }
-  const native = { _id: { s: 'web', o: 'page' }, count: 3, errors: 0, avg: 10, p: [10, 10, 10] };
+  const native = { _id: { s: 'web', o: 'page' }, count: 3, errors: 0, sum: 30, weight: 1, p: [10, 10, 10] };
 
   it('falls back to root spans when the scope has no entry span', async () => {
     const { db, pipelines } = fakeSpansDb([[], [native]]);
@@ -389,7 +644,7 @@ describe('MongoDBEngine operation stats wiring', () => {
   });
 
   it('limit clamps to 500 and the auto strategy without server info uses buckets', async () => {
-    const { db, pipelines } = fakeSpansDb([[{ _id: { s: 'a', o: 'b', b: 2 }, n: 1, errors: 0, sum: 3, min: 3, max: 3 }]]);
+    const { db, pipelines } = fakeSpansDb([[{ _id: { s: 'a', o: 'b', b: 2 }, n: 1, count: 1, errors: 0, sum: 3, weight: 1, min: 3, max: 3 }]]);
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const stats = await engine.getOperationStats({ ...statsBase, limit: 9999 });
     expect(JSON.stringify(pipelines[0])).not.toContain('$percentile');
@@ -404,11 +659,12 @@ describe('MongoDBEngine operation stats wiring', () => {
   });
 
   it('latency histogram decides the entry mode before the operation filter', async () => {
-    const { db, pipelines, finds } = fakeSpansDb([[{ _id: 0, n: 2 }, { _id: 16, n: 1 }]], null);
+    const { db, pipelines } = fakeSpansDb([[], [{ _id: 0, n: 2 }, { _id: 16, n: 1 }]]);
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
     const result = await engine.getLatencyHistogram({ ...statsBase, service: 'worker', operation: 'job loop' });
-    expect(finds[0]).toEqual({ project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'worker', kind: { $in: ['SERVER', 'CONSUMER'] } });
-    expect(pipelines[0][0].$match).toMatchObject({ parent_span_id: { $in: [null, ''] }, operation_name: 'job loop' });
+    expect(pipelines[0][0].$match).toEqual({ project_id: PROJECT, time: { $gte: FROM, $lte: TO }, service_name: 'worker', kind: { $in: ['SERVER', 'CONSUMER'] } });
+    expect(pipelines[0][1]).toEqual({ $limit: 1 });
+    expect(pipelines[1][0].$match).toMatchObject({ parent_span_id: { $in: [null, ''] }, operation_name: 'job loop' });
     expect(result.bounds).toEqual([...LATENCY_HISTOGRAM_BOUNDS_MS]);
     expect(result.counts).toHaveLength(17);
     expect(result.counts[0]).toBe(2);
@@ -426,15 +682,15 @@ describe('spanTimeseriesPipeline', () => {
 
   it('a calendar bucket keeps $dateTrunc and the plain filters', () => {
     const [match, group, sort] = spanTimeseriesPipeline({ ...tsBase, bucket: 'day', serviceName: 'api' });
-    expect(match).toEqual({ $match: { project_id: { $in: [PROJECT] }, start_time: { $gte: FROM, $lte: TO }, service_name: 'api' } });
-    expect(group.$group._id).toEqual({ $dateTrunc: { date: '$start_time', unit: 'day', binSize: 1 } });
+    expect(match).toEqual({ $match: { project_id: { $in: [PROJECT] }, time: { $gte: FROM, $lte: TO }, service_name: 'api' } });
+    expect(group.$group._id).toEqual({ $dateTrunc: { date: '$time', unit: 'day', binSize: 1 } });
     expect(group.$group.p).toEqual({ $percentile: { input: '$duration_ms', p: [0.5, 0.95, 0.99], method: 'approximate' } });
     expect(sort).toEqual({ $sort: { _id: 1 } });
   });
 
   it('bucketSeconds buckets on epoch milliseconds', () => {
     const [, group] = spanTimeseriesPipeline({ ...tsBase, bucketSeconds: 300 });
-    const ms = { $toLong: '$start_time' };
+    const ms = { $toLong: '$time' };
     expect(group.$group._id).toEqual({ $toDate: { $subtract: [ms, { $mod: [ms, 300_000] }] } });
   });
 
@@ -473,7 +729,7 @@ describe('spanTimeseriesPipeline', () => {
   it('groupByService groups and sorts on bucket and service', () => {
     const [, group, sort] = spanTimeseriesPipeline({ ...tsBase, bucket: 'hour', groupByService: true });
     expect(group.$group._id).toEqual({
-      t: { $dateTrunc: { date: '$start_time', unit: 'hour', binSize: 1 } },
+      t: { $dateTrunc: { date: '$time', unit: 'hour', binSize: 1 } },
       s: '$service_name',
     });
     expect(sort).toEqual({ $sort: { '_id.t': 1, '_id.s': 1 } });

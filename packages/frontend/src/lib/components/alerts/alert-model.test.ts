@@ -83,6 +83,27 @@ describe('summarizeRule', () => {
     expect(text).toBe('3x above 7-day rolling avg');
     expect(text).not.toContain('777');
   });
+
+  it('describes a span rule with its measure, threshold and window', () => {
+    const base = { alertType: 'span' as const, threshold: 0, timeWindow: 5, deviationMultiplier: null, baselineType: null };
+    expect(
+      summarizeRule({
+        ...base,
+        spanConfig: {
+          measure: 'errorRate',
+          filters: {},
+          groupBy: [],
+          condition: 'above',
+          threshold: 5,
+          window: '15m',
+          forEvaluations: 2,
+          severity: 'high',
+          minSpans: 10,
+        },
+      })
+    ).toBe('error rate above 5% for 15 minutes');
+    expect(summarizeRule({ ...base, spanConfig: null })).toBe('Span threshold');
+  });
 });
 
 describe('composeAlertQuery', () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -183,7 +184,7 @@
         Planned windows shown on the status page. Monitor alerts can be paused during a window.
       </p>
     </div>
-    <Button size="sm" onclick={openForm}>
+    <Button {@attach shortcutKey(PAGE_KEYS.create, 'New maintenance window')} size="sm" onclick={openForm}>
       <Plus class="mr-2 h-4 w-4" />
       Schedule maintenance
     </Button>

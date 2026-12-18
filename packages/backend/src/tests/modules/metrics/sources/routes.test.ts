@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   run: vi.fn(),
   resolveProjectScope: vi.fn(),
   getMetricSources: vi.fn(),
-  getMetricNames: vi.fn(),
+  metricNames: [] as string[],
   getServiceHealthStats: vi.fn(),
   getOperationStats: vi.fn(),
   querySpans: vi.fn(),
@@ -38,10 +38,11 @@ vi.mock('../../../../modules/metrics/query/service.js', () => ({
   resolveProjectScope: mocks.resolveProjectScope,
   metricQueryService: { run: mocks.run },
 }));
+vi.mock('../../../../modules/metrics/sources/snapshot.js', async () =>
+  (await import('./fake-snapshot.js')).fakeSnapshotModule((p) => mocks.getMetricSources(p), () => mocks.metricNames),
+);
 vi.mock('../../../../database/reservoir.js', () => ({
   reservoir: {
-    getMetricSources: mocks.getMetricSources,
-    getMetricNames: mocks.getMetricNames,
     getServiceHealthStats: mocks.getServiceHealthStats,
     getOperationStats: mocks.getOperationStats,
     querySpans: mocks.querySpans,
@@ -140,13 +141,7 @@ beforeEach(() => {
     limit: 100,
     offset: 0,
   }));
-  mocks.getMetricNames.mockResolvedValue({
-    names: [
-      { name: 'system.cpu.utilization', type: 'gauge' },
-      { name: 'system.cpu.utilization.total', type: 'gauge' },
-      { name: 'v8js.memory.heap.used', type: 'gauge' },
-    ],
-  });
+  mocks.metricNames = ['system.cpu.utilization', 'system.cpu.utilization.total', 'v8js.memory.heap.used'];
   mocks.create.mockResolvedValue({ id: 'dash-1', name: 'x' });
 });
 
@@ -183,12 +178,11 @@ describe('GET /sources', () => {
     expect(batch.hasTraces).toBe(true);
   });
 
-  it('excludes agent services via excludeMetricPrefixes and passes the project scope', async () => {
+  it('reads the sources once, in the project scope', async () => {
     const f = await app();
     await f.inject({ method: 'GET', url: `/sources${q()}` });
-    const serviceCalls = mocks.getMetricSources.mock.calls.filter((c) => c[0].key === 'service.name');
-    expect(serviceCalls.length).toBeGreaterThan(0);
-    for (const c of serviceCalls) expect(c[0].excludeMetricPrefixes).toEqual(['system.', 'hw.']);
+    // Hosts and services come from one snapshot (the stand-in asks once per kind).
+    expect(mocks.getMetricSources).toHaveBeenCalledTimes(2);
     expect(mocks.resolveProjectScope).toHaveBeenCalledWith(ORG, 'user-1', null);
     expect(mocks.getMetricSources.mock.calls[0][0].projectId).toEqual([P1]);
   });
@@ -269,7 +263,7 @@ describe('GET /sources', () => {
 });
 
 describe('GET /sources/index', () => {
-  it('lists hosts and services with metric counts from two reads, no signals', async () => {
+  it('lists hosts and services with metric counts from one read, no signals', async () => {
     const now = Date.now();
     mocks.getMetricSources.mockImplementation(async (p: any) =>
       p.key === 'host.name'
@@ -285,8 +279,6 @@ describe('GET /sources/index', () => {
     expect(body.hosts[0].live).toBe(false);
     expect(body.services).toEqual([expect.objectContaining({ name: 'api', metricCount: 3, live: true })]);
     expect(mocks.getMetricSources).toHaveBeenCalledTimes(2);
-    // services exclude the agents (host level metrics only)
-    expect(mocks.getMetricSources.mock.calls.find((c: any) => c[0].key === 'service.name')[0].excludeMetricPrefixes).toEqual(['system.', 'hw.']);
     expect(mocks.run).not.toHaveBeenCalled();
     expect(mocks.getServiceHealthStats).not.toHaveBeenCalled();
   });
@@ -373,8 +365,7 @@ describe('detail endpoints', () => {
       }
       return { series: [], interval: '15m', queries: [], warnings: [] };
     });
-    // The reservoir filters names by the host's resource attribute.
-    mocks.getMetricNames.mockResolvedValue({ names: [{ name: 'system.cpu.utilization.total', type: 'gauge' }] });
+    mocks.metricNames = ['system.cpu.utilization.total'];
     mocks.getMetricSources.mockResolvedValue({ sources: [source('web-1')] });
     const f = await app();
     const res = await f.inject({ method: 'GET', url: `/sources/host/web-1${q()}` });
@@ -394,7 +385,9 @@ describe('detail endpoints', () => {
     const infoQuery = mocks.run.mock.calls.map((c: any) => c[0]).find((x: any) => x.queries[0].metricName === 'hw.memory.size');
     expect(infoQuery.queries.map((x: any) => x.metricName)).toEqual(['hw.memory.size', 'system.uptime', 'system.cpu.logical.count']);
     expect(body.metricNames).toEqual(['system.cpu.utilization.total']);
-    expect(mocks.getMetricNames.mock.calls[0][0].filters).toEqual([{ scope: 'resource', key: 'host.name', op: 'eq', values: ['web-1'] }]);
+    // One read for the page, about that host.
+    expect(mocks.getMetricSources).toHaveBeenCalledTimes(2);
+    expect(mocks.getMetricSources.mock.calls[0][0].only).toEqual({ key: 'host.name', value: 'web-1' });
   });
 
   it('host detail 404 when unknown', async () => {

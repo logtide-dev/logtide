@@ -1,5 +1,5 @@
 // ============================================================================
-// Saved searches API client (logs explorer)
+// Saved searches API client (logs explorer and trace views)
 // ============================================================================
 
 import { getApiUrl } from '$lib/config';
@@ -8,14 +8,22 @@ import type {
   SavedSearch,
   SavedSearchState,
   SavedSearchVisibility,
+  SavedTraceView,
+  TraceViewState,
 } from '@logtide/shared';
 
-export type { SavedSearch, SavedSearchState, SavedSearchVisibility };
+export type { SavedSearch, SavedSearchState, SavedSearchVisibility, SavedTraceView, TraceViewState };
 
 export interface SavedSearchInput {
   name: string;
   visibility: SavedSearchVisibility;
   state: SavedSearchState;
+}
+
+export interface SavedTraceViewInput {
+  name: string;
+  visibility: SavedSearchVisibility;
+  state: TraceViewState;
 }
 
 class SavedSearchesAPI {
@@ -46,9 +54,42 @@ class SavedSearchesAPI {
   }
 
   async list(organizationId: string): Promise<SavedSearch[]> {
-    const params = new URLSearchParams({ organizationId });
+    const params = new URLSearchParams({ organizationId, kind: 'logs' });
     const result = await this.request<{ savedSearches: SavedSearch[] }>(`?${params.toString()}`);
     return result.savedSearches;
+  }
+
+  async listViews(organizationId: string): Promise<SavedTraceView[]> {
+    const params = new URLSearchParams({ organizationId, kind: 'traces' });
+    const result = await this.request<{ savedSearches: SavedTraceView[] }>(`?${params.toString()}`);
+    return result.savedSearches;
+  }
+
+  async createView(organizationId: string, input: SavedTraceViewInput): Promise<SavedTraceView> {
+    const result = await this.request<{ savedSearch: SavedTraceView }>('', {
+      method: 'POST',
+      body: JSON.stringify({
+        organizationId,
+        name: input.name,
+        visibility: input.visibility,
+        kind: 'traces',
+        state: input.state,
+      }),
+    });
+    return result.savedSearch;
+  }
+
+  async updateView(
+    id: string,
+    organizationId: string,
+    patch: Partial<SavedTraceViewInput>,
+  ): Promise<SavedTraceView> {
+    const params = new URLSearchParams({ organizationId });
+    const result = await this.request<{ savedSearch: SavedTraceView }>(
+      `/${encodeURIComponent(id)}?${params.toString()}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+    return result.savedSearch;
   }
 
   async create(organizationId: string, input: SavedSearchInput): Promise<SavedSearch> {

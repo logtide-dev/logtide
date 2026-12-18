@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -301,7 +302,7 @@
             Test pattern
           </Button>
           {#if canEdit}
-            <Button onclick={openCreateDialog} class="gap-2">
+            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} class="gap-2">
               <Plus class="w-4 h-4" />
               Add pattern
             </Button>
@@ -322,7 +323,7 @@
             No custom patterns yet.{canEdit ? ' Create one to extract your application-specific identifiers.' : ''}
           </p>
           {#if canEdit}
-            <Button onclick={openCreateDialog} variant="outline" class="gap-2">
+            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} variant="outline" class="gap-2">
               <Plus class="w-4 h-4" />
               Create your first pattern
             </Button>
@@ -592,7 +593,7 @@
         <Button type="button" variant="outline" onclick={() => editDialogOpen = false} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" disabled={saving}>
+        <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={saving}>
           {saving ? 'Saving...' : isCreating ? 'Create pattern' : 'Save changes'}
         </Button>
       </DialogFooter>

@@ -7,6 +7,10 @@ export const toastStore = {
   success: (message: string, duration?: number) => {
     toast.success(message, { duration });
   },
+  /** A success toast with one action button (a link to what was just created, say). */
+  successWithAction: (message: string, action: { label: string; onClick: () => void }, duration?: number) => {
+    toast.success(message, { duration, action: { label: action.label, onClick: action.onClick } });
+  },
   error: (message: string, duration?: number) => {
     toast.error(message, { duration });
   },

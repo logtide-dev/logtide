@@ -8,7 +8,7 @@
  */
 import { isTeamsWebhookTarget } from '@logtide/shared';
 import type { OutboundFormatter } from './types.js';
-import { describeEvent, rawJsonFallback, type EventView, type Tone } from './event-view.js';
+import { describeEvent, rawJsonFallback, withoutMarkdownLinks, type EventView, type Tone } from './event-view.js';
 
 const LIMIT = {
   title: 500,
@@ -117,12 +117,12 @@ function enforceBudget(parts: CardParts): Record<string, unknown> {
 
 function buildCard(view: EventView): Record<string, unknown> {
   return enforceBudget({
-    title: truncate(view.title, LIMIT.title),
+    title: truncate(withoutMarkdownLinks(view.title), LIMIT.title),
     color: textColor(view.tone),
-    description: view.description ? truncate(view.description, LIMIT.description) : undefined,
+    description: view.description ? truncate(withoutMarkdownLinks(view.description), LIMIT.description) : undefined,
     facts: view.fields.slice(0, LIMIT.facts).map((f) => ({
       title: truncate(f.name, LIMIT.factName),
-      value: truncate(f.value, LIMIT.factValue),
+      value: truncate(withoutMarkdownLinks(f.value), LIMIT.factValue),
     })),
     footer: view.orgName ? `LogTide - ${view.orgName}` : 'LogTide',
     link: view.link && view.link.length <= 2000 && isHttpUrl(view.link) ? view.link : undefined,

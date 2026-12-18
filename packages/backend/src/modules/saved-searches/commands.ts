@@ -1,6 +1,13 @@
-import type { SavedSearch, SavedSearchState, SavedSearchVisibility } from '@logtide/shared';
+import type {
+  SavedSearch,
+  SavedSearchKind,
+  SavedSearchState,
+  SavedSearchVisibility,
+  TraceViewState,
+} from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
+import { parseAttrFilters } from '../traces/attr-filters.js';
 import { buildLogFilter, LogQueryError } from '../query/build-log-filter.js';
 import { savedSearchesService } from './service.js';
 
@@ -28,17 +35,39 @@ export async function assertSavedSearchState(organizationId: string, state: Save
   }
 }
 
+/** A trace view's `attr` parses like the `attr` param of the trace list. */
+export function assertTraceViewState(state: TraceViewState): void {
+  const attr = parseAttrFilters(state.attr);
+  if (!attr.ok) throw new SavedSearchStateError(attr.error, attr.position);
+}
+
+/** The kind specific state check; the state shape itself is validated by the caller. */
+export async function assertSavedStateForKind(
+  kind: SavedSearchKind,
+  organizationId: string,
+  state: SavedSearchState | TraceViewState,
+): Promise<void> {
+  if (kind === 'traces') {
+    assertTraceViewState(state as TraceViewState);
+    return;
+  }
+  await assertSavedSearchState(organizationId, state as SavedSearchState);
+}
+
 export interface CreateSavedSearchCommandInput {
   organizationId: string;
   userId: string;
   name: string;
   visibility: SavedSearchVisibility;
-  state: SavedSearchState;
+  /** Defaults to logs. */
+  kind?: SavedSearchKind;
+  state: SavedSearchState | TraceViewState;
 }
 
 /** State check, then the `saved_searches.max_per_org` limit under its lock, then the insert. */
 export async function createSavedSearchChecked(input: CreateSavedSearchCommandInput): Promise<SavedSearch> {
-  await assertSavedSearchState(input.organizationId, input.state);
+  const kind = input.kind ?? 'logs';
+  await assertSavedStateForKind(kind, input.organizationId, input.state);
 
   const orgId = input.organizationId;
   return withLimitLock(orgId, 'saved_searches.max_per_org', async () => {
@@ -52,6 +81,7 @@ export async function createSavedSearchChecked(input: CreateSavedSearchCommandIn
       userId: input.userId,
       name: input.name,
       visibility: input.visibility,
+      kind,
       state: input.state,
     });
   });

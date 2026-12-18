@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy } from 'svelte';
   import { authStore } from '$lib/stores/auth';
   import { toastStore } from '$lib/stores/toast';
@@ -73,7 +74,7 @@
         <Label for="email">Email</Label>
         <Input id="email" type="email" placeholder="your@email.com" bind:value={email} disabled={saving} required />
       </div>
-      <Button type="submit" disabled={saving} class="gap-2">
+      <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={saving} class="gap-2">
         <Save class="w-4 h-4" aria-hidden="true" />
         {saving ? 'Saving...' : 'Save changes'}
       </Button>

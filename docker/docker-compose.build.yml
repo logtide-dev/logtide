@@ -40,7 +40,7 @@ x-backend-env: &backend-env
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
-  # Hosting seams: empty = inert (see docs/cloud-seams.md)
+  # Hosting seams: empty = inert (see https://logtide.dev/docs/hosting/)
   CAPABILITY_DEFAULTS_JSON: ${CAPABILITY_DEFAULTS_JSON:-}
   LOGTIDE_ADMIN_SERVICE_TOKEN: ${LOGTIDE_ADMIN_SERVICE_TOKEN:-}
   LOGTIDE_UPGRADE_URL: ${LOGTIDE_UPGRADE_URL:-}
@@ -60,9 +60,13 @@ x-backend-env: &backend-env
   LOGTIDE_TERMS_VERSION: ${LOGTIDE_TERMS_VERSION:-}
   RESERVED_ORGANIZATION_SLUGS: ${RESERVED_ORGANIZATION_SLUGS:-}
   ANALYTICS_TIMEOUT_MS: ${ANALYTICS_TIMEOUT_MS:-}
+  SPAN_ALERT_CONCURRENCY: ${SPAN_ALERT_CONCURRENCY:-3}
   CLICKHOUSE_INSERT_FLUSH_MS: ${CLICKHOUSE_INSERT_FLUSH_MS:-}
   CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS: ${CLICKHOUSE_TRACE_SUMMARY_FLUSH_MS:-}
   CLICKHOUSE_DAILY_PARTITIONS: ${CLICKHOUSE_DAILY_PARTITIONS:-}
+  CLICKHOUSE_TRACES_BY_HOUR: ${CLICKHOUSE_TRACES_BY_HOUR:-}
+  SPAN_TOTALS: ${SPAN_TOTALS:-}
+  CLICKHOUSE_SPAN_TOTALS: ${CLICKHOUSE_SPAN_TOTALS:-}
   STORAGE_ENGINE: ${STORAGE_ENGINE:-timescale}
   CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
   CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
@@ -76,7 +80,8 @@ x-backend-env: &backend-env
   MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
   MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
 
-# Shared timezone data configuration
+# Time zone of the LogTide containers (TZ in .env). The databases stay on
+# UTC: ClickHouse refuses an empty TZ and returns times in its own zone.
 x-tz-conf: &tz-conf
   TZ: ${TZ:-}
 
@@ -88,7 +93,6 @@ services:
     shm_size: 1gb
     container_name: logtide-postgres
     environment:
-      <<: *tz-conf
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -139,7 +143,6 @@ services:
     # The password reaches redis through the environment, never through shell
     # word splitting, so any characters work
     environment:
-      <<: *tz-conf
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
     ports:
@@ -229,7 +232,6 @@ services:
     profiles:
       - clickhouse
     environment:
-      <<: *tz-conf
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-logtide}
       CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
@@ -256,7 +258,6 @@ services:
     profiles:
       - mongodb
     environment:
-      <<: *tz-conf
       MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-logtide}
     ports:
       - "${MONGODB_PORT:-27017}:27017"

@@ -11,12 +11,15 @@
     getLegendStyle,
   } from '$lib/utils/echarts-theme';
   import type { TraceVolumeConfig } from '@logtide/shared';
+  import { formatCount } from '$lib/components/traces/estimated';
+  import EstimatedHint from '$lib/components/traces/EstimatedHint.svelte';
 
   interface TraceVolumePanelData {
     series: Array<{ time: string; total: number; errors: number }>;
     serviceName: string | null;
     timeRange: string;
     bucket: 'hour' | 'day';
+    estimated?: boolean;
   }
 
   interface Props {
@@ -67,7 +70,12 @@
     }
 
     return {
-      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, ...tooltipStyle },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'cross' },
+        valueFormatter: (v) => formatCount(Number(v), typedData?.estimated),
+        ...tooltipStyle,
+      },
       legend: { bottom: 0, ...legendStyle },
       grid: { left: '3%', right: '4%', top: 8, bottom: 32, containLabel: true },
       xAxis: {
@@ -80,6 +88,7 @@
         type: 'value',
         minInterval: 1,
         ...axisStyle,
+        axisLabel: { ...axisStyle.axisLabel, formatter: (v: number) => formatCount(v) },
       },
       series: chartSeries,
     };
@@ -116,6 +125,9 @@
   });
 </script>
 
-<div class="w-full h-full p-3">
-  <div bind:this={chartContainer} class="w-full h-full"></div>
+<div class="flex h-full w-full flex-col p-3">
+  <div bind:this={chartContainer} class="min-h-0 w-full flex-1"></div>
+  {#if typedData?.estimated === true}
+    <div class="shrink-0 pt-1"><EstimatedHint /></div>
+  {/if}
 </div>

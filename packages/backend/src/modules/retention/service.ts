@@ -1,9 +1,11 @@
 import { db } from '../../database/connection.js';
+import { writeCompressed } from '../../database/compressed-writes.js';
 import { sql } from 'kysely';
 import { reservoir } from '../../database/reservoir.js';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { hub } from '@logtide/core';
 import { auditLogService } from '../audit-log/index.js';
+import { pruneMetricSources } from '../metrics/sources/registry.js';
 
 // ============================================================================
 // Types
@@ -89,6 +91,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['name', 'retention_days'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!currentOrg) {
@@ -130,6 +133,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id', 'name', 'retention_days'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!org) {
@@ -258,6 +262,15 @@ export class RetentionService {
    * Note: On ClickHouse, mutations are async so `result.deleted` returns 0
    * immediately. The actual deletion happens in the background.
    */
+  /**
+   * Logs dated before 1970 (a zero time from a client, year 1) in one delete
+   * with no lower bound: the batches below start at the oldest log found from
+   * 1970 on, and ClickHouse cannot read before 1970 at all.
+   */
+  private async deleteLogsBefore1970(projectIds: string[]): Promise<number> {
+    return (await reservoir.deleteByTimeRange({ projectId: projectIds, to: new Date(0) })).deleted;
+  }
+
   private async batchDeleteLogs(projectIds: string[], cutoffDate: Date, rangeStart: Date): Promise<number> {
     let totalDeleted = 0;
     const windowMs = RetentionService.BATCH_WINDOW_MS;
@@ -279,16 +292,26 @@ export class RetentionService {
     return totalDeleted;
   }
 
-  /** Delete the spans, trace summaries and metrics of these projects older than cutoffDate. */
-  private async deleteSignalsBefore(projectIds: string[], cutoffDate: Date, retentionDays: number): Promise<void> {
-    const range = { projectId: projectIds, from: new Date(0), to: cutoffDate };
+  /**
+   * Delete the spans, trace summaries and metrics of these projects older than
+   * cutoffDate. One failure does not hold back the others: the signals that
+   * failed are returned, for the result of the run.
+   */
+  private async deleteSignalsBefore(projectIds: string[], cutoffDate: Date, retentionDays: number): Promise<string | undefined> {
+    const failed: string[] = [];
+    // No lower bound: rows before 1970 (year 1 from a zero time) expire too.
+    const range = { projectId: projectIds, to: cutoffDate };
     for (const [signal, run] of [
       ['spans', () => reservoir.deleteSpansByTimeRange(range)],
       ['metrics', () => reservoir.deleteMetricsByTimeRange(range)],
+      ['metric sources', () => pruneMetricSources(projectIds, cutoffDate)],
     ] as const) {
       try {
         await run();
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        failed.push(`${signal}: ${message}`);
+        console.error(`[Retention] Failed ${signal} retention for the ${retentionDays}d group, the next run tries again:`, message);
         /* v8 ignore next 7 -- telemetry, disabled in tests */
         if (isInternalLoggingEnabled()) {
           hub.captureLog('error', `Failed ${signal} retention for ${retentionDays}d group`, {
@@ -298,6 +321,7 @@ export class RetentionService {
         }
       }
     }
+    return failed.length > 0 ? failed.join('; ') : undefined;
   }
 
   /**
@@ -331,7 +355,8 @@ export class RetentionService {
       }
 
       const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
-      await this.deleteSignalsBefore(projectIds, cutoffDate, retentionDays);
+      const signalsError = await this.deleteSignalsBefore(projectIds, cutoffDate, retentionDays);
+      const early = await this.deleteLogsBefore1970(projectIds);
 
       // Find oldest log to know where to start the batch window (reservoir: works with any engine)
       const oldestResult = await reservoir.query({
@@ -342,9 +367,9 @@ export class RetentionService {
         sortOrder: 'asc',
       });
 
-      let totalDeleted = 0;
+      let totalDeleted = early;
       if (oldestResult.logs.length > 0) {
-        totalDeleted = await this.batchDeleteLogs(projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
+        totalDeleted += await this.batchDeleteLogs(projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
       }
       const executionTimeMs = Date.now() - startTime;
 
@@ -365,6 +390,7 @@ export class RetentionService {
         retentionDays,
         logsDeleted: totalDeleted,
         executionTimeMs,
+        ...(signalsError ? { error: signalsError } : {}),
       };
     } catch (error) {
       const executionTimeMs = Date.now() - startTime;
@@ -407,6 +433,7 @@ export class RetentionService {
     const organizations = await db
       .selectFrom('organizations')
       .select(['id', 'name', 'retention_days'])
+      .where('deleted_at', 'is', null)
       .execute();
 
     const orgProjects = await db
@@ -443,9 +470,13 @@ export class RetentionService {
     // where the engine has them: TimescaleDB chunks, ClickHouse partitions.
     // Before 1.6.3 this ran on TimescaleDB only, so ClickHouse and MongoDB kept
     // max-retention data (and every span and metric) forever.
+    let maxRetentionError: string | undefined;
     try {
       await reservoir.dropOlderThan(maxCutoff);
+      await pruneMetricSources(null, maxCutoff);
     } catch (err) {
+      maxRetentionError = err instanceof Error ? err.message : String(err);
+      console.error('[Retention] Max retention drop failed, the next run tries again:', maxRetentionError);
       /* v8 ignore next 4 -- telemetry, disabled in tests */
       if (logging) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -486,13 +517,19 @@ export class RetentionService {
       }
 
       const groupStart = Date.now();
+      let failuresCounted = false;
       const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
       try {
         // Spans (with their trace summaries) and metrics follow the org
         // retention too; before 1.6.3 only logs did. A failure here is logged
         // and retried next run without holding back the log deletes.
-        await this.deleteSignalsBefore(group.projectIds, cutoffDate, retentionDays);
+        const signalsError = await this.deleteSignalsBefore(group.projectIds, cutoffDate, retentionDays);
+        const outcome = signalsError ? { error: signalsError } : {};
+        if (signalsError) failedCount += group.orgs.length;
+        failuresCounted = signalsError !== undefined;
+        const early = await this.deleteLogsBefore1970(group.projectIds);
+        totalDeleted += early;
 
         // Find oldest log in this group to know where to start batching (reservoir: works with any engine)
         const oldestResult = await reservoir.query({
@@ -510,16 +547,17 @@ export class RetentionService {
               organizationId: org.id,
               organizationName: org.name,
               retentionDays,
-              logsDeleted: 0,
+              logsDeleted: early,
               executionTimeMs: Date.now() - groupStart,
+              ...outcome,
             });
           }
           continue;
         }
 
-        const deleted = await this.batchDeleteLogs(group.projectIds, cutoffDate, new Date(oldestResult.logs[0].time));
+        const deleted = early + (await this.batchDeleteLogs(group.projectIds, cutoffDate, new Date(oldestResult.logs[0].time)));
         const groupTime = Date.now() - groupStart;
-        totalDeleted += deleted;
+        totalDeleted += deleted - early;
 
         /* v8 ignore next 7 -- telemetry, disabled in tests */
         if (deleted > 0 && logging) {
@@ -539,12 +577,13 @@ export class RetentionService {
             retentionDays,
             logsDeleted: deleted, // group total (not per-org, but accurate for billing/reporting)
             executionTimeMs: groupTime,
+            ...outcome,
           });
         }
       } catch (error) {
         const groupTime = Date.now() - groupStart;
         const errorMessage = error instanceof Error ? error.message : String(error);
-        failedCount += group.orgs.length;
+        if (!failuresCounted) failedCount += group.orgs.length;
 
         /* v8 ignore next 6 -- telemetry, disabled in tests */
         if (logging) {
@@ -577,7 +616,9 @@ export class RetentionService {
           retentionDays: org.retention_days,
           logsDeleted: 0,
           executionTimeMs: 0,
+          ...(maxRetentionError ? { error: maxRetentionError } : {}),
         });
+        if (maxRetentionError) failedCount++;
       }
     }
 
@@ -636,6 +677,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id'])
       .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
 
     if (!org) throw new Error('Organization not found');
@@ -659,6 +701,7 @@ export class RetentionService {
       .selectFrom('organizations')
       .select(['id', 'audit_retention_days'])
       .where('audit_retention_days', 'is not', null)
+      .where('deleted_at', 'is', null)
       .execute();
 
     const results: AuditRetentionSummary['results'] = [];
@@ -666,15 +709,20 @@ export class RetentionService {
 
     for (const org of orgs) {
       try {
-        const res = await sql<{ count: string }>`
-          WITH deleted AS (
-            DELETE FROM audit_log
-            WHERE organization_id = ${org.id}
-              AND time < NOW() - make_interval(days => ${org.audit_retention_days})
-            RETURNING 1
-          ) SELECT COUNT(*)::text AS count FROM deleted
-        `.execute(db);
-        const deleted = Number(res.rows[0]?.count ?? 0);
+        // audit_log chunks older than 30 days are compressed. With the cutoff
+        // as a value and no RETURNING, TimescaleDB drops whole compressed
+        // batches instead of decompressing them (a backlog of more than
+        // 100,000 entries would go over its decompression limit), and still
+        // counts their rows.
+        const deleted = await writeCompressed(db, async (trx) => {
+          const { rows } = await sql<{ cutoff: Date }>`
+            SELECT NOW() - make_interval(days => ${org.audit_retention_days}) AS cutoff
+          `.execute(trx);
+          const res = await sql`
+            DELETE FROM audit_log WHERE organization_id = ${org.id} AND time < ${rows[0].cutoff}
+          `.execute(trx);
+          return Number(res.numAffectedRows ?? 0);
+        });
         total += deleted;
         results.push({ organizationId: org.id, entriesDeleted: deleted });
       } catch (err) {

@@ -1,11 +1,13 @@
 // Operation stats conformance (plan D6, Wave D ruling C1): entry spans
 // (default kinds SERVER and CONSUMER; root spans when no span of those kinds
 // is in scope and `kinds` was omitted, whatever other kinds are present),
-// grouped by service and operation, `percentile_cont` percentiles within the
+// grouped by service and operation (`kinds: 'all'` selects every span of the
+// scope, kindless ones included, with no fallback), `percentile_cont` percentiles within the
 // tolerances below, ordered by count desc, service, operation.
 
 import { describe, expect, it } from 'vitest';
-import type { OperationStat, OperationStatsParams } from '../../core/types.js';
+import { SPAN_KINDS } from '@logtide/shared';
+import type { OperationStat, OperationStatsParams, SpanRecord } from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
 import { expectBetween, expectMs } from '../harness.js';
 import { minutes, PROJECT_A, PROJECT_B, WINDOW } from '../corpus.js';
@@ -95,6 +97,69 @@ export function describeOperationStatsConformance(ctx: ConformanceContext): void
       expect([rows[0].count, rows[0].errorCount]).toEqual([1, 0]);
       expectMs(rows[0].avgMs, 45, 0.01, 'job loop avgMs');
       expectOrderedPercentiles(rows);
+    });
+
+    it('O09 operationExact matches the whole operation name, not a prefix or a pattern', async () => {
+      const rows = await stats(ctx, { service: 'api', operationExact: 'GET /users' });
+      expect(names(rows)).toEqual(['api/GET /users']);
+      expect(rows[0].count).toBe(100);
+      expect(await stats(ctx, { operationExact: 'GET /user' })).toEqual([]);
+      expect(await stats(ctx, { operationExact: 'GET /user%' })).toEqual([]);
+      expect(await stats(ctx, { operationExact: 'GET' })).toEqual([]);
+    });
+
+    it('O10 operationExact finds a CLIENT operation when kinds covers every kind', async () => {
+      expect(await stats(ctx, { service: 'api', operationExact: 'SELECT orders' })).toEqual([]);
+      const rows = await stats(ctx, { service: 'api', operationExact: 'SELECT orders', kinds: ['CLIENT'] });
+      expect(names(rows)).toEqual(['api/SELECT orders']);
+      expect(rows[0].count).toBe(10);
+      const all = await stats(ctx, { service: 'api', operationExact: 'SELECT orders', kinds: [...SPAN_KINDS] });
+      expect(names(all)).toEqual(['api/SELECT orders']);
+      expect(all[0].count).toBe(10);
+    });
+
+    it('O11 operationExact keeps the entry selection of the scope, so a missing operation does not fall back to root spans', async () => {
+      // worker has entry spans (CONSUMER) and an INTERNAL root "job loop": the root must stay hidden.
+      expect(await stats(ctx, { service: 'worker', operationExact: 'job loop' })).toEqual([]);
+      // frontend has no entry spans, so its roots answer, filtered by operation.
+      expect(names(await stats(ctx, { service: 'frontend', operationExact: 'page load' }))).toEqual(['frontend/page load']);
+      expect(await stats(ctx, { service: 'frontend', operationExact: 'render' })).toEqual([]);
+    });
+
+    it('O12 operationExact is scoped to the project', async () => {
+      const rows = await stats(ctx, { projectId: PROJECT_B, operationExact: 'GET /users' });
+      expect(rows.map((r) => r.count)).toEqual([1]);
+    });
+
+    it('O13 kinds "all" selects every span of the scope, spans without a kind included', async () => {
+      // Own project: a SERVER root, a child without a kind (senders that omit it) and a CLIENT child.
+      const p = '00000000-0000-4000-8000-0000000e0013';
+      const base = Date.UTC(2026, 0, 9, 9, 0, 0);
+      const span = (spanId: string, operationName: string, durationMs: number, extra: Partial<SpanRecord> = {}): SpanRecord => ({
+        time: new Date(base), spanId, traceId: 'o13', projectId: p, serviceName: 'api', operationName,
+        startTime: new Date(base), endTime: new Date(base + durationMs), durationMs, statusCode: 'OK', ...extra,
+      });
+      const result = await ctx.subject().ingestSpans([
+        span('o13-root', 'GET /a', 40, { kind: 'SERVER' }),
+        span('o13-cache', 'cache get', 4, { parentSpanId: 'o13-root', statusCode: 'ERROR' }),
+        span('o13-db', 'SELECT x', 20, { parentSpanId: 'o13-root', kind: 'CLIENT' }),
+      ]);
+      expect(result.failed).toBe(0);
+      const window = { projectId: p, from: new Date(base - 1000), to: new Date(base + 1000) };
+
+      const all = await stats(ctx, { ...window, kinds: 'all' });
+      expect(names(all).sort()).toEqual(['api/GET /a', 'api/SELECT x', 'api/cache get']);
+      const cache = row(all, 'api/cache get');
+      expect([cache.count, cache.errorCount]).toEqual([1, 1]);
+      expectMs(cache.avgMs, 4, 0.01, 'cache get avgMs');
+
+      // Every named kind still leaves the kindless span out; the default keeps the entry spans.
+      expect(names(await stats(ctx, { ...window, kinds: [...SPAN_KINDS] })).sort()).toEqual(['api/GET /a', 'api/SELECT x']);
+      expect(names(await stats(ctx, window))).toEqual(['api/GET /a']);
+
+      // With an exact operation, and no fallback to root spans when nothing matches.
+      expect(names(await stats(ctx, { ...window, kinds: 'all', operationExact: 'cache get' }))).toEqual(['api/cache get']);
+      expect(await stats(ctx, { ...window, kinds: 'all', operationExact: 'missing' })).toEqual([]);
     });
   });
 }

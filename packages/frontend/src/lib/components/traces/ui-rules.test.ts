@@ -15,6 +15,7 @@ const sources = {
       '/src/lib/utils/trace-links.ts',
       '/src/lib/utils/span-events.ts',
       '/src/lib/utils/trace-resolve.ts',
+      '/src/lib/utils/trace-analysis.ts',
       '/src/lib/utils/latest.ts',
     ],
     { query: '?raw', import: 'default', eager: true }
@@ -112,14 +113,23 @@ describe('traces ui rules', () => {
   });
 });
 
-describe('operations card layout', () => {
-  it('lets the grid cards shrink so the table scrolls inside its card', () => {
-    const file = Object.keys(sources).find((f) => f.endsWith('/TracesExplorer.svelte'));
-    expect(file).toBeTruthy();
-    const src = sources[file as string];
-    const grid = src.slice(src.indexOf('lg:grid-cols-2'));
-    const cards = grid.match(/<Card[ >][^\n]*/g)!.slice(0, 2);
-    expect(cards[0]).toContain('min-w-0');
-    expect(cards[1]).toContain('min-w-0');
+describe('list layout', () => {
+  const source = (suffix: string) => {
+    const file = Object.keys(sources).find((f) => f.endsWith(suffix));
+    expect(file, suffix).toBeTruthy();
+    return sources[file as string];
+  };
+
+  it('follows the log search page: rail width and chart height', () => {
+    expect(source('/TracesExplorer.svelte')).toContain('lg:grid-cols-[16rem_minmax(0,1fr)]');
+    expect(source('/TraceVolumeChart.svelte')).toContain('h-20');
+    expect(source('/TraceVolumeChart.svelte')).toContain('md:h-24');
+  });
+
+  it('lays the page out as the rail beside the main column, with the charts strip above the table', () => {
+    const page = source('/TracesExplorer.svelte');
+    expect(page.indexOf('<TraceChartsStrip')).toBeGreaterThan(-1);
+    expect(page.indexOf('<TraceChartsStrip')).toBeLessThan(page.indexOf('<TraceTable'));
+    expect(page.indexOf('{@render rail()}')).toBeLessThan(page.indexOf('<TraceTable'));
   });
 });

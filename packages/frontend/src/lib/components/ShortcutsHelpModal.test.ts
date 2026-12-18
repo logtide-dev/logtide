@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -41,14 +41,22 @@ describe('ShortcutsHelpModal', () => {
     expect(screen.getByText('Refresh results')).toBeInTheDocument();
   });
 
-  it('uses sentence case category headings and title', async () => {
+  it('puts the keys of this page first', async () => {
     render(ShortcutsHelpModal);
     shortcutsStore.openHelpModal();
-    await screen.findByRole('dialog');
-    expect(screen.getByText('Navigation')).toBeInTheDocument();
-    expect(screen.getByText('Actions')).toBeInTheDocument();
-    expect(screen.getByText('Search and filters')).toBeInTheDocument();
-    expect(screen.getByText('Time ranges')).toBeInTheDocument();
-    expect(screen.getByText('Keyboard shortcuts')).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    const titles = Array.from(dialog.querySelectorAll('h3')).map((h) => h.textContent);
+    expect(titles).toEqual(['On this page', 'Everywhere', 'Go to']);
+    expect(screen.getByRole('region', { name: 'On this page' })).toHaveTextContent('Last hour');
+  });
+
+  it('turns the plain keys off and on', async () => {
+    render(ShortcutsHelpModal);
+    shortcutsStore.openHelpModal();
+    const toggle = await screen.findByRole('switch');
+    expect(toggle).toBeChecked();
+    await fireEvent.click(toggle);
+    expect(get(shortcutsStore).singleKeys).toBe(false);
+    shortcutsStore.setSingleKeys(true);
   });
 });

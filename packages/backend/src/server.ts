@@ -30,7 +30,7 @@ import { incidentsRoutes } from './modules/incidents/routes.js';
 import { adminRoutes } from './modules/admin/index.js';
 import { publicAuthRoutes, authenticatedAuthRoutes, adminAuthRoutes } from './modules/auth/external-routes.js';
 import { otlpRoutes, otlpTraceRoutes, otlpMetricRoutes } from './modules/otlp/index.js';
-import { tracesRoutes } from './modules/traces/index.js';
+import { tracesRoutes, spanRoutes } from './modules/traces/index.js';
 import { metricsRoutes } from './modules/metrics/index.js';
 import { onboardingRoutes } from './modules/onboarding/index.js';
 import { exceptionsRoutes } from './modules/exceptions/index.js';
@@ -65,6 +65,7 @@ import { digestsRoutes } from './modules/digests/routes.js';
 import { digestsPublicRoutes } from './modules/digests/public-routes.js';
 import { webhookDeliveriesRoutes } from './modules/webhooks/routes.js';
 import internalLoggingPlugin from './plugins/internal-logging-plugin.js';
+import compressionPlugin from './plugins/compression.js';
 import { initializeInternalLogging, shutdownInternalLogging } from './utils/internal-logger.js';
 import websocketPlugin from './plugins/websocket.js';
 import websocketRoutes from './modules/query/websocket.js';
@@ -72,6 +73,11 @@ import streamTicketRoutes from './modules/streaming/stream-ticket-routes.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { validateStorageConfig } from './database/storage-config.js';
 import { shutdownReservoir } from './database/reservoir.js';
+import { startMetricSources, stopMetricSources } from './modules/metrics/sources/registry.js';
+import { backfillMetricSources } from './modules/metrics/sources/backfill.js';
+
+/** Holes the backends fill in themselves: a restart, not a downgrade of days. */
+const SHORT_HOLE_MS = 2 * 60 * 60 * 1000;
 import { readFileSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'url';
@@ -196,6 +202,7 @@ export async function build(opts: BuildOptions = {}) {
   }
 
   await fastify.register(internalLoggingPlugin);
+  await fastify.register(compressionPlugin);
 
   fastify.get('/health', async () => {
     return {
@@ -274,6 +281,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(otlpTraceRoutes, { prefix: '/api' });
   await fastify.register(otlpMetricRoutes, { prefix: '/api' });
   await fastify.register(tracesRoutes);
+  await fastify.register(spanRoutes);
   await fastify.register(metricsRoutes, { prefix: '/api/v1/metrics' });
   await fastify.register(sessionsRoutes, { prefix: '/api/v1/sessions' });
   await fastify.register(webVitalsRoutes, { prefix: '/api/v1/web-vitals' });
@@ -342,11 +350,24 @@ async function start() {
     await notificationManager.shutdown();
     await shutdownInternalLogging();
     await Promise.all([app.close(), shutdownReservoir()]);
+    // After the last request: what they stored is written too.
+    await stopMetricSources();
     process.exit(0);
   };
 
   process.on('SIGINT', () => shutdown());
   process.on('SIGTERM', () => shutdown());
+
+  // Marks what a backend that stopped may not have written, before taking metrics.
+  await startMetricSources();
+  // Short holes (a restart) are filled in by the backends too, so a setup
+  // without a worker does not keep the pages on the slower reads.
+  const fillShortHoles = setInterval(() => {
+    backfillMetricSources(Date.now(), { holesUpToMs: SHORT_HOLE_MS }).catch((error) => {
+      console.error('[Metrics] filling a metric sources hole failed, trying again in a minute:', error);
+    });
+  }, 60_000);
+  fillShortHoles.unref();
 
   try {
     await app.listen({ port: PORT, host: HOST });

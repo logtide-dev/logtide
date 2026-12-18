@@ -252,6 +252,47 @@ describe('AlertHistoryTable', () => {
     expect(links).toContain('/dashboard/alerts?edit=r1');
   });
 
+  it('span rows are labelled Span, show the value in its unit and link to Analyze', () => {
+    mount({
+      alerts: [
+        hist({
+          alertType: 'span',
+          ruleName: 'Slow api',
+          logCount: 0,
+          metricMetadata: {
+            query_id: 'p95Ms',
+            source: 'p95 duration',
+            condition: 'above',
+            threshold: 500,
+            value: 1234,
+            unit: 'ms',
+            window: '5m',
+            for_evaluations: 2,
+            labels: { service: 'api' },
+            group_key: '["api"]',
+            span: {
+              measure: 'p95Ms',
+              stored: 40,
+              estimated: false,
+              groups_capped: false,
+              window_from: '2026-12-16T09:55:00.000Z',
+              window_to: '2026-12-16T10:00:00.000Z',
+              analyze_query: 'tab=analyze&project=p1&service=api',
+            },
+          },
+        }),
+      ],
+      rules: [rule({ alertType: 'span' })],
+    });
+    expect(screen.getByText('Span')).toBeInTheDocument();
+    expect(screen.getByText('Slow api (service=api)')).toBeInTheDocument();
+    expect(screen.getByTestId('metric-value')).toHaveTextContent('1,234 ms (above 500 ms)');
+    const links = hrefs();
+    expect(links).toContain('/dashboard/traces?tab=analyze&project=p1&service=api');
+    expect(links).toContain('/dashboard/alerts?edit=r1');
+    expect(links.some((h) => h.startsWith('/dashboard/logs'))).toBe(false);
+  });
+
   it('the explorer link of a metric row carries the rule projects as the scope', () => {
     const metricConfig = {
       query: {
@@ -274,5 +315,65 @@ describe('AlertHistoryTable', () => {
     });
     const explore = hrefs().find((h) => h.startsWith('/dashboard/metrics/explore?'))!;
     expect(new URL(explore, 'http://x').searchParams.get('project')).toBe('p1,p2');
+  });
+});
+
+describe('AlertHistoryTable span rows, estimates and caps (FW05)', () => {
+  function spanRow(measure: string, value: number, span: Record<string, unknown> = {}, threshold = 100) {
+    return hist({
+      id: `h-${measure}-${value}`,
+      alertType: 'span',
+      ruleName: 'Traffic',
+      logCount: 0,
+      metricMetadata: {
+        query_id: measure,
+        source: measure,
+        condition: 'above',
+        threshold,
+        value,
+        unit: 'spans',
+        window: '5m',
+        for_evaluations: 1,
+        labels: {},
+        group_key: '[]',
+        span: {
+          measure,
+          stored: 7,
+          estimated: false,
+          groups_capped: false,
+          window_from: '2026-12-16T09:55:00.000Z',
+          window_to: '2026-12-16T10:00:00.000Z',
+          analyze_query: 'tab=analyze',
+          ...span,
+        },
+      },
+    } as never);
+  }
+
+  it('marks and rounds an estimated count and says why', () => {
+    mount({ alerts: [spanRow('count', 233.33333333333334, { estimated: true })], rules: [rule({ alertType: 'span' })] });
+    const value = screen.getByTestId('metric-value');
+    expect(value).toHaveTextContent('~233 spans (above 100 spans)');
+    expect(value.textContent).not.toContain('233.3');
+    expect(screen.getByTestId('estimated-hint')).toHaveTextContent('7 spans are stored');
+  });
+
+  it('does not mark percentiles or exact values', () => {
+    mount({
+      alerts: [spanRow('p95Ms', 1234, { estimated: true }), spanRow('count', 120, { estimated: false })],
+      rules: [rule({ alertType: 'span' })],
+    });
+    for (const el of screen.getAllByTestId('metric-value')) expect(el.textContent).not.toContain('~');
+    expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+
+  it('says when more groups existed than the rule tracks', () => {
+    mount({ alerts: [spanRow('count', 120, { groups_capped: true })], rules: [rule({ alertType: 'span' })] });
+    expect(screen.getByTestId('groups-capped')).toHaveTextContent(/more groups/i);
+  });
+
+  it('shows no cap note without the flag', () => {
+    mount({ alerts: [spanRow('count', 120)], rules: [rule({ alertType: 'span' })] });
+    expect(screen.queryByTestId('groups-capped')).toBeNull();
   });
 });

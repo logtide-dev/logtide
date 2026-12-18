@@ -205,6 +205,34 @@ describe('Tenant isolation - log explorer API', () => {
       expect(withA.body.error).toBe('Some projects do not belong to this organization');
     });
 
+    it('org B user cannot see, patch or delete an org A trace view', async () => {
+      const created = await request(app.server)
+        .post('/api/v1/saved-searches')
+        .set('Authorization', `Bearer ${aToken}`)
+        .send({ organizationId: t.orgA.id, name: 'A view', visibility: 'organization', kind: 'traces', state: { services: ['api'] } });
+      expect(created.status).toBe(201);
+      const id = created.body.savedSearch.id as string;
+
+      const list = await request(app.server)
+        .get('/api/v1/saved-searches')
+        .query({ organizationId: t.orgB.id, kind: 'traces' })
+        .set('Authorization', `Bearer ${bToken}`);
+      expect(list.status).toBe(200);
+      expect(list.body.savedSearches).toEqual([]);
+
+      const patch = await request(app.server)
+        .patch(`/api/v1/saved-searches/${id}`)
+        .query({ organizationId: t.orgB.id })
+        .set('Authorization', `Bearer ${bToken}`)
+        .send({ state: { services: ['taken'] } });
+      expect(patch.status).toBe(404);
+      const del = await request(app.server)
+        .delete(`/api/v1/saved-searches/${id}`)
+        .query({ organizationId: t.orgB.id })
+        .set('Authorization', `Bearer ${bToken}`);
+      expect(del.status).toBe(404);
+    });
+
     it("saved search list never returns another org's rows", async () => {
       await createSearch(aToken, t.orgA.id, 'A shared');
       await createSearch(aToken, t.orgA.id, 'A private', 'private');

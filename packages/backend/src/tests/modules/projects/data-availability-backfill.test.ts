@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { sql } from 'kysely';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { db } from '../../../database/index.js';
 import { createTestContext, createTestProject } from '../../helpers/factories.js';
 
@@ -112,6 +113,21 @@ describe('runDataAvailabilityBackfill', () => {
 
     expect(reservoir.query).not.toHaveBeenCalled();
     expect(await readSafetyFlag()).toBe(true);
+  });
+
+  it('takes a traces probe stopped by the time limit as data', async () => {
+    const ctx = await createTestContext();
+    vi.mocked(reservoir.queryTraces).mockRejectedValue(new QueryTimeoutError(30_000));
+
+    await runDataAvailabilityBackfill();
+
+    const project = await db
+      .selectFrom('projects')
+      .select(['has_logs_at', 'has_traces_at'])
+      .where('id', '=', ctx.project.id)
+      .executeTakeFirstOrThrow();
+    expect(project.has_traces_at).not.toBeNull();
+    expect(project.has_logs_at).toBeNull();
   });
 
   it('sets has_logs_at when the logs probe returns a row', async () => {

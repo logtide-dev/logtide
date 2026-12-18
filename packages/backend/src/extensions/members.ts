@@ -35,6 +35,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
         .selectFrom('organizations')
         .select(['id', 'name'])
         .where('id', '=', orgId)
+        .where('deleted_at', 'is', null)
         .executeTakeFirst();
       return org ?? null;
     },
@@ -57,6 +58,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
           'users.email as ownerEmail',
         ])
         .where('organizations.id', 'in', valid)
+        .where('organizations.deleted_at', 'is', null)
         .execute();
       const byId = new Map(rows.map((r) => [r.id, r]));
       return valid.flatMap((id) => {
@@ -114,6 +116,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
           sql<Date | null>`MAX(users.last_login)`.as('last_member_login_at'),
         ])
         .where('organizations.created_at', '<', before)
+        .where('organizations.deleted_at', 'is', null)
         .groupBy('organizations.id')
         .having(sql<boolean>`(MAX(users.last_login) IS NULL OR MAX(users.last_login) < ${before})`)
         .orderBy('organizations.id')
@@ -147,6 +150,7 @@ export function createExtensionOrgs(name: string): ExtensionOrgs {
         .selectFrom('organizations')
         .select(['id', 'name', 'slug'])
         .where('slug', '=', slug)
+        .where('deleted_at', 'is', null)
         .executeTakeFirst();
       return org ?? null;
     },

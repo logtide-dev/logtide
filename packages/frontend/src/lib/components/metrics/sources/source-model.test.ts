@@ -193,3 +193,17 @@ describe('hardware column', () => {
     expect(hostHardwareHref('home nas')).toBe('/dashboard/metrics/hosts/home%20nas?tab=hardware');
   });
 });
+
+import { requestRateText, signalText } from './source-model';
+
+describe('estimated source values (FW04)', () => {
+  it('marks an estimated request rate and error rate, never a zero or a tiny rate', () => {
+    expect(requestRateText(12.5, true)).toBe('~12.5/s');
+    expect(requestRateText(12.5)).toBe('12.5/s');
+    expect(requestRateText(0, true)).toBe('0/s');
+    expect(requestRateText(0.0000001, true)).toBe('<0.1/h');
+    expect(signalText({ value: 4.2, unit: '%', spark: [], estimated: true })).toBe('~4.2%');
+    expect(signalText({ value: 4.2, unit: '%', spark: [] })).toBe('4.2%');
+    expect(signalText({ value: null, unit: '%', spark: [], estimated: true })).toBe('n/a');
+  });
+});

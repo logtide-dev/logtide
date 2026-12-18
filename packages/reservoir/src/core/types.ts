@@ -283,7 +283,8 @@ export interface TopValuesResult {
 /** Parameters for deleting logs by time range */
 export interface DeleteByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   service?: string | string[];
   level?: LogLevel | LogLevel[];
@@ -333,6 +334,16 @@ export interface SpanRecord {
   events?: Array<Record<string, unknown>>;
   links?: Array<Record<string, unknown>>;
   resourceAttributes?: Record<string, unknown>;
+  /** Name of the instrumentation scope that recorded the span (OTLP `scope.name`). */
+  scopeName?: string;
+  /** Version of that instrumentation scope (OTLP `scope.version`). */
+  scopeVersion?: string;
+  /**
+   * How many spans this one stands for, 1 / the probability it was sampled
+   * with: a positive finite number, absent means 1. Always set on spans read
+   * back (1 when stored without one).
+   */
+  sampleWeight?: number;
 }
 
 /** A trace record (aggregated from spans) */
@@ -366,6 +377,7 @@ export interface SpanQueryParams {
   /** Single-value alias of `operationName`; the client maps it (both set and different is an error). */
   operation?: string;
   kind?: SpanKind | SpanKind[];
+  /** Exactly these statuses; a span stored without a status is `UNSET`. */
   statusCode?: SpanStatusCode | SpanStatusCode[];
   /**
    * Filters over span `attributes`, with the metadata filter semantics of
@@ -373,6 +385,10 @@ export interface SpanQueryParams {
    * rest of the key instead.
    */
   attributeFilters?: MetadataFilter[];
+  /** Inclusive lower bound of `durationMs`, in milliseconds. */
+  minDurationMs?: number;
+  /** Inclusive upper bound of `durationMs`, in milliseconds. */
+  maxDurationMs?: number;
   from: Date;
   to: Date;
   fromExclusive?: boolean;
@@ -382,6 +398,301 @@ export interface SpanQueryParams {
   /** Default `start_time` ascending. */
   sortBy?: SpanSortBy;
   sortOrder?: 'asc' | 'desc';
+  /**
+   * Leaves `events` and `links` out of the returned spans (they stay
+   * undefined) and does not read them from storage. For callers that list
+   * spans without their bodies: those two columns are the big ones. Default
+   * false (every field is returned).
+   */
+  omitEventsAndLinks?: boolean;
+}
+
+/**
+ * The span filters shared by the span analytics methods (aggregate, heatmap
+ * and the like): spans of the projects whose `time` lies in `[from, to]`
+ * (both inclusive). No `organizationId` on purpose: span analytics are
+ * scoped by project only.
+ */
+export type SpanFilterParams = Pick<
+  SpanQueryParams,
+  'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs'
+> & { projectId: string | string[]; from: Date; to: Date };
+
+/**
+ * Built-in span fields aggregateSpans can group by (`service_name`,
+ * `operation_name`, `kind`, `status_code`). A span stored without a status is
+ * in the group `UNSET`, as in the `statusCode` filter.
+ */
+export type SpanGroupField = 'service' | 'operation' | 'kind' | 'status';
+
+/**
+ * One group-by dimension of aggregateSpans: a built-in field, or a span
+ * attribute (a key starting with `resource.` reads the resource attributes
+ * with the rest of the key, like the attribute filters). An attribute groups
+ * by its scalar text; a span without the key, or with a null, object or array
+ * value, falls in the group `null`.
+ */
+export type SpanGroupDimension = { field: SpanGroupField } | { attribute: string };
+
+/**
+ * Order keys of aggregateSpans; `errorRate` (errorCount /
+ * count) is an order key only. All but the percentiles use the sample weights.
+ */
+export type SpanAggregateOrderBy = 'count' | 'errorCount' | 'errorRate' | 'avgMs' | 'p50Ms' | 'p95Ms' | 'p99Ms' | 'sumMs';
+
+/** Parameters of aggregateSpans. */
+export interface SpanAggregateParams extends SpanFilterParams {
+  /** Zero, one or two dimensions (default none: one group over every matching span). */
+  groupBy?: SpanGroupDimension[];
+  /** Default `count`. Ties break by group values ascending in byte order, `null` last. */
+  orderBy?: SpanAggregateOrderBy;
+  /** Default `desc`. Ties break the same way in both directions. */
+  orderDirection?: 'asc' | 'desc';
+  /**
+   * Leaves out the groups with fewer stored spans (an integer from 1 to
+   * SPAN_AGGREGATE_MAX_MIN_STORED) before order, limit and `totalGroups`.
+   */
+  minStored?: number;
+  /**
+   * Only these groups, 1 to SPAN_AGGREGATE_MAX_ONLY_GROUPS of them, each the
+   * values of a group aligned with `groupBy` (required); `totalGroups` counts
+   * the ones that exist.
+   */
+  onlyGroups?: Array<Array<string | null>>;
+  /** 1 to SPAN_AGGREGATE_MAX_LIMIT groups, default SPAN_AGGREGATE_DEFAULT_LIMIT. */
+  limit?: number;
+  /**
+   * When set, every returned group carries a `series`: an integer from 60 to
+   * 86,400; buckets start at multiples of it since the Unix epoch, at most
+   * SPAN_ANALYTICS_MAX_BUCKETS of them over the range.
+   */
+  bucketSeconds?: number;
+}
+
+/** One non-empty time bucket of a group's series; `time` is the bucket start (UTC). */
+export interface SpanAggregateSeriesPoint {
+  time: Date;
+  /** Weighted like the group's; the points add up to the group. */
+  count: number;
+  errorCount: number;
+  /** Spans stored in the bucket. */
+  stored: number;
+  /** Average duration weighted by the sample weight. */
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+}
+
+/** One group of aggregateSpans; `values` is aligned with `groupBy`. */
+export interface SpanAggregateGroup {
+  values: Array<string | null>;
+  /** Sum of the sample weights: the spans there were before sampling, so it may be fractional. */
+  count: number;
+  /** Sum of the sample weights of the spans with status ERROR. */
+  errorCount: number;
+  /** Spans stored, whatever their weight; the percentiles are computed on these. */
+  stored: number;
+  /** A span of the group has a sample weight above 1: count, errors, average and sum are estimates. */
+  estimated: boolean;
+  /** Average duration weighted by the sample weight, `sumMs / count`. */
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  /** Sum of duration times sample weight. */
+  sumMs: number;
+  /** With `bucketSeconds` only: the group's non-empty buckets, ascending. */
+  series?: SpanAggregateSeriesPoint[];
+}
+
+/** Result of aggregateSpans. */
+export interface SpanAggregateResult {
+  /** The top groups by `orderBy`, at most `limit`. */
+  groups: SpanAggregateGroup[];
+  /** Distinct groups before the limit, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP (the cap means "at least"). */
+  totalGroups: number;
+  /** Whether the percentiles are exact or approximate on this engine for this answer. */
+  percentiles: 'exact' | 'approximate';
+  /** Whether a returned group is `estimated`. */
+  estimated: boolean;
+}
+
+/** Sort keys of getSpanConversations; `tokens` is input plus output. */
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+
+/**
+ * Parameters of getSpanConversations. A conversation is the spans of one
+ * project that carry the same non-empty string `gen_ai.conversation.id`
+ * attribute; `from` and `to` bound the span `time`, as in aggregateSpans.
+ */
+export interface SpanConversationsParams {
+  projectId: string;
+  from: Date;
+  to: Date;
+  /** Only the spans of these services are read, so every number counts those spans alone. */
+  service?: string | string[];
+  /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
+  search?: string;
+  /** Default `lastAt`. */
+  sortBy?: SpanConversationSortBy;
+  /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
+  sortOrder?: 'asc' | 'desc';
+  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  limit?: number;
+  /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
+  offset?: number;
+}
+
+/**
+ * One conversation. Nothing is scaled by the sample weight: a turn the
+ * sampler dropped is missing, which no factor brings back.
+ */
+export interface SpanConversation {
+  id: string;
+  /** Traces holding a span of the conversation. */
+  turns: number;
+  /** Model calls: spans whose `gen_ai.operation.name` is one of SPAN_CONVERSATION_CALL_OPERATIONS. */
+  calls: number;
+  /** Tokens of the model calls only (see SPAN_CONVERSATION_TOKEN_KEYS); anything unreadable counts 0. */
+  inputTokens: number;
+  outputTokens: number;
+  /** Spans of the conversation with status ERROR. */
+  errors: number;
+  /** Earliest and latest span `time` of the conversation. */
+  firstAt: Date;
+  lastAt: Date;
+  /** The trace of the first turn: the one with the earliest span, then the smaller trace id. */
+  firstTraceId: string;
+  /** A span of the conversation has a sample weight above 1. */
+  sampled: boolean;
+}
+
+/** Result of getSpanConversations. */
+export interface SpanConversationsResult {
+  conversations: SpanConversation[];
+  /** Conversations before limit and offset, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP. */
+  total: number;
+}
+
+/** Parameters of getSpanConversationTurns: the turns of one conversation of one project. */
+export interface SpanConversationTurnsParams {
+  projectId: string;
+  conversationId: string;
+  from: Date;
+  to: Date;
+  /** 1 to SPAN_CONVERSATION_TURNS_MAX_LIMIT, default the maximum. */
+  limit?: number;
+}
+
+/** One turn: the spans of the conversation inside one trace. */
+export interface SpanConversationTurn {
+  traceId: string;
+  /** Earliest span `time` of the conversation in the trace. */
+  startedAt: Date;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  sampled: boolean;
+}
+
+/** The whole conversation in the range, whatever the limit of the turns read. */
+export interface SpanConversationSummary {
+  turns: number;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  errors: number;
+  /** Earliest and latest span `time` of the conversation. */
+  firstAt: Date;
+  lastAt: Date;
+  sampled: boolean;
+}
+
+/** Result of getSpanConversationTurns: ascending by start, then trace id; the last `limit` turns when there are more. */
+export interface SpanConversationTurnsResult {
+  turns: SpanConversationTurn[];
+  /** Turns of the conversation in the range, before the limit. */
+  total: number;
+  /** Sums over every turn, not only the ones returned; null when the conversation has no span in the range. */
+  summary: SpanConversationSummary | null;
+}
+
+/** Parameters of getSpanHeatmap: the span filters and a required bucket size (as aggregateSpans `bucketSeconds`). */
+export interface SpanHeatmapParams extends SpanFilterParams {
+  /** Integer from 60 to 86,400; buckets start at multiples of it since the Unix epoch, at most SPAN_ANALYTICS_MAX_BUCKETS of them. */
+  bucketSeconds: number;
+}
+
+/**
+ * One non-empty heatmap cell: `time` is the bucket start of the span `time`,
+ * `bucket` the upper-inclusive latency bucket index over
+ * LATENCY_HISTOGRAM_BOUNDS_MS (the number of bounds below the duration, the
+ * last index is the overflow).
+ */
+export interface SpanHeatmapCell {
+  time: Date;
+  bucket: number;
+  /** Sums of sample weights. */
+  count: number;
+  errorCount: number;
+}
+
+/** Result of getSpanHeatmap: the latency bounds and the non-empty cells by time, then bucket. */
+export interface SpanHeatmap {
+  bounds: number[];
+  cells: SpanHeatmapCell[];
+  /** A counted span has a sample weight above 1: the counts are estimates. */
+  estimated: boolean;
+}
+
+/**
+ * Parameters of getSpanDurationRank: the spans of one project, service and
+ * operation (exact names) whose `time` is in `[from, to]`, every kind and
+ * status.
+ */
+export interface SpanDurationRankParams {
+  projectId: string;
+  serviceName: string;
+  operationName: string;
+  from: Date;
+  to: Date;
+  durationMs: number;
+}
+
+/**
+ * Span counts with a duration below, equal to and at any value, exact on
+ * every engine. The percentile rank is `(below + equal / 2) / total`.
+ */
+export interface SpanDurationRank {
+  below: number;
+  equal: number;
+  total: number;
+}
+
+/** Parameters of getSpanAttributeKeys. */
+export interface SpanAttributeKeysParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  serviceName?: string;
+  /** 1 to SPAN_ATTRIBUTE_KEYS_MAX keys (also the default). */
+  limit?: number;
+}
+
+/**
+ * One attribute key seen in the newest SPAN_ATTRIBUTE_KEYS_SAMPLE matching
+ * spans by `time` (spans that share the time of the last sampled one are
+ * picked in no particular order). A top-level key is listed as itself, or as
+ * `parent.child` per child when its value is an object. `key` is raw: a
+ * resource key has no `resource.` prefix. `count` is the number of sampled
+ * spans with the key.
+ */
+export interface SpanAttributeKey {
+  key: string;
+  source: 'span' | 'resource';
+  count: number;
 }
 
 /** Result of a span query */
@@ -414,11 +725,75 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
+  rootServiceName?: string | string[];
+  /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */
+  operationExact?: string;
   /** Default `start_time` descending. */
   sortBy?: TraceSortBy;
   sortOrder?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
+  /**
+   * Do not count the matching traces: the result has no `total` (see
+   * TraceQueryResultWithoutTotal) and `hasMore` is still exact. For callers
+   * that read only the rows (the live tail polls every second). Default false.
+   */
+  skipTotal?: boolean;
+}
+
+/**
+ * Parameters of getTraceFacets: the trace filters without paging and sort,
+ * plus the most values returned per list (default TRACE_FACETS_DEFAULT_LIMIT,
+ * clamped to 1..TRACE_FACETS_MAX_LIMIT). Each facet is computed over the
+ * traces matching every filter except its own: status ignores `error`,
+ * services ignore `rootServiceName` and `serviceName`, operations ignore
+ * `operationExact`.
+ */
+export type TraceFacetParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'> & { limit?: number };
+
+/** Parameters of getTraceStats: the trace filters without paging and sort. */
+export type TraceStatsParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'>;
+
+/** Totals over every trace matching the filters; zeros when none does. */
+export interface TraceStatsResult {
+  total: number;
+  errorCount: number;
+  /** Sum of the traces' span counts. */
+  spanCount: number;
+  avgDurationMs: number;
+  maxDurationMs: number;
+}
+
+export interface TraceFacetValue {
+  value: string;
+  count: number;
+}
+
+export interface TraceFacets {
+  status: { error: number; ok: number };
+  /** Root service (own service when the root is unknown), count desc then byte order, empty names left out. */
+  services: TraceFacetValue[];
+  /** Root operation, same ordering, null and empty left out. */
+  operations: TraceFacetValue[];
+}
+
+/**
+ * Parameters of getTraceVolume: the trace filters without paging and sort.
+ * Traces are selected on `start_time` inside `[from, to]` (both ends
+ * inclusive) and every filter applies together.
+ */
+export type TraceVolumeParams = Omit<TraceQueryParams, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'skipTotal'> & {
+  /** Integer from SPAN_TIMESERIES_MIN_BUCKET_SECONDS (60) to SPAN_TIMESERIES_MAX_BUCKET_SECONDS (86,400); buckets start at multiples of it since the Unix epoch. */
+  bucketSeconds: number;
+};
+
+/** One non-empty bucket of getTraceVolume: `time` is the bucket start (UTC, half-open interval). */
+export interface TraceVolumeBucket {
+  time: Date;
+  total: number;
+  /** Traces of the bucket with `error` true. */
+  errors: number;
 }
 
 /** Result of a trace query */
@@ -430,6 +805,12 @@ export interface TraceQueryResult {
   offset: number;
   executionTimeMs?: number;
 }
+
+/**
+ * Result of a trace query with `skipTotal`: the same page with `total`
+ * absent (not computed, not zero). `hasMore` is exact.
+ */
+export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { total?: undefined };
 
 /** Result of a batch span ingestion */
 export interface IngestSpansResult {
@@ -443,7 +824,10 @@ export interface IngestSpansResult {
 export interface ServiceDependency {
   source: string;
   target: string;
+  /** Sum of the sample weights of the called spans. */
   callCount: number;
+  /** Set when a called span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Result of a service dependency query */
@@ -456,7 +840,8 @@ export interface ServiceDependencyResult {
  * Per-service health stats computed over a time window directly from raw spans.
  * p95LatencyMs is a true window percentile (approximate on engines whose native
  * quantile is approximate, e.g. MongoDB/ClickHouse t-digest), not a max of
- * per-bucket percentiles.
+ * per-bucket percentiles. Calls, errors and average are weighted by the sample
+ * weight, the percentile is over the stored spans.
  */
 export interface ServiceHealthStat {
   serviceName: string;
@@ -464,6 +849,8 @@ export interface ServiceHealthStat {
   totalErrors: number;
   avgLatencyMs: number;
   p95LatencyMs: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /**
@@ -505,17 +892,21 @@ export interface SpanTimeseriesBucket {
   time: Date;
   /** The service of the row; set only when `groupByService` is true. */
   serviceName?: string;
+  /** Sums of sample weights; the percentiles are over the stored spans. */
   spanCount: number;
   errorCount: number;
   p50: number | null;
   p95: number | null;
   p99: number | null;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Parameters for deleting spans by time range */
 export interface DeleteSpansByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   serviceName?: string | string[];
 }
@@ -810,6 +1201,35 @@ export interface MetricSourcesResult {
   executionTimeMs?: number;
 }
 
+/**
+ * 1.9: the same question without the answers folded together: one row per
+ * project, metric name and combination of values of some resource attributes,
+ * so one read serves every way of listing the sources.
+ */
+export interface MetricSourceSeriesParams {
+  organizationId?: string | string[];
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  /** Resource attributes to split by, e.g. ["host.name", "service.name"]. At least one. */
+  keys: string[];
+}
+
+export interface MetricSourceSeries {
+  projectId: string;
+  metricName: string;
+  /** Text value per requested key, '' when the points have none. Never all empty. */
+  values: Record<string, string>;
+  firstSeen: Date;
+  lastSeen: Date;
+}
+
+export interface MetricSourceSeriesResult {
+  /** In no particular order. */
+  series: MetricSourceSeries[];
+  executionTimeMs?: number;
+}
+
 /** Result of metric label query */
 export interface MetricLabelResult {
   keys?: string[];
@@ -828,7 +1248,8 @@ export interface IngestMetricsResult {
 /** Parameters for deleting metrics by time range */
 export interface DeleteMetricsByTimeRangeParams {
   projectId: string | string[];
-  from: Date;
+  /** Absent: no lower bound, every row up to `to` whatever its time (year 1 from a zero time, 1960). */
+  from?: Date;
   to: Date;
   metricName?: string | string[];
   serviceName?: string | string[];
@@ -959,7 +1380,14 @@ export interface OperationStatsParams {
   service?: string;
   from: Date;
   to: Date;
-  kinds?: SpanKind[];
+  /**
+   * Entry spans of these kinds (default SERVER and CONSUMER, falling back to
+   * the root spans when the scope has none). `'all'` selects every span of
+   * the scope, spans stored without a kind included, with no fallback.
+   */
+  kinds?: SpanKind[] | 'all';
+  /** Exact operation name (1 to OPERATION_EXACT_MAX_LENGTH chars), applied after the entry selection. */
+  operationExact?: string;
   /** Default OPERATION_STATS_DEFAULT_LIMIT, clamped to 1..OPERATION_STATS_MAX_LIMIT. */
   limit?: number;
 }
@@ -967,13 +1395,17 @@ export interface OperationStatsParams {
 export interface OperationStat {
   service: string;
   operation: string;
+  /** Sum of the sample weights. */
   count: number;
-  /** Spans with status code ERROR. */
+  /** Sum of the sample weights of the spans with status code ERROR. */
   errorCount: number;
+  /** Weighted by the sample weight; the percentiles are over the stored spans. */
   avgMs: number;
   p50Ms: number;
   p95Ms: number;
   p99Ms: number;
+  /** Set when a span has a sample weight above 1. */
+  estimated?: true;
 }
 
 /** Latency distribution of the same entry spans as getOperationStats. */
@@ -989,10 +1421,12 @@ export interface LatencyHistogramResult {
   /** LATENCY_HISTOGRAM_BOUNDS_MS. */
   bounds: number[];
   /**
-   * `bounds.length + 1` counts, upper-inclusive: `counts[i]` holds spans with
+   * `bounds.length + 1` counts (sums of sample weights), upper-inclusive: `counts[i]` holds spans with
    * `bounds[i - 1] < duration <= bounds[i]`, the last one `> 60000` ms.
    */
   counts: number[];
+  /** Set when a counted span has a sample weight above 1. */
+  estimated?: true;
 }
 
 // ============================================================================

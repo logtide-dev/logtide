@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, onDestroy } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
@@ -510,7 +511,7 @@
           </CardDescription>
         </div>
         {#if canEdit}
-          <Button onclick={openCreateDialog} class="gap-2">
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New masking rule')} onclick={openCreateDialog} class="gap-2">
             <Plus class="w-4 h-4" />
             Add rule
           </Button>
@@ -935,7 +936,7 @@
         <Button type="button" variant="outline" onclick={() => editDialogOpen = false} disabled={saving}>
           Cancel
         </Button>
-        <Button type="submit" disabled={saving}>
+        <Button {@attach shortcutKey(PAGE_KEYS.save, 'Save')} type="submit" disabled={saving}>
           {saving ? 'Saving...' : isCreating ? 'Create rule' : 'Save changes'}
         </Button>
       </DialogFooter>

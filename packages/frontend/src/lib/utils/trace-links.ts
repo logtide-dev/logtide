@@ -45,9 +45,17 @@ function applyScopeRange(params: URLSearchParams, range: RangeInput): void {
   params.set('to', range.to.toISOString());
 }
 
-export function traceDetailUrl(traceId: string, projectId?: string | null): string {
+/** Trace detail page; `view` is written unless it is the default waterfall. */
+export function traceDetailUrl(
+  traceId: string,
+  projectId?: string | null,
+  spanId?: string | null,
+  view?: 'waterfall' | 'flame' | 'stats'
+): string {
   const params = new URLSearchParams();
   if (projectId) params.set('project', projectId);
+  if (spanId) params.set('span', spanId);
+  if (view && view !== 'waterfall') params.set('view', view);
   return withQuery(`/dashboard/traces/${encodeURIComponent(traceId)}`, params);
 }
 
@@ -112,4 +120,13 @@ export function errorGroupUrl(errorGroupId: string, projectId: string): string {
   const params = new URLSearchParams();
   params.set('project', projectId);
   return withQuery(`/dashboard/errors/${encodeURIComponent(errorGroupId)}`, params);
+}
+
+/** Compare page for two traces of one project. */
+export function compareUrl(aId: string, bId: string, projectId: string): string {
+  const params = new URLSearchParams();
+  params.set('a', aId);
+  params.set('b', bId);
+  params.set('project', projectId);
+  return withQuery('/dashboard/traces/compare', params);
 }

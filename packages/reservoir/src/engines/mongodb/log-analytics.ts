@@ -165,16 +165,16 @@ export function assembleFacets(fields: LogFacetField[], rows: FacetRow[], limit:
 // ----------------------------------------------------------------------------
 
 /**
- * Keys of one log's metadata, as the shared `countMetadataKeys` counts them:
+ * Keys of one document field (a log's metadata, a span's attributes), as the shared `countMetadataKeys` counts them:
  * a top-level key whose value is an object contributes `parent.child` per
  * child (one level), any other top-level key contributes itself; each key
  * once per log. Non-object metadata contributes nothing.
  */
-const METADATA_KEYS: Document = {
+export const jsonKeysExpr = (field: 'metadata' | 'attributes' | 'resource_attributes'): Document => ({
   $setUnion: [
     {
       $reduce: {
-        input: { $cond: [{ $eq: [{ $type: '$metadata' }, 'object'] }, { $objectToArray: '$metadata' }, []] },
+        input: { $cond: [{ $eq: [{ $type: `$${field}` }, 'object'] }, { $objectToArray: `$${field}` }, []] },
         initialValue: [],
         in: {
           $let: {
@@ -196,7 +196,7 @@ const METADATA_KEYS: Document = {
       },
     },
   ],
-};
+});
 
 /**
  * Key occurrences over the most recent `sampleSize` logs of the projects in
@@ -227,7 +227,7 @@ export function discoverKeysPipeline(
       ];
   return [
     ...sample,
-    { $project: { _id: 0, keys: METADATA_KEYS } },
+    { $project: { _id: 0, keys: jsonKeysExpr('metadata') } },
     { $unwind: '$keys' },
     { $group: { _id: '$keys', occurrences: { $sum: 1 } } },
     { $sort: { occurrences: -1, _id: 1 } },

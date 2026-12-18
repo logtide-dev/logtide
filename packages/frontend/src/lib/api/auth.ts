@@ -378,7 +378,17 @@ export class AuthAPI {
     }
   }
 
-  async getAuthConfig(): Promise<AuthConfig> {
+  private authConfigRequest: Promise<AuthConfig> | null = null;
+
+  /** Several parts of the shell ask for it as a page opens: they share one request. Never cached after it. */
+  getAuthConfig(): Promise<AuthConfig> {
+    this.authConfigRequest ??= this.fetchAuthConfig().finally(() => {
+      this.authConfigRequest = null;
+    });
+    return this.authConfigRequest;
+  }
+
+  private async fetchAuthConfig(): Promise<AuthConfig> {
     const response = await fetch(`${getApiBaseUrl()}/auth/config`);
 
     if (!response.ok) {

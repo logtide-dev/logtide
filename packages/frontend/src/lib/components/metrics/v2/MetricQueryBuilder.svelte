@@ -18,6 +18,7 @@
   (split when grouping by a source attribute, lines otherwise).
 -->
 <script lang="ts">
+  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onDestroy, untrack } from 'svelte';
   import {
     METRIC_MAX_FORMULAS,
@@ -303,7 +304,7 @@
   </div>
 
   <div class="flex flex-wrap items-center gap-2 border-t border-border bg-muted/30 px-3 py-2">
-    <Button variant="ghost" size="sm" class="h-8" disabled={draft.queries.length >= METRIC_MAX_QUERIES} onclick={addQuery}>
+    <Button {@attach shortcutKey(PAGE_KEYS.create, 'Add a query')} variant="ghost" size="sm" class="h-8" disabled={draft.queries.length >= METRIC_MAX_QUERIES} onclick={addQuery}>
       <Plus class="mr-1 h-4 w-4" aria-hidden="true" />Add query
     </Button>
     <Button variant="ghost" size="sm" class="h-8" disabled={draft.formulas.length >= METRIC_MAX_FORMULAS} onclick={addFormula}>

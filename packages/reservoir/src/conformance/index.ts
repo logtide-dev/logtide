@@ -61,6 +61,19 @@ export { describeLatencyHistogramConformance } from './suites/latency-histogram.
 export { describeSpanTraceQueryConformance } from './suites/spans-traces.js';
 export { describeSpanTimeseriesConformance } from './suites/span-timeseries.js';
 export { describeTraceUpsertConformance } from './suites/trace-upserts.js';
+export { describeSpanScopeConformance } from './suites/span-scope.js';
+export { describeTraceFacetsConformance } from './suites/trace-facets.js';
+export { describeTraceVolumeConformance } from './suites/trace-volume.js';
+export { describeSpanFiltersConformance } from './suites/span-filters.js';
+export { describeAttributeSearchConformance } from './suites/attribute-search.js';
+export { describeSpanAggregateConformance } from './suites/span-aggregate.js';export { describeSpanConversationsConformance } from './suites/span-conversations.js';
+
+export { describeSpanHeatmapConformance } from './suites/span-heatmap.js';
+export { describeSpanRankConformance } from './suites/span-rank.js';
+export { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
+export { describeTraceStatsConformance } from './suites/trace-stats.js';
+export { describeSpanWeightConformance } from './suites/span-weight.js';
+export { describeSpanTotalsConformance } from './suites/span-totals.js';
 export { describeSessionsConformance } from './suites/sessions.js';
 export { describeMetadataPathConformance, METADATA_PATH_CASES } from './suites/metadata-paths.js';
 export { describeTopValuesConformance } from './suites/top-values.js';

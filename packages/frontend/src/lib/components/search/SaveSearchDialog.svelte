@@ -16,6 +16,10 @@
     /** Only the creator of a search may change who sees it. */
     showVisibility?: boolean;
     busy?: boolean;
+    /** Wording overrides, the defaults are the saved search texts. */
+    createTitle?: string;
+    renameTitle?: string;
+    createDescription?: string;
     onSubmit: (input: { name: string; visibility: SavedSearchVisibility }) => void | Promise<void>;
   }
 
@@ -26,6 +30,9 @@
     initialVisibility = 'private',
     showVisibility = true,
     busy = false,
+    createTitle = 'Save search',
+    renameTitle = 'Rename saved search',
+    createDescription = 'Saves the current query, projects, time range, view and columns.',
     onSubmit,
   }: Props = $props();
 
@@ -59,7 +66,7 @@
     void onSubmit({ name: trimmed, visibility });
   }
 
-  const title = $derived(mode === 'create' ? 'Save search' : 'Rename saved search');
+  const title = $derived(mode === 'create' ? createTitle : renameTitle);
   const submitLabel = $derived(mode === 'create' ? 'Save' : 'Rename');
 </script>
 
@@ -70,7 +77,7 @@
         <Dialog.Title>{title}</Dialog.Title>
         {#if mode === 'create'}
           <Dialog.Description>
-            Saves the current query, projects, time range, view and columns.
+            {createDescription}
           </Dialog.Description>
         {/if}
       </Dialog.Header>

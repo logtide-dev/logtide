@@ -28,6 +28,7 @@ function rule(over: Partial<AlertRule> = {}): AlertRule {
     metadataFilters: [{ key: 'tenant', operator: 'eq', value: 'hidden-filter-value' }] as any,
     query: null, state: 'ok', lastTriggeredAt: new Date('2026-01-02T03:04:05Z'), lastEvaluatedAt: null,
     lastNotifiedAt: null, snoozedUntil: null, renotifyMinutes: null, metricConfig: null,
+    spanConfig: null, lastError: null, lastErrorAt: null,
     createdAt: new Date(), updatedAt: new Date(),
     ...over,
   };
@@ -79,6 +80,41 @@ describe('toAlertRuleView', () => {
     expect(JSON.stringify(view)).not.toContain('"secret"');
   });
 
+  it('MR03 reduces a span config to measure, operator, threshold, window, group by and minimum spans', () => {
+    const view = toAlertRuleView(
+      rule({
+        alertType: 'span',
+        threshold: 0,
+        timeWindow: 5,
+        level: [],
+        spanConfig: {
+          measure: 'p95Ms',
+          filters: { service: ['SERVICE-MARKER'], operation: 'OPERATION-MARKER', attr: 'user.id:ATTR-MARKER' },
+          groupBy: ['service', 'attr:http.route'],
+          condition: 'above',
+          threshold: 500,
+          window: '5m',
+          forEvaluations: 2,
+          severity: 'high',
+          minSpans: 10,
+        },
+        lastError: 'ERROR-MARKER',
+      }),
+      ctx(),
+    );
+    expect(view.condition.span).toEqual({
+      measure: 'p95Ms', operator: 'above', threshold: 500, window: '5m', groupBy: ['service', 'attr:http.route'], minSpans: 10,
+    });
+    expect(view.condition.metric).toBeNull();
+    expect(view.condition.threshold).toBeNull();
+    expect(view.condition.timeWindowMinutes).toBeNull();
+    expect(JSON.stringify(view)).not.toMatch(/MARKER/);
+  });
+
+  it('shows no span condition on log and metric rules', () => {
+    expect(toAlertRuleView(rule(), ctx()).condition.span).toBeNull();
+  });
+
   it('marks org-wide rules', () => {
     const view = toAlertRuleView(rule({ projectId: null }), ctx());
     expect(view.scope).toBe('organization');
@@ -110,6 +146,30 @@ describe('toAlertHistoryView', () => {
   it('always carries the count of project rows', () => {
     const v = toAlertHistoryView(row('p1'), ctx());
     expect(v).toMatchObject({ scope: 'project', value: 42, valueRedacted: false, projectId: 'p1' });
+  });
+});
+
+describe('toAlertHistoryView span rows', () => {
+  const spanRow = {
+    id: 'h3', ruleId: 'r3', ruleName: 'Slow API', projectId: 'p1', projectName: null,
+    triggeredAt: new Date('2026-01-02T03:04:05Z'), logCount: 0, baselineMetadata: null,
+    notified: true, error: null, threshold: 0, timeWindow: 5, service: null, level: [],
+    alertType: 'span', query: null, metadataFilters: [], organizationId: 'org1', metricQueryProjectIds: null,
+    metricMetadata: {
+      value: 650, threshold: 500, condition: 'above', labels: { operation: 'LABEL-MARKER' }, group_key: 'GROUPKEY-MARKER',
+      span: { analyze_query: 'ANALYZE-MARKER' },
+    },
+  } as any;
+
+  it('MR04 reports the observed value and the real threshold, without labels or links', () => {
+    const v = toAlertHistoryView(spanRow, ctx({ projects: [{ id: 'p1', name: 'P', organizationId: 'org1' }] }));
+    expect(v).toMatchObject({ alertType: 'span', scope: 'project', value: 650, threshold: 500, valueRedacted: false });
+    expect(JSON.stringify(v)).not.toMatch(/MARKER/);
+  });
+
+  it('is never redacted: a span rule is never organization wide', () => {
+    const v = toAlertHistoryView(spanRow, ctx());
+    expect(v).toMatchObject({ value: 650, valueRedacted: false });
   });
 });
 

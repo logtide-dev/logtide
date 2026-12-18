@@ -23,7 +23,8 @@
     email: string;
     role: string;
     organizationName: string;
-    inviterName: string;
+    /** null when the inviter has since deleted the account */
+    inviterName: string | null;
     expiresAt: Date;
   }
 
@@ -187,7 +188,11 @@
           </div>
           <CardTitle class="text-2xl">You're invited</CardTitle>
           <CardDescription>
-            <span class="font-medium text-foreground">{invitation.inviterName}</span> has invited you to join
+            {#if invitation.inviterName}
+              <span class="font-medium text-foreground">{invitation.inviterName}</span> has invited you to join
+            {:else}
+              You have been invited to join
+            {/if}
           </CardDescription>
         </CardHeader>
 
