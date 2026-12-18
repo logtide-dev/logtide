@@ -287,6 +287,8 @@ describe('MongoDB hourly span totals', () => {
     await db().collection('span_totals_state').updateMany({}, { $set: { floor: at(10) } });
     expect(await used(reader(1_000), 'dense', at(9, 30 * 60_000))).toBe(true);
     expect(await used(reader(1_000), 'dense', at(4))).toBe(false);
+    // A sixth of the range raw (1.2 of 7.2 hours) is already too much.
+    expect(await used(reader(1_000), 'dense', at(8, 48 * 60_000))).toBe(false);
     expect(await used(reader(0), 'dense', at(4))).toBe(true);
   });
 

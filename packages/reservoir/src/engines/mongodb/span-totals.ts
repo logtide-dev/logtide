@@ -101,11 +101,13 @@ const RETRY_MS = 10_000;
 export const SPAN_TOTALS_MIN_SPANS = 100_000;
 export const SPAN_TOTALS_MIN_RATIO = 4;
 /**
- * Most of a range read from the spans next to the totals: the spans of a mixed
- * read are grouped beside the totals, which on 15M spans with half the history
- * built was slower than the spans alone for two reads of three.
+ * Most of a range read from the spans next to the totals. A mixed read groups
+ * its raw part up to three times (top groups, group count, percentiles), so
+ * with half of it raw it took up to twice as long as the spans alone. A tenth
+ * still lets a day use the totals once the history is built: its cut first
+ * hour and the hour or so behind the watermark are at most 9 percent of it.
  */
-export const SPAN_TOTALS_MAX_RAW_SHARE = 0.25;
+export const SPAN_TOTALS_MAX_RAW_SHARE = 0.1;
 /** Both are judged by the newest spans of the range. */
 const SAMPLE_SPANS = 10_000;
 /**
