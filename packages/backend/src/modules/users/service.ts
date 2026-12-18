@@ -2,6 +2,12 @@ import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
+import { auditLogService } from '../audit-log/service.js';
+import {
+  dropOrganizationCaches,
+  markOrganizationDeleted,
+  type DeletedOrganization,
+} from '../organizations/service.js';
 import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { isEmailVerificationRequired } from './email-verification-flag.js';
 import { assertStrongPassword } from '../../lib/password-policy.js';
@@ -432,8 +438,43 @@ export class UsersService {
       throw new Error('Invalid password');
     }
 
-    // Delete user (sessions will cascade delete)
-    await db.deleteFrom('users').where('id', '=', userId).execute();
+    // The organizations the user owns go with the account, whoever else is in
+    // them (as the account page says): marked deleted in the same transaction
+    // and purged by the worker, like an organization delete. Deleting the user
+    // row cannot take them along: their projects' logs, spans and metrics do
+    // not cascade (migration 051), and on ClickHouse and MongoDB nothing would
+    // remove them. Memberships elsewhere, personal access tokens, identities
+    // and pending tokens go with the row (cascade); projects created in
+    // organizations of others stay (creator set to null, migration 099).
+    const { orgs, sessions } = await db.transaction().execute(async (trx) => {
+      const owned = await trx
+        .selectFrom('organizations')
+        .select('id')
+        .where('owner_id', '=', userId)
+        .where('deleted_at', 'is', null)
+        .forUpdate()
+        .execute();
+      const orgs: DeletedOrganization[] = [];
+      for (const { id } of owned) {
+        const removed = await markOrganizationDeleted(trx, id);
+        if (removed) orgs.push(removed);
+      }
+      const sessions = await trx.deleteFrom('sessions').where('user_id', '=', userId).returning('token').execute();
+      await trx.deleteFrom('users').where('id', '=', userId).execute();
+      return { orgs, sessions };
+    });
+
+    // Cached sessions would stay valid until their TTL.
+    for (const s of sessions) await CacheManager.invalidateSession(s.token);
+    for (const org of orgs) {
+      await dropOrganizationCaches(org);
+      await auditLogService.record({
+        action: 'org.deleted',
+        target: { type: 'organization', id: org.organizationId },
+        organizationId: org.organizationId,
+        metadata: { via: 'account_delete' },
+      });
+    }
   }
 
   /**

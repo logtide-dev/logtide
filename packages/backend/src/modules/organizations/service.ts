@@ -1,5 +1,6 @@
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
+import type { Database } from '../../database/types.js';
 import { notificationsService } from '../notifications/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { config } from '../../config/index.js';
@@ -33,6 +34,15 @@ export class OrganizationLimitError extends Error {
     super('organization_limit_reached');
     this.name = 'OrganizationLimitError';
   }
+}
+
+/**
+ * The owner of an organization that is not deleted. owner_id is null only
+ * after the owner deleted the account, which deletes the organization too
+ * (migration 099), and deleted organizations are never read here.
+ */
+function ownerOf(org: { owner_id: string | null }): string {
+  return org.owner_id as string;
 }
 
 export class OrganizationsService {
@@ -176,7 +186,7 @@ export class OrganizationsService {
       name: org.name,
       slug: org.slug,
       description: org.description || undefined,
-      ownerId: org.owner_id,
+      ownerId: ownerOf(org),
       retentionDays: org.retention_days,
       createdAt: new Date(org.created_at),
       updatedAt: new Date(org.updated_at),
@@ -210,7 +220,7 @@ export class OrganizationsService {
       name: org.name,
       slug: org.slug,
       description: org.description || undefined,
-      ownerId: org.owner_id,
+      ownerId: ownerOf(org),
       retentionDays: org.retention_days,
       createdAt: new Date(org.created_at),
       updatedAt: new Date(org.updated_at),
@@ -252,7 +262,7 @@ export class OrganizationsService {
       name: org.name,
       slug: org.slug,
       description: org.description || undefined,
-      ownerId: org.owner_id,
+      ownerId: ownerOf(org),
       retentionDays: org.retention_days,
       createdAt: new Date(org.created_at),
       updatedAt: new Date(org.updated_at),
@@ -294,7 +304,7 @@ export class OrganizationsService {
       name: org.name,
       slug: org.slug,
       description: org.description || undefined,
-      ownerId: org.owner_id,
+      ownerId: ownerOf(org),
       retentionDays: org.retention_days,
       createdAt: new Date(org.created_at),
       updatedAt: new Date(org.updated_at),
@@ -387,7 +397,7 @@ export class OrganizationsService {
       name: updated.name,
       slug: updated.slug,
       description: updated.description || undefined,
-      ownerId: updated.owner_id,
+      ownerId: ownerOf(updated),
       retentionDays: updated.retention_days,
       createdAt: new Date(updated.created_at),
       updatedAt: new Date(updated.updated_at),
@@ -434,65 +444,9 @@ export class OrganizationsService {
    * does not exist or is already deleted.
    */
   async removeOrganization(organizationId: string): Promise<boolean> {
-    const removed = await db.transaction().execute(async (trx) => {
-      const org = await trx
-        .updateTable('organizations')
-        .set({
-          deleted_at: sql`now()`,
-          slug: sql`'deleted-' || id::text`,
-          updated_at: new Date(),
-        })
-        .where('id', '=', organizationId)
-        .where('deleted_at', 'is', null)
-        .returning('id')
-        .executeTakeFirst();
-      if (!org) return null;
-
-      const projectIds = (
-        await trx.selectFrom('projects').select('id').where('organization_id', '=', organizationId).execute()
-      ).map((p) => p.id);
-
-      const keys =
-        projectIds.length > 0
-          ? await trx.deleteFrom('api_keys').where('project_id', 'in', projectIds).returning('key_hash').execute()
-          : [];
-      await trx
-        .updateTable('projects')
-        .set({ deleted_at: sql`now()` })
-        .where('organization_id', '=', organizationId)
-        .where('deleted_at', 'is', null)
-        .execute();
-      if (projectIds.length > 0) {
-        await trx.updateTable('receivers').set({ enabled: false }).where('project_id', 'in', projectIds).execute();
-      }
-
-      await trx.deleteFrom('organization_members').where('organization_id', '=', organizationId).execute();
-      await trx.deleteFrom('organization_invitations').where('organization_id', '=', organizationId).execute();
-      await trx.deleteFrom('access_tokens').where('organization_id', '=', organizationId).execute();
-      await trx.deleteFrom('notifications').where('organization_id', '=', organizationId).execute();
-      await trx.deleteFrom('webhook_deliveries').where('organization_id', '=', organizationId).execute();
-
-      // Nothing may run or notify for it until the purge: the workers that
-      // evaluate these read them without going through a member.
-      await trx.updateTable('alert_rules').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
-      await trx.updateTable('monitors').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
-      await trx.updateTable('digest_configs').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
-      await trx
-        .updateTable('notification_channels')
-        .set({ enabled: false })
-        .where('organization_id', '=', organizationId)
-        .execute();
-
-      return { keys, projectIds };
-    });
+    const removed = await db.transaction().execute((trx) => markOrganizationDeleted(trx, organizationId));
     if (!removed) return false;
-
-    await Promise.all([
-      ...removed.keys.map((k) => CacheManager.invalidateApiKey(k.key_hash)),
-      ...removed.projectIds.map((id) => CacheManager.invalidateProjectCache(id)),
-      CacheManager.invalidateOrgCache(organizationId),
-    ]);
-    capabilities.invalidate(organizationId);
+    await dropOrganizationCaches(removed);
     return true;
   }
 
@@ -973,4 +927,82 @@ export class OrganizationsService {
 
     return { previousOwnerId: currentOwnerId, newOwnerId: newOwnerUserId };
   }
+}
+
+/** What a deleted organization leaves in the caches (see dropOrganizationCaches). */
+export interface DeletedOrganization {
+  organizationId: string;
+  keyHashes: string[];
+  projectIds: string[];
+}
+
+/**
+ * The transactional part of an organization delete (see removeOrganization),
+ * shared with the account delete, which removes the organizations a user
+ * owns in the same transaction as the user. Returns null when the
+ * organization does not exist or is already deleted.
+ */
+export async function markOrganizationDeleted(
+  trx: Transaction<Database>,
+  organizationId: string
+): Promise<DeletedOrganization | null> {
+  const org = await trx
+    .updateTable('organizations')
+    .set({
+      deleted_at: sql`now()`,
+      slug: sql`'deleted-' || id::text`,
+      updated_at: new Date(),
+    })
+    .where('id', '=', organizationId)
+    .where('deleted_at', 'is', null)
+    .returning('id')
+    .executeTakeFirst();
+  if (!org) return null;
+
+  const projectIds = (
+    await trx.selectFrom('projects').select('id').where('organization_id', '=', organizationId).execute()
+  ).map((p) => p.id);
+
+  const keys =
+    projectIds.length > 0
+      ? await trx.deleteFrom('api_keys').where('project_id', 'in', projectIds).returning('key_hash').execute()
+      : [];
+  await trx
+    .updateTable('projects')
+    .set({ deleted_at: sql`now()` })
+    .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
+    .execute();
+  if (projectIds.length > 0) {
+    await trx.updateTable('receivers').set({ enabled: false }).where('project_id', 'in', projectIds).execute();
+  }
+
+  await trx.deleteFrom('organization_members').where('organization_id', '=', organizationId).execute();
+  await trx.deleteFrom('organization_invitations').where('organization_id', '=', organizationId).execute();
+  await trx.deleteFrom('access_tokens').where('organization_id', '=', organizationId).execute();
+  await trx.deleteFrom('notifications').where('organization_id', '=', organizationId).execute();
+  await trx.deleteFrom('webhook_deliveries').where('organization_id', '=', organizationId).execute();
+
+  // Nothing may run or notify for it until the purge: the workers that
+  // evaluate these read them without going through a member.
+  await trx.updateTable('alert_rules').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
+  await trx.updateTable('monitors').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
+  await trx.updateTable('digest_configs').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
+  await trx
+    .updateTable('notification_channels')
+    .set({ enabled: false })
+    .where('organization_id', '=', organizationId)
+    .execute();
+
+  return { organizationId, keyHashes: keys.map((k) => k.key_hash), projectIds };
+}
+
+/** After the commit: the caches that would keep API keys and entitlements alive until their TTL. */
+export async function dropOrganizationCaches(removed: DeletedOrganization): Promise<void> {
+  await Promise.all([
+    ...removed.keyHashes.map((hash) => CacheManager.invalidateApiKey(hash)),
+    ...removed.projectIds.map((id) => CacheManager.invalidateProjectCache(id)),
+    CacheManager.invalidateOrgCache(removed.organizationId),
+  ]);
+  capabilities.invalidate(removed.organizationId);
 }

@@ -159,7 +159,9 @@ export interface OrganizationsTable {
   name: string;
   slug: string;
   description: string | null;
-  owner_id: string;
+  // null only once the owner deleted the account (migration 099); the
+  // organization is then deleted too and waits for the purge.
+  owner_id: ColumnType<string | null, string, string>;
   retention_days: Generated<number>; // 1-365 days, default 90
   audit_retention_days: number | null;
   // Set when the organization is deleted; the purge worker removes the row (migration 098).
@@ -193,7 +195,8 @@ export type StatusPageVisibility = 'disabled' | 'public' | 'password' | 'members
 export interface ProjectsTable {
   id: Generated<string>;
   organization_id: string;
-  user_id: string; // Keep for tracking who created the project
+  // Who created the project; null once that account is deleted (migration 099).
+  user_id: ColumnType<string | null, string, string>;
   name: string;
   slug: string;
   description: string | null;

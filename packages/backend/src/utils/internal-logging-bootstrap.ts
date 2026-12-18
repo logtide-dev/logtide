@@ -124,7 +124,8 @@ export async function bootstrapInternalLogging(): Promise<string | null> {
         .insertInto('projects')
         .values({
           organization_id: organization.id,
-          user_id: organization.owner_id,
+          // Found by its slug, so not deleted and still owned (migration 099).
+          user_id: organization.owner_id as string,
           name: 'Internal Monitoring',
           description: 'Self-monitoring logs for LogTide backend and worker',
           slug: 'internal-monitoring',
