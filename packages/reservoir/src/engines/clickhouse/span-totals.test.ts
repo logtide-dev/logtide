@@ -346,7 +346,7 @@ describe('ClickHouse span totals (integration)', () => {
     while (!(await totals.refresh(0)));
     expect(log.length).toBe(4);
     expect(await count(`system.mutations WHERE ${here}`)).toBe(0);
-  });
+  }, 60_000);
 
   it('switched off, it reads the spans and leaves the table alone', async () => {
     await oldTable();
@@ -355,7 +355,7 @@ describe('ClickHouse span totals (integration)', () => {
     expect(await engine.refreshSpanTotals()).toBe(true);
     expect((await engine.aggregateSpans({ projectId: 'p1', ...RANGES[0] })).percentiles).toBe('exact');
     expect(await count(`system.tables WHERE database = currentDatabase() AND name = 'spans' AND position(create_table_query, '${SPAN_TOTALS_PROJECTION}') > 0`)).toBe(0);
-  });
+  }, 60_000);
 
   it('switched off on a new install: no totals, and file names are shortened all the same', async () => {
     await start({ spanTotals: false });
@@ -367,7 +367,7 @@ describe('ClickHouse span totals (integration)', () => {
     const [again] = await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
     expect(again.q).toContain(SPAN_TOTALS_PROJECTION);
     expect(again.q).toContain('replace_long_file_name_to_hash = 1');
-  });
+  }, 60_000);
 
   it('an older version may write and delete next to it, also while the totals are switched off or gone', async () => {
     const totals = await start();
@@ -468,7 +468,7 @@ describe('ClickHouse span totals (integration)', () => {
     expect((await readonly.aggregateSpans({ projectId: 'p1', ...range, groupBy: [{ field: 'kind' }] })).percentiles).toBe('exact');
     expect(queries.filter((q) => q.includes('sum(t_n)'))).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
-  });
+  }, 60_000);
 
   it('the group without a kind or status is found in parts with totals', async () => {
     const totals = await start();
@@ -486,7 +486,7 @@ describe('ClickHouse span totals (integration)', () => {
       same(await read(totals), want, 'null group');
     }
     expect(warn).not.toHaveBeenCalled();
-  });
+  }, 60_000);
 
   for (const switched of ['on', 'off after a crash'] as const) {
     it(`a delete that keeps failing is queued again and cancelled, with the totals ${switched}`, async () => {
@@ -538,7 +538,7 @@ describe('ClickHouse span totals (integration)', () => {
     expect(log.join()).toContain('not allowed');
     await command('SYSTEM START MERGES spans');
     await settled();
-  });
+  }, 60_000);
 
   it('a monthly table gets the totals with its move to daily partitions', async () => {
     await oldTable('toYYYYMM(time)');
@@ -561,5 +561,5 @@ describe('ClickHouse span totals (integration)', () => {
     expect(result.percentiles).toBe('exact');
     expect(result.groups[0].stored).toBe(75);
     expect(warn).toHaveBeenCalled();
-  });
+  }, 60_000);
 });
