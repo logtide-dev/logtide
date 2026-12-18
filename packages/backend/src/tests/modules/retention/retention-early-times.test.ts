@@ -68,9 +68,18 @@ describe('retention of rows before 1970 (TimescaleDB)', () => {
         await seedTimescale(org.id, other.id, [new Date()]);
         expect(await timescaleRows(project.id)).toEqual(each(4));
 
+        for (const [first, last] of [[YEAR_1, YEAR_1], [YEAR_1960, YEAR_1960], [new Date(Date.now() - 40 * 86_400_000), new Date()]]) {
+            await sql`
+                INSERT INTO metric_sources (project_id, host_name, service_name, metric_name, first_seen_at, last_seen_at)
+                VALUES (${project.id}, 'h', 'api', 'm', ${first.toISOString()}, ${last.toISOString()})
+            `.execute(db);
+        }
+
         const result = await retentionService.executeRetentionForOrganization(org.id, 30, org.name);
         expect(result.error).toBeUndefined();
         expect(result.logsDeleted).toBe(3);
+        // Metric sources of 1, 1960 gone; the recent run kept, starting at the cutoff.
+        expect(await count(sql`SELECT count(*)::int AS n FROM metric_sources WHERE project_id = ${project.id}`)).toBe(1);
         expect(await timescaleRows(project.id)).toEqual(each(1));
         expect(await timescaleRows(other.id)).toEqual(each(1));
     });

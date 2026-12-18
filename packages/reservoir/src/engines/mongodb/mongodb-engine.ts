@@ -1005,10 +1005,28 @@ export class MongoDBEngine extends StorageEngine {
       const to = new Date(new Date(extent.last).getTime() + 1); // `to` is exclusive there
       deleted += (await this.deleteByTimeRange({ projectId, from: new Date(extent.first), to })).deleted;
     }
-    for (const name of ['spans', 'metric_exemplars', 'metrics']) {
+    // Spans and trace summaries through deleteSpansByTimeRange, from the first
+    // time there is (BEGINNING) to the last one, so the span and trace totals
+    // of their hours go with them.
+    const latest = async (col: Collection<Document>, field: string): Promise<number> => {
+      const [row] = await col
+        .aggregate([{ $match: { project_id: projectId } }, { $group: { _id: null, last: { $max: `$${field}` } } }], { ...ctxOpts() })
+        .toArray();
+      return row?.last ? new Date(row.last).getTime() : Number.NEGATIVE_INFINITY;
+    };
+    const last = Math.max(await latest(this.spansCol(), 'time'), await latest(this.tracesCol(), 'end_time'));
+    // Up to the end of the hour of the last one, so that every hour is deleted
+    // whole and its totals go at once (a partial hour is only marked for a rebuild).
+    const HOUR_MS = 3_600_000;
+    if (Number.isFinite(last)) {
+      const to = new Date(Math.floor(last / HOUR_MS) * HOUR_MS + HOUR_MS - 1);
+      deleted += (await this.deleteSpansByTimeRange({ projectId, to })).deleted;
+    }
+    for (const name of ['metric_exemplars', 'metrics']) {
       const n = (await db.collection(name).deleteMany({ project_id: projectId }, { ...ctxOpts() })).deletedCount;
       if (name !== 'metric_exemplars') deleted += n;
     }
+    // Summaries left without spans (a trace whose spans were deleted apart).
     await this.tracesCol().deleteMany({ project_id: projectId }, { ...ctxOpts() });
     return { deleted, executionTimeMs: Date.now() - start };
   }

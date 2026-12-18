@@ -32,6 +32,8 @@ import {
     seedOrganization,
     uid,
     ODD_TIMES,
+    refreshTotals,
+    totalsOf,
     type Seeded,
     purgeMine,
 } from '../../helpers/org-data.js';
@@ -362,6 +364,41 @@ describe('organization delete: rows of any time, writes to a deleted organizatio
         const purged = await orgService.getUserOrganizationLimits(s.owner.id);
         expect({ owned: purged.owned, canCreate: purged.canCreate }).toEqual({ owned: 0, canCreate: true });
     });
+
+    it('the span and trace totals of a purged organization go, of any hour, and the refresher copes with its changes', async () => {
+        // Totals written directly: the backend test database has spans written
+        // without marks by other tests, so its refresher never trusts (builds) them.
+        const s = await seedOrganization('totals');
+        const ids = s.projects.map((p) => p.id);
+        for (const id of ids) {
+            for (const hour of ['0001-01-01T00:00:00Z', '1960-06-01T00:00:00Z', new Date(Date.now() - 3 * DAY).toISOString()]) {
+                await sql`
+                    INSERT INTO span_totals (project_id, hour, service_name, operation_name, kind, status_code, root, lb, n, w, wd, mw, qs, ns)
+                    VALUES (${id}, date_trunc('hour', ${hour}::timestamptz), 'api', NULL, NULL, NULL, TRUE, 0, 1, 1, 5, 1, '{1}', '{1}')
+                `.execute(db);
+                await sql`
+                    INSERT INTO span_totals_volume (project_id, hour, spans, quanta)
+                    VALUES (${id}, date_trunc('hour', ${hour}::timestamptz), 1, 1) ON CONFLICT DO NOTHING
+                `.execute(db);
+                await sql`
+                    INSERT INTO trace_totals (project_id, hour, detail, service_name, root_service_name, root_operation_name, error, n, spans, ms, max_ms)
+                    VALUES (${id}, date_trunc('hour', ${hour}::timestamptz), FALSE, 'api', 'api', NULL, FALSE, 1, 1, 5, 5)
+                `.execute(db);
+            }
+        }
+        const before = await totalsOf(ids);
+        expect({ span: before.span_totals, volume: before.span_totals_volume, trace: before.trace_totals }).toEqual({ span: 6, volume: 6, trace: 6 });
+
+        await orgService.removeOrganization(s.org.id);
+        await purgeOrganization(s.org.id);
+        const after = await totalsOf(ids);
+        expect({ span: after.span_totals, volume: after.span_totals_volume, trace: after.trace_totals }).toEqual({ span: 0, volume: 0, trace: 0 });
+        expectAllZero(await rowsOf(s));
+
+        // The changes the deletes left name hours of a project that is gone.
+        const { reservoir } = await import('../../../database/reservoir.js');
+        await expect(refreshTotals(reservoir)).resolves.toBeUndefined();
+    }, 170_000);
 
     it('a rename racing the delete does not write a slug back', async () => {
         const s = await seedOrganization('rename');

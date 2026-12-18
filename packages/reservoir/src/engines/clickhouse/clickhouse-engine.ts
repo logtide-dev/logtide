@@ -2083,6 +2083,8 @@ export class ClickHouseEngine extends StorageEngine {
     // everyone past 1,000 unfinished mutations (number_of_mutations_to_throw).
     const where = 'project_id IN {p_pids:Array(String)}';
     const params = { p_pids: [projectId] };
+    // A delete queued behind one that keeps failing (a span totals build) would never run.
+    await this.spanTotalsOf().unblockDeletes();
     const run = this.repartitionRunner(this.getClient());
     for (const table of [this.tableName, 'spans', 'metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
       if ((table === this.tableName || table === 'spans') && (await repartitionPending(run, table))) {

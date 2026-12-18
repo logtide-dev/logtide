@@ -131,6 +131,10 @@ export async function seedOrganization(label: string, opts: { telemetry?: boolea
             VALUES (${old}, ${monitor.id}, ${org.id}, ${project.id}, 'up')
         `.execute(db);
         await sql`
+            INSERT INTO metric_sources (project_id, host_name, service_name, metric_name, first_seen_at, last_seen_at)
+            VALUES (${project.id}, 'host-1', 'api', 'http.requests', ${old}, ${now})
+        `.execute(db);
+        await sql`
             INSERT INTO sourcemaps (project_id, organization_id, release, file_name, file_size, storage_path)
             VALUES (${project.id}, ${org.id}, '1.0.0', 'app.js.map', 10, ${`/nonexistent/${project.id}/app.js.map`})
         `.execute(db);
@@ -203,6 +207,7 @@ export async function rowsOf(s: Seeded): Promise<Record<string, number>> {
         metering_events: await count(sql`SELECT count(*)::int AS n FROM metering_events WHERE organization_id = ${o}`),
         webhook_deliveries: await count(sql`SELECT count(*)::int AS n FROM webhook_deliveries WHERE organization_id = ${o}`),
         sourcemaps: await count(sql`SELECT count(*)::int AS n FROM sourcemaps WHERE project_id = ANY(${p}::uuid[])`),
+        metric_sources: await count(sql`SELECT count(*)::int AS n FROM metric_sources WHERE project_id = ANY(${p}::uuid[])`),
         logs_hourly_stats: await count(sql`SELECT count(*)::int AS n FROM logs_hourly_stats WHERE project_id = ANY(${p}::uuid[])`),
         logs_daily_stats: await count(sql`SELECT count(*)::int AS n FROM logs_daily_stats WHERE project_id = ANY(${p}::uuid[])`),
         spans_hourly_stats: await count(sql`SELECT count(*)::int AS n FROM spans_hourly_stats WHERE project_id = ANY(${p}::uuid[])`),
@@ -327,4 +332,18 @@ export async function engineRows(
     const metrics = (await res.queryMetrics({ projectId: projectIds, from, to, limit: 100 })).metrics.length;
     const extra: Record<string, number> = engine === 'clickhouse' ? await clickHouseRows(config, projectIds) : {};
     return { logs, spans, traces, metrics, ...extra };
+}
+
+/** Rows of the span and trace totals (and their pending changes) of the projects. */
+export async function totalsOf(projectIds: string[]): Promise<Record<string, number>> {
+    const rows: Record<string, number> = {};
+    for (const table of ['span_totals', 'span_totals_volume', 'span_totals_changes', 'trace_totals', 'trace_totals_changes']) {
+        rows[table] = await count(sql`SELECT count(*)::int AS n FROM ${sql.raw(table)} WHERE project_id = ANY(${projectIds}::uuid[])`);
+    }
+    return rows;
+}
+
+/** Runs the totals refresher of the worker until it has nothing left (bounded). */
+export async function refreshTotals(res: { refreshSpanTotals(): Promise<boolean> }): Promise<void> {
+    for (let i = 0; i < 200; i++) if (await res.refreshSpanTotals()) return;
 }
