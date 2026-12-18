@@ -2512,7 +2512,9 @@ export class MongoDBEngine extends StorageEngine {
     }
     if (split) {
       try {
-        return await read(split);
+        const result = await read(split);
+        // A reset in the middle may have dropped the totals, which then read as nothing.
+        if (await this.traceTotals().stillValid(split.epoch)) return result;
       } catch (err) {
         if (err instanceof QueryTimeoutError || asQueryTimeout(err, 0, 'mongodb')) throw err;
         console.warn('[MongoDB] reading the trace totals failed; reading the traces instead:', err);

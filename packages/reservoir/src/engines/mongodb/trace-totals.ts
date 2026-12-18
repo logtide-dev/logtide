@@ -330,7 +330,8 @@ export class MongoTraceTotals extends MongoSpanTotals {
     const known = this.worthFor.get(key);
     const decided = known && now - known.at < WORTH_CACHE_MS ? known.worth : undefined;
     if (decided === false) return null;
-    const { aggregate, raw } = splitByStaleMinutes({ from: p.from, to: p.to }, (await this.staleSpans(projects, p.from, p.to)).stale, HOUR);
+    const { stale, epoch } = await this.staleSpans(projects, p.from, p.to);
+    const { aggregate, raw } = splitByStaleMinutes({ from: p.from, to: p.to }, stale, HOUR);
     if (aggregate.length === 0) return null;
     if (decided === undefined) {
       const rawMs = raw.reduce((sum, r) => sum + r.to.getTime() - r.from.getTime(), 0);
@@ -342,7 +343,7 @@ export class MongoTraceTotals extends MongoSpanTotals {
       this.worthFor.set(key, { worth, at: now });
       if (!worth) return null;
     }
-    return { built: aggregate, raw };
+    return { built: aggregate, raw, epoch };
   }
 
   private readonly worthFor = new Map<string, { worth: boolean; at: number }>();
@@ -390,6 +391,8 @@ const SUMS_OF_TOTALS: Document = { n: { $sum: '$n' }, spans: { $sum: '$spans' },
 export interface TraceSplit {
   built: { from: Date; to: Date }[];
   raw: VolumeRange[];
+  /** The totals the hours were chosen with: a read checks after it ends that a reset has not dropped them (stillValid). */
+  epoch: string;
 }
 
 /** Whether the totals know every filter and bucket of a read over a long range. */
