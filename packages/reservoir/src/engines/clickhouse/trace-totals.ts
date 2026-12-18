@@ -31,7 +31,7 @@ import { buildTraceConditions, traceConditionParts, traceFacetsOneReadSql, trace
 import { toDateTime64 } from './query-translator.js';
 import type { RepartitionRunner } from './repartition.js';
 import {
-  buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
+  ADD_END_INDEX, buildTotalsSql, HOUR_MS, HOUR_SQL, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, MAX_DETAILS, TABLES, TOUCH_HOURS_SQL, traceHour,
   tracesOfRangeSql, type HourSpan,
 } from './traces-by-hour-sql.js';
 
@@ -228,6 +228,8 @@ const MAX_PLAN_ROWS = 50_000;
 const MAX_IDS = 3_000;
 /** Pairs of project and hour counted again in one statement. */
 const MAX_PAIRS = 2_000;
+/** How long a project whose count failed is left out of the counts of this process. */
+const FAILING_REST_MS = 10 * 60_000;
 
 /** Joins ascending hours into spans. */
 function spansOf(hours: number[]): HourSpan[] {
@@ -249,6 +251,8 @@ export class TraceTotals {
   private notBefore = 0;
   private chunk = 24;
   private seenFloors = new Map<string, number>();
+  /** Projects whose count failed, until when they are left out. */
+  private failing = new Map<string, number>();
 
   constructor(private readonly run: RepartitionRunner, private readonly long: RepartitionRunner, options: TraceTotalsOptions = {}) {
     this.o = { ...DEFAULTS, ...options };
@@ -390,7 +394,10 @@ export class TraceTotals {
     if (Date.now() < this.notBefore) return;
     const started = Date.now();
     try {
-      for (const table of [HOURLY_TOTALS, HOURLY_TOUCHED]) if (!(await this.exist())) await this.long.command(`CREATE TABLE IF NOT EXISTS ${table} ${TABLES[table]}`);
+      if (!(await this.exist())) {
+        for (const table of [HOURLY_TOTALS, HOURLY_TOUCHED]) await this.long.command(`CREATE TABLE IF NOT EXISTS ${table} ${TABLES[table]}`);
+        await this.long.command(ADD_END_INDEX);
+      }
       const before = await this.moment();
       if (before.id === '' || before.pending) return;
       await this.cleanUp(before.floors);
@@ -423,12 +430,28 @@ export class TraceTotals {
          ORDER BY h DESC LIMIT 5000`, { id: before.id, a: lowest, b: last, quiet: this.o.quietMs },
       );
       // All projects of a few hours in one statement: late partials touch the last hour of many projects at once.
-      const pairs = stale.map(({ p, h }) => ({ p, h: Number(h) })).filter(({ p, h }) => h >= (before.floors.get(p) ?? 0));
+      const pairs = stale.map(({ p, h }) => ({ p, h: Number(h) }))
+        .filter(({ p, h }) => h >= (before.floors.get(p) ?? 0) && (this.failing.get(p) ?? 0) <= Date.now());
+      const spans = (batch: { h: number }[]) => spansOf([...new Set(batch.map((x) => x.h))].sort((a, b) => a - b));
       while (pairs.length > 0) {
         const hours = [...new Set(pairs.map((x) => x.h))].slice(0, MAX_SPANS);
         const batch = pairs.filter((x) => hours.includes(x.h)).slice(0, MAX_PAIRS);
         for (const x of batch) pairs.splice(pairs.indexOf(x), 1);
-        if (!goOn() || !(await this.count(spansOf([...new Set(batch.map((x) => x.h))].sort((a, b) => a - b)), batch))) return;
+        if (!goOn()) return;
+        try {
+          if (!(await this.count(spans(batch), batch))) return;
+        } catch {
+          // One project that cannot be counted (a memory limit, say) must not keep the others waiting: each alone, and the one that fails rests.
+          for (const p of new Set(batch.map((x) => x.p))) {
+            const own = batch.filter((x) => x.p === p);
+            if (!goOn()) return;
+            try {
+              if (!(await this.count(spans(own), own))) return;
+            } catch {
+              this.failing.set(p, Date.now() + FAILING_REST_MS);
+            }
+          }
+        }
       }
     } finally {
       this.notBefore = Date.now() + Math.max(this.o.keepMs, this.o.rest * (Date.now() - started));

@@ -27,6 +27,11 @@ const SEQ_SQL = 'toUInt64(toUnixTimestamp64Milli(now64(3))) * 1000000 + least(ro
 
 // No partition key: one insert block may touch at most 100 partitions, and a
 // flush carries the traces of every project, whatever their clock says.
+// Deletes select by end, while the table is sorted by start hour: this lets a delete skip every granule that ends after its cutoff.
+const END_INDEX = 'INDEX end_min end_time TYPE minmax GRANULARITY 1';
+/** For traces_hourly tables created without END_INDEX; parts written before it get it with their next merge. */
+export const ADD_END_INDEX = `ALTER TABLE ${HOURLY} ADD INDEX IF NOT EXISTS ${END_INDEX}`;
+
 export const TABLES: Record<string, string> = {
   [HOURLY]: `(
       project_id String,
@@ -41,7 +46,8 @@ export const TABLES: Record<string, string> = {
       span_count SimpleAggregateFunction(sum, UInt64),
       error SimpleAggregateFunction(max, UInt8),
       seq SimpleAggregateFunction(min, UInt64) CODEC(T64, ZSTD),
-      root_seq SimpleAggregateFunction(max, UInt64) CODEC(T64, ZSTD)
+      root_seq SimpleAggregateFunction(max, UInt64) CODEC(T64, ZSTD),
+      ${END_INDEX}
     ) ENGINE = AggregatingMergeTree ORDER BY (project_id, hour, trace_id)`,
   [HOURLY_KEYS]: `(key_hash UInt64, hour Int32, end_time SimpleAggregateFunction(max, DateTime64(3)))
     ENGINE = AggregatingMergeTree ORDER BY (key_hash, hour) SETTINGS index_granularity = 128`,
@@ -115,25 +121,31 @@ const TOUCH_SQL = `INSERT INTO ${HOURLY_TOUCHED} (project_id, hour, token, last)
  * split from an earlier start: there it may have been counted. A trace that
  * goes on for days so touches one hour with each flush and not all of its
  * hours. After a delete it starts in its first hour that the delete left;
- * of a trace that a delete cut, every hour is touched, since which of its
- * partials are left depends on what `traces` had merged.
+ * of a trace that a delete cut, every hour is touched when that first hour
+ * moves, since which of its partials are left depends on what `traces` had
+ * merged. A cut trace that goes on in later hours touches as any other.
  * `all` takes every hour of the traces.
  */
 export const touchArrivedSql = (source: string, all = false): string =>
   `${TOUCH_SQL} FROM (
      WITH ${FLOORS_SQL} SELECT DISTINCT project_id AS p, h FROM (
-       SELECT arrived.project_id AS project_id, arrived.trace_id AS trace_id, arrayMin(hours) AS first,
-         arrayFilter(x -> x >= ${FLOOR_SQL}, hours) AS live, arrayJoin(live) AS h
-       FROM (SELECT DISTINCT project_id, trace_id, ${HASH_SQL} AS k FROM (${source})) AS arrived
-       INNER JOIN (
-         SELECT key_hash AS k, groupUniqArray(hour) AS hours FROM ${HOURLY_KEYS}
-         WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})) GROUP BY k HAVING min(hour) < ${THIS_HOUR_SQL}
-       ) AS known USING (k)
-     ) AS t LEFT JOIN (
-       SELECT project_id, hour AS h, trace_id, min(first_hour) AS before, 1 AS was_split FROM ${HOURLY_SPLIT}
-       WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, h, trace_id
-     ) AS s USING (project_id, h, trace_id)
-     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : `h = arrayMin(live) OR was_split = 0 OR before > first OR least(first, if(was_split = 1, before, first)) < ${FLOOR_SQL}`})
+       SELECT * FROM (
+         SELECT arrived.project_id AS project_id, arrived.trace_id AS trace_id, arrayMin(hours) AS first,
+           arrayFilter(x -> x >= ${FLOOR_SQL}, hours) AS live, arrayJoin(live) AS h
+         FROM (SELECT DISTINCT project_id, trace_id, ${HASH_SQL} AS k FROM (${source})) AS arrived
+         INNER JOIN (
+           SELECT key_hash AS k, groupUniqArray(hour) AS hours FROM ${HOURLY_KEYS}
+           WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})) GROUP BY k HAVING min(hour) < ${THIS_HOUR_SQL}
+         ) AS known USING (k)
+       ) AS t LEFT JOIN (
+         SELECT project_id, hour AS h, trace_id, min(first_hour) AS before, 1 AS was_split FROM ${HOURLY_SPLIT}
+         WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, h, trace_id
+       ) AS s USING (project_id, h, trace_id)
+     ) AS ts LEFT JOIN (
+       SELECT project_id, trace_id, minIf(hour, hour >= ${FLOOR_SQL}) AS known_live, countIf(hour >= ${FLOOR_SQL}) > 0 AS has_live FROM ${HOURLY_SPLIT}
+       WHERE trace_id IN (SELECT trace_id FROM (${source})) GROUP BY project_id, trace_id
+     ) AS k USING (project_id, trace_id)
+     WHERE h < ${THIS_HOUR_SQL} AND (${all ? '1' : `h = arrayMin(live) OR was_split = 0 OR before > first OR (least(first, if(was_split = 1, before, first)) < ${FLOOR_SQL} AND (has_live = 0 OR arrayMin(live) < known_live))`})
    ) SETTINGS max_threads = 2`;
 
 /**
@@ -255,10 +267,10 @@ export function tracesOfWindowSql(range: { from: Date; to: Date }, queryParams: 
     ` UNION ALL SELECT ${HASH_SQL} FROM ${HOURLY_SPLIT} WHERE ${project} AND hour >= {p_from_hour:Int32} AND hour <= {p_to_hour:Int32} AND first_hour < {p_from_hour:Int32}`;
   return (
     `(SELECT ${SUMMARY.map((n) => `t_${n} AS ${n}`).join(', ')}, ${DURATION_SQL} FROM (` +
-    `SELECT ${SUMMARY.map((n) => `${n} AS t_${n}`).join(', ')} FROM ${HOURLY} FINAL WHERE ${inWindow} AND ${HASH_SQL} NOT IN (${split})` +
-    ` UNION ALL SELECT ${SUMMARY.join(', ')} FROM traces FINAL WHERE ${project} AND ${started} AND (project_id, trace_id) IN` +
+    `SELECT ${SUMMARY.map((n) => `${n} AS t_${n}`).join(', ')}, 1 AS t_src FROM ${HOURLY} FINAL WHERE ${inWindow} AND ${HASH_SQL} NOT IN (${split})` +
+    ` UNION ALL SELECT ${SUMMARY.join(', ')}, 0 FROM traces FINAL WHERE ${project} AND ${started} AND (project_id, trace_id) IN` +
     ` (SELECT project_id, trace_id FROM ${HOURLY} WHERE ${inWindow} AND ${HASH_SQL} IN (${split})))` +
-    // A trace that became split a moment ago may come from both halves; once is right.
-    ' LIMIT 1 BY project_id, trace_id)'
+    // A trace that became split a moment ago may come from both halves: the one from `traces` is right.
+    ' ORDER BY t_src LIMIT 1 BY project_id, trace_id)'
   );
 }

@@ -153,7 +153,20 @@ describe('ClickHouse traces by hour (integration)', () => {
     return Promise.all(out);
   }
   async function expectSameAsTraces(engine: ClickHouseEngine): Promise<void> {
-    expect(await everyRead(engine)).toEqual(await everyRead(await plain()));
+    const [got, want] = [await everyRead(engine), await everyRead(await plain())];
+    if (process.env.DUMP_ON_DIFFERENCE && JSON.stringify(got) !== JSON.stringify(want)) {
+      const ids = new Set<string>();
+      got.forEach((g, i) => {
+        if (JSON.stringify(g) === JSON.stringify(want[i])) return;
+        console.log('DIFF', JSON.stringify(want[i]).slice(0, 300), '\nGOT ', JSON.stringify(g).slice(0, 300));
+        for (const t of [...((g as any)?.traces ?? []), ...((want[i] as any)?.traces ?? [])]) ids.add(t.traceId);
+      });
+      for (const table of ['traces', HOURLY, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOUCHED]) {
+        console.log(table, JSON.stringify(await rows(`SELECT * FROM ${table}${table === HOURLY_STATE || table === HOURLY_TOUCHED ? '' : " WHERE trace_id IN {ids:Array(String)}"} LIMIT 300`, { ids: [...ids] })));
+      }
+      console.log('mutations', JSON.stringify(await rows('SELECT table, command, is_done, create_time FROM system.mutations WHERE database = currentDatabase()')));
+    }
+    expect(got).toEqual(want);
   }
   /** The whole list of each range, for the tests that compare often. */
   const everyTrace = (engine: ClickHouseEngine): Promise<unknown[]> => Promise.all(RANGES.map(async ([from, to]) =>
@@ -563,6 +576,59 @@ describe('ClickHouse traces by hour (integration)', () => {
     expect(await leftOf('purged')).toEqual([]);
   }, 60_000);
 
+  it('a cut trace that goes on touches the hours it changes, not all of them', async () => {
+    // A settle slower than half the quiet time touches every hour of what arrived, to be safe: so a quiet time as in production.
+    const engine = await start({ tracesByHourOptions: { ...FAST, totals: { ...QUICK, quietMs: 5_000 } } });
+    await engine.upsertTraces([partial('long', 2 * HOUR, 2 * HOUR + 5)]);
+    for (let h = 3; h < 40; h++) await engine.upsertTraces([partial('long', h * HOUR, h * HOUR + 5)]);
+    await byHour({ totals: { ...QUICK, quietMs: 5_000 } }).settle();
+    await engine.deleteSpansByTimeRange({ projectId: 'p1', from: new Date(0), to: at(10.5 * HOUR) });
+    await allTotalled(11 * HOUR, 40 * HOUR);
+    const answered = async () => (await byHour({ totals: { ...QUICK, quietMs: 5_000 } }).read(
+      { from: at(11 * HOUR), to: at(40 * HOUR - 1), projectIds: ['p1'] }, async () => 0, { details: false, read: async (plan) => plan.hours.size },
+    ));
+    const before = await answered();
+    await engine.upsertTraces([partial('long', 39 * HOUR + 60_000, 39 * HOUR + 60_005)]);
+    await byHour({ totals: { ...QUICK, quietMs: 5_000 } }).settle();
+    // Only the hour it starts in, and the hour of the partial, stop being answered by their totals.
+    expect(before - (await answered())).toBeLessThanOrEqual(2);
+    await expectSameTotals(engine, 11 * HOUR, 40 * HOUR - 1);
+  }, 120_000);
+
+  it('a project whose count fails keeps no other project from being counted', async () => {
+    const engine = await start({ tracesByHourOptions: NO_TOTALS });
+    await engine.upsertTraces(['p1', 'p2', 'p3'].map((projectId) => partial(`a-${projectId}`, 3 * HOUR, 3 * HOUR + 5, { projectId })));
+    const options = { totals: { ...QUICK, quietMs: 0 } };
+    await byHour(options).pass();
+    await engine.upsertTraces(['p1', 'p2', 'p3'].map((projectId) => partial(`b-${projectId}`, 3 * HOUR, 3 * HOUR + 5, { projectId })));
+    await byHour().settle();
+    const failing = byHour(options, runner({
+      command: async (query, params) => {
+        if (query.startsWith(`INSERT INTO ${HOURLY_TOTALS}`) && (params?.p_pids as string[] | undefined)?.includes('p2')) throw new Error('memory limit');
+        return command(query, params);
+      },
+    }));
+    await failing.pass();
+    expect([await totalled(0, 5 * HOUR, ['p1']), await totalled(0, 5 * HOUR, ['p2']), await totalled(0, 5 * HOUR, ['p3'])].map((h) => h.includes(3))).toEqual([true, false, true]);
+  }, 60_000);
+
+  it('the nightly retention looks for partials ending before they start only where they can be', async () => {
+    const engine = await start({ tracesByHourOptions: NO_TOTALS });
+    await fill();
+    await byHour().settle();
+    await command(`OPTIMIZE TABLE ${HOURLY} FINAL`);
+    const [{ t0 }] = await rows<{ t0: string }>('SELECT toString(now64(6)) AS t0');
+    await engine.dropOlderThan(at(DAY));
+    await command('SYSTEM FLUSH LOGS');
+    const touches = await rows<{ n: string }>(
+      `SELECT read_rows AS n FROM system.query_log WHERE type = 'QueryFinish' AND current_database = '${DATABASE}'
+       AND event_time_microseconds > '${t0}' AND query LIKE 'INSERT INTO ${HOURLY_TOUCHED}%' AND has(tables, '${DATABASE}.${HOURLY}')`,
+    );
+    // Before and after the delete. Of 600,000 rows over 30 days, the hours above the cut only where a granule ends before it: none.
+    expect(touches).toHaveLength(2);
+    for (const t of touches) expect(Number(t.n)).toBeLessThan(60_000);
+  }, 60_000);
+
   it('reads of long ranges cost few statements, and short ranges and small projects no more than before', async () => {
     const writer = await start();
     await writer.upsertTraces(Array.from({ length: 48 }, (_, h) => partial(`t${h}`, h * HOUR, h * HOUR + 5)));
@@ -824,6 +890,12 @@ describe('ClickHouse traces by hour (integration)', () => {
 
       const next = byHour({ ...UPGRADE, staleMs: -1 }); // the lock of a dead process is old by then
       await next.pass();
+      if (process.env.DUMP_ON_DIFFERENCE && !(await next.ready())) {
+        console.log(where, 'tables', await tables(), 'state', JSON.stringify(await rows(`SELECT * FROM ${HOURLY_STATE}`).catch(String)),
+          'lock', JSON.stringify(await rows("SELECT comment, metadata_modification_time FROM system.tables WHERE database = currentDatabase() AND name = 'traces_hourly_lock'")),
+          'running', JSON.stringify(await rows("SELECT elapsed, substring(query, 1, 120) AS q FROM system.processes WHERE current_database = currentDatabase()")));
+        try { await next.build(); } catch (err) { console.log('build again:', String(err)); }
+      }
       expect(await next.ready(), where).toBe(true);
       await old.upsertTraces(randomPartials(5, 20));
       const engine = await start({ tracesByHourOptions: UPGRADE });
