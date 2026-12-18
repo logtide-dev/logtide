@@ -93,6 +93,10 @@ x-backend-env: &backend-env
   MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
   MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
 
+# Shared timezone data configuration
+x-tz-conf: &tz-conf
+  TZ: ${TZ:-}
+
 services:
   postgres:
     image: timescale/timescaledb:latest-pg16
@@ -101,6 +105,7 @@ services:
     shm_size: 1gb
     container_name: logtide-postgres
     environment:
+      <<: *tz-conf
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -154,6 +159,7 @@ services:
     # The password reaches redis through the environment, never through shell
     # word splitting, so any characters work
     environment:
+      <<: *tz-conf
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
     ports:
@@ -175,7 +181,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-backend
     depends_on:
       postgres:
@@ -199,7 +205,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-worker
     depends_on:
       backend:
@@ -216,6 +222,7 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
+      <<: *tz-conf
       NODE_ENV: production
       # auto: the browser uses the host the UI was opened on + BACKEND_PORT
       PUBLIC_API_URL: ${PUBLIC_API_URL:-auto}
@@ -234,6 +241,7 @@ services:
     profiles:
       - clickhouse
     environment:
+      <<: *tz-conf
       CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-logtide}
       CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
@@ -260,6 +268,7 @@ services:
     profiles:
       - mongodb
     environment:
+      <<: *tz-conf
       MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-logtide}
     ports:
       - "${MONGODB_PORT:-27017}:27017"
@@ -292,6 +301,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
+      <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
       # Timezone offset for RFC3164 syslog (hours from UTC)
@@ -313,6 +323,7 @@ services:
       - ./format_metrics.lua:/fluent-bit/etc/format_metrics.lua:ro
       - /proc:/host/proc:ro
     environment:
+      <<: *tz-conf
       LOGTIDE_API_KEY: ${FLUENT_BIT_API_KEY:-}
       LOGTIDE_API_HOST: backend
     depends_on:
@@ -332,6 +343,7 @@ services:
     # host's NICs and sensors, not the container's network namespace.
     privileged: true
     environment:
+      <<: *tz-conf
       LOGTIDE_URL: http://backend:8080
       LOGTIDE_API_KEY: ${HW_AGENT_API_KEY:-${FLUENT_BIT_API_KEY:-}}
       HOST_ROOT: /host

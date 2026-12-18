@@ -67,6 +67,10 @@ x-backend-env: &backend-env
   CLICKHOUSE_DAILY_PARTITIONS: ${CLICKHOUSE_DAILY_PARTITIONS:-}
   STORAGE_ENGINE: timescale
 
+# Shared timezone data configuration
+x-tz-conf: &tz-conf
+  TZ: ${TZ:-}
+
 services:
   postgres:
     image: timescale/timescaledb:latest-pg16
@@ -75,6 +79,7 @@ services:
     shm_size: 1gb
     container_name: logtide-simple-postgres
     environment:
+      <<: *tz-conf
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -128,7 +133,7 @@ services:
     ports:
       - "${BACKEND_PORT:-8080}:8080"
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-backend
     depends_on:
       postgres:
@@ -150,7 +155,7 @@ services:
     healthcheck:
       disable: true
     environment:
-      <<: *backend-env
+      <<: [ *tz-conf, *backend-env ]
       SERVICE_NAME: logtide-worker
     depends_on:
       backend:
@@ -165,6 +170,7 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
+      <<: *tz-conf
       NODE_ENV: production
       # auto: the browser uses the host the UI was opened on + BACKEND_PORT
       PUBLIC_API_URL: ${PUBLIC_API_URL:-auto}
