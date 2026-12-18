@@ -9,6 +9,7 @@ import {
   type RepartitionSpec,
 } from './repartition.js';
 import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
+import { SPAN_TOTALS_DDL } from './span-totals.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 
 // Pre-1.6.3 logs layout (monthly, with the full-copy projection).
@@ -247,8 +248,9 @@ describe('ClickHouse move to daily partitions (integration)', () => {
     const staleDdl = spansTableDdl('spans_repartition_new')
       .replace(/\s*scope_name Nullable\(String\) DEFAULT NULL,/, '')
       .replace(/\s*scope_version Nullable\(String\) DEFAULT NULL,/, '')
-      .replace(/\s*sample_weight Float64 DEFAULT 1,/, '');
-    expect(staleDdl).not.toMatch(/scope_|sample_weight/);
+      .replace(/\s*sample_weight Float64 DEFAULT 1,/, '')
+      .replace(`,\n      ${SPAN_TOTALS_DDL}`, '');
+    expect(staleDdl).not.toMatch(/scope_|sample_weight|PROJECTION/);
     await client.command({ query: staleDdl });
     await client.command({
       query: `INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms, scope_name, scope_version, sample_weight)

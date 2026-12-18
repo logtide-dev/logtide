@@ -40,6 +40,9 @@ import type {
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
+import {
+  ROOT_SPAN_SQL, spanTotalsSql, TOTALS_BUCKET_MS_SQL, TOTALS_CH, TOTALS_HOUR_TIME_SQL, totalsQuantilesSql, type TotalsColumn, type WholeHours,
+} from './span-totals.js';
 import { tracesOfRangeSql } from './traces-by-hour.js';
 
 const RESOURCE_PREFIX = 'resource.';
@@ -82,6 +85,13 @@ function attributePredicates(
 }
 
 /**
+ * Whether a column is NULL. ClickHouse 24.1 finds no row for `x IS NULL` in
+ * the parts of a projection keyed by x (the hourly span totals), so the test
+ * goes through a cast that the index analysis does not look into.
+ */
+const nullSql = (column: string): string => `isNull(CAST(${column}, 'Nullable(String)'))`;
+
+/**
  * WHERE predicates of querySpans and the span analytics reads (ANDed): time
  * range on `time` (daily partition pruning), project, trace, service, kind
  * and status as before, plus `operationName` (one or a list), the
@@ -94,7 +104,12 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
   queryParams.p_from = toDateTime64(params.from);
   conditions.push(`time ${params.toExclusive ? '<' : '<='} {p_to:DateTime64(3)}`);
   queryParams.p_to = toDateTime64(params.to);
+  return [...conditions, ...spanFilterConditions(params, queryParams)];
+}
 
+/** buildSpanConditions without the time range. */
+function spanFilterConditions(params: SpanQueryParams, queryParams: Record<string, unknown>): string[] {
+  const conditions: string[] = [];
   if (params.projectId) {
     conditions.push('project_id IN {p_pids:Array(String)}');
     queryParams.p_pids = asList(params.projectId);
@@ -123,7 +138,7 @@ export function buildSpanConditions(params: SpanQueryParams, queryParams: Record
     const statuses = asList(params.statusCode);
     const listed = 'status_code IN {p_sc:Array(String)}';
     // A span stored without a status is UNSET (as in its group).
-    conditions.push(statuses.includes('UNSET') ? `(${listed} OR status_code IS NULL)` : listed);
+    conditions.push(statuses.includes('UNSET') ? `(${listed} OR ${nullSql('status_code')})` : listed);
     queryParams.p_sc = statuses;
   }
   // duration_ms is an integer column and a bound may be fractional: Float64 parameters.
@@ -168,12 +183,17 @@ const SPAN_GROUP_COLUMNS: Record<SpanGroupField, string> = {
  * itself.
  */
 const WEIGHTED_CH = {
+  stored: 'count()',
   count: `sum(${SAMPLE_WEIGHT_CH})`,
   errors: `sumIf(${SAMPLE_WEIGHT_CH}, status_code = 'ERROR')`,
   sumMs: `sum(${SAMPLE_WEIGHT_CH} * duration_ms)`,
   avgMs: `sum(${SAMPLE_WEIGHT_CH} * duration_ms) / sum(${SAMPLE_WEIGHT_CH})`,
   estimated: `max(${SAMPLE_WEIGHT_CH}) > 1`,
 } as const;
+
+/** The percentiles of a span aggregate, from the spans and from their totals. */
+const QUANTILES_SQL = 'quantiles(0.5, 0.95, 0.99)(duration_ms)';
+const TOTALS_QUANTILES_SQL = totalsQuantilesSql([0.5, 0.95, 0.99]);
 
 /** Start of the `p_bms` bucket holding `time`, in epoch milliseconds; the modulo is never negative, so it floors before 1970 too. */
 const BUCKET_MS_SQL = 'toUnixTimestamp64Milli(time) - positiveModulo(toUnixTimestamp64Milli(time), {p_bms:Int64}) AS bucket_ms';
@@ -201,11 +221,15 @@ function routeGroupKey(attribute: string): { column: 'attributes' | 'resource_at
 /**
  * The span predicates and the dimension selects (`<expr> AS g<i>`) of a span
  * aggregate read. An attribute dimension is the scalar text of its key
- * (`p_g<i>` parameters), NULL when the span has none.
+ * (`p_g<i>` parameters), NULL when the span has none. With `hours` the
+ * predicates leave the time range to spanTotalsSql.
  */
-function spanGroupSelect(params: SpanAggregateScope): { queryParams: Record<string, unknown>; where: string; dims: string[]; aliases: string[] } {
+function spanGroupSelect(
+  params: SpanAggregateScope,
+  hours: WholeHours | null,
+): { queryParams: Record<string, unknown>; where: string[]; dims: string[]; aliases: string[] } {
   const queryParams: Record<string, unknown> = {};
-  const where = buildSpanConditions(params, queryParams).join(' AND ');
+  const where = hours ? spanFilterConditions(params, queryParams) : buildSpanConditions(params, queryParams);
   const dims = params.groupBy.map((dim, i) => {
     if ('field' in dim) return `${SPAN_GROUP_COLUMNS[dim.field]} AS g${i}`;
     const { column, key } = routeGroupKey(dim.attribute);
@@ -215,24 +239,24 @@ function spanGroupSelect(params: SpanAggregateScope): { queryParams: Record<stri
 }
 
 /**
- * ` AND (...)` keeping the rows of `groups` (values aligned with the
- * dimensions; per dimension `g = {<prefix><group>_<dim>}`, or `g IS NULL` for
- * a null value; groups ORed), empty without dimensions.
+ * The predicate keeping the rows of `groups` (values aligned with the
+ * dimensions; per dimension `g = {<prefix><group>_<dim>}`, or nullSql(g) for
+ * a null value; groups ORed), none without dimensions.
  */
 function spanGroupsPredicate(
   aliases: string[],
   groups: Array<Array<string | null>>,
   queryParams: Record<string, unknown>,
   prefix: string,
-): string {
-  if (aliases.length === 0) return '';
+): string[] {
+  if (aliases.length === 0) return [];
   const one = (g: Array<string | null>, gi: number): string =>
     `(${aliases.map((a, i) => {
-      if (g[i] === null) return `${a} IS NULL`;
+      if (g[i] === null) return nullSql(a);
       queryParams[`${prefix}${gi}_${i}`] = g[i];
       return `${a} = {${prefix}${gi}_${i}:String}`;
     }).join(' AND ')})`;
-  return ` AND (${groups.map(one).join(' OR ')})`;
+  return [`(${groups.map(one).join(' OR ')})`];
 }
 
 /**
@@ -242,26 +266,31 @@ function spanGroupsPredicate(
  * with NULL last, cut to `limit`; `total`, the distinct groups up to
  * SPAN_AGGREGATE_TOTAL_GROUPS_CAP (null without dimensions). Both keep to
  * `onlyGroups` (`p_og` parameters) and to groups of at least `minStored` spans.
+ * With `hours` (totalsHours) both read the hourly totals (span-totals.ts).
  */
-export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery; total: NativeQuery | null } {
-  const { queryParams, where: spanWhere, dims, aliases } = spanGroupSelect(params);
-  const where = spanWhere + (params.onlyGroups ? spanGroupsPredicate(aliases, params.onlyGroups, queryParams, 'p_og') : '');
-  const having = params.minStored !== undefined ? ' HAVING count() >= {p_minstored:UInt32}' : '';
+export function spanAggregateSql(params: SpanAggregateScope, hours: WholeHours | null = null): { top: NativeQuery; total: NativeQuery | null } {
+  const { queryParams, where, dims, aliases } = spanGroupSelect(params, hours);
+  if (params.onlyGroups) where.push(...spanGroupsPredicate(aliases, params.onlyGroups, queryParams, 'p_og'));
+  const measure = hours ? TOTALS_CH : WEIGHTED_CH;
+  const source = (columns: TotalsColumn[]): string =>
+    hours ? spanTotalsSql(params, hours, { dims, columns, conditions: where }, queryParams) : `spans WHERE ${where.join(' AND ')}`;
+  const selected = hours ? aliases : dims; // the rows of the totals have the dimensions by alias
+  const having = params.minStored !== undefined ? ` HAVING ${measure.stored} >= {p_minstored:UInt32}` : '';
   if (params.minStored !== undefined) queryParams.p_minstored = params.minStored;
   const groupBy = aliases.length > 0 ? ` GROUP BY ${aliases.join(', ')}` : '';
   const order = [`${SPAN_AGGREGATE_ORDER_SQL[params.orderBy]} ${params.orderDirection === 'asc' ? 'ASC' : 'DESC'}`, ...aliases.map((a) => `${a} ASC NULLS LAST`)].join(', ');
   const top: NativeQuery = {
     query:
-      `SELECT ${[...dims, ''].join(', ')}${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS error_count,` +
-      ` count() AS stored, ${WEIGHTED_CH.estimated} AS estimated,` +
-      ` ${WEIGHTED_CH.avgMs} AS avg_ms, ${WEIGHTED_CH.sumMs} AS sum_ms,` +
-      ' quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
-      ` FROM spans WHERE ${where}${groupBy}${having} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
+      `SELECT ${[...selected, ''].join(', ')}${measure.count} AS n, ${measure.errors} AS error_count,` +
+      ` ${measure.stored} AS stored, ${measure.estimated} AS estimated,` +
+      ` ${measure.avgMs} AS avg_ms, ${measure.sumMs} AS sum_ms,` +
+      ` ${hours ? TOTALS_QUANTILES_SQL : QUANTILES_SQL} AS p` +
+      ` FROM ${source(['quantum'])}${groupBy}${having} ORDER BY ${order} LIMIT {p_glimit:UInt32}`,
     parameters: [{ ...queryParams, p_glimit: params.limit }],
   };
   if (aliases.length === 0) return { top, total: null };
   const total: NativeQuery = {
-    query: `SELECT count() AS n FROM (SELECT ${dims.join(', ')} FROM spans WHERE ${where}${groupBy}${having} LIMIT {p_gcap:UInt32})`,
+    query: `SELECT count() AS n FROM (SELECT ${selected.join(', ')} FROM ${source([])}${groupBy}${having} LIMIT {p_gcap:UInt32})`,
     parameters: [{ ...queryParams, p_gcap: SPAN_AGGREGATE_TOTAL_GROUPS_CAP }],
   };
   return { top, total };
@@ -271,21 +300,27 @@ export function spanAggregateSql(params: SpanAggregateScope): { top: NativeQuery
  * The series of the top groups: the same predicates restricted to `groups`
  * (spanGroupsPredicate, `p_sv` parameters), grouped by the dimensions
  * and `bucket_ms`, the bucket start in epoch milliseconds (a multiple of
- * `bucketSeconds` since the Unix epoch), ascending.
+ * `bucketSeconds` since the Unix epoch), ascending. `hours` as in
+ * spanAggregateSql.
  */
 export function spanAggregateSeriesSql(
   params: SpanAggregateScope & { bucketSeconds: number },
   groups: Array<Array<string | null>>,
+  hours: WholeHours | null = null,
 ): NativeQuery {
-  const { queryParams, where, dims, aliases } = spanGroupSelect(params);
-  const predicate = spanGroupsPredicate(aliases, groups, queryParams, 'p_sv');
+  const { queryParams, where, dims, aliases } = spanGroupSelect(params, hours);
+  where.push(...spanGroupsPredicate(aliases, groups, queryParams, 'p_sv'));
+  const measure = hours ? TOTALS_CH : WEIGHTED_CH;
+  const source = hours
+    ? spanTotalsSql(params, hours, { dims, columns: ['quantum'], conditions: where, buckets: params.bucketSeconds / 3600 }, queryParams)
+    : `spans WHERE ${where.join(' AND ')}`;
   queryParams.p_bms = params.bucketSeconds * 1000;
   return {
     query:
-      `SELECT ${[...dims, ''].join(', ')}${BUCKET_MS_SQL},` +
-      ` ${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.errors} AS error_count, count() AS stored, ${WEIGHTED_CH.avgMs} AS avg_ms,` +
-      ' quantiles(0.5, 0.95, 0.99)(duration_ms) AS p' +
-      ` FROM spans WHERE ${where}${predicate} GROUP BY ${[...aliases, 'bucket_ms'].join(', ')} ORDER BY bucket_ms ASC`,
+      `SELECT ${[...(hours ? aliases : dims), ''].join(', ')}${hours ? TOTALS_BUCKET_MS_SQL : BUCKET_MS_SQL},` +
+      ` ${measure.count} AS n, ${measure.errors} AS error_count, ${measure.stored} AS stored, ${measure.avgMs} AS avg_ms,` +
+      ` ${hours ? TOTALS_QUANTILES_SQL : QUANTILES_SQL} AS p` +
+      ` FROM ${source} GROUP BY ${[...aliases, 'bucket_ms'].join(', ')} ORDER BY bucket_ms ASC`,
     parameters: [queryParams],
   };
 }
@@ -321,10 +356,19 @@ export function spanSeriesPoints(
  * bucket start of `time` in milliseconds; `idx`, the number of latency
  * bounds below the duration as in latencyHistogramSql) over
  * buildSpanConditions, ordered by time then bucket. Expects
- * normalizeSpanHeatmapParams.
+ * normalizeSpanHeatmapParams. `hours` as in spanAggregateSql.
  */
-export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: number }): NativeQuery {
+export function spanHeatmapSql(params: SpanFilterParams & { bucketSeconds: number }, hours: WholeHours | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {};
+  if (hours) {
+    const source = spanTotalsSql(params, hours, { dims: [], columns: ['bucket'], conditions: spanFilterConditions(params, queryParams), buckets: params.bucketSeconds / 3600 }, queryParams);
+    return {
+      query:
+        `SELECT ${TOTALS_BUCKET_MS_SQL}, t_lb AS idx, ${TOTALS_CH.count} AS n, ${TOTALS_CH.errors} AS e, ${TOTALS_CH.estimated} AS estimated` +
+        ` FROM ${source} GROUP BY bucket_ms, idx ORDER BY bucket_ms ASC, idx ASC`,
+      parameters: [queryParams],
+    };
+  }
   const where = buildSpanConditions(params, queryParams).join(' AND ');
   queryParams.p_bms = params.bucketSeconds * 1000;
   queryParams.p_bounds = [...LATENCY_HISTOGRAM_BOUNDS_MS];
@@ -386,12 +430,14 @@ export function spanAttributeKeysSql({ limit, ...scope }: SpanAttributeKeysParam
 /**
  * spanAggregateSql rows to the contract shape. A no-dimension query over no
  * span returns one row with `stored` 0: no group. Percentiles are exact when
- * every returned group has at most CLICKHOUSE_EXACT_QUANTILE_MAX stored spans.
+ * every returned group has at most CLICKHOUSE_EXACT_QUANTILE_MAX stored spans,
+ * unless they come from the hourly totals.
  */
 export function assembleSpanAggregate(
   rows: Record<string, unknown>[],
   totalRows: Record<string, unknown>[] | null,
   dimCount: number,
+  fromTotals = false,
 ): SpanAggregateResult {
   const groups: SpanAggregateGroup[] = rows
     .filter((row) => Number(row.stored) > 0)
@@ -414,7 +460,7 @@ export function assembleSpanAggregate(
       };
     });
   const totalGroups = totalRows ? Number(totalRows[0]?.n ?? 0) : groups.length;
-  const exact = groups.every((g) => g.stored <= CLICKHOUSE_EXACT_QUANTILE_MAX);
+  const exact = !fromTotals && groups.every((g) => g.stored <= CLICKHOUSE_EXACT_QUANTILE_MAX);
   return { groups, totalGroups, percentiles: exact ? 'exact' : 'approximate', estimated: groups.some((g) => g.estimated) };
 }
 
@@ -719,19 +765,17 @@ export function traceOrderSql(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrd
  * epoch (`bucket_ms`); otherwise `bucket` truncates to the hour or day
  * (`bucket`). `groupByService` adds `service_name` to the select, the
  * grouping and the order (String compares bytes). Expects params validated
- * by normalizeSpanTimeseriesParams.
+ * by normalizeSpanTimeseriesParams. `hours` as in spanAggregateSql; the totals
+ * go by `time`, which is the start of a span too.
  */
-export function spanTimeseriesSql(params: SpanTimeseriesParams): NativeQuery {
+export function spanTimeseriesSql(params: SpanTimeseriesParams, hours: WholeHours | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {
     p_pids: [...params.projectIds],
     p_from: toDateTime64(params.from),
     p_to: toDateTime64(params.to),
   };
-  const conditions = [
-    'project_id IN {p_pids:Array(String)}',
-    'start_time >= {p_from:DateTime64(3)}',
-    'start_time <= {p_to:DateTime64(3)}',
-  ];
+  const conditions = ['project_id IN {p_pids:Array(String)}'];
+  if (!hours) conditions.push('start_time >= {p_from:DateTime64(3)}', 'start_time <= {p_to:DateTime64(3)}');
   if (Array.isArray(params.serviceName)) {
     conditions.push('service_name IN {p_service:Array(String)}');
     queryParams.p_service = [...params.serviceName];
@@ -749,19 +793,31 @@ export function spanTimeseriesSql(params: SpanTimeseriesParams): NativeQuery {
   let bucketColumn: string;
   if (params.bucketSeconds !== undefined) {
     queryParams.p_bms = params.bucketSeconds * 1000;
-    bucketSelect = 'intDiv(toUnixTimestamp64Milli(start_time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms';
+    bucketSelect = hours
+      ? TOTALS_BUCKET_MS_SQL
+      : 'intDiv(toUnixTimestamp64Milli(start_time), {p_bms:Int64}) * {p_bms:Int64} AS bucket_ms';
     bucketColumn = 'bucket_ms';
   } else {
-    bucketSelect = `${params.bucket === 'day' ? 'toStartOfDay' : 'toStartOfHour'}(start_time) AS bucket`;
+    bucketSelect = `${params.bucket === 'day' ? 'toStartOfDay' : 'toStartOfHour'}(${hours ? TOTALS_HOUR_TIME_SQL : 'start_time'}) AS bucket`;
     bucketColumn = 'bucket';
   }
   const groupBy = params.groupByService ? `${bucketColumn}, service_name` : bucketColumn;
   const orderBy = params.groupByService ? `${bucketColumn} ASC, service_name ASC` : `${bucketColumn} ASC`;
+  const measure = hours ? TOTALS_CH : WEIGHTED_CH;
+  const quantiles = hours
+    ? `${TOTALS_QUANTILES_SQL} AS p, p[1] AS p50, p[2] AS p95, p[3] AS p99`
+    : 'quantile(0.5)(duration_ms) AS p50, quantile(0.95)(duration_ms) AS p95, quantile(0.99)(duration_ms) AS p99';
+  const source = hours
+    ? spanTotalsSql(params, hours, {
+        dims: params.groupByService ? ['service_name'] : [], columns: ['quantum'], conditions,
+        buckets: params.bucketSeconds !== undefined ? params.bucketSeconds / 3600 : params.bucket === 'day' ? 'day' : 1,
+      }, queryParams)
+    : `spans WHERE ${conditions.join(' AND ')}`;
   const query =
     `SELECT ${bucketSelect},${params.groupByService ? ' service_name,' : ''}` +
-    ` ${WEIGHTED_CH.count} AS span_count, ${WEIGHTED_CH.errors} AS error_count, ${WEIGHTED_CH.estimated} AS estimated,` +
-    ` quantile(0.5)(duration_ms) AS p50, quantile(0.95)(duration_ms) AS p95, quantile(0.99)(duration_ms) AS p99` +
-    ` FROM spans WHERE ${conditions.join(' AND ')}` +
+    ` ${measure.count} AS span_count, ${measure.errors} AS error_count, ${measure.estimated} AS estimated,` +
+    ` ${quantiles}` +
+    ` FROM ${source}` +
     ` GROUP BY ${groupBy} ORDER BY ${orderBy}`;
   return { query, parameters: [queryParams] };
 }
@@ -811,12 +867,13 @@ export function normalizeEntryParams(params: OperationStatsParams & { operation?
   };
 }
 
-/** Project, window on `time` (the span start, partition key) and optional service. */
-function entryScopeConditions(scope: EntryScope, queryParams: Record<string, unknown>): string[] {
+/** Project, window on `time` (the span start, partition key; with `hours` spanTotalsSql adds it) and optional service. */
+function entryScopeConditions(scope: EntryScope, queryParams: Record<string, unknown>, hours: WholeHours | null = null): string[] {
   queryParams.p_pid = scope.projectId;
   queryParams.p_from = toDateTime64(scope.from);
   queryParams.p_to = toDateTime64(scope.to);
-  const conditions = ['project_id = {p_pid:String}', 'time >= {p_from:DateTime64(3)}', 'time <= {p_to:DateTime64(3)}'];
+  const conditions = ['project_id = {p_pid:String}'];
+  if (!hours) conditions.push('time >= {p_from:DateTime64(3)}', 'time <= {p_to:DateTime64(3)}');
   if (scope.service !== undefined) {
     conditions.push('service_name = {p_service:String}');
     queryParams.p_service = scope.service;
@@ -825,7 +882,7 @@ function entryScopeConditions(scope: EntryScope, queryParams: Record<string, unk
 }
 
 function entryModeCondition(scope: EntryScope, mode: EntryMode, queryParams: Record<string, unknown>): string {
-  if (mode === 'root') return "(parent_span_id IS NULL OR parent_span_id = '')";
+  if (mode === 'root') return ROOT_SPAN_SQL;
   if (mode === 'all') return '1';
   queryParams.p_kinds = [...scope.kinds];
   return 'kind IN {p_kinds:Array(String)}';
@@ -835,10 +892,14 @@ function entryModeCondition(scope: EntryScope, mode: EntryMode, queryParams: Rec
  * `LIMIT 1` probe over the scope (never the operation) for one span of the
  * entry kinds. With kinds omitted and no such span in scope, the root spans
  * of the scope are used instead, whatever other kinds are present (Wave D
- * ruling C1, conformance O08 and LH07).
+ * ruling C1, conformance O08 and LH07). `hours` as in spanAggregateSql.
  */
-export function entryProbeSql(scope: EntryScope): NativeQuery {
+export function entryProbeSql(scope: EntryScope, hours: WholeHours | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = {};
+  if (hours) {
+    const filters = [...entryScopeConditions(scope, queryParams, hours), entryModeCondition(scope, 'kinds', queryParams)];
+    return { query: `SELECT 1 FROM ${spanTotalsSql(scope, hours, { dims: [], columns: [], conditions: filters }, queryParams)} LIMIT 1`, parameters: [queryParams] };
+  }
   const conditions = [...entryScopeConditions(scope, queryParams), entryModeCondition(scope, 'kinds', queryParams)];
   return { query: `SELECT 1 FROM spans WHERE ${conditions.join(' AND ')} LIMIT 1`, parameters: [queryParams] };
 }
@@ -846,20 +907,25 @@ export function entryProbeSql(scope: EntryScope): NativeQuery {
 /**
  * Per (service, operation) weighted count, errors and average, and the
  * percentiles of the stored entry spans; `quantiles` interpolates linearly (exact below 8,192 values
- * per group, a reservoir sample above). Busiest operations first.
+ * per group, a reservoir sample above). Busiest operations first. `hours` as
+ * in spanAggregateSql.
  */
-export function operationStatsSql(scope: EntryScope, mode: EntryMode): NativeQuery {
+export function operationStatsSql(scope: EntryScope, mode: EntryMode, hours: WholeHours | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = { p_limit: scope.limit };
-  const conditions = [...entryScopeConditions(scope, queryParams), entryModeCondition(scope, mode, queryParams)];
+  const conditions = [...entryScopeConditions(scope, queryParams, hours), entryModeCondition(scope, mode, queryParams)];
   if (scope.operationExact !== undefined) {
     conditions.push('operation_name = {p_opx:String}');
     queryParams.p_opx = scope.operationExact;
   }
+  const measure = hours ? TOTALS_CH : WEIGHTED_CH;
+  const source = hours
+    ? spanTotalsSql(scope, hours, { dims: ['service_name', 'operation_name'], columns: ['quantum'], conditions }, queryParams)
+    : `spans WHERE ${conditions.join(' AND ')}`;
   const query =
-    `SELECT service_name AS service, operation_name AS operation, ${WEIGHTED_CH.count} AS n,` +
-    ` ${WEIGHTED_CH.errors} AS error_count, ${WEIGHTED_CH.avgMs} AS avg_ms, ${WEIGHTED_CH.estimated} AS estimated,` +
-    ` quantiles(0.5, 0.95, 0.99)(duration_ms) AS p` +
-    ` FROM spans WHERE ${conditions.join(' AND ')}` +
+    `SELECT service_name AS service, operation_name AS operation, ${measure.count} AS n,` +
+    ` ${measure.errors} AS error_count, ${measure.avgMs} AS avg_ms, ${measure.estimated} AS estimated,` +
+    ` ${hours ? TOTALS_QUANTILES_SQL : QUANTILES_SQL} AS p` +
+    ` FROM ${source}` +
     ` GROUP BY service_name, operation_name ORDER BY n DESC, service_name ASC, operation_name ASC LIMIT {p_limit:UInt32}`;
   return { query, parameters: [queryParams] };
 }
@@ -885,14 +951,19 @@ export function assembleOperationStats(rows: Record<string, unknown>[]): Operati
 /**
  * Weighted entry span counts per latency bucket. The bucket index is the number of
  * bounds below the duration, so bucket i holds `bounds[i - 1] < d <= bounds[i]`
- * and the last one durations above the last bound (upper-inclusive).
+ * and the last one durations above the last bound (upper-inclusive). `hours` as
+ * in spanAggregateSql.
  */
-export function latencyHistogramSql(scope: EntryScope, mode: EntryMode): NativeQuery {
-  const queryParams: Record<string, unknown> = { p_bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS] };
-  const conditions = [...entryScopeConditions(scope, queryParams), entryModeCondition(scope, mode, queryParams)];
+export function latencyHistogramSql(scope: EntryScope, mode: EntryMode, hours: WholeHours | null = null): NativeQuery {
+  const queryParams: Record<string, unknown> = hours ? {} : { p_bounds: [...LATENCY_HISTOGRAM_BOUNDS_MS] };
+  const conditions = [...entryScopeConditions(scope, queryParams, hours), entryModeCondition(scope, mode, queryParams)];
   if (scope.operation !== undefined) {
     conditions.push('operation_name = {p_op:String}');
     queryParams.p_op = scope.operation;
+  }
+  if (hours) {
+    const source = spanTotalsSql(scope, hours, { dims: [], columns: ['bucket'], conditions }, queryParams);
+    return { query: `SELECT t_lb AS bucket, ${TOTALS_CH.count} AS n, ${TOTALS_CH.estimated} AS estimated FROM ${source} GROUP BY bucket`, parameters: [queryParams] };
   }
   const query =
     `SELECT arrayCount(b -> b < duration_ms, {p_bounds:Array(UInt32)}) AS bucket, ${WEIGHTED_CH.count} AS n, ${WEIGHTED_CH.estimated} AS estimated` +
@@ -925,10 +996,20 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
 /**
  * Per service weighted calls, errors and average over the spans started in
  * the range, with the approximate p95 of the stored spans (over the window,
- * not a maximum of per-bucket percentiles).
+ * not a maximum of per-bucket percentiles). `hours` as in spanAggregateSql.
  */
-export function serviceHealthSql(projectId: string, from?: Date, to?: Date): NativeQuery {
+export function serviceHealthSql(projectId: string, from?: Date, to?: Date, hours: WholeHours | null = null): NativeQuery {
   const queryParams: Record<string, unknown> = { projectId };
+  if (hours) {
+    const source = spanTotalsSql({ from, to }, hours, { dims: ['service_name'], columns: ['quantum'], conditions: ['project_id = {projectId:String}'] }, queryParams);
+    return {
+      query:
+        `SELECT service_name, ${TOTALS_CH.count} AS total_calls, ${TOTALS_CH.errors} AS total_errors,` +
+        ` ${TOTALS_CH.avgMs} AS avg_latency_ms, ${TOTALS_CH.estimated} AS estimated, ${totalsQuantilesSql([0.95])}[1] AS p95_latency_ms` +
+        ` FROM ${source} GROUP BY service_name`,
+      parameters: [queryParams],
+    };
+  }
   const range = optionalRangeSql('time', from, to, queryParams);
   return {
     query:

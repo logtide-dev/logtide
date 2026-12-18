@@ -126,6 +126,10 @@ const AGGREGATES: AggregateCase[] = [
   ['by p95', { groupBy: [{ field: 'kind' }], orderBy: 'p95Ms', limit: 50 }, false],
   ['at least 12 stored', { groupBy: [{ field: 'service' }, { field: 'operation' }], minStored: 12, limit: 50 }],
   ['named groups', { groupBy: [{ field: 'service' }, { field: 'kind' }], onlyGroups: [['api', null], ['Web', 'SERVER'], ['none', 'CLIENT']] }],
+  // A null value alone: no other group to hide a read that finds nothing for it.
+  ['the group without a kind', { groupBy: [{ field: 'kind' }], onlyGroups: [[null]], bucketSeconds: 3600 }],
+  ['without a kind, by service', { groupBy: [{ field: 'service' }, { field: 'kind' }], onlyGroups: [['worker', null]], bucketSeconds: 7200 }],
+  ['unset status alone', { statusCode: 'UNSET', groupBy: [{ field: 'service' }] }],
   ['hourly series', { groupBy: [{ field: 'service' }], bucketSeconds: 3600 }],
   ['series of 3 hours', { bucketSeconds: 3 * 3600 }],
   // Not a whole number of hours: not for the totals.

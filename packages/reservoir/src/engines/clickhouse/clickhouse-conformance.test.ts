@@ -510,6 +510,7 @@ describe('clickhouse upgrade specifics: span columns of 1.9.0', () => {
     await fresh.close();
     const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
     try {
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP PROJECTION IF EXISTS proj_span_totals` });
       await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS scope_name, DROP COLUMN IF EXISTS scope_version, DROP COLUMN IF EXISTS sample_weight` });
       await admin.command({
         query: `INSERT INTO ${database}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
