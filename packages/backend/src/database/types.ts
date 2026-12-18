@@ -162,6 +162,8 @@ export interface OrganizationsTable {
   owner_id: string;
   retention_days: Generated<number>; // 1-365 days, default 90
   audit_retention_days: number | null;
+  // Set when the organization is deleted; the purge worker removes the row (migration 098).
+  deleted_at: Generated<Timestamp | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

@@ -11,6 +11,7 @@ export const AUDIT_ACTIONS = {
   'org.created': 'config_change',
   'org.updated': 'config_change',
   'org.deleted': 'data_modification',
+  'org.purged': 'data_modification',
   'org.entitlements_updated': 'config_change',
   'org.retention_updated': 'config_change',
   'org.ownership_transferred': 'user_management',
