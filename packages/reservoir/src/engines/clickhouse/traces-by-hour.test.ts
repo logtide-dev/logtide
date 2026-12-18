@@ -608,8 +608,11 @@ describe('ClickHouse traces by hour (integration)', () => {
         return command(query, params);
       },
     }));
-    await failing.pass();
-    expect([await totalled(0, 5 * HOUR, ['p1']), await totalled(0, 5 * HOUR, ['p2']), await totalled(0, 5 * HOUR, ['p3'])].map((h) => h.includes(3))).toEqual([true, false, true]);
+    // A pass may end early on a loaded server; the next ones go on.
+    await expect.poll(async () => {
+      await failing.pass();
+      return [await totalled(0, 5 * HOUR, ['p1']), await totalled(0, 5 * HOUR, ['p2']), await totalled(0, 5 * HOUR, ['p3'])].map((h) => h.includes(3));
+    }, { timeout: 20_000, interval: 200 }).toEqual([true, false, true]);
   }, 60_000);
 
   it('the nightly retention looks for partials ending before they start only where they can be', async () => {

@@ -146,14 +146,12 @@ export class TracesByHour {
 
   /** The active parts of a table. Also takes the floors along for the touches of recordSplits, which follows: one round trip less. */
   private async parts(table: string): Promise<Part[]> {
-    const [rows, floors] = await Promise.all([
-      this.long.rows<Record<keyof Part, string | number>>(
-        `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs
-         FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
-      ),
-      this.long.rows<{ name: string; value: string }>(`SELECT name, toString(value) AS value FROM ${HOURLY_STATE} FINAL WHERE step = 'floor'`).catch(() => []),
-    ]);
-    this.floors = floorParams(floors);
+    const rows = await this.long.rows<Record<keyof Part, string | number> & { floors: [string, string][] }>(
+      `SELECT name, rows, min_block_number AS lo, max_block_number AS hi, 1000 * dateDiff('second', modification_time, now()) AS ageMs,
+         (SELECT groupArray((name, toString(value))) FROM ${HOURLY_STATE} FINAL WHERE step = 'floor') AS floors
+       FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND active ORDER BY lo`, { table },
+    );
+    if (rows.length > 0) this.floors = floorParams(rows[0].floors.map(([name, value]) => ({ name, value })));
     return rows.map((p) => ({ name: String(p.name), rows: Number(p.rows), lo: Number(p.lo), hi: Number(p.hi), ageMs: Number(p.ageMs) }));
   }
 
