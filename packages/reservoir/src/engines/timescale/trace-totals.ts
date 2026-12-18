@@ -143,7 +143,8 @@ export function traceTotalsSchemaSql(s: string): string[] {
     `CREATE TABLE IF NOT EXISTS ${s}.trace_totals_changes (
       project_id TEXT NOT NULL,
       hour TIMESTAMPTZ NOT NULL,
-      at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+      at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+      seq BIGSERIAL NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_trace_totals_changes ON ${s}.trace_totals_changes (project_id, hour)`,
     `CREATE TABLE IF NOT EXISTS ${s}.trace_totals_state (
@@ -239,7 +240,8 @@ export function buildTraceHoursSql(s: string): string {
  * Builds again at most $1 pairs of project and hour with changes inside the
  * built hours, those waiting longest first; returns how many there were as
  * `n`. A pair is due once nothing changed it for $3 ms, or its first change
- * is $4 ms old, and only for changes from before $2 (the start of the refresh):
+ * is $4 ms old, and only for changes numbered below $2 (taken at the start of
+ * the refresh; a number, since the clocks of two sessions may disagree):
  * a trickle of late traces gets its hour built every few minutes, not at every
  * call, and never twice in one. An hour of a project with no trace left is
  * due at once: a purge must not leave names behind for minutes.
@@ -248,10 +250,10 @@ export function rebuildTraceHoursSql(s: string): string {
   return (
     `WITH scope AS MATERIALIZED (SELECT c.project_id, c.hour AS since, c.hour + INTERVAL '1 hour' AS before FROM ${s}.trace_totals_changes c` +
     ` WHERE c.hour >= (SELECT floor FROM ${s}.trace_totals_state) AND c.hour < (SELECT until FROM ${s}.trace_totals_state) GROUP BY c.project_id, c.hour` +
-    " HAVING MAX(c.at) < LEAST($2::timestamptz, clock_timestamp() - $3::float8 * INTERVAL '1 millisecond')" +
-    " OR MIN(c.at) < LEAST($2::timestamptz, clock_timestamp() - $4::float8 * INTERVAL '1 millisecond')" +
+    " HAVING (MAX(c.seq) < $2::bigint AND MAX(c.at) < clock_timestamp() - $3::float8 * INTERVAL '1 millisecond')" +
+    " OR (MIN(c.seq) < $2::bigint AND MIN(c.at) < clock_timestamp() - $4::float8 * INTERVAL '1 millisecond')" +
     // An hour of a project with no trace left (a purge, a project deleted): its names go now, not after the quiet period.
-    ` OR (MIN(c.at) < $2::timestamptz AND NOT EXISTS (SELECT 1 FROM ${s}.traces t WHERE t.project_id = c.project_id AND t.start_time >= c.hour AND t.start_time < c.hour + INTERVAL '1 hour'))` +
+    ` OR (MIN(c.seq) < $2::bigint AND NOT EXISTS (SELECT 1 FROM ${s}.traces t WHERE t.project_id = c.project_id AND t.start_time >= c.hour AND t.start_time < c.hour + INTERVAL '1 hour'))` +
     ' ORDER BY MIN(c.at), c.hour DESC, c.project_id LIMIT $1),' +
     ` seen AS (DELETE FROM ${s}.trace_totals_changes c USING scope x WHERE c.project_id = x.project_id AND c.hour = x.since),` +
     ` stale AS (DELETE FROM ${s}.trace_totals t USING scope x WHERE t.project_id = x.project_id AND t.detail IN (TRUE, FALSE) AND t.hour = x.since),` +
@@ -509,7 +511,7 @@ export class TraceTotals {
   async refresh(): Promise<boolean> {
     const started = Date.now();
     // The changes carry the clock of the database: the start is read there too.
-    // As text: a Date would cut it to the millisecond, and a change of the same millisecond would wait a refresh.
+    // Changes are told apart by number, not by time: the clocks of two sessions may disagree by more than a second.
     let begun: string;
     /** One piece of at most `pace.size`; false when there was nothing to do. */
     const piece = async (pace: Pace, work: (run: Run, state: Record<string, unknown>) => Promise<boolean>): Promise<boolean> => {
@@ -525,7 +527,7 @@ export class TraceTotals {
       }
     };
     try {
-      begun = String((await this.run('SELECT clock_timestamp()::text AS now')).rows[0].now);
+      begun = String((await this.run(`SELECT nextval(pg_get_serial_sequence('${this.s}.trace_totals_changes', 'seq')) AS seq`)).rows[0].seq);
       try {
         await this.locked(false, (run, state) => this.check(run, state));
       } catch (err) {

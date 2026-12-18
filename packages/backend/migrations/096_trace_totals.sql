@@ -36,7 +36,8 @@ CREATE INDEX IF NOT EXISTS idx_trace_totals_project_hour ON trace_totals (projec
 CREATE TABLE IF NOT EXISTS trace_totals_changes (
   project_id UUID NOT NULL,
   hour TIMESTAMPTZ NOT NULL,
-  at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()  -- built again once quiet, see CHANGE_QUIET_MS
+  at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),  -- built again once quiet, see CHANGE_QUIET_MS
+  seq BIGSERIAL NOT NULL             -- which changes came before a refresh began
 );
 
 CREATE INDEX IF NOT EXISTS idx_trace_totals_changes ON trace_totals_changes (project_id, hour);

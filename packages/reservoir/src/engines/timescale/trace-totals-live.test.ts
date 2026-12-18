@@ -243,7 +243,7 @@ describe('hourly trace totals', () => {
     await build.query('SELECT COUNT(*) FROM pg_class');
     // The snapshot of the build is taken; this one comes after it.
     await engine.upsertTraces([trace(A, at(3, 5), { durationMs: 99_999 })]);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, '9223372036854775807', NO_WAIT, NO_WAIT]);
     await build.query('COMMIT');
     expect(await changes()).toBe(1);
     await expectEqual(ALL);
@@ -258,7 +258,7 @@ describe('hourly trace totals', () => {
     const build = await connect();
     await build.query('BEGIN');
     await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, '9223372036854775807', NO_WAIT, NO_WAIT]);
     const purge = engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
     await new Promise((r) => setTimeout(r, 200));
     await build.query('COMMIT');
@@ -298,7 +298,7 @@ describe('hourly trace totals', () => {
     await engine.upsertTraces([trace(A, at(2)), trace(B, at(4))]);
     await dying.query('BEGIN');
     await dying.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await dying.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await dying.query(rebuildTraceHoursSql(SCHEMA), [10, '9223372036854775807', NO_WAIT, NO_WAIT]);
     // While it holds the lock the others have nothing to do, and writers do not wait.
     expect(await engine.refreshSpanTotals()).toBe(true);
     await engine.upsertTraces([trace(A, at(2))]);
@@ -495,7 +495,7 @@ describe('hourly trace totals', () => {
     const build = await connect();
     await build.query('BEGIN');
     await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, '9223372036854775807', NO_WAIT, NO_WAIT]);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const started = Date.now();
     await engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
@@ -544,7 +544,7 @@ describe('hourly trace totals', () => {
     const build = await connect();
     await build.query('BEGIN');
     await build.query(`SELECT 1 FROM ${SCHEMA}.trace_totals_state FOR UPDATE`);
-    await build.query(rebuildTraceHoursSql(SCHEMA), [10, new Date(Date.now() + 60_000), NO_WAIT, NO_WAIT]);
+    await build.query(rebuildTraceHoursSql(SCHEMA), [10, '9223372036854775807', NO_WAIT, NO_WAIT]);
     await engine.deleteSpansByTimeRange({ projectId: A, from: new Date(0), to: new Date() });
     await build.query('COMMIT');
     expect(await rowsOf(A)).toBeGreaterThan(0);
