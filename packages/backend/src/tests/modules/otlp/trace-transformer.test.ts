@@ -6,6 +6,7 @@ import {
   extractServiceName,
   nanosToIso,
   calculateDurationMs,
+  calculateDurationUs,
   mapSpanKind,
   mapStatusCode,
   transformEvents,
@@ -448,6 +449,20 @@ describe('OTLP Trace Transformer', () => {
   // ==========================================================================
   // calculateDurationMs
   // ==========================================================================
+  describe('calculateDurationUs', () => {
+    it('truncates nanoseconds to whole microseconds', () => {
+      expect(calculateDurationUs('1000000000', '1000412999')).toBe(412);
+      expect(calculateDurationUs(1000000000n, 1002750000n)).toBe(2750);
+    });
+
+    it('is undefined when a timestamp is missing, unreadable or the span ends first', () => {
+      expect(calculateDurationUs(undefined, '1000')).toBeUndefined();
+      expect(calculateDurationUs('1000', undefined)).toBeUndefined();
+      expect(calculateDurationUs('abc', '1000')).toBeUndefined();
+      expect(calculateDurationUs('5000000', '1000000')).toBeUndefined();
+    });
+  });
+
   describe('calculateDurationMs', () => {
     it('should return 0 for undefined start', () => {
       expect(calculateDurationMs(undefined, '1000000000')).toBe(0);
@@ -989,6 +1004,22 @@ describe('OTLP Trace Transformer', () => {
 
       expect(result).not.toBeNull();
       expect(result?.duration_ms).toBe(50);
+    });
+
+    it('keeps the microseconds of a sub-millisecond span', () => {
+      const start = 1766200000000000000n;
+      const result = transformSpan(
+        { traceId: 'trace1', spanId: 'span1', name: 'SELECT 1', startTimeUnixNano: String(start), endTimeUnixNano: String(start + 412_345n) },
+        'svc',
+        {},
+      );
+      expect(result?.duration_ms).toBe(0);
+      expect(result?.duration_us).toBe(412);
+    });
+
+    it('sets no microseconds without both timestamps', () => {
+      const result = transformSpan({ traceId: 'trace1', spanId: 'span1', name: 'x', startTimeUnixNano: '1000' }, 'svc', {});
+      expect(result).not.toHaveProperty('duration_us');
     });
 
     it('should handle span with PRODUCER kind', () => {
