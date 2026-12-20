@@ -110,6 +110,12 @@ async function beat(run: TracesMigrationRunner, owner: string): Promise<void> {
   );
 }
 
+/** The statement named a table that is not there. By code: the message changes between ClickHouse versions. */
+export function isUnknownTable(err: unknown): boolean {
+  const { code, type, message } = (err ?? {}) as { code?: unknown; type?: unknown; message?: unknown };
+  return String(code) === '60' || type === 'UNKNOWN_TABLE' || /doesn't exist|does not exist|UNKNOWN_TABLE|Unknown table expression/i.test(String(message ?? err));
+}
+
 /**
  * Holder and age in ms of the newest heartbeat. A lock without heartbeats yet
  * (its holder is between the create and the first beat, or died there) ages
@@ -130,7 +136,7 @@ async function lockState(run: TracesMigrationRunner): Promise<{ owner: string; a
     if (!created[0]) return 'gone';
     return { owner: 'another process', ageMs: Number(created[0].age_ms) };
   } catch (err) {
-    if (/doesn't exist|does not exist|UNKNOWN_TABLE/i.test(String((err as Error)?.message ?? err))) return 'gone';
+    if (isUnknownTable(err)) return 'gone';
     throw err;
   }
 }

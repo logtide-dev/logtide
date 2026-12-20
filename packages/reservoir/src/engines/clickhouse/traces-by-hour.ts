@@ -26,6 +26,7 @@
 //     the views (ready) or from before a delete (floor), and the hours of a
 //     project in which the audit missed rows (gap).
 
+import { isUnknownTable } from './traces-table.js';
 import { randomUUID } from 'node:crypto';
 import { QueryTimeoutError } from '../../core/errors.js';
 import { toDateTime64 } from './query-translator.js';
@@ -213,7 +214,7 @@ export class TracesByHour {
       }
     } catch (err) {
       if (err instanceof QueryTimeoutError) throw err;
-      if (!/UNKNOWN_TABLE|does not exist/i.test(errorText(err))) this.log(`Reading the whole traces table instead of by hour: ${errorText(err)}`);
+      if (!isUnknownTable(err)) this.log(`Reading the whole traces table instead of by hour: ${errorText(err)}`);
     }
     return query(null);
   }
