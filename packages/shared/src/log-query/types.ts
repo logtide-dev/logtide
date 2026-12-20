@@ -4,6 +4,8 @@
 // Pure, browser-safe types shared by the parser, the in-memory matcher, the
 // click-to-filter editors and the reservoir compiler.
 
+import type { NumericFilterOp } from '../schemas/metadata-filter.js';
+
 /** A free-text term: `word` is a case-insensitive token match, `phrase` a case-insensitive substring. */
 export type TextTerm = { kind: 'word' | 'phrase'; value: string };
 
@@ -15,7 +17,7 @@ export type FieldRef = { builtin: BuiltinField } | { metadata: string };
 export type FieldClause =
   | {
       field: FieldRef;
-      op: 'equals' | 'not_equals' | 'contains' | 'exists' | 'not_exists';
+      op: 'equals' | 'not_equals' | 'contains' | 'exists' | 'not_exists' | NumericFilterOp;
       value?: string;
     }
   | { field: FieldRef; op: 'in' | 'not_in'; values: string[] };
