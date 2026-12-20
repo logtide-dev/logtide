@@ -22,6 +22,7 @@ export interface StatusPageComponentInput {
   displayName: string | null;
   groupName: string | null;
   order: number;
+  showOnStatusPage?: boolean;
 }
 
 export interface StatusSubscriber {
@@ -259,7 +260,7 @@ export interface PublicStatusPage {
   showMonitorTypes: boolean;
   subscriptionsEnabled: boolean;
   historyDays: number;
-  overallStatus: 'operational' | 'degraded' | 'outage';
+  overallStatus: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown';
   monitors: PublicMonitorStatus[];
   activeIncidents: PublicStatusIncident[];
   recentIncidents: PublicStatusIncident[];

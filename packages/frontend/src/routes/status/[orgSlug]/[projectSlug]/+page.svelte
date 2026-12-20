@@ -6,7 +6,7 @@
   import { getAuthToken } from '$lib/utils/auth';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatDateShort, getDisplayZoneLabel } from '$lib/utils/datetime';
-  import { levelTone, severityTone, stateTone } from '$lib/utils/severity';
+  import { levelTone, severityTone } from '$lib/utils/severity';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type {
     PublicMaintenance,
@@ -17,6 +17,7 @@
   import PublicMonitorGroup from '$lib/components/monitoring/public/PublicMonitorGroup.svelte';
   import PublicSubscribeForm from '$lib/components/monitoring/public/PublicSubscribeForm.svelte';
   import { groupMonitors } from '$lib/components/monitoring/public/group-monitors';
+  import { overallBanner } from '$lib/components/monitoring/public/overall-banner';
   import {
     statusUpdateSeverityLabel,
     statusUpdateSeverityTone,
@@ -133,13 +134,7 @@
     return () => clearInterval(interval);
   });
 
-  const OVERALL = {
-    operational: { label: 'All systems operational', tone: () => stateTone('up') },
-    degraded: { label: 'Partial system outage', tone: () => severityTone('medium') },
-    outage: { label: 'Major system outage', tone: () => stateTone('down') },
-  } as const;
-
-  const overall = $derived(data ? OVERALL[data.overallStatus] ?? OVERALL.operational : null);
+  const overall = $derived(data ? overallBanner(data.overallStatus) : null);
   const groups = $derived(data ? groupMonitors(data.monitors) : []);
 
   // Past updates grouped by calendar day in the viewer's display zone.

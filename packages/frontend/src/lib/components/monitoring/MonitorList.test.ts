@@ -138,6 +138,23 @@ describe('MonitorList', () => {
     await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
   });
 
+  it('pausing a monitor that is down asks first and warns about the incident', async () => {
+    const { props } = renderList();
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause Billing' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(store.update).not.toHaveBeenCalled();
+    expect(dialog.textContent).toMatch(/closes its open incident without a recovery notification/);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Pause monitor' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledWith('b', 'org-1', { enabled: false }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+  });
+
+  it('pausing a monitor that is up needs no confirmation', async () => {
+    renderList();
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause API health' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledWith('a', 'org-1', { enabled: false }));
+  });
+
   it('Delete opens a ConfirmDialog and calls the API only after confirmation', async () => {
     const { props } = renderList();
     await fireEvent.click(screen.getByRole('button', { name: 'Delete Billing' }));
