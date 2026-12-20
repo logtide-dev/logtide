@@ -208,6 +208,8 @@
       await projectsAPI.deleteProject($currentOrganization.id, projectId);
 
       toastStore.success(PROJECT_TRASH_TOAST);
+      // The project is gone: its unsaved name or description has nothing left to save.
+      leavingAfterTrash = true;
       goto('/dashboard/projects');
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Could not move the project to the trash');
@@ -328,7 +330,8 @@
   const hasChanges = $derived(
     project && (name !== project.name || description !== (project.description || ''))
   );
-  guardUnsavedChanges(() => !!hasChanges);
+  let leavingAfterTrash = false;
+  guardUnsavedChanges(() => !!hasChanges && !leavingAfterTrash);
 
   // Template snippets are typed against the compiler's Snippet; DataTable wants svelte's.
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
