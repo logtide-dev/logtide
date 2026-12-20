@@ -86,7 +86,7 @@ describe('SpanList', () => {
     expect(widths[0]).toBe('100%');
     expect(widths[1]).toBe('50%');
     expect(parseFloat(widths[2])).toBeGreaterThanOrEqual(2);
-    expect(rows()[2].textContent).toContain('<1ms');
+    expect(rows()[2].textContent).toContain('0.4ms');
   });
 
   it('colours error spans with the destructive token', () => {
