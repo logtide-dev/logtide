@@ -99,7 +99,7 @@ function getFieldComparisons(q: string, key: string): string[] {
   const out: string[] = [];
   for (const clause of res.query.fields) {
     if (fieldKeyOf(clause.field) !== canonical || !isNumericFilterOp(clause.op)) continue;
-    out.push(`${canonical}:${COMPARISON_SYMBOLS[clause.op]}${clause.value ?? ''}`);
+    out.push(`${canonical}:${COMPARISON_SYMBOLS[clause.op]}${'value' in clause ? (clause.value ?? '') : ''}`);
   }
   return out;
 }

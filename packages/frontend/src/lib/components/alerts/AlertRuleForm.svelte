@@ -117,6 +117,10 @@
 		if (!id) return 'All projects';
 		return projects.find((p) => p.id === id)?.name ?? 'Unknown project';
 	});
+	const cleanFilters = $derived(metadataFilters.filter((f) => f.key.trim().length > 0));
+	const filterError = $derived(
+		cleanFilters.map((f) => metadataFilterValueError(f)).find((message) => message !== null) ?? null
+	);
 	const canPreview = $derived(
 		isThreshold &&
 			selectedLevels.length > 0 &&
@@ -124,10 +128,6 @@
 			timeWindow >= 1 &&
 			queryCheck.ok &&
 			filterError === null
-	);
-	const cleanFilters = $derived(metadataFilters.filter((f) => f.key.trim().length > 0));
-	const filterError = $derived(
-		cleanFilters.map((f) => metadataFilterValueError(f)).find((message) => message !== null) ?? null
 	);
 
 	function toggleLevel(level: string) {
