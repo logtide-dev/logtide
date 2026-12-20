@@ -204,7 +204,7 @@
     void refreshTick;
     return resolveRange($scopeStore.range);
   });
-  const attrCheck = $derived(validateAttr(filters.attr));
+  const attrCheck = $derived(validateAttr(filters.attr, filters.tab === 'analyze' ? 'span' : 'trace'));
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');

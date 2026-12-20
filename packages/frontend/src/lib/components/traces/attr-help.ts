@@ -8,7 +8,16 @@ export const ATTR_EXAMPLES: { example: string; meaning: string }[] = [
   { example: 'exception.type:*', meaning: 'Attribute exists' },
   { example: '-user.id:*', meaning: 'Attribute does not exist' },
   { example: 'resource.host.name:web-1', meaning: 'Resource attribute of the span' },
+  { example: 'http.response.status_code:>=500', meaning: 'Attribute is a number, at least 500' },
+  { example: 'duration:>500ms', meaning: 'Trace duration above 500 ms' },
+  { example: 'spans:>=10', meaning: 'Trace has at least 10 spans' },
+];
+
+/** Examples of the Analyze tab, where a clause applies to spans. */
+export const SPAN_ATTR_EXAMPLES: { example: string; meaning: string }[] = [
+  ...ATTR_EXAMPLES.filter((row) => !row.example.startsWith('duration:') && !row.example.startsWith('spans:')),
+  { example: 'duration:>200ms', meaning: 'Span duration above 200 ms' },
 ];
 
 export const ATTR_NOTE =
-  'Service, operation, status and duration are filters of their own, not keys. Free text does not work here: write key:value.';
+  'Service, operation and status are filters of their own, not keys. Comparisons (>, >=, <, <=) read plain numbers; a bare duration is in milliseconds, and units (ns, us, ms, s, m, h) only work on duration. Two comparisons on one key make a range. Free text does not work here: write key:value.';

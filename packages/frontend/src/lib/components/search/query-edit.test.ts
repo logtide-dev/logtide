@@ -181,3 +181,20 @@ describe('isQueryableKey', () => {
     }
   });
 });
+
+describe('numeric comparisons', () => {
+  it('click-to-filter keeps the comparisons of the key', () => {
+    expect(toggleFieldValue('status:>=500 status:<600', 'status', '503', 'include')).toBe(
+      'status:>=500 status:<600 status:503',
+    );
+    expect(setFieldValues('status:>=500 status:503', 'status', [], [])).toBe('status:>=500');
+  });
+
+  it('a value that looks like a comparison is quoted', () => {
+    expect(quoteQueryValue('>3')).toBe('">3"');
+    expect(toggleFieldValue('', 'k', '<5', 'include')).toBe('k:"<5"');
+  });
+
+  it('values ignore comparison clauses', () =>
+    expect(getFieldValues('status:>=500 status:503', 'status')).toEqual({ include: ['503'], exclude: [] }));
+});

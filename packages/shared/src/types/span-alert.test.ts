@@ -26,6 +26,14 @@ function config(overrides: Partial<SpanAlertConfig> = {}): SpanAlertConfig {
 const range = { from: new Date('2026-12-16T10:01:00.000Z'), to: new Date('2026-12-16T10:06:00.000Z') };
 
 describe('spanAlertAnalyzeQuery', () => {
+  it('carries comparison filters as the rule has them', () => {
+    const attr = 'duration:>=1.5s http.response.status_code:>=500 http.response.status_code:<600';
+    const params = new URLSearchParams(
+      spanAlertAnalyzeQuery(config({ measure: 'count', filters: { attr }, groupBy: [] }), 'p1', range)
+    );
+    expect(params.get('attr')).toBe(attr);
+  });
+
   it('SL01 writes the full query in order', () => {
     const query = spanAlertAnalyzeQuery(
       config({

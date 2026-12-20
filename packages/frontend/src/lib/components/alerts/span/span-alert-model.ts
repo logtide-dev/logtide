@@ -6,6 +6,9 @@ import {
   SPAN_ALERT_MAX_MIN_SPANS,
   SPAN_ALERT_MEASURE_LABELS,
   SPAN_KINDS,
+  isNumericFilterOp,
+  parseLogQuery,
+  removeFieldClause,
   spanAlertUnit,
   type MetricAlertCondition,
   type SpanAlertConfig,
@@ -147,13 +150,32 @@ export function spanAlertFromView(input: {
   };
 }
 
+/** Trace level `duration` and `spans` comparisons mean something else on a span, so a rule does not take them. */
+function withoutTraceComparisons(attr: string): { attr: string; dropped: string[] } {
+  const parsed = attr ? parseLogQuery(attr, { durationKeys: ['duration'] }) : null;
+  if (!parsed || !parsed.ok) return { attr, dropped: [] };
+  let next = attr;
+  const dropped: string[] = [];
+  for (const key of ['duration', 'spans']) {
+    const compared = parsed.query.fields.some(
+      (c) => 'metadata' in c.field && c.field.metadata === key && isNumericFilterOp(c.op)
+    );
+    if (!compared) continue;
+    next = removeFieldClause(next, key);
+    dropped.push(key);
+  }
+  return { attr: next, dropped };
+}
+
 /**
  * The trace list as a rule. The list filters whole traces and a rule filters spans: without an
  * attribute filter the rule watches the entry spans, which is what the list shows one row for.
  * A filter for errors or for a duration asks how many there are, anything else how slow they are.
  */
-export function spanAlertFromTraceList(filters: TraceUrlFilters, projectId: string): SpanAlertSeed {
-  const byDuration = filters.minDuration !== undefined || filters.maxDuration !== undefined;
+export function spanAlertFromTraceList(list: TraceUrlFilters, projectId: string): SpanAlertSeed {
+  const { attr, dropped } = withoutTraceComparisons(list.attr);
+  const filters = { ...list, attr };
+  const byDuration = filters.minDuration !== undefined || filters.maxDuration !== undefined || dropped.includes('duration');
   const operation = filters.rootOperation ?? filters.operation;
   const seed = spanAlertFromView({
     filters: { ...filters, operation, kinds: filters.attr ? [] : ['SERVER', 'CONSUMER'], spanStatuses: [] },
@@ -162,6 +184,9 @@ export function spanAlertFromTraceList(filters: TraceUrlFilters, projectId: stri
     projectId,
   });
   const notes = [...seed.notes];
+  if (dropped.length > 0) {
+    notes.push(`The ${dropped.join(' and ')} comparisons were left out: they apply to whole traces, and a rule watches spans.`);
+  }
   if (filters.attr) notes.push('The list matches a trace when any of its spans has the attributes. The rule counts those spans, and every filter applies to the same span.');
   else notes.push('Matches the entry spans (server and consumer kinds) of the traces in the list.');
   return { ...seed, notes };
@@ -246,7 +271,7 @@ export function validateSpanAlert(draft: SpanAlertDraft): SpanAlertValidation {
   }
   if ((f.service ?? []).some((s) => s.trim() === '')) return fail('service', 'A service name cannot be empty');
   if (f.attr) {
-    const attr = validateAttr(f.attr);
+    const attr = validateAttr(f.attr, 'span');
     if (!attr.ok) return fail('attr', attr.error);
   }
   const min = f.minDurationMs;

@@ -179,6 +179,8 @@ export function suggest(
     return out;
   }
 
+  // A comparison operand is a number the user types, never one of the facet values.
+  if (/^[<>]/.test(ctx.prefix)) return [];
   const key = canonicalKey(ctx.key);
   const values = key === 'level' ? [...LOG_LEVELS] : sources.valuesFor(key);
   for (const value of values) {

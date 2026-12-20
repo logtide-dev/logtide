@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { MetadataFilterInput, MetadataFilterOp } from '@logtide/shared';
-	import { METADATA_FILTER_OPS } from '@logtide/shared';
+	import { METADATA_FILTER_OPS, isNumericFilterOp } from '@logtide/shared';
+	import { metadataFilterValueError } from './metadata-filter-input';
 	import { SelectField } from '$lib/components/ui/select';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import Input from '$lib/components/ui/input/input.svelte';
@@ -25,6 +26,10 @@
 		exists: 'exists',
 		not_exists: 'not exists',
 		contains: 'contains',
+		gt: '> greater than',
+		gte: '>= at least',
+		lt: '< less than',
+		lte: '<= at most',
 	};
 
 	function addFilter() {
@@ -43,7 +48,7 @@
 			op,
 			include_missing: NEGATIVE.includes(op),
 		};
-		if (TAKES_VALUE.includes(op)) cleaned.value = cur.value ?? '';
+		if (TAKES_VALUE.includes(op) || isNumericFilterOp(op)) cleaned.value = cur.value ?? '';
 		if (TAKES_VALUES.includes(op)) cleaned.values = cur.values ?? [];
 		next[i] = cleaned;
 		filters = next;
@@ -90,7 +95,19 @@
 							{disabled}
 						/>
 
-						{#if TAKES_VALUE.includes(f.op)}
+						{#if isNumericFilterOp(f.op)}
+							<Input
+								type="text"
+								inputmode="decimal"
+								class="flex-1 min-w-0"
+								placeholder="number"
+								aria-label="Number"
+								aria-invalid={f.value ? metadataFilterValueError(f) !== null : undefined}
+								data-testid="metadata-filter-value"
+								bind:value={filters[i].value}
+								{disabled}
+							/>
+						{:else if TAKES_VALUE.includes(f.op)}
 							<Input
 								type="text"
 								class="flex-1 min-w-0"
@@ -128,6 +145,12 @@
 							<span class="text-base leading-none">×</span>
 						</Button>
 					</div>
+
+					{#if isNumericFilterOp(f.op) && f.value && metadataFilterValueError(f)}
+						<p class="text-xs text-destructive-text ml-1" role="alert" data-testid="metadata-filter-error">
+							{metadataFilterValueError(f)}
+						</p>
+					{/if}
 
 					{#if NEGATIVE.includes(f.op)}
 						<label class="flex items-center gap-2 ml-1 cursor-pointer">

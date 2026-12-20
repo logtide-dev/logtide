@@ -7,6 +7,7 @@
 
 import {
   BUILTIN_FIELD_KEYS,
+  isNumericFilterOp,
   parseLogQuery,
   quoteFieldValue,
   removeFieldClause,
@@ -88,6 +89,21 @@ export function appendClause(q: string, clause: string): string {
   return base ? `${base} ${add}` : add;
 }
 
+const COMPARISON_SYMBOLS = { gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
+
+/** Comparison clauses of `key` as text (`status:>=500`), so a click-to-filter rewrite keeps them. */
+function getFieldComparisons(q: string, key: string): string[] {
+  const canonical = canonicalKey(key);
+  const res = parseLogQuery(q);
+  if (!res.ok || canonical === null) return [];
+  const out: string[] = [];
+  for (const clause of res.query.fields) {
+    if (fieldKeyOf(clause.field) !== canonical || !isNumericFilterOp(clause.op)) continue;
+    out.push(`${canonical}:${COMPARISON_SYMBOLS[clause.op]}${clause.value ?? ''}`);
+  }
+  return out;
+}
+
 /** Values of `key` (aliases included): equals/in are includes, not_equals/not_in excludes. */
 export function getFieldValues(q: string, key: string): { include: string[]; exclude: string[] } {
   const include: string[] = [];
@@ -126,12 +142,15 @@ function unique(values: string[]): string[] {
  * clause (each only when non-empty). Returns `q` unchanged when `q` does not
  * parse, the key is not queryable, or the result would not parse (for
  * example a second value on an equals-only field like `trace`).
- * Accepted edge: an `exists` or `contains` clause on the same key goes too.
+ * Accepted edge: an `exists` or `contains` clause on the same key goes too;
+ * numeric comparisons stay.
  */
 export function setFieldValues(q: string, key: string, include: string[], exclude: string[]): string {
   if (!parseLogQuery(q).ok || !isQueryableKey(key)) return q;
   const canonical = canonicalKey(key) ?? key;
+  const comparisons = getFieldComparisons(q, key);
   let next = removeFieldClause(q, key);
+  for (const clause of comparisons) next = appendClause(next, clause);
   next = appendClause(next, formatFieldClause(canonical, unique(include), false));
   next = appendClause(next, formatFieldClause(canonical, unique(exclude), true));
   return parseLogQuery(next).ok ? next : q;
