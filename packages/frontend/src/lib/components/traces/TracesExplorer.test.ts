@@ -1252,6 +1252,43 @@ describe('TracesExplorer live tail filters', () => {
     expect(liveSwitch()).not.toBeDisabled();
   });
 
+  it('on a stream error closes it, asks for a new ticket and shows the retrying state', async () => {
+    const first = fakeSource() as ReturnType<typeof fakeSource> & { onerror: null | (() => void) };
+    const second = fakeSource();
+    api.createTracesEventSource.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(liveSwitch());
+    await waitFor(() => expect(first.onerror).toBeTypeOf('function'));
+    first.onerror!();
+    expect(first.close).toHaveBeenCalled();
+    expect(await screen.findByTestId('live-tail-retrying')).toHaveTextContent('Disconnected, retrying');
+    await waitFor(() => expect(api.createTracesEventSource).toHaveBeenCalledTimes(2), { timeout: 4000 });
+    await waitFor(() => expect(second.onmessage).toBeTypeOf('function'));
+    (second as any).onopen?.();
+    await waitFor(() => expect(screen.queryByTestId('live-tail-retrying')).toBeNull());
+    send(second, 'after-retry');
+    await waitFor(() => expect(row('after-retry')).not.toBeNull());
+  });
+
+  it('keeps retrying when requesting the ticket fails', async () => {
+    const es = fakeSource();
+    api.createTracesEventSource.mockRejectedValueOnce(new Error('network')).mockResolvedValue(es);
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(liveSwitch());
+    expect(await screen.findByTestId('live-tail-retrying')).toBeInTheDocument();
+    await waitFor(() => expect(api.createTracesEventSource).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  });
+
+  it('shows the truncation note when the operations list is full', async () => {
+    api.getOperations.mockResolvedValue(Array.from({ length: 200 }, (_, i) => op(`op${i}`)));
+    setPageUrl('/operations?project=p1&range=24h');
+    render(TracesExplorer);
+    expect(await screen.findByTestId('operations-truncated')).toHaveTextContent('Top 200 operations by request count');
+    expect(api.getOperations).toHaveBeenCalledWith(expect.objectContaining({ limit: 200 }));
+  });
+
   it('keeps at most the live row limit', async () => {
     const es = fakeSource();
     api.createTracesEventSource.mockResolvedValue(es);

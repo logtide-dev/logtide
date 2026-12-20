@@ -443,6 +443,9 @@
     }
   }
 
+  // The server returns the busiest operations first; the table sorts only what it got.
+  const OPERATIONS_LIMIT = 200;
+
   async function loadOperations() {
     const pid = projectId;
     const isCurrent = operationsGuard.begin();
@@ -461,6 +464,7 @@
         service: scopeService,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
+        limit: OPERATIONS_LIMIT,
       });
       if (isCurrent()) {
         operations = rows;
@@ -778,6 +782,25 @@
   const freshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let eventSource: EventSource | null = null;
   let liveSeq = 0;
+  // 'retrying' while the stream is down and a new ticket is being requested; the indicator must not claim live.
+  let liveStatus = $state<'live' | 'retrying'>('live');
+  let liveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveRetryAttempt = 0;
+  const LIVE_RETRY_BASE_MS = 1000;
+  const LIVE_RETRY_MAX_MS = 30000;
+
+  function scheduleLiveRetry(seq: number, pid: string, query: typeof liveFilters) {
+    if (seq !== liveSeq) return;
+    liveStatus = 'retrying';
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    const delay = Math.min(LIVE_RETRY_BASE_MS * 2 ** liveRetryAttempt, LIVE_RETRY_MAX_MS);
+    liveRetryAttempt += 1;
+    liveRetryTimer = setTimeout(() => {
+      liveRetryTimer = null;
+      if (seq !== liveSeq) return;
+      startLiveTail(pid, query, seq);
+    }, delay);
+  }
 
   function dropFresh(id: string) {
     const timer = freshTimers.get(id);
@@ -841,8 +864,8 @@
     });
   });
 
-  async function startLiveTail(pid: string, query: typeof liveFilters) {
-    const seq = ++liveSeq;
+  async function startLiveTail(pid: string, query: typeof liveFilters, retrySeq?: number) {
+    const seq = retrySeq ?? ++liveSeq;
     try {
       const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
       if (seq !== liveSeq) {
@@ -869,15 +892,34 @@
           console.error('[TracesLiveTail] parse error', e);
         }
       };
-      es.onerror = (err) => console.error('[TracesLiveTail] EventSource error:', err);
+      es.onopen = () => {
+        if (seq !== liveSeq) return;
+        liveRetryAttempt = 0;
+        liveStatus = 'live';
+      };
+      es.onerror = (err) => {
+        console.error('[TracesLiveTail] EventSource error:', err);
+        // The browser would reconnect with the same one-time ticket and get a 401 forever.
+        // Close it and ask for a new ticket after a backoff.
+        es.close();
+        if (eventSource === es) eventSource = null;
+        scheduleLiveRetry(seq, pid, query);
+      };
       eventSource = es;
     } catch (e) {
       console.error('[TracesLiveTail] failed to start:', e);
+      scheduleLiveRetry(seq, pid, query);
     }
   }
 
   function stopLiveTail() {
     liveSeq++;
+    if (liveRetryTimer) {
+      clearTimeout(liveRetryTimer);
+      liveRetryTimer = null;
+    }
+    liveRetryAttempt = 0;
+    liveStatus = 'live';
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -1509,7 +1551,7 @@
     >
       <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
         <Radio
-          class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
+          class="size-3.5 {liveTail && liveStatus === 'live' ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
           aria-hidden="true"
         />
         Live tail
@@ -1539,7 +1581,11 @@
         <RefreshIcon class="size-3.5" busy={isTracesTab ? isLoading || facetsLoading : operationsLoading} />
       </Button>
     {:else}
-      <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>
+      {#if liveStatus === 'retrying'}
+        <span class="text-muted-foreground" role="status" data-testid="live-tail-retrying">Disconnected, retrying</span>
+      {:else}
+        <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>
+      {/if}
     {/if}
     {#if statsLine}
       <p class="flex flex-wrap items-center gap-x-3 tabular-nums text-muted-foreground">
@@ -1748,6 +1794,11 @@
               Show all services
             </Button>
           </div>
+        {/if}
+        {#if operationsLoaded && operations.length >= OPERATIONS_LIMIT}
+          <p class="mb-2 text-xs text-muted-foreground" data-testid="operations-truncated">
+            Top {OPERATIONS_LIMIT} operations by request count. Slower but less used operations may not be listed; narrow the time range or pick a service.
+          </p>
         {/if}
         <OperationsTab
           rows={operations}
