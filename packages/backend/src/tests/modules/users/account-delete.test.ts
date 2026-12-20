@@ -33,17 +33,20 @@ import {
 const orgService = new OrganizationsService();
 
 /**
- * The account owns `owned` (with another member in it) and is a member of
- * `shared`, owned by someone else, where it created a project holding logs,
- * holds a personal access token and left an audit entry.
+ * The account owns `owned` (alone, unless `colleagueInOwned`: then the
+ * colleague is a member too) and is a member of `shared`, owned by someone
+ * else, where it created a project holding logs, holds a personal access
+ * token and left an audit entry.
  */
-async function seedAccount(label: string, opts: { telemetry?: boolean } = {}) {
+async function seedAccount(label: string, opts: { telemetry?: boolean; colleagueInOwned?: boolean } = {}) {
     const owned = await seedOrganization(`${label}-owned`, opts);
     const shared = await seedOrganization(`${label}-shared`, opts);
     const user = owned.owner;
 
     const colleague = await createTestUser({ email: `colleague-${uid()}@example.com` });
-    await db.insertInto('organization_members').values({ organization_id: owned.org.id, user_id: colleague.id, role: 'admin' }).execute();
+    if (opts.colleagueInOwned) {
+        await db.insertInto('organization_members').values({ organization_id: owned.org.id, user_id: colleague.id, role: 'admin' }).execute();
+    }
     await db.insertInto('organization_members').values({ organization_id: shared.org.id, user_id: user.id, role: 'member' }).execute();
 
     const created = await createTestProject({ organizationId: shared.org.id, userId: user.id, name: `${label} by user` });
@@ -109,11 +112,10 @@ describe('account delete (TimescaleDB)', () => {
         expect(await accessTokensService.verify(a.personalToken)).toBeNull();
         expect(await count(sql`SELECT count(*)::int AS n FROM organization_members WHERE user_id = ${a.user.id}`)).toBe(0);
 
-        // Its organization, gone for the colleague too.
+        // Its organization (nobody else in it), gone.
         const owned = await db.selectFrom('organizations').select(['deleted_at', 'owner_id']).where('id', '=', a.owned.org.id).executeTakeFirst();
         expect(owned?.deleted_at).not.toBeNull();
         expect(owned?.owner_id).toBeNull();
-        expect((await orgService.getUserOrganizations(a.colleague.id)).map((o) => o.id)).not.toContain(a.owned.org.id);
         expect(await usersService.getUserById(a.colleague.id)).not.toBeNull();
 
         // The organization of others keeps its project, its logs and its audit trail.
@@ -179,6 +181,97 @@ describe('account delete (TimescaleDB)', () => {
         const run = await purgeMine(SOON());
         expect(run.failed).toEqual([]);
         expectAllZero(await rowsOf(a.owned));
+    });
+});
+
+describe('account delete with organizations other people use', () => {
+    let app: FastifyInstance;
+
+    beforeAll(async () => {
+        app = Fastify();
+        await app.register(usersRoutes, { prefix: '/api/v1/auth' });
+        await app.ready();
+    });
+
+    afterAll(async () => {
+        await app.close();
+    });
+
+    it('lists the owned organizations with their member counts', async () => {
+        const a = await seedAccount('listing', { colleagueInOwned: true });
+        const s = await createTestSession(a.user.id);
+        const res = await app.inject({ method: 'GET', url: '/api/v1/auth/me/account', headers: { authorization: `Bearer ${s.token}` } });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.hasPassword).toBe(true);
+        expect(body.ownedOrganizations).toEqual([
+            { id: a.owned.org.id, name: a.owned.org.name, slug: a.owned.org.slug, memberCount: 2, otherMemberCount: 1 },
+        ]);
+    });
+
+    it('is refused with 409 while an owned organization has other members, and nothing changes', async () => {
+        const a = await seedAccount('blocked', { colleagueInOwned: true });
+        const s = await createTestSession(a.user.id);
+        const res = await app.inject({
+            method: 'DELETE',
+            url: '/api/v1/auth/me',
+            headers: { authorization: `Bearer ${s.token}` },
+            payload: { password: a.user.plainPassword },
+        });
+        expect(res.statusCode).toBe(409);
+        const body = res.json();
+        expect(body.code).toBe('OWNED_ORGANIZATIONS_HAVE_MEMBERS');
+        expect(body.error).toMatch(/Transfer ownership/);
+        expect(body.organizations.map((o: { id: string }) => o.id)).toEqual([a.owned.org.id]);
+
+        expect(await usersService.getUserById(a.user.id)).not.toBeNull();
+        expect(await usersService.validateSession(s.token)).not.toBeNull();
+        const owned = await db.selectFrom('organizations').select('deleted_at').where('id', '=', a.owned.org.id).executeTakeFirst();
+        expect(owned?.deleted_at).toBeNull();
+        expect((await orgService.getUserOrganizations(a.colleague.id)).map((o) => o.id)).toContain(a.owned.org.id);
+    });
+
+    it('goes through once ownership is transferred, and the organization stays with its new owner', async () => {
+        const a = await seedAccount('transferred', { colleagueInOwned: true });
+        await orgService.transferOwnership(a.owned.org.id, a.user.id, a.colleague.id);
+
+        await usersService.deleteUser(a.user.id, a.user.plainPassword as string);
+
+        expect(await usersService.getUserById(a.user.id)).toBeNull();
+        const owned = await db.selectFrom('organizations').select(['deleted_at', 'owner_id']).where('id', '=', a.owned.org.id).executeTakeFirst();
+        expect(owned).toEqual({ deleted_at: null, owner_id: a.colleague.id });
+    });
+
+    it('an SSO-only account confirms with its email address instead of a password', async () => {
+        const user = await createTestUser({ email: `sso-${uid()}@example.com`, password: null });
+        const s = await createTestSession(user.id);
+        const headers = { authorization: `Bearer ${s.token}` };
+
+        const account = await app.inject({ method: 'GET', url: '/api/v1/auth/me/account', headers });
+        expect(account.json()).toEqual({ hasPassword: false, ownedOrganizations: [] });
+
+        const wrong = await app.inject({ method: 'DELETE', url: '/api/v1/auth/me', headers, payload: { confirmEmail: 'someone@else.com' } });
+        expect(wrong.statusCode).toBe(400);
+        const none = await app.inject({ method: 'DELETE', url: '/api/v1/auth/me', headers, payload: {} });
+        expect(none.statusCode).toBe(400);
+        expect(await usersService.getUserById(user.id)).not.toBeNull();
+
+        const ok = await app.inject({ method: 'DELETE', url: '/api/v1/auth/me', headers, payload: { confirmEmail: user.email.toUpperCase() } });
+        expect(ok.statusCode).toBe(204);
+        expect(await usersService.getUserById(user.id)).toBeNull();
+    });
+
+    it('an account with a password cannot confirm with its email alone', async () => {
+        const a = await seedAccount('email-only');
+        const s = await createTestSession(a.user.id);
+        const res = await app.inject({
+            method: 'DELETE',
+            url: '/api/v1/auth/me',
+            headers: { authorization: `Bearer ${s.token}` },
+            payload: { confirmEmail: a.user.email },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(await usersService.getUserById(a.user.id)).not.toBeNull();
     });
 });
 
@@ -261,6 +354,8 @@ describe('account delete keeps what belongs to others (TimescaleDB)', () => {
         const a = await seedAccount('deadlock');
         const second = await seedOrganization('deadlock-second');
         await db.updateTable('organizations').set({ owner_id: a.user.id }).where('id', '=', second.org.id).execute();
+        // The user's alone in it, as in the first one (other members would block the delete).
+        await db.deleteFrom('organization_members').where('organization_id', '=', second.org.id).execute();
         const [first, last] = [a.owned.org.id, second.org.id].sort();
         const one = await createTestUser({ email: `w1-${uid()}@example.com` });
         const two = await createTestUser({ email: `w2-${uid()}@example.com` });
@@ -273,6 +368,9 @@ describe('account delete keeps what belongs to others (TimescaleDB)', () => {
             await new Promise((r) => setTimeout(r, 500));
             // ...then wants the one the delete already holds: a deadlock, one side is cancelled.
             await trx.insertInto('organization_members').values({ organization_id: first, user_id: two.id, role: 'member' }).execute().catch(() => undefined);
+            // Whichever side PostgreSQL cancels, the writer's rows never land:
+            // they would be other members, which block the delete.
+            throw new Error('rollback');
         }).catch(() => undefined);
 
         await expect(deleting).resolves.toBeUndefined();

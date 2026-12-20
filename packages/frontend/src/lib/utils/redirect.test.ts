@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { isSafeInternalPath, safeRedirect } from './redirect';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { isSafeInternalPath, rememberPostAuthRedirect, safeRedirect, takePostAuthRedirect } from './redirect';
 
 describe('isSafeInternalPath', () => {
   it('accepts a normal in-app path', () => {
@@ -48,5 +48,45 @@ describe('safeRedirect', () => {
 
   it('honors a custom fallback', () => {
     expect(safeRedirect('//evil.com', '/onboarding')).toBe('/onboarding');
+  });
+});
+
+describe('isSafeInternalPath with characters URL parsing drops', () => {
+  it('rejects tabs and newlines that turn a path protocol-relative', () => {
+    expect(isSafeInternalPath('/\t/evil.com')).toBe(false);
+    expect(isSafeInternalPath('/\n/evil.com')).toBe(false);
+    expect(isSafeInternalPath('/\r\n/evil.com')).toBe(false);
+  });
+
+  it('still accepts an invitation path', () => {
+    expect(isSafeInternalPath('/invite/abc123')).toBe(true);
+  });
+});
+
+describe('post-auth redirect across an external sign-in', () => {
+  beforeEach(() => sessionStorage.clear());
+
+  it('keeps an internal path once', () => {
+    rememberPostAuthRedirect('/invite/abc123');
+    expect(takePostAuthRedirect()).toBe('/invite/abc123');
+    expect(takePostAuthRedirect()).toBeNull();
+  });
+
+  it('never stores an external or protocol-relative destination', () => {
+    rememberPostAuthRedirect('https://evil.com');
+    expect(takePostAuthRedirect()).toBeNull();
+    rememberPostAuthRedirect('//evil.com');
+    expect(takePostAuthRedirect()).toBeNull();
+  });
+
+  it('a missing redirect clears an older one', () => {
+    rememberPostAuthRedirect('/invite/old');
+    rememberPostAuthRedirect(null);
+    expect(takePostAuthRedirect()).toBeNull();
+  });
+
+  it('a value planted in storage is checked again on the way out', () => {
+    sessionStorage.setItem('logtide.postAuthRedirect', '//evil.com');
+    expect(takePostAuthRedirect()).toBeNull();
   });
 });

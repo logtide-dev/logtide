@@ -414,7 +414,7 @@ describe('email verification gate ON', () => {
     const session = await createTestSession(user.id);
     const headers = { authorization: `Bearer ${session.token}` };
     const newEmail = uniqueEmail('changed');
-    const res = await app.inject({ method: 'PUT', url: '/api/v1/auth/me', headers, payload: { email: newEmail } });
+    const res = await app.inject({ method: 'PUT', url: '/api/v1/auth/me', headers, payload: { email: newEmail, currentPassword: user.plainPassword } });
     expect(res.statusCode).toBe(200);
     expect(await emailVerificationService.isVerified(user.id)).toBe(false);
     expect(await tokenFromMailhog(newEmail)).not.toBeNull();

@@ -12,6 +12,7 @@
   import { Alert, AlertDescription } from '$lib/components/ui/alert';
   import Button from '$lib/components/ui/button/button.svelte';
   import { smallLogoPath } from '$lib/utils/theme';
+  import { takePostAuthRedirect } from '$lib/utils/redirect';
 
   let loading = $state(true);
   let error = $state<string | null>(null);
@@ -60,8 +61,12 @@
         toastStore.success('Welcome back');
       }
 
-      // Redirect based on organization status
-      if (orgs.length === 0) {
+      // Back to where the sign-in started (e.g. an invitation, so the invitee
+      // joins that organization instead of creating one), else by organization status.
+      const next = takePostAuthRedirect();
+      if (next) {
+        goto(next);
+      } else if (orgs.length === 0) {
         goto('/onboarding');
       } else {
         goto('/dashboard');

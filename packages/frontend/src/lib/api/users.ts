@@ -8,8 +8,24 @@ export interface UpdateUserInput {
   newPassword?: string;
 }
 
+/** Accounts with a password send it; SSO-only accounts type their email address. */
 export interface DeleteUserInput {
-  password: string;
+  password?: string;
+  confirmEmail?: string;
+}
+
+export interface OwnedOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  memberCount: number;
+  otherMemberCount: number;
+}
+
+export interface AccountInfo {
+  /** False for accounts that sign in with SSO only. */
+  hasPassword: boolean;
+  ownedOrganizations: OwnedOrganization[];
 }
 
 export interface UserProfile {
@@ -54,6 +70,10 @@ export class UsersAPI {
 
   async getCurrentUser(): Promise<{ user: UserProfile }> {
     return this.request('/auth/me');
+  }
+
+  async getAccount(): Promise<AccountInfo> {
+    return this.request('/auth/me/account');
   }
 
   async updateCurrentUser(input: UpdateUserInput): Promise<{ user: UserProfile }> {

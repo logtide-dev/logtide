@@ -20,7 +20,7 @@
   import { smallLogoPath } from '$lib/utils/theme';
   import PasswordStrengthField from '$lib/components/auth/PasswordStrengthField.svelte';
   import { isStrongPassword } from '$lib/utils/password-check';
-  import { isSafeInternalPath, safeRedirect } from '$lib/utils/redirect';
+  import { isSafeInternalPath, rememberPostAuthRedirect, safeRedirect } from '$lib/utils/redirect';
 
   // Get redirect URL from query params (e.g., for invitation flow)
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -193,7 +193,9 @@
 
     try {
       const { url } = await authAPI.getOidcAuthorizationUrl(provider.slug);
-      // Redirect to OIDC provider
+      // Redirect to OIDC provider; /auth/callback picks the destination
+      // (e.g. an invitation) back up.
+      rememberPostAuthRedirect(redirectUrl);
       window.location.href = url;
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : 'Failed to start SSO registration';

@@ -19,7 +19,7 @@
   import LdapLoginForm from '$lib/components/auth/LdapLoginForm.svelte';
   import { extensionLoginDiscovery, safeExternalUrl } from '$lib/extensions/registry';
   import { logoPath } from '$lib/utils/theme';
-  import { isSafeInternalPath, safeRedirect } from '$lib/utils/redirect';
+  import { isSafeInternalPath, rememberPostAuthRedirect, safeRedirect } from '$lib/utils/redirect';
 
   // Get redirect URL and error from query params
   let redirectUrl = $derived(page.url.searchParams.get('redirect'));
@@ -172,7 +172,9 @@
   }
 
   function handleSsoContinue() {
-    if (ssoUrl) window.location.assign(ssoUrl);
+    if (!ssoUrl) return;
+    rememberPostAuthRedirect(redirectUrl);
+    window.location.assign(ssoUrl);
   }
 
   async function handleLocalSubmit() {
@@ -244,7 +246,9 @@
 
     try {
       const { url } = await authAPI.getOidcAuthorizationUrl(provider.slug);
-      // Redirect to OIDC provider
+      // Redirect to OIDC provider; /auth/callback picks the destination
+      // (e.g. an invitation) back up.
+      rememberPostAuthRedirect(redirectUrl);
       window.location.href = url;
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : 'Failed to start SSO login';

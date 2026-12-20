@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { hub } from '@logtide/core';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { AuthError, AuthErrorCode } from '../auth/providers/types.js';
-import { usersService } from './service.js';
+import { usersService, OwnedOrganizationsHaveMembersError } from './service.js';
 import { authenticationService } from '../auth/authentication-service.js';
 import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
@@ -76,8 +76,10 @@ function logVerificationError(message: string, userId: string | null, error: unk
   }
 }
 
+// Accounts with a password send it; SSO-only accounts send their email address.
 const deleteUserSchema = z.object({
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1).max(1024).optional(),
+  confirmEmail: z.string().max(320).optional(),
 });
 
 export async function usersRoutes(fastify: FastifyInstance) {
@@ -472,6 +474,19 @@ export async function usersRoutes(fastify: FastifyInstance) {
       // updateUser checks the current password, then the new one's strength.
       const updatedUser = await usersService.updateUser(currentUser.id, body);
 
+      // A new password signs every other browser out; this one stays.
+      if (body.newPassword) {
+        const revoked = await usersService.revokeOtherSessions(currentUser.id, token);
+        if (revoked > 0) {
+          await auditLogService.record({
+            action: 'auth.session_revoked',
+            organizationId: null,
+            actor: { type: 'user', id: currentUser.id, label: currentUser.email },
+            metadata: { reason: 'password_changed', count: revoked },
+          });
+        }
+      }
+
       // Gate on: a changed address must be confirmed again (updateUser already
       // cleared email_verified_at in the same UPDATE that changed the email).
       if (isEmailVerificationRequired() && updatedUser.email !== currentUser.email) {
@@ -521,7 +536,12 @@ export async function usersRoutes(fastify: FastifyInstance) {
             error: error.message,
           });
         }
-        if (error.message.includes('incorrect') || error.message.includes('required')) {
+        if (
+          error.message.includes('incorrect') ||
+          error.message.includes('required') ||
+          error.message.includes('external auth') ||
+          error.message.includes('single sign-on')
+        ) {
           return reply.status(400).send({
             error: error.message,
           });
@@ -530,6 +550,26 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
       throw error;
     }
+  });
+
+  // What the account page needs before a delete or an email change: whether
+  // the account has a password, and the organizations it owns with their
+  // member counts (one with other members blocks the delete).
+  fastify.get('/me/account', async (request, reply) => {
+    const token = request.headers.authorization?.replace('Bearer ', '');
+    if (!token) {
+      return reply.status(401).send({ error: 'No token provided' });
+    }
+    const currentUser = await usersService.validateSession(token);
+    if (!currentUser) {
+      return reply.status(401).send({ error: 'Invalid or expired session' });
+    }
+
+    const [hasPassword, ownedOrganizations] = await Promise.all([
+      usersService.hasPassword(currentUser.id),
+      usersService.getOwnedOrganizations(currentUser.id),
+    ]);
+    return reply.send({ hasPassword, ownedOrganizations });
   });
 
   // Delete current user account (requires auth)
@@ -553,7 +593,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
       const body = deleteUserSchema.parse(request.body);
 
-      await usersService.deleteUser(currentUser.id, body.password);
+      await usersService.deleteUser(currentUser.id, body);
 
       await auditLogService.record({
         action: 'user.deleted',
@@ -573,8 +613,16 @@ export async function usersRoutes(fastify: FastifyInstance) {
         });
       }
 
+      if (error instanceof OwnedOrganizationsHaveMembersError) {
+        return reply.status(409).send({
+          error: error.message,
+          code: 'OWNED_ORGANIZATIONS_HAVE_MEMBERS',
+          organizations: error.organizations,
+        });
+      }
+
       if (error instanceof Error) {
-        if (error.message.includes('Invalid password')) {
+        if (error.message.includes('Invalid password') || error.message.includes('Type your email')) {
           return reply.status(400).send({
             error: error.message,
           });

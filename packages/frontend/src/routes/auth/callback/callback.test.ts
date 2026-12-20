@@ -18,6 +18,7 @@ import { authStore } from '$lib/stores/auth';
 describe('/auth/callback page', () => {
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     authStore.clearAuth();
     getMe.mockReset();
     fetchOrganizations.mockReset();
@@ -56,6 +57,24 @@ describe('/auth/callback page', () => {
   });
 
   it('goes to /dashboard when the user has organizations', async () => {
+    page.url = new URL('http://localhost/auth/callback?token=t');
+    fetchOrganizations.mockResolvedValue([{ id: 'o1' }]);
+    render(CallbackPage);
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard'));
+  });
+
+  it('goes back to the invitation the sign-in started from', async () => {
+    sessionStorage.setItem('logtide.postAuthRedirect', '/invite/tok-1');
+    page.url = new URL('http://localhost/auth/callback?token=t&new_user=true');
+    fetchOrganizations.mockResolvedValue([]);
+    render(CallbackPage);
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/invite/tok-1'));
+    expect(goto).not.toHaveBeenCalledWith('/onboarding');
+    expect(sessionStorage.getItem('logtide.postAuthRedirect')).toBeNull();
+  });
+
+  it('ignores a stored destination that leaves the app', async () => {
+    sessionStorage.setItem('logtide.postAuthRedirect', '//evil.com');
     page.url = new URL('http://localhost/auth/callback?token=t');
     fetchOrganizations.mockResolvedValue([{ id: 'o1' }]);
     render(CallbackPage);
