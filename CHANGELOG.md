@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Creating or importing a dashboard failed silently**: the error is shown in the dialog, which stays open.
 - **Unsaved dashboard edits and project name changes were lost without warning** when leaving the page.
 
+### Security
+
+- **Sigma rule changes went through after a refusal**: bulk actions, rule exceptions, rule validation and preview answered 403 to a user who was not a member of the organization but still carried out the request. They now stop at the refusal. A user had to be signed in and know the organization and rule ids.
+
 
 ## [1.9.2] - 2026-12-20
 

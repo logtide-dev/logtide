@@ -65,22 +65,27 @@ const BULK_AUDIT_ACTION = {
  * inherits the `authenticate` hook.
  */
 export async function sigmaRuleRoutes(fastify: FastifyInstance) {
-  /** 403 reply when the caller is not a member, else null. */
-  async function requireMember(request: any, reply: any, organizationId: string) {
+  // These helpers send the 403 and return true when the request is refused. They must never return
+  // the reply itself: a Fastify reply is thenable, so awaiting it yields undefined and the caller
+  // would carry on with the write after the 403 was sent.
+
+  /** Sends 403 and returns true when the caller is not a member. */
+  async function requireMember(request: any, reply: any, organizationId: string): Promise<boolean> {
     if (!(await isMember(request.user.id, organizationId))) {
-      return reply.code(403).send({ error: 'User is not a member of this organization' });
+      reply.code(403).send({ error: 'User is not a member of this organization' });
+      return true;
     }
-    return null;
+    return false;
   }
 
-  /** 403 reply when the caller is not an owner or admin, else null (rule configuration). */
-  async function requireRuleAdmin(request: any, reply: any, organizationId: string) {
-    const denied = await requireMember(request, reply, organizationId);
-    if (denied) return denied;
+  /** Sends 403 and returns true when the caller is not an owner or admin (rule configuration). */
+  async function requireRuleAdmin(request: any, reply: any, organizationId: string): Promise<boolean> {
+    if (await requireMember(request, reply, organizationId)) return true;
     if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
-      return reply.code(403).send({ error: 'Only organization owners and admins can change Sigma rules' });
+      reply.code(403).send({ error: 'Only organization owners and admins can change Sigma rules' });
+      return true;
     }
-    return null;
+    return false;
   }
 
   async function ruleExists(ruleId: string, organizationId: string): Promise<boolean> {
@@ -99,7 +104,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const body = bulkBody.parse(request.body);
 
       const denied = await requireRuleAdmin(request, reply, body.organizationId);
-      if (denied) return denied;
+      if (denied) return reply;
 
       // CapabilityError (enable over sigma.max_active_rules) propagates to the
       // global handler; nothing is changed in that case.
@@ -130,7 +135,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const body = validateBody.parse(request.body);
 
       const denied = await requireMember(request, reply, body.organizationId);
-      if (denied) return denied;
+      if (denied) return reply;
 
       try {
         assertYamlWithinLimit(body.yaml);
@@ -166,7 +171,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const query = matchesQuery.parse(request.query);
 
     const denied = await requireMember(request, reply, query.organizationId);
-    if (denied) return denied;
+    if (denied) return reply;
 
     if (!(await ruleExists(id, query.organizationId))) {
       return reply.code(404).send({ error: 'Sigma rule not found' });
@@ -194,7 +199,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const body = previewBody.parse(request.body);
 
       const denied = await requireMember(request, reply, body.organizationId);
-      if (denied) return denied;
+      if (denied) return reply;
 
       const target = await loadPreviewTarget(id, body.organizationId);
       if (!target) {
@@ -251,7 +256,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const { organizationId } = orgQuery.parse(request.query);
 
     const denied = await requireMember(request, reply, organizationId);
-    if (denied) return denied;
+    if (denied) return reply;
 
     if (!(await ruleExists(id, organizationId))) {
       return reply.code(404).send({ error: 'Sigma rule not found' });
@@ -269,7 +274,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const body = createBody.parse(request.body);
 
       const denied = await requireRuleAdmin(request, reply, body.organizationId);
-      if (denied) return denied;
+      if (denied) return reply;
 
       if (!(await ruleExists(id, body.organizationId))) {
         return reply.code(404).send({ error: 'Sigma rule not found' });
@@ -317,7 +322,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const { organizationId } = orgQuery.parse(request.query);
 
     const denied = await requireRuleAdmin(request, reply, organizationId);
-    if (denied) return denied;
+    if (denied) return reply;
 
     if (!(await ruleExists(id, organizationId))) {
       return reply.code(404).send({ error: 'Sigma rule not found' });

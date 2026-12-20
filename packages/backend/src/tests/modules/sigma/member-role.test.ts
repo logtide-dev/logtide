@@ -8,6 +8,7 @@ import {
   createTestContext,
   createTestSigmaRule,
   createOrgMemberWithSession,
+  createTestSession,
 } from '../../helpers/index.js';
 
 const YAML = `
@@ -73,6 +74,28 @@ describe('Sigma rule and detection pack writes need an owner or admin', () => {
     expect(rows).toEqual([{ id: rule.id, enabled: true }]);
   });
 
+  it('a user of another organization changes nothing on bulk, exceptions or rules', async () => {
+    const { orgId, rule } = await setup();
+    const outsider = await createTestContext();
+    const session = await createTestSession(outsider.user.id);
+    const h = { Authorization: `Bearer ${session.token}` };
+
+    const calls = [
+      { method: 'POST' as const, url: '/api/v1/sigma/rules/bulk', payload: { organizationId: orgId, ids: [rule.id], action: 'disable' } },
+      { method: 'POST' as const, url: '/api/v1/sigma/rules/bulk', payload: { organizationId: orgId, ids: [rule.id], action: 'delete' } },
+      { method: 'POST' as const, url: `/api/v1/sigma/rules/${rule.id}/exceptions`, payload: { organizationId: orgId, conditions: CONDITIONS } },
+    ];
+    for (const c of calls) {
+      const res = await app.inject({ ...c, headers: h });
+      expect(res.statusCode, `${c.method} ${c.url} ${(c.payload as { action?: string }).action ?? ''}`).toBe(403);
+    }
+
+    const rows = await db.selectFrom('sigma_rules').select(['id', 'enabled']).where('organization_id', '=', orgId).execute();
+    expect(rows).toEqual([{ id: rule.id, enabled: true }]);
+    const exceptions = await db.selectFrom('sigma_rule_exceptions').select('id').where('sigma_rule_id', '=', rule.id).execute();
+    expect(exceptions).toHaveLength(0);
+  });
+
   it('a member cannot remove an exception, an admin can add and remove one', async () => {
     const { orgId, rule, member, admin } = await setup();
     const created = await app.inject({
@@ -86,7 +109,8 @@ describe('Sigma rule and detection pack writes need an owner or admin', () => {
     const url = `/api/v1/sigma/rules/${rule.id}/exceptions/${exceptionId}?organizationId=${orgId}`;
 
     expect((await app.inject({ method: 'DELETE', url, headers: member.headers })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'DELETE', url, headers: admin.headers })).statusCode).toBe(200);
+    const removed = await app.inject({ method: 'DELETE', url, headers: admin.headers });
+    expect(removed.statusCode, removed.body).toBe(200);
   });
 
   it('an admin imports, toggles, bulk-changes, syncs and deletes', async () => {
