@@ -610,6 +610,17 @@ describe('ClickHouse span totals (integration)', () => {
     }
   });
 
+  it('replaces a failing delete also where the server puts parentheses around commands', async () => {
+    const sent: string[] = [];
+    const totals = new SpanTotals({
+      command: async (query: string) => { sent.push(query); },
+      rows: async <T>(query: string) => (query.includes('system.tables') ? [{ ddl: SPAN_TOTALS_DDL }]
+        : query.includes('count()') ? [{ n: 1 }] : [{ id: '7', command: "(DELETE WHERE project_id = 'p1')", reason: 'Memory limit exceeded', old: 1 }]) as T[],
+    }, () => undefined, 0);
+    await totals.unblockDeletes(0);
+    expect(sent).toContain("ALTER TABLE spans DELETE WHERE project_id = 'p1'");
+  });
+
   it('a failing build is cancelled at once, and a refresh never throws for a mutation', async () => {
     const engine = await start({ spanDeletePatienceS: 600 });
     await ingest(engine, randomSpans(90, 200));

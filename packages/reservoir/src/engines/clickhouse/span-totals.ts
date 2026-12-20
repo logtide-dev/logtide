@@ -18,7 +18,7 @@ import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import { toDateTime64 } from './query-translator.js';
-import { repartitionPending, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
+import { bareCommand, repartitionPending, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
 
 export const SPAN_TOTALS_PROJECTION = 'proj_span_totals';
 
@@ -283,10 +283,10 @@ export class SpanTotals {
     if (!table.ddl.includes(SPAN_TOTALS_PROJECTION)) await this.run.command(addSpanTotalsSql('spans'));
 
     await this.unblockDeletes(this.patienceS, now);
-    const pending = await this.run.rows<{ id: string; command: string; reason: string }>(
+    const pending = (await this.run.rows<{ id: string; command: string; reason: string }>(
       `SELECT mutation_id AS id, command, latest_fail_reason AS reason FROM system.mutations
        WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done`,
-    );
+    )).map((m) => ({ ...m, command: bareCommand(m.command) }));
     const builds = pending.filter((m) => m.command.startsWith(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`));
     // A build that fails is cancelled at once, before it holds up the deletes behind it.
     for (const build of builds.filter((m) => m.reason !== '')) {
@@ -343,11 +343,11 @@ export class SpanTotals {
         "SELECT create_table_query AS ddl FROM system.tables WHERE database = currentDatabase() AND name = 'spans'",
       );
       if (!table?.ddl.includes(SPAN_TOTALS_PROJECTION)) return;
-      const all = await this.run.rows<{ id: string; command: string; reason: string; old: number | string }>(
+      const all = (await this.run.rows<{ id: string; command: string; reason: string; old: number | string }>(
         `SELECT mutation_id AS id, command, latest_fail_reason AS reason, create_time <= now() - toIntervalSecond({patience:UInt32}) AS old
          FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done ORDER BY create_time, mutation_id`,
         { patience: patienceS },
-      );
+      )).map((m) => ({ ...m, command: bareCommand(m.command) }));
       pending = all;
       failing = all.filter((m) => m.reason !== '' && Number(m.old) === 1);
     } catch (err) {
@@ -394,7 +394,7 @@ export class SpanTotals {
       clear.catch(() => undefined);
       for (let i = 0; i < 20; i++) {
         const [row] = await this.run.rows<{ n: string | number }>(
-          `SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND command = {command:String}`,
+          `SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND command IN ({command:String}, concat('(', {command:String}, ')'))`,
           { command: clearSql },
         );
         if (Number(row?.n) > 0) break;
