@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
+import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
 import { stepSchema } from './step-schema.js';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
@@ -52,6 +53,12 @@ async function assertPipelineSlot(organizationId: string): Promise<void> {
   });
 }
 
+/** A project scope from the body must be a project of the organization. */
+async function projectInOrg(projectId: string | null | undefined, organizationId: string): Promise<boolean> {
+  if (!projectId) return true;
+  return projectsService.projectBelongsToOrg(projectId, organizationId);
+}
+
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
   const orgs = await organizationsService.getUserOrganizations(userId);
   return orgs.some((o) => o.id === orgId);
@@ -91,6 +98,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = importYamlSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
+      if (!await projectInOrg(body.projectId, body.organizationId)) return reply.status(404).send({ error: 'Project not found' });
       const scope = body.projectId ?? null;
       const pipeline = await withLimitLockWhenCapped(body.organizationId, 'pipelines.max', async () => {
         // A replacement of an existing scope adds 0, a new scope adds 1.
@@ -121,6 +129,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = createSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       if (!await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id)) return reply.status(403).send({ error: 'Only organization owners and admins can change log pipelines' });
+      if (!await projectInOrg(body.projectId, body.organizationId)) return reply.status(404).send({ error: 'Project not found' });
       const pipeline = await withLimitLockWhenCapped(body.organizationId, 'pipelines.max', async () => {
         await assertPipelineSlot(body.organizationId);
         return pipelineService.create(body as any);
