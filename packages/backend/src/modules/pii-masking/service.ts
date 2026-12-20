@@ -17,12 +17,15 @@ import {
   BUILTIN_FIELD_RULES,
 } from './built-in-rules.js';
 import isSafeRegex from 'safe-regex2';
+import { maskFormTextFields, maskJsonTextFields } from './json-text-fields.js';
 
 // Span attribute keys that carry full request/response payloads. Their values
 // are opaque (often a stringified JSON body) so field-name rules can't see the
 // `password`/`token` keys inside. We deep-mask them: parse the JSON and run the
-// rules over the parsed object, falling back to full redaction when the value
-// is not parseable JSON.
+// rules over the parsed object. A value that is not parseable JSON (plain
+// text, or a body cut at a size limit) keeps its text: field names found in
+// it textually and the content rules are masked, full redaction only when
+// that fails.
 const BODY_ATTRIBUTE_KEYS = new Set([
   'http.request_body',
   'http.response_body',
@@ -513,7 +516,8 @@ export class PiiMaskingService {
    * Mask a flat span-attributes object in place. Runs the standard field-name +
    * content rules, but first deep-masks any value that is a stringified JSON
    * object/array (so credentials/tokens nested inside request/response bodies
-   * are caught), redacting known body attributes wholesale when not parseable.
+   * are caught). A known body attribute that is not parseable keeps its text,
+   * masked by maskBodyText.
    */
   private maskSpanAttributes(attrs: Record<string, unknown>, ruleSet: CompiledRuleSet): void {
     for (const key of Object.keys(attrs)) {
@@ -524,15 +528,45 @@ export class PiiMaskingService {
       if (deep.handled) {
         attrs[key] = deep.value;
       } else if (BODY_ATTRIBUTE_KEYS.has(key.toLowerCase())) {
-        // A body attribute that isn't parseable JSON: redact it entirely rather
-        // than risk leaking credentials the content rules can't see.
-        attrs[key] = BODY_REDACTION_LABEL;
+        // A body attribute that isn't parseable JSON (plain text, or JSON cut
+        // at a size limit) keeps its text masked; redacted whole only when
+        // masking it fails.
+        try {
+          attrs[key] = this.maskBodyText(value, ruleSet);
+        } catch {
+          attrs[key] = BODY_REDACTION_LABEL;
+        }
       }
       // Other plain strings are left for the content rules in maskObject below.
     }
 
     // Field-name redaction + content masking over the whole attributes object.
     this.maskObject(attrs, ruleSet, '', false);
+  }
+
+  /**
+   * Masks a body that is not parseable JSON: the field-name rules over the
+   * `"field": value` pairs found in the text (a truncated JSON body still
+   * carries them) and over `field=value` pairs (form-encoded bodies), then
+   * the content rules over the whole string.
+   */
+  private maskBodyText(value: string, ruleSet: CompiledRuleSet): string {
+    const fieldsMasked = ruleSet.fieldRules.length === 0 ? value : maskJsonTextFields(value, (keyLower, field) => {
+      const rule = ruleSet.fieldRules.find((r) => r.fieldNamesLower.has(keyLower));
+      if (!rule) return null;
+      // Same as maskObject: strings go through the action, other values
+      // become the label, a null stays.
+      if (field.kind === 'string') {
+        return JSON.stringify(this.applyAction(field.text, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt));
+      }
+      return field.text === 'null' ? null : JSON.stringify(rule.redactLabel);
+    });
+    const formMasked = ruleSet.fieldRules.length === 0 ? fieldsMasked : maskFormTextFields(fieldsMasked, (keyLower, raw) => {
+      const rule = ruleSet.fieldRules.find((r) => r.fieldNamesLower.has(keyLower));
+      if (!rule || raw === '') return null;
+      return this.applyAction(raw, rule.action, rule.redactLabel, () => rule.redactLabel, ruleSet.orgSalt);
+    });
+    return this.maskText(formMasked, ruleSet);
   }
 
   /**
