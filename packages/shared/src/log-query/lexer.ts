@@ -52,6 +52,15 @@ export const LOG_QUERY_MESSAGES = {
   DUPLICATE_BUILTIN: (key: string): string => `The ${key} field is already filtered (use ${key}:(a OR b))`,
   UNKNOWN_LEVEL: (value: string): string => `Unknown level "${value}" (use ${LEVEL_LIST})`,
   NEGATED_CONTAINS: 'Excluding a *text* match is not supported',
+  COMPARISON_NUMBER: (symbol: string): string => `Expected a number after ${symbol}, like key:${symbol}500`,
+  COMPARISON_NEGATED: (key: string, opposite: string, number: string): string =>
+    `A comparison cannot be negated, use ${key}:${opposite}${number} instead`,
+  COMPARISON_LIST: 'Comparisons cannot be used in lists, use one clause per bound, like key:>=1 key:<5',
+  COMPARISON_OR: 'Comparisons cannot be joined with OR, use one clause per bound, like key:>=1 key:<5',
+  COMPARISON_UNIT: (key: string, unit: string): string =>
+    `Units like "${unit}" are not supported for ${key}: the unit of a stored value is unknown, use a plain number`,
+  COMPARISON_UNKNOWN_UNIT: (unit: string): string => `Unknown unit "${unit}" (use ns, us, ms, s, m or h)`,
+  COMPARISON_UNIT_RANGE: 'That duration is out of range',
   TOO_LONG: `Query is too long (max ${fmt(LOG_QUERY_LIMITS.maxQueryLength)} characters)`,
   TOO_MANY_FIELDS: `Too many field filters (max ${fmt(LOG_QUERY_LIMITS.maxMetadataClauses)})`,
   TOO_MANY_VALUES: `Too many values in a list (max ${fmt(LOG_QUERY_LIMITS.maxListValues)})`,

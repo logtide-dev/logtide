@@ -6,8 +6,10 @@
 // metadataFilterSchema limits, and reports the first error by position.
 
 import { LOG_LEVELS } from '../constants/log-constants.js';
+import { isNumericFilterOp, parseDecimalNumber, type NumericFilterOp } from '../schemas/metadata-filter.js';
+import { isDurationUnit, parseDurationMs, splitNumberUnit } from './duration.js';
 import { builtinForKey } from './keys.js';
-import { lexLogQuery, LOG_QUERY_MESSAGES, type LexItem } from './lexer.js';
+import { lexLogQuery, LOG_QUERY_MESSAGES, type LexItem, type LexValue } from './lexer.js';
 import {
   LOG_QUERY_LIMITS,
   type BuiltinField,
@@ -29,6 +31,50 @@ interface ParseError {
 }
 
 export type ShapeOp = FieldClause['op'] | 'not_contains';
+
+export interface ParseLogQueryOptions {
+  /**
+   * Metadata keys whose comparisons accept a duration unit (`duration:>500ms`).
+   * Everywhere else a unit is an error: the unit of a stored value is unknown.
+   * The clause keeps the operand as typed; `parseDurationMs` reads it.
+   */
+  durationKeys?: readonly string[];
+}
+
+const COMPARISONS: readonly (readonly [string, NumericFilterOp])[] = [
+  ['>=', 'gte'],
+  ['<=', 'lte'],
+  ['>', 'gt'],
+  ['<', 'lt'],
+];
+const OPPOSITE: Record<NumericFilterOp, string> = { gt: '<=', gte: '<', lt: '>=', lte: '>' };
+
+/** A bare value that starts with a comparison operator: the operator and the operand text after it. */
+export function comparisonOf(text: string): { op: NumericFilterOp; symbol: string; operand: string } | null {
+  for (const [symbol, op] of COMPARISONS) {
+    if (text.startsWith(symbol)) return { op, symbol, operand: text.slice(symbol.length) };
+  }
+  return null;
+}
+
+/** The problem with a comparison operand, with its offset inside the operand. */
+function operandError(
+  operand: string,
+  symbol: string,
+  key: string,
+  allowUnit: boolean
+): { message: string; offset: number } | null {
+  const { number, unit } = splitNumberUnit(operand);
+  const invalid = { message: LOG_QUERY_MESSAGES.COMPARISON_NUMBER(symbol), offset: 0 };
+  if (number === '' || parseDecimalNumber(number) === null) return invalid;
+  if (unit === '') return null;
+  if (!/^[A-Za-z]+$/.test(unit)) return invalid;
+  const offset = number.length;
+  if (!allowUnit) return { message: LOG_QUERY_MESSAGES.COMPARISON_UNIT(key, unit), offset };
+  if (!isDurationUnit(unit)) return { message: LOG_QUERY_MESSAGES.COMPARISON_UNKNOWN_UNIT(unit), offset };
+  if (parseDurationMs(operand) === null) return { message: LOG_QUERY_MESSAGES.COMPARISON_UNIT_RANGE, offset: 0 };
+  return null;
+}
 
 const WORD_ONLY = /^[\p{L}\p{N}_]+$/u;
 const EQUALS_ONLY = new Set<BuiltinField>(['traceId', 'sessionId', 'spanId']);
@@ -54,11 +100,17 @@ export function shapeOf(item: FieldItem): { op: ShapeOp; values: string[] } {
   const v = item.value;
   if (v.kind === 'list') return { op: item.negated ? 'not_in' : 'in', values: v.values.map((x) => x.text) };
   if (v.kind === 'quoted') return { op: item.negated ? 'not_equals' : 'equals', values: [v.text] };
+  const comparison = comparisonOf(v.text);
+  if (comparison) return { op: comparison.op, values: [comparison.operand] };
   if (v.text === '*') return { op: item.negated ? 'not_exists' : 'exists', values: [] };
   if (v.text.length >= 3 && v.text.startsWith('*') && v.text.endsWith('*')) {
     return { op: item.negated ? 'not_contains' : 'contains', values: [v.text.slice(1, -1)] };
   }
   return { op: item.negated ? 'not_equals' : 'equals', values: [v.text] };
+}
+
+function isComparison(item: FieldItem): boolean {
+  return isNumericFilterOp(shapeOf(item).op);
 }
 
 function fieldIdentity(key: string): string {
@@ -74,7 +126,7 @@ function isMergeable(item: FieldItem): boolean {
 
 type FieldBuild = { clause: FieldClause } | { error: ParseError; index: number };
 
-function buildField(items: FieldItem[], indexes: number[]): FieldBuild {
+function buildField(items: FieldItem[], indexes: number[], options: ParseLogQueryOptions): FieldBuild {
   const fail = (message: string, position: number, n: number): FieldBuild => ({
     error: { message, position },
     index: indexes[n],
@@ -87,6 +139,13 @@ function buildField(items: FieldItem[], indexes: number[]): FieldBuild {
   const shapes = items.map(shapeOf);
   const op: ShapeOp = items.length > 1 ? 'in' : shapes[0].op;
 
+  for (let n = 0; n < items.length; n++) {
+    const list = items[n].value;
+    if (list.kind !== 'list') continue;
+    const bad = list.values.find((v) => !v.quoted && comparisonOf(v.text) !== null);
+    if (bad) return fail(LOG_QUERY_MESSAGES.COMPARISON_LIST, bad.start, n);
+  }
+
   if (builtin) {
     if (EQUALS_ONLY.has(builtin) ? op !== 'equals' : !BUILTIN_OPS.has(op)) {
       const message = EQUALS_ONLY.has(builtin)
@@ -96,6 +155,17 @@ function buildField(items: FieldItem[], indexes: number[]): FieldBuild {
     }
   }
   if (op === 'not_contains') return fail(LOG_QUERY_MESSAGES.NEGATED_CONTAINS, first.start, 0);
+
+  if (isNumericFilterOp(op)) {
+    const bare = first.value as Extract<LexValue, { text: string }>;
+    const comparison = comparisonOf(bare.text)!;
+    if (first.negated) {
+      return fail(LOG_QUERY_MESSAGES.COMPARISON_NEGATED(first.key, OPPOSITE[op], comparison.operand), first.start, 0);
+    }
+    const allowUnit = options.durationKeys?.includes(first.key) ?? false;
+    const problem = operandError(comparison.operand, comparison.symbol, first.key, allowUnit);
+    if (problem) return fail(problem.message, bare.start + comparison.symbol.length + problem.offset, 0);
+  }
 
   const values: string[] = [];
   for (let n = 0; n < items.length; n++) {
@@ -125,11 +195,16 @@ function buildField(items: FieldItem[], indexes: number[]): FieldBuild {
     case 'equals':
     case 'not_equals':
     case 'contains':
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
       return { clause: { field, op, value: values[0] } };
+
   }
 }
 
-export function parseLogQuery(input: string): ParseLogQueryResult {
+export function parseLogQuery(input: string, options: ParseLogQueryOptions = {}): ParseLogQueryResult {
   const lex = lexLogQuery(input);
   const items = lex.items;
   const errors: ParseError[] = lex.error ? [lex.error] : [];
@@ -155,6 +230,8 @@ export function parseLogQuery(input: string): ParseLogQueryResult {
     const r = right as TextItem | FieldItem;
     if (l.negated || r.negated) {
       fail(LOG_QUERY_MESSAGES.OR_NEGATED, item.start, k);
+    } else if ((l.type === 'field' && isComparison(l)) || (r.type === 'field' && isComparison(r))) {
+      fail(LOG_QUERY_MESSAGES.COMPARISON_OR, item.start, k);
     } else if (l.type === 'text' && r.type === 'text') {
       joined.add(k);
     } else if (
@@ -207,7 +284,7 @@ export function parseLogQuery(input: string): ParseLogQueryResult {
       fail(LOG_QUERY_MESSAGES.TOO_MANY_FIELDS, first.start, unit.indexes[0]);
       continue;
     }
-    const built = buildField(unit.items as FieldItem[], unit.indexes);
+    const built = buildField(unit.items as FieldItem[], unit.indexes, options);
     if ('error' in built) {
       fail(built.error.message, built.error.position, built.index);
       continue;

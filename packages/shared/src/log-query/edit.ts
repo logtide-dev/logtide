@@ -26,11 +26,11 @@ function quoted(value: string): string {
  * The single value-quoting helper for clause text. A value stays bare only
  * when the grammar reads it back as the same literal: no whitespace, quote,
  * parenthesis, backslash or colon, no leading or trailing `*`, no leading
- * `//`. Anything else is quoted with `\\` and `\"` escapes, so `*` comes
+ * `//`, no leading `<` or `>` (a comparison). Anything else is quoted with `\\` and `\"` escapes, so `*` comes
  * back as `"*"` and is never read as the exists clause.
  */
 export function quoteFieldValue(value: string): string {
-  if (BARE_VALUE.test(value) && !value.startsWith('*') && !value.endsWith('*') && !value.startsWith('//')) {
+  if (BARE_VALUE.test(value) && !/^[<>]/.test(value) && !value.startsWith('*') && !value.endsWith('*') && !value.startsWith('//')) {
     return value;
   }
   return quoted(value);
