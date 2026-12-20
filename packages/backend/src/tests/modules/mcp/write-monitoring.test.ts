@@ -118,6 +118,22 @@ describe('MCP monitoring write tools', () => {
   }
 
   describe('set_monitor_enabled', () => {
+    it('refuses a member personal token and lets an admin pause', async () => {
+      const ctx = await createTestContext();
+      const m = await addMonitor(ctx);
+      const member = await memberOf(ctx, 'member');
+      const refused = await call(await userToken(member.id), 'set_monitor_enabled', { monitorId: m.id, enabled: false });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('owner or admin');
+      const row = await db.selectFrom('monitors').select('enabled').where('id', '=', m.id).executeTakeFirstOrThrow();
+      expect(row.enabled).toBe(true);
+
+      const admin = await memberOf(ctx, 'admin');
+      const ok = await call(await userToken(admin.id), 'set_monitor_enabled', { monitorId: m.id, enabled: false });
+      expect(ok.isError).toBe(false);
+      expect(ok.data.monitor.enabled).toBe(false);
+    });
+
     it('pauses then resumes a monitor, changes only enabled and writes mcp audit rows', async () => {
       const ctx = await createTestContext();
       const m = await addMonitor(ctx);

@@ -405,7 +405,32 @@ describe('MCP security write tools', () => {
     });
   });
 
+  async function roleUser(ctx: Ctx, role: 'member' | 'admin') {
+    const user = await createTestUser({ email: `${role}-${randomUUID()}@example.com` });
+    await db
+      .insertInto('organization_members')
+      .values({ organization_id: ctx.organization.id, user_id: user.id, role })
+      .execute();
+    return user;
+  }
+
   describe('set_sigma_rule_enabled', () => {
+    it('refuses a member personal token and lets an admin toggle', async () => {
+      const ctx = await createTestContext();
+      const rule = await createTestSigmaRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+      const member = await roleUser(ctx, 'member');
+      const refused = await call(await userToken(member.id), 'set_sigma_rule_enabled', { ruleId: rule.id, enabled: false });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('owner or admin');
+      const row = await db.selectFrom('sigma_rules').select('enabled').where('id', '=', rule.id).executeTakeFirstOrThrow();
+      expect(row.enabled).toBe(true);
+
+      const admin = await roleUser(ctx, 'admin');
+      const ok = await call(await userToken(admin.id), 'set_sigma_rule_enabled', { ruleId: rule.id, enabled: false });
+      expect(ok.isError).toBe(false);
+      expect(ok.data.rule.enabled).toBe(false);
+    });
+
     it('enables and disables a rule with rule.enabled / rule.disabled audit rows; no webhook or recipients', async () => {
       const ctx = await createTestContext();
       const rule = await createTestSigmaRule({
@@ -472,6 +497,19 @@ describe('MCP security write tools', () => {
   });
 
   describe('enable_detection_pack', () => {
+    it('refuses a member personal token and creates no rules', async () => {
+      const ctx = await createTestContext();
+      const member = await roleUser(ctx, 'member');
+      const res = await call(await userToken(member.id), 'enable_detection_pack', { packId: PACK_ID });
+      expect(res.isError).toBe(true);
+      expect(res.text).toContain('owner or admin');
+      const rules = await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', ctx.organization.id).execute();
+      expect(rules).toHaveLength(0);
+
+      const admin = await roleUser(ctx, 'admin');
+      expect((await call(await userToken(admin.id), 'enable_detection_pack', { packId: PACK_ID })).isError).toBe(false);
+    });
+
     it('enables a pack (org-wide rules, no recipients or webhook) with an audit row', async () => {
       const ctx = await createTestContext();
       const channel = await notificationChannelsService.createChannel(ctx.organization.id, {
