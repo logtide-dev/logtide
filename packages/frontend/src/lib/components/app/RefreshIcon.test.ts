@@ -17,6 +17,12 @@ describe('RefreshIcon', () => {
     expect(spinning(button)).toBe(false);
   });
 
+  it('turns the icon itself, so a margin does not move the centre', () => {
+    const { container } = render(RefreshIcon, { busy: true, class: 'mr-2 size-4' });
+    expect(icon(container).className).not.toContain('animate-');
+    expect(container.querySelector('svg')!.getAttribute('class')).toContain('animate-[spin');
+  });
+
   it('keeps turning while the reload runs', async () => {
     const { container, rerender } = render(RefreshIcon, { busy: true });
     expect(spinning(container)).toBe(true);
