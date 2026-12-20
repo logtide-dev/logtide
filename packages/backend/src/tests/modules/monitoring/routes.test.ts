@@ -4,6 +4,7 @@ import { db } from '../../../database/index.js';
 import { monitoringRoutes, heartbeatRoutes, publicStatusRoutes } from '../../../modules/monitoring/routes.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/index.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
+import { usersService } from '../../../modules/users/service.js';
 
 vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
   monitorNotificationQueue: { add: vi.fn().mockResolvedValue(undefined) },
@@ -56,7 +57,17 @@ let authToken: string;
 beforeAll(async () => {
   app = Fastify();
   await app.register(monitoringRoutes, { prefix: '/api/v1/monitors' });
-  await app.register(heartbeatRoutes, { prefix: '/api/v1/heartbeat' });
+  // In the server the global auth plugin resolves the session before this route; do the same here.
+  await app.register(async (scope) => {
+    scope.addHook('onRequest', async (request: any) => {
+      const header = request.headers.authorization;
+      if (typeof header === 'string' && header.startsWith('Bearer ')) {
+        const user = await usersService.validateSession(header.slice(7));
+        if (user) request.user = user;
+      }
+    });
+    await scope.register(heartbeatRoutes, { prefix: '/api/v1/heartbeat' });
+  });
   await app.register(publicStatusRoutes, { prefix: '/status' });
   await app.ready();
 });
@@ -603,7 +614,7 @@ describe('GET /status/:orgSlug/:projectSlug/badge.svg', () => {
     expect(res.payload).toContain('<svg');
   });
 
-  it('returns operational badge SVG for public project', async () => {
+  it('returns a neutral badge SVG for a public project with nothing checked yet', async () => {
     await db
       .updateTable('projects')
       .set({ status_page_visibility: 'public' })
@@ -615,7 +626,8 @@ describe('GET /status/:orgSlug/:projectSlug/badge.svg', () => {
       url: `/status/${ctx.organization.slug}/${ctx.project.slug}/badge.svg`,
     });
     expect(res.statusCode).toBe(200);
-    expect(res.payload).toContain('operational');
+    expect(res.payload).toContain('unknown');
+    expect(res.payload).not.toContain('operational');
   });
 
   it('supports flat-square style', async () => {
