@@ -11,6 +11,20 @@ import { ATTRIBUTES_INDEX_SQL } from './attribute-index.js';
 import { DAILY_PARTITION_KEY } from './repartition.js';
 import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION } from './span-totals.js';
 
+/**
+ * Exact span duration in microseconds (sub-millisecond spans keep their
+ * length); a row written without it, or stored before it, reads its whole
+ * milliseconds. duration_ms stays the column every aggregate reads.
+ */
+export const SPAN_DURATION_US_SQL = 'duration_us UInt64 DEFAULT toUInt64(duration_ms) * 1000';
+
+/**
+ * When the row was stored, written by ingestSpans: the trace lookup keeps the
+ * last copy of a repeated span id. Rows stored before the column read the
+ * epoch, so any copy written after the upgrade wins over them.
+ */
+export const SPAN_INGESTED_AT_SQL = 'ingested_at DateTime64(3) DEFAULT 0';
+
 export function logsTableDdl(name: string, ifNotExists = false): string {
   return `
     CREATE TABLE ${ifNotExists ? 'IF NOT EXISTS ' : ''}${name} (
@@ -56,6 +70,9 @@ export function spansTableUpgrades(name: string, totals: 'add' | 'drop' | 'keep'
   return [
     `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS scope_name Nullable(String) DEFAULT NULL, ADD COLUMN IF NOT EXISTS scope_version Nullable(String) DEFAULT NULL`,
     `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS sample_weight Float64 DEFAULT 1`,
+    // 1.9.2, metadata only: rows stored before read duration_us from their
+    // whole milliseconds and ingested_at as the epoch.
+    `ALTER TABLE ${name} ADD COLUMN IF NOT EXISTS ${SPAN_DURATION_US_SQL}, ADD COLUMN IF NOT EXISTS ${SPAN_INGESTED_AT_SQL}`,
     // Only declares it: parts written or merged from now on get the index, the
     // others are read without. Building it for them would queue a mutation over
     // the whole table, with the retention deletes waiting behind it.
@@ -94,6 +111,8 @@ export function spansTableDdl(name: string, ifNotExists = false, { totals = true
       scope_name Nullable(String) DEFAULT NULL,
       scope_version Nullable(String) DEFAULT NULL,
       sample_weight Float64 DEFAULT 1,
+      ${SPAN_DURATION_US_SQL},
+      ${SPAN_INGESTED_AT_SQL},
       INDEX idx_spans_trace_id trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
       INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01) GRANULARITY 1,
       INDEX ${ATTRIBUTES_INDEX_SQL}${totals ? `,

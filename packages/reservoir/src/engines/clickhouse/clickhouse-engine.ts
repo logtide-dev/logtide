@@ -142,6 +142,8 @@ import {
   type SpanAggregateScope,
 } from '../../core/normalize.js';
 import { attachSpanSeries, buildServiceDependencies, decodeSessionCursor } from '../../core/aggregation-helpers.js';
+import { mergeTraceSummaries } from '../../core/trace-merge.js';
+import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 import { ClickHouseQueryTranslator, toDateTime64 } from './query-translator.js';
 import {
   assembleFacets,
@@ -1472,6 +1474,7 @@ export class ClickHouseEngine extends StorageEngine {
     const start = Date.now();
 
     try {
+      const ingestedAt = Date.now();
       const values = spans.map((span) => ({
         time: span.time.getTime(),
         span_id: span.spanId,
@@ -1494,6 +1497,9 @@ export class ClickHouseEngine extends StorageEngine {
         scope_name: span.scopeName ?? null,
         scope_version: span.scopeVersion ?? null,
         sample_weight: span.sampleWeight ?? 1,
+        // Left out without one: the column default reads the whole milliseconds.
+        ...(spanDurationUs(span) !== undefined ? { duration_us: spanDurationUs(span) } : {}),
+        ingested_at: ingestedAt,
       }));
 
       await this.runInsert({ table: 'spans', values, format: 'JSONEachRow' }, 'ingest-spans');
@@ -1743,10 +1749,13 @@ export class ClickHouseEngine extends StorageEngine {
     return (await this.runNative(native, 'probe')).length > 0;
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
+    // A span id stored more than once (a retried export, a client that reuses
+    // ids) reads once: the copy stored last, then the one that ends last.
     const resultSet = await this.runQuery({
-      query: `SELECT * FROM spans WHERE trace_id = {traceId:String} AND project_id = {projectId:String} ORDER BY start_time ASC, span_id ASC${opts?.limit !== undefined ? ' LIMIT {limit:UInt32}' : ''}`,
-      query_params: opts?.limit !== undefined ? { traceId, projectId, limit: opts.limit } : { traceId, projectId },
+      query: `SELECT * FROM (SELECT * FROM spans WHERE trace_id = {traceId:String} AND project_id IN {projectIds:Array(String)} ORDER BY ingested_at DESC, end_time DESC LIMIT 1 BY span_id) ORDER BY start_time ASC, span_id ASC${opts?.limit !== undefined ? ' LIMIT {limit:UInt32}' : ''}`,
+      query_params: opts?.limit !== undefined ? { traceId, projectIds, limit: opts.limit } : { traceId, projectIds },
       format: 'JSONEachRow',
     });
     const rows = await resultSet.json<Record<string, unknown>>();
@@ -1954,14 +1963,15 @@ export class ClickHouseEngine extends StorageEngine {
     return rows.map((r) => ({ time: new Date(Number(r.bucket_s) * 1000), total: Number(r.n), errors: Number(r.e) }));
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
     const resultSet = await this.runQuery({
-      query: `SELECT *, duration_ms FROM traces FINAL WHERE trace_id = {traceId:String} AND project_id = {projectId:String}`,
-      query_params: { traceId, projectId },
+      query: `SELECT *, duration_ms FROM traces FINAL WHERE trace_id = {traceId:String} AND project_id IN {projectIds:Array(String)}`,
+      query_params: { traceId, projectIds },
       format: 'JSONEachRow',
     });
     const rows = await resultSet.json<Record<string, unknown>>();
-    return rows.length > 0 ? mapClickHouseRowToTraceRecord(rows[0]) : null;
+    return mergeTraceSummaries(rows.map(mapClickHouseRowToTraceRecord));
   }
 
   async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
@@ -3118,7 +3128,7 @@ function mapClickHouseRowToSpanRecord(row: Record<string, unknown>): SpanRecord 
     operationName: String(row.operation_name),
     startTime: parseClickHouseTime(row.start_time),
     endTime: parseClickHouseTime(row.end_time),
-    durationMs: Number(row.duration_ms),
+    durationMs: readSpanDurationMs(row.duration_ms, row.duration_us),
     kind: row.kind ? String(row.kind) as SpanKind : undefined,
     statusCode: row.status_code ? String(row.status_code) as SpanStatusCode : undefined,
     statusMessage: row.status_message ? String(row.status_message) : undefined,

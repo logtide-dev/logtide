@@ -21,6 +21,28 @@ export function mergeTraceSummary(prev: TraceRecord, next: TraceRecord): TraceRe
   };
 }
 
+/**
+ * One summary for a trace stored under several projects (getTraceById over a
+ * list): counts add up, the window covers every part, error is sticky. The
+ * project, service and root names come from the part that starts first, or
+ * from the first part that knows a root when that one does not.
+ */
+export function mergeTraceSummaries(parts: TraceRecord[]): TraceRecord | null {
+  if (parts.length === 0) return null;
+  if (parts.length === 1) return parts[0];
+  const ordered = [...parts].sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || (a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0));
+  const rooted = ordered.find((p) => p.rootServiceName !== undefined || p.rootOperationName !== undefined);
+  let merged = ordered[0];
+  for (const part of ordered.slice(1)) merged = mergeTraceSummary(merged, { ...part, rootServiceName: undefined, rootOperationName: undefined });
+  return {
+    ...merged,
+    projectId: (rooted ?? ordered[0]).projectId,
+    serviceName: (rooted ?? ordered[0]).serviceName,
+    rootServiceName: rooted?.rootServiceName,
+    rootOperationName: rooted?.rootOperationName,
+  };
+}
+
 /** Collapses repeated (projectId, traceId) entries of one call into one summary each, first-seen order. */
 export function collapseTraceSummaries(traces: TraceRecord[]): TraceRecord[] {
   const byKey = new Map<string, TraceRecord>();

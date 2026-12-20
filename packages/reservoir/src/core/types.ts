@@ -326,7 +326,16 @@ export interface SpanRecord {
   operationName: string;
   startTime: Date;
   endTime: Date;
+  /**
+   * Whole milliseconds on write (the stored, indexed duration). On read it
+   * carries the fraction too when the span was stored with `durationUs`.
+   */
   durationMs: number;
+  /**
+   * Exact duration in whole microseconds, when the source had it (OTLP
+   * nanosecond timestamps). Write-only: reads fold it into `durationMs`.
+   */
+  durationUs?: number;
   kind?: SpanKind;
   statusCode?: SpanStatusCode;
   statusMessage?: string;

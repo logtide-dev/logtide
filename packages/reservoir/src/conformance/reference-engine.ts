@@ -44,7 +44,8 @@ import {
   parentRange,
 } from '../core/aggregation-helpers.js';
 import type { StorageEngine } from '../core/storage-engine.js';
-import { mergeTraceSummary } from '../core/trace-merge.js';
+import { mergeTraceSummaries, mergeTraceSummary } from '../core/trace-merge.js';
+import { readSpanDurationMs, spanDurationUs } from '../core/span-duration.js';
 import {
   GLOBAL_SCOPE,
   metricAttrLabel,
@@ -743,7 +744,7 @@ export class ReferenceEngine {
   // --------------------------------------------------------------------------
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1 });
+    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1, durationUs: spanDurationUs(span) });
     return { ingested: spans.length, failed: 0, durationMs: 0 };
   }
 
@@ -759,15 +760,25 @@ export class ReferenceEngine {
     }
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
-    const trace = this.traces.get(`${projectId}|${traceId}`);
-    return trace ? structuredClone(trace) : null;
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
+    const projects = Array.isArray(projectId) ? projectId : [projectId];
+    const parts = projects.flatMap((p) => {
+      const trace = this.traces.get(`${p}|${traceId}`);
+      return trace ? [structuredClone(trace)] : [];
+    });
+    return mergeTraceSummaries(parts);
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
-    const rows = this.spans.filter((s) => s.traceId === traceId && s.projectId === projectId);
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
+    const projects = Array.isArray(projectId) ? projectId : [projectId];
+    // One per span id: the copy stored last (later in this.spans) wins.
+    const bySpanId = new Map<string, SpanRecord>();
+    for (const s of this.spans) {
+      if (s.traceId === traceId && projects.includes(s.projectId)) bySpanId.set(s.spanId, s);
+    }
+    const rows = [...bySpanId.values()];
     rows.sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || compareByteOrder(a.spanId, b.spanId));
-    return structuredClone(opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows);
+    return (opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows).map(readSpan);
   }
 
   /**
@@ -1024,7 +1035,7 @@ export class ReferenceEngine {
     const dir = params.sortOrder === 'desc' ? -1 : 1;
     rows.sort((a, b) => dir * compareValues(key(a), key(b)) || compareByteOrder(a.spanId, b.spanId));
     const { rows: spans, ...rest } = page(rows, params.limit, params.offset);
-    const out = structuredClone(spans);
+    const out = spans.map(readSpan);
     if (params.omitEventsAndLinks) for (const s of out) { delete s.events; delete s.links; }
     return { spans: out, ...rest };
   }
@@ -1484,4 +1495,10 @@ export async function createReferenceReservoir(): Promise<Reservoir> {
   const reservoir = Reservoir.fromEngine(new ReferenceEngine() as unknown as StorageEngine);
   await reservoir.initialize();
   return reservoir;
+}
+
+/** A stored span as the engines read it back: durationUs folded into durationMs. */
+function readSpan(span: SpanRecord): SpanRecord {
+  const { durationUs, ...rest } = structuredClone(span);
+  return { ...rest, durationMs: readSpanDurationMs(span.durationMs, durationUs) };
 }

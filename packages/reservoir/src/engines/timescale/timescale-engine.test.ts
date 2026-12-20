@@ -871,8 +871,8 @@ describe('TimescaleEngine', () => {
       const sql = mockQuery.mock.calls[0][0] as string;
       expect(sql).toContain('INSERT INTO public.spans');
       expect(sql).toContain('UNNEST');
-      expect(sql).toContain('scope_name, scope_version, sample_weight');
-      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(21);
+      expect(sql).toContain('scope_name, scope_version, sample_weight, duration_us');
+      expect((mockQuery.mock.calls[0][1] as unknown[]).length).toBe(22);
     });
 
     it('returns empty result for empty batch', async () => {
@@ -1139,8 +1139,17 @@ describe('TimescaleEngine', () => {
 
       const sql = mockQuery.mock.calls[0][0] as string;
       expect(sql).toContain('trace_id = $1');
-      expect(sql).toContain('project_id = $2');
+      expect(sql).toContain('project_id = ANY($2)');
+      expect(sql).toContain('DISTINCT ON (span_id)');
       expect(sql).toContain('ORDER BY start_time ASC');
+      expect(mockQuery.mock.calls[0][1]).toEqual(['trace-1', ['proj-1']]);
+    });
+
+    it('passes a list of projects as one array', async () => {
+      mockQuery.mockResolvedValueOnce({ rows: [] });
+      await engine.connect();
+      await engine.getSpansByTraceId('trace-1', ['proj-1', 'proj-2'], { limit: 5 });
+      expect(mockQuery.mock.calls[0][1]).toEqual(['trace-1', ['proj-1', 'proj-2'], 5]);
     });
   });
 
