@@ -66,11 +66,29 @@ export interface OwnedOrganization {
 
 /**
  * What confirms an account delete: the password for an account that has one;
- * an account without one (SSO only) types its email address instead.
+ * an account without one (SSO only) types its email address instead, from a
+ * session signed in within RECENT_SIGN_IN_MS (sessionToken).
  */
 export interface DeleteUserConfirmation {
   password?: string;
   confirmEmail?: string;
+  /** The session the request comes from: an SSO-only account needs a recent one. */
+  sessionToken?: string;
+}
+
+/** How fresh the session of an SSO-only account must be to delete it. */
+export const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
+
+/**
+ * An SSO-only account has no password to confirm with: deleting it needs a
+ * session created in the last RECENT_SIGN_IN_MS, so a stolen or forgotten
+ * session alone cannot do it.
+ */
+export class RecentSignInRequiredError extends Error {
+  constructor() {
+    super('Sign in again to delete your account');
+    this.name = 'RecentSignInRequiredError';
+  }
 }
 
 /**
@@ -541,8 +559,9 @@ export class UsersService {
 
   /**
    * Delete user account. An account with a password confirms with it; an
-   * SSO-only account (no password) confirms by typing its email address.
-   * Refused while the user owns an organization other people are members of
+   * SSO-only account (no password) confirms by typing its email address,
+   * from a session signed in within the last 15 minutes
+   * (RecentSignInRequiredError). Refused while the user owns an organization other people are members of
    * (OwnedOrganizationsHaveMembersError): ownership goes to one of them first.
    */
   async deleteUser(userId: string, confirmation: string | DeleteUserConfirmation): Promise<void> {
@@ -562,8 +581,21 @@ export class UsersService {
       if (!confirm.password || !(await this.verifyPassword(confirm.password, user.password_hash))) {
         throw new Error('Invalid password');
       }
-    } else if ((confirm.confirmEmail ?? '').trim().toLowerCase() !== user.email.toLowerCase()) {
-      throw new Error('Type your email address to confirm');
+    } else {
+      if ((confirm.confirmEmail ?? '').trim().toLowerCase() !== user.email.toLowerCase()) {
+        throw new Error('Type your email address to confirm');
+      }
+      const session = confirm.sessionToken
+        ? await db
+            .selectFrom('sessions')
+            .select('created_at')
+            .where('token', '=', confirm.sessionToken)
+            .where('user_id', '=', userId)
+            .executeTakeFirst()
+        : undefined;
+      if (!session || Date.now() - new Date(session.created_at).getTime() > RECENT_SIGN_IN_MS) {
+        throw new RecentSignInRequiredError();
+      }
     }
 
     // The organizations the user owns without other members go with the

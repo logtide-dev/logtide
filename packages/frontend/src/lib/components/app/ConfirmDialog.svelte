@@ -18,6 +18,8 @@
     children?: Snippet;
     /** Keeps the confirm button off until the caller's own fields are filled. */
     confirmDisabled?: boolean;
+    /** What the user typed in the confirmation input (bindable). */
+    typed?: string;
     onConfirm: () => void | Promise<void>;
   }
 
@@ -31,10 +33,10 @@
     busy = false,
     children,
     confirmDisabled = false,
+    typed = $bindable(''),
     onConfirm,
   }: Props = $props();
 
-  let typed = $state('');
   let submitting = $state(false);
   let cancelEl = $state<HTMLElement | null>(null);
 

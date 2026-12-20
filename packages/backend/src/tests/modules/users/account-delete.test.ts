@@ -4,7 +4,7 @@ import { sql } from 'kysely';
 import type { Reservoir } from '@logtide/reservoir';
 import { db } from '../../../database/index.js';
 import { usersRoutes } from '../../../modules/users/routes.js';
-import { usersService } from '../../../modules/users/service.js';
+import { usersService, RecentSignInRequiredError } from '../../../modules/users/service.js';
 import { OrganizationsService } from '../../../modules/organizations/service.js';
 import { purgeOrganization } from '../../../modules/organizations/purge.js';
 import { accessTokensService } from '../../../modules/access-tokens/service.js';
@@ -259,6 +259,45 @@ describe('account delete with organizations other people use', () => {
         const ok = await app.inject({ method: 'DELETE', url: '/api/v1/auth/me', headers, payload: { confirmEmail: user.email.toUpperCase() } });
         expect(ok.statusCode).toBe(204);
         expect(await usersService.getUserById(user.id)).toBeNull();
+    });
+
+    it('an SSO-only account needs a session signed in within the last 15 minutes', async () => {
+        const user = await createTestUser({ email: `sso-old-${uid()}@example.com`, password: null });
+        const s = await createTestSession(user.id);
+        await db
+            .updateTable('sessions')
+            .set({ created_at: new Date(Date.now() - 20 * 60 * 1000) })
+            .where('token', '=', s.token)
+            .execute();
+        const headers = { authorization: `Bearer ${s.token}` };
+
+        const stale = await app.inject({ method: 'DELETE', url: '/api/v1/auth/me', headers, payload: { confirmEmail: user.email } });
+        expect(stale.statusCode).toBe(403);
+        expect(stale.json()).toEqual({ error: 'Sign in again to delete your account', code: 'RECENT_SIGN_IN_REQUIRED' });
+        expect(await usersService.getUserById(user.id)).not.toBeNull();
+        expect(await usersService.validateSession(s.token)).not.toBeNull();
+
+        // a fresh sign-in goes through
+        const fresh = await createTestSession(user.id);
+        const ok = await app.inject({
+            method: 'DELETE',
+            url: '/api/v1/auth/me',
+            headers: { authorization: `Bearer ${fresh.token}` },
+            payload: { confirmEmail: user.email },
+        });
+        expect(ok.statusCode).toBe(204);
+        expect(await usersService.getUserById(user.id)).toBeNull();
+    });
+
+    it('an SSO-only account cannot be deleted without the session it signed in with', async () => {
+        const user = await createTestUser({ email: `sso-nosess-${uid()}@example.com`, password: null });
+        await expect(usersService.deleteUser(user.id, { confirmEmail: user.email })).rejects.toBeInstanceOf(RecentSignInRequiredError);
+        const other = await createTestUser({ email: `sso-other-${uid()}@example.com`, password: null });
+        const otherSession = await createTestSession(other.id);
+        await expect(
+            usersService.deleteUser(user.id, { confirmEmail: user.email, sessionToken: otherSession.token }),
+        ).rejects.toBeInstanceOf(RecentSignInRequiredError);
+        expect(await usersService.getUserById(user.id)).not.toBeNull();
     });
 
     it('an account with a password cannot confirm with its email alone', async () => {

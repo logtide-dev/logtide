@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { hub } from '@logtide/core';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { AuthError, AuthErrorCode } from '../auth/providers/types.js';
-import { usersService, OwnedOrganizationsHaveMembersError } from './service.js';
+import { usersService, OwnedOrganizationsHaveMembersError, RecentSignInRequiredError } from './service.js';
 import { authenticationService } from '../auth/authentication-service.js';
 import { providerRegistry } from '../auth/providers/index.js';
 import { config } from '../../config/index.js';
@@ -593,7 +593,7 @@ export async function usersRoutes(fastify: FastifyInstance) {
 
       const body = deleteUserSchema.parse(request.body);
 
-      await usersService.deleteUser(currentUser.id, body);
+      await usersService.deleteUser(currentUser.id, { ...body, sessionToken: token });
 
       await auditLogService.record({
         action: 'user.deleted',
@@ -611,6 +611,10 @@ export async function usersRoutes(fastify: FastifyInstance) {
           error: 'Validation error',
           details: error.issues,
         });
+      }
+
+      if (error instanceof RecentSignInRequiredError) {
+        return reply.status(403).send({ error: error.message, code: 'RECENT_SIGN_IN_REQUIRED' });
       }
 
       if (error instanceof OwnedOrganizationsHaveMembersError) {

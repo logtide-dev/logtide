@@ -8,7 +8,11 @@ export interface UpdateUserInput {
   newPassword?: string;
 }
 
-/** Accounts with a password send it; SSO-only accounts type their email address. */
+/**
+ * Accounts with a password send it; SSO-only accounts type their email address
+ * and need a session signed in within the last 15 minutes
+ * (403 RECENT_SIGN_IN_REQUIRED otherwise).
+ */
 export interface DeleteUserInput {
   password?: string;
   confirmEmail?: string;
@@ -57,7 +61,12 @@ export class UsersAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(weakPasswordMessage(error) ?? (error.error || `HTTP ${response.status}`));
+      const err = new Error(weakPasswordMessage(error) ?? (error.error || `HTTP ${response.status}`)) as Error & {
+        code?: string;
+      };
+      // Machine-readable reason, e.g. RECENT_SIGN_IN_REQUIRED on account delete.
+      if (typeof error.code === 'string') err.code = error.code;
+      throw err;
     }
 
     // Handle 204 No Content responses (like DELETE)

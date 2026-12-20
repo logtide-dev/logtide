@@ -30,6 +30,11 @@
   let userName = $state('');
   let confirmPassword = $state('');
   let deletePassword = $state('');
+  // What the user typed in the dialog: an SSO-only account sends it as its confirmation.
+  let deleteConfirmText = $state('');
+  // An SSO-only account must have signed in within the last 15 minutes to delete itself.
+  let reauthRequired = $state(false);
+  const SECURITY_PATH = '/dashboard/settings/account/security';
   // Off when an admin disabled email and password sign-in for the instance.
   let passwordSignIn = $state(true);
   // Whether the account has a password and which organizations it owns. Until
@@ -63,6 +68,19 @@
       // Keep the form: the backend still decides.
     }
   });
+
+  // Signs out and comes back here after a fresh sign-in.
+  async function signInAgain() {
+    if (token) {
+      try {
+        await authAPI.logout(token);
+      } catch (e) {
+        console.error('Logout request failed', e);
+      }
+    }
+    authStore.clearAuth();
+    goto(`/login?redirect=${encodeURIComponent(SECURITY_PATH)}`);
+  }
 
   // Ownership is transferred from the members page of that organization.
   function transferOwnership(orgId: string) {
@@ -127,12 +145,16 @@
     }
     try {
       const api = new UsersAPI(() => token);
-      // The dialog already made the user type the email; an account without a
-      // password (SSO only) sends it as its confirmation.
+      // An account without a password (SSO only) sends the email as typed.
       await api.deleteCurrentUser(
-        account?.hasPassword === false ? { confirmEmail: userEmail } : { password: deletePassword }
+        account?.hasPassword === false ? { confirmEmail: deleteConfirmText.trim() } : { password: deletePassword }
       );
     } catch (e) {
+      if ((e as { code?: string }).code === 'RECENT_SIGN_IN_REQUIRED') {
+        // Closes the dialog: the page says to sign in again.
+        reauthRequired = true;
+        return;
+      }
       toastStore.error(e instanceof Error ? e.message : 'Failed to delete account');
       // An organization may have gained a member meanwhile: show it.
       void loadAccount();
@@ -248,6 +270,14 @@
         {/if}
       </div>
     {/if}
+    {#if reauthRequired}
+      <p class="text-sm text-destructive" role="alert">
+        Sign in again to delete your account. For your safety this needs a sign-in from the last 15 minutes.
+        <button type="button" class="font-medium underline underline-offset-2" onclick={signInAgain}>
+          Sign in again
+        </button>
+      </p>
+    {/if}
     <Button
       variant="destructive"
       class="gap-2"
@@ -271,6 +301,7 @@
     : 'This permanently deletes your profile and your access to shared organizations. This cannot be undone.'}
   confirmLabel="Delete account"
   requireText={userEmail}
+  bind:typed={deleteConfirmText}
   confirmDisabled={account?.hasPassword !== false && !deletePassword}
   destructive
   onConfirm={deleteAccount}

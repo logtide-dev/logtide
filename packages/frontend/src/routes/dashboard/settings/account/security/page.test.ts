@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { updateCurrentUser, deleteCurrentUser, getAccount, goto, toast, getProviders, setCurrentOrganization } = vi.hoisted(() => ({
+const { updateCurrentUser, deleteCurrentUser, getAccount, goto, toast, getProviders, logout, setCurrentOrganization } = vi.hoisted(() => ({
   getProviders: vi.fn(),
+  logout: vi.fn(),
   getAccount: vi.fn(),
   setCurrentOrganization: vi.fn(),
   updateCurrentUser: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('$lib/api/users', () => ({
 }));
 vi.mock('$lib/stores/organization', () => ({ organizationStore: { setCurrentOrganization } }));
 vi.mock('$lib/stores/toast', () => ({ toastStore: toast }));
-vi.mock('$lib/api/auth', () => ({ authAPI: { getProviders } }));
+vi.mock('$lib/api/auth', () => ({ authAPI: { getProviders, logout } }));
 
 import Page from './+page.svelte';
 import { authStore } from '$lib/stores/auth';
@@ -36,6 +37,7 @@ describe('security page', () => {
     toast.error.mockReset();
     getProviders.mockReset();
     getAccount.mockReset();
+    logout.mockReset();
     setCurrentOrganization.mockReset();
     getAccount.mockResolvedValue({ hasPassword: true, ownedOrganizations: [] });
     getProviders.mockResolvedValue({ providers: [{ type: 'local' }, { type: 'oidc' }] });
@@ -148,10 +150,35 @@ describe('security page', () => {
     const { dialog, confirm } = await openDeleteDialog();
     expect(screen.queryByLabelText('Your password')).toBeNull();
     const emailInput = dialog.querySelector('input[autocomplete="off"]') as HTMLInputElement;
-    await fireEvent.input(emailInput, { target: { value: 'me@example.com' } });
+    await fireEvent.input(emailInput, { target: { value: ' me@example.com ' } });
     expect(confirm.disabled).toBe(false);
     await fireEvent.click(confirm);
+    // the typed text is sent (trimmed), not the address from the session
     await waitFor(() => expect(deleteCurrentUser).toHaveBeenCalledWith({ confirmEmail: 'me@example.com' }));
+  });
+
+  it('an SSO-only account with an old sign-in is asked to sign in again', async () => {
+    getAccount.mockResolvedValue({ hasPassword: false, ownedOrganizations: [] });
+    deleteCurrentUser.mockRejectedValue(
+      Object.assign(new Error('Sign in again to delete your account'), { code: 'RECENT_SIGN_IN_REQUIRED' })
+    );
+    logout.mockResolvedValue(undefined);
+    render(Page);
+    await waitFor(() => expect(screen.getByText(/signs in with single sign-on/)).toBeTruthy());
+    const { dialog, confirm } = await openDeleteDialog();
+    const emailInput = dialog.querySelector('input[autocomplete="off"]') as HTMLInputElement;
+    await fireEvent.input(emailInput, { target: { value: 'me@example.com' } });
+    await fireEvent.click(confirm);
+
+    await waitFor(() => expect(screen.getByText(/Sign in again to delete your account/)).toBeTruthy());
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await waitFor(() =>
+      expect(goto).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/dashboard/settings/account/security')}`)
+    );
+    expect(logout).toHaveBeenCalledWith('tok');
   });
 
   it('lists the owned organizations and blocks the delete while one has other members', async () => {
