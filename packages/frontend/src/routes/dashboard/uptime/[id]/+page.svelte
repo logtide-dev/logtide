@@ -52,6 +52,8 @@
 
   const monitorId = $derived(page.params.id);
   const org = $derived($currentOrganization);
+  // Changing a monitor is for owners and admins; members read it.
+  const canManage = $derived(org?.role === 'owner' || org?.role === 'admin');
   const monitor = $derived($selectedMonitor);
   const results = $derived($monitorResults);
   const uptime = $derived($monitorUptime);
@@ -134,7 +136,7 @@
     breadcrumbs={[{ label: 'Uptime', href: '/dashboard/uptime' }, { label: title }]}
   >
     {#snippet actions()}
-      {#if monitor}
+      {#if monitor && canManage}
         <Button variant="outline" size="sm" onclick={() => (editOpen = true)}>
           <Pencil class="mr-2 h-4 w-4" />
           Edit

@@ -4,6 +4,7 @@ import {
   buildPayload,
   defaultValues,
   formatInterval,
+  HIDDEN_HEADER_VALUE,
   intervalOptions,
   valuesFromMonitor,
   validateMonitorForm,
@@ -177,6 +178,18 @@ describe('valuesFromMonitor', () => {
 
     const ssl = valuesFromMonitor(monitor({ type: 'ssl', checkConfig: { warnDays: 30 } }), 'edit');
     expect(ssl.warnDays).toBe('30');
+  });
+
+  it('keeps a hidden header value on edit and clears it on duplicate', () => {
+    const m = monitor({ httpConfig: { headers: { Authorization: HIDDEN_HEADER_VALUE, 'X-Env': 'prod' } } });
+    expect(valuesFromMonitor(m, 'edit').headers).toEqual([
+      { name: 'Authorization', value: HIDDEN_HEADER_VALUE },
+      { name: 'X-Env', value: 'prod' },
+    ]);
+    expect(valuesFromMonitor(m, 'duplicate').headers).toEqual([
+      { name: 'Authorization', value: '' },
+      { name: 'X-Env', value: 'prod' },
+    ]);
   });
 });
 

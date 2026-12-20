@@ -258,7 +258,7 @@
       </Tabs.List>
 
       <div class="flex items-center gap-2">
-        {#if activeTab === 'monitors' && projectId}
+        {#if activeTab === 'monitors' && projectId && canManageOrg}
           <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
@@ -304,6 +304,7 @@
             if (usagePlan.reloadOnChanged) reloadMonitors();
           }}
           onCreate={openCreate}
+          canManage={canManageOrg}
         />
       {/if}
 
