@@ -417,9 +417,9 @@ describe('POST /api/v1/heartbeat/:id/heartbeat', () => {
 
     await app.inject({
       method: 'PUT',
-      url: `/api/v1/monitors/${monitor.id}`,
+      url: `/api/v1/monitors/${monitor.id}?organizationId=${ctx.organization.id}`,
       headers: authHeaders(authToken),
-      payload: { organizationId: ctx.organization.id, enabled: true },
+      payload: { enabled: true },
     });
     expect((await app.inject({ method: 'POST', url, headers: authHeaders(authToken) })).statusCode).toBe(204);
   });
