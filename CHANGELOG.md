@@ -21,6 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Platform activity in the admin overview missing spans and metrics** (ClickHouse and MongoDB): spans were read from one project only and metrics were always zero.
 - **Refresh icons turning off centre**: on the buttons with a label (admin pages, Errors, Security) the icon swung around a point beside it while loading. It now turns on its own centre everywhere.
+- **A trace sent to several projects showed only one part**: the trace page now reads the spans, summary and logs of the trace from every project of the organization you can see. Each project's part of the waterfall is labeled with its project, and spans whose parent is in a sibling project no longer show "parent missing". API keys still read only their own project.
+- **Request and response bodies that were not valid JSON were fully redacted**: a body cut at a size limit, or plain text, now keeps its text. Sensitive field names found in it (`"password": ...`, `token=...`) and the organization's content rules are masked. The body is redacted whole only if masking fails.
+- **Spans and Span errors were always zero in Activity overview on ClickHouse and MongoDB**: they are now counted per bucket on every storage engine.
+- **Spans shorter than a millisecond read as 0 ms**: OTLP spans now keep their duration in microseconds (migration 102 on TimescaleDB, a new column added at startup on ClickHouse, a field on MongoDB), and the trace view shows durations like `0.41ms`. Spans stored before keep their whole milliseconds.
+- **The same span could appear several times in a trace**: a span id stored more than once (a retried export, a crawler that reuses ids) now shows once, the copy stored last, on every storage engine.
+- **A client clock that is off stretched the trace**: the trace view corrects clock skew between services at display time. Spans are moved into their parent, the duration comes from the adjusted times, and the raw times stay in the span details.
+- **AI conversation messages showed raw markdown**: user and assistant messages render as sanitized markdown.
+- **`/dashboard/traces/<not an id>` showed the generic error page**: it now shows "Trace not found".
+- **A trace link with `?project=` from another organization kept the previous organization in the header**: the page switches to the project's organization first.
+- **The same error from one service split into several error groups** across builds or browser vs server: source-mapped file and function are used for the fingerprint, and for plain JavaScript frames the origin, query string and bundle content hashes are ignored. New events of groups created before this change still go to the existing group.
+- **The standard `POST /api/v1/ingest` body dropped the top-level `hostname`** that the SDKs send: it was stripped by validation, so only `metadata.hostname` reached storage. It is now stored as `metadata.hostname` (max 255 characters), and an explicit `metadata.hostname` still wins.
+- **An error page stayed on screen after leaving the page that failed**: once a page showed "This page failed to load", every page opened after it showed the same error until Retry or a reload. Opening another page now clears it.
 
 
 ## [1.9.1] - 2026-12-18
