@@ -44,7 +44,10 @@ function sameTarget(a: string | null | undefined, b: string | null | undefined):
 }
 
 function sameAssertion(a: HttpConfig['bodyAssertion'], b: HttpConfig['bodyAssertion']): boolean {
-  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  if (!a || !b) return !a && !b;
+  // Compared field by field: stored jsonb does not keep key order.
+  const text = (x: NonNullable<HttpConfig['bodyAssertion']>) => (x.type === 'contains' ? x.value : x.pattern);
+  return a.type === b.type && text(a) === text(b);
 }
 
 function hasSecretHeaders(headers: Record<string, string> | undefined): boolean {
