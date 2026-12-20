@@ -18,14 +18,12 @@ import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import { toDateTime64 } from './query-translator.js';
-import { repartitionPending, type RepartitionRunner } from './repartition.js';
+import { repartitionPending, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
 
 export const SPAN_TOTALS_PROJECTION = 'proj_span_totals';
 
 const HOUR_MS = 3_600_000;
 
-/** Hours since the epoch, whatever the server time zone. Truncates, so hour 0 also holds the last hour of 1969: it is never read. */
-const HOUR_SQL = `intDiv(toUnixTimestamp64Milli(time), ${HOUR_MS})`;
 /** Spans without a parent: the entry spans of a scope that has none of the entry kinds. */
 export const ROOT_SPAN_SQL = "ifNull(parent_span_id, '') = ''";
 // ClickHouse names the files of a projection after its expressions, and a file
@@ -108,7 +106,7 @@ const GRANULE_ROWS = 8192;
  * The two plans the choice between totals and spans weighs, for one range of
  * some projects: the read of the spans, and the read of the totals (whole
  * hours from the projection, the cut hours at the ends from the spans, which
- * cost their whole day: spans are sorted by trace inside a day).
+ * cost their whole day in a table still sorted by trace, see SPANS_SORTING_KEY).
  */
 export function totalsPlansSql(range: TotalsRange, hours: WholeHours, projectIds: string[]): { spans: NativeQuery; totals: NativeQuery } {
   const plan = (select: string, queryParams: Record<string, unknown>): NativeQuery =>

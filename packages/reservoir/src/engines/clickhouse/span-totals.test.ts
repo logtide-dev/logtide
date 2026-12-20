@@ -9,7 +9,7 @@ import { durationQuantum, quantilesOfQuanta } from '../../core/duration-quantum.
 import type { SpanKind, SpanRecord, SpanStatusCode } from '../../core/types.js';
 import { ClickHouseEngine, type ClickHouseEngineOptions } from './clickhouse-engine.js';
 import { spansTableDdl } from './daily-tables.js';
-import type { RepartitionRunner } from './repartition.js';
+import { OLD_SPANS_SORTING_KEY, SPANS_SORTING_KEY, type RepartitionRunner } from './repartition.js';
 import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsQuantilesSql } from './span-totals.js';
 
 const addSpanTotalsSqlForTest = () => addSpanTotalsSql('spans');
@@ -110,8 +110,9 @@ describe('ClickHouse span totals (integration)', () => {
   const ingest = async (engine: ClickHouseEngine, spans: SpanRecord[]) => expect((await engine.ingestSpans(spans)).errors).toBeUndefined();
 
   /** The spans table as 1.8 left it. */
-  const oldTable = async (partition = 'toYYYYMMDD(time)') => {
-    await command(spansTableDdl('spans').replace(`,\n      ${SPAN_TOTALS_DDL}`, '').replace('PARTITION BY toYYYYMMDD(time)', `PARTITION BY ${partition}`));
+  const oldTable = async (partition = 'toYYYYMMDD(time)', sorting = OLD_SPANS_SORTING_KEY) => {
+    await command(spansTableDdl('spans').replace(`,\n      ${SPAN_TOTALS_DDL}`, '')
+      .replace('PARTITION BY toYYYYMMDD(time)', `PARTITION BY ${partition}`).replace(`ORDER BY (${SPANS_SORTING_KEY})`, `ORDER BY (${sorting})`));
     expect((await rows<{ q: string }>("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'"))[0].q).not.toContain('PROJECTION');
   };
 
@@ -424,8 +425,11 @@ describe('ClickHouse span totals (integration)', () => {
     await compare(spans, again, 'built again');
   }, 120_000);
 
-  it('uses the totals only where they save work: never for a range that cuts its only days', async () => {
-    await oldTable();
+  it.each([
+    { sorted: 'by trace', sorting: OLD_SPANS_SORTING_KEY, cutUsesTotals: false }, // the cut ends read their whole days: the totals would only add
+    { sorted: 'by hour', sorting: SPANS_SORTING_KEY, cutUsesTotals: true }, // they read their hours
+  ])('uses the totals only where they save work, spans sorted $sorted', async ({ sorting, cutUsesTotals }) => {
+    await oldTable(undefined, sorting);
     const engine = await start({ spanTotalsMinSpans: 1 });
     await command(`ALTER TABLE spans DROP PROJECTION ${SPAN_TOTALS_PROJECTION}`);
     // A busy day: many spans, few operations and durations, so the totals are far fewer rows.
@@ -459,7 +463,7 @@ describe('ClickHouse span totals (integration)', () => {
     await refreshed({ refresh: () => engine.refreshSpanTotals() });
     const fresh = await start({ spanTotalsMinSpans: 1 }); // the first engine keeps its choice for a minute
     expect(await approximate(wholeDays, fresh)).toBe(true);
-    expect(await approximate(cut, fresh)).toBe(false); // both ends cut their day: the totals would only add
+    expect(await approximate(cut, fresh)).toBe(cutUsesTotals);
     expect(await approximate(wholeDays, await start({ spanTotalsMinSpans: undefined }))).toBe(false); // a small install
     expect(warn).not.toHaveBeenCalled();
   }, 60_000);

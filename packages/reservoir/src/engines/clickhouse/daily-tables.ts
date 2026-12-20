@@ -8,7 +8,7 @@
 // (logs) or were rare (spans).
 
 import { ATTRIBUTES_INDEX_SQL } from './attribute-index.js';
-import { DAILY_PARTITION_KEY } from './repartition.js';
+import { DAILY_PARTITION_KEY, SPANS_SORTING_KEY } from './repartition.js';
 import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION } from './span-totals.js';
 
 /**
@@ -120,7 +120,7 @@ export function spansTableDdl(name: string, ifNotExists = false, { totals = true
     )
     ENGINE = MergeTree()
     PARTITION BY ${DAILY_PARTITION_KEY}
-    ORDER BY (project_id, trace_id, time)
+    ORDER BY (${SPANS_SORTING_KEY})
     SETTINGS index_granularity = 8192${hashNames ? ', replace_long_file_name_to_hash = 1' : ''}
   `;
 }
