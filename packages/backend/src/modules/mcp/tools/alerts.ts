@@ -24,7 +24,7 @@ import {
   requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
-import { checkWriteRate, recordMcpWrite, resolveActor } from '../write.js';
+import { checkWriteRate, recordMcpWrite, requireAdmin, resolveActor } from '../write.js';
 import { toAlertHistoryView, toAlertRuleView } from '../alert-views.js';
 import { asToolError, inOrganization, runTool } from '../output.js';
 import { toChannelView } from '../views/channels.js';
@@ -307,6 +307,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
           requireFullOrganization(ctx, organizationId, 'An organization-wide alert rule');
         }
         const actor = await resolveActor(ctx, organizationId);
+        requireAdmin(actor, 'Changing alert rules');
         checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
         const { organizationId: _org, projectId: _project, ...fields } = args;
@@ -353,6 +354,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         if (args.alertType !== undefined && args.alertType !== existing.alertType) requireRuleKind(ctx, args.alertType);
         if (args.metricConfig) assertMetricStorageReachable(ctx, organizationId, args.metricConfig as MetricAlertConfig);
         const actor = await resolveActor(ctx, organizationId);
+        requireAdmin(actor, 'Changing alert rules');
         checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
         const { ruleId, ...patch } = args;
@@ -385,6 +387,7 @@ function registerAlertWriteTools(server: McpServer, ctx: McpAccessContext, base:
         requireWrite(ctx, 'alerts');
         const { rule: existing, organizationId } = await loadWritableRule(ctx, base, args.ruleId);
         const actor = await resolveActor(ctx, organizationId);
+        requireAdmin(actor, 'Changing alert rules');
         checkWriteRate(ctx); // counts attempts, including ones refused below by the command
 
         const until = args.until === null ? null : new Date(args.until);
