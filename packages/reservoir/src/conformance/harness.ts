@@ -46,6 +46,7 @@ import { describeSpanAttributeKeysConformance } from './suites/span-attribute-ke
 import { describeTraceStatsConformance } from './suites/trace-stats.js';
 import { describeSpanWeightConformance } from './suites/span-weight.js';
 import { describeSpanTotalsConformance } from './suites/span-totals.js';
+import { describeNumericComparisonConformance } from './suites/numeric-comparisons.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -318,5 +319,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceStatsConformance(ctx);
     describeSpanWeightConformance(ctx);
     describeSpanTotalsConformance(ctx);
+    describeNumericComparisonConformance(ctx);
   });
 }

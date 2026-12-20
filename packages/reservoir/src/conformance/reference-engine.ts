@@ -47,6 +47,10 @@ import type { StorageEngine } from '../core/storage-engine.js';
 import { mergeTraceSummaries, mergeTraceSummary } from '../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../core/span-duration.js';
 import {
+  compareNumber, isNumericMetadataFilter, numericFilterBound, satisfiesComparisons, storedNumber,
+  type NumericOp,
+} from '../core/numeric-filter.js';
+import {
   GLOBAL_SCOPE,
   metricAttrLabel,
   type MetricAttrFilter,
@@ -197,7 +201,12 @@ function filtersMatch(
   text: TextQuery = EMPTY_TEXT,
   message = '',
 ): boolean {
-  const query: LogSearchQuery = { text, fields: (filters ?? []).map(toClause) };
+  const numeric = (filters ?? []).filter(isNumericMetadataFilter);
+  for (const f of numeric) {
+    const actual = storedNumber(resolveMetadataPath(values, f.key));
+    if (actual === null || !compareNumber(f.op as NumericOp, actual, numericFilterBound(f))) return false;
+  }
+  const query: LogSearchQuery = { text, fields: (filters ?? []).filter((f) => !isNumericMetadataFilter(f)).map(toClause) };
   if (!matchesLogSearch({ message, level: '', service: '', metadata: values ?? null }, query)) return false;
   for (const f of filters ?? []) {
     // include_missing: false on a value exclusion also requires the key to resolve.
@@ -806,6 +815,7 @@ export class ReferenceEngine {
       && (!statuses || statuses.includes(s.statusCode ?? 'UNSET'))
       && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
       && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
+      && satisfiesComparisons(readSpanDurationMs(s.durationMs, s.durationUs), params.durationComparisons)
       && spanFiltersMatch(s, params.attributeFilters));
   }
 
@@ -1064,6 +1074,8 @@ export class ReferenceEngine {
       if (params.error !== undefined && t.error !== params.error) return false;
       if (params.minDurationMs !== undefined && t.durationMs < params.minDurationMs) return false;
       if (params.maxDurationMs !== undefined && t.durationMs > params.maxDurationMs) return false;
+      if (!satisfiesComparisons(t.durationMs, params.durationComparisons)) return false;
+      if (!satisfiesComparisons(t.spanCount, params.spanCountComparisons)) return false;
       if (!needsSpan) return true;
       // One span of the trace, starting inside [from, to], must match the
       // operation and every attribute filter together (Wave D ruling C3).
