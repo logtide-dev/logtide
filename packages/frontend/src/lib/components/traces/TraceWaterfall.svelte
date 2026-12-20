@@ -10,6 +10,7 @@
   import { attrText, spanBadges } from './span-semantics';
   import { barGeometry } from './waterfall';
   import { formatDuration } from './format';
+  import { describeSkew } from '$lib/utils/clock-skew';
   import type { TraceViewState } from './trace-view-state.svelte';
 
   interface Props {
@@ -415,6 +416,9 @@
             <span class="min-w-0 truncate font-medium" title="{span.service_name}: {span.operation_name}">{span.operation_name}</span>
             {#if row.merged}
               <span class="shrink-0 rounded-lg border px-1.5 text-[10px] text-muted-foreground">x{row.merged.length.toLocaleString('en-US')}</span>
+            {/if}
+            {#if !row.merged && span.clock_skew}
+              <span class="shrink-0 rounded-lg border border-warning/40 px-1.5 text-[10px] text-warning-text" title="Clock skew adjusted: moved {describeSkew(span.clock_skew.delta_ms)} to fit its parent">skew</span>
             {/if}
             {#if showMissingParents && missing.has(span.span_id) && row.depth === 0}
               <span class="shrink-0 rounded-lg border border-warning/40 px-1.5 text-[10px] text-warning-text" title="The parent span of this span is not in the trace">parent missing</span>

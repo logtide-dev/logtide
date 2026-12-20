@@ -33,6 +33,8 @@ export interface SpanRecord {
   resource_attributes: Record<string, unknown> | null;
   scope_name: string | null;
   scope_version: string | null;
+  /** Set by the trace view when it moved the span to fit its parent (clock skew); the times above are then adjusted. */
+  clock_skew?: { delta_ms: number; raw_start_time: string; raw_end_time: string };
 }
 
 export interface TracesResponse {

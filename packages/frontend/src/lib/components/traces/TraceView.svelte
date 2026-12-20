@@ -396,7 +396,7 @@
   });
 
   const selectedSpan = $derived(
-    viewState ? (spans.find((s) => s.span_id === viewState.selectedSpanId) ?? null) : null,
+    viewState ? (viewState.spans.find((s) => s.span_id === viewState.selectedSpanId) ?? null) : null,
   );
 
   const listHref = $derived.by(() => {

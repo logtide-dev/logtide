@@ -223,7 +223,8 @@
   }
 
   function labelFor(span: SpanNode): string {
-    return `${span.service_name}: ${span.operation_name}, ${formatDuration(span.duration_ms)}`;
+    const skew = span.clock_skew ? ', clock skew adjusted' : '';
+    return `${span.service_name}: ${span.operation_name}, ${formatDuration(span.duration_ms)}${skew}`;
   }
 </script>
 
