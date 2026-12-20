@@ -17,7 +17,7 @@ export const totalBytes = (v: IngestionVolumes): number => v.logs.bytes + v.span
 export function formatRate(events: number, seconds: number): string {
   const rate = events / seconds;
   if (rate > 0 && rate < 0.01) return '<0.01';
-  return rate.toLocaleString('en-US', { maximumFractionDigits: rate < 10 ? 2 : rate < 100 ? 1 : 0 });
+  return Number(rate.toFixed(rate < 10 ? 2 : rate < 100 ? 1 : 0)).toLocaleString('en-US');
 }
 
 /** "+12% vs previous 24 hours", or null with nothing to compare to. */
