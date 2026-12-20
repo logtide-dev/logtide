@@ -232,6 +232,26 @@ describe('AlertsWorkspace', () => {
     expect(opts.replaceState).toBe(true);
   });
 
+  it('a member reads rules without any change action, and a create link does not open the dialog', async () => {
+    organizationStore.setCurrentOrganization({ ...org('org-1'), role: 'member' } as never);
+    setUrl('?create=1&name=n');
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Create alert/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete alert Rule p1-rule' })).toBeNull();
+    expect(screen.getByRole('switch', { name: /Rule p1-rule/ })).toBeDisabled();
+    expect(screen.queryByTestId('create-dialog')).toBeNull();
+  });
+
+  it('an admin sees the change actions', async () => {
+    organizationStore.setCurrentOrganization({ ...org('org-1'), role: 'admin' } as never);
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Create alert/ }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeTruthy();
+  });
+
   it('legacy ?new=1 still opens Create', async () => {
     setUrl('?new=1&name=legacy');
     mount();
