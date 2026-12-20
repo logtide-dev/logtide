@@ -84,6 +84,10 @@
 	let ruleToDelete = $state<AlertRule | null>(null);
 
 	const orgId = $derived($currentOrganization?.id ?? null);
+	// Alert rules are changed by owners and admins; members read them.
+	const canManage = $derived(
+		$currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+	);
 
 	// Scope: the project tab is pinned to its project, the global page follows the scope bar.
 	const scopeIds = $derived.by<string[]>(() => {
@@ -265,9 +269,13 @@
 		}
 		// Edit links need the rules; create links can open right away.
 		if (!parsed.open && !ready) return;
+		// The role is known once the organization is.
+		if (!orgId) return;
 		handledUrl = key;
 		untrack(() => {
-			if (parsed.open) {
+			if (!canManage) {
+				toastStore.info('Only organization owners and admins can create or change alert rules');
+			} else if (parsed.open) {
 				createPrefill = lockedProjectId
 					? { ...(parsed.prefill ?? {}), projectId: lockedProjectId }
 					: parsed.prefill;
@@ -419,10 +427,12 @@
 </script>
 
 {#snippet createButton()}
-	<Button {@attach shortcutKey(PAGE_KEYS.create, 'New alert rule')} class="gap-2" onclick={openCreate}>
-		<Plus class="w-4 h-4" aria-hidden="true" />
-		Create alert
-	</Button>
+	{#if canManage}
+		<Button {@attach shortcutKey(PAGE_KEYS.create, 'New alert rule')} class="gap-2" onclick={openCreate}>
+			<Plus class="w-4 h-4" aria-hidden="true" />
+			Create alert
+		</Button>
+	{/if}
 {/snippet}
 
 {#snippet body()}
@@ -454,6 +464,7 @@
 					onDelete={askDelete}
 					onSnooze={snooze}
 					onUnsnooze={unsnooze}
+					{canManage}
 				>
 					{#snippet empty()}
 					<EmptyState
@@ -464,7 +475,9 @@
 							: 'Create a rule to be notified when logs or spans cross a threshold or change sharply.'}
 					>
 						{#snippet actions()}
-							<Button onclick={openCreate}>Create alert</Button>
+							{#if canManage}
+								<Button onclick={openCreate}>Create alert</Button>
+							{/if}
 							<Button variant="outline" href="/dashboard/security/rules">Open detection rules</Button>
 						{/snippet}
 					</EmptyState>
@@ -525,6 +538,7 @@
 		bind:open={showPacks}
 		organizationId={orgId}
 		categories={['reliability', 'database', 'business', 'hardware']}
+		{canManage}
 	/>
 	<CreateAlertDialog
 		bind:open={showCreate}

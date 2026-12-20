@@ -66,6 +66,10 @@
 	} | null>(null);
 
 	const orgId = $derived($currentOrganization?.id ?? null);
+	// Rule exceptions are rule configuration: owners and admins only.
+	const canEditRules = $derived(
+		$currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+	);
 	const incidentId = $derived(page.params.id ?? null);
 	// Derived so the realtime effect only reruns when the id itself changes.
 	const loadedId = $derived(incident?.id ?? null);
@@ -220,7 +224,7 @@
 	async function falsePositive() {
 		const ok = await apply({ status: 'false_positive' }, 'Marked as false positive');
 		const d = detections[0];
-		if (ok && d) {
+		if (ok && d && canEditRules) {
 			// Snapshot, so a silent reload cannot reset the dialog while it is open.
 			exceptionTarget = { ruleId: d.sigmaRuleId, ruleTitle: d.ruleTitle, prefill: exceptionPrefillFromDetection(d) };
 			exceptionOpen = true;

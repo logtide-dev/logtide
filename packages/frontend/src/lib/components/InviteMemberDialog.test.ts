@@ -9,7 +9,7 @@ describe('InviteMemberDialog', () => {
     render(InviteMemberDialog, { props: { open: true, onSubmit: vi.fn() } });
     const text = document.body.textContent ?? '';
     expect(text).toContain(
-      'Members can view and use all organization data. They cannot change PII masking, pipelines, notifications or members.'
+      'Members can view all organization data and work on incidents, errors, saved searches and dashboards. They cannot change projects, API keys, rules, monitors, PII masking, pipelines, notifications or members.'
     );
     expect(text).not.toContain('cannot manage team settings');
   });

@@ -44,6 +44,11 @@
   let showChannels = $state(false);
   let channelsRule = $state<SigmaRuleListItem | null>(null);
 
+  // Rule changes are for owners and admins; members read the rules.
+  const canManage = $derived(
+    $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+  );
+
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
 
@@ -243,18 +248,22 @@
     appliesTo="organization"
   >
     {#snippet actions()}
-      <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
-        <FileUp aria-hidden="true" />
-        Import rule
-      </Button>
+      {#if canManage}
+        <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
+          <FileUp aria-hidden="true" />
+          Import rule
+        </Button>
+      {/if}
       <Button variant="outline" class="max-md:flex-1" onclick={() => (showPacks = true)}>
         <Package aria-hidden="true" />
         Detection packs
       </Button>
-      <Button class="max-md:w-full" onclick={() => (showSync = true)}>
-        <Download aria-hidden="true" />
-        Sync from SigmaHQ
-      </Button>
+      {#if canManage}
+        <Button class="max-md:w-full" onclick={() => (showSync = true)}>
+          <Download aria-hidden="true" />
+          Sync from SigmaHQ
+        </Button>
+      {/if}
     {/snippet}
   </PageHeader>
 
@@ -271,16 +280,20 @@
       description="Import Sigma rules to find security threats in your logs"
     >
       {#snippet actions()}
-        <Button variant="outline" onclick={() => (showImport = true)}>Import rule</Button>
+        {#if canManage}
+          <Button variant="outline" onclick={() => (showImport = true)}>Import rule</Button>
+        {/if}
         <Button variant="outline" onclick={() => (showPacks = true)}>Browse detection packs</Button>
-        <Button onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+        {#if canManage}
+          <Button onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+        {/if}
       {/snippet}
     </EmptyState>
   {:else}
     <div class="space-y-4">
       <RuleFilters value={filters} onChange={onFiltersChange} />
 
-      {#if selected.length > 0}
+      {#if canManage && selected.length > 0}
         <div
           class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2"
           role="region"
@@ -312,12 +325,15 @@
           bind:sort={tableSort}
           {togglingId}
           {packNames}
+          {canManage}
           onToggle={toggle}
-          onEditDestinations={(rule) => {
-            channelsRule = rule;
-            showChannels = true;
-          }}
-          onDelete={deleteOne}
+          onEditDestinations={canManage
+            ? (rule) => {
+                channelsRule = rule;
+                showChannels = true;
+              }
+            : undefined}
+          onDelete={canManage ? deleteOne : undefined}
         />
         <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={goToPage} />
       {/if}
@@ -342,6 +358,7 @@
     bind:open={showPacks}
     organizationId={$currentOrganization.id}
     categories={['security']}
+    {canManage}
     onSuccess={() => load()}
   />
 

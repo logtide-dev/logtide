@@ -7,6 +7,7 @@
   import X from '@lucide/svelte/icons/x';
   import {
     DNS_RECORD_TYPES,
+    HIDDEN_HEADER_VALUE,
     HTTP_METHODS,
     MAX_HEADERS,
     type MonitorFormValues,
@@ -126,6 +127,11 @@
         </Button>
       </div>
     {/each}
+    {#if values.headers.some((h) => h.value === HIDDEN_HEADER_VALUE)}
+      <p class="text-xs text-muted-foreground" data-testid="hidden-header-hint">
+        Hidden values ({HIDDEN_HEADER_VALUE}) are kept as saved. Type a new value to replace one.
+      </p>
+    {/if}
     {#if errors.headers}<p class="text-xs text-destructive-text">{errors.headers}</p>{/if}
   </div>
 

@@ -10,6 +10,10 @@ import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
+import { OrganizationsService } from '../organizations/service.js';
+
+const organizationsService = new OrganizationsService();
+const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage receivers';
 
 const createReceiverSchema = z
   .object({
@@ -88,6 +92,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
       if (!project || project.deletedAt) {
         return reply.status(404).send({ error: 'Project not found or access denied' });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
 
       const result = await withLimitLock(project.organizationId, 'receivers.max', async () => {
         await context.runAsSystem('receivers:create-limit-check', async () => {
@@ -139,6 +146,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
       if (!project || project.deletedAt) {
         return reply.status(404).send({ error: 'Project not found or access denied' });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
 
       const updated = await receiversService.updateReceiver(id, projectId, body);
       if (!updated) {
@@ -161,6 +171,9 @@ export async function receiversRoutes(fastify: FastifyInstance) {
       const project = await projectsService.getProjectById(projectId, request.user.id);
       if (!project || project.deletedAt) {
         return reply.status(404).send({ error: 'Project not found or access denied' });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
       const deleted = await receiversService.deleteReceiver(id, projectId);

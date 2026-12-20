@@ -73,6 +73,16 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     return null;
   }
 
+  /** 403 reply when the caller is not an owner or admin, else null (rule configuration). */
+  async function requireRuleAdmin(request: any, reply: any, organizationId: string) {
+    const denied = await requireMember(request, reply, organizationId);
+    if (denied) return denied;
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.code(403).send({ error: 'Only organization owners and admins can change Sigma rules' });
+    }
+    return null;
+  }
+
   async function ruleExists(ruleId: string, organizationId: string): Promise<boolean> {
     const rule = await sigmaService.getSigmaRuleById(ruleId, organizationId);
     return rule !== null && rule !== undefined;
@@ -88,7 +98,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     async (request: any, reply) => {
       const body = bulkBody.parse(request.body);
 
-      const denied = await requireMember(request, reply, body.organizationId);
+      const denied = await requireRuleAdmin(request, reply, body.organizationId);
       if (denied) return denied;
 
       // CapabilityError (enable over sigma.max_active_rules) propagates to the
@@ -258,7 +268,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       const { id } = ruleParams.parse(request.params);
       const body = createBody.parse(request.body);
 
-      const denied = await requireMember(request, reply, body.organizationId);
+      const denied = await requireRuleAdmin(request, reply, body.organizationId);
       if (denied) return denied;
 
       if (!(await ruleExists(id, body.organizationId))) {
@@ -306,7 +316,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     const { id, exceptionId } = exceptionParams.parse(request.params);
     const { organizationId } = orgQuery.parse(request.query);
 
-    const denied = await requireMember(request, reply, organizationId);
+    const denied = await requireRuleAdmin(request, reply, organizationId);
     if (denied) return denied;
 
     if (!(await ruleExists(id, organizationId))) {

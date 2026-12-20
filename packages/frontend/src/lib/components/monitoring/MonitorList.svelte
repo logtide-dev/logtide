@@ -44,6 +44,8 @@
     onDuplicate: (m: Monitor) => void;
     onChanged: () => void;
     onCreate?: () => void;
+    /** Owners and admins change monitors; members only read them. */
+    canManage?: boolean;
   }
 
   let {
@@ -56,6 +58,7 @@
     onDuplicate,
     onChanged,
     onCreate,
+    canManage = true,
   }: Props = $props();
 
   let togglingId = $state<string | null>(null);
@@ -190,6 +193,9 @@
 
 {#snippet actionsCell(m: Monitor)}
   {@const title = monitorTitle(m)}
+  {#if !canManage}
+    <span class="text-muted-foreground">-</span>
+  {:else}
   <div class="flex items-center justify-end gap-1">
     <Button
       variant="ghost"
@@ -210,6 +216,7 @@
       <Trash2 class="h-4 w-4 text-destructive-text" />
     </Button>
   </div>
+  {/if}
 {/snippet}
 
 {#if !loading && monitors.length === 0}
@@ -220,7 +227,7 @@
     description="Create a monitor to track the uptime and health of your services."
   >
     {#snippet actions()}
-      {#if onCreate}
+      {#if onCreate && canManage}
         <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={onCreate}>
           <Plus class="mr-2 h-4 w-4" />
           Create monitor

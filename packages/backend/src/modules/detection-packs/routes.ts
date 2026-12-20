@@ -48,6 +48,8 @@ async function checkOrganizationMembership(
   return organizations.some((org) => org.id === organizationId);
 }
 
+const PACK_ADMIN_ERROR = 'Only organization owners and admins can change detection packs';
+
 export async function detectionPacksRoutes(fastify: FastifyInstance) {
   // All routes require authentication
   fastify.addHook('onRequest', authenticate);
@@ -127,6 +129,9 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
           error: 'You are not a member of this organization',
         });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: PACK_ADMIN_ERROR });
+      }
 
       const pack = getPackById(packId);
       if (!pack) {
@@ -191,6 +196,9 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
           error: 'You are not a member of this organization',
         });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+        return reply.status(403).send({ error: PACK_ADMIN_ERROR });
+      }
 
       const pack = getPackById(packId);
       if (!pack) {
@@ -232,6 +240,9 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({
           error: 'You are not a member of this organization',
         });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: PACK_ADMIN_ERROR });
       }
 
       const pack = getPackById(packId);

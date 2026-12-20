@@ -30,6 +30,11 @@
 
   const MATCH_PAGE_SIZE = 20;
 
+  // Rule changes are for owners and admins; members read the rule.
+  const canManage = $derived(
+    $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+  );
+
   let rule = $state<SigmaRuleDetail | null>(null);
   let loading = $state(false);
   let notFound = $state(false);
@@ -215,16 +220,18 @@
         {/if}
         <Switch
           checked={rule!.enabled}
-          disabled={toggling}
+          disabled={toggling || !canManage}
           aria-label="Enable {rule!.title}"
           onCheckedChange={toggleEnabled}
         />
       {/snippet}
       {#snippet actions()}
-        {#if rule!.editable}
-          <Button variant="outline" onclick={openYamlEditor}>Edit YAML</Button>
+        {#if canManage}
+          {#if rule!.editable}
+            <Button variant="outline" onclick={openYamlEditor}>Edit YAML</Button>
+          {/if}
+          <Button variant="destructive" onclick={() => (showDelete = true)}>Delete rule</Button>
         {/if}
-        <Button variant="destructive" onclick={() => (showDelete = true)}>Delete rule</Button>
       {/snippet}
     </PageHeader>
 
@@ -294,7 +301,7 @@
         <RuleYamlPanel
           yaml={rule.yaml}
           reconstructed={rule.yamlReconstructed}
-          editable={rule.editable}
+          editable={rule.editable && canManage}
           organizationId={rule.organizationId}
           ruleId={rule.id}
           bind:editing={yamlEditing}
@@ -328,13 +335,15 @@
 
       <section aria-labelledby="rule-exceptions" class="space-y-3">
         <h2 id="rule-exceptions" class="text-lg font-semibold">Exceptions</h2>
-        <RuleExceptionsPanel organizationId={rule.organizationId} ruleId={rule.id} ruleTitle={rule.title} />
+        <RuleExceptionsPanel organizationId={rule.organizationId} ruleId={rule.id} ruleTitle={rule.title} {canManage} />
       </section>
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
         <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
         <WillNotify eventType="sigma" projectId={rule.projectId} {channelIds} />
-        <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
+        {#if canManage}
+          <Button variant="outline" onclick={() => (showChannels = true)}>Edit destinations</Button>
+        {/if}
       </section>
     </div>
   {/if}

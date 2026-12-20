@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/svelte';
 
 const store = vi.hoisted(() => ({
   update: vi.fn(),
@@ -74,6 +74,11 @@ const MONITORS = [
   monitor({ id: 'c', name: 'Cron job', type: 'heartbeat', target: null, enabled: false }),
 ];
 
+function cleanupAndRenderEmpty() {
+  cleanup();
+  renderList({ monitors: [], canManage: false });
+}
+
 function renderList(over: Record<string, unknown> = {}) {
   const props = {
     monitors: MONITORS,
@@ -99,6 +104,21 @@ describe('MonitorList', () => {
     expect(screen.getByText('No monitors yet')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
     expect(props.onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a member sees the monitors without pause, edit, duplicate, delete or create', () => {
+    renderList({ canManage: false });
+    expect(screen.getByText('API health')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Pause|Resume|Edit|Duplicate|Delete) / })).toBeNull();
+    cleanupAndRenderEmpty();
+    expect(screen.getByText('No monitors yet')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create monitor' })).toBeNull();
+  });
+
+  it('an admin sees the row actions', () => {
+    renderList();
+    expect(screen.getByRole('button', { name: 'Edit API health' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete API health' })).toBeInTheDocument();
   });
 
   it('summary cards count total, up, down and paused', () => {
