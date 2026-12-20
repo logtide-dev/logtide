@@ -542,21 +542,21 @@ describe('TracesExplorer requests', () => {
     await waitFor(() => expect(lastGotoUrl().searchParams.get('page')).toBe('3'));
   });
 
-  it('?traceId=abc resolves the project and navigates to the trace detail', async () => {
-    setPageUrl('?traceId=abc');
+  it('?traceId=abc0abc0abc0abc0 resolves the project and navigates to the trace detail', async () => {
+    setPageUrl('?traceId=abc0abc0abc0abc0');
     api.getTrace.mockImplementation(async (_id: string, pid: string) => {
-      if (pid === 'p2') return trace('abc');
+      if (pid === 'p2') return trace('abc0abc0abc0abc0');
       throw new Error('404');
     });
     render(TracesExplorer);
-    await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard/traces/abc?project=p2', { replaceState: true }));
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard/traces/abc0abc0abc0abc0?project=p2', { replaceState: true }));
   });
 
-  it('?traceId=abc shows the not-found state when no project has the trace', async () => {
-    setPageUrl('?traceId=abc');
+  it('?traceId=abc0abc0abc0abc0 shows the not-found state when no project has the trace', async () => {
+    setPageUrl('?traceId=abc0abc0abc0abc0');
     api.getTrace.mockRejectedValue(new Error('404'));
     render(TracesExplorer);
-    expect(await screen.findByText('No trace with id abc in your projects')).toBeInTheDocument();
+    expect(await screen.findByText('No trace with id abc0abc0abc0abc0 in your projects')).toBeInTheDocument();
   });
 });
 
