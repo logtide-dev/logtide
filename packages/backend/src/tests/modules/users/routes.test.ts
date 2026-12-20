@@ -9,7 +9,7 @@ import { authenticationService } from '../../../modules/auth/authentication-serv
 import { AuthError, AuthErrorCode } from '../../../modules/auth/providers/types.js';
 import { providerRegistry } from '../../../modules/auth/providers/index.js';
 import { createTestSession } from '../../helpers/auth.js';
-import { STRONG_TEST_PASSWORD } from '../../helpers/factories.js';
+import { STRONG_TEST_PASSWORD, createTestUser } from '../../helpers/factories.js';
 
 // Mock internal observability so the auto-login failure path is fully
 // exercised (isInternalLoggingEnabled is env-driven and off in tests)
@@ -448,6 +448,7 @@ describe('Users Routes', () => {
         },
         payload: {
           email: 'newemail@example.com',
+          currentPassword: STRONG_TEST_PASSWORD,
         },
       });
 
@@ -520,6 +521,108 @@ describe('Users Routes', () => {
       });
 
       expect(response.statusCode).toBe(401);
+    });
+
+    it('refuses an email change without the current password and keeps the address', async () => {
+      const user = await usersService.createUser({
+        email: 'stolen-session@example.com',
+        password: STRONG_TEST_PASSWORD,
+        name: 'Victim',
+      });
+      const session = await createTestSession(user.id);
+
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/me',
+        headers: { authorization: `Bearer ${session.token}` },
+        payload: { email: 'attacker@example.com' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.parse(response.body).error).toBe('Current password is required to change the email');
+      expect((await usersService.getUserById(user.id))?.email).toBe('stolen-session@example.com');
+    });
+
+    it('refuses an email change with a wrong current password', async () => {
+      const user = await usersService.createUser({
+        email: 'wrong-current@example.com',
+        password: STRONG_TEST_PASSWORD,
+        name: 'Victim',
+      });
+      const session = await createTestSession(user.id);
+
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/me',
+        headers: { authorization: `Bearer ${session.token}` },
+        payload: { email: 'attacker@example.com', currentPassword: 'not-it' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect((await usersService.getUserById(user.id))?.email).toBe('wrong-current@example.com');
+    });
+
+    it('an SSO-only account cannot change its email from the profile, but can rename', async () => {
+      const user = await createTestUser({ email: 'sso-only@example.com', password: null });
+      const session = await createTestSession(user.id);
+      const headers = { authorization: `Bearer ${session.token}` };
+
+      const change = await app.inject({ method: 'PUT', url: '/me', headers, payload: { email: 'other@example.com' } });
+      expect(change.statusCode).toBe(400);
+      expect(JSON.parse(change.body).error).toMatch(/single sign-on/);
+      expect((await usersService.getUserById(user.id))?.email).toBe('sso-only@example.com');
+
+      // The unchanged address in the body (the profile form sends both) is no change.
+      const rename = await app.inject({
+        method: 'PUT',
+        url: '/me',
+        headers,
+        payload: { name: 'Renamed', email: 'sso-only@example.com' },
+      });
+      expect(rename.statusCode).toBe(200);
+      expect(JSON.parse(rename.body).user.name).toBe('Renamed');
+    });
+
+    it('a password change signs out the other sessions and keeps this one', async () => {
+      const user = await usersService.createUser({
+        email: 'pw-sessions@example.com',
+        password: STRONG_TEST_PASSWORD,
+        name: 'Sessions User',
+      });
+      const current = await createTestSession(user.id);
+      const other = await createTestSession(user.id);
+      expect(await usersService.validateSession(other.token)).not.toBeNull(); // now cached
+
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/me',
+        headers: { authorization: `Bearer ${current.token}` },
+        payload: { currentPassword: STRONG_TEST_PASSWORD, newPassword: 'granite-Tidal-Orbit-58' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(await usersService.validateSession(current.token)).not.toBeNull();
+      expect(await usersService.validateSession(other.token)).toBeNull();
+    });
+
+    it('a name change keeps the other sessions', async () => {
+      const user = await usersService.createUser({
+        email: 'name-sessions@example.com',
+        password: STRONG_TEST_PASSWORD,
+        name: 'Sessions User',
+      });
+      const current = await createTestSession(user.id);
+      const other = await createTestSession(user.id);
+
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/me',
+        headers: { authorization: `Bearer ${current.token}` },
+        payload: { name: 'Renamed' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(await usersService.validateSession(other.token)).not.toBeNull();
     });
 
     it('should return 409 when email already in use', async () => {
