@@ -200,7 +200,6 @@ function buildField(items: FieldItem[], indexes: number[], options: ParseLogQuer
     case 'lt':
     case 'lte':
       return { clause: { field, op, value: values[0] } };
-
   }
 }
 
