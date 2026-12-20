@@ -79,6 +79,7 @@ const DOCS: Doc[] = [
   { n: 0.1 },
   { a: [{ n: 5 }] },
   { n: 5, other: 'x' }, // 50
+  { n: '5\n' },
 ];
 
 const idOf = (i: number): string => `nc-${String(i).padStart(3, '0')}`;
@@ -120,7 +121,7 @@ function matches(f: MetadataFilter, i: number): boolean {
   }
 }
 
-const num = (key: string, op: MetadataFilter['op'], value: string): MetadataFilter => ({ key, op, value });
+const num = (key: string, op: MetadataFilter['op'], value: string): MetadataFilter => ({ key, op, value, include_missing: false });
 
 const span = (projectId: string, i: number): SpanRecord => {
   const time = new Date(BASE + i * 60_000);
@@ -147,9 +148,10 @@ const BOUNDS = ['5', '5.5', '-3', '0', '100', '1e2', '-0.0015', '12', '0.1', '1e
 const DURATION_ROWS: [number, number | undefined][] = [
   [0, 400], [1, 1000], [2, 1500], [2, 2000], [2, undefined], [10, 10_001], [10, 9999], [100, 100_000], [0, 999], [5, 9000],
   [3, 3000], [3, undefined], [1, 1001], [1, 999],
+  [0, 9], [0, 13], [0, 69], [1, 1001], [1, 1003], [1, 1005],
 ];
 /** The duration in ms each row has: the microseconds when they agree with the whole ms within a millisecond. */
-const REAL_MS = [0.4, 1, 1.5, 2, 2, 10.001, 9.999, 100, 0.999, 5, 3, 3, 1.001, 0.999];
+const REAL_MS = [0.4, 1, 1.5, 2, 2, 10.001, 9.999, 100, 0.999, 5, 3, 3, 1.001, 0.999, 0.009, 0.013, 0.069, 1.001, 1.003, 1.005];
 
 export function describeNumericComparisonConformance(ctx: ConformanceContext): void {
   describe('numeric comparisons', () => {
@@ -232,7 +234,7 @@ export function describeNumericComparisonConformance(ctx: ConformanceContext): v
         [num('n', 'gte', '0'), { key: 'n', op: 'not_equals', value: '5', include_missing: true }],
         [num('n', 'gte', '5'), { key: 'other', op: 'exists', include_missing: false }],
         [num('n', 'gt', '-1'), num('resource.n', 'lt', '100')],
-        [num('n', 'lte', '100'), { key: 'n', op: 'contains', value: 'e', include_missing: false }],
+        [num('n', 'lte', '100'), { key: 'n', op: 'contains', value: '1', include_missing: false }],
         [num('n', 'gt', '1'), { key: 'n', op: 'in', values: ['5', '5.5'], include_missing: false }],
       ]);
     }, 120_000);
@@ -338,6 +340,9 @@ export function describeNumericComparisonConformance(ctx: ConformanceContext): v
         ['lt 0', [cmp('lt', 0)]],
         ['lte 1e9', [cmp('lte', 1e9)]],
         ['gte 5 and lt 100', [cmp('gte', 5), cmp('lt', 100)]],
+        // Exact microseconds: the bound is compared with us / 1000, never scaled up to microseconds.
+        ...[0.009, 0.013, 0.069, 1.001, 1.003, 1.005].flatMap((value): [string, NumericComparison[]][] =>
+          (['gt', 'gte', 'lt', 'lte'] as const).map((op) => [`${op} ${value}`, [cmp(op, value)]])),
       ];
       const ranges: [string, ReturnType<typeof rangeOf>][] = [
         ['wide', WIDE], ['whole hours', rangeOf(2 * HOUR, 20 * HOUR - 1)], ['cut hours', rangeOf(2 * HOUR + 1_234_567, 19 * HOUR + 2_345_678)], ['short', rangeOf(0, 3 * HOUR)],

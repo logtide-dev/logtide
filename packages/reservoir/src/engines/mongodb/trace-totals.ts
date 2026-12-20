@@ -399,7 +399,7 @@ export interface TraceSplit {
 export function traceTotalsCanAnswer(p: TraceQueryParams & { bucketSeconds?: number }): boolean {
   return (
     [p.projectId ?? []].flat().length > 0 && !p.organizationId?.length && !isTraceSpanMatchActive(p) &&
-    p.minDurationMs === undefined && p.maxDurationMs === undefined &&
+    p.minDurationMs === undefined && p.maxDurationMs === undefined && !p.durationComparisons?.length && !p.spanCountComparisons?.length &&
     p.to.getTime() - p.from.getTime() > SPAN_TOTALS_MIN_RANGE_MS && (p.bucketSeconds === undefined || p.bucketSeconds % 3600 === 0)
   );
 }

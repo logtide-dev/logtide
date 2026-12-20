@@ -287,7 +287,7 @@ export function projectionDeclared(createTableQuery: string, name: string): bool
 
 /** Whether the hourly span totals know everything a span filter and its dimensions ask for. */
 function hasTotals(params: SpanFilterParams & Pick<SpanAggregateParams, 'groupBy'>): boolean {
-  return params.minDurationMs === undefined && params.maxDurationMs === undefined
+  return params.minDurationMs === undefined && params.maxDurationMs === undefined && !params.durationComparisons?.length
     && !params.attributeFilters?.length && !params.groupBy?.some((dim) => 'attribute' in dim);
 }
 

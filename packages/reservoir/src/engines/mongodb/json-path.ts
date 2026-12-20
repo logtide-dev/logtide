@@ -19,8 +19,9 @@
 // keys (and `$`-prefixed ones, and every `contains`) go through `$expr`.
 
 import type { Document } from 'mongodb';
-import { metadataPathCandidates } from '@logtide/shared';
+import { DECIMAL_NUMBER_PATTERN, metadataPathCandidates } from '@logtide/shared';
 import type { MetadataFilter } from '../../core/types.js';
+import { isNumericMetadataFilter, numericFilterBound } from '../../core/numeric-filter.js';
 import { escapeRegex } from './text-query.js';
 
 export type MgJsonRoot = 'metadata' | 'attributes' | 'resource_attributes';
@@ -89,6 +90,62 @@ export function scalarTextExpr(expr: Document): Document {
   };
 }
 
+/** DECIMAL_NUMBER_PATTERN for PCRE, where `$` also matches before a final newline. */
+const DECIMAL_NUMBER_REGEX = DECIMAL_NUMBER_PATTERN.replace(/\$$/, '\\z');
+
+/** `x` as a double when it is a finite one, else null (a failed conversion is null, never an error). */
+function finiteDouble(x: unknown): Document {
+  return {
+    $let: {
+      vars: { d: { $convert: { input: x, to: 'double', onError: null, onNull: null } } },
+      in: { $cond: [{ $and: [{ $gt: ['$$d', -Infinity] }, { $lt: ['$$d', Infinity] }] }, '$$d', null] },
+    },
+  };
+}
+
+/**
+ * The double a resolved value stands for: a number, or a string matching
+ * DECIMAL_NUMBER_PATTERN that is finite; null for anything else (never an
+ * error). A string the conversion refuses but whose value is zero or below
+ * the double range (`0e5`, `1e-999`) is 0.
+ */
+export function numericValueExpr(resolved: Document): Document {
+  return {
+    $let: {
+      vars: { v: resolved },
+      in: {
+        $switch: {
+          branches: [
+            { case: { $in: [{ $type: '$$v' }, ['int', 'long', 'double', 'decimal']] }, then: finiteDouble('$$v') },
+            {
+              case: { $eq: [{ $type: '$$v' }, 'string'] },
+              then: {
+                $cond: [
+                  { $regexMatch: { input: '$$v', regex: DECIMAL_NUMBER_REGEX } },
+                  {
+                    $let: {
+                      vars: { d: finiteDouble('$$v') },
+                      in: {
+                        $cond: [
+                          { $ne: ['$$d', null] },
+                          '$$d',
+                          { $cond: [{ $or: [{ $regexMatch: { input: '$$v', regex: '^-?0+([.]0+)?[eE]' } }, { $regexMatch: { input: '$$v', regex: '[eE]-' } }, { $regexMatch: { input: '$$v', regex: '^-?0*[.]0{300,}' } }] }, 0, null] },
+                        ],
+                      },
+                    },
+                  },
+                  null,
+                ],
+              },
+            },
+          ],
+          default: null,
+        },
+      },
+    },
+  };
+}
+
 /** True when the expression resolves (present, any value including null). */
 function resolvesExpr(resolved: Document): Document {
   return { $ne: [{ $type: resolved }, 'missing'] };
@@ -134,7 +191,7 @@ function nativeClause(root: MgJsonRoot, f: MetadataFilter): Document {
       return { [field]: { $exists: true } };
     case 'not_exists':
       return { [field]: { $exists: false } };
-    case 'contains':
+    default:
       return exprClause(root, f);
   }
 }
@@ -161,11 +218,18 @@ function exprClause(root: MgJsonRoot, f: MetadataFilter): Document {
     case 'contains':
       // $regexMatch is false for a null input, so values without text never match.
       return { $expr: { $regexMatch: { input: text, regex: escapeRegex(f.value ?? ''), options: 'i' } } };
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+      // Null sorts below every number: it has to be excluded for lt and lte.
+      return { $expr: { $let: { vars: { d: numericValueExpr(resolved) }, in: { $and: [{ $ne: ['$$d', null] }, { [`$${f.op}`]: ['$$d', numericFilterBound(f)] }] } } } };
   }
 }
 
 /** One filter clause per metadata/attribute filter, for the caller's `$and` list. */
 export function compileJsonFilters(filters: MetadataFilter[], root: MgJsonRoot): Document[] {
   rootRef(root);
-  return filters.map((f) => (isNativeKey(f.key) ? nativeClause(root, f) : exprClause(root, f)));
+  // Order comparisons never use the native path or the attribute tokens: those answer equality.
+  return filters.map((f) => (isNativeKey(f.key) && !isNumericMetadataFilter(f) ? nativeClause(root, f) : exprClause(root, f)));
 }

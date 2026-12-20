@@ -73,6 +73,15 @@ export function routeAttributeFilters(filters: MetadataFilter[]): { attributes: 
   return { attributes, resource };
 }
 
+const SQL_OPERATORS = { gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
+
+/**
+ * The duration of a span in ms with its fraction: the microseconds when the
+ * row has them and they agree with the whole milliseconds within one (as
+ * readSpanDurationMs), the whole milliseconds otherwise.
+ */
+export const SPAN_DURATION_MS_SQL = `(CASE WHEN duration_us >= 0 AND abs(duration_us::float8 / 1000 - duration_ms) < 1 THEN duration_us::float8 / 1000 ELSE duration_ms::float8 END)`;
+
 /** Attribute filters on `attributes`/`resource_attributes` (or the `s.` aliased columns). */
 function pushAttributeFilters(out: SqlConditions, filters: MetadataFilter[] | undefined, alias: '' | 's.'): void {
   if (!filters || filters.length === 0) return;
@@ -120,6 +129,7 @@ export function buildSpanConditions(params: SpanQueryParams, startIdx: number): 
   // duration_ms is an integer column and a bound may be fractional: compare as float8.
   if (params.minDurationMs !== undefined) out.conditions.push(`duration_ms >= ${bind(params.minDurationMs)}::float8`);
   if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}::float8`);
+  for (const c of params.durationComparisons ?? []) out.conditions.push(`${SPAN_DURATION_MS_SQL} ${SQL_OPERATORS[c.op]} ${bind(c.value)}::float8`);
   pushAttributeFilters(out, params.attributeFilters, '');
   return out;
 }
@@ -652,6 +662,8 @@ export function buildTraceConditions(params: TraceQueryParams, startIdx: number,
   if (params.error !== undefined) out.conditions.push(`error = ${bind(params.error)}`);
   if (params.minDurationMs !== undefined) out.conditions.push(`duration_ms >= ${bind(params.minDurationMs)}`);
   if (params.maxDurationMs !== undefined) out.conditions.push(`duration_ms <= ${bind(params.maxDurationMs)}`);
+  for (const c of params.durationComparisons ?? []) out.conditions.push(`duration_ms::float8 ${SQL_OPERATORS[c.op]} ${bind(c.value)}::float8`);
+  for (const c of params.spanCountComparisons ?? []) out.conditions.push(`span_count::float8 ${SQL_OPERATORS[c.op]} ${bind(c.value)}::float8`);
   const spanMatch = traceSpanMatchSql(params, out.nextIdx, schema);
   if (spanMatch.condition) {
     out.conditions.push(spanMatch.condition);

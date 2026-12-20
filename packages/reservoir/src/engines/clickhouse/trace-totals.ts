@@ -63,7 +63,7 @@ type Run = (native: NativeQuery, op: string) => Promise<Record<string, unknown>[
 export function totalsCanAnswer(params: TraceQueryParams): boolean {
   return (
     params.projectId !== undefined && !params.organizationId && params.minDurationMs === undefined && params.maxDurationMs === undefined &&
-    params.operation === undefined && !params.attributeFilters?.length
+    !params.durationComparisons?.length && !params.spanCountComparisons?.length && params.operation === undefined && !params.attributeFilters?.length
   );
 }
 
