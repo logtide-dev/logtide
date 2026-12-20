@@ -2296,7 +2296,7 @@ export class AdminService {
             `.compile(db)
         ).catch(() => ({ rows: [] as Array<{ bucket: string; count: number }> }));
 
-        // Spans timeline: continuous aggregate for TimescaleDB, reservoir aggregate for ClickHouse
+        // Spans timeline: continuous aggregate for TimescaleDB, reservoir for the others
         let spansTimeline: { rows: Array<{ bucket: string; count: number }> };
 
         if (reservoir.getEngineType() === 'timescale') {
@@ -2312,44 +2312,18 @@ export class AdminService {
                 `.compile(db)
             ).catch(() => ({ rows: [] as Array<{ bucket: string; count: number }> }));
         } else {
-            // ClickHouse: query spans via reservoir
-            try {
-                const allProjects = await db.selectFrom('projects').select('id').where('deleted_at', 'is', null).execute();
-                const projectIds = allProjects.map(p => p.id);
-
-                if (projectIds.length > 0) {
-                    // Use querySpans with time range and aggregate in app layer
-                    const spansResult = await reservoir.queryTraces({
-                        projectId: projectIds[0],
-                        from: since,
-                        to: now,
-                        limit: 100000,
-                        skipTotal: true,
-                    });
-
-                    // Bucket traces by hour
-                    const bucketMap = new Map<string, number>();
-                    for (const trace of spansResult.traces) {
-                        const bucketDate = new Date(trace.startTime);
-                        bucketDate.setMinutes(0, 0, 0);
-                        const key = bucketDate.toISOString();
-                        bucketMap.set(key, (bucketMap.get(key) || 0) + trace.spanCount);
-                    }
-
-                    spansTimeline = {
-                        rows: Array.from(bucketMap.entries())
-                            .map(([bucket, count]) => ({ bucket, count }))
-                            .sort((a, b) => a.bucket.localeCompare(b.bucket)),
-                    };
-                } else {
-                    spansTimeline = { rows: [] };
-                }
-            } catch {
-                spansTimeline = { rows: [] };
-            }
+            // ClickHouse / MongoDB: span totals of every project from the reservoir
+            const projects = await db.selectFrom('projects').select('id').where('deleted_at', 'is', null).execute();
+            const rows = projects.length === 0 ? [] : await reservoir
+                .getSpanTimeseries({ projectIds: projects.map(p => p.id), from: since, to: now, bucket: 'hour' })
+                .catch(() => []);
+            spansTimeline = {
+                // Sums of sample weights: whole spans on the chart.
+                rows: rows.map(r => ({ bucket: r.time.toISOString(), count: Math.round(r.spanCount) })),
+            };
         }
 
-        // Metrics timeline: use continuous aggregate for TimescaleDB, count from raw table otherwise
+        // Metrics timeline: continuous aggregate for TimescaleDB, received datapoints (metering) for the others
         let metricsTimeline: { rows: Array<{ bucket: string; count: number }> };
 
         if (reservoir.getEngineType() === 'timescale') {
@@ -2365,15 +2339,16 @@ export class AdminService {
                 `.compile(db)
             ).catch(() => ({ rows: [] as Array<{ bucket: string; count: number }> }));
         } else {
-            // ClickHouse / other: count from raw metrics table
+            // The metrics table of PostgreSQL is empty with another engine
             try {
                 metricsTimeline = await db.executeQuery<{ bucket: string; count: number }>(
                     sql`
                         SELECT
                             date_trunc('hour', time)::text AS bucket,
-                            COUNT(*)::int AS count
-                        FROM metrics
+                            SUM(quantity)::float8 AS count
+                        FROM metering_events
                         WHERE time >= ${sql.lit(since)}
+                          AND type = 'metrics.ingested.datapoints'
                         GROUP BY bucket
                         ORDER BY bucket ASC
                     `.compile(db)

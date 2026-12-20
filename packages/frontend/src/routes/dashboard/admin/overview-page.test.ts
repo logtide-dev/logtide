@@ -56,9 +56,22 @@ function setApi(overrides: Record<string, unknown> = {}) {
       counters24h: { piiRejected: 0, detectionEnqueueFailed: 0, exceptionEnqueueFailed: 0, identifierFailed: 0, timestampSkew: 0, spanTimestampSkew: 0, metricTimestampSkew: 0 },
       enrichment: { ipReputation: { configured: true, ready: true, lastUpdate: null, source: 'x', totalIps: 0 }, geoIp: { configured: true, ready: true, lastUpdate: null, source: 'x' } },
     }),
+    getIngestionStats: ok(volumeStats),
     ...(overrides as Record<string, (...args: unknown[]) => unknown>),
   };
 }
+
+const vol = (events: number, bytes: number) => ({ events, bytes });
+const source = { logs: 1000, spans: 200, metrics: 0, bytes: 2048, lastReceivedAt: null };
+const volumeStats = {
+  range: '24h', from: '', to: '', bucketSeconds: 3600, meteringEnabled: true,
+  current: { logs: vol(1000, 1024), spans: vol(200, 1024), metrics: vol(0, 0) },
+  previous: { logs: vol(0, 0), spans: vol(0, 0), metrics: vol(0, 0) },
+  lastHour: { logs: vol(3600, 0), spans: vol(7200, 0), metrics: vol(0, 0) },
+  timeline: [], problems: [],
+  organizations: [{ id: 'o1', name: 'Acme', ...source }],
+  projects: [{ id: 'p1', name: 'Web', organizationId: 'o1', organizationName: 'Acme', ...source }],
+};
 
 describe('instance overview', () => {
   beforeEach(() => {
@@ -72,6 +85,7 @@ describe('instance overview', () => {
     expect(await screen.findByText('All systems healthy')).toBeInTheDocument();
     expect(await screen.findByText('1,500')).toBeInTheDocument();
     expect(screen.getByText('24K ingested in the last 24 hours', { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(/1 logs\/s, 2 spans\/s, 0 datapoints\/s/).closest('a')).toHaveAttribute('href', '/dashboard/admin/ingestion');
     expect(screen.getByText(/Open incidents/)).toBeInTheDocument();
     expect(screen.getByText(/Open error groups/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/dashboard/admin/organizations/o1');
@@ -90,7 +104,7 @@ describe('instance overview', () => {
     const fail = () => vi.fn().mockRejectedValue(new Error('offline'));
     setApi({
       getSystemStats: fail(), getLogsStats: fail(), getPerformanceStats: fail(), getAlertsStats: fail(), getRedisStats: fail(),
-      getHealthStats: fail(), getPlatformTimeline: fail(), getActiveIssues: fail(), getVersionCheck: fail(), getIngestionHealth: fail(),
+      getHealthStats: fail(), getPlatformTimeline: fail(), getActiveIssues: fail(), getVersionCheck: fail(), getIngestionHealth: fail(), getIngestionStats: fail(),
     });
     render(Overview as never);
     const alert = await screen.findByRole('alert');

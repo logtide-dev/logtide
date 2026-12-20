@@ -8,6 +8,7 @@
     Settings,
     KeyRound,
     HeartPulse,
+    Zap,
     BarChart3,
   } from '@lucide/svelte';
   import type { Snippet } from 'svelte';
@@ -89,6 +90,7 @@
       items: [
         { label: 'Instance overview', href: '/dashboard/admin', icon: LayoutDashboard },
         { label: 'System health', href: '/dashboard/admin/system-health', icon: HeartPulse },
+        { label: 'Ingestion', href: '/dashboard/admin/ingestion', icon: Zap },
         { label: 'Instance usage', href: '/dashboard/admin/usage', icon: BarChart3 },
         { label: 'Instance settings', href: '/dashboard/admin/settings', icon: Settings },
       ],
