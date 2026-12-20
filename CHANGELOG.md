@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Ingestion page for instance admins**: `/dashboard/admin/ingestion` shows what the whole instance receives in the last hour, 24 hours, 7 or 30 days: logs, spans and metric datapoints with their rate and size, the change from the previous period, the volume over time, the top organizations and projects with the time of their last data, and the problems met (rejected or sampled out records, timestamps out of range, revoked keys) with the projects they come from.
+- **Numeric comparisons in searches**: `key:>N`, `key:>=N`, `key:<N` and `key:<=N` compare numbers in logs, traces, Analyze, alerts, saved views and MCP, for example `http.response.status_code:>=500`; two on one key make a range (`status:>=500 status:<600`). Numbers stored as text count, anything else never matches. On the trace list `duration:>500ms` compares the duration of the trace and `spans:>3` its number of spans; in Analyze and span alerts `duration` is that of the span. Units (ns, us, ms, s, m, h) work on `duration` only. The metadata filters of alert rules have the four comparisons too. Until now `spans:>3` looked for the text ">3"; write `key:">3"` for that.
 
 ### Changed
 
