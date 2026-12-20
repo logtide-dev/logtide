@@ -18,6 +18,10 @@ export interface TraceRecord {
 export interface SpanRecord {
   span_id: string;
   trace_id: string;
+  /** The project the span was sent to: a trace read from its detail page covers every project of the organization. */
+  project_id?: string;
+  /** Set by the trace detail spans lookup. */
+  project_name?: string;
   parent_span_id: string | null;
   service_name: string;
   operation_name: string;
