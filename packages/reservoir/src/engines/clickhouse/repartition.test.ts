@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createClient, type ClickHouseClient } from '@clickhouse/client';
 import {
   ensureLayout,
@@ -12,7 +12,7 @@ import {
   SPANS_ROW_KEY,
   SPANS_SORTING_KEY,
 } from './repartition.js';
-import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
+import { KNOWN_LOGS_LAYOUT, KNOWN_SPANS_LAYOUT, logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
 import { SPAN_TOTALS_DDL } from './span-totals.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 
@@ -64,8 +64,8 @@ const LEGACY_SPANS = `
   ORDER BY (project_id, trace_id, time)
 `;
 
-const LOGS: RepartitionSpec = { table: 'logs', ddl: (n) => logsTableDdl(n), key: 'id' };
-const SPANS: RepartitionSpec = { table: 'spans', ddl: (n) => spansTableDdl(n), key: '(trace_id, span_id)' };
+const LOGS: RepartitionSpec = { table: 'logs', ddl: (n) => logsTableDdl(n), key: 'id', known: KNOWN_LOGS_LAYOUT };
+const SPANS: RepartitionSpec = { table: 'spans', ddl: (n) => spansTableDdl(n), key: '(trace_id, span_id)', known: { ...KNOWN_SPANS_LAYOUT, sortingKeys: [OLD_SPANS_SORTING_KEY] } };
 // The spec the engine uses: brings a stale new table up to the current columns.
 const SPANS_WITH_UPGRADE: RepartitionSpec = { ...SPANS, upgrade: (n) => spansTableUpgrades(n) };
 // Daily partitions, sorted by trace: spans of 1.6.3 to 1.9.1.
@@ -79,7 +79,7 @@ describe('ClickHouse move to a new table layout (integration)', { timeout: 60_00
   let available = false;
 
   const run = (): RepartitionRunner => ({
-    command: async (query, params) => { await client.command({ query, query_params: params }); },
+    command: async (query, params, _signal, queryId) => { await client.command({ query, query_params: params, query_id: queryId }); },
     rows: async <T>(query: string, params?: Record<string, unknown>) =>
       (await (await client.query({ query, query_params: params, format: 'JSONEachRow' })).json()) as T[],
   });
@@ -113,7 +113,7 @@ describe('ClickHouse move to a new table layout (integration)', { timeout: 60_00
 
   beforeEach(async ({ skip }) => {
     if (!available) skip();
-    for (const name of await tables()) await client.command({ query: `DROP TABLE IF EXISTS ${name} SYNC` });
+    for (const name of await tables()) await client.command({ query: `DROP TABLE IF EXISTS \`${name}\` SYNC` });
   });
 
   afterAll(async () => {
@@ -511,6 +511,358 @@ describe('ClickHouse move to a new table layout (integration)', { timeout: 60_00
       } finally {
         await engine.disconnect();
       }
+    });
+
+    describe('when something goes wrong', () => {
+      /** Runs `hook` around the first command that matches. */
+      const around = (match: RegExp, hook: { before?: () => Promise<unknown>; after?: () => Promise<unknown> }): RepartitionRunner => {
+        const base = run();
+        let seen = false;
+        return {
+          ...base,
+          command: async (query, params, signal, id) => {
+            const hit = !seen && match.test(query);
+            if (hit) seen = true;
+            if (hit) await hook.before?.();
+            await base.command(query, params, signal, id);
+            if (hit) await hook.after?.();
+          },
+        };
+      };
+      const lockGone = async () => !(await tables()).some((t) => t.includes('_repartition_'));
+      const mutationsDone = () => expect.poll(async () => Number((await rows<{ n: string }>(
+        'SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND NOT is_done'))[0].n), { timeout: 30_000 }).toBe(0);
+      /** Rows per seed. */
+      const seeds = async () => Object.fromEntries((await rows<{ s: string; n: string }>(
+        "SELECT splitByChar('-', span_id)[1] AS s, count() AS n FROM spans GROUP BY s ORDER BY s")).map((r) => [r.s, Number(r.n)]));
+      const deleteSeed = (seed: string, sync = 1) => command(`ALTER TABLE spans DELETE WHERE startsWith(span_id, '${seed}-') SETTINGS mutations_sync = ${sync}`);
+      const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
+      const config = { host: 'localhost', port: 18123, database: DATABASE, username: 'default', password: '' };
+      const startEngine = async (repartitionOptions: object) => {
+        const engine = new ClickHouseEngine(config, { insertFlushMs: 20, traceSummaryFlushMs: 0, spanTotals: false, tracesByHour: false, repartitionOptions: { ...FAST, ...repartitionOptions } });
+        await engine.connect();
+        await engine.initialize();
+        return engine;
+      };
+      async function seedSmall(): Promise<void> {
+        await command(byTrace(spansTableDdl('spans', false, { totals: false })));
+        await insertSpans('a', '2026-10-01 00:00:00', 200);
+        await insertSpans('b', '2026-10-02 00:00:00', 200);
+      }
+      const PLAIN: RepartitionSpec = { ...SPANS_BY_HOUR, ddl: (n) => spansTableDdl(n, false, { totals: false }), upgrade: (n) => spansTableUpgrades(n, 'drop') };
+
+      it('an engine that starts right after a mover died finishes its move', async () => {
+        await seedSmall();
+        const killed = around(/^EXCHANGE/, { before: () => insertSpans('late', '2026-10-01 00:00:00', 50), after: async () => { throw new Error('killed'); } });
+        await expect(ensureLayout(killed, PLAIN, FAST)).rejects.toThrow('killed');
+        const engine = await startEngine({ staleMs: 10_000, retryMs: 500 });
+        try {
+          await expect.poll(lockGone, { timeout: 40_000 }).toBe(true);
+          expect(await seeds()).toEqual({ a: 200, b: 200, late: 50 });
+          await engine.deleteSpansByTimeRange({ projectId: 'p1', from: new Date('2026-10-02T00:00:00Z'), to: new Date('2026-10-02T23:00:00Z') });
+          await mutationsDone();
+          expect(await seeds()).toEqual({ a: 200, late: 50 });
+        } finally {
+          await engine.disconnect();
+        }
+      });
+
+      it('an engine tries again after an error, and no longer once it is closed', async () => {
+        await seedSmall();
+        let fail = true;
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const options = { staleMs: 300, retryMs: 400, afterCopy: async () => { if (fail) throw new Error('no such luck'); } };
+        const closed = await startEngine(options);
+        await closed.repartitionSettled();
+        await closed.disconnect();
+        fail = false;
+        await pause(1_500);
+        expect((await layout()).s).toBe(OLD_SPANS_SORTING_KEY);
+
+        fail = true;
+        const engine = await startEngine(options);
+        try {
+          await expect.poll(() => errors.mock.calls.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+          fail = false;
+          await expect.poll(lockGone, { timeout: 40_000 }).toBe(true);
+          expect(await layout()).toEqual(MOVED);
+          expect(await seeds()).toEqual({ a: 200, b: 200 });
+        } finally {
+          await engine.disconnect();
+          errors.mockRestore();
+        }
+      });
+
+      it('drops tables above the size limit for drops', async () => {
+        const limited = createClient({
+          url: 'http://localhost:18123', username: 'default', password: '', database: DATABASE,
+          clickhouse_settings: { max_table_size_to_drop: '5000', max_partition_size_to_drop: '5000' } as Record<string, string>,
+        });
+        try {
+          const base = run();
+          const small: RepartitionRunner = { ...base, command: async (query, query_params) => { await limited.command({ query, query_params }); } };
+          await seedSmall();
+          expect(await ensureLayout(small, PLAIN, { ...FAST, heartbeatMs: 60_000 })).toBe(true);
+          expect(await seeds()).toEqual({ a: 200, b: 200 });
+          expect(await tables()).toEqual(['spans']);
+
+          // A server without the settings, where only the partitions are below the limit.
+          await command('DROP TABLE spans SYNC');
+          await seedSmall();
+          const old: RepartitionRunner = {
+            ...base,
+            command: async (query, params) => {
+              if (/^DROP TABLE IF EXISTS spans_repartition_new/.test(query)) {
+                if (query.includes('SETTINGS')) throw new Error('Unknown setting max_table_size_to_drop');
+                if ((await tables()).includes(newTable('spans')) && (await content(newTable('spans'))).length > 0) throw new Error('size (60 GB) is greater than max_[table/partition]_size_to_drop');
+              }
+              await base.command(query, params);
+            },
+          };
+          expect(await ensureLayout(old, PLAIN, FAST)).toBe(true);
+          expect(await tables()).toEqual(['spans']);
+          expect(await seeds()).toEqual({ a: 200, b: 200 });
+        } finally {
+          await limited.close();
+        }
+      });
+
+      it('a delete queued just after the check for deletes holds', async () => {
+        await seedSmall();
+        await command('SYSTEM STOP MERGES spans');
+        const runner = around(/CREATE TABLE\s+spans_repartition_new/, { before: async () => { await deleteSeed('b', 0); await pause(1_200); } });
+        const first = await ensureLayout(runner, PLAIN, { ...FAST, afterCopy: async () => { await command('SYSTEM START MERGES spans'); await mutationsDone(); } }).catch(() => false);
+        await command('SYSTEM START MERGES spans').catch(() => undefined);
+        await mutationsDone();
+        if (!first) expect(await ensureLayout(run(), PLAIN, FAST)).toBe(true);
+        expect(await seeds()).toEqual({ a: 200 });
+        expect(await layout()).toEqual(MOVED);
+      });
+
+      it.each(['before', 'after'] as const)('a delete that lands right %s the swap holds, also where commands come in parentheses', async (when) => {
+        for (const wrapped of [false, true]) {
+          for (const name of await tables()) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
+          await seedSmall();
+          const runner = around(/^EXCHANGE/, { [when]: () => deleteSeed('b') });
+          const rowsOf = runner.rows;
+          runner.rows = async <T>(query: string, params?: Record<string, unknown>) => {
+            const result = await rowsOf<T>(query, params);
+            return wrapped && query.includes('system.mutations') ? result.map((m) => ({ ...m, command: `(${(m as { command: string }).command})` })) : result;
+          };
+          expect(await ensureLayout(runner, PLAIN, FAST)).toBe(true);
+          await mutationsDone();
+          expect(await seeds(), `wrapped: ${wrapped}`).toEqual({ a: 200 });
+          expect(await tables()).toEqual(['spans']);
+        }
+      });
+
+      it('a day dropped by the retention during the move stays away', async () => {
+        for (const [match, when] of [[/INSERT INTO spans_repartition_done.*(?:at|VALUES)/, 'after'], [/MODIFY SETTING|^EXCHANGE/, 'before'], [/^EXCHANGE/, 'after']] as const) {
+          for (const name of await tables()) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
+          await seedSmall();
+          const runner = around(match, { [when]: () => command("ALTER TABLE spans DROP PARTITION ID '20261001'") });
+          expect(await ensureLayout(runner, PLAIN, FAST)).toBe(true);
+          expect(await seeds(), String(match)).toEqual({ b: 200 });
+        }
+      });
+
+      it('ends what a dead mover left running before it goes on, and waits where it may not', async () => {
+        await seedSmall();
+        const base = run();
+        let dead = false;
+        let leftover = 'ended';
+        const dying: RepartitionRunner = {
+          rows: (query, params) => (dead ? Promise.reject(new Error('dead')) : base.rows(query, params)),
+          command: async (query, params, signal, id) => {
+            if (dead) throw new Error('dead');
+            if (query.startsWith('EXCHANGE')) await insertSpans('late', '2026-10-01 00:00:00', 20);
+            if (/^INSERT INTO spans \(/.test(query) && params?.day === 20261001) {
+              dead = true;
+              // Goes on in the server, for more than two seconds (the limit keeps the sleep to the rows it adds).
+              const slow = query.replace(/^(INSERT INTO spans \([^)]*\))([\s\S]*?)(SETTINGS)/, '$1 SELECT * FROM ($2 LIMIT 100000) WHERE sleepEachRow(0.12) = 0 $3');
+              expect(slow).not.toBe(query);
+              base.command(slow, params, signal, id).catch((err) => { leftover = String(err); });
+              await pause(300);
+              throw new Error('killed');
+            }
+            await base.command(query, params, signal, id);
+          },
+        };
+        await expect(ensureLayout(dying, PLAIN, FAST)).rejects.toThrow('killed');
+        await pause(300);
+        const powerless: RepartitionRunner = { ...base, command: (query, params, signal, id) => (query.startsWith('KILL') ? Promise.reject(new Error('not allowed')) : base.command(query, params, signal, id)) };
+        await expect(ensureLayout(powerless, PLAIN, { ...FAST, killWaitMs: 300 })).rejects.toThrow('still running');
+        await pause(600);
+        expect(await ensureLayout(run(), PLAIN, FAST)).toBe(true);
+        await pause(3_000);
+        expect(await seeds()).toEqual({ a: 200, b: 200, late: 20 });
+        expect(leftover).toMatch(/ended|cancelled/i);
+      });
+
+      it('copies a day again that many rows were written to', async () => {
+        await seedSmall();
+        const days: string[] = [];
+        const runner = around(/INSERT INTO spans_repartition_done.*day:UInt32/, { after: () => insertSpans('late', '2026-10-01 00:00:00', 100) });
+        const { command: inner } = runner;
+        runner.command = (query, params) => {
+          const day = /REPLACE PARTITION ID '(\d+)'/.exec(query)?.[1];
+          if (day) days.push(day);
+          return inner(query, params);
+        };
+        expect(await ensureLayout(runner, PLAIN, { ...FAST, recopyRows: 50 })).toBe(true);
+        expect(days).toEqual(['20261001', '20261002', '20261001']);
+        expect(await seeds()).toEqual({ a: 200, b: 200, late: 100 });
+      });
+
+      it('leaves tables alone that were changed by hand', async () => {
+        const ddl = byTrace(spansTableDdl('spans', false, { totals: false }));
+        const changes: [string, string[]][] = [
+          ['ReplacingMergeTree', [ddl.replace('ENGINE = MergeTree()', 'ENGINE = ReplacingMergeTree()')]],
+          ['attributes', [ddl, 'ALTER TABLE spans MODIFY COLUMN attributes String CODEC(ZSTD(9))']],
+          ['mine', [ddl, 'ALTER TABLE spans ADD INDEX mine operation_name TYPE bloom_filter GRANULARITY 1']],
+          ['idx_spans_parent', [ddl.replace('INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.01)', 'INDEX idx_spans_parent parent_span_id TYPE bloom_filter(0.001)')]],
+          ['merge_with_ttl_timeout', [ddl, 'ALTER TABLE spans MODIFY SETTING merge_with_ttl_timeout = 7200']],
+          ['mine', [ddl, 'ALTER TABLE spans ADD PROJECTION mine (SELECT count() GROUP BY service_name)']],
+          ['service_name', [ddl, 'ALTER TABLE spans MODIFY COLUMN service_name FixedString(64)']],
+          ['mv', [ddl, 'CREATE MATERIALIZED VIEW mv ENGINE = MergeTree ORDER BY service_name AS SELECT service_name FROM spans']],
+        ];
+        for (const [name, statements] of changes) {
+          for (const t of await tables()) await command(`DROP TABLE IF EXISTS \`${t}\` SYNC`);
+          for (const statement of statements) await command(statement);
+          const [before] = await rows("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'");
+          const messages: string[] = [];
+          expect(await ensureLayout(run(), PLAIN, { ...FAST, log: (m) => messages.push(m) }), name).toBe(false);
+          expect(messages.join()).toContain(name);
+          expect(await rows("SELECT create_table_query AS q FROM system.tables WHERE database = currentDatabase() AND name = 'spans'")).toEqual([before]);
+          expect((await tables()).filter((t) => t.includes('repartition'))).toEqual([]);
+        }
+      });
+
+      it('notices a column added during the copy, or before it goes on', async () => {
+        for (const crash of [false, true]) {
+          for (const name of await tables()) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
+          await seedSmall();
+          const first = ensureLayout(run(), PLAIN, { ...FAST, afterCopy: async () => {
+            await command("ALTER TABLE spans ADD COLUMN mine String DEFAULT 'x'");
+            if (crash) throw new Error('killed');
+          } });
+          if (crash) {
+            await expect(first).rejects.toThrow('killed');
+            await pause(600);
+            expect(await ensureLayout(run(), PLAIN, FAST)).toBe(false);
+          } else {
+            expect(await first).toBe(false);
+          }
+          expect(await tables()).toEqual(['spans']);
+          expect(await rows('SELECT DISTINCT mine FROM spans')).toEqual([{ mine: 'x' }]);
+        }
+      });
+
+      it('gives up, with the lock released, when the disk fills up halfway or before it goes on', async () => {
+        await seedSmall();
+        const full = { on: false };
+        const base = run();
+        const disk = (runner: RepartitionRunner): RepartitionRunner => ({
+          ...runner, rows: async <T>(query: string, params?: Record<string, unknown>) => (full.on && query.includes('system.disks') ? [{ free: 1 }] as T[] : base.rows<T>(query, params)),
+        });
+        const messages: string[] = [];
+        const log = (m: string) => messages.push(m);
+        expect(await ensureLayout(disk(around(/REPLACE PARTITION/, { after: async () => { full.on = true; } })), PLAIN, { ...FAST, log })).toBe(false);
+        expect(messages.join()).toContain('GiB free');
+        expect(await tables()).toEqual(['spans']);
+
+        full.on = false;
+        await expect(ensureLayout(around(/REPLACE PARTITION/, { after: async () => { throw new Error('killed'); } }), PLAIN, FAST)).rejects.toThrow('killed');
+        await pause(600);
+        full.on = true;
+        expect(await ensureLayout(disk(run()), PLAIN, FAST)).toBe(false);
+        expect(await tables()).toEqual(['spans']);
+        expect(await seeds()).toEqual({ a: 200, b: 200 });
+      });
+
+      it('waits for an insert that began before the swap', async () => {
+        await seedSmall();
+        let slow: Promise<unknown> = Promise.resolve();
+        const runner = around(/^EXCHANGE/, { before: async () => {
+          slow = command(`INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+            SELECT toDateTime64('2026-10-01 05:00:00', 3) AS t, concat('slow-', toString(number)), 't', 'p1', 's', 'o', t, t, 1 FROM numbers(20) WHERE sleepEachRow(0.14) = 0`);
+          await pause(500);
+        } });
+        const moved = await ensureLayout(runner, PLAIN, FAST).catch(() => false);
+        await slow.catch(() => undefined);
+        expect(moved).toBe(true);
+        expect(await seeds()).toEqual({ a: 200, b: 200, slow: 20 });
+      });
+
+      it('adds a row that shows up in the old table at the last check', async () => {
+        await seedSmall();
+        const base = run();
+        let late = 0;
+        const runner: RepartitionRunner = { ...base, rows: async <T>(query: string, params?: Record<string, unknown>) => {
+          if (query.includes('HAVING sum(n) > 0') && query.startsWith('SELECT count()') && late < 2) {
+            late++;
+            await command(`INSERT INTO ${newTable('spans')} (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+              SELECT toDateTime64('2026-10-01 05:00:00', 3) AS t, 'late-${late}', 't', 'p1', 's', 'o', t, t, 1`);
+          }
+          return base.rows<T>(query, params);
+        } };
+        expect(await ensureLayout(runner, PLAIN, FAST)).toBe(true);
+        expect((await seeds()).late).toBe(2);
+      });
+
+      it('killed after any statement, with inserts, repeated rows and deletes going on, it ends with the exact rows', async () => {
+        const seed = async () => {
+          for (const name of await tables()) await command(`DROP TABLE IF EXISTS ${name} SYNC`);
+          await seedSmall();
+          await insertSpans('x', '2026-10-01 00:00:00', 30);
+          await insertSpans('y', '2026-10-02 00:00:00', 30);
+          await insertSpans('a', '2026-10-01 00:00:00', 10); // repeated rows
+        };
+        const counted = run();
+        let total = 0;
+        await seed();
+        expect(await ensureLayout({ ...counted, command: (q, p) => { if (!q.includes('_lock')) total++; return counted.command(q, p); } }, PLAIN, FAST)).toBe(true);
+        expect(total).toBeGreaterThan(15);
+
+        for (let kill = 0; kill <= total; kill++) {
+          await seed();
+          const base = run();
+          let dead = false;
+          let n = 0;
+          let busy = false;
+          const mortal: RepartitionRunner = {
+            rows: (query, params) => (dead ? Promise.reject(new Error('dead')) : base.rows(query, params)),
+            command: async (query, params) => {
+              if (dead) throw new Error('dead');
+              if (!query.includes('_lock') && n++ === kill) {
+                // The process dies; the server still does what it was told.
+                dead = true;
+                await base.command(query, params);
+                throw new Error('killed');
+              }
+              // While it runs: a client sends rows, and a process that does not know of the move deletes some.
+              if (!busy && n === Math.max(1, kill - 1)) {
+                busy = true;
+                await insertSpans('during', '2026-10-01 00:00:00', 5);
+                await insertSpans('a', '2026-10-01 00:00:00', 2);
+                if (kill % 2 === 0) await deleteSeed('x', 0);
+              }
+              await base.command(query, params);
+            },
+          };
+          await ensureLayout(mortal, PLAIN, FAST).catch(() => false);
+          await insertSpans('after', '2026-10-02 00:00:00', 5);
+          await insertSpans('b', '2026-10-02 00:00:00', 3);
+          await deleteSeed('y', 0);
+          // Restarted at once, so that the lock still looks held, and again until it is over.
+          await expect.poll(() => ensureLayout(run(), PLAIN, FAST), { timeout: 30_000, interval: 100 }).toBe(true);
+          await mutationsDone();
+          const end = await seeds();
+          expect(end, `kill ${kill}`).toEqual({ a: busy ? 212 : 210, after: 5, b: 203, ...(busy ? { during: 5 } : {}), ...(busy && kill % 2 === 0 ? {} : { x: 30 }) });
+          expect(await layout(), `kill ${kill}`).toEqual(MOVED);
+          expect(await tables(), `kill ${kill}`).toEqual(['spans']);
+        }
+      }, 900_000);
     });
   });
 });
