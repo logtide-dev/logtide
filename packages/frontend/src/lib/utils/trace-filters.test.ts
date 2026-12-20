@@ -282,7 +282,7 @@ describe('trace filters url state', () => {
     });
   });
 
-  it('toVolumeQuery omits status, duration and attr, keeps the root operation', () => {
+  it('toVolumeQuery carries every filter of the list, without sort or paging', () => {
     const f = parseTraceFilters(
       url('?service=api&operation=op&rootOperation=r&status=errors&minDuration=5&maxDuration=9&attr=a%3Ab')
     );
@@ -293,6 +293,10 @@ describe('trace filters url state', () => {
       rootService: ['api'],
       operation: 'op',
       operationExact: 'r',
+      error: true,
+      minDurationMs: 5,
+      maxDurationMs: 9,
+      attr: 'a:b',
     });
     expect(toVolumeQuery(parseTraceFilters(url('')), range, 'p1')).toEqual({
       projectId: 'p1',

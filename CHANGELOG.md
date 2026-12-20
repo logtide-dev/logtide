@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Admin overview counts spans and metrics too**: the Ingestion card and the top organizations and projects looked at logs only. They now show the data received in the last 24 hours across logs, spans and metrics.
+- **The volume chart of the trace list follows every filter**: status, duration and attributes too, so its bars count the traces of the list below. The latency chart still shows every duration of the service and range.
 - **Operations, Service map and Analyze are pages of their own**: they live at `/dashboard/traces/operations`, `/dashboard/traces/service-map` and `/dashboard/traces/analyze` instead of `/dashboard/traces?tab=...`. Going from one to another keeps the filters and the range, the browser's Back returns to the previous view, "Back to traces" returns to the view you came from, and old links (bookmarks, sent alerts) go to the new page.
 
 ### Fixed

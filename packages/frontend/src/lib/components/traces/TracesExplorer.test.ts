@@ -387,7 +387,7 @@ describe('TracesExplorer requests', () => {
     vi.unstubAllGlobals();
   });
 
-  it('clicking the Error status facet refetches only the list and the facets', async () => {
+  it('clicking the Error status facet refetches only the list, the facets and the volume', async () => {
     render(TracesExplorer);
     await loaded();
     await waitFor(() => expect(api.getTraceFacets).toHaveBeenCalled());
@@ -399,7 +399,8 @@ describe('TracesExplorer requests', () => {
     await settle();
     expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ error: true }));
     expect(api.getTraceFacets).toHaveBeenCalledTimes(1);
-    expect(api.getTraceVolume).not.toHaveBeenCalled();
+    expect(api.getTraceVolume).toHaveBeenCalledTimes(1);
+    expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ error: true }));
     expect(api.getOperations).not.toHaveBeenCalled();
     expect(api.getStats).not.toHaveBeenCalled();
     expect(api.getLatencyHistogram).not.toHaveBeenCalled();
@@ -642,6 +643,21 @@ describe('TracesExplorer stale responses and area errors', () => {
     expect(within(screen.getByLabelText('Trace filters')).getByTitle('web')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await loaded();
+  });
+
+  it('the volume follows duration and attributes, and skips an attribute filter that does not parse', async () => {
+    setPageUrl('?project=p1&range=24h&minDuration=5&attr=duration%3A%3E500ms');
+    const first = render(TracesExplorer);
+    await waitFor(() =>
+      expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ minDurationMs: 5, attr: 'duration:>500ms' }))
+    );
+    first.unmount();
+    clearCalls();
+    setPageUrl('?project=p1&range=24h&attr=-spans%3A%3E3');
+    render(TracesExplorer);
+    expect(await screen.findByText(/cannot be negated/)).toBeInTheDocument();
+    await settle();
+    expect(api.getTraceVolume).not.toHaveBeenCalled();
   });
 
   it('a volume failure leaves the list and Retry reloads the volume', async () => {

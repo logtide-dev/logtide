@@ -322,6 +322,20 @@ export function toListQuery(
   return query;
 }
 
+/** Same filters as the list, without sort or paging: the volume chart counts the traces of the list. */
+export function toVolumeQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string
+): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'from' | 'to'> & { from: string; to: string } {
+  const { sortBy: _sortBy, sortOrder: _sortOrder, offset: _offset, limit: _limit, ...rest } = toListQuery(
+    filters,
+    range,
+    projectId
+  );
+  return { ...rest, from: range.from.toISOString(), to: range.to.toISOString() };
+}
+
 /** Same filters as the list, without sort or paging. */
 export function toFacetsQuery(
   filters: TraceUrlFilters,
@@ -329,37 +343,7 @@ export function toFacetsQuery(
   projectId: string,
   limit: number
 ): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit: number } {
-  const { sortBy: _sortBy, sortOrder: _sortOrder, offset: _offset, limit: _limit, ...rest } = toListQuery(
-    filters,
-    range,
-    projectId
-  );
-  return { ...rest, limit };
-}
-
-/** The filters the volume series follows: service, operations and nothing else (status, duration and attr stay off). */
-export function toVolumeQuery(
-  filters: TraceUrlFilters,
-  range: { from: Date; to: Date },
-  projectId: string
-): { projectId: string; from: string; to: string; rootService?: string[]; operation?: string; operationExact?: string } {
-  const query: {
-    projectId: string;
-    from: string;
-    to: string;
-    rootService?: string[];
-    operation?: string;
-    operationExact?: string;
-  } = {
-    projectId,
-    from: range.from.toISOString(),
-    to: range.to.toISOString(),
-  };
-  const services = rootServiceOf(filters);
-  if (services) query.rootService = services;
-  if (filters.operation) query.operation = filters.operation;
-  if (filters.rootOperation) query.operationExact = filters.rootOperation;
-  return query;
+  return { ...toVolumeQuery(filters, range, projectId), limit };
 }
 
 const SPAN_LIST_PAGE_SIZE = 50;

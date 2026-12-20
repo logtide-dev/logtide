@@ -314,7 +314,7 @@
   // What each request depends on. A change to none of these must not fetch again.
   const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
   const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
-  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}`);
+  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const histogramSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
   const statsSignature = $derived(histogramSignature);
   const operationsSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}`);
@@ -394,7 +394,7 @@
   async function loadVolume() {
     const pid = projectId;
     const isCurrent = volumeGuard.begin();
-    if (!pid) {
+    if (!pid || !attrCheck.ok) {
       volume = [];
       volumeError = null;
       volumeLoading = false;
