@@ -370,6 +370,22 @@ describe('SpanDetailPanel conversation', () => {
   });
 });
 
+describe('SpanDetailPanel markdown messages', () => {
+  it('renders assistant and user text as markdown and keeps the character cut working', async () => {
+    const long = `**start** ${'y'.repeat(2000)}`;
+    setup({
+      attributes: {
+        'gen_ai.input.messages': JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: long }] }]),
+        'gen_ai.output.messages': '[{"role":"assistant","parts":[{"type":"text","content":"it is **fine**"}]}]',
+      },
+    });
+    expect(document.querySelector('[data-role="assistant"] strong')?.textContent).toBe('fine');
+    expect(document.querySelector('[data-role="user"] strong')?.textContent).toBe('start');
+    await fireEvent.click(screen.getByRole('button', { name: /Show all 2,010 characters/ }));
+    expect(document.querySelector('[data-role="user"]')?.textContent).toContain('y'.repeat(2000));
+  });
+});
+
 describe('SpanDetailPanel raw span', () => {
   it('shows the whole span as the API sent it', async () => {
     setup({ attributes: { 'http.route': '/a' } });
