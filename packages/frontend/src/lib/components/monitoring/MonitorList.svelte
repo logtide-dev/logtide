@@ -61,6 +61,8 @@
   let togglingId = $state<string | null>(null);
   let deleteTarget = $state<Monitor | null>(null);
   let deleteOpen = $state(false);
+  let pauseTarget = $state<Monitor | null>(null);
+  let pauseOpen = $state(false);
 
   const filtered = $derived(filterMonitors(monitors, status, q));
   const filtersActive = $derived(status !== 'all' || q.trim() !== '');
@@ -77,6 +79,16 @@
     if (type === 'dns') return Network;
     if (type === 'log_heartbeat') return Activity;
     return Heart;
+  }
+
+  /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
+  function requestToggle(m: Monitor) {
+    if (m.enabled && m.status?.status === 'down') {
+      pauseTarget = m;
+      pauseOpen = true;
+      return;
+    }
+    return toggleEnabled(m);
   }
 
   async function toggleEnabled(m: Monitor) {
@@ -182,7 +194,7 @@
     <Button
       variant="ghost"
       size="sm"
-      onclick={() => toggleEnabled(m)}
+      onclick={() => requestToggle(m)}
       disabled={togglingId === m.id}
       aria-label={m.enabled ? `Pause ${title}` : `Resume ${title}`}
     >
@@ -256,6 +268,17 @@
     {/if}
   </div>
 {/if}
+
+<ConfirmDialog
+  bind:open={pauseOpen}
+  title="Pause a monitor that is down"
+  description={pauseTarget
+    ? `"${monitorTitle(pauseTarget)}" is down right now. Pausing it stops the checks and closes its open incident without a recovery notification. The service is not fixed, and nobody will be alerted about it until you resume the monitor.`
+    : undefined}
+  confirmLabel="Pause monitor"
+  destructive={false}
+  onConfirm={() => (pauseTarget ? toggleEnabled(pauseTarget) : undefined)}
+/>
 
 <ConfirmDialog
   bind:open={deleteOpen}

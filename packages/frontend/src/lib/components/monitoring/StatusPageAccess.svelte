@@ -10,6 +10,12 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
   import { SelectField } from '$lib/components/ui/select';
+  import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import {
+    STATUS_PAGE_PASSWORD_MIN_LENGTH,
+    needsPasswordFirst,
+    validateStatusPagePassword,
+  } from './status-page-form';
 
   interface Props {
     orgId: string;
@@ -33,6 +39,10 @@
 
   let password = $state('');
   let saving = $state(false);
+  let passwordError = $state<string | null>(null);
+  // Password mode picked but not saved yet: the page keeps its stored visibility until a password is saved.
+  let choosingPassword = $state(false);
+  let confirmPublicOpen = $state(false);
   let slugInput = $state('');
   let slugError = $state<string | null>(null);
   let savingSlug = $state(false);
@@ -42,14 +52,46 @@
     slugError = null;
   });
 
-  async function updateVisibility(visibility: string) {
-    if (visibility === project.statusPageVisibility) return;
+  const passwordIsSet = $derived(project.statusPageVisibility === 'password' && project.statusPagePasswordSet === true);
+  const shownVisibility = $derived(choosingPassword ? 'password' : project.statusPageVisibility);
+
+  function updateVisibility(visibility: string) {
+    if (visibility === project.statusPageVisibility) {
+      choosingPassword = false;
+      return;
+    }
+    if (needsPasswordFirst(visibility, project, password)) {
+      // Do not save a password page without a password: it would close the page to everybody.
+      choosingPassword = true;
+      return;
+    }
+    if (visibility === 'public') {
+      confirmPublicOpen = true;
+      return;
+    }
+    return applyVisibility(visibility);
+  }
+
+  async function applyVisibility(visibility: string) {
+    passwordError = null;
+    if (visibility === 'password' && password) {
+      const problem = validateStatusPagePassword(password);
+      if (problem) {
+        passwordError = problem;
+        return;
+      }
+    }
     saving = true;
     try {
       const input: Record<string, unknown> = { statusPageVisibility: visibility };
       if (visibility === 'password' && password) input.statusPagePassword = password;
       const res = await projectsAPI.updateProject(orgId, project.id, input as never);
-      onProjectChanged({ ...project, statusPageVisibility: res.project.statusPageVisibility });
+      choosingPassword = false;
+      onProjectChanged({
+        ...project,
+        statusPageVisibility: res.project.statusPageVisibility,
+        statusPagePasswordSet: res.project.statusPagePasswordSet,
+      });
       const label = VISIBILITY_OPTIONS.find((o) => o.value === visibility)?.label ?? visibility;
       toastStore.success(`Status page set to ${label.toLowerCase()}`);
       if (visibility !== 'password') password = '';
@@ -62,6 +104,12 @@
 
   async function savePassword() {
     if (!password) return;
+    const problem = validateStatusPagePassword(password);
+    if (problem) {
+      passwordError = problem;
+      return;
+    }
+    passwordError = null;
     saving = true;
     try {
       await projectsAPI.updateProject(orgId, project.id, {
@@ -70,6 +118,8 @@
       } as never);
       toastStore.success('Password updated');
       password = '';
+      choosingPassword = false;
+      onProjectChanged({ ...project, statusPageVisibility: 'password', statusPagePasswordSet: true });
     } catch (err) {
       toastStore.error(describeApiError(err, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update the password'));
     } finally {
@@ -100,7 +150,7 @@
     <Label for="sp-visibility">Visibility</Label>
     <SelectField
       id="sp-visibility"
-      value={project.statusPageVisibility}
+      value={shownVisibility}
       options={VISIBILITY_OPTIONS}
       disabled={saving || disabled}
       onValueChange={updateVisibility}
@@ -108,20 +158,28 @@
     />
   </div>
 
-  {#if project.statusPageVisibility === 'password'}
+  {#if shownVisibility === 'password'}
+    <p class="text-xs text-muted-foreground" data-testid="password-state">
+      {#if passwordIsSet}
+        A password is set. Enter a new one to replace it.
+      {:else}
+        No password is set yet. Nobody can open the page until you save one.
+      {/if}
+    </p>
     <div class="flex flex-wrap items-center gap-2">
       <Label for="sp-password" class="sr-only">Status page password</Label>
       <Input
         id="sp-password"
         type="password"
         bind:value={password}
-        placeholder="Set or update password"
+        placeholder={passwordIsSet ? 'New password' : `Password (min ${STATUS_PAGE_PASSWORD_MIN_LENGTH} characters)`}
         class="w-64"
         autocomplete="new-password"
         {disabled}
       />
       <Button size="sm" disabled={!password || saving || disabled} onclick={savePassword}>Save password</Button>
     </div>
+    {#if passwordError}<p class="text-xs text-destructive-text">{passwordError}</p>{/if}
   {/if}
 
   {#if project.statusPageVisibility !== 'disabled'}
@@ -142,3 +200,12 @@
     </div>
   {/if}
 </section>
+
+<ConfirmDialog
+  bind:open={confirmPublicOpen}
+  title="Make the status page public"
+  description="Anyone with the link will see the names and status of every component shown on the page, without signing in."
+  confirmLabel="Make public"
+  destructive={false}
+  onConfirm={() => applyVisibility('public')}
+/>

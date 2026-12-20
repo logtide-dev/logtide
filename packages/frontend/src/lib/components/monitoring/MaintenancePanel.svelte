@@ -247,7 +247,9 @@
             </div>
           {/if}
           {#if m.autoUpdateStatus}
-            <p class="mt-1 text-xs text-muted-foreground">Monitor alerts are paused during the window.</p>
+            <p class="mt-1 text-xs text-muted-foreground">
+              Checks are paused during the window{m.monitorIds.length > 0 ? ' for the affected components' : ' for every monitor'}.
+            </p>
           {/if}
         </li>
       {/each}
@@ -309,8 +311,12 @@
       <div class="sm:col-span-2">
         <label class="flex items-center gap-2 text-sm">
           <input type="checkbox" bind:checked={suppress} class="rounded" />
-          Pause monitor alerts during maintenance
+          Pause monitor checks during maintenance
         </label>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Pauses the checks (and so the alerts) of the affected components, or of every monitor in the project when
+          none is selected. The maintenance starts and ends at its times either way.
+        </p>
       </div>
       <div class="flex justify-end gap-2 sm:col-span-2">
         <Button type="button" variant="outline" onclick={() => (formOpen = false)}>Cancel</Button>

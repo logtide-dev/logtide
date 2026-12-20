@@ -25,7 +25,7 @@ vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
 // Mock maintenanceService
 vi.mock('../../../modules/maintenances/service.js', () => ({
   maintenanceService: {
-    getProjectsUnderMaintenance: vi.fn().mockResolvedValue(new Set()),
+    getPausedScope: vi.fn().mockResolvedValue({ projectIds: new Set(), monitorIds: new Set() }),
   },
 }));
 
@@ -577,9 +577,10 @@ describe('MonitorService.runAllDueChecks', () => {
 
   it('skips monitors whose projects are under maintenance', async () => {
     const { maintenanceService } = await import('../../../modules/maintenances/service.js');
-    vi.mocked(maintenanceService.getProjectsUnderMaintenance).mockResolvedValueOnce(
-      new Set([ctx.project.id])
-    );
+    vi.mocked(maintenanceService.getPausedScope).mockResolvedValueOnce({
+      projectIds: new Set([ctx.project.id]),
+      monitorIds: new Set(),
+    });
 
     await service.createMonitor({
       organizationId: ctx.organization.id,
@@ -933,7 +934,7 @@ describe('MonitorService incidents (W12)', () => {
     expect(after.status!.consecutiveFailures).toBe(0);
   });
 
-  it('disabling or deleting a monitor whose outage was reported queues the recovery', async () => {
+  it('pausing a down monitor resolves its incident silently, deleting it queues the recovery', async () => {
     const m = await makeMonitor();
     const channel = await notificationChannelsService.createChannel(ctx.organization.id, {
       name: 'hook',
@@ -945,13 +946,9 @@ describe('MonitorService incidents (W12)', () => {
     vi.mocked(monitorNotificationQueue.add).mockClear();
 
     await service.updateMonitor(m.id, ctx.organization.id, { enabled: false });
-    expect(queueCalls('monitor-recovered')).toHaveLength(1);
-    expect(queueCalls('monitor-recovered')[0][1]).toMatchObject({
-      monitorId: m.id,
-      organizationId: ctx.organization.id,
-      status: 'up',
-      channelIds: [channel.id],
-    });
+    // No "recovered" for a service that is still broken; the incident is closed quietly.
+    expect(queueCalls('monitor-recovered')).toHaveLength(0);
+    expect(resolveFromSource).toHaveBeenCalledWith(expect.objectContaining({ sourceId: m.id, reason: 'manual' }));
 
     const m2 = await makeMonitor();
     await notificationChannelsService.setMonitorChannels(m2.id, [channel.id], ctx.organization.id);

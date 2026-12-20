@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import type { Database } from '../../database/types.js';
 import type { Severity } from '@logtide/shared';
 import { maintenanceService } from '../maintenances/service.js';
+import { publicComponentStatus, computeOverallStatus } from './public-status.js';
 import { notificationChannelsService } from '../notification-channels/index.js';
 import { monitorNotificationQueue } from '../../queue/jobs/monitor-notification.js';
 import type {
@@ -84,6 +85,7 @@ interface MonitorWithStatusRow {
   display_name?: string | null;
   group_name?: string | null;
   display_order?: number | null;
+  show_on_status_page?: boolean | null;
   check_config?: unknown;
   created_at: Date;
   updated_at: Date;
@@ -98,6 +100,14 @@ interface MonitorWithStatusRow {
   incident_id?: string | null;
   ms_detail?: unknown;
   ms_updated_at?: Date | null;
+}
+
+/** The heartbeat monitor does not exist, belongs to another tenant, or is paused. */
+export class HeartbeatMonitorNotFoundError extends Error {
+  constructor() {
+    super('Heartbeat monitor not found or not enabled');
+    this.name = 'HeartbeatMonitorNotFoundError';
+  }
 }
 
 export class MonitorService {
@@ -190,6 +200,7 @@ export class MonitorService {
           display_name: input.displayName ?? null,
           group_name: input.groupName ?? null,
           display_order: input.displayOrder ?? 0,
+          show_on_status_page: input.showOnStatusPage ?? true,
           check_config: input.checkConfig ? (JSON.stringify(input.checkConfig) as unknown as null) : null,
         })
         .returningAll()
@@ -210,8 +221,11 @@ export class MonitorService {
     organizationId: string,
     input: UpdateMonitorInput
   ): Promise<Monitor | null> {
-    // Disabling a monitor ends its outage: resolve the shared incident first and
-    // reset the check state so a re-enabled monitor starts a fresh evaluation.
+    // Pausing a monitor stops its checks, it does not fix the service. The shared
+    // incident is resolved silently (otherwise it would stay open with nobody
+    // checking it) and NO recovery notification goes out: telling people a
+    // service "recovered" when it is still broken would be false. The check state
+    // is reset so a re-enabled monitor starts a fresh evaluation.
     if (input.enabled === false) {
       const current = await this.db
         .selectFrom('monitors')
@@ -220,7 +234,6 @@ export class MonitorService {
         .where('organization_id', '=', organizationId)
         .executeTakeFirst();
       if (current?.enabled) {
-        await this.notifyManualRecovery(id, organizationId, 'disabled');
         await this.resolveMonitorIncident({ id, organizationId }, new Date(), 'manual');
         await this.db
           .updateTable('monitor_status')
@@ -246,6 +259,7 @@ export class MonitorService {
         ...(input.displayName !== undefined && { display_name: input.displayName }),
         ...(input.groupName !== undefined && { group_name: input.groupName }),
         ...(input.displayOrder !== undefined && { display_order: input.displayOrder }),
+        ...(input.showOnStatusPage !== undefined && { show_on_status_page: input.showOnStatusPage }),
         ...(input.checkConfig !== undefined && { check_config: input.checkConfig ? (JSON.stringify(input.checkConfig) as unknown as null) : null }),
         updated_at: new Date(),
       })
@@ -303,7 +317,7 @@ export class MonitorService {
     const monitor = await query.executeTakeFirst();
 
     if (!monitor) {
-      throw new Error('Heartbeat monitor not found or not enabled');
+      throw new HeartbeatMonitorNotFoundError();
     }
 
     await this.db
@@ -446,10 +460,14 @@ export class MonitorService {
           'monitors.type',
           'monitor_status.status',
           'monitor_status.last_checked_at',
+          'monitor_status.consecutive_failures',
+          'monitor_status.last_error_code',
+          'monitors.failure_threshold',
         ])
         .where('monitors.project_id', '=', project.id)
         .where('monitors.organization_id', '=', projectOrgId)
         .where('monitors.enabled', '=', true)
+        .where('monitors.show_on_status_page', '=', true)
         .orderBy('monitors.display_order', 'asc')
         .orderBy('monitors.created_at', 'asc')
         .orderBy('monitors.id', 'asc')
@@ -486,6 +504,7 @@ export class MonitorService {
         .selectAll()
         .where('project_id', '=', project.id)
         .where('status', '=', 'scheduled')
+        .where('scheduled_end', '>', now)
         .where('scheduled_start', '<=', new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000))
         .orderBy('scheduled_start', 'asc')
         .execute(),
@@ -530,6 +549,7 @@ export class MonitorService {
             .where('monitors.project_id', '=', project.id)
             .where('monitors.organization_id', '=', projectOrgId)
             .where('monitors.enabled', '=', true)
+            .where('monitors.show_on_status_page', '=', true)
             .orderBy('monitors.display_order', 'asc')
             .orderBy('monitors.created_at', 'asc')
             .orderBy('monitors.id', 'asc')
@@ -548,6 +568,7 @@ export class MonitorService {
             .where('monitors.project_id', '=', project.id)
             .where('monitors.organization_id', '=', projectOrgId)
             .where('monitors.enabled', '=', true)
+            .where('monitors.show_on_status_page', '=', true)
             .orderBy('monitors.display_order', 'asc')
             .orderBy('monitors.created_at', 'asc')
             .orderBy('monitors.id', 'asc')
@@ -615,18 +636,21 @@ export class MonitorService {
         name: m.display_name ?? m.name,
         ...(statusConfig.showMonitorTypes ? { type: m.type } : {}),
         groupName: m.group_name ?? null,
-        status: (m.status ?? 'unknown') as 'up' | 'down' | 'unknown',
+        status: publicComponentStatus({
+          status: m.status ?? null,
+          consecutiveFailures: m.consecutive_failures ?? null,
+          failureThreshold: m.failure_threshold,
+          lastErrorCode: m.last_error_code ?? null,
+        }),
         uptimeHistory: uptimeByMonitor.get(m.id) ?? [],
       }));
     }
 
-    const downCount = monitors.filter((m) => m.status === 'down').length;
-    const overallStatus =
-      downCount === 0
-        ? 'operational'
-        : downCount === monitors.length
-          ? 'outage'
-          : 'degraded';
+    const overallStatus = computeOverallStatus({
+      componentStatuses: monitors.map((m) => m.status),
+      openIncidents: activeIncidentRows.length,
+      activeMaintenances: activeMaintenanceRows.length,
+    });
 
     return {
       projectName: project.name,
@@ -655,8 +679,8 @@ export class MonitorService {
   async runAllDueChecks(): Promise<void> {
     const now = new Date();
 
-    // Get projects under active maintenance (treated as paused)
-    const maintenanceProjects = await maintenanceService.getProjectsUnderMaintenance();
+    // Projects / monitors under an active maintenance that pauses checks
+    const paused = await maintenanceService.getPausedScope();
 
     // Find enabled monitors where next check is due
     const due = await this.db
@@ -724,7 +748,8 @@ export class MonitorService {
     const dueFiltered = due.filter(
       (row) =>
         !inactiveOrgs.has(row.organization_id) &&
-        !maintenanceProjects.has(row.project_id) &&
+        !paused.projectIds.has(row.project_id) &&
+        !paused.monitorIds.has(row.id) &&
         isDueWithFloor(
           row.last_checked_at ? new Date(row.last_checked_at) : null,
           row.interval_seconds,
@@ -1061,7 +1086,7 @@ export class MonitorService {
   }
 
   /**
-   * A user disabled or deleted a monitor: when its outage had been reported
+   * A user deleted a monitor: when its outage had been reported
    * (down at or past the failure threshold) queue the recovery job so the
    * "up" webhook and the PagerDuty resolve go out. The monitor's channels are
    * snapshotted because a delete removes the links before the job runs.
@@ -1146,6 +1171,7 @@ export class MonitorService {
       displayName: row.display_name ?? null,
       groupName: row.group_name ?? null,
       displayOrder: row.display_order ?? 0,
+      showOnStatusPage: row.show_on_status_page ?? true,
       checkConfig: parseJsonObject(row.check_config) as Monitor['checkConfig'],
       createdAt: row.created_at,
       updatedAt: row.updated_at,

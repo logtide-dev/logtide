@@ -22,6 +22,7 @@
     <h3 id="sp-components-heading" class="text-sm font-semibold">Components</h3>
     <p class="text-xs text-muted-foreground">
       Monitors are listed on the status page in this order. Components with the same group name are shown together.
+      A monitor switched off here is still checked, but it is not shown on the public page or counted in its overall status.
     </p>
   </div>
 
@@ -70,6 +71,16 @@
             aria-label="Group for {row.name}"
             class="h-8 w-40"
           />
+          <label class="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              bind:checked={row.showOnStatusPage}
+              {disabled}
+              class="rounded"
+              aria-label="Show {row.name} on the status page"
+            />
+            Show on page
+          </label>
         </li>
       {/each}
     </ul>

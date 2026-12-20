@@ -15,6 +15,8 @@ export interface ComponentRow {
   name: string;
   displayName: string;
   groupName: string;
+  /** false keeps the monitor off the public page (it is still checked). */
+  showOnStatusPage: boolean;
 }
 
 export function draftFromConfig(config: StatusPageConfig): BrandingDraft {
@@ -89,6 +91,7 @@ export function rowsFromMonitors(monitors: Monitor[]): ComponentRow[] {
       name: m.name,
       displayName: m.displayName ?? '',
       groupName: m.groupName ?? '',
+      showOnStatusPage: m.showOnStatusPage !== false,
     }));
 }
 
@@ -107,5 +110,32 @@ export function componentsPayload(rows: ComponentRow[]): StatusPageComponentInpu
     displayName: nullable(row.displayName),
     groupName: nullable(row.groupName),
     order,
+    showOnStatusPage: row.showOnStatusPage,
   }));
+}
+
+/** Shortest status page password the server accepts. */
+export const STATUS_PAGE_PASSWORD_MIN_LENGTH = 8;
+
+/** Message for a password that cannot be saved, null when it is fine. */
+export function validateStatusPagePassword(password: string): string | null {
+  if (password.length < STATUS_PAGE_PASSWORD_MIN_LENGTH) {
+    return `Use at least ${STATUS_PAGE_PASSWORD_MIN_LENGTH} characters`;
+  }
+  if (password.length > 128) return 'Use at most 128 characters';
+  return null;
+}
+
+/**
+ * Whether choosing `target` must wait for a password: password mode needs one,
+ * unless the page is already in password mode with a stored password.
+ */
+export function needsPasswordFirst(
+  target: string,
+  current: { statusPageVisibility: string; statusPagePasswordSet?: boolean },
+  typedPassword: string
+): boolean {
+  if (target !== 'password') return false;
+  if (typedPassword) return false;
+  return !(current.statusPageVisibility === 'password' && current.statusPagePasswordSet === true);
 }

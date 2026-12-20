@@ -1,6 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { projectsService } from './service.js';
+import {
+  projectsService,
+  StatusPagePasswordError,
+  STATUS_PAGE_PASSWORD_MIN_LENGTH,
+} from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import { auditLogService } from '../audit-log/index.js';
 import { reservoir } from '../../database/reservoir.js';
@@ -37,7 +41,7 @@ const updateProjectSchema = z.object({
   description: z.string().nullable().optional(),
   slug: z.string().min(2).max(50).optional(),
   statusPageVisibility: z.enum(['disabled', 'public', 'password', 'members_only']).optional(),
-  statusPagePassword: z.string().min(1).max(128).optional(),
+  statusPagePassword: z.string().min(STATUS_PAGE_PASSWORD_MIN_LENGTH).max(128).optional(),
 });
 
 const projectIdSchema = z.object({
@@ -635,6 +639,10 @@ export async function projectsRoutes(fastify: FastifyInstance) {
           error: 'Validation error',
           details: error.issues,
         });
+      }
+
+      if (error instanceof StatusPagePasswordError) {
+        return reply.status(400).send({ error: error.message });
       }
 
       if (error instanceof Error) {

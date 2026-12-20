@@ -55,6 +55,8 @@ export interface Monitor {
   displayName: string | null;
   groupName: string | null;
   displayOrder: number;
+  /** false keeps the monitor off the public status page (it is still checked). */
+  showOnStatusPage?: boolean;
   checkConfig: CheckConfig | null;
   createdAt: string;
   updatedAt: string;
