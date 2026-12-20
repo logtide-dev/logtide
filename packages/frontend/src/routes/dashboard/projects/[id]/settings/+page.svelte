@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
+  import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
   import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
@@ -327,6 +328,7 @@
   const hasChanges = $derived(
     project && (name !== project.name || description !== (project.description || ''))
   );
+  guardUnsavedChanges(() => !!hasChanges);
 
   // Template snippets are typed against the compiler's Snippet; DataTable wants svelte's.
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];

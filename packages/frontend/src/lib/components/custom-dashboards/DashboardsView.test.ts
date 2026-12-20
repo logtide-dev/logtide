@@ -148,3 +148,48 @@ describe('DashboardsView variables', () => {
     expect(screen.queryByTestId('dashboard-variables')).toBeNull();
   });
 });
+
+describe('DashboardsView unsaved edits', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  async function editing() {
+    const { customDashboardsStore } = await import('$lib/stores/custom-dashboards');
+    render(DashboardsView, { props: { url: new URL('http://localhost/dashboard'), navigate: vi.fn() } });
+    await waitFor(() => expect(api.getDefault).toHaveBeenCalled());
+    await screen.findAllByRole('button', { name: /Edit/ });
+    customDashboardsStore.enterEditMode();
+    return customDashboardsStore;
+  }
+  const panel = {
+    id: 'p-new',
+    layout: { x: 0, y: 0, w: 6, h: 4 },
+    config: {
+      type: 'metrics',
+      title: 'New',
+      source: 'metrics',
+      timeRange: '24h',
+      query: { projectIds: null, queries: [], formulas: [], interval: 'auto', compareTo: 'none', display: 'lines' },
+    },
+  } as any;
+
+  it('Cancel with unsaved panels asks first and keeps editing when declined', async () => {
+    const store = await editing();
+    store.addPanel(panel);
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    (await screen.findByRole('button', { name: 'Cancel' })).click();
+    expect(ask).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    ask.mockReturnValue(true);
+    screen.getByRole('button', { name: 'Cancel' }).click();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    ask.mockRestore();
+  });
+
+  it('Cancel without changes does not ask', async () => {
+    await editing();
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    (await screen.findByRole('button', { name: 'Cancel' })).click();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+    expect(ask).not.toHaveBeenCalled();
+    ask.mockRestore();
+  });
+});

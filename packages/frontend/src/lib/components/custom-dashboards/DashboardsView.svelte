@@ -27,6 +27,7 @@
     dashboardVariables,
     variableValuesMap,
   } from '$lib/stores/custom-dashboards';
+  import { guardUnsavedChanges, confirmDiscard } from '$lib/utils/unsaved-changes';
   import { customDashboardsAPI } from '$lib/api/custom-dashboards';
   import type { DashboardTemplateSummary } from '$lib/api/custom-dashboards';
   import DashboardContainer from './DashboardContainer.svelte';
@@ -422,7 +423,18 @@
     customDashboardsStore.enterEditMode();
   }
 
+  // Unsaved edits: panels or variables of the draft that differ from the saved dashboard.
+  const hasUnsavedEdits = $derived(
+    $editMode &&
+      $activeDashboard !== null &&
+      $pendingPanels !== null &&
+      (JSON.stringify($pendingPanels) !== JSON.stringify($activeDashboard.panels) ||
+        JSON.stringify($dashboardVariables) !== JSON.stringify($activeDashboard.variables ?? []))
+  );
+  guardUnsavedChanges(() => hasUnsavedEdits);
+
   function cancelEdit() {
+    if (!confirmDiscard(hasUnsavedEdits)) return;
     customDashboardsStore.cancelEdit();
   }
 
