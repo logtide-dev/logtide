@@ -90,7 +90,6 @@ export function spanAlertAnalyzeQuery(
 ): string {
   const params = new URLSearchParams();
   const f = config.filters;
-  params.set('tab', 'analyze');
   params.set('project', projectId);
   params.set('from', range.from.toISOString());
   params.set('to', range.to.toISOString());

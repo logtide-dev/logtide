@@ -1125,8 +1125,8 @@ describe('Alert Notification Job', () => {
         });
 
         describe('span alert rules (1.9)', () => {
-            const ANALYZE = 'tab=analyze&project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&measure=p95&viz=table';
-            const LINK = `https://app.logtide.dev/dashboard/traces?${ANALYZE}`;
+            const ANALYZE = 'project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&measure=p95&viz=table';
+            const LINK = `https://app.logtide.dev/dashboard/traces/analyze?${ANALYZE}`;
             const span = {
                 query_id: 'p95Ms',
                 source: 'p95 duration',
@@ -1187,7 +1187,7 @@ describe('Alert Notification Job', () => {
                 });
 
                 const [inApp] = await notificationsOf(user.id);
-                expect(inApp.metadata).toMatchObject({ link: `/dashboard/traces?${ANALYZE}` });
+                expect(inApp.metadata).toMatchObject({ link: `/dashboard/traces/analyze?${ANALYZE}` });
             });
 
             it.each([

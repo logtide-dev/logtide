@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Ingestion page for instance admins**: `/dashboard/admin/ingestion` shows what the whole instance receives in the last hour, 24 hours, 7 or 30 days: logs, spans and metric datapoints with their rate and size, the change from the previous period, the volume over time, the top organizations and projects with the time of their last data, and the problems met (rejected or sampled out records, timestamps out of range, revoked keys) with the projects they come from.
+
+### Changed
+
+- **Admin overview counts spans and metrics too**: the Ingestion card and the top organizations and projects looked at logs only. They now show the data received in the last 24 hours across logs, spans and metrics.
+- **Operations, Service map and Analyze are pages of their own**: they live at `/dashboard/traces/operations`, `/dashboard/traces/service-map` and `/dashboard/traces/analyze` instead of `/dashboard/traces?tab=...`. Going from one to another keeps the filters and the range, the browser's Back returns to the previous view, "Back to traces" returns to the view you came from, and old links (bookmarks, sent alerts) go to the new page.
+
+### Fixed
+
+- **Platform activity in the admin overview missing spans and metrics** (ClickHouse and MongoDB): spans were read from one project only and metrics were always zero.
+- **Refresh icons turning off centre**: on the buttons with a label (admin pages, Errors, Security) the icon swung around a point beside it while loading. It now turns on its own centre everywhere.
+
 
 ## [1.9.1] - 2026-12-18
 

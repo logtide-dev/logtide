@@ -148,7 +148,9 @@
   function navigate(url: URL) {
     const next = pendingRange ? writeScopeToUrl(url, { range: pendingRange }) : url;
     pendingRange = null;
-    lastNavigation = Promise.resolve(goto(next, { replaceState: true, keepFocus: true, noScroll: true }));
+    // A filter replaces the entry of its page, another view is a page to go back from.
+    const samePage = next.pathname === page.url.pathname;
+    lastNavigation = Promise.resolve(goto(next, { replaceState: samePage, keepFocus: samePage, noScroll: samePage }));
   }
 
   function setRange(range: TimeRangeValue) {
@@ -898,7 +900,7 @@
   // ─── Actions ───────────────────────────────────────────────────────────
   function openTrace(traceId: string) {
     if (!projectId) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(traceDetailUrl(traceId, projectId));
   }
 
@@ -908,7 +910,7 @@
    */
   function onTableOpen(traceId: string) {
     if ($isMobile) {
-      rememberTraceListState(page.url.search);
+      rememberTraceListState(page.url);
       return;
     }
     openTrace(traceId);
@@ -916,7 +918,7 @@
 
   function jumpToTrace(traceId: string) {
     if (!projectId) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(traceDetailUrl(traceId, projectId));
   }
 
@@ -951,7 +953,7 @@
 
   function compareSelected() {
     if (!projectId || !canCompare) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(compareUrl(selectedOrder[0], selectedOrder[1], projectId));
   }
 
@@ -1174,7 +1176,7 @@
     if ($isMobile) {
       // The phone has no sheet: the full page opens on the span.
       if (!projectId) return;
-      rememberTraceListState(page.url.search);
+      rememberTraceListState(page.url);
       goto(traceDetailUrl(traceId, projectId, spanId));
       return;
     }

@@ -164,14 +164,13 @@ describe('TraceView', () => {
   });
 
   it('Back to traces uses the remembered list state', async () => {
-    sessionStorage.setItem('logtide_traces_list_state', '?project=p1&service=api');
     const mod = await import('$lib/utils/trace-filters');
-    mod.rememberTraceListState('?project=p1&service=api');
+    mod.rememberTraceListState(new URL('http://localhost/dashboard/traces/analyze?project=p1&service=api'));
     mockTrace('t1', 'checkout');
     render(TraceView, { traceId: 't1', projectId: 'p1' });
     await screen.findAllByText('checkout');
     const crumb = screen.getByRole('link', { name: 'Traces' });
-    expect(crumb.getAttribute('href')).toBe('/dashboard/traces?project=p1&service=api');
+    expect(crumb.getAttribute('href')).toBe('/dashboard/traces/analyze?project=p1&service=api');
   });
 
   it('back button goes to the list of the project when no list state is remembered', async () => {

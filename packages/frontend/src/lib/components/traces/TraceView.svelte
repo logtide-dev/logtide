@@ -29,7 +29,7 @@
   import { createTraceViewState, type TraceViewMode } from './trace-view-state.svelte';
   import { createSpanRanks } from './span-rank.svelte';
   import { createLatest } from '$lib/utils/latest';
-  import { readTraceListState } from '$lib/utils/trace-filters';
+  import { readTraceListParams, traceListHref } from '$lib/utils/trace-filters';
   import { traceDetailUrl, traceLogsUrl } from '$lib/utils/trace-links';
   import { isMobile } from '$lib/stores/media-query';
   import { shortcutsStore, type ShortcutCategory } from '$lib/stores/shortcuts';
@@ -399,11 +399,7 @@
     viewState ? (viewState.spans.find((s) => s.span_id === viewState.selectedSpanId) ?? null) : null,
   );
 
-  const listHref = $derived.by(() => {
-    const remembered = readTraceListState();
-    if (remembered) return `/dashboard/traces${remembered.startsWith('?') ? remembered : `?${remembered}`}`;
-    return `/dashboard/traces?project=${encodeURIComponent(projectId)}`;
-  });
+  const listHref = $derived(traceListHref(projectId));
 
   const shortId = $derived(traceId.length > 8 ? traceId.slice(0, 8) : traceId);
 
@@ -417,7 +413,7 @@
       onFilterTraces?.(path, value, negate);
       return;
     }
-    const remembered = new URLSearchParams(readTraceListState() ?? '');
+    const remembered = readTraceListParams();
     const params = new URLSearchParams();
     params.set('project', projectId);
     for (const key of ['range', 'from', 'to']) {

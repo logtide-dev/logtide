@@ -44,14 +44,14 @@ describe('spanAlertAnalyzeQuery', () => {
       range
     );
     expect(query).toBe(
-      'tab=analyze&project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&service=api&operation=GET+%2Fusers&kind=SERVER&spanStatus=ERROR&attr=http.status_code%3A500&minDuration=100&gb=operation&measure=p95&viz=table'
+      'project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&service=api&operation=GET+%2Fusers&kind=SERVER&spanStatus=ERROR&attr=http.status_code%3A500&minDuration=100&gb=operation&measure=p95&viz=table'
     );
   });
 
   it('SL02 throughput writes measure=count and unset filters are omitted', () => {
     const query = spanAlertAnalyzeQuery(config({ measure: 'throughput' }), 'p1', range);
     expect(query).toBe(
-      'tab=analyze&project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&measure=count&viz=table'
+      'project=p1&from=2026-12-16T10%3A01%3A00.000Z&to=2026-12-16T10%3A06%3A00.000Z&measure=count&viz=table'
     );
   });
 
@@ -113,7 +113,7 @@ describe('webhook schemas with span rules', () => {
       groups_capped: false,
       window_from: '2026-12-16T10:01:00.000Z',
       window_to: '2026-12-16T10:06:00.000Z',
-      analyze_query: 'tab=analyze&project=p1',
+      analyze_query: 'project=p1',
     },
   };
 

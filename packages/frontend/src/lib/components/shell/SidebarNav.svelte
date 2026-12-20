@@ -9,7 +9,7 @@
     type NavItem,
   } from '$lib/nav/nav-items';
   import { navIcon } from '$lib/nav/nav-icons';
-  import { parseTraceFilters, traceViewUrl } from '$lib/utils/trace-filters';
+  import { traceViewOfPath, traceViewUrl } from '$lib/utils/trace-filters';
   import FeatureBadge from '$lib/components/FeatureBadge.svelte';
   import { Separator } from '$lib/components/ui/separator';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -30,13 +30,12 @@
   const linkIdle = 'text-muted-foreground hover:bg-accent/50 hover:text-accent-foreground';
   const linkActive = 'bg-nav-active text-nav-active-foreground';
 
-  // Inside the traces page its views are one page: the link keeps the filters and the range.
+  // Between the views of the trace explorer the link keeps the filters and the range.
   function childHref(item: NavItem): string {
-    if (pathname !== '/dashboard/traces' || !item.id.startsWith('traces-')) return item.href;
-    // Conversations has a page of its own: only the views of this page take its filters.
-    const itemUrl = new URL(item.href, 'http://local');
-    if (itemUrl.pathname !== '/dashboard/traces') return item.href;
-    const target = parseTraceFilters(itemUrl).tab;
+    if (!traceViewOfPath(pathname)) return item.href;
+    // Conversations is not a view of the explorer and takes none of its filters.
+    const target = traceViewOfPath(item.href);
+    if (!target) return item.href;
     const url = traceViewUrl(new URL(pathname + search, 'http://local'), target);
     return url.pathname + url.search;
   }
