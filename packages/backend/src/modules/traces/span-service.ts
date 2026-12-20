@@ -85,6 +85,7 @@ function toListItem(s: Awaited<ReturnType<typeof reservoir.querySpans>>['spans']
   return {
     span_id: s.spanId,
     trace_id: s.traceId,
+    project_id: s.projectId,
     parent_span_id: s.parentSpanId ?? null,
     service_name: s.serviceName,
     operation_name: s.operationName,

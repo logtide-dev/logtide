@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { build } from '../../../server.js';
-import { createTestContext, createTestTrace, createTestSpan } from '../../helpers/index.js';
+import { createTestContext, createTestTrace, createTestSpan, createTestProject, createTestLog } from '../../helpers/index.js';
 import { db } from '../../../database/index.js';
 import { tracesService } from '../../../modules/traces/service.js';
 import crypto from 'crypto';
@@ -521,6 +521,116 @@ describe('Traces Routes', () => {
       expect(byName.bare.scope_name).toBeNull();
       expect(byName.bare.scope_version).toBeNull();
       expect(response.body.total).toBe(2);
+    });
+
+    it('returns sub-millisecond durations with their fraction', async () => {
+      const traceId = 'd5'.repeat(16);
+      const start = BigInt(Date.now()) * 1000000n;
+      await request(app.server)
+        .post('/v1/otlp/traces')
+        .set('x-api-key', apiKey)
+        .set('Content-Type', 'application/json')
+        .send({
+          resourceSpans: [{
+            resource: { attributes: [{ key: 'service.name', value: { stringValue: 'db-svc' } }] },
+            scopeSpans: [{
+              spans: [
+                { traceId, spanId: '3'.repeat(16), name: 'fast query', startTimeUnixNano: String(start), endTimeUnixNano: String(start + 412_000n) },
+                { traceId, spanId: '4'.repeat(16), name: 'slow query', startTimeUnixNano: String(start + 1000n), endTimeUnixNano: String(start + 1000n + 7_250_000n) },
+              ],
+            }],
+          }],
+        })
+        .expect(200);
+
+      const response = await request(app.server)
+        .get(`/api/v1/traces/${traceId}/spans`)
+        .set('x-api-key', apiKey)
+        .expect(200);
+
+      const byName = Object.fromEntries(response.body.spans.map((s: any) => [s.operation_name, s.duration_ms]));
+      expect(byName).toEqual({ 'fast query': 0.412, 'slow query': 7.25 });
+    });
+
+    describe('a trace across projects', () => {
+      async function seedDistributedTrace() {
+        const api = await createTestProject({ name: 'Prod - API', organizationId: context.organization.id, userId: context.user.id });
+        const foreign = await createTestContext();
+        const traceId = crypto.randomBytes(16).toString('hex');
+        const t0 = new Date(Date.now() - 60_000);
+        await createTestSpan({ projectId: context.project.id, organizationId: context.organization.id, traceId, spanId: 'aa00000000000001', serviceName: 'web', operationName: 'GET /checkout', kind: 'CLIENT', startTime: t0, durationMs: 300 });
+        await createTestSpan({ projectId: api.id, organizationId: context.organization.id, traceId, spanId: 'bb00000000000001', parentSpanId: 'aa00000000000001', serviceName: 'api', operationName: 'POST /orders', kind: 'SERVER', startTime: new Date(t0.getTime() + 20), durationMs: 200 });
+        await createTestSpan({ projectId: foreign.project.id, organizationId: foreign.organization.id, traceId, spanId: 'cc00000000000001', serviceName: 'crawler', startTime: new Date(t0.getTime() + 30) });
+        await createTestTrace({ projectId: context.project.id, organizationId: context.organization.id, traceId, serviceName: 'web', rootServiceName: 'web', rootOperationName: 'GET /checkout', startTime: t0, durationMs: 300, spanCount: 1 });
+        await createTestTrace({ projectId: api.id, organizationId: context.organization.id, traceId, serviceName: 'api', startTime: new Date(t0.getTime() + 20), durationMs: 200, spanCount: 1, error: true });
+        await createTestTrace({ projectId: foreign.project.id, organizationId: foreign.organization.id, traceId, serviceName: 'crawler', startTime: new Date(t0.getTime() + 30), spanCount: 1 });
+        return { api, traceId };
+      }
+
+      it('a session user reads the spans of every project of the organization, each labeled', async () => {
+        const { api, traceId } = await seedDistributedTrace();
+        const session = await createSession(context.user.id);
+
+        const response = await request(app.server)
+          .get(`/api/v1/traces/${traceId}/spans`)
+          .query({ projectId: api.id })
+          .set('Authorization', `Bearer ${session.token}`)
+          .expect(200);
+
+        expect(response.body.spans.map((s: any) => [s.span_id, s.project_id, s.project_name])).toEqual([
+          ['aa00000000000001', context.project.id, context.project.name],
+          ['bb00000000000001', api.id, 'Prod - API'],
+        ]);
+        expect(response.body.total).toBe(2);
+      });
+
+      it('the trace summary merges the projects of the organization', async () => {
+        const { api, traceId } = await seedDistributedTrace();
+        const session = await createSession(context.user.id);
+
+        const response = await request(app.server)
+          .get(`/api/v1/traces/${traceId}`)
+          .query({ projectId: api.id })
+          .set('Authorization', `Bearer ${session.token}`)
+          .expect(200);
+
+        expect(response.body).toMatchObject({
+          trace_id: traceId,
+          project_id: context.project.id,
+          root_service_name: 'web',
+          root_operation_name: 'GET /checkout',
+          span_count: 2,
+          error: true,
+        });
+      });
+
+      it('an API key stays on its project', async () => {
+        const { traceId } = await seedDistributedTrace();
+
+        const response = await request(app.server)
+          .get(`/api/v1/traces/${traceId}/spans`)
+          .set('x-api-key', apiKey)
+          .expect(200);
+
+        expect(response.body.spans.map((s: any) => s.span_id)).toEqual(['aa00000000000001']);
+      });
+
+      it('the logs of the trace come from every project of the organization', async () => {
+        const { api, traceId } = await seedDistributedTrace();
+        const foreign = await createTestContext();
+        await createTestLog({ projectId: context.project.id, trace_id: traceId, message: 'web log' });
+        await createTestLog({ projectId: api.id, trace_id: traceId, message: 'api log' });
+        await createTestLog({ projectId: foreign.project.id, trace_id: traceId, message: 'foreign log' });
+        const session = await createSession(context.user.id);
+
+        const response = await request(app.server)
+          .get(`/api/v1/logs/trace/${traceId}`)
+          .query({ projectId: context.project.id })
+          .set('Authorization', `Bearer ${session.token}`)
+          .expect(200);
+
+        expect(response.body.logs.map((l: any) => l.message).sort()).toEqual(['api log', 'web log']);
+      });
     });
   });
 

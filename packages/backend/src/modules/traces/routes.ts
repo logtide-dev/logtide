@@ -5,6 +5,7 @@ import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { sendQueryError } from './query-errors.js';
 import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
+import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
@@ -632,7 +633,10 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const trace = await tracesService.getTrace(traceId, projectId);
+      // projectId is the entry point: the trace is read from every project of
+      // its organization the user can read (an API key stays on its project).
+      const projects = await resolveTraceLookupProjects(projectId, request.user?.id);
+      const trace = await tracesService.getTrace(traceId, projects.map((p) => p.id));
 
       if (!trace) {
         return reply.code(404).send({
@@ -687,13 +691,22 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      // Same lookup as GET /traces/:traceId: every readable project of the organization.
+      const projects = await resolveTraceLookupProjects(projectId, request.user?.id);
+      const projectIds = projects.map((p) => p.id);
+      const names = new Map(projects.map((p) => [p.id, p.name]));
       const [spans, trace] = await Promise.all([
-        tracesService.getTraceSpans(traceId, projectId, { limit }),
-        tracesService.getTrace(traceId, projectId),
+        tracesService.getTraceSpans(traceId, projectIds, { limit }),
+        tracesService.getTrace(traceId, projectIds),
       ]);
 
       // total = spans in the whole trace (summary), so a capped response can say so.
-      return { spans, total: trace?.span_count ?? spans.length };
+      // Below the cap every span is here: the summary also counts repeated span
+      // ids, which the lookup returns once.
+      return {
+        spans: spans.map((s) => ({ ...s, project_name: names.get(s.project_id) ?? '' })),
+        total: spans.length < limit ? spans.length : Math.max(trace?.span_count ?? 0, spans.length),
+      };
     },
   });
 

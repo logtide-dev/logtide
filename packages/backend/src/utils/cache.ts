@@ -284,7 +284,8 @@ export const CacheManager = {
   async invalidateProjectQueries(projectId: string): Promise<void> {
     await this.deletePattern(`${CACHE_PREFIX.QUERY}:*${projectId}*`);
     await this.deletePattern(`${CACHE_PREFIX.STATS}:${projectId}:*`);
-    await this.deletePattern(`${CACHE_PREFIX.TRACE}:${projectId}:*`);
+    // A trace lookup over several projects keys on their comma-joined ids.
+    await this.deletePattern(`${CACHE_PREFIX.TRACE}:*${projectId}*`);
   },
 
   /**

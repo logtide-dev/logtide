@@ -401,9 +401,10 @@ export class QueryService {
    * Get logs by trace ID
    * Cached for longer since trace data is immutable
    */
-  async getLogsByTraceId(projectId: string, traceId: string) {
+  async getLogsByTraceId(projectId: string | string[], traceId: string) {
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
     // Try cache first
-    const cacheKey = CacheManager.traceKey(projectId, traceId);
+    const cacheKey = CacheManager.traceKey([...projectIds].sort().join(','), traceId);
     const cached = await CacheManager.get<any[]>(cacheKey);
 
     if (cached) {
@@ -415,7 +416,7 @@ export class QueryService {
 
     // Query through reservoir (works with any engine)
     const queryResult = await reservoir.query({
-      projectId,
+      projectId: projectIds.length === 1 ? projectIds[0] : projectIds,
       traceId,
       from: new Date(0), // All time - trace correlation needs all logs
       to: new Date(),
