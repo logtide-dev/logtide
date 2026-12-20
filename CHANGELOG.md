@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Log count and volume chart too low for a moment** (TimescaleDB): a read during the refresh that runs every minute could miss the logs being refreshed, for example 32 instead of 348. They are now always counted.
 - **LogTide did not start on ClickHouse 25.8**: the startup check did not recognise the new wording of a missing table. The bundled version stays 24.1; on 25.8 some trace and span reads do not use their fast path yet.
 
+### Security
+
+- **Dependency updates**: protobufjs 7.6.6 (malformed protobuf input, used when decoding OTLP), Vite 6.4.6 (its development server, not used by the production images) and semver 7.8.6.
+
 
 ## [1.9.1] - 2026-12-18
 
