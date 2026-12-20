@@ -2313,6 +2313,7 @@ export class AdminService {
             ).catch(() => ({ rows: [] as Array<{ bucket: string; count: number }> }));
         } else {
             // ClickHouse / MongoDB: span totals of every project from the reservoir
+            // tenant-scope-ok: intentional cross-org admin: span totals of every live project for the platform activity chart
             const projects = await db.selectFrom('projects').select('id').where('deleted_at', 'is', null).execute();
             const rows = projects.length === 0 ? [] : await reservoir
                 .getSpanTimeseries({ projectIds: projects.map(p => p.id), from: since, to: now, bucket: 'hour' })

@@ -129,6 +129,7 @@ export async function getIngestionStats(range: IngestionRange, now: Date = new D
     totals(new Date(now.getTime() - HOUR * 1000), now),
     Promise.all([
       db.selectFrom('organizations').select(['id', 'name']).execute(),
+      // tenant-scope-ok: intentional cross-org admin: names of every project for the instance ingestion page
       db.selectFrom('projects').select(['id', 'name']).execute(),
     ]),
   ]);
