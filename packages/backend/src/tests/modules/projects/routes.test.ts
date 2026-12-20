@@ -282,7 +282,7 @@ describe('Projects Routes', () => {
             expect(body.project.name).toBe('Updated Project Name');
         });
 
-        it('forbids members from changing the status page access settings but not the name', async () => {
+        it('forbids members from changing the project', async () => {
             const member = await createTestUser({ email: 'sp-member@example.com' });
             await db
                 .insertInto('organization_members')
@@ -300,7 +300,7 @@ describe('Projects Routes', () => {
             expect((await put({ statusPageVisibility: 'public' })).statusCode).toBe(403);
             expect((await put({ statusPagePassword: 'hunter2hunter2' })).statusCode).toBe(403);
             expect((await put({ slug: 'member-slug' })).statusCode).toBe(403);
-            expect((await put({ name: 'Renamed by member' })).statusCode).toBe(200);
+            expect((await put({ name: 'Renamed by member' })).statusCode).toBe(403);
 
             const row = await db
                 .selectFrom('projects')
@@ -308,7 +308,52 @@ describe('Projects Routes', () => {
                 .where('id', '=', testProject.id)
                 .executeTakeFirstOrThrow();
             expect(row.status_page_visibility).not.toBe('public');
-            expect(row.name).toBe('Renamed by member');
+            expect(row.name).not.toBe('Renamed by member');
+        });
+
+        it('lets an admin change the project', async () => {
+            const admin = await createTestUser({ email: 'sp-admin@example.com' });
+            await db
+                .insertInto('organization_members')
+                .values({ user_id: admin.id, organization_id: testOrganization.id, role: 'admin' })
+                .execute();
+            const { token } = await createTestSession(admin.id);
+            const response = await app.inject({
+                method: 'PUT',
+                url: `/api/v1/projects/${testProject.id}`,
+                headers: { Authorization: `Bearer ${token}` },
+                payload: { name: 'Renamed by admin' },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(JSON.parse(response.payload).project.name).toBe('Renamed by admin');
+        });
+
+        it('forbids members from deleting or restoring the project, admins can', async () => {
+            const member = await createTestUser({ email: 'del-member@example.com' });
+            const admin = await createTestUser({ email: 'del-admin@example.com' });
+            await db
+                .insertInto('organization_members')
+                .values([
+                    { user_id: member.id, organization_id: testOrganization.id, role: 'member' },
+                    { user_id: admin.id, organization_id: testOrganization.id, role: 'admin' },
+                ])
+                .execute();
+            const memberToken = (await createTestSession(member.id)).token;
+            const adminToken = (await createTestSession(admin.id)).token;
+            const call = (method: 'DELETE' | 'POST', url: string, token: string) =>
+                app.inject({ method, url, headers: { Authorization: `Bearer ${token}` } });
+
+            expect((await call('DELETE', `/api/v1/projects/${testProject.id}`, memberToken)).statusCode).toBe(403);
+            const stillActive = await db
+                .selectFrom('projects')
+                .select('deleted_at')
+                .where('id', '=', testProject.id)
+                .executeTakeFirstOrThrow();
+            expect(stillActive.deleted_at).toBeNull();
+
+            expect((await call('DELETE', `/api/v1/projects/${testProject.id}`, adminToken)).statusCode).toBe(204);
+            expect((await call('POST', `/api/v1/projects/${testProject.id}/restore`, memberToken)).statusCode).toBe(403);
+            expect((await call('POST', `/api/v1/projects/${testProject.id}/restore`, adminToken)).statusCode).toBe(200);
         });
 
         it('should return 404 for non-existent project', async () => {

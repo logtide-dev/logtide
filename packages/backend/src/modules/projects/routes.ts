@@ -12,6 +12,7 @@ import { CacheManager, CACHE_TTL } from '../../utils/cache.js';
 import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
 import { db } from '../../database/connection.js';
+import { OrganizationsService } from '../organizations/service.js';
 import {
   getOrganizationProjectStats,
   getOrganizationHealthSummary,
@@ -25,6 +26,8 @@ import {
   PROJECT_HEALTH_SILENT_MAX_MINUTES,
   PROJECT_HEALTH_SILENT_MIN_MINUTES,
 } from '@logtide/shared';
+
+const organizationsService = new OrganizationsService();
 
 const createProjectSchema = z.object({
   organizationId: z.string().guid('Invalid organization ID'),
@@ -413,6 +416,11 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       if (!project) {
         return reply.status(404).send({ error: 'Project not found' });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({
+          error: 'Only organization owners and admins can restore projects',
+        });
+      }
       if (!project.deletedAt) {
         return reply.status(409).send({ error: 'Project is not deleted' });
       }
@@ -561,29 +569,13 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       const { id } = projectIdSchema.parse(request.params);
       const body = updateProjectSchema.parse(request.body);
 
-      // The status page access settings (visibility, password, public slug) are
-      // admin-only; plain members can still edit the project name and description.
-      const touchesStatusPage =
-        body.statusPageVisibility !== undefined ||
-        body.statusPagePassword !== undefined ||
-        body.slug !== undefined;
-      const existing = touchesStatusPage
-        ? await projectsService.getProjectById(id, request.user.id)
-        : null;
-      if (touchesStatusPage) {
-        if (existing) {
-          const member = await db
-            .selectFrom('organization_members')
-            .select('role')
-            .where('user_id', '=', request.user.id)
-            .where('organization_id', '=', existing.organizationId)
-            .executeTakeFirst();
-          if (member?.role !== 'owner' && member?.role !== 'admin') {
-            return reply.status(403).send({
-              error: 'Admin or owner role required to change the status page access settings',
-            });
-          }
-        }
+      // Changing a project (name, description, slug, status page access) is
+      // reserved to owners and admins.
+      const existing = await projectsService.getProjectById(id, request.user.id);
+      if (existing && !(await organizationsService.isOwnerOrAdmin(existing.organizationId, request.user.id))) {
+        return reply.status(403).send({
+          error: 'Only organization owners and admins can change projects',
+        });
       }
 
       // Turning a status page on (stored value 'disabled' to anything else)
@@ -668,6 +660,11 @@ export async function projectsRoutes(fastify: FastifyInstance) {
       if (!project) {
         return reply.status(404).send({
           error: 'Project not found',
+        });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({
+          error: 'Only organization owners and admins can delete projects',
         });
       }
       if (project.deletedAt) {

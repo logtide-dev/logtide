@@ -11,6 +11,10 @@ import { emailVerificationService } from '../users/email-verification.js';
 import { termsAcceptanceService } from '../users/terms.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
+import { OrganizationsService } from '../organizations/service.js';
+
+const organizationsService = new OrganizationsService();
+const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage API keys';
 
 const createApiKeySchema = z.object({
   name: z.string().min(1, 'Name is required').max(100, 'Name too long'),
@@ -91,6 +95,9 @@ export async function apiKeysRoutes(fastify: FastifyInstance) {
           error: 'Project not found or access denied',
         });
       }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
 
       const result = await withLimitLock(project.organizationId, 'apikeys.max', async () => {
         await context.runAsSystem('apikeys:create-limit-check', async () => {
@@ -148,6 +155,9 @@ export async function apiKeysRoutes(fastify: FastifyInstance) {
         return reply.status(404).send({
           error: 'Project not found or access denied',
         });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
       const deleted = await apiKeysService.deleteApiKey(id, projectId);
