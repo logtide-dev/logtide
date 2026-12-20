@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const { getAuthConfig, getProviders, login, loginWithLdap, discoveryFactory } = vi.hoisted(() => ({
+const { getAuthConfig, getProviders, login, loginWithLdap, discoveryFactory, getOidcAuthorizationUrl } = vi.hoisted(() => ({
+  getOidcAuthorizationUrl: vi.fn(),
   getAuthConfig: vi.fn(),
   getProviders: vi.fn(),
   login: vi.fn(),
@@ -10,7 +11,7 @@ const { getAuthConfig, getProviders, login, loginWithLdap, discoveryFactory } = 
 }));
 
 vi.mock('$lib/api/auth', () => ({
-  authAPI: { getAuthConfig, getProviders, login, loginWithLdap },
+  authAPI: { getAuthConfig, getProviders, login, loginWithLdap, getOidcAuthorizationUrl },
 }));
 
 vi.mock('$lib/extensions/registry', async (importActual) => {
@@ -64,6 +65,19 @@ describe('/login page', () => {
     render(LoginPage);
     const link = await screen.findByRole('link', { name: 'Forgot password?' });
     expect(link.getAttribute('href')).toBe('/forgot-password');
+  });
+
+  it('keeps the invitation redirect across the OIDC round trip', async () => {
+    sessionStorage.clear();
+    vi.stubGlobal('location', { ...window.location, href: 'http://localhost/login' });
+    page.url = new URL('http://localhost/login?redirect=%2Finvite%2Ftok-1');
+    getProviders.mockResolvedValue({ providers: [LOCAL, OIDC] });
+    getOidcAuthorizationUrl.mockResolvedValue({ url: 'https://idp.example.com/authorize' });
+    render(LoginPage);
+    await fireEvent.click(await screen.findByRole('button', { name: /Acme SSO/ }));
+    await waitFor(() => expect(getOidcAuthorizationUrl).toHaveBeenCalledWith('acme'));
+    await waitFor(() => expect(sessionStorage.getItem('logtide.postAuthRedirect')).toBe('/invite/tok-1'));
+    vi.unstubAllGlobals();
   });
 
   it('button is "Sign in" when email is the only provider', async () => {
