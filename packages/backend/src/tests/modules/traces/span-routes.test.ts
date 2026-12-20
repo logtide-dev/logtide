@@ -137,6 +137,24 @@ describe('Span routes', () => {
       await get('', win({ limit: 200, offset: 10000 })).expect(200);
     });
 
+    it('passes the duration comparisons to the reservoir and refuses spans', async () => {
+      const spy = vi.spyOn(reservoir, 'querySpans').mockResolvedValueOnce({ spans: [], total: 0 } as never);
+      await get('', win({ attr: 'duration:>200ms duration:<2 k:>1', minDurationMs: 5 })).expect(200);
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          minDurationMs: 5,
+          durationComparisons: [
+            { op: 'gt', value: 200 },
+            { op: 'lt', value: 2 },
+          ],
+          attributeFilters: [expect.objectContaining({ key: 'k', op: 'gt', value: '1' })],
+        })
+      );
+      const res = await get('', win({ attr: 'spans:>3' })).expect(400);
+      expect(res.body.position).toBe(0);
+      expect(res.body.error).toContain('spans');
+    });
+
     it('rejects free text in attr with a position', async () => {
       const res = await get('', win({ attr: 'free text' })).expect(400);
       expect(typeof res.body.position).toBe('number');

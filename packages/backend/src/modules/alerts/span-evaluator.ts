@@ -134,7 +134,7 @@ export function spanAlertQuery(
   config: SpanAlertConfig
 ): Omit<SpanAggregateParams, 'from' | 'to' | 'limit'> {
   const f = config.filters;
-  const attr = parseAttrFilters(f.attr);
+  const attr = parseAttrFilters(f.attr, 'span');
   if (!attr.ok) throw new RangeError(attr.error);
   const grouping = parseGroupByParams(config.groupBy);
   if (!grouping.ok) throw new RangeError(grouping.error);
@@ -148,6 +148,7 @@ export function spanAlertQuery(
     attributeFilters: attr.filters.length > 0 ? attr.filters : undefined,
     minDurationMs: f.minDurationMs,
     maxDurationMs: f.maxDurationMs,
+    durationComparisons: attr.durationComparisons,
     groupBy: grouping.dimensions,
     orderBy: ORDER_BY[config.measure],
     orderDirection: config.condition === 'below' ? 'asc' : 'desc',

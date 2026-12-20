@@ -37,7 +37,7 @@ export async function assertSavedSearchState(organizationId: string, state: Save
 
 /** A trace view's `attr` parses like the `attr` param of the trace list. */
 export function assertTraceViewState(state: TraceViewState): void {
-  const attr = parseAttrFilters(state.attr);
+  const attr = parseAttrFilters(state.attr, 'trace');
   if (!attr.ok) throw new SavedSearchStateError(attr.error, attr.position);
 }
 

@@ -76,6 +76,7 @@ function filterParams(scope: SpanScope) {
     attributeFilters: scope.attributeFilters,
     minDurationMs: scope.minDurationMs,
     maxDurationMs: scope.maxDurationMs,
+    durationComparisons: scope.durationComparisons,
     from: scope.from,
     to: scope.to,
   };

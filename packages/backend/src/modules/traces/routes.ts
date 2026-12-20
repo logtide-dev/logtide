@@ -106,6 +106,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           operation: scope.operation,
           operationExact: scope.operationExact,
           attributeFilters: scope.attributeFilters,
+          durationComparisons: scope.durationComparisons,
+          spanCountComparisons: scope.spanCountComparisons,
           sortBy,
           sortOrder,
           limit: limit || 50,
@@ -155,6 +157,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           operation: scope.operation,
           operationExact: scope.operationExact,
           attributeFilters: scope.attributeFilters,
+          durationComparisons: scope.durationComparisons,
+          spanCountComparisons: scope.spanCountComparisons,
           limit: Math.min(limit ?? TRACE_FACETS_DEFAULT_LIMIT, TRACE_FACETS_MAX_LIMIT),
         });
       } catch (err) {
@@ -198,6 +202,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           operation: scope.operation,
           operationExact: scope.operationExact,
           attributeFilters: scope.attributeFilters,
+          durationComparisons: scope.durationComparisons,
+          spanCountComparisons: scope.spanCountComparisons,
         });
       } catch (err) {
         if (sendQueryError(reply, err)) return;
@@ -247,6 +253,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
             operation: scope.operation,
             operationExact: scope.operationExact,
             attributeFilters: scope.attributeFilters,
+            durationComparisons: scope.durationComparisons,
+            spanCountComparisons: scope.spanCountComparisons,
             from: lastTimestamp,
             to: new Date(),
             limit: 100,

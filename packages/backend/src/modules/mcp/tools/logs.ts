@@ -49,7 +49,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         query: z
           .string()
           .optional()
-          .describe('LogTide query language expression, for example: error AND service:api. Omit to match every log.'),
+          .describe('LogTide query language expression, for example: error AND service:api. Numeric comparisons on metadata fields: http.status_code:>=500 (two clauses give a range, plain numbers only, no units). Omit to match every log.'),
         service: z.string().optional().describe('Only logs of this service name.'),
         level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
         traceId: z.string().max(128).optional().describe('Only logs carrying this trace id.'),
@@ -205,7 +205,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         projectId: projectIdArg,
         service: z.string().optional().describe('Only logs of this service name.'),
         level: z.array(z.enum(LEVELS)).optional().describe('Only these levels, for example ["error","critical"].'),
-        q: z.string().optional().describe('LogTide query language expression, for example: timeout AND service:api.'),
+        q: z.string().optional().describe('LogTide query language expression, for example: timeout AND service:api. Numeric comparisons on metadata fields: http.status_code:>=500 (plain numbers only, no units).'),
         timeoutSeconds: z.number().int().min(1).max(30).default(10).describe('How long to wait, 1 to 30 seconds. Default 10.'),
         limit: z.number().int().min(1).max(50).default(20).describe('Maximum logs returned, 1 to 50. Default 20.'),
       },

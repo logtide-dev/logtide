@@ -12,7 +12,7 @@ import type {
   TraceRecord as ReservoirTraceRecord,
   TraceFacets,
 } from '@logtide/reservoir';
-import type { MetadataFilter } from '@logtide/shared';
+import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +32,8 @@ export interface TraceListQuery {
   maxDurationMs?: number;
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  durationComparisons?: NumericComparison[];
+  spanCountComparisons?: NumericComparison[];
   sortBy?: 'start_time' | 'duration';
   sortOrder?: 'asc' | 'desc';
   limit?: number;
@@ -409,6 +411,8 @@ export class TracesService {
       operation: query.operation || undefined,
       attributeFilters:
         query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
+      durationComparisons: query.durationComparisons,
+      spanCountComparisons: query.spanCountComparisons,
     };
   }
 

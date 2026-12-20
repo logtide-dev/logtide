@@ -1440,6 +1440,35 @@ describe('Traces APM routes', () => {
       expect(res.body.position).toBe(0);
     });
 
+    it('passes duration and span count comparisons to the reservoir', async () => {
+      const spy = vi.spyOn(reservoir, 'queryTraces').mockResolvedValueOnce({ traces: [], total: 0 } as never);
+      await request(app.server)
+        .get('/api/v1/traces')
+        .query({ attr: 'duration:>=1.5s spans:>3 spans:<=20 http.status:>=500', minDurationMs: 10 })
+        .set('x-api-key', apiKey)
+        .expect(200);
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          minDurationMs: 10,
+          durationComparisons: [{ op: 'gte', value: 1500 }],
+          spanCountComparisons: [
+            { op: 'gt', value: 3 },
+            { op: 'lte', value: 20 },
+          ],
+          attributeFilters: [expect.objectContaining({ key: 'http.status', op: 'gte', value: '500' })],
+        })
+      );
+    });
+
+    it('refuses a unit outside duration with its position', async () => {
+      const res = await request(app.server)
+        .get('/api/v1/traces')
+        .query({ attr: 'http.status:>5ms' })
+        .set('x-api-key', apiKey)
+        .expect(400);
+      expect(res.body.position).toBe(14);
+    });
+
     it('returns 400 for sortBy=foo', async () => {
       await request(app.server)
         .get('/api/v1/traces')

@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { MetadataFilter } from '@logtide/shared';
+import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectsAccess } from '../auth/verify-project-access.js';
 import { parseAttrFilters } from './attr-filters.js';
@@ -32,6 +32,10 @@ export interface TraceListScope {
   operation?: string;
   operationExact?: string;
   attributeFilters?: MetadataFilter[];
+  /** `duration:>500ms` clauses of the attr param, on the trace duration. */
+  durationComparisons?: NumericComparison[];
+  /** `spans:>3` clauses of the attr param, on the span count of the trace. */
+  spanCountComparisons?: NumericComparison[];
 }
 
 type RawServices = string | string[] | undefined;
@@ -123,7 +127,7 @@ export async function parseListScope(
     attr?: string;
   };
 
-  const attrResult = parseAttrFilters(query.attr);
+  const attrResult = parseAttrFilters(query.attr, 'trace');
   if (!attrResult.ok) {
     reply.code(400).send({ error: attrResult.error, position: attrResult.position });
     return null;
@@ -145,5 +149,7 @@ export async function parseListScope(
     operation: query.operation || undefined,
     operationExact: query.operationExact || undefined,
     attributeFilters: attrResult.filters,
+    durationComparisons: attrResult.durationComparisons,
+    spanCountComparisons: attrResult.spanCountComparisons,
   };
 }
