@@ -316,8 +316,10 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const { checkConfig: rawCheckConfig, ...updateFields } = parse.data;
     const update: UpdateMonitorInput = updateFields;
 
-    // Masked header values (as returned by GET) keep the stored ones.
-    if (update.httpConfig?.headers) {
+    // Masked header values (as returned by GET) keep the stored ones, unless
+    // the target or body check changes. A target change with httpConfig left
+    // out is checked too: the stored secret headers would follow it.
+    if (update.httpConfig?.headers || update.target !== undefined) {
       const stored = await monitorService.getMonitor(id, organizationId);
       if (!stored) return reply.status(404).send({ error: 'Not found' });
       try {

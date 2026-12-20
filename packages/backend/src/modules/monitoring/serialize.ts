@@ -4,7 +4,7 @@
  * HTTP header values of a monitor can carry credentials (Authorization, API
  * keys, cookies). Members never see any header value; owners and admins see
  * plain headers but not the secret-looking ones. A masked value sent back on
- * update keeps the stored one. The checker reads monitors straight from the
+ * update keeps the stored one while the target and body check stay the same. The checker reads monitors straight from the
  * service and never goes through this module.
  */
 
@@ -34,30 +34,60 @@ export function serializeMonitors(monitors: Monitor[], opts: { isAdmin: boolean 
   return monitors.map((m) => serializeMonitor(m, opts));
 }
 
-function sameOrigin(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (!a || !b) return false;
+function sameTarget(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
   try {
-    return new URL(a).origin === new URL(b).origin;
+    return new URL(a).href === new URL(b).href;
   } catch {
-    return false;
+    return a.trim() === b.trim();
   }
 }
 
+function sameAssertion(a: HttpConfig['bodyAssertion'], b: HttpConfig['bodyAssertion']): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function hasSecretHeaders(headers: Record<string, string> | undefined): boolean {
+  if (!headers) return false;
+  return Object.entries(headers).some(([name, value]) => SECRET_HEADER_PATTERN.test(name) && !!value);
+}
+
+const RETYPE_MESSAGE = 'Retype the hidden header values when the target or the body check changes';
+
 /**
- * Replace masked header values of an incoming httpConfig with the stored ones.
- * A masked value with nothing stored under that name is dropped, so the
- * literal mask is never sent as a header. Stored secrets only follow the
- * origin they were saved for: when the target moves to another origin the
- * caller must retype them (MonitorHeaderSecretError).
+ * Resolve the header values of an update against the stored monitor.
+ *
+ * A masked value keeps the stored one, and a masked value with nothing stored
+ * under that name is dropped, so the literal mask is never sent as a header.
+ * Stored secrets only follow the exact target and body check they were saved
+ * with: when the target URL changes (host or path) or a new body check is set,
+ * the caller must retype them (MonitorHeaderSecretError). Otherwise an echoing
+ * endpoint plus a contains/regex check could reveal a secret bit by bit.
+ *
+ * `incoming === undefined` means the request leaves httpConfig as stored: a
+ * target change is then refused while secret-looking headers are stored.
  */
 export function mergeHeaderSecrets<T extends HttpConfig>(
   incoming: T | null | undefined,
   stored: { httpConfig: HttpConfig | null; target: string | null } | null,
   nextTarget: string | null | undefined,
 ): T | null | undefined {
+  const targetChanged = stored !== null && nextTarget !== undefined && !sameTarget(stored.target, nextTarget);
+
+  if (incoming === undefined) {
+    if (targetChanged && hasSecretHeaders(stored?.httpConfig?.headers)) {
+      throw new MonitorHeaderSecretError(RETYPE_MESSAGE);
+    }
+    return incoming;
+  }
   if (!incoming?.headers) return incoming;
+
+  const assertionChanged =
+    stored !== null &&
+    incoming.bodyAssertion !== undefined &&
+    !sameAssertion(incoming.bodyAssertion, stored.httpConfig?.bodyAssertion);
   const previous = stored?.httpConfig?.headers ?? {};
-  const restorable = stored !== null && sameOrigin(stored.target, nextTarget ?? stored.target);
+  const restorable = stored !== null && !targetChanged && !assertionChanged;
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(incoming.headers)) {
     if (value !== HEADER_MASK) {
@@ -66,9 +96,7 @@ export function mergeHeaderSecrets<T extends HttpConfig>(
     }
     const kept = previous[name];
     if (typeof kept !== 'string') continue;
-    if (!restorable) {
-      throw new MonitorHeaderSecretError('Retype the hidden header values when the target changes host');
-    }
+    if (!restorable) throw new MonitorHeaderSecretError(RETYPE_MESSAGE);
     headers[name] = kept;
   }
   return { ...incoming, headers };

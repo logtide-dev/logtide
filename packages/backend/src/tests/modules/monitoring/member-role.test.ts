@@ -167,6 +167,54 @@ describe('monitor header values', () => {
     expect(row.target).toBe('https://api.example.com/health');
   });
 
+  it('refuse a target change that leaves httpConfig out while secrets are stored', async () => {
+    const id = (await createHttpMonitor(admin.headers)).json().monitor.id as string;
+    const put = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${id}?${org()}`,
+      headers: admin.headers,
+      payload: { target: 'https://elsewhere.example.net/' },
+    });
+    expect(put.statusCode).toBe(400);
+    expect(put.json().error).toMatch(/Retype the hidden header values/);
+    const row = await db.selectFrom('monitors').select('target').where('id', '=', id).executeTakeFirstOrThrow();
+    expect(row.target).toBe('https://api.example.com/health');
+  });
+
+  it('refuse to keep a hidden value when the path or body check changes', async () => {
+    const id = (await createHttpMonitor(admin.headers)).json().monitor.id as string;
+    const shown = (await app.inject({ method: 'GET', url: `/api/v1/monitors/${id}?${org()}`, headers: admin.headers })).json().monitor;
+
+    const path = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${id}?${org()}`,
+      headers: admin.headers,
+      payload: { target: 'https://api.example.com/echo', httpConfig: shown.httpConfig },
+    });
+    expect(path.statusCode).toBe(400);
+
+    const check = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${id}?${org()}`,
+      headers: admin.headers,
+      payload: { httpConfig: { ...shown.httpConfig, bodyAssertion: { type: 'regex', pattern: '^Bearer z' } } },
+    });
+    expect(check.statusCode).toBe(400);
+    expect(await storedHeaders(id)).toEqual({ Authorization: SECRET, 'X-Env': 'prod' });
+  });
+
+  it('accept a path change when the hidden value is retyped', async () => {
+    const id = (await createHttpMonitor(admin.headers)).json().monitor.id as string;
+    const put = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${id}?${org()}`,
+      headers: admin.headers,
+      payload: { target: 'https://api.example.com/v2/health', httpConfig: { headers: { Authorization: 'Bearer retyped', 'X-Env': 'prod' } } },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(await storedHeaders(id)).toEqual({ Authorization: 'Bearer retyped', 'X-Env': 'prod' });
+  });
+
   it('never store the mask on create', async () => {
     const res = await app.inject({
       method: 'POST',
