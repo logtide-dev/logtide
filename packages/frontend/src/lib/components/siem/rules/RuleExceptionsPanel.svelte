@@ -18,9 +18,11 @@
     organizationId: string;
     ruleId: string;
     ruleTitle: string;
+    /** Owners and admins add and remove exceptions; members only read them. */
+    canManage?: boolean;
   }
 
-  let { organizationId, ruleId, ruleTitle }: Props = $props();
+  let { organizationId, ruleId, ruleTitle, canManage = true }: Props = $props();
 
   let exceptions = $state<SigmaException[]>([]);
   let loading = $state(false);
@@ -142,9 +144,11 @@
 {/snippet}
 
 {#snippet actionsCell(e: SigmaException)}
-  <Button variant="ghost" size="icon" aria-label="Delete exception" onclick={() => askDelete(e)}>
-    <Trash2 aria-hidden="true" />
-  </Button>
+  {#if canManage}
+    <Button variant="ghost" size="icon" aria-label="Delete exception" onclick={() => askDelete(e)}>
+      <Trash2 aria-hidden="true" />
+    </Button>
+  {/if}
 {/snippet}
 
 <div class="space-y-3">
@@ -152,10 +156,12 @@
     <p class="text-sm text-muted-foreground">
       Matches that fit an exception are skipped before any detection or notification is created.
     </p>
-    <Button {@attach shortcutKey(PAGE_KEYS.create, 'New exception')} variant="outline" onclick={() => (addOpen = true)}>
-      <Plus aria-hidden="true" />
-      Add exception
-    </Button>
+    {#if canManage}
+      <Button {@attach shortcutKey(PAGE_KEYS.create, 'New exception')} variant="outline" onclick={() => (addOpen = true)}>
+        <Plus aria-hidden="true" />
+        Add exception
+      </Button>
+    {/if}
   </div>
 
   {#if error}

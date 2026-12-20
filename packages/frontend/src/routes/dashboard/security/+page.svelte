@@ -306,6 +306,7 @@
 			bind:open={showPacks}
 			organizationId={$currentOrganization.id}
 			categories={['security']}
+			canManage={$currentOrganization.role === 'owner' || $currentOrganization.role === 'admin'}
 			onSuccess={retry}
 		/>
 	{/if}
