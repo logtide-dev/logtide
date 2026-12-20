@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The standard `POST /api/v1/ingest` body dropped the top-level `hostname`** that the SDKs send: it was stripped by validation, so only `metadata.hostname` reached storage. It is now stored as `metadata.hostname` (max 255 characters), and an explicit `metadata.hostname` still wins.
 - **An error page stayed on screen after leaving the page that failed**: once a page showed "This page failed to load", every page opened after it showed the same error until Retry or a reload. Opening another page now clears it.
 - **Deletes on compressed data could still leave rows behind on a tuned server** (TimescaleDB before 2.29.2): with `enable_seqscan` and `enable_indexscan` off in PostgreSQL, retention and purges sometimes missed the compressed rows. These statements now turn on the scans they need.
+- **Log count and volume chart too low for a moment** (TimescaleDB): a read during the refresh that runs every minute could miss the logs being refreshed, for example 32 instead of 348. They are now always counted.
 
 
 ## [1.9.1] - 2026-12-18
