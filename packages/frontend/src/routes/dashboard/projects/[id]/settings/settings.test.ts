@@ -225,28 +225,37 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
     expect(m.toastSuccess).toHaveBeenCalledWith('Project updated');
   });
 
-  it('asks before leaving with unsaved name changes, and not without them', async () => {
+  it('asks in a dialog before leaving with unsaved name changes, and not without them', async () => {
     await renderLoaded();
     const guard = m.beforeNavigate.mock.calls.at(-1)![0] as (nav: any) => void;
-    const nav = () => ({ cancel: vi.fn(), willUnload: false, from: { url: { pathname: '/dashboard/projects/p1/settings' } }, to: { url: { pathname: '/dashboard/logs' } } });
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const nav = () => ({
+      cancel: vi.fn(),
+      willUnload: false,
+      from: { url: new URL('http://localhost/dashboard/projects/p1/settings') },
+      to: { url: new URL('http://localhost/dashboard/logs?x=1') },
+    });
 
     const clean = nav();
     guard(clean);
-    expect(ask).not.toHaveBeenCalled();
     expect(clean.cancel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
 
     await fireEvent.input(screen.getByLabelText('Project name'), { target: { value: 'Checkout v2' } });
-    const declined = nav();
-    guard(declined);
-    expect(ask).toHaveBeenCalled();
-    expect(declined.cancel).toHaveBeenCalled();
+    const dirty = nav();
+    guard(dirty);
+    expect(dirty.cancel).toHaveBeenCalled();
+    let dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Discard unsaved changes?')).toBeInTheDocument();
 
-    ask.mockReturnValue(true);
-    const accepted = nav();
-    guard(accepted);
-    expect(accepted.cancel).not.toHaveBeenCalled();
-    ask.mockRestore();
+    // Dismissing stays on the page.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(m.goto).not.toHaveBeenCalled();
+
+    guard(nav());
+    dialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Leave and discard' }));
+    await waitFor(() => expect(m.goto).toHaveBeenCalledWith('/dashboard/logs?x=1'));
   });
 
   it('hides every change action from a member and keeps the data readable', async () => {

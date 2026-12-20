@@ -27,7 +27,8 @@
     dashboardVariables,
     variableValuesMap,
   } from '$lib/stores/custom-dashboards';
-  import { guardUnsavedChanges, confirmDiscard } from '$lib/utils/unsaved-changes';
+  import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
+  import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { customDashboardsAPI } from '$lib/api/custom-dashboards';
   import type { DashboardTemplateSummary } from '$lib/api/custom-dashboards';
   import DashboardContainer from './DashboardContainer.svelte';
@@ -431,10 +432,14 @@
       (JSON.stringify($pendingPanels) !== JSON.stringify($activeDashboard.panels) ||
         JSON.stringify($dashboardVariables) !== JSON.stringify($activeDashboard.variables ?? []))
   );
-  guardUnsavedChanges(() => hasUnsavedEdits);
+  let pendingDiscard = $state<(() => void) | null>(null);
+  guardUnsavedChanges(() => hasUnsavedEdits, (proceed) => (pendingDiscard = proceed));
 
   function cancelEdit() {
-    if (!confirmDiscard(hasUnsavedEdits)) return;
+    if (hasUnsavedEdits) {
+      pendingDiscard = () => customDashboardsStore.cancelEdit();
+      return;
+    }
     customDashboardsStore.cancelEdit();
   }
 
@@ -740,6 +745,7 @@
   onCreate={handleTemplateCreate}
   onOpenChange={(o) => (showTemplates = o)}
 />
+<UnsavedChangesDialog bind:pending={pendingDiscard} />
 <ConfirmDialog
   bind:open={showDelete}
   title="Delete dashboard"

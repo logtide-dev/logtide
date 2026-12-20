@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const { api } = vi.hoisted(() => ({
@@ -171,25 +171,30 @@ describe('DashboardsView unsaved edits', () => {
     },
   } as any;
 
-  it('Cancel with unsaved panels asks first and keeps editing when declined', async () => {
+  it('Cancel with unsaved panels asks in a dialog and keeps editing when dismissed', async () => {
     const store = await editing();
     store.addPanel(panel);
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
     (await screen.findByRole('button', { name: 'Cancel' })).click();
-    expect(ask).toHaveBeenCalled();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Discard unsaved changes?')).toBeInTheDocument();
+    within(dialog).getByRole('button', { name: 'Cancel' }).click();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
-    ask.mockReturnValue(true);
-    screen.getByRole('button', { name: 'Cancel' }).click();
+  });
+
+  it('Cancel with unsaved panels discards after confirming the dialog', async () => {
+    const store = await editing();
+    store.addPanel(panel);
+    (await screen.findByRole('button', { name: 'Cancel' })).click();
+    const dialog = await screen.findByRole('alertdialog');
+    within(dialog).getByRole('button', { name: 'Leave and discard' }).click();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
-    ask.mockRestore();
   });
 
   it('Cancel without changes does not ask', async () => {
     await editing();
-    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
     (await screen.findByRole('button', { name: 'Cancel' })).click();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
-    expect(ask).not.toHaveBeenCalled();
-    ask.mockRestore();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 });

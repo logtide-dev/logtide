@@ -1,7 +1,9 @@
 import { onMount } from 'svelte';
-import { beforeNavigate } from '$app/navigation';
+import { beforeNavigate, goto } from '$app/navigation';
 
-export const UNSAVED_CHANGES_MESSAGE = 'You have unsaved changes. Leave and discard them?';
+export const UNSAVED_CHANGES_TITLE = 'Discard unsaved changes?';
+export const UNSAVED_CHANGES_MESSAGE = 'You have unsaved changes. If you leave now they will be lost.';
+export const UNSAVED_CHANGES_CONFIRM_LABEL = 'Leave and discard';
 
 interface LeaveTarget {
   url: { pathname: string };
@@ -17,18 +19,27 @@ export function leavesPage(from: LeaveTarget | null | undefined, to: LeaveTarget
 }
 
 /**
- * Asks before the user leaves a page with unsaved changes: sidebar links and browser back through
- * SvelteKit's beforeNavigate, reload and tab close through beforeunload. Call during component init.
+ * Guards a page with unsaved changes. Sidebar links and browser back are cancelled and handed to `ask`,
+ * which opens the confirm dialog and keeps the callback; calling it completes the navigation. Reload and
+ * tab close go through the browser's own beforeunload prompt. Call during component init.
  */
-export function guardUnsavedChanges(isDirty: () => boolean, message: string = UNSAVED_CHANGES_MESSAGE): void {
+export function guardUnsavedChanges(isDirty: () => boolean, ask: (proceed: () => void) => void): void {
+  let bypass = false;
+
   beforeNavigate((nav) => {
-    if (!isDirty() || !leavesPage(nav.from, nav.to)) return;
-    // The browser shows its own prompt for a reload or a close; cancelling hands it over.
-    if (nav.willUnload) {
-      nav.cancel();
+    if (bypass) {
+      bypass = false;
       return;
     }
-    if (!window.confirm(message)) nav.cancel();
+    if (!isDirty() || !leavesPage(nav.from, nav.to)) return;
+    nav.cancel();
+    // The browser shows its own prompt for a reload or a close; cancelling hands it over.
+    if (nav.willUnload || !nav.to) return;
+    const target = nav.to.url;
+    ask(() => {
+      bypass = true;
+      void goto(target.pathname + target.search + target.hash);
+    });
   });
 
   onMount(() => {
@@ -41,9 +52,4 @@ export function guardUnsavedChanges(isDirty: () => boolean, message: string = UN
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   });
-}
-
-/** Asks to discard unsaved changes in place (a Cancel button). True when it is fine to go on. */
-export function confirmDiscard(isDirty: boolean, message: string = UNSAVED_CHANGES_MESSAGE): boolean {
-  return !isDirty || window.confirm(message);
 }

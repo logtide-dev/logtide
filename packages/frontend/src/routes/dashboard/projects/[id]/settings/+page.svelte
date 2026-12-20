@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
   import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
+  import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
   import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
@@ -335,7 +336,8 @@
     project && (name !== project.name || description !== (project.description || ''))
   );
   let leavingAfterTrash = false;
-  guardUnsavedChanges(() => !!hasChanges && !leavingAfterTrash);
+  let pendingLeave = $state<(() => void) | null>(null);
+  guardUnsavedChanges(() => !!hasChanges && !leavingAfterTrash, (proceed) => (pendingLeave = proceed));
 
   // Template snippets are typed against the compiler's Snippet; DataTable wants svelte's.
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
@@ -712,6 +714,8 @@
   confirmLabel="Delete API key"
   onConfirm={handleDeleteApiKey}
 />
+
+<UnsavedChangesDialog bind:pending={pendingLeave} />
 
 <ConfirmDialog
   bind:open={showTrashDialog}
