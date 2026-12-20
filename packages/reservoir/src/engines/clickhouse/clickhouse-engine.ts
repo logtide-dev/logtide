@@ -1309,7 +1309,7 @@ export class ClickHouseEngine extends StorageEngine {
           key: SPANS_ROW_KEY,
           oldSortingKeys: [OLD_SPANS_SORTING_KEY],
           known: KNOWN_SPANS_LAYOUT,
-          upgrade: (name) => spansTableUpgrades(name, totals ? 'add' : 'drop'),
+          upgrade: (name) => spansTableUpgrades(name, 'keep'),
         },
       ];
       for (const spec of specs) {

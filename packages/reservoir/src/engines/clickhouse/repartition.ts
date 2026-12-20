@@ -15,10 +15,10 @@
 // table while the old one keeps serving reads and writes. The old table changes
 // all the time (inserts, merges, deletes), so nothing is ever compared with or
 // copied from it directly. `base` is a snapshot of it: partitions cloned with
-// REPLACE PARTITION, which takes no time or space (hard links) and all parts of
-// a partition at one instant. Nobody else touches a snapshot, and it never
-// merges. What holds throughout is that `copy` has the rows of `base`, each as
-// often as `base` has it:
+// ATTACH PARTITION ... FROM, which takes no time or space (hard links) and all
+// parts of a partition at one instant. Nobody else touches a snapshot, and it
+// never merges. What holds throughout is that `copy` has the rows of `base`,
+// each as often as `base` has it:
 //
 //   1. copy    each partition goes into `base`, and from there into `copy`
 //   2. follow  a partition whose parts are not those of `base` any more gets a
@@ -30,11 +30,9 @@
 //   3. swap    deletes are refused from here on; one more round, the rows are
 //              counted, then EXCHANGE TABLES
 //   4. finish  the old table gets the rows of inserts that were under way, and
-//              no more. They are collected in `delta` as in step 2 and moved to
-//              the live table with MOVE PARTITION, which takes them out of
-//              `delta`: after a crash, what is left there is what is missing.
-//              Deletes that reached either table around the swap are queued
-//              again. Only then is the old table dropped
+//              no more. They are collected in `delta` as in step 2 and attached
+//              to the live table. Deletes that reached either table around the
+//              swap are queued again. Only then is the old table dropped
 //
 // The live table is never compared with anything, so it does not matter what
 // clients and retention do to it meanwhile.
@@ -46,13 +44,26 @@
 // renames all tables of the move, so late statements find none of them, and
 // then ends those already running.
 //
+// The ClickHouse server may die at any point too, and must not change what the
+// tables hold. A part that REPLACE PARTITION or MOVE PARTITION took out of a
+// table stays on disk for a while, and comes back to life when the server is
+// killed meanwhile. DROP PARTITION leaves an empty part in its place, which
+// keeps it dead. So no table of a move gives up parts in any other way
+// (replacePartition), and what it did halfway is marked and done again. The last
+// rows are the exception, since the live table cannot be put back: each
+// partition of them is a single part, added whole or not at all, and it is
+// looked for in the live table, which does not merge meanwhile, before it is
+// added after a crash.
+//
 // Deletes are refused only in steps 3 and 4 (retention, project purge); those
 // jobs fail and retry on their next run. An update by hand (ALTER TABLE ...
-// UPDATE) around the swap is queued again as well, so it may run twice.
+// UPDATE) in the instant of the swap is not repeated, as it may not bear it; the
+// log says so.
 //
-// The copy needs about the size of the table in free disk space. A table that
-// somebody changed by hand, or that does not fit, keeps its layout, where
-// everything works, only at a higher cost.
+// The copy and the merges of both tables need up to twice the table in free disk
+// space. A table that somebody changed by hand, or that does not fit, keeps its
+// layout, where everything works, only at a higher cost. So does one whose move
+// gets nowhere for hours: it gives the disk space back and begins again later.
 
 import { randomUUID } from 'node:crypto';
 
@@ -70,6 +81,9 @@ export const SPAN_HOUR_SQL = 'intDiv(toUnixTimestamp64Milli(time), 3600000)';
  * stored, and a range would then miss rows. And `time` itself must not follow
  * in the key: ClickHouse matches a condition on `time` to that column only,
  * and prunes nothing by the hour.
+ *
+ * Never ask for `time != x` (nor NOT IN, nor NOT (time = x)): ClickHouse 24.1
+ * applies it to the hour, and leaves out all other rows of that hour.
  */
 export const SPANS_SORTING_KEY = `project_id, ${SPAN_HOUR_SQL}, trace_id`;
 /** Tells the spans apart in a move: a repeated span id is a row of its own. */
@@ -93,8 +107,8 @@ export interface RepartitionSpec {
   /** What older versions created besides `ddl` (`indexes` as "name expression type granularity"). Anything else was made by hand. */
   known?: { sortingKeys?: string[]; projections?: string[]; indexes?: string[] };
   /**
-   * Idempotent statements (ADD COLUMN IF NOT EXISTS ...) that bring a table of
-   * an older layout up to `ddl`: for tables left by an interrupted move.
+   * Idempotent statements (ADD COLUMN IF NOT EXISTS ...) that give a table of an
+   * older layout the columns of `ddl`.
    */
   upgrade?: (name: string) => string[];
 }
@@ -118,8 +132,10 @@ export interface RepartitionOptions {
   freeSpaceFactor?: number;
   /** The same for what is left to copy, before every partition. */
   copySpaceFactor?: number;
-  /** How long not to begin again after a move that ran out of disk space. */
+  /** How long not to begin again after a move that was given up. */
   giveUpMs?: number;
+  /** A move that has not swapped this long after its first failure or wait is given up. */
+  troubleMs?: number;
   /** Begins nothing: only finishes a move that has swapped, and removes one that has not. */
   finishOnly?: boolean;
   /** Ends the move at its next step; a later call goes on with it. */
@@ -133,16 +149,20 @@ export interface RepartitionOptions {
   skippedRetryMs?: number;
 }
 
-// The space: a copy took up to 1.22 times its table, where old parts had no hourly totals or attribute index.
+// The space: a copy took up to 1.22 times its table, where old parts had no hourly totals or attribute index, and with
+// the merges of both tables under ingest a move took up to 1.57 times more than the table.
 const DEFAULTS = {
   heartbeatMs: 5_000, staleMs: 60_000, settleMs: 2_000, insertWaitMs: 5 * 60_000, killWaitMs: 60_000,
-  freeSpaceFactor: 1.5, copySpaceFactor: 1.3, giveUpMs: 24 * 60 * 60_000,
+  freeSpaceFactor: 2, copySpaceFactor: 1.6, giveUpMs: 24 * 60 * 60_000, troubleMs: 6 * 60 * 60_000,
 };
 /** Following the writes ends with a round this short, or one hardly shorter than the one before it. */
 const SHORT_ROUND_MS = 1_000;
 const FOLLOW_ROUNDS = 20;
 /** Begins the owner in the lock that stops deletes, to tell it from one of an older version. */
 const BLOCKER = 'logtide-move:';
+/** With these a table does not merge. */
+const NO_MERGES = ['max_bytes_to_merge_at_max_space_in_pool', 'max_bytes_to_merge_at_min_space_in_pool'];
+const STOP_MERGES = `MODIFY SETTING ${NO_MERGES.map((name) => `${name} = 1`).join(', ')}`;
 
 // ----------------------------------------------------------------------------
 // Names
@@ -156,10 +176,11 @@ const oldMoveTables = (table: string) => [`${table}_repartition_stage`, `${table
 
 /** Held by the process that works on the move. It does not stop deletes. */
 const ownerTable = (table: string) => `${table}_move_lock`;
-/** After a move that ran out of disk space: when it may begin again. */
+/** After a move that was given up: when it may begin again. */
 const waitTable = (table: string) => `${table}_move_wait`;
 
-type Role = 'copy' | 'base' | 'snap' | 'stage' | 'delta' | 'state';
+/** `left`: the other table of a move of 1.6.3 to 1.9.1. */
+type Role = 'copy' | 'base' | 'snap' | 'stage' | 'delta' | 'state' | 'left';
 interface Private { name: string; role: Role; uuid: string }
 
 async function privateTables(run: RepartitionRunner, table: string): Promise<Private[]> {
@@ -168,7 +189,7 @@ async function privateTables(run: RepartitionRunner, table: string): Promise<Pri
     { prefix: `${table}_move_` },
   );
   return rows.flatMap((r) => {
-    const role = /^(copy|base|snap|stage|delta|state)_[0-9a-f]+(?:_\d+)?$/.exec(r.name.slice(`${table}_move_`.length))?.[1];
+    const role = /^(copy|base|snap|stage|delta|state|left)_[0-9a-f]+(?:_\d+)?$/.exec(r.name.slice(`${table}_move_`.length))?.[1];
     return role ? [{ ...r, role: role as Role }] : [];
   });
 }
@@ -452,9 +473,21 @@ interface State {
   clean: Map<string, number>;
   /** The last mutation of the old table that `copy` has seen, written down right before the swap. */
   swapped: number;
-  /** A delta that is complete and goes to the live table, a partition at a time. */
-  tail: { pid: string; delta: string } | null;
+  tail: Tail | null;
+  /** When something first went wrong, in seconds. */
+  trouble: number | null;
   finished: boolean;
+  /** Number of the last line. */
+  last: number;
+}
+
+/** Rows of one partition of the old table on their way to the live one. */
+interface Tail {
+  pid: string;
+  /** The table that holds them, by uuid; empty without any. */
+  delta: string;
+  /** Its parts, one a day, and how many parts with that hash the live table had before. */
+  parts: { day: string; hash: string; before: number }[];
 }
 
 /**
@@ -470,8 +503,13 @@ export async function ensureLayout(runner: RepartitionRunner, spec: RepartitionS
 
   const live = await layoutOf(runner, table);
   if (live === null) return false; // created later by the engine
+  await addMissingColumns(runner, spec);
   if (!(await moveStarted(runner, table)) && !(await exists(runner, newTable(table)))) {
-    if (isCurrent(spec, live)) return true;
+    if (isCurrent(spec, live)) {
+      // Made by a move of an older version that woke up late, and empty.
+      for (const name of oldMoveTables(table)) if (await exists(runner, name)) await dropTable(runner, name);
+      return true;
+    }
     // Looked at without any lock, so that a table that cannot move costs nobody anything.
     if (o.finishOnly || !(await mayBegin(runner, table, o, log))) return false;
   }
@@ -486,6 +524,22 @@ export async function ensureLayout(runner: RepartitionRunner, spec: RepartitionS
   return new Move(runner, spec, o, log).go();
 }
 
+/**
+ * A table that an older version finished moving after this one added its columns
+ * to the one before lacks them: reads that name them fail, and ClickHouse drops
+ * their values from inserts without a word.
+ */
+async function addMissingColumns(run: RepartitionRunner, spec: RepartitionSpec): Promise<void> {
+  const statements = spec.upgrade?.(spec.table) ?? [];
+  const wanted = statements.flatMap((statement) => [...statement.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)].map((m) => m[1]));
+  if (wanted.length === 0) return;
+  const [row] = await run.rows<{ n: string | number }>(
+    'SELECT count() AS n FROM system.columns WHERE database = currentDatabase() AND table = {table:String} AND name IN {wanted:Array(String)}',
+    { table: spec.table, wanted },
+  );
+  if (Number(row.n) < wanted.length) for (const statement of statements) await run.command(statement);
+}
+
 async function mayBegin(run: RepartitionRunner, table: string, o: typeof DEFAULTS, log: (m: string) => void): Promise<boolean> {
   const not = (reason: string) => {
     log(`[ClickHouse] Not moving ${table} to its new layout: ${reason}`);
@@ -498,6 +552,13 @@ async function mayBegin(run: RepartitionRunner, table: string, o: typeof DEFAULT
     if (Number(wait?.n ?? 0) > 0) return false; // said when it gave up
   }
   if ((await changesOf(run, table)).some((m) => !m.done)) return not('deletes are still running on it. It is tried again later.');
+  const byTime = ['toYYYYMM(time)', DAILY_PARTITION_KEY].includes((await layoutOf(run, table))?.partition.replace(/\s/g, '') ?? '');
+  const strays = byTime ? await run.rows<{ pid: string }>(
+    `SELECT _partition_id AS pid FROM ${table} WHERE NOT startsWith(toString(toYYYYMMDD(time)), _partition_id) LIMIT 1`,
+  ) : [];
+  if (strays.length > 0) {
+    return not(`the time zone of the server changed since partition ${strays[0].pid} was written, and its rows belong to other days now. It begins once the retention has dropped those days.`);
+  }
   const need = bytesOf((await partsOf(run, table)).values()) * o.freeSpaceFactor;
   const free = await freeSpace(run, table);
   if (need > free) {
@@ -513,6 +574,8 @@ class Move {
   private readonly names = new Map<Role, string>();
   private state: State | null = null;
   private written = 0;
+  /** Whether `delta` was made empty ahead of time. */
+  private deltaReady = false;
   /** Whether this move holds the lock that stops deletes. */
   private blocking = false;
 
@@ -542,6 +605,9 @@ class Move {
     try {
       await beat();
       return await this.work();
+    } catch (err) {
+      if (!this.o.stopped?.()) await this.inTrouble(String((err as Error)?.message ?? err)).catch(() => undefined);
+      throw err;
     } finally {
       clearInterval(timer);
       // Whatever happened, another call can go on with it at once, unless one already did.
@@ -570,6 +636,21 @@ class Move {
   private async step(): Promise<void> {
     if (this.o.stopped?.()) throw new Error(`[ClickHouse] The move of ${this.table} was stopped; it goes on later.`);
     await this.ours();
+  }
+
+  /** Writes down when a move that has not swapped first failed or had to wait, and gives it up when that is long ago. */
+  private async inTrouble(reason: string): Promise<void> {
+    const { state } = this;
+    await this.ours();
+    if (!state || state.finished || (await this.uuidOf(this.table)) !== state.old) return;
+    const now = Math.floor((await serverNow(this.run)) / 1000);
+    if (state.trouble === null) {
+      await this.write('trouble', '', String(now));
+      state.trouble = now;
+    } else if ((now - state.trouble) * 1000 >= this.o.troubleMs) {
+      await this.discard();
+      await this.giveUpFor(`it got nowhere for ${((now - state.trouble) / 3600).toFixed(1)} hours: ${reason}`);
+    }
   }
 
   /** Waits while `busy`, at most `ms`. */
@@ -616,15 +697,23 @@ class Move {
     await this.endLeftovers();
 
     const now = await privateTables(this.run, this.table);
+    const live = await this.uuidOf(this.table);
+    const states: { name: string; state: State }[] = [];
     for (const t of now.filter((x) => x.role === 'state')) {
       const state = await this.readState(t.name);
-      if (!state) continue;
-      this.state = state;
-      this.names.set('state', t.name);
+      if (state) states.push({ name: t.name, state });
+    }
+    // A holder that slept may have left one of its own. What counts is the one the live table belongs to.
+    const ours = states.find((x) => x.state.copy === live) ?? states.find((x) => x.state.finished)
+      ?? states.find((x) => x.state.old === live && [x.state.copy, x.state.base, x.state.snap].every((uuid) => now.some((t) => t.uuid === uuid)));
+    if (ours) {
+      this.state = ours.state;
+      this.written = ours.state.last;
+      this.names.set('state', ours.name);
     }
     const { state } = this;
     if (!state) return;
-    const wanted = new Map<string, Role>([[state.base, 'base'], [state.snap, 'snap'], ...(state.tail ? [[state.tail.delta, 'delta'] as [string, Role]] : [])]);
+    const wanted = new Map<string, Role>([[state.base, 'base'], [state.snap, 'snap'], ...(state.tail?.delta ? [[state.tail.delta, 'delta'] as [string, Role]] : [])]);
     // Under the name of the copy there is the old table after the swap.
     for (const t of now) {
       const role = t.uuid === state.copy || t.uuid === state.old ? 'copy' : wanted.get(t.uuid);
@@ -649,17 +738,20 @@ class Move {
     const rows = await this.run.rows<{ n: string | number; kind: string; part: string; value: string }>(`SELECT n, kind, part, value FROM ${name} ORDER BY n`);
     let state: State | null = null;
     for (const { n, kind, part, value } of rows) {
-      this.written = Math.max(this.written, Number(n));
       if (kind === 'tables') {
-        const [old, copy, base, snap] = value.split(',');
-        state = { old, copy, base, snap, clean: new Map(), swapped: 0, tail: null, finished: false };
+        const uuids = value.split(',');
+        if (uuids.length !== 4 || uuids.some((uuid) => !uuid)) continue;
+        const [old, copy, base, snap] = uuids;
+        state = { old, copy, base, snap, clean: new Map(), swapped: 0, tail: null, trouble: null, finished: false, last: 0 };
       }
       if (!state) continue;
+      state.last = Number(n);
       if (kind === 'clean') state.clean.set(part, Number(value));
       if (kind === 'dirty') state.clean.delete(part);
       if (kind === 'swap') state.swapped = Number(value);
-      if (kind === 'tail') state.tail = { pid: part, delta: value };
+      if (kind === 'tail') state.tail = JSON.parse(value) as Tail;
       if (kind === 'moved') state.tail = null;
+      if (kind === 'trouble') state.trouble = Number(value);
       if (kind === 'finished') state.finished = true;
     }
     return state;
@@ -673,17 +765,38 @@ class Move {
     );
   }
 
-  /** Drops the tables of a move that did not swap. */
+  /** Drops the tables of a move that did not swap, after a look at all of them. */
   private async discard(): Promise<void> {
-    for (const { name, role } of await privateTables(this.run, this.table)) {
+    const tables = (await privateTables(this.run, this.table)).filter((t) => t.role !== 'left');
+    const live = await this.uuidOf(this.table);
+    for (const { name, role, uuid } of tables) {
       const layout = await layoutOf(this.run, name);
-      if (role === 'copy' && layout && !isCurrent(this.spec, layout)) {
+      if (role === 'copy' && ((layout && !isCurrent(this.spec, layout)) || uuid === this.state?.old || live === this.state?.copy)) {
         throw new Error(`[ClickHouse] ${name} holds the data of ${this.table} in its old layout, and nothing says that it was moved. It is left as it is.`);
       }
-      await dropTable(this.run, name);
     }
+    for (const { name } of tables) await dropTable(this.run, name);
     this.names.clear();
     this.state = null;
+  }
+
+  /**
+   * Makes a partition of a table of the move what it is in `from` now. Not with
+   * REPLACE PARTITION: see the top of this file. A crash in between leaves
+   * nothing or a part of it, so the caller has written down that it is at it.
+   */
+  private async replacePartition(name: string, pid: string, from: string): Promise<void> {
+    await this.dropPartition(name, pid);
+    await this.run.command(`ALTER TABLE ${name} ATTACH PARTITION ID '${pid}' FROM ${from}`);
+  }
+
+  private async dropPartition(name: string, pid: string): Promise<void> {
+    if (!(await partsOf(this.run, name)).has(pid)) return;
+    const drop = `ALTER TABLE ${name} DROP PARTITION ID '${pid}'`;
+    await this.run.command(`${drop} SETTINGS max_partition_size_to_drop = 0`).catch((err) => {
+      if (!/setting/i.test(String((err as Error)?.message ?? err))) throw err;
+      return this.run.command(drop);
+    });
   }
 
   // --- the lock that stops deletes ---------------------------------------------
@@ -714,7 +827,7 @@ class Move {
     if (state?.finished) return this.cleanUp();
     if (state) {
       const uuid = await this.uuidOf(table);
-      if (uuid === state.copy) return this.finish();
+      if (uuid === state.copy) return this.finish(true);
       // Somebody replaced the table, or changed its columns: begin again.
       if (uuid !== state.old || !['copy', 'base', 'snap'].every((role) => this.names.has(role as Role)) || !(await this.sameStructure())) await this.discard();
     } else {
@@ -724,14 +837,14 @@ class Move {
 
     if (isCurrent(spec, (await layoutOf(this.run, table))!)) {
       await this.discard();
-      await this.run.command(`DROP TABLE IF EXISTS ${waitTable(table)}`);
+      for (const name of [waitTable(table), ...oldMoveTables(table)]) await this.run.command(`DROP TABLE IF EXISTS ${name}`);
       return true;
     }
     if (o.finishOnly) {
       await this.discard();
       return false;
     }
-    if (!this.state && !(await this.begin())) return false;
+    if (!this.state && !((await mayBegin(this.run, table, o, this.log)) && (await this.begin()))) return false;
     if (!(await this.copyAll())) return false;
     if (!(await this.swap())) return false;
     return this.finish();
@@ -749,13 +862,16 @@ class Move {
       const name = this.newName(role);
       await run.command(`CREATE TABLE ${name} AS ${table}`);
       // Never merged, so every read of a statement sees the same parts.
-      await run.command(`ALTER TABLE ${name} MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1`);
+      await run.command(`ALTER TABLE ${name} ${STOP_MERGES}`);
     }
     await run.command(`CREATE TABLE ${this.newName('state')} (n UInt64, kind String, part String, value String) ENGINE = MergeTree ORDER BY n`);
-    const uuids = [];
+    const uuids: string[] = [];
     for (const name of [table, copy, this.name('base'), this.name('snap')]) uuids.push((await this.uuidOf(name)) ?? '');
+    await this.step();
+    if (uuids.some((uuid) => !uuid)) throw new Error(`[ClickHouse] Moving ${table} to its new layout: somebody took a table of the move away.`);
     await this.write('tables', '', uuids.join(','));
-    this.state = { old: uuids[0], copy: uuids[1], base: uuids[2], snap: uuids[3], clean: new Map(), swapped: 0, tail: null, finished: false };
+    const [old, copied, base, snap] = uuids;
+    this.state = { old, copy: copied, base, snap, clean: new Map(), swapped: 0, tail: null, trouble: null, finished: false, last: this.written };
     return true;
   }
 
@@ -833,28 +949,40 @@ class Move {
     );
   }
 
+  /** Before a partition of `copy` or `base` is touched: whatever happens until it is clean again, it is copied again. */
+  private async dirty(pid: string): Promise<void> {
+    if (!this.state!.clean.has(pid)) return;
+    await this.write('dirty', pid);
+    this.state!.clean.delete(pid);
+  }
+
   /** Copies a partition again from the beginning, from a snapshot of it. */
   private async copyPartition(pid: string, version: number, present: boolean): Promise<void> {
     const { run } = this;
     const [copy, base] = [this.name('copy'), this.name('base')];
-    await this.write('dirty', pid);
-    this.state!.clean.delete(pid);
-    await run.command(present ? `ALTER TABLE ${base} REPLACE PARTITION ID '${pid}' FROM ${this.table}` : `ALTER TABLE ${base} DROP PARTITION ID '${pid}'`);
+    await this.dirty(pid);
+    if (present) await this.replacePartition(base, pid, this.table);
+    else await this.dropPartition(base, pid);
     const days = await run.rows<{ d: string | number; n: string | number }>(
       `SELECT toYYYYMMDD(time) AS d, count() AS n FROM ${base} WHERE _partition_id = {pid:String} GROUP BY d ORDER BY d`, { pid },
     );
+    if (days.some(({ d }) => !String(d).startsWith(pid))) {
+      await this.discard();
+      await this.giveUpFor(`the time zone of the server changed: rows of partition ${pid} belong to other days now`);
+      throw new Error(`[ClickHouse] Moving ${this.table} to its new layout: the time zone of the server changed.`);
+    }
     for (const { d, n } of days) {
       await this.step();
       const stage = await this.emptyLike('stage', copy);
       const cols = await copyColumns(run, base, stage);
       await run.command(`INSERT INTO ${stage} (${cols}) SELECT ${cols} FROM ${base} WHERE _partition_id = {pid:String} AND toYYYYMMDD(time) = {d:UInt32}`, { pid, d: Number(d) });
       await this.expectRows(stage, Number(n));
-      await run.command(`ALTER TABLE ${copy} REPLACE PARTITION ID '${d}' FROM ${stage}`);
+      await this.replacePartition(copy, String(d), stage);
     }
     // A day or month: its days begin with it.
     const there = new Set(days.map((x) => String(x.d)));
     for (const day of (await partsOf(run, copy)).keys()) {
-      if (day.startsWith(pid) && !there.has(day)) await run.command(`ALTER TABLE ${copy} DROP PARTITION ID '${day}'`);
+      if (day.startsWith(pid) && !there.has(day)) await this.dropPartition(copy, day);
     }
     await this.write('clean', pid, String(version));
     this.state!.clean.set(pid, version);
@@ -866,14 +994,13 @@ class Move {
     const [copy, base, snap] = [this.name('copy'), this.name('base'), this.name('snap')];
     const delta = await this.newRows(pid, this.table, copy);
     if (delta.fewer > 0) return false;
+    await this.dirty(pid);
     if (delta.more > 0) {
-      await this.write('dirty', pid);
-      this.state!.clean.delete(pid);
       for (const day of (await partsOf(run, this.name('delta'))).keys()) {
         await run.command(`ALTER TABLE ${copy} ATTACH PARTITION ID '${day}' FROM ${this.name('delta')}`);
       }
     }
-    await run.command(`ALTER TABLE ${base} REPLACE PARTITION ID '${pid}' FROM ${snap}`);
+    await this.replacePartition(base, pid, snap);
     await this.write('clean', pid, String(version));
     this.state!.clean.set(pid, version);
     return true;
@@ -887,7 +1014,7 @@ class Move {
   private async newRows(pid: string, from: string, like: string): Promise<{ more: number; fewer: number }> {
     const { run } = this;
     const [base, snap] = [this.name('base'), this.name('snap')];
-    await run.command(`ALTER TABLE ${snap} REPLACE PARTITION ID '${pid}' FROM ${from}`);
+    await this.replacePartition(snap, pid, from);
     const parts = async () => partsApart((await partsOf(run, base)).get(pid), (await partsOf(run, snap)).get(pid));
     const apart = await parts();
     const difference = new Difference(
@@ -895,7 +1022,8 @@ class Move {
     );
     const count = await difference.count();
     if (count.more === 0 || (count.fewer > 0 && from === this.table)) return count;
-    const delta = await this.emptyLike('delta', like);
+    const delta = this.deltaReady ? this.name('delta') : await this.emptyLike('delta', like);
+    this.deltaReady = false;
     const cols = await copyColumns(run, snap, delta);
     if (apart.a.length === 0) {
       await run.command(`INSERT INTO ${delta} (${cols}) SELECT ${cols} FROM ${snap} WHERE _part IN {b:Array(String)}`, { b: apart.b });
@@ -929,8 +1057,7 @@ class Move {
     for (let i = 0, last = Infinity; i < FOLLOW_ROUNDS; i++) {
       // A round copies again what a delete touched: not while it is at it.
       if (this.state!.clean.size > 0 && (await this.seen(this.table)).running) {
-        this.log(`[ClickHouse] The move of ${this.table} waits for a delete to end.`);
-        return false;
+        return this.waitForDelete();
       }
       const begun = Date.now();
       if (!(await this.round())) return false;
@@ -977,6 +1104,9 @@ class Move {
     if (changes.length > 0) return this.changedByHand(changes);
 
     if (!(await this.block())) return false;
+    // Ahead of time, so that the last rows are missing from the live table for as short as possible.
+    await this.prepareDelta(copy);
+    await run.command(`ALTER TABLE ${copy} ${STOP_MERGES}`);
     for (let i = 0; i < FOLLOW_ROUNDS; i++) {
       const before = await this.seen(table);
       if (before.running) break;
@@ -984,6 +1114,8 @@ class Move {
       const after = await this.seen(table);
       if (after.running || after.newest !== before.newest) continue;
       await this.audit('rows');
+      await this.prepareDelta(copy);
+      for (const pid of (await partsOf(run, this.name('snap'))).keys()) await this.dropPartition(this.name('snap'), pid);
       await this.write('swap', '', String(after.newest));
       this.state!.swapped = after.newest;
       await this.step();
@@ -991,24 +1123,44 @@ class Move {
       this.log(`[ClickHouse] ${table} now uses its new layout; adding the rows of the last moment`);
       return true;
     }
-    this.log(`[ClickHouse] The move of ${table} waits for a delete to end.`);
+    return this.waitForDelete();
+  }
+
+  private async waitForDelete(): Promise<false> {
+    this.log(`[ClickHouse] The move of ${this.table} waits for a delete to end.`);
+    await this.inTrouble('a delete does not end');
     return false;
   }
 
-  /** Step 4: the table is the copy, and the name of the copy is the old table, which gets no new rows any more. */
-  private async finish(): Promise<boolean> {
+  /** An empty table for the last rows. Its parts are of the wide kind, which small inserts never write: so they are told from those of a client that sends the same rows. */
+  private async prepareDelta(like: string): Promise<void> {
+    if (this.deltaReady) return;
+    const delta = await this.emptyLike('delta', like);
+    await this.run.command(`ALTER TABLE ${delta} MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0`);
+    this.deltaReady = true;
+  }
+
+  /**
+   * Step 4: the table is the copy, and the name of the copy is the old table,
+   * which gets no new rows any more. `again`: after a run that ended in here.
+   */
+  private async finish(again = false): Promise<boolean> {
     const { run, table, o } = this;
     const state = this.state!;
     const old = this.name('copy');
     if ((await this.uuidOf(old)) !== state.old) throw new Error(`[ClickHouse] Moving ${table} to its new layout: the old table is missing. Nothing was dropped.`);
     const now = await serverNow(run);
     if (!this.blocking) await this.block();
-    if (state.tail) {
-      // A newer version may have added columns to the live table since.
-      if (state.tail.delta) for (const statement of this.spec.upgrade?.(this.name('delta')) ?? []) await run.command(statement);
-      await this.moveTail(state.tail);
+    if (again) {
+      if (state.tail) {
+        // A newer version may have added columns to the live table since.
+        if (state.tail.delta) for (const statement of this.spec.upgrade?.(this.name('delta')) ?? []) await run.command(statement);
+        await this.attachTail(state.tail, true);
+      }
+      await run.command(`ALTER TABLE ${table} ${STOP_MERGES}`);
     }
     await this.addTails(old);
+    await this.mergeAgain();
 
     await sleep(o.settleMs);
     await this.whileBusy(o.insertWaitMs, async () => {
@@ -1020,14 +1172,21 @@ class Move {
       );
       return Number(running.n) > 0;
     }, 'an insert that began before the swap');
-    await this.addTails(old);
+    if ((await this.tails(old)).length > 0) {
+      await run.command(`ALTER TABLE ${table} ${STOP_MERGES}`);
+      await this.addTails(old);
+      await this.mergeAgain();
+    }
 
     // After the last row was added: a delete from now on reaches them all by itself. One before the swap may have come too late for the copy.
     const daily = isDaily((await layoutOf(run, old))?.partition ?? null);
     const late = (await changesOf(run, old)).filter((m) => m.version > state.swapped)
       .map((m) => (daily ? m.command : m.command.replace(/ IN PARTITION ID '[^']*'/, ''))); // the live table has no such partition
-    const missed = [...late, ...(await changesOf(run, table)).map((m) => m.command)];
-    for (const command of new Set(missed.map(asAlter))) await run.command(`ALTER TABLE ${table} ${command}`);
+    const missed = [...late, ...(await changesOf(run, table)).map((m) => m.command)].map(asAlter);
+    for (const command of new Set(missed)) if (command.startsWith('DELETE ')) await run.command(`ALTER TABLE ${table} ${command}`);
+    for (const command of new Set(late.map(asAlter))) {
+      if (!command.startsWith('DELETE ')) this.log(`[ClickHouse] An update of ${table} came in the instant it moved to its new layout and has no effect; run it again: ${command}`);
+    }
 
     await this.step();
     if ((await this.uuidOf(table)) !== state.copy || (await this.uuidOf(old)) !== state.old) {
@@ -1039,53 +1198,85 @@ class Move {
     return this.cleanUp();
   }
 
-  /** Adds what the old table got since its last snapshot to the live one, the newest partition first. */
-  private async addTails(old: string): Promise<void> {
-    const { run } = this;
-    const [now, base] = [await partsOf(run, old), await partsOf(run, this.name('base'))];
-    for (const pid of [...now.keys()].sort().reverse()) {
+  private async mergeAgain(): Promise<void> {
+    await this.run.command(`ALTER TABLE ${this.table} RESET SETTING ${NO_MERGES.join(', ')}`);
+  }
+
+  /** Partitions of the old table that changed since their last snapshot, the newest first. */
+  private async tails(old: string): Promise<string[]> {
+    const [now, base] = [await partsOf(this.run, old), await partsOf(this.run, this.name('base'))];
+    return [...now.keys()].sort().reverse().filter((pid) => {
       const apart = partsApart(now.get(pid), base.get(pid));
-      if (apart.a.length + apart.b.length === 0) continue;
+      return apart.a.length + apart.b.length > 0;
+    });
+  }
+
+  /** Adds what the old table got since its last snapshot to the live one, which must not merge meanwhile. */
+  private async addTails(old: string): Promise<void> {
+    const { run, table } = this;
+    for (const pid of await this.tails(old)) {
       await this.step();
-      const { more } = await this.newRows(pid, old, this.table);
-      const delta = more > 0 ? (await this.uuidOf(this.name('delta')))! : '';
-      const tail = { pid, delta };
-      await this.write('tail', pid, delta);
+      await this.prepareDelta(table);
+      const { more } = await this.newRows(pid, old, table);
+      const tail: Tail = { pid, delta: '', parts: [] };
+      if (more > 0) {
+        const delta = this.name('delta');
+        tail.delta = (await this.uuidOf(delta))!;
+        for (const [day, parts] of await partsOf(run, delta)) if (parts.length > 1) await run.command(`OPTIMIZE TABLE ${delta} PARTITION ID '${day}' FINAL`);
+        for (const [day, parts] of await partsOf(run, delta)) {
+          if (parts.length > 1) throw new Error(`[ClickHouse] Moving ${table} to its new layout: the last rows of day ${day} are in ${parts.length} parts.`);
+          tail.parts.push({ day, hash: parts[0].hash, before: await this.partsWith(parts[0].hash) });
+        }
+      }
+      await this.write('tail', pid, JSON.stringify(tail));
       this.state!.tail = tail;
-      await this.moveTail(tail);
+      await this.attachTail(tail, false);
     }
   }
 
-  /** MOVE PARTITION takes the rows out of `delta` as it puts them into the table, so after a crash what is left there is what is missing. */
-  private async moveTail({ pid, delta }: { pid: string; delta: string }): Promise<void> {
-    const { run } = this;
-    if (delta) {
-      const name = this.name('delta');
-      if ((await this.uuidOf(name)) !== delta) throw new Error(`[ClickHouse] Moving ${this.table} to its new layout: the last rows are missing. Nothing was dropped.`);
-      for (const day of (await partsOf(run, name)).keys()) await run.command(`ALTER TABLE ${name} MOVE PARTITION ID '${day}' TO TABLE ${this.table}`);
+  /** How many parts of the live table have these files, those replaced since included. */
+  private async partsWith(hash: string): Promise<number> {
+    const [row] = await this.run.rows<{ n: string | number }>(
+      'SELECT count() AS n FROM system.parts WHERE database = currentDatabase() AND table = {table:String} AND rows > 0 AND hash_of_all_files = {hash:String}',
+      { table: this.table, hash },
+    );
+    return Number(row.n);
+  }
+
+  /** `again`: some of it may have been done. */
+  private async attachTail(tail: Tail, again: boolean): Promise<void> {
+    const { run, table } = this;
+    if (tail.delta) {
+      const delta = this.name('delta');
+      if ((await this.uuidOf(delta)) !== tail.delta) throw new Error(`[ClickHouse] Moving ${table} to its new layout: the last rows are missing. Nothing was dropped.`);
+      for (const { day, hash, before } of tail.parts) {
+        if (again && (await this.partsWith(hash)) > before) continue;
+        await run.command(`ALTER TABLE ${table} ATTACH PARTITION ID '${day}' FROM ${delta}`);
+      }
     }
-    await run.command(`ALTER TABLE ${this.name('base')} REPLACE PARTITION ID '${pid}' FROM ${this.name('snap')}`);
-    await this.write('moved', pid);
+    await this.replacePartition(this.name('base'), tail.pid, this.name('snap'));
+    await this.write('moved', tail.pid);
     this.state!.tail = null;
   }
 
   /** Only after "finished" was written down. The table that says so goes last. */
   private async cleanUp(): Promise<boolean> {
     const { run, table } = this;
-    const left = await privateTables(run, table);
+    const tables = await privateTables(run, table);
     const state = this.name('state');
-    for (const { name } of left.filter((t) => t.name !== state)) await dropTable(run, name);
+    for (const { name } of tables.filter((t) => t.name !== state && t.role !== 'left')) await dropTable(run, name);
     const [live] = await run.rows<{ engine: string }>(
       'SELECT engine_full AS engine FROM system.tables WHERE database = currentDatabase() AND name = {table:String}', { table },
     );
-    if (/finished_mutations_to_keep/.test(live?.engine ?? '')) await run.command(`ALTER TABLE ${table} RESET SETTING finished_mutations_to_keep`);
-    await run.command(`DROP TABLE IF EXISTS ${waitTable(table)}`);
+    const ours = ['finished_mutations_to_keep', ...NO_MERGES].filter((name) => live?.engine.includes(name));
+    if (ours.length > 0) await run.command(`ALTER TABLE ${table} RESET SETTING ${ours.join(', ')}`);
+    for (const name of [waitTable(table), ...oldMoveTables(table)]) await run.command(`DROP TABLE IF EXISTS ${name}`);
     // Left by a holder that died in between, or brought back by one that slept.
     const held = await lockOf(run, lockTable(table));
     if (held?.owner.startsWith(BLOCKER)) await this.unblock();
     await dropTable(run, state);
     this.log(`[ClickHouse] ${table} moved to its new layout`);
-    return true;
+    return this.finishOldMove(); // a process of an older version may have woken up meanwhile
   }
 
   // --- a move of 1.6.3 to 1.9.1 ------------------------------------------------
@@ -1094,41 +1285,53 @@ class Move {
   private async finishOldMove(): Promise<boolean> {
     const { run, table, o } = this;
     const held = await lockOf(run, lockTable(table));
-    const old = newTable(table);
     if (held?.owner.startsWith(BLOCKER)) await this.unblock(); // of a move like this one, not in its last stage any more
     else if (held && held.ageMs <= o.staleMs) return false;
-    if (!(await exists(run, old)) && (!held || held.owner.startsWith(BLOCKER))) return true;
 
-    if (held && !held.owner.startsWith(BLOCKER)) await run.command(`DROP TABLE IF EXISTS ${lockTable(table)}`);
+    // Out of reach first: a process of the older version may only be asleep, and about to swap. Only then is it known which table is which.
+    if (await exists(run, newTable(table))) await run.command(`RENAME TABLE ${newTable(table)} TO ${table}_move_left_${this.owner}`);
+    const left = (await privateTables(run, table)).filter((t) => t.role === 'left');
+    const old = held !== null && !held.owner.startsWith(BLOCKER);
+    if (left.length === 0 && !old) return true;
+
+    if (old) await run.command(`DROP TABLE IF EXISTS ${lockTable(table)}`);
     if (!(await this.block())) return false;
     await this.whileBusy(o.insertWaitMs, async () => {
       const [running] = await run.rows<{ n: string | number }>(
-        `SELECT count() AS n FROM system.processes WHERE current_database = currentDatabase() AND query_kind IN ('Insert', 'Alter')
-           AND position(query, {prefix:String}) > 0 AND position(query, {lock:String}) = 0`, { prefix: `${table}_repartition_`, lock: lockTable(table) },
+        `SELECT count() AS n FROM system.processes WHERE current_database = currentDatabase() AND query_kind IN ('Insert', 'Alter', 'Rename')
+           AND position(query, {prefix:String}) > 0 AND position(query, {lock:String}) = 0 AND NOT startsWith(query_id, {ours:String})`,
+        { prefix: `${table}_repartition_`, lock: lockTable(table), ours: this.idPrefix },
       );
       return Number(running.n) > 0;
     }, 'a statement of the move of an older version');
 
-    if ((await exists(run, old)) && isDaily((await layoutOf(run, table))!.partition)) {
-      // It had swapped: the other table is the old data, maybe with rows the live one lacks.
-      for (const statement of this.spec.upgrade?.(old) ?? []) await run.command(statement);
-      const cols = await copyColumns(run, old, table);
-      const days = await run.rows<{ d: string | number }>(`SELECT DISTINCT toYYYYMMDD(time) AS d FROM ${old} ORDER BY d DESC`);
-      for (const { d } of days) {
-        for (let i = 0; ; i++) {
-          await this.step();
-          const ofDay = 'WHERE toYYYYMMDD(time) = {d:UInt32}';
-          const difference = new Difference(run, this.spec.key, `FROM ${table} ${ofDay}`, `FROM ${old} ${ofDay}`, { d: Number(d) });
-          const { more } = await difference.count();
-          if (more === 0) break;
-          if (i === 5) throw new Error(`[ClickHouse] Moving ${table} to its new layout: ${more} row(s) of day ${d} are still missing. Nothing was dropped.`);
-          await difference.insertInto(table, cols);
-        }
-      }
+    for (const { name } of left) {
+      // Monthly still: that move had not swapped, and the other table is the copy it was making. Else it may be the old data, with rows the live table lacks.
+      if (isDaily((await layoutOf(run, table))!.partition)) await this.addRowsOf(name);
+      else if (!isDaily((await layoutOf(run, name))!.partition)) throw new Error(`[ClickHouse] ${name} and ${table} are both partitioned by month. Nothing was dropped.`);
+      await dropTable(run, name);
     }
-    // Else it was still copying: the live table has everything.
-    for (const name of [old, ...oldMoveTables(table)]) await dropTable(run, name);
+    for (const name of oldMoveTables(table)) await dropTable(run, name);
     await this.unblock();
     return true;
+  }
+
+  /** Adds the rows `from` holds more often than the live table. */
+  private async addRowsOf(from: string): Promise<void> {
+    const { run, table } = this;
+    for (const statement of this.spec.upgrade?.(from) ?? []) await run.command(statement);
+    const cols = await copyColumns(run, from, table);
+    const days = await run.rows<{ d: string | number }>(`SELECT DISTINCT toYYYYMMDD(time) AS d FROM ${from} ORDER BY d DESC`);
+    for (const { d } of days) {
+      for (let i = 0; ; i++) {
+        await this.step();
+        const ofDay = 'WHERE toYYYYMMDD(time) = {d:UInt32}';
+        const difference = new Difference(run, this.spec.key, `FROM ${table} ${ofDay}`, `FROM ${from} ${ofDay}`, { d: Number(d) });
+        const { more } = await difference.count();
+        if (more === 0) break;
+        if (i === 5) throw new Error(`[ClickHouse] Moving ${table} to its new layout: ${more} row(s) of day ${d} are still missing. Nothing was dropped.`);
+        await difference.insertInto(table, cols);
+      }
+    }
   }
 }
