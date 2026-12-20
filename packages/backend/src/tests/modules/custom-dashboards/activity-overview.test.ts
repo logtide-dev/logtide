@@ -10,6 +10,7 @@ vi.mock('../../../database/reservoir.js', () => {
     reservoir: {
       getEngineType: vi.fn(() => 'clickhouse'),
       aggregate: vi.fn(async () => ({ timeseries: [], total: 0 })),
+      getSpanTimeseries: vi.fn(async () => []),
     },
   };
 });
@@ -41,6 +42,7 @@ describe('activity_overview fetcher - non-Timescale path', () => {
     vi.clearAllMocks();
     vi.mocked(reservoir.getEngineType).mockReturnValue('clickhouse');
     vi.mocked(reservoir.aggregate).mockResolvedValue({ timeseries: [], total: 0 });
+    vi.mocked(reservoir.getSpanTimeseries).mockResolvedValue([]);
   });
 
   it('routes the logs query through reservoir.aggregate on ClickHouse', async () => {
@@ -123,21 +125,16 @@ describe('activity_overview fetcher - non-Timescale path', () => {
     expect(result.series.every((s) => s.logs === 0 && s.log_errors === 0)).toBe(true);
   });
 
-  it('leaves spans/span_errors at zero on non-Timescale (no aggregateSpans primitive)', async () => {
+  it('fills spans/span_errors from the reservoir span timeseries on non-Timescale', async () => {
+    const hour = new Date();
+    hour.setUTCMinutes(0, 0, 0);
     vi.mocked(reservoir.aggregate).mockResolvedValue({
-      timeseries: [
-        {
-          bucket: (() => {
-            const b = new Date();
-            b.setUTCMinutes(0, 0, 0);
-            return b;
-          })(),
-          total: 10,
-          byLevel: { debug: 0, info: 10, warn: 0, error: 0, critical: 0 },
-        },
-      ],
+      timeseries: [{ bucket: hour, total: 10, byLevel: { debug: 0, info: 10, warn: 0, error: 0, critical: 0 } }],
       total: 10,
     });
+    vi.mocked(reservoir.getSpanTimeseries).mockResolvedValue([
+      { time: hour, spanCount: 120.4, errorCount: 7, p50: 3, p95: 40, p99: 90, estimated: true },
+    ]);
 
     const result = (await fetchPanelData(
       {
@@ -148,11 +145,31 @@ describe('activity_overview fetcher - non-Timescale path', () => {
         series: ['logs', 'spans', 'span_errors'],
       },
       { organizationId, userId: 'test-user' },
-    )) as { series: Array<{ logs: number; spans: number; span_errors: number }> };
+    )) as { series: Array<{ time: string; logs: number; spans: number; span_errors: number }> };
 
-    // logs filled from aggregate, spans/span_errors all zero (no aggregateSpans on
-    // the IReservoir contract; trace_latency / trace_volume follow the same rule).
-    expect(result.series.some((s) => s.logs > 0)).toBe(true);
+    expect(reservoir.getSpanTimeseries).toHaveBeenCalledWith(
+      expect.objectContaining({ projectIds: [projectId], bucket: 'hour' }),
+    );
+    const hit = result.series.find((s) => new Date(s.time).getTime() === hour.getTime());
+    expect(hit).toMatchObject({ logs: 10, spans: 120, span_errors: 7 });
+    expect(result.series.filter((s) => s !== hit).every((s) => s.spans === 0 && s.span_errors === 0)).toBe(true);
+  });
+
+  it('does not read spans when no span series is enabled', async () => {
+    await fetchPanelData(
+      { type: 'activity_overview', title: 'Activity', projectId, timeRange: '24h', series: ['logs'] },
+      { organizationId, userId: 'test-user' },
+    );
+    expect(reservoir.getSpanTimeseries).not.toHaveBeenCalled();
+  });
+
+  it('keeps the span series at zero when the span timeseries rejects', async () => {
+    vi.mocked(reservoir.getSpanTimeseries).mockRejectedValue(new Error('clickhouse down'));
+    const result = (await fetchPanelData(
+      { type: 'activity_overview', title: 'Activity', projectId, timeRange: '7d', series: ['spans', 'span_errors'] },
+      { organizationId, userId: 'test-user' },
+    )) as { series: Array<{ spans: number; span_errors: number }>; bucket: string };
+    expect(result.bucket).toBe('day');
     expect(result.series.every((s) => s.spans === 0 && s.span_errors === 0)).toBe(true);
   });
 });
