@@ -268,7 +268,7 @@ interface GroupPercentiles {
 }
 
 /** The filters of a span analytics read that decide whether the hourly totals can answer it. */
-type TotalsScope = Pick<SpanFilterParams, 'from' | 'to' | 'minDurationMs' | 'maxDurationMs' | 'attributeFilters'> & {
+type TotalsScope = Pick<SpanFilterParams, 'from' | 'to' | 'minDurationMs' | 'maxDurationMs' | 'durationComparisons' | 'attributeFilters'> & {
   projectId?: string | string[];
   bucketSeconds?: number;
 };
@@ -1780,7 +1780,7 @@ export class MongoDBEngine extends StorageEngine {
     if (scope.to.getTime() - scope.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
     if (scope.bucketSeconds !== undefined && scope.bucketSeconds % 3600 !== 0) return null;
     // Only the spans know their exact duration and their attributes.
-    if (scope.minDurationMs !== undefined || scope.maxDurationMs !== undefined) return null;
+    if (scope.minDurationMs !== undefined || scope.maxDurationMs !== undefined || scope.durationComparisons?.length) return null;
     if (scope.attributeFilters && scope.attributeFilters.length > 0) return null;
     if (!(await this.canBuildTotals())) return null;
     const projects = [scope.projectId ?? []].flat();

@@ -39,6 +39,7 @@ import {
   TRACE_FACETS_MAX_LIMIT,
 } from './constants.js';
 import { decodeSessionCursor, facetFieldName } from './aggregation-helpers.js';
+import { checkComparisons } from './numeric-filter.js';
 import { isEmptyTextQuery, legacySearchToTextQuery } from './text-query.js';
 import type {
   LogFilterParams,
@@ -70,6 +71,7 @@ import type {
   TraceSortBy,
   ListSessionsParams,
   TextQuery,
+  NumericComparison,
 } from './types.js';
 
 const fmt = (n: number): string => n.toLocaleString('en-US');
@@ -323,7 +325,15 @@ export function normalizeSpanQueryParams<T extends SpanQueryParams>(params: T): 
     if (out.sortBy === 'duration') out.sortBy = 'duration_ms';
   }
   checkDurationBounds(out.minDurationMs, out.maxDurationMs);
+  setComparisons(out, 'durationComparisons');
   return out as T;
+}
+
+/** Replaces a comparison list by a checked copy, or drops it when empty. */
+function setComparisons<K extends string>(out: { [P in K]?: NumericComparison[] }, key: K): void {
+  const checked = checkComparisons(out[key], key);
+  if (checked === undefined) delete out[key];
+  else out[key] = checked;
 }
 
 /** `minDurationMs` / `maxDurationMs`, when set, are finite numbers >= 0 with min <= max. */
@@ -352,7 +362,7 @@ function normalizeNameFilter<T extends string>(value: T | T[] | undefined, name:
 
 /** The optional fields of SpanFilterParams. */
 const SPAN_FILTER_KEYS = [
-  'serviceName', 'operationName', 'kind', 'statusCode', 'attributeFilters', 'minDurationMs', 'maxDurationMs',
+  'serviceName', 'operationName', 'kind', 'statusCode', 'attributeFilters', 'minDurationMs', 'maxDurationMs', 'durationComparisons',
 ] as const satisfies readonly (keyof SpanFilterParams)[];
 
 /**
@@ -395,6 +405,7 @@ export function normalizeSpanFilterParams(params: SpanFilterParams): SpanFilterP
     else out.attributeFilters = [...out.attributeFilters];
   }
   checkDurationBounds(out.minDurationMs, out.maxDurationMs);
+  setComparisons(out, 'durationComparisons');
   return out;
 }
 
@@ -655,6 +666,8 @@ function normalizeTraceRootFilters<T extends TraceFacetParams>(out: T): T {
     }
   }
   if (out.operationExact !== undefined) checkOperationExact(out.operationExact);
+  setComparisons(out, 'durationComparisons');
+  setComparisons(out, 'spanCountComparisons');
   return out;
 }
 

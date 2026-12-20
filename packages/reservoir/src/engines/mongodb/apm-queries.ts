@@ -76,6 +76,30 @@ export function routeAttributeFilters(filters: MetadataFilter[] | undefined): {
 }
 
 /**
+ * The duration of a span in ms with its fraction: the microseconds when they
+ * agree with the whole milliseconds within one (as readSpanDurationMs), the
+ * whole milliseconds otherwise.
+ */
+const SPAN_DURATION_MS_EXPR: Document = {
+  $let: {
+    vars: { us: '$duration_us', ms: '$duration_ms' },
+    in: {
+      $cond: [
+        {
+          $and: [
+            { $in: [{ $type: '$$us' }, ['int', 'long', 'double', 'decimal']] },
+            { $gte: ['$$us', 0] },
+            { $lt: [{ $abs: { $subtract: [{ $divide: ['$$us', 1000] }, '$$ms'] } }, 1] },
+          ],
+        },
+        { $divide: ['$$us', 1000] },
+        { $toDouble: '$$ms' },
+      ],
+    },
+  },
+};
+
+/**
  * One clause per attribute filter, for an `$and` list. With the range of the
  * read on `time`, equality on span attributes also gets its index clause.
  */
@@ -121,6 +145,7 @@ export function buildSpanFilter(params: SpanQueryParams, options: { attributeTok
     if (params.maxDurationMs !== undefined) duration.$lte = params.maxDurationMs;
     filter.duration_ms = duration;
   }
+  for (const c of params.durationComparisons ?? []) and.push({ $expr: { [`$${c.op}`]: [SPAN_DURATION_MS_EXPR, c.value] } });
 
   and.push(...attributeClauses(params.attributeFilters, options.attributeTokens === false ? undefined : params));
   if (and.length > 0) filter.$and = and;
@@ -197,6 +222,11 @@ export function buildTraceFilter(params: TraceQueryParams): Document {
   if (params.error !== undefined) filter.error = params.error;
   if (params.minDurationMs !== undefined) filter.duration_ms = { ...filter.duration_ms, $gte: params.minDurationMs };
   if (params.maxDurationMs !== undefined) filter.duration_ms = { ...filter.duration_ms, $lte: params.maxDurationMs };
+  const comparisons = [
+    ...(params.durationComparisons ?? []).map((c) => ({ duration_ms: { [`$${c.op}`]: c.value } })),
+    ...(params.spanCountComparisons ?? []).map((c) => ({ span_count: { [`$${c.op}`]: c.value } })),
+  ];
+  if (comparisons.length > 0) filter.$and = comparisons;
   return filter;
 }
 

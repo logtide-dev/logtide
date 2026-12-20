@@ -331,6 +331,7 @@ export function traceTotalsScope(p: Omit<TraceQueryParams, 'limit'> & { bucketSe
   if (projects.length === 0 || p.to.getTime() - p.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
   if (p.organizationId?.length || p.minDurationMs !== undefined || p.maxDurationMs !== undefined) return null;
   if (p.operation !== undefined || p.attributeFilters?.length) return null;
+  if (p.durationComparisons?.length || p.spanCountComparisons?.length) return null;
   if (p.bucketSeconds !== undefined && p.bucketSeconds % 3600 !== 0) return null;
   return { projects, from: p.from, to: p.to };
 }
