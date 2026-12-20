@@ -387,21 +387,23 @@
                       >
                         View project
                       </a>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={restoringProjectId === project.id || atProjectLimit}
-                        title={atProjectLimit ? projectLimitNotice : undefined}
-                        onclick={() => restoreProject(project.id)}
-                        class="gap-1"
-                      >
-                        {#if restoringProjectId === project.id}
-                          <Spinner size="sm" />
-                        {:else}
-                          <RotateCcw class="w-4 h-4" />
-                        {/if}
-                        Restore
-                      </Button>
+                      {#if canManageOrg}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={restoringProjectId === project.id || atProjectLimit}
+                          title={atProjectLimit ? projectLimitNotice : undefined}
+                          onclick={() => restoreProject(project.id)}
+                          class="gap-1"
+                        >
+                          {#if restoringProjectId === project.id}
+                            <Spinner size="sm" />
+                          {:else}
+                            <RotateCcw class="w-4 h-4" />
+                          {/if}
+                          Restore
+                        </Button>
+                      {/if}
                     </div>
                   </div>
                 </CardContent>
