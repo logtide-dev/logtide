@@ -139,6 +139,11 @@ describe('mergeHeaderSecrets', () => {
     expect(
       mergeHeaderSecrets({ headers: { Authorization: HEADER_MASK }, bodyAssertion: { ...check } }, withCheck, 'https://api.example.com/a')?.headers,
     ).toEqual({ Authorization: 'Bearer s3cret' });
+    // jsonb may hand the keys back in another order
+    const reordered = { ...withCheck, httpConfig: { ...withCheck.httpConfig, bodyAssertion: { value: 'ok', type: 'contains' as const } } };
+    expect(
+      mergeHeaderSecrets({ headers: { Authorization: HEADER_MASK }, bodyAssertion: check }, reordered, undefined)?.headers,
+    ).toEqual({ Authorization: 'Bearer s3cret' });
     expect(mergeHeaderSecrets({ headers: { Authorization: HEADER_MASK } }, withCheck, undefined)?.headers).toEqual({
       Authorization: 'Bearer s3cret',
     });
