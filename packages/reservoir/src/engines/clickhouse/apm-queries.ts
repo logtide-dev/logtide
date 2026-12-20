@@ -535,7 +535,7 @@ export function spanPageKeysSql(params: SpanQueryParams, limit: number, offset: 
 
 /**
  * Second phase: the whole rows of `keys` (spanPageKeysSql rows), found through
- * the primary key (project_id, trace_id, time). The span conditions apply
+ * the primary key (project, hour and trace). The span conditions apply
  * again, for a span sent twice with different content.
  */
 export function spanRowsSql(params: SpanQueryParams, keys: Record<string, unknown>[]): NativeQuery {

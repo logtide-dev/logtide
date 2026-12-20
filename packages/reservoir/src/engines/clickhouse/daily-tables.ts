@@ -8,7 +8,7 @@
 // (logs) or were rare (spans).
 
 import { ATTRIBUTES_INDEX_SQL } from './attribute-index.js';
-import { DAILY_PARTITION_KEY } from './repartition.js';
+import { DAILY_PARTITION_KEY, SPANS_SORTING_KEY } from './repartition.js';
 import { addSpanTotalsSql, SPAN_TOTALS_DDL, SPAN_TOTALS_PROJECTION } from './span-totals.js';
 
 /**
@@ -24,6 +24,14 @@ export const SPAN_DURATION_US_SQL = 'duration_us UInt64 DEFAULT toUInt64(duratio
  * epoch, so any copy written after the upgrade wins over them.
  */
 export const SPAN_INGESTED_AT_SQL = 'ingested_at DateTime64(3) DEFAULT 0';
+
+/** What older versions created besides the layouts below (RepartitionSpec.known). */
+export const KNOWN_LOGS_LAYOUT = {
+  sortingKeys: ['project_id, time, id'],
+  projections: ['proj_service_time'],
+  indexes: ['idx_message_fulltext message tokenbf_v1(32768, 3, 0) 1'],
+};
+export const KNOWN_SPANS_LAYOUT = { projections: ['proj_service_time', SPAN_TOTALS_PROJECTION] };
 
 export function logsTableDdl(name: string, ifNotExists = false): string {
   return `
@@ -120,7 +128,7 @@ export function spansTableDdl(name: string, ifNotExists = false, { totals = true
     )
     ENGINE = MergeTree()
     PARTITION BY ${DAILY_PARTITION_KEY}
-    ORDER BY (project_id, trace_id, time)
+    ORDER BY (${SPANS_SORTING_KEY})
     SETTINGS index_granularity = 8192${hashNames ? ', replace_long_file_name_to_hash = 1' : ''}
   `;
 }

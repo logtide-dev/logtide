@@ -200,16 +200,20 @@ import { TracesByHour, type TracesByHourOptions } from './traces-by-hour.js';
 import { tracesOfWindowSql } from './traces-by-hour-sql.js';
 import { bucketsOfHours, facetsByTotals, needsDetails, pageByTotals, statsByTotals, totalsCanAnswer, volumeByTotals, type TotalsPlan } from './trace-totals.js';
 import {
-  ensureDailyPartitions,
+  assertNotMoving,
+  ensureLayout,
   isDaily,
+  moveStarted,
+  OLD_SPANS_SORTING_KEY,
   repartitionPending,
   type RepartitionOptions,
   type RepartitionRunner,
   type RepartitionSpec,
+  SPANS_ROW_KEY,
 } from './repartition.js';
-import { logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
+import { KNOWN_LOGS_LAYOUT, KNOWN_SPANS_LAYOUT, logsTableDdl, spansTableDdl, spansTableUpgrades } from './daily-tables.js';
 import {
-  addSpanTotalsSql, plannedRows, SPAN_TOTALS_MIN_ROWS, SpanTotals, totalsHours, totalsPlansSql, totalsWin, type TotalsRange, type WholeHours,
+  addSpanTotalsSql, plannedRows, SPAN_TOTALS_MIN_ROWS, SPAN_TOTALS_PROJECTION, SpanTotals, totalsHours, totalsPlansSql, totalsWin, type TotalsRange, type WholeHours,
 } from './span-totals.js';
 import { metricAttrLabel } from '../../core/types.js';
 import type { MetricSource, MetricSourceSeriesParams, MetricSourceSeriesResult, MetricSourcesParams, MetricSourcesResult } from '../../core/types.js';
@@ -263,8 +267,10 @@ export interface ClickHouseEngineOptions {
    */
   traceSummaryFlushMs?: number;
   /**
-   * Move pre-1.6.3 logs and spans tables to daily partitions in the
-   * background after initialize() (see repartition.ts). Default true.
+   * Move logs and spans tables of an older layout (monthly partitions before
+   * 1.6.3, spans sorted by trace before 1.9.2) to the current one in the
+   * background after initialize() (see repartition.ts). Default true; false
+   * begins no move, and finishes or removes one that was interrupted.
    */
   autoRepartition?: boolean;
   /** Tuning of that move (test seam). */
@@ -337,6 +343,9 @@ export class ClickHouseEngine extends StorageEngine {
   private translator: ClickHouseQueryTranslator;
   private options: ClickHouseEngineOptions;
   private repartitioning: Promise<void> = Promise.resolve();
+  private repartitionTimer: ReturnType<typeof setTimeout> | undefined;
+  private repartitionStopped = false;
+  private readonly repartitionWarned = new Set<string>();
   private tracesByHour: TracesByHour | null = null;
   private tracesByHourClient: ClickHouseClient | null = null;
   private maintaining: Promise<void> = Promise.resolve();
@@ -409,6 +418,8 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async disconnect(): Promise<void> {
+    this.repartitionStopped = true;
+    clearTimeout(this.repartitionTimer);
     if (this.tracesByHour) {
       this.tracesByHour.stop();
       // Let a running statement finish.
@@ -786,9 +797,9 @@ export class ClickHouseEngine extends StorageEngine {
 
     // Not awaited: on a large install the copy takes a while, and the old
     // tables keep serving reads and writes meanwhile.
-    if (this.options.autoRepartition !== false) {
-      this.repartitioning = this.repartitionTables();
-    }
+    clearTimeout(this.repartitionTimer);
+    this.repartitionStopped = false;
+    this.repartitioning = this.repartitionTables();
     this.maintaining = this.tracesByHour?.maintain() ?? Promise.resolve();
   }
 
@@ -1245,10 +1256,10 @@ export class ClickHouseEngine extends StorageEngine {
     }
   }
 
-  /** Runner of the daily-partition move and its checks, on a given client. */
+  /** Runner of the table moves and their checks, on a given client. */
   private repartitionRunner(client: ClickHouseClient): RepartitionRunner {
     return {
-      command: async (query, params, signal) => { await client.command({ query, query_params: params, abort_signal: signal }); },
+      command: async (query, params, signal, queryId) => { await client.command({ query, query_params: params, abort_signal: signal, query_id: queryId }); },
       rows: async <T>(query: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
         const rs = await client.query({ query, query_params: params, format: 'JSONEachRow', abort_signal: signal });
         return (await rs.json()) as T[];
@@ -1269,32 +1280,69 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   /**
-   * Moves the logs and spans tables to daily partitions in the background
-   * (see repartition.ts). Never rejects: a failure is logged and the move
-   * resumes on the next start.
+   * Moves the logs and spans tables to their current layout in the background
+   * (see repartition.ts), and looks again until both are there: soon at a move
+   * that another process holds or left behind, later each time at one that
+   * fails, and now and then at a table that could not be moved. Never rejects.
+   * With autoRepartition off it begins no move, but ends one that was begun.
    */
-  private async repartitionTables(): Promise<void> {
+  private async repartitionTables(failures = 0): Promise<void> {
     const client = this.longRunningClient();
     const run = this.repartitionRunner(client);
-    const specs: RepartitionSpec[] = [
-      { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id' },
-      {
-        table: 'spans',
-        ddl: (name) => spansTableDdl(name, false, { totals: this.totalsOn, hashNames: this.hashNames }),
-        key: '(trace_id, span_id)',
-        upgrade: (name) => spansTableUpgrades(name, this.totalsOn ? 'add' : 'drop'),
-      },
-    ];
+    const { retryMs = 60_000, skippedRetryMs = 15 * 60_000, log = (m: string) => console.warn(m), ...options } = this.options.repartitionOptions ?? {};
+    const waits: number[] = [];
+    let failed = false;
+    const fail = (message: string, err: unknown) => {
+      if (this.repartitionStopped) return;
+      failed = true;
+      waits.push(Math.max(retryMs, Math.min(skippedRetryMs, retryMs * 2 ** failures)));
+      console.error(`[ClickHouse] ${message}; it is tried again:`, err);
+    };
     try {
+      // The totals move with the table: added by an earlier start, they stay until dropped by hand.
+      const totals = this.totalsOn || (await this.chObjectExists('projection', 'spans', SPAN_TOTALS_PROJECTION));
+      const specs: RepartitionSpec[] = [
+        { table: this.tableName, ddl: (name) => logsTableDdl(name), key: 'id', known: KNOWN_LOGS_LAYOUT },
+        {
+          table: 'spans',
+          ddl: (name) => spansTableDdl(name, false, { totals, hashNames: this.hashNames }),
+          key: SPANS_ROW_KEY,
+          oldSortingKeys: [OLD_SPANS_SORTING_KEY],
+          known: KNOWN_SPANS_LAYOUT,
+          upgrade: (name) => spansTableUpgrades(name, 'keep'),
+        },
+      ];
       for (const spec of specs) {
+        if (this.repartitionStopped) break;
         try {
-          await ensureDailyPartitions(run, spec, this.options.repartitionOptions);
+          const there = await ensureLayout(run, spec, {
+            ...options,
+            stopped: () => this.repartitionStopped,
+            finishOnly: this.options.autoRepartition === false,
+            log: (message) => {
+              // The reason a table is not moved is the same every time: once is enough.
+              const reason = message.replace(/[0-9.]+/g, '');
+              if (/Not moving|waits for/.test(reason) && this.repartitionWarned.has(reason)) return;
+              this.repartitionWarned.add(reason);
+              log(message);
+            },
+          });
+          if (!there && (await moveStarted(run, spec.table))) waits.push(retryMs);
+          else if (!there && this.options.autoRepartition !== false) waits.push(skippedRetryMs);
         } catch (err) {
-          console.error(`[ClickHouse] Moving ${spec.table} to daily partitions failed; it resumes on the next start:`, err);
+          fail(`Moving ${spec.table} to its new layout failed`, err);
         }
       }
+    } catch (err) {
+      fail('Could not look at the layout of the tables', err);
     } finally {
       await client.close().catch(() => undefined);
+      if (waits.length > 0 && !this.repartitionStopped) {
+        this.repartitionTimer = setTimeout(() => {
+          this.repartitioning = this.repartitionTables(failed ? failures + 1 : 0);
+        }, Math.min(...waits));
+        this.repartitionTimer.unref();
+      }
     }
   }
 
@@ -1327,7 +1375,7 @@ export class ClickHouseEngine extends StorageEngine {
     return { from, to, ...(projectId ? { projectIds: Array.isArray(projectId) ? projectId : [projectId] } : {}) };
   }
 
-  /** Resolves when the background daily-partition move of this process is over. */
+  /** Resolves when this process is not moving a table. A move that another one holds, or that failed, is looked at again later. */
   async repartitionSettled(): Promise<void> {
     await this.repartitioning;
   }
@@ -1348,11 +1396,7 @@ export class ClickHouseEngine extends StorageEngine {
     to: Date | null,
   ): Promise<void> {
     const run = this.repartitionRunner(this.getClient());
-    if (await repartitionPending(run, table)) {
-      throw new Error(
-        `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
-      );
-    }
+    await assertNotMoving(run, table);
     // The times of a part of rows before 1970 overflow (see BEFORE_1970_PARTITION):
     // without a lower bound those partitions are always candidates.
     const bounds = [
@@ -1375,6 +1419,8 @@ export class ClickHouseEngine extends StorageEngine {
         { ...params, pid },
       );
       if (hit.length === 0) continue;
+      // Again: the partitions before this one take time, and a move may have begun.
+      await assertNotMoving(run, table);
       await this.runCommand({
         query: `ALTER TABLE ${table} DELETE IN PARTITION ID '${pid}' WHERE ${where}`,
         query_params: params,
@@ -2102,11 +2148,7 @@ export class ClickHouseEngine extends StorageEngine {
     await this.spanTotalsOf().unblockDeletes();
     const run = this.repartitionRunner(this.getClient());
     for (const table of [this.tableName, 'spans', 'metrics', 'metric_exemplars', 'metrics_hourly_rollup', 'metrics_daily_rollup']) {
-      if ((table === this.tableName || table === 'spans') && (await repartitionPending(run, table))) {
-        throw new Error(
-          `[ClickHouse] Deletes on ${table} are paused while it moves to daily partitions; they run again once the move is over.`,
-        );
-      }
+      if (table === this.tableName || table === 'spans') await assertNotMoving(run, table);
       await this.runCommand({ query: `ALTER TABLE ${table} DELETE WHERE ${where}`, query_params: params });
     }
     // Summaries end before the last time ClickHouse can hold.
@@ -2156,7 +2198,7 @@ export class ClickHouseEngine extends StorageEngine {
     // Once a night, by the process that runs the retention. The drop itself is done.
     await this.traceSummaries().verify().catch((err) => console.warn('[ClickHouse] Checking the trace summaries by hour failed:', err));
     if (skipped.length > 0) {
-      throw new Error(`[ClickHouse] Nothing was dropped from ${skipped.join(', ')} while moving to daily partitions; everything else was. The next run drops it.`);
+      throw new Error(`[ClickHouse] Nothing was dropped from ${skipped.join(', ')} while moving to a new layout; everything else was. The next run drops it.`);
     }
     return { deleted: 0, executionTimeMs: Date.now() - start };
   }
