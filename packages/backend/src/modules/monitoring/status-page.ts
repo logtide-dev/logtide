@@ -59,6 +59,8 @@ export const componentsSchema = z
       displayName: z.string().trim().min(1).max(255).nullable(),
       groupName: z.string().trim().min(1).max(100).nullable(),
       order: z.number().int().min(0).max(100000),
+      /** Omitted keeps the stored value. */
+      showOnStatusPage: z.boolean().optional(),
     })
   )
   .max(500)
@@ -160,7 +162,12 @@ export class StatusPageService {
       for (const c of components) {
         await trx
           .updateTable('monitors')
-          .set({ display_name: c.displayName, group_name: c.groupName, display_order: c.order })
+          .set({
+            display_name: c.displayName,
+            group_name: c.groupName,
+            display_order: c.order,
+            ...(c.showOnStatusPage !== undefined && { show_on_status_page: c.showOnStatusPage }),
+          })
           .where('id', '=', c.monitorId)
           .where('project_id', '=', projectId)
           .where('organization_id', '=', organizationId)

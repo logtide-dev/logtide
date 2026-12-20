@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MONITOR_TYPES } from '@logtide/shared';
-import { MonitorService } from './service.js';
+import { MonitorService, HeartbeatMonitorNotFoundError } from './service.js';
 import { parseTcpTarget, parseHostPort, isValidDnsHostname, isInternalDnsName } from './checker.js';
 import type { SslCheckConfig, DnsCheckConfig, UpdateMonitorInput } from './types.js';
 import { authenticate } from '../auth/middleware.js';
@@ -183,6 +183,7 @@ const createMonitorSchema = z.object({
   displayName: displayNameSchema,
   groupName: groupNameSchema,
   displayOrder: displayOrderSchema,
+  showOnStatusPage: z.boolean().optional(),
   checkConfig: z.unknown().optional(),
 }).refine(
   (d) => {
@@ -210,6 +211,7 @@ const updateMonitorSchema = z.object({
   displayName: displayNameSchema,
   groupName: groupNameSchema,
   displayOrder: displayOrderSchema,
+  showOnStatusPage: z.boolean().optional(),
   checkConfig: z.unknown().optional(),
 });
 
@@ -499,10 +501,20 @@ export async function heartbeatRoutes(fastify: FastifyInstance) {
     config: { rateLimit: { max: 600, timeWindow: '1 minute' } },
   }, async (request: any, reply) => {
     const monitorId = request.params.id;
+    // A malformed id never reaches the database.
+    if (!z.string().guid().safeParse(monitorId).success) {
+      return reply.status(400).send({ error: 'Invalid monitor id' });
+    }
+    const notFound = () => reply.status(404).send({ error: 'Heartbeat monitor not found' });
 
     // API key path: global auth plugin set organizationId and the key-bound projectId.
     if (request.organizationId) {
-      await monitorService.recordHeartbeat(monitorId, request.organizationId, request.projectId);
+      try {
+        await monitorService.recordHeartbeat(monitorId, request.organizationId, request.projectId);
+      } catch (err) {
+        if (err instanceof HeartbeatMonitorNotFoundError) return notFound();
+        throw err;
+      }
       return reply.status(204).send();
     }
 
@@ -511,7 +523,12 @@ export async function heartbeatRoutes(fastify: FastifyInstance) {
       const { organizationId } = request.query as any;
       if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
       if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
-      await monitorService.recordHeartbeat(monitorId, organizationId);
+      try {
+        await monitorService.recordHeartbeat(monitorId, organizationId);
+      } catch (err) {
+        if (err instanceof HeartbeatMonitorNotFoundError) return notFound();
+        throw err;
+      }
       return reply.status(204).send();
     }
 
@@ -666,9 +683,11 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   // set to 'public' - password / members_only projects do NOT expose a
   // badge, since the whole point of a badge is anonymous embedding.
 
-  function badgeMeta(s: 'operational' | 'degraded' | 'outage' | 'unknown') {
+  function badgeMeta(s: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown') {
     if (s === 'operational') return { label: 'all systems operational', color: '#16a34a' };
     if (s === 'degraded') return { label: 'partial outage', color: '#eab308' };
+    if (s === 'incident') return { label: 'incident ongoing', color: '#eab308' };
+    if (s === 'maintenance') return { label: 'maintenance', color: '#3b82f6' };
     if (s === 'outage') return { label: 'major outage', color: '#dc2626' };
     return { label: 'unknown', color: '#6b7280' };
   }
@@ -811,7 +830,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
     }
   }
 
-  async function loadPublicProjectStatus(orgSlug: string, projectSlug: string): Promise<{ status: 'operational' | 'degraded' | 'outage' | 'unknown'; updatedAt: string } | null> {
+  async function loadPublicProjectStatus(orgSlug: string, projectSlug: string): Promise<{ status: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown'; updatedAt: string } | null> {
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
     // Badges are anonymous - only allow strictly public projects
     if (!project || project.status_page_visibility !== 'public') return null;
@@ -820,7 +839,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
     if (!status) return null;
 
     return {
-      status: status.overallStatus as 'operational' | 'degraded' | 'outage',
+      status: status.overallStatus,
       updatedAt: status.lastUpdated,
     };
   }

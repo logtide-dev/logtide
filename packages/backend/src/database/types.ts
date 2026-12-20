@@ -603,6 +603,7 @@ export interface MonitorsTable {
   display_order: Generated<number>;
   check_config: unknown | null;
   // --- end W12 ---
+  show_on_status_page: Generated<boolean>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
 }

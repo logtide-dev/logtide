@@ -10,7 +10,7 @@ vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
 }));
 vi.mock('../../../modules/maintenances/service.js', () => ({
   maintenanceService: {
-    getProjectsUnderMaintenance: vi.fn().mockResolvedValue(new Set()),
+    getPausedScope: vi.fn().mockResolvedValue({ projectIds: new Set(), monitorIds: new Set() }),
   },
 }));
 vi.mock('../../../modules/monitoring/checker.js', async (importOriginal) => {
@@ -385,6 +385,44 @@ describe('POST /api/v1/heartbeat/:id/heartbeat', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('returns 400 for a malformed monitor id without touching the database', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/heartbeat/not-a-uuid/heartbeat?organizationId=' + ctx.organization.id,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 404 for an unknown monitor', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v1/heartbeat/00000000-0000-0000-0000-000000000000/heartbeat?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('returns 404 for a paused heartbeat monitor and 204 once it is enabled', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/monitors',
+      headers: authHeaders(authToken),
+      payload: { organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'Cron', type: 'heartbeat', enabled: false },
+    });
+    const { monitor } = JSON.parse(createRes.payload);
+    const url = `/api/v1/heartbeat/${monitor.id}/heartbeat?organizationId=${ctx.organization.id}`;
+
+    expect((await app.inject({ method: 'POST', url, headers: authHeaders(authToken) })).statusCode).toBe(404);
+
+    await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${monitor.id}`,
+      headers: authHeaders(authToken),
+      payload: { organizationId: ctx.organization.id, enabled: true },
+    });
+    expect((await app.inject({ method: 'POST', url, headers: authHeaders(authToken) })).statusCode).toBe(204);
+  });
 });
 
 describe('GET /status/:orgSlug/:projectSlug', () => {
@@ -425,7 +463,7 @@ describe('GET /status/:orgSlug/:projectSlug', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.projectSlug).toBe(ctx.project.slug);
-    expect(body.overallStatus).toBe('operational');
+    expect(body.overallStatus).toBe('unknown');
   });
 
   it('returns password challenge for password-protected project', async () => {

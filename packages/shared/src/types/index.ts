@@ -125,6 +125,8 @@ export interface Project {
   description?: string;
   slug: string;
   statusPageVisibility: StatusPageVisibility;
+  /** True when a status page password is stored (the hash itself is never returned); servers before 1.9.3 leave it out. */
+  statusPagePasswordSet?: boolean;
   /** Percent of the traces stored at ingest, 0.1 to 100; servers before 1.9 leave it out. */
   traceSampleRate?: number;
   createdAt: Date;

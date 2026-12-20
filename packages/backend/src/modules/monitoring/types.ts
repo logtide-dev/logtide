@@ -59,6 +59,8 @@ export interface Monitor {
   displayName: string | null;
   groupName: string | null;
   displayOrder: number;
+  /** false keeps the monitor off the public status page (it is still checked). */
+  showOnStatusPage: boolean;
   checkConfig: SslCheckConfig | DnsCheckConfig | null;
   status?: MonitorCurrentStatus;
   createdAt: Date;
@@ -116,6 +118,7 @@ export interface CreateMonitorInput {
   displayName?: string | null;
   groupName?: string | null;
   displayOrder?: number;
+  showOnStatusPage?: boolean;
   checkConfig?: SslCheckConfig | DnsCheckConfig | null;
 }
 
@@ -133,6 +136,7 @@ export interface UpdateMonitorInput {
   displayName?: string | null;
   groupName?: string | null;
   displayOrder?: number;
+  showOnStatusPage?: boolean;
   checkConfig?: SslCheckConfig | DnsCheckConfig | null;
 }
 
@@ -177,7 +181,7 @@ export interface PublicStatusPage {
   showMonitorTypes: boolean;
   subscriptionsEnabled: boolean;
   historyDays: number;
-  overallStatus: 'operational' | 'degraded' | 'outage';
+  overallStatus: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown';
   monitors: PublicMonitorStatus[];
   activeIncidents: PublicStatusIncident[];
   recentIncidents: PublicStatusIncident[];
