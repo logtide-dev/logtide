@@ -7,7 +7,7 @@
 
   interface Props {
     open: boolean;
-    onImport: (yamlText: string) => void;
+    onImport: (yamlText: string) => void | Promise<void>;
     onOpenChange: (open: boolean) => void;
   }
 
@@ -15,8 +15,11 @@
 
   let yamlText = $state('');
   let fileName = $state('');
+  let submitting = $state(false);
+  let errorMessage = $state<string | null>(null);
 
   function reset() {
+    errorMessage = null;
     yamlText = '';
     fileName = '';
   }
@@ -29,11 +32,20 @@
     yamlText = await file.text();
   }
 
-  function handleImport() {
-    if (yamlText.trim().length === 0) return;
-    onImport(yamlText);
-    reset();
-    onOpenChange(false);
+  async function handleImport() {
+    if (yamlText.trim().length === 0 || submitting) return;
+    submitting = true;
+    errorMessage = null;
+    try {
+      await onImport(yamlText);
+      reset();
+      onOpenChange(false);
+    } catch (e) {
+      // Keep the dialog open with the YAML, so it can be fixed or retried.
+      errorMessage = e instanceof Error && e.message ? e.message : 'Failed to import dashboard';
+    } finally {
+      submitting = false;
+    }
   }
 </script>
 
@@ -88,11 +100,14 @@
           class="font-mono text-xs"
         />
       </div>
+      {#if errorMessage}
+        <p role="alert" class="text-sm text-destructive-text">{errorMessage}</p>
+      {/if}
     </div>
 
     <Dialog.Footer>
       <Button variant="ghost" onclick={() => onOpenChange(false)}>Cancel</Button>
-      <Button disabled={yamlText.trim().length === 0} onclick={handleImport}>
+      <Button disabled={yamlText.trim().length === 0 || submitting} onclick={handleImport}>
         Import
       </Button>
     </Dialog.Footer>

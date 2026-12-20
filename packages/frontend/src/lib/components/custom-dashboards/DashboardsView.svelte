@@ -358,19 +358,22 @@
       description: input.description,
       isPersonal: input.isPersonal,
     });
-    if (created) {
-      toastStore.success(`Dashboard "${created.name}" created`);
-      await customDashboardsStore.switchTo(created.id);
+    if (!created) {
+      // The dialog shows this and stays open.
+      throw new Error(listErrorOr('Failed to create dashboard'));
     }
+    toastStore.success(`Dashboard "${created.name}" created`);
+    await customDashboardsStore.switchTo(created.id);
   }
 
   async function handleImportConfirm(yamlText: string) {
     if (!$currentOrganization) return;
     const imported = await customDashboardsStore.importYaml($currentOrganization.id, yamlText);
-    if (imported) {
-      toastStore.success(`Dashboard "${imported.name}" imported`);
-      await customDashboardsStore.switchTo(imported.id);
+    if (!imported) {
+      throw new Error(listErrorOr('Failed to import dashboard'));
     }
+    toastStore.success(`Dashboard "${imported.name}" imported`);
+    await customDashboardsStore.switchTo(imported.id);
   }
 
   // ─── Toolbar ──────────────────────────────────────────────────────────
