@@ -15,6 +15,7 @@ const m = vi.hoisted(() => ({
   deleteReceiver: vi.fn(),
   firstSignal: vi.fn(),
   goto: vi.fn(),
+  beforeNavigate: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
 }));
@@ -22,7 +23,7 @@ const m = vi.hoisted(() => ({
 vi.mock('$app/state', () => ({
   page: { params: { id: 'p1' }, url: new URL('http://localhost/dashboard/projects/p1/settings') },
 }));
-vi.mock('$app/navigation', () => ({ goto: m.goto }));
+vi.mock('$app/navigation', () => ({ goto: m.goto, beforeNavigate: m.beforeNavigate }));
 vi.mock('$lib/stores/organization', () => ({
   currentOrganization: readable({ id: 'o1', name: 'Acme', slug: 'acme' }),
 }));
@@ -215,6 +216,30 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
       })
     );
     expect(m.toastSuccess).toHaveBeenCalledWith('Project updated');
+  });
+
+  it('asks before leaving with unsaved name changes, and not without them', async () => {
+    await renderLoaded();
+    const guard = m.beforeNavigate.mock.calls.at(-1)![0] as (nav: any) => void;
+    const nav = () => ({ cancel: vi.fn(), willUnload: false, from: { url: { pathname: '/dashboard/projects/p1/settings' } }, to: { url: { pathname: '/dashboard/logs' } } });
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    const clean = nav();
+    guard(clean);
+    expect(ask).not.toHaveBeenCalled();
+    expect(clean.cancel).not.toHaveBeenCalled();
+
+    await fireEvent.input(screen.getByLabelText('Project name'), { target: { value: 'Checkout v2' } });
+    const declined = nav();
+    guard(declined);
+    expect(ask).toHaveBeenCalled();
+    expect(declined.cancel).toHaveBeenCalled();
+
+    ask.mockReturnValue(true);
+    const accepted = nav();
+    guard(accepted);
+    expect(accepted.cancel).not.toHaveBeenCalled();
+    ask.mockRestore();
   });
 
   it('never says successfully in toasts', async () => {
