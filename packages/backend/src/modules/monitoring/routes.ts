@@ -16,9 +16,12 @@ import { statusSubscribersService } from './subscribers.js';
 import { auditLogService } from '../audit-log/service.js';
 import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
+import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
+
+const MONITOR_ADMIN_ERROR = 'Only organization owners and admins can change monitors';
 
 const uuidSchema = z.string().guid();
 
@@ -226,7 +229,8 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
 
     const monitors = await monitorService.listMonitors(organizationId, projectId);
-    return reply.send({ monitors });
+    const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+    return reply.send({ monitors: serializeMonitors(monitors, { isAdmin }) });
   });
 
   fastify.get('/:id', async (request: any, reply) => {
@@ -238,7 +242,8 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
 
     const monitor = await monitorService.getMonitor(id, organizationId);
     if (!monitor) return reply.status(404).send({ error: 'Not found' });
-    return reply.send({ monitor });
+    const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+    return reply.send({ monitor: serializeMonitor(monitor, { isAdmin }) });
   });
 
   fastify.post('/', async (request: any, reply) => {
@@ -246,6 +251,11 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
     const input = parse.data;
     if (!(await checkOrgMembership(request.user.id, input.organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(input.organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
+    // A masked header value has nothing to keep on a new monitor: it is dropped.
+    input.httpConfig = mergeHeaderSecrets(input.httpConfig, null, input.target);
 
     // The projectId is untrusted - verify it belongs to the org so a member
     // can't inject a monitor into another tenant's project / status page.
@@ -285,7 +295,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       metadata: { name: monitor.name, type: monitor.type },
     });
 
-    return reply.status(201).send({ monitor });
+    return reply.status(201).send({ monitor: serializeMonitor(monitor, { isAdmin: true }) });
   });
 
   fastify.put('/:id', async (request: any, reply) => {
@@ -294,12 +304,27 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const parse = updateMonitorSchema.safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     const { checkConfig: rawCheckConfig, ...updateFields } = parse.data;
     const update: UpdateMonitorInput = updateFields;
+
+    // Masked header values (as returned by GET) keep the stored ones.
+    if (update.httpConfig?.headers) {
+      const stored = await monitorService.getMonitor(id, organizationId);
+      if (!stored) return reply.status(404).send({ error: 'Not found' });
+      try {
+        update.httpConfig = mergeHeaderSecrets(update.httpConfig, stored, update.target);
+      } catch (error) {
+        if (error instanceof MonitorHeaderSecretError) return reply.status(400).send({ error: error.message });
+        throw error;
+      }
+    }
 
     // checkConfig is validated against the type of the stored monitor
     if (rawCheckConfig !== undefined) {
@@ -361,7 +386,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       metadata: { name: monitor.name, type: monitor.type, updatedFields },
     });
 
-    return reply.send({ monitor });
+    return reply.send({ monitor: serializeMonitor(monitor, { isAdmin: true }) });
   });
 
   fastify.delete('/:id', async (request: any, reply) => {
@@ -370,6 +395,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const existing = await monitorService.getMonitor(id, organizationId);
     await monitorService.deleteMonitor(id, organizationId);
@@ -476,6 +504,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const parse = z.object({ channelIds: z.array(z.string().guid()) }).safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
