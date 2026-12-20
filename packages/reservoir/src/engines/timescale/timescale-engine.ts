@@ -314,9 +314,12 @@ const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.
  * compressed, reports success and leaves the others (with RETURNING, the next
  * one fails with "attempted to delete invisible tuple"). The planner picks such
  * a scan once a compressed chunk has late rows and statistics. Index and
- * sequential scans, also below a join, do see them (2.23.1).
+ * sequential scans, also below a join, do see them (2.23.1). They are turned
+ * on too: on a server that has them off every scan costs the same penalty and
+ * the planner can still pick the bitmap one.
  */
-const WHOLE_DELETE_SQL = "SELECT set_config('enable_bitmapscan', 'off', true)";
+const WHOLE_DELETE_SQL =
+  "SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'on', true), set_config('enable_indexscan', 'on', true)";
 
 /**
  * Times of a delete as ISO strings: node-postgres sends a Date in local time
