@@ -1,6 +1,8 @@
 import yaml from 'js-yaml';
 import { sql } from 'kysely';
 import { db } from '../../database/index.js';
+import { stepSchema } from './step-schema.js';
+import { z } from 'zod';
 import type { Pipeline, CreatePipelineInput, UpdatePipelineInput, PipelineStep } from './types.js';
 
 interface CacheEntry { pipeline: Pipeline | null; expiresAt: number }
@@ -145,23 +147,39 @@ export class PipelineService {
     if (!docObj.name) throw new Error('Pipeline YAML must have a "name" field');
     if (!Array.isArray(docObj.steps)) throw new Error('Pipeline YAML must have a "steps" array');
 
-    // Upsert: delete existing if any, then create
-    await db
-      .deleteFrom('log_pipelines')
-      .where('organization_id', '=', organizationId)
-      .where((eb) =>
-        projectId ? eb('project_id', '=', projectId) : eb('project_id', 'is', null)
-      )
-      .execute();
+    // Validate the steps with the same schema as the create route before touching anything.
+    const parsedSteps = z.array(stepSchema).safeParse(docObj.steps);
+    if (!parsedSteps.success) {
+      const issue = parsedSteps.error.issues[0];
+      const where = issue.path.length ? ` (steps.${issue.path.join('.')})` : '';
+      throw new Error(`Invalid pipeline steps: ${issue.message}${where}`);
+    }
 
-    return this.create({
-      organizationId,
-      projectId,
-      name: docObj.name as string,
-      description: typeof docObj.description === 'string' ? docObj.description : undefined,
-      enabled: typeof docObj.enabled === 'boolean' ? docObj.enabled : true,
-      steps: docObj.steps as PipelineStep[],
+    // Replace atomically: if the insert fails the existing pipeline is kept.
+    const row = await db.transaction().execute(async (trx) => {
+      await trx
+        .deleteFrom('log_pipelines')
+        .where('organization_id', '=', organizationId)
+        .where((eb) =>
+          projectId ? eb('project_id', '=', projectId) : eb('project_id', 'is', null)
+        )
+        .execute();
+
+      return trx
+        .insertInto('log_pipelines')
+        .values({
+          organization_id: organizationId,
+          project_id: projectId,
+          name: String(docObj.name),
+          description: typeof docObj.description === 'string' ? docObj.description : null,
+          enabled: typeof docObj.enabled === 'boolean' ? docObj.enabled : true,
+          steps: JSON.stringify(parsedSteps.data) as unknown as Record<string, unknown>[],
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
     });
+    this.invalidateCache(organizationId);
+    return this.mapRow(row as unknown as Record<string, unknown>);
   }
 
   invalidateCache(organizationId: string): void {

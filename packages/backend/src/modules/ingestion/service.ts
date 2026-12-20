@@ -18,6 +18,8 @@ import type { BeforeIngestContext } from '../../hooks/index.js';
 import { hub } from '@logtide/core';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { createSkewTracker } from './skew.js';
+import { pipelinesSupportedOnEngine } from '../log-pipeline/engine-support.js';
+import { STORAGE_ENGINE } from '../../database/storage-config.js';
 
 export interface IngestRejection {
   /** Index of the record in the submitted batch. */
@@ -313,7 +315,8 @@ export class IngestionService {
     });
 
     // Trigger pipeline processing (async, non-blocking)
-    if (organizationId) {
+    // Skipped on engines where the job cannot write the extracted fields.
+    if (organizationId && pipelinesSupportedOnEngine(STORAGE_ENGINE)) {
       this.triggerPipelineProcessing(logs, insertedLogs, projectId, organizationId).catch((err) => {
         console.error('[Ingestion] Failed to trigger pipeline processing:', err);
       });
