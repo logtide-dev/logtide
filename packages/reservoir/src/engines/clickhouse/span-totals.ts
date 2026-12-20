@@ -18,7 +18,7 @@ import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import { toDateTime64 } from './query-translator.js';
-import { bareCommand, repartitionPending, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
+import { bareCommand, moveStarted, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
 
 export const SPAN_TOTALS_PROJECTION = 'proj_span_totals';
 
@@ -279,7 +279,7 @@ export class SpanTotals {
     const [table] = await this.run.rows<{ ddl: string }>(
       "SELECT create_table_query AS ddl FROM system.tables WHERE database = currentDatabase() AND name = 'spans'",
     );
-    if (!table || (await repartitionPending(this.run, 'spans'))) return true; // the new table is written with totals
+    if (!table || (await moveStarted(this.run, 'spans'))) return true; // the new table is written with totals
     if (!table.ddl.includes(SPAN_TOTALS_PROJECTION)) await this.run.command(addSpanTotalsSql('spans'));
 
     await this.unblockDeletes(this.patienceS, now);

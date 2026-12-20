@@ -203,6 +203,7 @@ import {
   assertNotMoving,
   ensureLayout,
   isDaily,
+  moveStarted,
   OLD_SPANS_SORTING_KEY,
   repartitionPending,
   type RepartitionOptions,
@@ -268,7 +269,8 @@ export interface ClickHouseEngineOptions {
   /**
    * Move logs and spans tables of an older layout (monthly partitions before
    * 1.6.3, spans sorted by trace before 1.9.2) to the current one in the
-   * background after initialize() (see repartition.ts). Default true.
+   * background after initialize() (see repartition.ts). Default true; false
+   * begins no move, and finishes or removes one that was interrupted.
    */
   autoRepartition?: boolean;
   /** Tuning of that move (test seam). */
@@ -795,11 +797,9 @@ export class ClickHouseEngine extends StorageEngine {
 
     // Not awaited: on a large install the copy takes a while, and the old
     // tables keep serving reads and writes meanwhile.
-    if (this.options.autoRepartition !== false) {
-      clearTimeout(this.repartitionTimer);
-      this.repartitionStopped = false;
-      this.repartitioning = this.repartitionTables();
-    }
+    clearTimeout(this.repartitionTimer);
+    this.repartitionStopped = false;
+    this.repartitioning = this.repartitionTables();
     this.maintaining = this.tracesByHour?.maintain() ?? Promise.resolve();
   }
 
@@ -1284,6 +1284,7 @@ export class ClickHouseEngine extends StorageEngine {
    * (see repartition.ts), and looks again until both are there: soon at a move
    * that another process holds or left behind, later each time at one that
    * fails, and now and then at a table that could not be moved. Never rejects.
+   * With autoRepartition off it begins no move, but ends one that was begun.
    */
   private async repartitionTables(failures = 0): Promise<void> {
     const client = this.longRunningClient();
@@ -1317,15 +1318,17 @@ export class ClickHouseEngine extends StorageEngine {
           const there = await ensureLayout(run, spec, {
             ...options,
             stopped: () => this.repartitionStopped,
+            finishOnly: this.options.autoRepartition === false,
             log: (message) => {
               // The reason a table is not moved is the same every time: once is enough.
               const reason = message.replace(/[0-9.]+/g, '');
-              if (reason.includes('Not moving') && this.repartitionWarned.has(reason)) return;
+              if (/Not moving|waits for/.test(reason) && this.repartitionWarned.has(reason)) return;
               this.repartitionWarned.add(reason);
               log(message);
             },
           });
-          if (!there) waits.push((await repartitionPending(run, spec.table)) ? retryMs : skippedRetryMs);
+          if (!there && (await moveStarted(run, spec.table))) waits.push(retryMs);
+          else if (!there && this.options.autoRepartition !== false) waits.push(skippedRetryMs);
         } catch (err) {
           fail(`Moving ${spec.table} to its new layout failed`, err);
         }
