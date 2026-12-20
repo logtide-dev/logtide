@@ -225,7 +225,9 @@ export class MaintenanceService {
   /**
    * What the monitor worker must not check right now: the whole project when a
    * running maintenance that pauses checks has no affected components, otherwise
-   * only the monitors of its affected components.
+   * only the monitors of its affected components. A maintenance created with
+   * components never reaches the whole-project case: when its last linked
+   * monitor is deleted, MonitorService.deleteMonitor turns off its pausing.
    */
   async getPausedScope(): Promise<PausedScope> {
     const rows = await db

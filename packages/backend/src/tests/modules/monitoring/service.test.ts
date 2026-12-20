@@ -263,6 +263,64 @@ describe('MonitorService.deleteMonitor', () => {
     const found = await service.getMonitor(m.id, ctx.organization.id);
     expect(found).toBeNull();
   });
+
+  async function addMaintenance(monitorIds: string[]) {
+    const row = await db
+      .insertInto('scheduled_maintenances')
+      .values({
+        organization_id: ctx.organization.id,
+        project_id: ctx.project.id,
+        title: 'Window',
+        status: 'in_progress',
+        scheduled_start: new Date(Date.now() - 60_000),
+        scheduled_end: new Date(Date.now() + 3_600_000),
+        auto_update_status: true,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    if (monitorIds.length > 0) {
+      await db
+        .insertInto('maintenance_monitors')
+        .values(monitorIds.map((monitor_id) => ({ maintenance_id: row.id, monitor_id })))
+        .execute();
+    }
+    return row.id;
+  }
+
+  async function pauses(maintenanceId: string) {
+    const row = await db
+      .selectFrom('scheduled_maintenances')
+      .select('auto_update_status')
+      .where('id', '=', maintenanceId)
+      .executeTakeFirstOrThrow();
+    return row.auto_update_status;
+  }
+
+  it('stops a maintenance from pausing checks when its last linked monitor goes, so it never widens to the project', async () => {
+    const a = await service.createMonitor({ organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'A', type: 'heartbeat' });
+    const b = await service.createMonitor({ organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'B', type: 'heartbeat' });
+    const scoped = await addMaintenance([a.id, b.id]);
+    const wholeProject = await addMaintenance([]);
+
+    await service.deleteMonitor(a.id, ctx.organization.id);
+    expect(await pauses(scoped)).toBe(true);
+
+    await service.deleteMonitor(b.id, ctx.organization.id);
+    expect(await pauses(scoped)).toBe(false);
+    // the maintenance itself stays, and a whole-project one is untouched
+    expect(await db.selectFrom('scheduled_maintenances').select('id').where('id', '=', scoped).executeTakeFirst()).toBeDefined();
+    expect(await pauses(wholeProject)).toBe(true);
+  });
+
+  it('leaves maintenances of other organizations alone', async () => {
+    const other = await createTestContext();
+    const a = await service.createMonitor({ organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'A', type: 'heartbeat' });
+    const scoped = await addMaintenance([a.id]);
+
+    await service.deleteMonitor(a.id, other.organization.id);
+    expect(await pauses(scoped)).toBe(true);
+    expect(await service.getMonitor(a.id, ctx.organization.id)).not.toBeNull();
+  });
 });
 
 describe('MonitorService.recordHeartbeat', () => {

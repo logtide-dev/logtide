@@ -286,11 +286,51 @@ export class MonitorService {
       await this.resolveMonitorIncident({ id, organizationId }, new Date(), 'manual');
     }
 
-    await this.db
-      .deleteFrom('monitors')
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .execute();
+    await this.db.transaction().execute(async (trx) => {
+      // A maintenance with no linked monitor pauses the whole project, and the
+      // links go away with the monitor (ON DELETE CASCADE). A maintenance that
+      // loses its last linked monitor here stops pausing checks instead, so it
+      // never widens from some components to every monitor of the project.
+      const linked = await trx
+        .selectFrom('maintenance_monitors')
+        .select('maintenance_id')
+        .where('monitor_id', '=', id)
+        .execute();
+      const linkedIds = linked.map((r) => r.maintenance_id);
+      if (linkedIds.length > 0) {
+        // Row locks serialize concurrent deletes of the last two monitors.
+        await trx
+          .selectFrom('scheduled_maintenances')
+          .select('id')
+          .where('id', 'in', linkedIds)
+          .where('organization_id', '=', organizationId)
+          .forUpdate()
+          .execute();
+        await trx
+          .updateTable('scheduled_maintenances')
+          .set({ auto_update_status: false, updated_at: new Date() })
+          .where('id', 'in', linkedIds)
+          .where('organization_id', '=', organizationId)
+          .where('auto_update_status', '=', true)
+          .where(({ not, exists, selectFrom }) =>
+            not(
+              exists(
+                selectFrom('maintenance_monitors')
+                  .select('maintenance_monitors.monitor_id')
+                  .whereRef('maintenance_monitors.maintenance_id', '=', 'scheduled_maintenances.id')
+                  .where('maintenance_monitors.monitor_id', '!=', id),
+              ),
+            ),
+          )
+          .execute();
+      }
+
+      await trx
+        .deleteFrom('monitors')
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .execute();
+    });
   }
 
   // ============================================================================
