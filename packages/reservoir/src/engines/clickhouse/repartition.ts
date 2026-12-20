@@ -134,7 +134,7 @@ export interface RepartitionOptions {
   copySpaceFactor?: number;
   /** How long not to begin again after a move that was given up. */
   giveUpMs?: number;
-  /** A move that has not swapped this long after its first failure or wait is given up. */
+  /** A move that got nowhere this long after a first failure or wait is given up. */
   troubleMs?: number;
   /** Begins nothing: only finishes a move that has swapped, and removes one that has not. */
   finishOnly?: boolean;
@@ -160,9 +160,19 @@ const SHORT_ROUND_MS = 1_000;
 const FOLLOW_ROUNDS = 20;
 /** Begins the owner in the lock that stops deletes, to tell it from one of an older version. */
 const BLOCKER = 'logtide-move:';
-/** With these a table does not merge. */
+/** With these a table does not merge. No part is this small, and nobody else would think of the number: so it is known for ours. */
 const NO_MERGES = ['max_bytes_to_merge_at_max_space_in_pool', 'max_bytes_to_merge_at_min_space_in_pool'];
-const STOP_MERGES = `MODIFY SETTING ${NO_MERGES.map((name) => `${name} = 1`).join(', ')}`;
+const STOP_MERGES = `MODIFY SETTING ${NO_MERGES.map((name) => `${name} = 192`).join(', ')}`;
+const KEEP_MUTATIONS = 'finished_mutations_to_keep = 100000';
+
+/** The settings of the table that a move gave it, not those of an operator. */
+async function settingsOfMove(run: RepartitionRunner, table: string): Promise<string[]> {
+  const [row] = await run.rows<{ engine: string }>(
+    'SELECT engine_full AS engine FROM system.tables WHERE database = currentDatabase() AND name = {table:String}', { table },
+  );
+  const settings = (row?.engine.split(/\bSETTINGS\b/)[1] ?? '').split(',').map((x) => x.trim());
+  return [KEEP_MUTATIONS, ...NO_MERGES.map((name) => `${name} = 192`)].filter((x) => settings.includes(x)).map((x) => x.split(' ')[0]);
+}
 
 // ----------------------------------------------------------------------------
 // Names
@@ -464,21 +474,35 @@ const bytesOf = (parts: Iterable<Part[]>) => [...parts].flat().reduce((sum, part
 
 /** What the move has written down: enough to go on after a crash at any point. */
 interface State {
-  /** The tables by uuid, which stays with the data through renames and the swap. */
+  /** The tables by uuid, which stays with the data through renames and the swap. This one first. */
+  self: string;
   old: string;
   copy: string;
   base: string;
   snap: string;
   /** Partitions whose rows are the same in `copy` and `base`, with the last mutation they have seen. */
   clean: Map<string, number>;
+  /** Partitions that were copied at least once. */
+  copied: Set<string>;
   /** The last mutation of the old table that `copy` has seen, written down right before the swap. */
   swapped: number;
   tail: Tail | null;
-  /** When something first went wrong, in seconds. */
+  /** When something first went wrong since the move last got on with a partition, in seconds. */
   trouble: number | null;
   finished: boolean;
   /** Number of the last line. */
   last: number;
+}
+
+/**
+ * A partition copied for the first time is progress, and what went wrong before
+ * does not count any more. One that is only brought up to date is not: the
+ * partition of today always gets new rows, also in a move that gets nowhere.
+ */
+function setClean(state: State, pid: string, version: number): void {
+  state.clean.set(pid, version);
+  if (!state.copied.has(pid)) state.trouble = null;
+  state.copied.add(pid);
 }
 
 /** Rows of one partition of the old table on their way to the live one. */
@@ -508,10 +532,11 @@ export async function ensureLayout(runner: RepartitionRunner, spec: RepartitionS
     if (isCurrent(spec, live)) {
       // Made by a move of an older version that woke up late, and empty.
       for (const name of oldMoveTables(table)) if (await exists(runner, name)) await dropTable(runner, name);
-      return true;
+      // Under the lock, where it is sure that they are not of a move that is going on.
+      if ((await settingsOfMove(runner, table)).length === 0) return true;
+    } else if (o.finishOnly || !(await mayBegin(runner, table, o, log))) {
+      return false; // looked at without any lock, so that a table that cannot move costs nobody anything
     }
-    // Looked at without any lock, so that a table that cannot move costs nobody anything.
-    if (o.finishOnly || !(await mayBegin(runner, table, o, log))) return false;
   }
 
   const held = await lockOf(runner, ownerTable(table));
@@ -552,6 +577,12 @@ async function mayBegin(run: RepartitionRunner, table: string, o: typeof DEFAULT
     if (Number(wait?.n ?? 0) > 0) return false; // said when it gave up
   }
   if ((await changesOf(run, table)).some((m) => !m.done)) return not('deletes are still running on it. It is tried again later.');
+  const need = bytesOf((await partsOf(run, table)).values()) * o.freeSpaceFactor;
+  const free = await freeSpace(run, table);
+  if (need > free) {
+    return not(`it needs about ${gib(need)} free, the disk has ${gib(free)}. Everything keeps working on the old layout, at a higher cost. It is tried again later.`);
+  }
+  // Last, since it reads a column of the whole table.
   const byTime = ['toYYYYMM(time)', DAILY_PARTITION_KEY].includes((await layoutOf(run, table))?.partition.replace(/\s/g, '') ?? '');
   const strays = byTime ? await run.rows<{ pid: string }>(
     `SELECT _partition_id AS pid FROM ${table} WHERE NOT startsWith(toString(toYYYYMMDD(time)), _partition_id) LIMIT 1`,
@@ -559,13 +590,11 @@ async function mayBegin(run: RepartitionRunner, table: string, o: typeof DEFAULT
   if (strays.length > 0) {
     return not(`the time zone of the server changed since partition ${strays[0].pid} was written, and its rows belong to other days now. It begins once the retention has dropped those days.`);
   }
-  const need = bytesOf((await partsOf(run, table)).values()) * o.freeSpaceFactor;
-  const free = await freeSpace(run, table);
-  if (need > free) {
-    return not(`it needs about ${gib(need)} free, the disk has ${gib(free)}. Everything keeps working on the old layout, at a higher cost. It is tried again later.`);
-  }
   return true;
 }
+
+/** Thrown by discard() when the tables it was to drop had swapped after all. */
+class Swapped extends Error {}
 
 class Move {
   private readonly run: RepartitionRunner;
@@ -574,6 +603,7 @@ class Move {
   private readonly names = new Map<Role, string>();
   private state: State | null = null;
   private written = 0;
+  private renamed = 0;
   /** Whether `delta` was made empty ahead of time. */
   private deltaReady = false;
   /** Whether this move holds the lock that stops deletes. */
@@ -604,10 +634,7 @@ class Move {
     timer.unref();
     try {
       await beat();
-      return await this.work();
-    } catch (err) {
-      if (!this.o.stopped?.()) await this.inTrouble(String((err as Error)?.message ?? err)).catch(() => undefined);
-      throw err;
+      return await this.attempt();
     } finally {
       clearInterval(timer);
       // Whatever happened, another call can go on with it at once, unless one already did.
@@ -617,6 +644,21 @@ class Move {
         await this.run.command(`DROP TABLE IF EXISTS ${ownerTable(this.table)}`);
       }).catch(() => undefined);
     }
+  }
+
+  private async attempt(): Promise<boolean> {
+    let failure: unknown;
+    try {
+      return await this.work();
+    } catch (err) {
+      failure = err;
+    }
+    if (!(failure instanceof Swapped)) {
+      if (this.o.stopped?.()) throw failure;
+      const swapped = await this.inTrouble(String((failure as Error)?.message ?? failure)).then(() => false, (err) => err instanceof Swapped);
+      if (!swapped) throw failure;
+    }
+    return this.finish(true);
   }
 
   private beat(lock: string, owner: string): Promise<void> {
@@ -688,29 +730,36 @@ class Move {
    * statements it already sent are ended. Only what is there after that counts.
    */
   private async takeOver(): Promise<void> {
-    const found = await privateTables(this.run, this.table);
-    for (const [i, { name, role }] of found.entries()) {
-      await this.run.command(`RENAME TABLE ${name} TO ${this.table}_move_${role}_${this.owner}_${i}`).catch(async (err) => {
-        if (await exists(this.run, name)) throw err; // else its holder has just dropped it
+    await this.makePrivate();
+    const now = await privateTables(this.run, this.table);
+    const live = await this.uuidOf(this.table);
+    const states: State[] = [];
+    for (const t of now.filter((x) => x.role === 'state')) {
+      const state = await this.readState(t.name);
+      if (state) states.push({ ...state, self: t.uuid });
+    }
+    // A holder that slept may have left one of its own. What counts is the one the live table belongs to.
+    const ours = states.find((x) => x.copy === live) ?? states.find((x) => x.finished)
+      ?? states.find((x) => x.old === live && [x.copy, x.base, x.snap].every((uuid) => now.some((t) => t.uuid === uuid)));
+    if (ours) {
+      this.state = ours;
+      this.written = ours.last;
+    }
+    this.recognise(now);
+  }
+
+  /** New names for all tables of the move, and an end to the statements that know them by the old ones, our own included. */
+  private async makePrivate(): Promise<void> {
+    for (const { name, role } of await privateTables(this.run, this.table)) {
+      await this.run.command(`RENAME TABLE ${name} TO ${this.table}_move_${role}_${this.owner}_${this.renamed++}`).catch(async (err) => {
+        if (await exists(this.run, name)) throw err; // else its holder has just dropped or renamed it
       });
     }
     await this.endLeftovers();
+  }
 
-    const now = await privateTables(this.run, this.table);
-    const live = await this.uuidOf(this.table);
-    const states: { name: string; state: State }[] = [];
-    for (const t of now.filter((x) => x.role === 'state')) {
-      const state = await this.readState(t.name);
-      if (state) states.push({ name: t.name, state });
-    }
-    // A holder that slept may have left one of its own. What counts is the one the live table belongs to.
-    const ours = states.find((x) => x.state.copy === live) ?? states.find((x) => x.state.finished)
-      ?? states.find((x) => x.state.old === live && [x.state.copy, x.state.base, x.state.snap].every((uuid) => now.some((t) => t.uuid === uuid)));
-    if (ours) {
-      this.state = ours.state;
-      this.written = ours.state.last;
-      this.names.set('state', ours.name);
-    }
+  /** Finds the tables of the state by their uuids. */
+  private recognise(now: Private[]): void {
     const { state } = this;
     if (!state) return;
     const wanted = new Map<string, Role>([[state.base, 'base'], [state.snap, 'snap'], ...(state.tail?.delta ? [[state.tail.delta, 'delta'] as [string, Role]] : [])]);
@@ -719,12 +768,15 @@ class Move {
       const role = t.uuid === state.copy || t.uuid === state.old ? 'copy' : wanted.get(t.uuid);
       if (role) this.names.set(role, t.name);
     }
+    const itself = now.find((t) => t.uuid === state.self);
+    if (itself) this.names.set('state', itself.name);
   }
 
   /** A statement goes on in the server when the process that sent it dies. */
   private async endLeftovers(): Promise<void> {
-    const left = 'current_database = currentDatabase() AND startsWith(query_id, {all:String}) AND NOT startsWith(query_id, {ours:String})';
-    const params = { all: this.idPrefix, ours: this.idPrefix + this.owner };
+    // One of ours as well, whose answer got lost.
+    const left = 'current_database = currentDatabase() AND startsWith(query_id, {all:String})';
+    const params = { all: this.idPrefix };
     await this.whileBusy(this.o.killWaitMs, async () => {
       const [found] = await this.run.rows<{ n: string | number }>(`SELECT count() AS n FROM system.processes WHERE ${left}`, params);
       if (Number(found.n) === 0) return false;
@@ -742,11 +794,11 @@ class Move {
         const uuids = value.split(',');
         if (uuids.length !== 4 || uuids.some((uuid) => !uuid)) continue;
         const [old, copy, base, snap] = uuids;
-        state = { old, copy, base, snap, clean: new Map(), swapped: 0, tail: null, trouble: null, finished: false, last: 0 };
+        state = { self: '', old, copy, base, snap, clean: new Map(), copied: new Set(), swapped: 0, tail: null, trouble: null, finished: false, last: 0 };
       }
       if (!state) continue;
       state.last = Number(n);
-      if (kind === 'clean') state.clean.set(part, Number(value));
+      if (kind === 'clean') setClean(state, part, Number(value));
       if (kind === 'dirty') state.clean.delete(part);
       if (kind === 'swap') state.swapped = Number(value);
       if (kind === 'tail') state.tail = JSON.parse(value) as Tail;
@@ -765,18 +817,34 @@ class Move {
     );
   }
 
-  /** Drops the tables of a move that did not swap, after a look at all of them. */
+  /**
+   * Drops the tables of a move that did not swap. A swap may still be on its
+   * way, ours whose answer got lost or that of another holder, and under the
+   * name of the copy there is the old data after it: so the tables are taken out
+   * of its reach first, and only then is it known which is which.
+   */
   private async discard(): Promise<void> {
+    await this.ours();
+    await this.makePrivate();
     const tables = (await privateTables(this.run, this.table)).filter((t) => t.role !== 'left');
     const live = await this.uuidOf(this.table);
+    // After the look at them: whoever takes over from here on gives them other names, and the drops below find nothing.
+    await this.ours();
+    if (this.state && live === this.state.copy) {
+      this.names.clear();
+      this.deltaReady = false;
+      this.recognise(tables);
+      throw new Swapped(`[ClickHouse] ${this.table} had already moved to its new layout.`);
+    }
     for (const { name, role, uuid } of tables) {
       const layout = await layoutOf(this.run, name);
-      if (role === 'copy' && ((layout && !isCurrent(this.spec, layout)) || uuid === this.state?.old || live === this.state?.copy)) {
+      if (role === 'copy' && ((layout && !isCurrent(this.spec, layout)) || uuid === this.state?.old)) {
         throw new Error(`[ClickHouse] ${name} holds the data of ${this.table} in its old layout, and nothing says that it was moved. It is left as it is.`);
       }
     }
     for (const { name } of tables) await dropTable(this.run, name);
     this.names.clear();
+    this.deltaReady = false;
     this.state = null;
   }
 
@@ -837,6 +905,7 @@ class Move {
 
     if (isCurrent(spec, (await layoutOf(this.run, table))!)) {
       await this.discard();
+      await this.resetSettings();
       for (const name of [waitTable(table), ...oldMoveTables(table)]) await this.run.command(`DROP TABLE IF EXISTS ${name}`);
       return true;
     }
@@ -857,7 +926,7 @@ class Move {
     const changes = await madeByHand(run, this.spec, table, copy);
     if (changes.length > 0) return this.changedByHand(changes);
     // The mutations of the live table are read at the end: the default forgets all but the last 100.
-    await run.command(`ALTER TABLE ${copy} MODIFY SETTING finished_mutations_to_keep = 100000`);
+    await run.command(`ALTER TABLE ${copy} MODIFY SETTING ${KEEP_MUTATIONS}`);
     for (const role of ['base', 'snap'] as const) {
       const name = this.newName(role);
       await run.command(`CREATE TABLE ${name} AS ${table}`);
@@ -866,12 +935,12 @@ class Move {
     }
     await run.command(`CREATE TABLE ${this.newName('state')} (n UInt64, kind String, part String, value String) ENGINE = MergeTree ORDER BY n`);
     const uuids: string[] = [];
-    for (const name of [table, copy, this.name('base'), this.name('snap')]) uuids.push((await this.uuidOf(name)) ?? '');
+    for (const name of [table, copy, this.name('base'), this.name('snap'), this.name('state')]) uuids.push((await this.uuidOf(name)) ?? '');
     await this.step();
     if (uuids.some((uuid) => !uuid)) throw new Error(`[ClickHouse] Moving ${table} to its new layout: somebody took a table of the move away.`);
-    await this.write('tables', '', uuids.join(','));
-    const [old, copied, base, snap] = uuids;
-    this.state = { old, copy: copied, base, snap, clean: new Map(), swapped: 0, tail: null, trouble: null, finished: false, last: this.written };
+    const [old, copied, base, snap, self] = uuids;
+    await this.write('tables', '', [old, copied, base, snap].join(','));
+    this.state = { self, old, copy: copied, base, snap, clean: new Map(), copied: new Set(), swapped: 0, tail: null, trouble: null, finished: false, last: this.written };
     return true;
   }
 
@@ -985,7 +1054,7 @@ class Move {
       if (day.startsWith(pid) && !there.has(day)) await this.dropPartition(copy, day);
     }
     await this.write('clean', pid, String(version));
-    this.state!.clean.set(pid, version);
+    setClean(this.state!, pid, version);
   }
 
   /** Adds the rows a partition got since its last snapshot. False when it lost some: then it has to be copied again. */
@@ -1002,7 +1071,7 @@ class Move {
     }
     await this.replacePartition(base, pid, snap);
     await this.write('clean', pid, String(version));
-    this.state!.clean.set(pid, version);
+    setClean(this.state!, pid, version);
     return true;
   }
 
@@ -1259,17 +1328,18 @@ class Move {
     this.state!.tail = null;
   }
 
+  private async resetSettings(): Promise<void> {
+    const ours = await settingsOfMove(this.run, this.table);
+    if (ours.length > 0) await this.run.command(`ALTER TABLE ${this.table} RESET SETTING ${ours.join(', ')}`);
+  }
+
   /** Only after "finished" was written down. The table that says so goes last. */
   private async cleanUp(): Promise<boolean> {
     const { run, table } = this;
     const tables = await privateTables(run, table);
     const state = this.name('state');
     for (const { name } of tables.filter((t) => t.name !== state && t.role !== 'left')) await dropTable(run, name);
-    const [live] = await run.rows<{ engine: string }>(
-      'SELECT engine_full AS engine FROM system.tables WHERE database = currentDatabase() AND name = {table:String}', { table },
-    );
-    const ours = ['finished_mutations_to_keep', ...NO_MERGES].filter((name) => live?.engine.includes(name));
-    if (ours.length > 0) await run.command(`ALTER TABLE ${table} RESET SETTING ${ours.join(', ')}`);
+    await this.resetSettings();
     for (const name of [waitTable(table), ...oldMoveTables(table)]) await run.command(`DROP TABLE IF EXISTS ${name}`);
     // Left by a holder that died in between, or brought back by one that slept.
     const held = await lockOf(run, lockTable(table));

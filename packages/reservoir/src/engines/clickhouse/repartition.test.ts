@@ -525,6 +525,7 @@ describe('ClickHouse move to a new table layout (integration)', { timeout: 60_00
           },
         };
       };
+      const engineOf = async () => (await rows<{ e: string }>("SELECT engine_full AS e FROM system.tables WHERE database = currentDatabase() AND name = 'spans'"))[0].e;
       const lockGone = async () => !(await tables()).some(ofMove);
       const mutationsDone = () => expect.poll(async () => Number((await rows<{ n: string }>(
         'SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND NOT is_done'))[0].n), { timeout: 30_000 }).toBe(0);
@@ -1105,6 +1106,143 @@ describe('ClickHouse move to a new table layout (integration)', { timeout: 60_00
         await command('KILL MUTATION WHERE database = currentDatabase()');
         await expect.poll(() => ensureLayout(run(), PLAIN, options), { timeout: 20_000, interval: 300 }).toBe(true);
         expect(await seeds()).toEqual({ a: 200, b: 200 });
+      });
+
+      it.each([
+        ['before its tables are renamed', /^RENAME TABLE spans_move_/],
+        ['before its tables are dropped', /^DROP TABLE IF EXISTS spans_move_/],
+      ])('keeps the last rows when a swap without an answer still runs while the move is given up, %s', async (_when, match) => {
+        await seedSmall();
+        const options = { ...FAST, troubleMs: 1_000, giveUpMs: 1_000 };
+        await expect(ensureLayout(run(), PLAIN, { ...options, afterCopy: async () => { throw new Error('first trouble'); } })).rejects.toThrow('first trouble');
+        await pause(2_200);
+        const base = run();
+        let lost = '';
+        const runner: RepartitionRunner = { ...base, command: async (query, params, signal, id) => {
+          if (query.startsWith('EXCHANGE')) {
+            await insertSpans('late', '2026-10-01 00:00:00', 25);
+            lost = query;
+            throw new Error('socket hang up');
+          }
+          if (lost && match.test(query)) {
+            const swap = lost;
+            lost = '';
+            await command(swap).catch(() => undefined);
+          }
+          await base.command(query, params, signal, id);
+        } };
+        await ensureLayout(runner, PLAIN, options).catch(() => false);
+        await expect.poll(() => ensureLayout(run(), PLAIN, options).catch(() => false), { timeout: 30_000 }).toBe(true);
+        expect(await seeds()).toEqual({ a: 200, b: 200, late: 25 });
+        expect(await tables()).toEqual(['spans']);
+        expect(await engineOf()).not.toMatch(/max_bytes_to_merge|finished_mutations/);
+      });
+
+      it.each(['looks at', 'drops'])('a mover that slept as it gave up harms nothing when it %s the tables of another around its swap', async (how) => {
+        await seedSmall();
+        const base = run();
+        const gate = () => { let open!: () => void; const passed = new Promise<void>((resolve) => { open = resolve; }); return { passed, open }; };
+        const [asleep, swapping, looked, swapped] = [gate(), gate(), gate(), gate()];
+        let low = false;
+        let givesUp = false;
+        let slept = false;
+        // The first one finds its disk full, and sleeps before it lists its tables, or before it drops or renames the first.
+        const first: RepartitionRunner = {
+          rows: async <T>(query: string, params?: Record<string, unknown>) => {
+            if (query.includes('system.disks') && low) {
+              givesUp = true;
+              return [{ free: 1 }] as T[];
+            }
+            if (givesUp && !slept && how === 'looks at' && query.includes('startsWith(name, {prefix:String})')) {
+              slept = true;
+              asleep.open();
+              await swapping.passed;
+            }
+            return base.rows<T>(query, params);
+          },
+          command: async (query, params, signal, id) => {
+            if (givesUp && /^(DROP|RENAME) TABLE.* spans_move_(?!lock)/.test(query)) {
+              if (how === 'drops' && !slept) {
+                slept = true;
+                asleep.open();
+              }
+              looked.open();
+              await swapped.passed;
+            }
+            await base.command(query, params, signal, id);
+            if (/(ATTACH|REPLACE) PARTITION/.test(query)) low = true;
+          },
+        };
+        const a = ensureLayout(first, PLAIN, { ...FAST, heartbeatMs: 1e9 }).then(() => undefined, () => undefined).finally(() => { asleep.open(); looked.open(); });
+        await asleep.passed;
+        await pause(600);
+        const b = ensureLayout(around(/^EXCHANGE/, {
+          before: async () => {
+            await insertSpans('late', '2026-10-01 00:00:00', 25);
+            swapping.open();
+            await Promise.race([looked.passed, pause(5_000)]);
+          },
+          after: async () => { swapped.open(); await pause(500); },
+        }), PLAIN, FAST).then(() => undefined, () => undefined).finally(() => { swapping.open(); swapped.open(); });
+        await Promise.all([a, b]);
+        await command('DROP TABLE IF EXISTS spans_move_wait SYNC');
+        await expect.poll(() => ensureLayout(run(), PLAIN, FAST).catch(() => false), { timeout: 30_000 }).toBe(true);
+        expect(await seeds()).toEqual({ a: 200, b: 200, late: 25 });
+        expect(await tables()).toEqual(['spans']);
+        expect(await engineOf()).not.toMatch(/max_bytes_to_merge|finished_mutations/);
+      });
+
+      it('lets a table merge again that a move left without merges, but not one an operator stopped, nor under another move', async () => {
+        const [big, small] = ['max_bytes_to_merge_at_max_space_in_pool', 'max_bytes_to_merge_at_min_space_in_pool'];
+        // What a move sets, taken from one.
+        await seedSmall();
+        let stop = '';
+        const base = run();
+        await ensureLayout({ ...base, command: (query, ...rest) => { stop = /MODIFY SETTING (max_bytes_to_merge.*)/.exec(query)?.[1] ?? stop; return base.command(query, ...rest); } }, PLAIN, FAST);
+        expect(stop).toContain(big);
+
+        await command(`ALTER TABLE spans MODIFY SETTING ${stop}, finished_mutations_to_keep = 100000`);
+        await command('CREATE TABLE spans_move_lock (owner String, beat_at DateTime64(3)) ENGINE = MergeTree ORDER BY beat_at');
+        await command("INSERT INTO spans_move_lock SELECT 'other', now64(3)");
+        expect(await ensureLayout(run(), PLAIN, { ...FAST, staleMs: 60_000 })).toBe(false);
+        expect(await engineOf()).toContain(stop);
+        await command('DROP TABLE spans_move_lock SYNC');
+        expect(await ensureLayout(run(), PLAIN, FAST)).toBe(true);
+        expect(await engineOf()).not.toMatch(/max_bytes_to_merge|finished_mutations/);
+        expect(await tables()).toEqual(['spans']);
+
+        await command(`ALTER TABLE spans MODIFY SETTING ${big} = 1, ${small} = 1, finished_mutations_to_keep = 500`);
+        expect(await ensureLayout(run(), PLAIN, FAST)).toBe(true);
+        expect(await engineOf()).toContain(`${big} = 1, ${small} = 1`);
+        expect(await engineOf()).toContain('finished_mutations_to_keep = 500');
+      });
+
+      it('counts the time it got nowhere from its last progress', async () => {
+        await seedSmall();
+        await insertSpans('c', '2026-10-03 00:00:00', 10);
+        const messages: string[] = [];
+        const options = { ...FAST, troubleMs: 2_000, giveUpMs: 60_000, log: (m: string) => messages.push(m) };
+        const failAt = (match: RegExp) => ensureLayout(around(match, { before: async () => { throw new Error('one short network error'); } }), PLAIN, options);
+        await expect(failAt(/(ATTACH|REPLACE) PARTITION ID '20261002'/)).rejects.toThrow('network');
+        await pause(3_200);
+        // Two more days are copied, and only then does it fail again.
+        await expect(failAt(/^EXCHANGE/)).rejects.toThrow('network');
+        expect(messages.join()).not.toContain('Gave up');
+        // From there on, new rows of a day it has already are no progress.
+        await pause(3_200);
+        await insertSpans('c', '2026-10-03 00:00:00', 5);
+        await expect(failAt(/^EXCHANGE/)).rejects.toThrow('network');
+        expect(messages.join()).toContain('Gave up');
+        expect(await tables()).toEqual(['spans', 'spans_move_wait']);
+        expect(await seeds()).toEqual({ a: 200, b: 200, c: 15 });
+      });
+
+      it('looks at the disk before it reads the table', async () => {
+        await seedSmall();
+        const read: string[] = [];
+        const base = run();
+        expect(await ensureLayout({ ...base, rows: (query, params) => { if (/FROM spans\b/.test(query)) read.push(query); return base.rows(query, params); } }, PLAIN, { ...FAST, freeSpaceFactor: 1e15 })).toBe(false);
+        expect(read).toEqual([]);
       });
 
       it('does not begin where the time zone of the server changed since the data was written', async () => {
