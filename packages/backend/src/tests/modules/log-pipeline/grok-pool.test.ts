@@ -75,6 +75,14 @@ describe('GrokPool time limits', () => {
     expect((await p.run({ organizationId: B, source: EVIL, values: ['a'], budgetMs: 1000 })).outcome).toBe('ok');
   });
 
+  it('keeps the suspensions of a scope apart', async () => {
+    const p = pool({ size: 1 });
+    const evil = (scope?: string) => p.run({ organizationId: A, source: EVIL, values: [EVIL_VALUE], budgetMs: 1000, scope });
+    expect((await evil('preview')).outcome).toBe('timeout');
+    expect((await evil('preview')).outcome).toBe('suspended');
+    expect((await evil()).outcome).toBe('timeout');
+  });
+
   it('does not run a batch that was queued when its pattern got suspended', async () => {
     const p = pool({ size: 1 });
     const [first, second] = await Promise.all([
@@ -141,6 +149,22 @@ describe('GrokPool turns', () => {
     await Promise.all(jobs);
     expect(order).toEqual([B, A, B, A, B, A]);
   });
+
+  it('serves a backlog while other organizations keep coming back', async () => {
+    const p = pool({ size: 2, valueBudgetMs: 60_000 });
+    await warm(p, 2);
+    let stop = false;
+    const loops = ['s1', 's2', 's3', 's4'].map(async (org) => {
+      while (!stop) await hold(p, org, 60);
+    });
+    await sleep(150);
+    const backlog = await Promise.all(
+      Array.from({ length: 5 }, () => p.run({ organizationId: 'big', source: 'x', values: ['x'], budgetMs: 1000 }))
+    );
+    stop = true;
+    await Promise.all(loops);
+    expect(backlog.map((r) => r.outcome)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
+  }, 20_000);
 
   it('lets one organization use every thread', async () => {
     const p = pool({ size: 4, valueBudgetMs: 60_000 });

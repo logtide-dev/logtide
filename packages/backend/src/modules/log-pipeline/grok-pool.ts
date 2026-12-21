@@ -9,8 +9,8 @@
  * the batch runs out of time the results already posted are kept, the thread
  * is terminated and another one takes its place.
  *
- * Only a slow value suspends its pattern, and only for the organization that
- * sent it. Neither waiting for a thread nor a long batch ever does.
+ * Only a slow value suspends its pattern, and only for the organization and
+ * the scope (live, preview...) it came from. Neither waiting for a thread nor a long batch ever does.
  */
 
 import { MessageChannel, Worker, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
@@ -38,6 +38,8 @@ export interface GrokBatchRequest {
   budgetMs: number;
   /** Shorter wait than the one of the pool, for a batch that has already waited. */
   waitMs?: number;
+  /** A pattern is suspended only for the scope it was slow in. Default 'live'. */
+  scope?: string;
 }
 
 export interface GrokPoolOptions {
@@ -148,6 +150,8 @@ export class GrokPool {
       if (this.closed) return this.settle(job, 'overload', 0);
       if (this.isSuspended(req)) return this.settle(job, 'suspended', 0);
 
+      // Back from idle: ahead of who was served last, behind who still waits.
+      if (!this.lastTurn.has(req.organizationId)) this.lastTurn.set(req.organizationId, this.turn - 0.5);
       const queue = this.queues.get(req.organizationId);
       if (queue) queue.push(job);
       else this.queues.set(req.organizationId, [job]);
@@ -427,7 +431,7 @@ export class GrokPool {
 }
 
 function suspensionKey(req: GrokBatchRequest): string {
-  return `${req.organizationId}\n${req.source}`;
+  return JSON.stringify([req.organizationId, req.scope ?? 'live', req.source]);
 }
 
 export const grokPool = new GrokPool();
