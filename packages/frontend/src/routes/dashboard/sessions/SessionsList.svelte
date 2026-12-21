@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -102,7 +102,6 @@
   let nextCursor = $state<string | undefined>(undefined);
   let cursors = $state<(string | undefined)[]>([undefined]);
   let pageIndex = $state(0);
-  let refreshTick = $state(0);
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
@@ -111,12 +110,15 @@
   let projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
   let multiProject = $derived(scopeIds.length > 1);
 
-  async function load() {
+  // A tick (quiet) shows no loading state and keeps the rows when the answer fails.
+  async function load(quiet = false) {
     const ids = scopeIds;
     if (ids.length === 0 || !bounds) return;
     const token = ++request;
-    loading = true;
-    loadError = null;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+    }
     try {
       const result = await sessionsAPI.listSessions({
         projectId: ids,
@@ -131,7 +133,7 @@
       sessions = result.sessions;
       nextCursor = result.nextCursor;
     } catch (e) {
-      if (token !== request) return;
+      if (token !== request || quiet) return;
       sessions = [];
       nextCursor = undefined;
       loadError = e instanceof Error ? e.message : 'Could not load sessions';
@@ -140,13 +142,13 @@
     }
   }
 
-  // Reload on any change of project, range, filters or Refresh. Preset ranges
+  // Reload on any change of project, range or filters. Preset ranges
   // resolve against "now", so bounds are recomputed only for a real change.
   let lastBaseKey = '';
   $effect(() => {
     const scope = $scopeStore;
     const ids = scopeIds;
-    const key = JSON.stringify([ids, scope.range, errors, service, refreshTick]);
+    const key = JSON.stringify([ids, scope.range, errors, service]);
     if (key === lastBaseKey) return;
     lastBaseKey = key;
     if (ids.length === 0) {
@@ -162,6 +164,21 @@
       pageIndex = 0;
       void load();
     });
+  });
+
+  // Refresh starts again from the newest sessions with a window that ends now. A tick leaves a reader
+  // who went to a later page alone.
+  const autoRefresh = createAutoRefresh({
+    key: 'sessions',
+    onRefresh: async (reason) => {
+      if (scopeIds.length === 0) return;
+      if (reason === 'auto' && pageIndex > 0) return;
+      bounds = resolveRange($scopeStore.range);
+      cursors = [undefined];
+      pageIndex = 0;
+      await load(reason === 'auto');
+    },
+    disabled: () => scopeIds.length === 0,
   });
 
   function goNext() {
@@ -300,17 +317,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Sessions" description="Browser sessions recorded by the SDK">
     {#snippet actions()}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        type="button"
-        variant="outline"
-        size="sm"
-        class="gap-2"
-        disabled={scopeIds.length === 0 || loading}
-        onclick={() => (refreshTick += 1)}
-      >
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-        Refresh
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={scopeIds.length === 0} />
     {/snippet}
   </PageHeader>
 

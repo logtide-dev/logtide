@@ -59,6 +59,7 @@ function summary(extra: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   capabilitiesStore.reset();
   h.listCapabilities.mockResolvedValue({});
@@ -70,6 +71,21 @@ beforeEach(() => {
 });
 
 describe('web vitals page', () => {
+  it('the refresh button loads the summary again, interval off', async () => {
+    render(WebVitalsPage);
+    await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it('uses the interval the user chose before', async () => {
+    localStorage.setItem('logtide:auto-refresh:web-vitals', '30000');
+    render(WebVitalsPage);
+    await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
+  });
+
   it('renders five cards with p75 and rating', async () => {
     render(WebVitalsPage);
     await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
