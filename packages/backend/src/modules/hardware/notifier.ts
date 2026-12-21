@@ -19,7 +19,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyOnCallTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateHardwareHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
 
@@ -209,6 +209,20 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
       )
     )
   );
+
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: host.organizationId,
+    eventType: eventTypeOf(n.kind),
+    eventKey: `hardware:${host.id}:${n.status}:${n.changedAt.toISOString()}`,
+    message: {
+      title: data.title,
+      body: data.message,
+      severity: n.status === 'critical' ? 'critical' : n.status === 'warning' ? 'medium' : 'informational',
+      link: data.link,
+      action: n.kind === 'degraded' ? 'trigger' : 'resolve',
+      dedupKey: `hardware:${n.incidentId ?? host.id}`,
+    },
+  });
 
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {

@@ -10,7 +10,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
@@ -221,7 +221,22 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     console.log(`[IncidentNotification] Webhooks sent to ${targets.webhooks.length} URLs`);
   }
 
-  // STEP 5: PagerDuty destinations
+  // STEP 5: Telegram, Pushover, ntfy
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: data.organizationId,
+    eventType: 'incident.created',
+    eventKey: data.incidentId,
+    message: {
+      title: data.title,
+      body: data.description || `Security incident: ${data.title}`,
+      severity: data.severity,
+      link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
+      action: 'trigger',
+      dedupKey: `incident:${data.incidentId}`,
+    },
+  });
+
+  // STEP 6: PagerDuty and Jira Service Management
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,

@@ -1,8 +1,8 @@
 /**
- * Dispatch helpers for the notification jobs towards on-call services
- * (PagerDuty, Jira Service Management).
+ * Dispatch helpers for the notification jobs: on-call services (PagerDuty, Jira
+ * Service Management) and messaging channels (Telegram, Pushover, ntfy).
  *
- * Jobs resolve their channels, then hand on-call targets here. Deliveries go
+ * Jobs resolve their channels, then hand the targets here. Deliveries go
  * through the webhook dispatcher (persisted, retried with backoff, DLQ), so a
  * 429 or 5xx is retried and a 400 is not. PagerDuty gets its event body built
  * here; Jira Service Management is rendered when it is sent, so its API key is
@@ -12,6 +12,7 @@
 import type { WebhookEventType } from '@logtide/shared';
 import { webhookDispatcher } from '../webhooks/index.js';
 import { webhookDeliveryService } from '../webhooks/service.js';
+import type { ChannelMessage, MessagingKind } from '../webhooks/types.js';
 import {
   PAGERDUTY_EVENTS_URL,
   buildPagerDutyEvent,
@@ -112,6 +113,49 @@ export async function notifyOnCallTargets(targets: OnCallTarget[], event: OnCall
     if (result.status === 'rejected') {
       console.error(
         `[OnCall] enqueue failed for channel ${targets[i].channelId}:`,
+        result.reason instanceof Error ? result.reason.message : result.reason
+      );
+    }
+  });
+}
+
+export interface MessagingTarget {
+  channelId: string;
+  name: string;
+  kind: MessagingKind;
+  /** ntfy server origin, for the delivery log. */
+  destination?: string;
+}
+
+export interface ChannelNotify {
+  organizationId: string;
+  eventType: WebhookEventType;
+  /** Identifies the event; the channel id is added to it for deduplication. */
+  eventKey: string;
+  ruleId?: string;
+  metadata?: Record<string, unknown>;
+  message: ChannelMessage;
+}
+
+/** Queue one message per channel; a failing one never blocks the others and nothing throws. */
+export async function notifyMessagingTargets(targets: MessagingTarget[], event: ChannelNotify): Promise<void> {
+  const results = await Promise.allSettled(
+    targets.map((target) =>
+      webhookDispatcher.enqueue({
+        organizationId: event.organizationId,
+        eventType: event.eventType,
+        eventId: `${event.eventKey}:${target.channelId}`,
+        channelId: target.channelId,
+        ruleId: event.ruleId,
+        metadata: event.metadata,
+        render: { kind: target.kind, message: event.message, destination: target.destination },
+      })
+    )
+  );
+  results.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      console.error(
+        `[Channels] enqueue failed for channel ${targets[i].channelId}:`,
         result.reason instanceof Error ? result.reason.message : result.reason
       );
     }

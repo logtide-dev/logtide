@@ -50,7 +50,7 @@ const pagerDutyChannel = {
 const tables: Record<string, Record<string, unknown>[]> = {
   organizations: [{ id: ORG, name: 'Acme' }],
   projects: [{ id: 'project-1', name: 'Shop' }],
-  organization_members: [],
+  organization_members: [{ id: 'user-1', email: 'owner@example.com', name: 'Owner' }],
   error_groups: [{ id: 'group-1', status: 'open' }],
 };
 

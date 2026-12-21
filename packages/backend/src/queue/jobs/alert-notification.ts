@@ -7,7 +7,7 @@ import {
   toDeliveryTargets,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyOnCallTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
 import { config } from '../../config/index.js';
@@ -18,7 +18,8 @@ import {
   getFrontendUrl,
 } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
-import type { MetricAlertInstancePayload, NotificationChannel, WebhookEnvelope } from '@logtide/shared';
+import type { MetricAlertInstancePayload, NotificationChannel, Severity, WebhookEnvelope } from '@logtide/shared';
+import type { ChannelMessage } from '../../modules/webhooks/index.js';
 import { formatMetricValue } from '@logtide/shared';
 import {
   alertGroupKeyId,
@@ -184,17 +185,40 @@ function pagerDutySummary(data: Record<string, unknown>, resolved: boolean): str
   return `${prefix}: ${name} (${formatNumber(Number(data.log_count ?? 0))} logs, threshold ${formatNumber(Number(data.threshold ?? 0))})`;
 }
 
+/** The short text of an alert or detection envelope for the messaging channels. */
+function alertMessage(
+  envelope: WebhookEnvelope,
+  ids: { ruleId: string; sigmaLevel?: Severity }
+): ChannelMessage {
+  const data = envelope.data as Record<string, unknown>;
+  const resolved = envelope.type === 'alert.resolved';
+  const sigma = typeof data.alert_rule_id !== 'string';
+  return {
+    title: resolved
+      ? String(data.title)
+      : sigma
+        ? `Detection: ${String(data.alert_name).replace(/^\[Sigma\]\s*/, '')}`
+        : pagerDutySummary(data, false),
+    body: resolved ? String(data.message) : '',
+    severity: sigma ? (ids.sigmaLevel ?? 'medium') : 'high',
+    link: typeof data.link === 'string' ? data.link : undefined,
+    action: resolved ? 'resolve' : 'trigger',
+    dedupKey: `alert:${ids.ruleId}`,
+  };
+}
+
 /**
  * The single fan-out of an alert envelope to non-email destinations: webhook
  * channels (dedup by URL, first channel wins for hook attribution, event id
- * `${eventIdPrefix}:${url}`) and PagerDuty channels (alert rule envelopes
+ * `${eventIdPrefix}:${url}`), Telegram, Pushover and ntfy channels, and the
+ * on-call channels (PagerDuty, Jira Service Management: alert rule envelopes
  * only: trigger on `alert.triggered`, resolve on `alert.resolved`, dedup key
  * `alert:${alert_rule_id}`). Returns the errors.
  */
 export async function dispatchAlertEnvelope(
   envelope: WebhookEnvelope,
   channels: NotificationChannel[],
-  ids: { ruleId: string; eventIdPrefix: string }
+  ids: { ruleId: string; eventIdPrefix: string; sigmaLevel?: Severity }
 ): Promise<string[]> {
   const errors: string[] = [];
   const ruleName = String((envelope.data as { alert_name?: unknown }).alert_name ?? ids.ruleId);
@@ -231,6 +255,17 @@ export async function dispatchAlertEnvelope(
         ...(data.metric ? { metric: data.metric } : {}),
       },
       ruleId: ids.ruleId,
+    });
+  }
+
+  if (targets.messaging.length > 0) {
+    await notifyMessagingTargets(targets.messaging, {
+      organizationId: envelope.organizationId,
+      eventType: envelope.type,
+      eventKey: ids.eventIdPrefix,
+      ruleId: ids.ruleId,
+      metadata: { ruleName },
+      message: alertMessage(envelope, ids),
     });
   }
 
@@ -339,6 +374,7 @@ async function processFiringNotification(data: AlertNotificationData) {
     errors.push(
       ...(await dispatchAlertEnvelope(buildTriggeredEnvelope(data), channels, {
         ruleId: data.rule_id,
+        sigmaLevel: ruleLevel(data.rule_level),
         eventIdPrefix: data.historyId || data.rule_id,
       }))
     );
@@ -419,6 +455,13 @@ async function processResolvedNotification(data: AlertResolvedNotificationData) 
   console.log(`Alert resolution processed: ${data.rule_name}`);
 }
 
+/** A Sigma level as a severity, medium when it is missing or unknown. */
+function ruleLevel(level: string | undefined): Severity {
+  return ['critical', 'high', 'medium', 'low', 'informational'].includes(level ?? '')
+    ? (level as Severity)
+    : 'medium';
+}
+
 function minutesSince(iso: string | undefined): number | null {
   if (!iso) return null;
   const since = Date.parse(iso);
@@ -467,9 +510,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
   }
 
   if (data.event_type === 'sigma') {
-    const level = ['critical', 'high', 'medium', 'low', 'informational'].includes(data.rule_level ?? '')
-      ? (data.rule_level as 'critical' | 'high' | 'medium' | 'low' | 'informational')
-      : 'medium';
+    const level = ruleLevel(data.rule_level);
     const title = data.rule_name.replace(/^\[Sigma\]\s*/, '');
     const { html, text } = generateSigmaDetectionEmail({
       ruleTitle: title,

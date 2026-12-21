@@ -17,11 +17,17 @@ import type {
   ChannelDisplayType,
 } from '@logtide/shared';
 import { getChannelDisplayType } from '@logtide/shared';
+import { randomUUID } from 'node:crypto';
 import type { NotificationProvider } from './providers/interface.js';
 import { EmailProvider } from './providers/email-provider.js';
 import { WebhookProvider } from './providers/webhook-provider.js';
 import { PagerDutyProvider } from './providers/pagerduty-provider.js';
 import { mergeConfigSecrets } from './serialize.js';
+import { openConfig, sealConfig } from './channel-secrets.js';
+import { cleanConfig, mergeMessagingConfig } from './messaging-config.js';
+import { isMessagingType } from './providers/messaging.js';
+import { MessagingChannelProvider } from './providers/messaging-channel-provider.js';
+import { RECONNECT_MESSAGE } from './render.js';
 
 const OVERRIDES_LIMIT = 200;
 
@@ -41,6 +47,9 @@ export class NotificationChannelsService {
     this.providers.set('email', new EmailProvider());
     this.providers.set('webhook', new WebhookProvider());
     this.providers.set('pagerduty', new PagerDutyProvider());
+    for (const type of ['telegram', 'pushover', 'ntfy', 'jsm'] as const) {
+      this.providers.set(type, new MessagingChannelProvider(type));
+    }
   }
 
   // ============================================================================
@@ -61,17 +70,24 @@ export class NotificationChannelsService {
       throw new Error(`Unsupported channel type: ${input.type}`);
     }
 
-    if (!provider.validateConfig(input.config)) {
+    const config = isMessagingType(input.type)
+      ? (cleanConfig(input.type, input.config) as unknown as ChannelConfig)
+      : input.config;
+
+    if (!provider.validateConfig(config)) {
       throw new Error(`Invalid configuration for ${input.type} channel`);
     }
 
+    // Chosen here because the encrypted secrets are bound to the row id.
+    const id = randomUUID();
     const channel = await db
       .insertInto('notification_channels')
       .values({
+        id,
         organization_id: organizationId,
         name: input.name,
         type: input.type,
-        config: input.config,
+        config: sealConfig(input.type, config, { organizationId, rowId: id }),
         description: input.description || null,
         created_by: createdBy || null,
       })
@@ -291,18 +307,31 @@ export class NotificationChannelsService {
     // If config is being updated, keep stored secrets the caller did not
     // retype, then validate the merged result.
     let mergedConfig: ChannelConfig | undefined;
+    const existing = await this.getChannel(id, organizationId);
+    if (!existing) {
+      throw new Error('Channel not found');
+    }
+    const context = { organizationId, rowId: id };
     if (input.config) {
-      const existing = await this.getChannel(id, organizationId);
-      if (!existing) {
-        throw new Error('Channel not found');
-      }
+      mergedConfig = this.mergeConfig(existing, input.config);
 
-      mergedConfig = mergeConfigSecrets(existing.config, input.config);
+      let plain: ChannelConfig = mergedConfig;
+      if (isMessagingType(existing.type)) {
+        const opened = openConfig(existing.type, mergedConfig, context);
+        if (!opened.ok) {
+          throw new Error(`Invalid configuration: ${RECONNECT_MESSAGE}`);
+        }
+        plain = opened.config;
+      }
 
       const provider = this.providers.get(existing.type);
-      if (!provider || !provider.validateConfig(mergedConfig)) {
+      if (!provider || !provider.validateConfig(plain)) {
         throw new Error(`Invalid configuration for ${existing.type} channel`);
       }
+    }
+    // Secrets saved without a key are encrypted by the first save that has one.
+    if (isMessagingType(existing.type)) {
+      mergedConfig = sealConfig(existing.type, mergedConfig ?? existing.config, context);
     }
 
     const updateData: Record<string, unknown> = {
@@ -352,7 +381,7 @@ export class NotificationChannelsService {
       throw new Error(`Provider not found for type: ${channel.type}`);
     }
 
-    return provider.test(channel.config, organizationId);
+    return this.testStored(provider, channel.type, channel.config, organizationId, id);
   }
 
   /**
@@ -380,14 +409,39 @@ export class NotificationChannelsService {
       if (existing.type !== type) {
         throw new Error(`Invalid configuration for ${type} channel`);
       }
-      effective = mergeConfigSecrets(existing.config, config);
+      effective = this.mergeConfig(existing, config);
+    } else if (isMessagingType(type)) {
+      effective = cleanConfig(type, config) as unknown as ChannelConfig;
     }
 
-    if (!provider.validateConfig(effective)) {
+    return this.testStored(provider, type, effective, organizationId, channelId, true);
+  }
+
+  private mergeConfig(existing: NotificationChannel, incoming: ChannelConfig): ChannelConfig {
+    return isMessagingType(existing.type)
+      ? (mergeMessagingConfig(existing.type, existing.config, incoming) as unknown as ChannelConfig)
+      : mergeConfigSecrets(existing.config, incoming);
+  }
+
+  /** Test a config that may hold stored secrets: they are opened first. */
+  private async testStored(
+    provider: NotificationProvider,
+    type: NotificationChannelType,
+    config: ChannelConfig,
+    organizationId: string,
+    channelId: string | undefined,
+    validate = false
+  ): Promise<DeliveryResult> {
+    let plain = config;
+    if (channelId && isMessagingType(type)) {
+      const opened = openConfig(type, config, { organizationId, rowId: channelId });
+      if (!opened.ok) return { success: false, error: RECONNECT_MESSAGE };
+      plain = opened.config;
+    }
+    if (validate && !provider.validateConfig(plain)) {
       throw new Error(`Invalid configuration for ${type} channel`);
     }
-
-    return provider.test(effective, organizationId);
+    return provider.test(plain, organizationId);
   }
 
   // ============================================================================
@@ -874,7 +928,15 @@ export class NotificationChannelsService {
       }
 
       try {
-        const result = await provider.send({ ...context, channelId: channel.id }, channel.config as ChannelConfig);
+        const opened = openConfig(channel.type, channel.config as ChannelConfig, {
+          organizationId,
+          rowId: channel.id,
+        });
+        if (!opened.ok) {
+          results.set(channel.id, { success: false, error: RECONNECT_MESSAGE });
+          return;
+        }
+        const result = await provider.send({ ...context, channelId: channel.id }, opened.config);
         results.set(channel.id, result);
       } catch (error) {
         results.set(channel.id, {

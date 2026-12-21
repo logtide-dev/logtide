@@ -2,7 +2,8 @@
  * Channel serialization for API responses.
  *
  * Secrets (bearer tokens, basic passwords, PagerDuty routing keys, secret-like
- * header values) never leave the server in clear text. Non-admin members also
+ * header values, the tokens and keys of the other channels) never leave the
+ * server, in clear or encrypted. Non-admin members also
  * only see the host of a webhook URL because Slack and Discord URLs carry the
  * token in the path. Jobs read raw configs straight from the service and never
  * go through this module.
@@ -12,9 +13,13 @@ import { getChannelDisplayType } from '@logtide/shared';
 import type {
   ChannelConfig,
   NotificationChannel,
+  NtfyChannelConfig,
   PagerDutyChannelConfig,
+  SecretState,
   WebhookChannelConfig,
 } from '@logtide/shared';
+
+import { SECRET_FIELDS, secretState } from './channel-secrets.js';
 
 export const SECRET_MASK = '********';
 
@@ -85,7 +90,31 @@ function serializeConfig(
     return out as unknown as ChannelConfig;
   }
 
+  const secrets = SECRET_FIELDS[type];
+  if (secrets) {
+    const out: Record<string, unknown> = { ...(config as unknown as Record<string, unknown>) };
+    for (const field of secrets) {
+      if (out[field]) out[field] = SECRET_MASK;
+    }
+    // Whoever knows an ntfy topic can read and publish on it.
+    if (type === 'ntfy' && !isAdmin) {
+      out.serverUrl = reduceUrlToHost((config as unknown as NtfyChannelConfig).serverUrl);
+      out.topic = SECRET_MASK;
+    }
+    return out as unknown as ChannelConfig;
+  }
+
   return config;
+}
+
+/** How the channel stores its secrets; the page warns about clear and unreadable ones. */
+function secretStateOf(channel: NotificationChannel): SecretState {
+  // Older types keep theirs in clear. A webhook URL often is the secret itself.
+  if (channel.type === 'webhook' || channel.type === 'pagerduty') return 'plain';
+  return secretState(channel.type, channel.config, {
+    organizationId: channel.organizationId,
+    rowId: channel.id,
+  });
 }
 
 export function serializeChannel(
@@ -97,6 +126,7 @@ export function serializeChannel(
     config: serializeConfig(channel.type, channel.config, opts.isAdmin),
     // computed from the raw config: members only get a host-only URL
     displayType: getChannelDisplayType(channel),
+    secretState: secretStateOf(channel),
   };
 }
 

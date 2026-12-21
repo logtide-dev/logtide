@@ -10,7 +10,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyOnCallTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateMonitorEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
@@ -247,7 +247,22 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     await Promise.all(webhookPromises);
   }
 
-  // PagerDuty: trigger on down, resolve on recovery, one dedup key per monitor.
+  // Telegram, Pushover, ntfy
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: data.organizationId,
+    eventType: 'monitor.status_changed',
+    eventKey: `${data.monitorId}:${data.status}`,
+    message: {
+      title,
+      body: message,
+      severity: data.severity,
+      link: `${getFrontendUrl()}${monitorNotificationLink(data)}`,
+      action: isDown ? 'trigger' : 'resolve',
+      dedupKey: `monitor:${data.monitorId}`,
+    },
+  });
+
+  // On-call: trigger on down, resolve on recovery, one dedup key per monitor.
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,

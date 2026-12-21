@@ -22,7 +22,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyOnCallTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateProjectHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { getProjectHealthSettings } from './settings.js';
@@ -275,6 +275,20 @@ export async function notifyProjectHealth(
       )
     )
   );
+
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: project.organizationId,
+    eventType: kind === 'opened' ? 'project.health.opened' : 'project.health.resolved',
+    eventKey: `project-health:${issue.id}:${kind}`,
+    message: {
+      title,
+      body: data.message,
+      severity: issue.severity === 'critical' ? 'critical' : 'medium',
+      link: data.link,
+      action: kind === 'opened' ? 'trigger' : 'resolve',
+      dedupKey: `project-health:${issue.id}`,
+    },
+  });
 
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
