@@ -6,6 +6,7 @@ import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-me
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
 import type {
+  LogFilterParams,
   LogRecord,
   LogLevel,
   StoredLogRecord,
@@ -105,7 +106,8 @@ import type {
 } from '../../core/types.js';
 import { metricAttrLabel } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, OPERATION_STATS_DEFAULT_LIMIT, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
-import { asQueryTimeout } from '../../core/errors.js';
+import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { guardRegexRead } from '../../core/log-expression.js';
 import {
   assertTimeRange,
   normalizeDiscoverParams,
@@ -675,7 +677,7 @@ export class TimescaleEngine extends StorageEngine {
     const limit = (native.metadata?.limit as number) ?? 50;
     const offset = params.offset ?? 0;
 
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     const hasMore = result.rows.length > limit;
     const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
 
@@ -751,7 +753,7 @@ export class TimescaleEngine extends StorageEngine {
   async count(params: CountParams): Promise<CountResult> {
     const start = Date.now();
     const native = this.translator.translateCount(params);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return {
       count: Number(result.rows[0]?.count ?? 0),
       executionTimeMs: Date.now() - start,
@@ -773,8 +775,13 @@ export class TimescaleEngine extends StorageEngine {
     // total that disagrees with the visible logs. Below a threshold an exact COUNT is
     // cheap, so return it; above it keep the fast estimate for large datasets.
     if (estimate < EXACT_COUNT_THRESHOLD) {
-      const exact = await this.count(params);
-      return { count: exact.count, executionTimeMs: Date.now() - start };
+      try {
+        const exact = await this.count(params);
+        return { count: exact.count, executionTimeMs: Date.now() - start };
+      } catch (err) {
+        // A regex too slow to count in full: the estimate stands, the page itself can still load.
+        if (!params.expression || !(err instanceof QueryTimeoutError)) throw err;
+      }
     }
 
     return {
@@ -788,7 +795,7 @@ export class TimescaleEngine extends StorageEngine {
     // same RangeError before any query (bucket size, bucket count, range).
     const normalized = normalizeHistogramParams(params);
     const native = this.translator.translateHistogram(normalized);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return histogramRowsToResult(normalized, result.rows as HistogramRow[]);
   }
 
@@ -797,7 +804,7 @@ export class TimescaleEngine extends StorageEngine {
     const normalized = normalizeFacetsParams(params);
     const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
     const native = this.translator.translateFacets(normalized, limit);
-    const result = await this.runQuery(native.query as string, native.parameters);
+    const result = await this.logRead(params, native.query as string, native.parameters);
     return assembleFacets(normalized.fields, result.rows as FacetRow[], limit);
   }
 
@@ -1079,6 +1086,17 @@ export class TimescaleEngine extends StorageEngine {
       throw new Error('Not connected. Call connect() first.');
     }
     return this.pool;
+  }
+
+  /**
+   * One statement of a log read. With a user regex it runs under the analytics
+   * time limit: statement_timeout stops PostgreSQL inside a value too.
+   */
+  private logRead(params: LogFilterParams, sql: string, values?: unknown[]): Promise<pg.QueryResult> {
+    const ms = this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS;
+    return guardRegexRead('timescale', params.expression, ms, (hasRegex) =>
+      hasRegex ? this.withTimedClient((run) => run(sql, values)) : this.runQuery(sql, values),
+    );
   }
 
   private async runQuery(sql: string, params?: unknown[]): Promise<pg.QueryResult> {

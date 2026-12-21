@@ -155,6 +155,7 @@ import {
   TRACE_FACETS_DEFAULT_LIMIT,
 } from '../../core/constants.js';
 import { asQueryTimeout, QueryTimeoutError } from '../../core/errors.js';
+import { guardRegexRead } from '../../core/log-expression.js';
 import { MongoDBQueryTranslator, INTERVAL_MS } from './query-translator.js';
 import {
   assembleFacets,
@@ -599,38 +600,41 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async query(params: QueryParams): Promise<QueryResult<StoredLogRecord>> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const native = this.translator.translateQuery(params);
-    const { limit, offset, base, keyset } = native.metadata as {
-      limit: number;
-      offset: number;
-      base: Document;
-      keyset: { time: Date; id: string } | null;
-    };
-    const dir: 1 | -1 = params.sortOrder === 'asc' ? 1 : -1;
+    return this.regexRead(params, async (hasRegex) => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const native = this.translator.translateQuery(params);
+      const { limit, offset, base, keyset } = native.metadata as {
+        limit: number;
+        offset: number;
+        base: Document;
+        keyset: { time: Date; id: string } | null;
+      };
+      const dir: 1 | -1 = params.sortOrder === 'asc' ? 1 : -1;
 
-    const docs = await this.pageByTime(col, base, keyset, dir, offset + limit + 1);
-    const page = docs.slice(offset, offset + limit + 1);
-    const hasMore = page.length > limit;
-    const trimmed = hasMore ? page.slice(0, limit) : page;
+      const limits = hasRegex ? this.analyticsOpts() : {};
+      const docs = await this.pageByTime(col, base, keyset, dir, offset + limit + 1, limits);
+      const page = docs.slice(offset, offset + limit + 1);
+      const hasMore = page.length > limit;
+      const trimmed = hasMore ? page.slice(0, limit) : page;
 
-    let nextCursor: string | undefined;
-    if (hasMore && trimmed.length > 0) {
-      const last = trimmed[trimmed.length - 1];
-      const lastTime = last.time instanceof Date ? last.time : new Date(last.time);
-      nextCursor = Buffer.from(`${lastTime.toISOString()},${last.id}`).toString('base64');
-    }
+      let nextCursor: string | undefined;
+      if (hasMore && trimmed.length > 0) {
+        const last = trimmed[trimmed.length - 1];
+        const lastTime = last.time instanceof Date ? last.time : new Date(last.time);
+        nextCursor = Buffer.from(`${lastTime.toISOString()},${last.id}`).toString('base64');
+      }
 
-    return {
-      logs: trimmed.map(mapDocToStoredLogRecord),
-      total: trimmed.length,
-      hasMore,
-      limit,
-      offset,
-      nextCursor,
-      executionTimeMs: Date.now() - start,
-    };
+      return {
+        logs: trimmed.map(mapDocToStoredLogRecord),
+        total: trimmed.length,
+        hasMore,
+        limit,
+        offset,
+        nextCursor,
+        executionTimeMs: Date.now() - start,
+      };
+    });
   }
 
   /**
@@ -650,8 +654,9 @@ export class MongoDBEngine extends StorageEngine {
     keyset: { time: Date; id: string } | null,
     dir: 1 | -1,
     n: number,
+    limits: { maxTimeMS?: number } = {},
   ): Promise<Document[]> {
-    const opts = { ...ctxOpts(), projection: { _id: 0 } };
+    const opts = { ...ctxOpts(), ...limits, projection: { _id: 0 } };
     const after = dir === 1 ? '$gt' : '$lt';
     const and = (extra: Document): Document => ({ $and: [base, extra] });
     const byKey = (a: Document, b: Document): number => {
@@ -748,25 +753,36 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async count(params: CountParams): Promise<CountResult> {
-    const start = Date.now();
-    const col = this.logsCol();
-    const projects = this.volumeProjects(params);
-    const stale = projects ? await this.logVolume().staleSpans(projects, params.from, params.to).catch(() => null) : null;
-    if (projects && stale) {
-      const split = splitByStaleMinutes(params, stale);
-      if (split.aggregate.length > 0) {
-        const parts = await Promise.all([
-          this.logVolume().count(params, projects, split.aggregate),
-          ...split.raw.map((r) =>
-            col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts() })),
-        ]);
-        return { count: parts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+    return this.regexRead(params, async () => {
+      const start = Date.now();
+      const col = this.logsCol();
+      const projects = this.volumeProjects(params);
+      const stale = projects ? await this.logVolume().staleSpans(projects, params.from, params.to).catch(() => null) : null;
+      if (projects && stale) {
+        const split = splitByStaleMinutes(params, stale);
+        if (split.aggregate.length > 0) {
+          const parts = await Promise.all([
+            this.logVolume().count(params, projects, split.aggregate),
+            ...split.raw.map((r) =>
+              col.countDocuments(this.translator.translateCount({ ...params, ...r }).query as Document, { ...ctxOpts(), ...this.analyticsOpts() })),
+          ]);
+          return { count: parts.reduce((sum, n) => sum + n, 0), executionTimeMs: Date.now() - start };
+        }
       }
-    }
-    const native = this.translator.translateCount(params);
-    const filter = native.query as Document;
-    const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts() });
-    return { count, executionTimeMs: Date.now() - start };
+      const native = this.translator.translateCount(params);
+      const filter = native.query as Document;
+      const count = await col.countDocuments(filter, { ...ctxOpts(), ...this.analyticsOpts() });
+      return { count, executionTimeMs: Date.now() - start };
+    });
+  }
+
+  /**
+   * A log read that may carry user regexes. maxTimeMS is checked between
+   * documents only: the forms that could stay long inside one value are
+   * refused, see engineRegexProblem.
+   */
+  private regexRead<T>(params: LogFilterParams, run: (hasRegex: boolean) => Promise<T>): Promise<T> {
+    return guardRegexRead('mongodb', params.expression, this.options.analyticsTimeoutMs ?? ANALYTICS_TIMEOUT_MS, run);
   }
 
   /** `maxTimeMS` of the log analytics reads (see MongoDBEngineOptions.analyticsTimeoutMs). */
@@ -887,65 +903,69 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async histogram(params: LogHistogramParams): Promise<LogHistogramResult> {
-    // Same validation as the client (bucket size, bucket cap, range), so a
-    // direct engine call cannot build an unbounded zero-filled result.
-    const normalized = normalizeHistogramParams(params);
-    const projects = normalized.bucketSeconds % 60 === 0 ? this.volumeProjects(normalized) : null;
-    // The volume collections unreadable (a transient error, permissions): the logs answer alone.
-    const stale = projects ? await this.logVolume().staleSpans(projects, normalized.from, normalized.to).catch(() => null) : null;
-    if (projects && stale) {
-      const split = splitByStaleMinutes(normalized, stale);
-      if (split.aggregate.length > 0) {
-        const bucketMs = normalized.bucketSeconds * 1000;
-        const [fromCounts, ...rawParts] = await Promise.all([
-          this.logVolume().histogramRows(normalized, projects, split.aggregate, bucketMs),
-          ...split.raw.map((r) =>
-            this.logsCol()
-              .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-              .toArray()),
-        ]);
-        const rows = [...fromCounts];
-        for (const part of rawParts) {
-          for (const r of part as HistogramRow[]) rows.push({ time: new Date(Number(r._id.b)), level: String(r._id.level) as LogLevel, count: Number(r.n) });
+    return this.regexRead(params, async () => {
+      // Same validation as the client (bucket size, bucket cap, range), so a
+      // direct engine call cannot build an unbounded zero-filled result.
+      const normalized = normalizeHistogramParams(params);
+      const projects = normalized.bucketSeconds % 60 === 0 ? this.volumeProjects(normalized) : null;
+      // The volume collections unreadable (a transient error, permissions): the logs answer alone.
+      const stale = projects ? await this.logVolume().staleSpans(projects, normalized.from, normalized.to).catch(() => null) : null;
+      if (projects && stale) {
+        const split = splitByStaleMinutes(normalized, stale);
+        if (split.aggregate.length > 0) {
+          const bucketMs = normalized.bucketSeconds * 1000;
+          const [fromCounts, ...rawParts] = await Promise.all([
+            this.logVolume().histogramRows(normalized, projects, split.aggregate, bucketMs),
+            ...split.raw.map((r) =>
+              this.logsCol()
+                .aggregate(histogramPipeline(this.translator.buildLogFilter({ ...normalized, ...r }), bucketMs), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+                .toArray()),
+          ]);
+          const rows = [...fromCounts];
+          for (const part of rawParts) {
+            for (const r of part as HistogramRow[]) rows.push({ time: new Date(Number(r._id.b)), level: String(r._id.level) as LogLevel, count: Number(r.n) });
+          }
+          return zeroFillHistogram(normalized, rows);
         }
-        return zeroFillHistogram(normalized, rows);
       }
-    }
-    const filter = this.translator.buildLogFilter(normalized);
-    const rows = await this.logsCol()
-      .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-      .toArray();
-    return assembleHistogram(normalized, rows as HistogramRow[]);
+      const filter = this.translator.buildLogFilter(normalized);
+      const rows = await this.logsCol()
+        .aggregate(histogramPipeline(filter, normalized.bucketSeconds * 1000), { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+        .toArray();
+      return assembleHistogram(normalized, rows as HistogramRow[]);
+    });
   }
 
   async facets(params: LogFacetsParams): Promise<LogFacetsResult> {
-    // Same validation as the client (field list, keys, limit clamp).
-    const normalized = normalizeFacetsParams(params);
-    const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
-    const filter = this.translator.buildLogFilter(normalized);
-    const window = {
-      from: normalized.from,
-      to: normalized.to,
-      ...(normalized.fromExclusive !== undefined ? { fromExclusive: normalized.fromExclusive } : {}),
-      ...(normalized.toExclusive !== undefined ? { toExclusive: normalized.toExclusive } : {}),
-    };
-    const projects = normalized.projectId === GLOBAL_SCOPE
-      ? [GLOBAL_SCOPE]
-      : [...new Set(Array.isArray(normalized.projectId) ? normalized.projectId : [normalized.projectId])];
-    const scopes = projects.map((projectId) => this.translator.buildLogFilter({ ...window, projectId }));
-    const pipeline = facetsPipeline(
-      this.logsCol().collectionName,
-      scopes,
-      filter,
-      normalized.fields,
-      limit,
-      normalized.scanLimit ?? FACETS_SCAN_LIMIT,
-      normalized.sampleSize ?? FACETS_SAMPLE_SIZE,
-    );
-    const rows = await this.logsCol()
-      .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
-      .toArray();
-    return assembleFacets(normalized.fields, rows as FacetRow[], limit);
+    return this.regexRead(params, async () => {
+      // Same validation as the client (field list, keys, limit clamp).
+      const normalized = normalizeFacetsParams(params);
+      const limit = normalized.limit ?? FACETS_DEFAULT_LIMIT;
+      const filter = this.translator.buildLogFilter(normalized);
+      const window = {
+        from: normalized.from,
+        to: normalized.to,
+        ...(normalized.fromExclusive !== undefined ? { fromExclusive: normalized.fromExclusive } : {}),
+        ...(normalized.toExclusive !== undefined ? { toExclusive: normalized.toExclusive } : {}),
+      };
+      const projects = normalized.projectId === GLOBAL_SCOPE
+        ? [GLOBAL_SCOPE]
+        : [...new Set(Array.isArray(normalized.projectId) ? normalized.projectId : [normalized.projectId])];
+      const scopes = projects.map((projectId) => this.translator.buildLogFilter({ ...window, projectId }));
+      const pipeline = facetsPipeline(
+        this.logsCol().collectionName,
+        scopes,
+        filter,
+        normalized.fields,
+        limit,
+        normalized.scanLimit ?? FACETS_SCAN_LIMIT,
+        normalized.sampleSize ?? FACETS_SAMPLE_SIZE,
+      );
+      const rows = await this.logsCol()
+        .aggregate(pipeline, { ...ctxOpts(), ...this.analyticsOpts(), allowDiskUse: true })
+        .toArray();
+      return assembleFacets(normalized.fields, rows as FacetRow[], limit);
+    });
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {

@@ -1,0 +1,108 @@
+import { parseLogRegex, type LogRegex } from '@logtide/shared';
+import { describe, expect, it } from 'vitest';
+import { engineRegexProblem, mongoRegexProblem, toJs, toPcre, toPostgres, toRe2 } from './regex-dialect.js';
+
+const regex = (source: string, ignoreCase = false): LogRegex => {
+  const r = parseLogRegex(source, ignoreCase);
+  if (!r.ok) throw new Error(`${source}: ${r.message}`);
+  return r.regex;
+};
+
+describe('dialects', () => {
+  it('writes the anchors, the dot and the word boundary each engine needs', () => {
+    const r = regex('^a.\\b$');
+    expect(toRe2(r)).toBe('^a[^\\n]\\b$');
+    expect(toPostgres(r)).toBe('^a[^\\n](?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))$');
+    expect(toPcre(r)).toBe('^a[^\\n](?:(?<=[0-9A-Za-z_])(?![0-9A-Za-z_])|(?<![0-9A-Za-z_])(?=[0-9A-Za-z_]))\\z');
+  });
+
+  it('writes ignoring case into the pattern', () => {
+    expect(toRe2(regex('a1', true))).toBe('[Aa]1');
+    expect(toRe2(regex('σ', true))).toBe('[Σσ]');
+    expect(toPostgres(regex('[^a-b]', true))).toBe('[^ABab]');
+  });
+
+  it('keeps shorthands ASCII', () => {
+    expect(toRe2(regex('\\d\\s'))).toBe('[0-9][\\t-\\r ]');
+  });
+
+  // The JavaScript form runs without flags, so V8 with `u` on the typed pattern is the reference.
+  const sources = ['a.c', '^.$', '[^a]x', '[😀-😂]{2}', '😀+', 'é|\\.', '[\\d\\-_]+$', '(?:ab){2,3}?c', '\\bfoo\\b', 'x|', '.\\w'];
+  const values = ['abc', 'a\nc', '😀', '😀😁', '😀😀😀', 'éx', 'bx', 'ax', '12-_', 'ababc', 'foo bar', 'foobar', 'é.', '', '😃a'];
+
+  it.each(sources)('%j matches in JavaScript what it says', (source) => {
+    const reference = new RegExp(source.replace('\\-', '\\-'), 'u');
+    const js = new RegExp(toJs(regex(source)));
+    for (const value of values) expect([value, js.test(value)]).toEqual([value, reference.test(value)]);
+  });
+});
+
+/** Seeded, so a failure repeats. */
+function generator(seed: number) {
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)];
+  const atom = () => pick(['a', 'b', 'ab', ' ', '1', '.', '[ab]', '[^a]', '\\d', '\\b', 'ba']);
+  const piece = () => {
+    const a = atom();
+    return a === '\\b' ? a : a + pick(['', '', '', '*', '+', '?', '{2}', '{1,3}', '{2,}', '.*', '.+']);
+  };
+  const pattern = () =>
+    pick(['', '', '^']) + Array.from({ length: 1 + Math.floor(next() * 5) }, piece).join('') + pick(['', '', '$']);
+  const value = () =>
+    Array.from({ length: Math.floor(next() * 14) }, () => pick(['a', 'b', ' ', '1', '\n', 'ab'])).join('');
+  return { pattern, value, pick };
+}
+
+describe('MongoDB form', () => {
+  it('finds the same values as the typed pattern, however it was rewritten', { timeout: 60_000 }, () => {
+    const { pattern, value } = generator(7);
+    let checked = 0;
+    let gaps = 0;
+    for (let i = 0; i < 6000; i++) {
+      const source = pattern();
+      const parsed = parseLogRegex(source, false);
+      if (!parsed.ok || mongoRegexProblem(parsed.regex) !== null) continue;
+      // What V8 lacks of PCRE here: atomic groups (none of these need backtracking into them) and \z.
+      const written = toPcre(parsed.regex);
+      let k = 0;
+      const v8 = written
+        .replace(/\(\?>(\[\^\\n\]\*\?(?:\\.|\[(?:\\.|[^\]\\])*\]|\(\?:\(\?<=[^|]*\|[^|]*\)\)|[^)])*)\)/g, (_, body) => `(?=(${body}))\\${++k}`)
+        .replace(/\\z/g, '$');
+      const rewritten = new RegExp(v8);
+      const reference = new RegExp(source);
+      for (let n = 0; n < 40; n++) {
+        const s = value();
+        expect([source, written, s, rewritten.test(s)]).toEqual([source, written, s, reference.test(s)]);
+      }
+      checked++;
+      if (written.includes('(?>')) gaps++;
+    }
+    expect(checked).toBeGreaterThan(1500);
+    expect(gaps).toBeGreaterThan(100);
+  });
+
+  it.each([
+    'user [0-9]+ failed', '^/api/v[0-9]+/', '[0-9]+ms', 'took [0-9]{4,}ms', 'timeout.*retry', 'a.*b.+c$', '^GET .*/health',
+    '(a+)+$', 'a{0,255}a{0,255}b', 'timeout.{0,200}retry', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}', '(?:GET|POST) /', 'a+$', 'status=\\d{3}', 'failed: .*', '\\bERROR\\b',
+    '(foo|bar) baz', 'id=[0-9a-f]+ ok',
+  ])('runs %j', (source) => {
+    expect(mongoRegexProblem(regex(source))).toBeNull();
+  });
+
+  it.each([
+    'x(a+)+$', 'x(?:ab)+c', '!(?:a|b)*!', 'x[^z]*x[^z]*z', '^a*a*a*a*b', 'a.*b[0-9]+x', '(?:a|a){30}', 'xa{0,255}a{0,255}a{0,9}b',
+    'id=[^ ]+ ok', 'a[ab]*c', '!.{0,100}x.{0,100}y',
+  ])('refuses %j', (source) => {
+    expect(mongoRegexProblem(regex(source))).toMatch(/MongoDB/);
+    expect(() => toPcre(regex(source))).toThrow(RangeError);
+  });
+});
+
+describe('engineRegexProblem', () => {
+  it('bounds what ClickHouse cannot interrupt', () => {
+    expect(engineRegexProblem('clickhouse', [regex('a.{0,255}b')])).toBeNull();
+    expect(engineRegexProblem('clickhouse', [regex('a.{0,200}b'), regex('[ab]{100}')])).toMatch(/ClickHouse/);
+    expect(engineRegexProblem('timescale', [regex('x(a+)+$'), regex('[ab]{255}')])).toBeNull();
+    expect(engineRegexProblem('mongodb', [regex('a'), regex('x(a+)+$')])).toMatch(/MongoDB/);
+  });
+});

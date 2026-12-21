@@ -116,6 +116,7 @@ export { metricAttrLabel } from './core/types.js';
 export type {
   TextQuery,
   LogExclude,
+  CompiledNode,
   LogFilterParams,
   LogHistogramParams,
   LogHistogramBucket,
@@ -142,7 +143,7 @@ export type {
 export { StorageEngine } from './core/storage-engine.js';
 export { QueryTranslator } from './core/query-translator.js';
 export type { NativeQuery } from './core/query-translator.js';
-export { NotImplementedError, QueryTimeoutError, asQueryTimeout } from './core/errors.js';
+export { NotImplementedError, QueryTimeoutError, RegexNotSupportedError, asQueryTimeout } from './core/errors.js';
 export {
   MAX_HISTOGRAM_BUCKETS,
   FACETS_DEFAULT_LIMIT,
@@ -208,6 +209,8 @@ export {
 } from './core/aggregation-helpers.js';
 export { legacySearchToTextQuery, isEmptyTextQuery } from './core/text-query.js';
 export { compileLogSearch, mergeCompiledSearch } from './core/log-search.js';
+export { engineRegexProblem, toJs, toPcre, toPostgres, toRe2 } from './core/regex-dialect.js';
+export { expressionRegexes } from './core/log-expression.js';
 export type { CompiledLogSearch } from './core/log-search.js';
 
 // Factory and client
