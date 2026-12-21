@@ -20,6 +20,7 @@ import {
   normalizeSpanConversationTurnsParams,
   normalizeSpanHeatmapParams,
   normalizeSpanDurationRankParams,
+  normalizeProjectScope,
   normalizeSpanAttributeKeysParams,
   normalizeSpanRecord,
 } from './normalize.js';
@@ -571,9 +572,15 @@ describe('normalizeSpanDurationRankParams', () => {
     expect(normalizeSpanDurationRankParams({ ...sr, durationMs: 1.5 }).durationMs).toBe(1.5);
   });
 
+  it('takes a project list: repeats dropped, a list of one id read as that id', () => {
+    expect(normalizeSpanDurationRankParams({ ...sr, projectId: ['p', 'q', 'p'] }).projectId).toEqual(['p', 'q']);
+    expect(normalizeSpanDurationRankParams({ ...sr, projectId: ['p'] })).toEqual(sr);
+  });
+
   it.each([
     ['empty projectId', { projectId: '' }],
-    ['a project list', { projectId: ['p'] }],
+    ['an empty project list', { projectId: [] }],
+    ['a project list with an empty id', { projectId: ['p', ''] }],
     ['empty serviceName', { serviceName: '' }],
     ['a serviceName list', { serviceName: ['s'] }],
     ['missing serviceName', { serviceName: undefined }],
@@ -733,5 +740,33 @@ describe('normalizeSpanConversationTurnsParams', () => {
     expect(run({ conversationId: 'x'.repeat(500) }).conversationId).toHaveLength(500);
     expect(() => run({ projectId: '' })).toThrow(RangeError);
     expect(() => run({ to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS + 1) })).toThrow(RangeError);
+  });
+});
+
+describe('normalizeProjectScope', () => {
+  it('keeps one id as it is', () => {
+    expect(normalizeProjectScope('p')).toBe('p');
+  });
+
+  it('reads a list of one id, or of one id repeated, as that id', () => {
+    expect(normalizeProjectScope(['p'])).toBe('p');
+    expect(normalizeProjectScope(['p', 'p'])).toBe('p');
+  });
+
+  it('keeps a list of several ids in order, without repeats, as a copy', () => {
+    const list = ['b', 'a', 'b'];
+    const out = normalizeProjectScope(list);
+    expect(out).toEqual(['b', 'a']);
+    expect(out).not.toBe(list);
+  });
+
+  it.each([
+    ['an empty string', ''],
+    ['an empty list', []],
+    ['a list with an empty id', ['p', '']],
+    ['a number', 1],
+    ['undefined', undefined],
+  ])('refuses %s', (_name, value) => {
+    expect(() => normalizeProjectScope(value)).toThrow(RangeError);
   });
 });
