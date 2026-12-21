@@ -1,4 +1,5 @@
 import type { ColumnType } from 'kysely';
+import type { PriceTier } from '../modules/ai-prices/catalog.js';
 import type {
   LogLevel,
   MetricAlertConfig,
@@ -1424,7 +1425,28 @@ export interface SavedSearchesTable {
   updated_at: Generated<Timestamp>;
 }
 
+/** `tiers` is jsonb: read parsed, written as JSON text. */
+export interface AiPricesTable {
+  provider: string;
+  model: string;
+  valid_from: ColumnType<Date, string, string>;
+  tiers: ColumnType<PriceTier[], string, string>;
+  created_at: Generated<Timestamp>;
+}
+
+export interface AiPriceOverridesTable {
+  organization_id: string;
+  provider: string;
+  model: string;
+  valid_from: ColumnType<Date, string, string>;
+  tiers: ColumnType<PriceTier[], string, string>;
+  updated_by: string | null;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface Database {
+  ai_prices: AiPricesTable;
+  ai_price_overrides: AiPriceOverridesTable;
   logs: LogsTable;
   users: UsersTable;
   sessions: SessionsTable;

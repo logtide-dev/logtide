@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "dev:worker": "tsx watch src/worker.ts",
-    "build": "tsc",
+    "build": "tsc && node -e \"require('fs').copyFileSync('src/modules/ai-prices/bundled-prices.json', 'dist/modules/ai-prices/bundled-prices.json')\"",
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "migrate": "tsx src/scripts/migrate.ts",

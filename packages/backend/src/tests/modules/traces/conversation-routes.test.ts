@@ -93,6 +93,7 @@ describe('Conversation routes', () => {
         firstAt: new Date(now).toISOString(), lastAt: new Date(now + 10 * MINUTE).toISOString(),
         sampled: false, preview: 'what is the weather?',
         projectIds: [ctx.project.id], firstProjectId: ctx.project.id,
+        cost: expect.any(Object),
       });
       expect(res.conversations[1].preview).toBeNull();
       expect(res.conversations[1]).not.toHaveProperty('firstTraceId');
@@ -229,7 +230,7 @@ describe('Conversation routes', () => {
       expect(res.traceIds).toEqual(['tt1', 'tt2']);
       expect(res.summary).toEqual({
         turns: 2, calls: 3, inputTokens: 30, outputTokens: 15, errors: 0,
-        firstAt: new Date(now).toISOString(), lastAt: new Date(now + 30 * MINUTE).toISOString(), sampled: false,
+        firstAt: new Date(now).toISOString(), lastAt: new Date(now + 30 * MINUTE).toISOString(), sampled: false, cost: expect.any(Object),
       });
       const [first, second] = res.turns;
       expect(first).toMatchObject({
