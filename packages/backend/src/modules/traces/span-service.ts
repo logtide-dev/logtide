@@ -172,7 +172,7 @@ export class SpansService {
   }
 
   async attributeKeys(params: {
-    projectId: string;
+    projectId: string | string[];
     from: Date;
     to: Date;
     service?: string;
@@ -188,7 +188,7 @@ export class SpansService {
   }
 
   async rank(params: {
-    projectId: string;
+    projectId: string | string[];
     service: string;
     operation: string;
     durationMs: number;

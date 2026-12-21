@@ -453,7 +453,8 @@ export class TracesService {
   }
 
   async getOperations(params: {
-    projectId: string;
+    /** One project or several: a service and operation of several projects is one row. */
+    projectId: string | string[];
     service?: string;
     /** Exact operation name. */
     operation?: string;
@@ -495,7 +496,7 @@ export class TracesService {
   }
 
   async getLatencyHistogram(params: {
-    projectId: string;
+    projectId: string | string[];
     service?: string;
     operation?: string;
     from?: Date;
@@ -518,7 +519,7 @@ export class TracesService {
    * operations table and the histogram. Never an average of percentiles.
    */
   private async getP95(
-    projectId: string,
+    projectId: string | string[],
     from: Date,
     to: Date,
     filter: { service?: string; operation?: string }
@@ -576,7 +577,7 @@ export class TracesService {
     return spans.map(toSpanRecord);
   }
 
-  async getServices(projectId: string, from?: Date): Promise<string[]> {
+  async getServices(projectId: string | string[], from?: Date): Promise<string[]> {
     const effectiveFrom = from || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     // Distinct service names straight from the storage engine (SELECT DISTINCT /
@@ -585,12 +586,17 @@ export class TracesService {
     return [...services].sort();
   }
 
-  async getServiceDependencies(projectId: string, from?: Date, to?: Date) {
+  async getServiceDependencies(projectId: string | string[], from?: Date, to?: Date) {
     return reservoir.getServiceDependencies(projectId, from, to);
   }
 
+  /**
+   * Service map of one project or several: a service name is one node whatever
+   * its project (calls and health added up), and calls between projects of the
+   * list are edges.
+   */
   async getEnrichedServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<EnrichedServiceDependencies> {
@@ -690,7 +696,7 @@ export class TracesService {
   }
 
   private async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from: Date,
     to: Date,
   ): Promise<ServiceHealthStats[]> {
@@ -711,7 +717,7 @@ export class TracesService {
   }
 
   private async getLogCoOccurrenceEdges(
-    projectId: string,
+    projectId: string | string[],
     from: Date,
     to: Date,
   ): Promise<LogCoOccurrenceRow[]> {
@@ -731,9 +737,9 @@ export class TracesService {
        FROM logs a
        JOIN logs b
          ON  a.trace_id   = b.trace_id
-         AND a.project_id = b.project_id
          AND a.service    < b.service
-       WHERE a.project_id = $1
+       WHERE a.project_id = ANY($1)
+         AND b.project_id = ANY($1)
          AND a.trace_id   IS NOT NULL
          AND a.time >= $2
          AND a.time <= $3
@@ -743,7 +749,7 @@ export class TracesService {
        HAVING COUNT(*) >= 2
        ORDER BY co_occurrence_count DESC
        LIMIT 500`,
-      [projectId, from, to],
+      [Array.isArray(projectId) ? projectId : [projectId], from, to],
     );
 
     return result.rows.map((r) => ({
@@ -754,7 +760,7 @@ export class TracesService {
   }
 
   async getStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
     filter: { service?: string; operation?: string } = {}
