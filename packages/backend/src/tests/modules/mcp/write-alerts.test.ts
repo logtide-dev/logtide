@@ -10,6 +10,7 @@ import {
   createTestContext,
   createTestProject,
   createTestAlertRule,
+  createTestUser,
 } from '../../helpers/index.js';
 
 const MCP_HEADERS = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
@@ -131,6 +132,45 @@ describe('MCP alert write tools', () => {
       .executeTakeFirst();
     expect(audit?.resource_id).toBe(res.data.rule.id);
     expect(audit?.metadata).toMatchObject({ via: 'mcp', name: 'High errors', alertType: 'threshold' });
+  });
+
+  it('refuses rule writes from a member personal token and allows them for an admin', async () => {
+    const ctx = await createTestContext();
+    const personal = async (role: 'member' | 'admin') => {
+      const user = await createTestUser({ email: `${role}-${Math.random().toString(36).slice(2)}@example.com` });
+      await db
+        .insertInto('organization_members')
+        .values({ organization_id: ctx.organization.id, user_id: user.id, role })
+        .execute();
+      const { token: plain } = await accessTokensService.create({
+        ownerType: 'user',
+        organizationId: null,
+        userId: user.id,
+        createdBy: user.id,
+        name: 'p',
+        scopes: ['logs', 'alerts'],
+        writeScopes: ['alerts'],
+        allProjects: true,
+        projectIds: [],
+        expiresAt: null,
+      });
+      return { authorization: `Bearer ${plain}` };
+    };
+    const existing = await createTestAlertRule({ organizationId: ctx.organization.id, projectId: ctx.project.id });
+
+    const member = await personal('member');
+    const created = await call(member, 'create_alert_rule', rule({ projectId: ctx.project.id }));
+    expect(created.isError).toBe(true);
+    expect(created.text).toContain('owner or admin');
+    expect(await ruleCount(ctx.organization.id)).toBe(1);
+    const updated = await call(member, 'update_alert_rule', { ruleId: existing.id, name: 'Renamed' });
+    expect(updated.isError).toBe(true);
+    const snoozed = await call(member, 'snooze_alert_rule', { ruleId: existing.id, until: null });
+    expect(snoozed.isError).toBe(true);
+
+    const admin = await personal('admin');
+    expect((await call(admin, 'create_alert_rule', rule({ projectId: ctx.project.id }))).isError).toBe(false);
+    expect((await call(admin, 'update_alert_rule', { ruleId: existing.id, name: 'Renamed' })).isError).toBe(false);
   });
 
   it('creates an organization-wide rule with full reach and attaches a channel', async () => {

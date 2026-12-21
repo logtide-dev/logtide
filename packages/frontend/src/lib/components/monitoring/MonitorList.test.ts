@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/svelte';
 
 const store = vi.hoisted(() => ({
   update: vi.fn(),
@@ -74,6 +74,11 @@ const MONITORS = [
   monitor({ id: 'c', name: 'Cron job', type: 'heartbeat', target: null, enabled: false }),
 ];
 
+function cleanupAndRenderEmpty() {
+  cleanup();
+  renderList({ monitors: [], canManage: false });
+}
+
 function renderList(over: Record<string, unknown> = {}) {
   const props = {
     monitors: MONITORS,
@@ -99,6 +104,21 @@ describe('MonitorList', () => {
     expect(screen.getByText('No monitors yet')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Create monitor' }));
     expect(props.onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a member sees the monitors without pause, edit, duplicate, delete or create', () => {
+    renderList({ canManage: false });
+    expect(screen.getByText('API health')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Pause|Resume|Edit|Duplicate|Delete) / })).toBeNull();
+    cleanupAndRenderEmpty();
+    expect(screen.getByText('No monitors yet')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create monitor' })).toBeNull();
+  });
+
+  it('an admin sees the row actions', () => {
+    renderList();
+    expect(screen.getByRole('button', { name: 'Edit API health' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete API health' })).toBeInTheDocument();
   });
 
   it('summary cards count total, up, down and paused', () => {
@@ -138,6 +158,23 @@ describe('MonitorList', () => {
     await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
   });
 
+  it('pausing a monitor that is down asks first and warns about the incident', async () => {
+    const { props } = renderList();
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause Billing' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(store.update).not.toHaveBeenCalled();
+    expect(dialog.textContent).toMatch(/closes its open incident without a recovery notification/);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Pause monitor' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledWith('b', 'org-1', { enabled: false }));
+    await waitFor(() => expect(props.onChanged).toHaveBeenCalled());
+  });
+
+  it('pausing a monitor that is up needs no confirmation', async () => {
+    renderList();
+    await fireEvent.click(screen.getByRole('button', { name: 'Pause API health' }));
+    await waitFor(() => expect(store.update).toHaveBeenCalledWith('a', 'org-1', { enabled: false }));
+  });
+
   it('Delete opens a ConfirmDialog and calls the API only after confirmation', async () => {
     const { props } = renderList();
     await fireEvent.click(screen.getByRole('button', { name: 'Delete Billing' }));
@@ -167,5 +204,23 @@ describe('MonitorList', () => {
     for (const verb of ['Pause API health', 'Edit API health', 'Duplicate API health', 'Delete API health']) {
       expect(screen.getByRole('button', { name: verb })).toBeInTheDocument();
     }
+  });
+});
+
+describe('MonitorList project labels', () => {
+  it('labels every row with its project when the list spans several projects', () => {
+    renderList({
+      monitors: [
+        monitor({ id: 'p1m', name: 'First', projectId: 'proj-1' }),
+        monitor({ id: 'p2m', name: 'Second', projectId: 'proj-2' }),
+      ],
+      projects: [{ id: 'proj-1', name: 'Alpha' }, { id: 'proj-2', name: 'Beta' }],
+    });
+    expect(screen.getAllByTestId('monitor-project').map((e) => e.textContent?.trim())).toEqual(['Alpha', 'Beta']);
+  });
+
+  it('shows no label for a single project', () => {
+    renderList({ monitors: [monitor({ id: 'x', name: 'Only' })], projects: [{ id: 'proj-1', name: 'Alpha' }] });
+    expect(screen.queryByTestId('monitor-project')).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
@@ -16,6 +16,7 @@
   import RouteTable from '$lib/components/web-vitals/RouteTable.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { MAX_VITAL_SAMPLES } from '$lib/components/web-vitals/format';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
 
 
   let maxWidthClass = $state('max-w-7xl');
@@ -57,28 +58,39 @@
   let summary = $state<WebVitalsSummary | null>(null);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
-  let refreshTick = $state(0);
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
-  let projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // Empty selection = every project of the organization.
+  let scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  let projectId = $derived(scopeIds.length > 0 ? scopeIds.join(',') : null);
 
-  async function load() {
-    const id = projectId;
-    if (!id || !bounds) return;
+  // The server reads each project on its own with an equal share of the sample cap.
+  let projectCount = $derived(summary?.projectIds?.length ?? 1);
+  let perProject = $derived(Math.floor(MAX_VITAL_SAMPLES / projectCount));
+
+  let truncatedHint = $derived(`most recent ${perProject.toLocaleString('en-US')}${projectCount > 1 ? ' per project' : ''}`);
+
+  // A tick (quiet) shows no loading state and keeps the numbers when the answer fails.
+  async function load(quiet = false) {
+    const ids = scopeIds;
+    if (ids.length === 0 || !bounds) return;
     const token = ++request;
-    loading = true;
-    loadError = null;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+    }
     try {
       const result = await webVitalsAPI.getSummary({
-        projectId: id,
+        projectId: ids.length === 1 ? ids[0] : ids,
         from: bounds.from.toISOString(),
         to: bounds.to.toISOString(),
       });
       if (token !== request) return;
+      loadError = null;
       summary = result;
     } catch (e) {
-      if (token !== request) return;
+      if (token !== request || quiet) return;
       summary = null;
       loadError = e instanceof Error ? e.message : 'Could not load web vitals';
     } finally {
@@ -86,15 +98,26 @@
     }
   }
 
-  // Reload on a project change, a range change or Refresh. Preset ranges resolve
+  // Reload on a project or range change. Preset ranges resolve
   // against "now", so bounds are recomputed only for a real change.
+  const autoRefresh = createAutoRefresh({
+    key: 'web-vitals',
+    onRefresh: async (reason) => {
+      // A tick never takes over a filter or page load in flight.
+      if (scopeIds.length === 0 || (reason === 'auto' && loading)) return;
+      bounds = resolveRange($scopeStore.range);
+      await load(reason === 'auto');
+    },
+    disabled: () => scopeIds.length === 0,
+  });
+
   let lastKey = '';
   $effect(() => {
     const scope = $scopeStore;
-    const key = JSON.stringify([scope.projectIds[0] ?? null, scope.range, refreshTick]);
+    const key = JSON.stringify([scopeIds, scope.range]);
     if (key === lastKey) return;
     lastKey = key;
-    if (!scope.projectIds[0]) {
+    if (scopeIds.length === 0) {
       untrack(() => {
         summary = null;
       });
@@ -112,17 +135,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Web vitals" description="Core Web Vitals reported by the browser SDK">
     {#snippet actions()}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        type="button"
-        variant="outline"
-        size="sm"
-        class="gap-2"
-        disabled={!projectId || loading}
-        onclick={() => (refreshTick += 1)}
-      >
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-        Refresh
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!projectId} />
     {/snippet}
   </PageHeader>
 
@@ -138,14 +151,14 @@
     />
   {:else}
     <div class="mb-4">
-      <ScopeBar mode="single" {projects} />
+      <ScopeBar mode="multi" {projects} />
     </div>
 
     {#if !projectId}
       <EmptyState
         variant="no-data"
         title="No project selected"
-        description="Select a project to see its web vitals."
+        description="Create a project to see its web vitals."
       />
     {:else if loadError}
       <EmptyState variant="error" title="Could not load web vitals" description={loadError}>
@@ -164,7 +177,7 @@
     {:else if summary}
       <p class="mb-4 text-sm text-muted-foreground" data-testid="sample-line">
         Based on {summary.sampleCount.toLocaleString('en-US')} samples{#if summary.truncated}
-          (most recent {MAX_VITAL_SAMPLES.toLocaleString('en-US')}){/if}{#if summary.skipped > 0}
+          ({truncatedHint}){/if}{#if summary.skipped > 0}
           . {summary.skipped.toLocaleString('en-US')} invalid records ignored{/if}
       </p>
 

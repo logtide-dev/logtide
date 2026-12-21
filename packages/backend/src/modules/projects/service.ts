@@ -60,6 +60,14 @@ const DATA_AVAILABILITY_COLUMNS: Record<DataAvailabilityKind, 'has_logs_at' | 'h
 const MARK_HAS_DATA_DEBOUNCE_MS = 5 * 60 * 1000;
 const markHasDataLastUpdate = new Map<string, number>();
 
+/** The status page access settings are not a valid combination (route answers 400). */
+export class StatusPagePasswordError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StatusPagePasswordError';
+  }
+}
+
 export interface CreateProjectInput {
   organizationId: string;
   userId: string;
@@ -107,11 +115,36 @@ const PROJECT_COLUMNS = [
   'description',
   'slug',
   'status_page_visibility',
+  'status_page_password_hash',
   'trace_sample_rate',
   'deleted_at',
   'created_at',
   'updated_at',
 ] as const;
+
+/** Shortest status page password accepted when one is set. */
+export const STATUS_PAGE_PASSWORD_MIN_LENGTH = 8;
+
+export const STATUS_PAGE_PASSWORD_REQUIRED_MESSAGE =
+  'A password is required for a password-protected status page';
+
+/**
+ * Password protected without a stored password would lock everybody out of the
+ * page. Returns the problem to report, or null when the combination is fine.
+ */
+export function statusPagePasswordProblem(args: {
+  effectiveVisibility: StatusPageVisibility;
+  newPassword: string | undefined;
+  passwordAlreadySet: boolean;
+}): string | null {
+  if (args.effectiveVisibility !== 'password') return null;
+  if (args.newPassword !== undefined) {
+    return args.newPassword.length >= STATUS_PAGE_PASSWORD_MIN_LENGTH
+      ? null
+      : `The status page password must be at least ${STATUS_PAGE_PASSWORD_MIN_LENGTH} characters`;
+  }
+  return args.passwordAlreadySet ? null : STATUS_PAGE_PASSWORD_REQUIRED_MESSAGE;
+}
 
 function mapProject(p: {
   id: string;
@@ -120,6 +153,7 @@ function mapProject(p: {
   description: string | null;
   slug: string;
   status_page_visibility: StatusPageVisibility;
+  status_page_password_hash?: string | null;
   trace_sample_rate: string;
   deleted_at: Date | string | null;
   created_at: Date | string;
@@ -132,6 +166,7 @@ function mapProject(p: {
     description: p.description || undefined,
     slug: p.slug,
     statusPageVisibility: p.status_page_visibility,
+    statusPagePasswordSet: !!p.status_page_password_hash,
     traceSampleRate: Number(p.trace_sample_rate),
     deletedAt: p.deleted_at ? new Date(p.deleted_at) : null,
     createdAt: new Date(p.created_at),
@@ -304,6 +339,7 @@ export class ProjectsService {
         'projects.description',
         'projects.slug',
         'projects.status_page_visibility',
+        'projects.status_page_password_hash',
         'projects.trace_sample_rate',
         'projects.deleted_at',
         'projects.created_at',
@@ -434,6 +470,17 @@ export class ProjectsService {
       if (slugConflict) {
         throw new Error('A project with this slug already exists in this organization');
       }
+    }
+
+    const passwordProblem = statusPagePasswordProblem({
+      effectiveVisibility: input.statusPageVisibility ?? existing.statusPageVisibility,
+      newPassword: input.statusPagePassword,
+      // Leaving password mode clears the hash, so only a project already in password mode has one.
+      passwordAlreadySet:
+        existing.statusPageVisibility === 'password' && existing.statusPagePasswordSet === true,
+    });
+    if (passwordProblem) {
+      throw new StatusPagePasswordError(passwordProblem);
     }
 
     // Build update set

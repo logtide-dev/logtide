@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MONITOR_TYPES } from '@logtide/shared';
-import { MonitorService } from './service.js';
+import { MonitorService, HeartbeatMonitorNotFoundError } from './service.js';
 import { parseTcpTarget, parseHostPort, isValidDnsHostname, isInternalDnsName } from './checker.js';
 import type { SslCheckConfig, DnsCheckConfig, UpdateMonitorInput } from './types.js';
 import { authenticate } from '../auth/middleware.js';
@@ -16,9 +16,13 @@ import { statusSubscribersService } from './subscribers.js';
 import { auditLogService } from '../audit-log/service.js';
 import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
+import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
+import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
 
 export const monitorService = new MonitorService(db);
 const organizationsService = new OrganizationsService();
+
+const MONITOR_ADMIN_ERROR = 'Only organization owners and admins can change monitors';
 
 const uuidSchema = z.string().guid();
 
@@ -183,6 +187,7 @@ const createMonitorSchema = z.object({
   displayName: displayNameSchema,
   groupName: groupNameSchema,
   displayOrder: displayOrderSchema,
+  showOnStatusPage: z.boolean().optional(),
   checkConfig: z.unknown().optional(),
 }).refine(
   (d) => {
@@ -210,6 +215,7 @@ const updateMonitorSchema = z.object({
   displayName: displayNameSchema,
   groupName: groupNameSchema,
   displayOrder: displayOrderSchema,
+  showOnStatusPage: z.boolean().optional(),
   checkConfig: z.unknown().optional(),
 });
 
@@ -225,8 +231,12 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
 
-    const monitors = await monitorService.listMonitors(organizationId, projectId);
-    return reply.send({ monitors });
+    const projectIds = await resolveOrgProjectFilter(request, reply, organizationId, projectId);
+    if (projectIds === null) return;
+
+    const monitors = await monitorService.listMonitors(organizationId, projectIds);
+    const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+    return reply.send({ monitors: serializeMonitors(monitors, { isAdmin }) });
   });
 
   fastify.get('/:id', async (request: any, reply) => {
@@ -238,7 +248,8 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
 
     const monitor = await monitorService.getMonitor(id, organizationId);
     if (!monitor) return reply.status(404).send({ error: 'Not found' });
-    return reply.send({ monitor });
+    const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+    return reply.send({ monitor: serializeMonitor(monitor, { isAdmin }) });
   });
 
   fastify.post('/', async (request: any, reply) => {
@@ -246,6 +257,11 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
     const input = parse.data;
     if (!(await checkOrgMembership(request.user.id, input.organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(input.organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
+    // A masked header value has nothing to keep on a new monitor: it is dropped.
+    input.httpConfig = mergeHeaderSecrets(input.httpConfig, null, input.target);
 
     // The projectId is untrusted - verify it belongs to the org so a member
     // can't inject a monitor into another tenant's project / status page.
@@ -285,7 +301,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       metadata: { name: monitor.name, type: monitor.type },
     });
 
-    return reply.status(201).send({ monitor });
+    return reply.status(201).send({ monitor: serializeMonitor(monitor, { isAdmin: true }) });
   });
 
   fastify.put('/:id', async (request: any, reply) => {
@@ -294,12 +310,29 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const parse = updateMonitorSchema.safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
 
     const { checkConfig: rawCheckConfig, ...updateFields } = parse.data;
     const update: UpdateMonitorInput = updateFields;
+
+    // Masked header values (as returned by GET) keep the stored ones, unless
+    // the target or body check changes. A target change with httpConfig left
+    // out is checked too: the stored secret headers would follow it.
+    if (update.httpConfig?.headers || update.target !== undefined) {
+      const stored = await monitorService.getMonitor(id, organizationId);
+      if (!stored) return reply.status(404).send({ error: 'Not found' });
+      try {
+        update.httpConfig = mergeHeaderSecrets(update.httpConfig, stored, update.target);
+      } catch (error) {
+        if (error instanceof MonitorHeaderSecretError) return reply.status(400).send({ error: error.message });
+        throw error;
+      }
+    }
 
     // checkConfig is validated against the type of the stored monitor
     if (rawCheckConfig !== undefined) {
@@ -361,7 +394,7 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       metadata: { name: monitor.name, type: monitor.type, updatedFields },
     });
 
-    return reply.send({ monitor });
+    return reply.send({ monitor: serializeMonitor(monitor, { isAdmin: true }) });
   });
 
   fastify.delete('/:id', async (request: any, reply) => {
@@ -370,6 +403,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const existing = await monitorService.getMonitor(id, organizationId);
     await monitorService.deleteMonitor(id, organizationId);
@@ -476,6 +512,9 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     const organizationId = parseOrgId((request.query as any).organizationId);
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
+    if (!(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
+      return reply.status(403).send({ error: MONITOR_ADMIN_ERROR });
+    }
 
     const parse = z.object({ channelIds: z.array(z.string().guid()) }).safeParse(request.body);
     if (!parse.success) return reply.status(400).send({ error: parse.error.issues[0].message });
@@ -499,10 +538,20 @@ export async function heartbeatRoutes(fastify: FastifyInstance) {
     config: { rateLimit: { max: 600, timeWindow: '1 minute' } },
   }, async (request: any, reply) => {
     const monitorId = request.params.id;
+    // A malformed id never reaches the database.
+    if (!z.string().guid().safeParse(monitorId).success) {
+      return reply.status(400).send({ error: 'Invalid monitor id' });
+    }
+    const notFound = () => reply.status(404).send({ error: 'Heartbeat monitor not found' });
 
     // API key path: global auth plugin set organizationId and the key-bound projectId.
     if (request.organizationId) {
-      await monitorService.recordHeartbeat(monitorId, request.organizationId, request.projectId);
+      try {
+        await monitorService.recordHeartbeat(monitorId, request.organizationId, request.projectId);
+      } catch (err) {
+        if (err instanceof HeartbeatMonitorNotFoundError) return notFound();
+        throw err;
+      }
       return reply.status(204).send();
     }
 
@@ -511,7 +560,12 @@ export async function heartbeatRoutes(fastify: FastifyInstance) {
       const { organizationId } = request.query as any;
       if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
       if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
-      await monitorService.recordHeartbeat(monitorId, organizationId);
+      try {
+        await monitorService.recordHeartbeat(monitorId, organizationId);
+      } catch (err) {
+        if (err instanceof HeartbeatMonitorNotFoundError) return notFound();
+        throw err;
+      }
       return reply.status(204).send();
     }
 
@@ -666,9 +720,11 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   // set to 'public' - password / members_only projects do NOT expose a
   // badge, since the whole point of a badge is anonymous embedding.
 
-  function badgeMeta(s: 'operational' | 'degraded' | 'outage' | 'unknown') {
+  function badgeMeta(s: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown') {
     if (s === 'operational') return { label: 'all systems operational', color: '#16a34a' };
     if (s === 'degraded') return { label: 'partial outage', color: '#eab308' };
+    if (s === 'incident') return { label: 'incident ongoing', color: '#eab308' };
+    if (s === 'maintenance') return { label: 'maintenance', color: '#3b82f6' };
     if (s === 'outage') return { label: 'major outage', color: '#dc2626' };
     return { label: 'unknown', color: '#6b7280' };
   }
@@ -811,7 +867,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
     }
   }
 
-  async function loadPublicProjectStatus(orgSlug: string, projectSlug: string): Promise<{ status: 'operational' | 'degraded' | 'outage' | 'unknown'; updatedAt: string } | null> {
+  async function loadPublicProjectStatus(orgSlug: string, projectSlug: string): Promise<{ status: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown'; updatedAt: string } | null> {
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
     // Badges are anonymous - only allow strictly public projects
     if (!project || project.status_page_visibility !== 'public') return null;
@@ -820,7 +876,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
     if (!status) return null;
 
     return {
-      status: status.overallStatus as 'operational' | 'degraded' | 'outage',
+      status: status.overallStatus,
       updatedAt: status.lastUpdated,
     };
   }

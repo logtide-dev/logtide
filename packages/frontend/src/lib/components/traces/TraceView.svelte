@@ -29,6 +29,8 @@
   import { createTraceViewState, type TraceViewMode } from './trace-view-state.svelte';
   import { createSpanRanks } from './span-rank.svelte';
   import { createLatest } from '$lib/utils/latest';
+  import { toastStore } from '$lib/stores/toast';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { readTraceListParams, traceListHref } from '$lib/utils/trace-filters';
   import { traceDetailUrl, traceLogsUrl } from '$lib/utils/trace-links';
   import { isMobile } from '$lib/stores/media-query';
@@ -284,42 +286,71 @@
     });
   });
 
-  async function load(id: string, pid: string) {
+  // A refresh (quiet) keeps the trace, the selection and the scroll where they are, and keeps the old
+  // trace when the answer fails; a press says so, a tick stays silent.
+  async function load(id: string, pid: string, quiet = false, announceFailure = false) {
+    // The load already on its way brings the same answer.
+    if (quiet && loading) return;
     const isCurrent = guard.begin();
-    loading = true;
-    loadError = null;
-    notFound = false;
-    trace = null;
-    spans = [];
-    errorGroups = [];
-    total = 0;
-    urlReady = false;
-    lastWritten = null;
-    lastEmitted = null;
-    viewState?.reset();
-    if (!pid) return;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+      notFound = false;
+      trace = null;
+      spans = [];
+      errorGroups = [];
+      total = 0;
+      urlReady = false;
+      lastWritten = null;
+      lastEmitted = null;
+      viewState?.reset();
+    }
+    if (!pid) {
+      loading = false;
+      return;
+    }
     try {
       const [traceData, spanData] = await Promise.all([
         tracesAPI.getTrace(id, pid),
         tracesAPI.getTraceSpans(id, pid),
       ]);
       if (!isCurrent()) return;
-      if (!traceData) notFound = true;
+      if (quiet && !traceData) {
+        if (announceFailure) toastStore.error('This trace is no longer available');
+        else throw new Error('This trace is no longer available');
+        return;
+      }
+      loadError = null;
+      notFound = !traceData;
       trace = traceData;
       spans = spanData?.spans ?? [];
       total = spanData?.total ?? spans.length;
-      applyUrl();
+      // Also after a refresh that brings the trace a first load could not.
+      if (!urlReady) applyUrl();
     } catch (e) {
       if (!isCurrent()) return;
+      if (quiet) {
+        if (announceFailure) toastStore.error('Could not refresh the trace');
+        // Thrown on, so the refresh control does not record a refresh.
+        else throw e;
+        return;
+      }
       notFound = (e as { status?: number } | null)?.status === 404;
       loadError = e instanceof Error && e.message ? e.message : 'Failed to load trace';
     } finally {
       if (isCurrent()) loading = false;
     }
-    if (isCurrent() && trace) loadErrorGroups(id, pid);
+    if (isCurrent() && trace) loadErrorGroups(id, pid, quiet && !announceFailure);
   }
 
-  async function loadErrorGroups(id: string, pid: string) {
+  // The page has a refresh control; the peek sheet does not, so nothing ticks there.
+  const autoRefresh = createAutoRefresh({
+    key: 'trace-detail',
+    onRefresh: (reason) => load(traceId, projectId, true, reason === 'manual'),
+    disabled: () => embedded || !projectId,
+  });
+
+  async function loadErrorGroups(id: string, pid: string, keepOnFailure = false) {
     const org = $currentOrganization;
     if (!org) return;
     const isCurrent = groupsGuard.begin();
@@ -328,7 +359,7 @@
       if (isCurrent() && id === traceId && pid === projectId) errorGroups = groups ?? [];
     } catch {
       // Optional enhancement: never break the page.
-      if (isCurrent()) errorGroups = [];
+      if (isCurrent() && !keepOnFailure) errorGroups = [];
     }
   }
 
@@ -501,7 +532,7 @@
 
     <!-- shrink-0: inside the peek's flex column it would give up height and cut its own end off. -->
     <div class={embedded ? 'shrink-0 overflow-hidden bg-card' : 'overflow-hidden rounded-lg border bg-card'}>
-      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} {conversationId} logsHref={traceLogsUrl(trace, projectId)} />
+      <TraceHeader state={vs} {trace} {projectId} listHref={embedded ? '' : listHref} {shareLink} {ranks} {embedded} {onCreateAlert} {conversationId} refresh={embedded ? undefined : autoRefresh} refreshBusy={loading} logsHref={traceLogsUrl(trace, projectId)} />
 
       <!-- With the panel on the right the area reaches the bottom of the window, however few spans the trace has. -->
       <div

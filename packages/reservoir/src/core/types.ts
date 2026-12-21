@@ -533,12 +533,14 @@ export interface SpanAggregateResult {
 export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
 
 /**
- * Parameters of getSpanConversations. A conversation is the spans of one
- * project that carry the same non-empty string `gen_ai.conversation.id`
- * attribute; `from` and `to` bound the span `time`, as in aggregateSpans.
+ * Parameters of getSpanConversations. A conversation is the spans of the
+ * projects read that carry the same non-empty string `gen_ai.conversation.id`
+ * attribute (one conversation per id across the projects); `from` and `to`
+ * bound the span `time`, as in aggregateSpans.
  */
 export interface SpanConversationsParams {
-  projectId: string;
+  /** One project, or a list (deduplicated; a list of one is the single case). */
+  projectId: string | string[];
   from: Date;
   to: Date;
   /** Only the spans of these services are read, so every number counts those spans alone. */
@@ -573,8 +575,12 @@ export interface SpanConversation {
   /** Earliest and latest span `time` of the conversation. */
   firstAt: Date;
   lastAt: Date;
-  /** The trace of the first turn: the one with the earliest span, then the smaller trace id. */
+  /** The trace of the first turn: the one with the earliest span, then the smaller trace id, then the smaller project id. */
   firstTraceId: string;
+  /** The project of that first turn. */
+  firstProjectId: string;
+  /** The projects holding a span of the conversation, in byte order. */
+  projectIds: string[];
   /** A span of the conversation has a sample weight above 1. */
   sampled: boolean;
 }
@@ -586,9 +592,10 @@ export interface SpanConversationsResult {
   total: number;
 }
 
-/** Parameters of getSpanConversationTurns: the turns of one conversation of one project. */
+/** Parameters of getSpanConversationTurns: the turns of one conversation over one or more projects. */
 export interface SpanConversationTurnsParams {
-  projectId: string;
+  /** One project, or a list (deduplicated; a list of one is the single case). */
+  projectId: string | string[];
   conversationId: string;
   from: Date;
   to: Date;
@@ -596,8 +603,10 @@ export interface SpanConversationTurnsParams {
   limit?: number;
 }
 
-/** One turn: the spans of the conversation inside one trace. */
+/** One turn: the spans of the conversation inside one trace of one project. */
 export interface SpanConversationTurn {
+  /** The project of the trace. */
+  projectId: string;
   traceId: string;
   /** Earliest span `time` of the conversation in the trace. */
   startedAt: Date;
@@ -664,7 +673,7 @@ export interface SpanHeatmap {
  * status.
  */
 export interface SpanDurationRankParams {
-  projectId: string;
+  projectId: string | string[];
   serviceName: string;
   operationName: string;
   from: Date;
@@ -1391,7 +1400,8 @@ export interface MetadataKeyOccurrence {
  * scope, the root spans of the same scope are used instead.
  */
 export interface OperationStatsParams {
-  projectId: string;
+  /** One project or several: a service and operation of several projects is one row. */
+  projectId: string | string[];
   service?: string;
   from: Date;
   to: Date;
@@ -1425,7 +1435,7 @@ export interface OperationStat {
 
 /** Latency distribution of the same entry spans as getOperationStats. */
 export interface LatencyHistogramParams {
-  projectId: string;
+  projectId: string | string[];
   service?: string;
   operation?: string;
   from: Date;
@@ -1449,11 +1459,13 @@ export interface LatencyHistogramResult {
 // ============================================================================
 
 /**
- * Sessions of a project: logs in range with a non-empty session id, grouped
- * by session id, ordered by last event desc then session id byte order.
+ * Sessions of one or more projects: logs in range with a non-empty session
+ * id, grouped by (project, session id), ordered by last event desc, then
+ * session id byte order, then project id byte order.
  */
 export interface ListSessionsParams {
-  projectId: string;
+  /** One project, or a list (deduplicated; a list of one is the single case). */
+  projectId: string | string[];
   from: Date;
   to: Date;
   /** Positive integer, clamped to SESSIONS_MAX_LIMIT. */
@@ -1465,6 +1477,8 @@ export interface ListSessionsParams {
 }
 
 export interface SessionSummary {
+  /** The project the session belongs to. */
+  projectId: string;
   sessionId: string;
   /** Byte-order smallest service among the grouped events. */
   service: string;

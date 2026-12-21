@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -11,6 +11,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { sessionsAPI, type SessionSummary } from '$lib/api/sessions';
   import { formatDuration } from '$lib/utils/format-duration';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
 
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -101,21 +102,26 @@
   let nextCursor = $state<string | undefined>(undefined);
   let cursors = $state<(string | undefined)[]>([undefined]);
   let pageIndex = $state(0);
-  let refreshTick = $state(0);
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
-  let projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // Empty selection = every project of the organization.
+  let scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  let projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
+  let multiProject = $derived(scopeIds.length > 1);
 
-  async function load() {
-    const id = projectId;
-    if (!id || !bounds) return;
+  // A tick (quiet) shows no loading state and keeps the rows when the answer fails.
+  async function load(quiet = false) {
+    const ids = scopeIds;
+    if (ids.length === 0 || !bounds) return;
     const token = ++request;
-    loading = true;
-    loadError = null;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+    }
     try {
       const result = await sessionsAPI.listSessions({
-        projectId: id,
+        projectId: ids,
         from: bounds.from.toISOString(),
         to: bounds.to.toISOString(),
         hasErrors: errors === '' ? undefined : errors === '1',
@@ -124,10 +130,11 @@
         cursor: cursors[pageIndex],
       });
       if (token !== request) return;
+      loadError = null;
       sessions = result.sessions;
       nextCursor = result.nextCursor;
     } catch (e) {
-      if (token !== request) return;
+      if (token !== request || quiet) return;
       sessions = [];
       nextCursor = undefined;
       loadError = e instanceof Error ? e.message : 'Could not load sessions';
@@ -136,15 +143,16 @@
     }
   }
 
-  // Reload on any change of project, range, filters or Refresh. Preset ranges
+  // Reload on any change of project, range or filters. Preset ranges
   // resolve against "now", so bounds are recomputed only for a real change.
   let lastBaseKey = '';
   $effect(() => {
     const scope = $scopeStore;
-    const key = JSON.stringify([scope.projectIds[0] ?? null, scope.range, errors, service, refreshTick]);
+    const ids = scopeIds;
+    const key = JSON.stringify([ids, scope.range, errors, service]);
     if (key === lastBaseKey) return;
     lastBaseKey = key;
-    if (!scope.projectIds[0]) {
+    if (ids.length === 0) {
       untrack(() => {
         sessions = [];
         nextCursor = undefined;
@@ -157,6 +165,22 @@
       pageIndex = 0;
       void load();
     });
+  });
+
+  // Refresh starts again from the newest sessions with a window that ends now. A tick leaves a reader
+  // who went to a later page alone.
+  const autoRefresh = createAutoRefresh({
+    key: 'sessions',
+    onRefresh: async (reason) => {
+      if (scopeIds.length === 0) return;
+      // A tick never takes over a filter or page load in flight.
+      if (reason === 'auto' && (pageIndex > 0 || loading)) return;
+      bounds = resolveRange($scopeStore.range);
+      cursors = [undefined];
+      pageIndex = 0;
+      await load(reason === 'auto');
+    },
+    disabled: () => scopeIds.length === 0,
   });
 
   function goNext() {
@@ -173,7 +197,7 @@
   }
 
   function sessionHref(s: SessionSummary): string {
-    return `/dashboard/sessions/${encodeURIComponent(s.sessionId)}?project=${encodeURIComponent(projectId ?? '')}`;
+    return `/dashboard/sessions/${encodeURIComponent(s.sessionId)}?project=${encodeURIComponent(s.projectId)}`;
   }
 
   function shortId(id: string): string {
@@ -206,6 +230,7 @@
   let columns = $derived.by(() => {
     const cols: DataTableColumn<SessionSummary>[] = [
       { key: 'session', header: 'Session', cell: asCell(sessionCell) },
+      ...(multiProject ? [{ key: 'project', header: 'Project', cell: asCell(projectCell) }] : []),
       { key: 'started', header: 'Started', cell: asCell(startedCell) },
       { key: 'duration', header: 'Duration', cell: asCell(durationCell) },
       { key: 'events', header: 'Events', class: 'text-right', cell: asCell(eventsCell) },
@@ -232,6 +257,10 @@
     >
     <CopyButton value={s.sessionId} ariaLabel="Copy session ID" />
   </span>
+{/snippet}
+
+{#snippet projectCell(s: SessionSummary)}
+  <span class="whitespace-nowrap">{projectNames.get(s.projectId) ?? s.projectId}</span>
 {/snippet}
 
 {#snippet startedCell(s: SessionSummary)}
@@ -290,17 +319,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Sessions" description="Browser sessions recorded by the SDK">
     {#snippet actions()}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        type="button"
-        variant="outline"
-        size="sm"
-        class="gap-2"
-        disabled={!projectId || loading}
-        onclick={() => (refreshTick += 1)}
-      >
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-        Refresh
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={scopeIds.length === 0} />
     {/snippet}
   </PageHeader>
 
@@ -316,17 +335,11 @@
     />
   {:else}
     <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <ScopeBar mode="single" {projects} />
+      <ScopeBar mode="multi" {projects} />
       <SessionFilters {service} {errors} onChange={handleFilterChange} />
     </div>
 
-    {#if !projectId}
-      <EmptyState
-        variant="no-data"
-        title="No project selected"
-        description="Select a project to see its sessions."
-      />
-    {:else if loadError}
+    {#if loadError}
       <EmptyState variant="error" title="Could not load sessions" description={loadError}>
         {#snippet actions()}
           <Button type="button" variant="outline" size="sm" onclick={() => void load()}>Retry</Button>
@@ -357,7 +370,7 @@
     {:else}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="rounded-md border [&_tbody_tr]:cursor-pointer" onclick={onTableClick}>
-        <DataTable {columns} rows={sessions} rowKey={(s: SessionSummary) => s.sessionId} {loading} />
+        <DataTable {columns} rows={sessions} rowKey={(s: SessionSummary) => `${s.projectId}:${s.sessionId}`} {loading} />
       </div>
 
       <div class="mt-4 flex items-center justify-between text-sm text-muted-foreground">

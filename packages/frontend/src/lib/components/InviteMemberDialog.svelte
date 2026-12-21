@@ -107,7 +107,7 @@
           {#if role === 'admin'}
             Admins can invite members, manage roles, and remove members (except the owner).
           {:else}
-            Members can view and use all organization data. They cannot change PII masking, pipelines, notifications or members.
+            Members can view all organization data and work on incidents, errors, saved searches and dashboards. They cannot change projects, API keys, rules, monitors, PII masking, pipelines, notifications or members.
           {/if}
         </p>
       </div>

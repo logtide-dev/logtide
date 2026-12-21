@@ -104,3 +104,27 @@ describe('audit log page', () => {
     expect(screen.getByRole('button', { name: /Last 7 days/ })).toBeInTheDocument();
   });
 });
+
+describe('audit log refresh control', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    h.getAuditLog.mockReset();
+    h.getAuditLogActions.mockReset();
+    h.getAuditLog.mockResolvedValue({ entries: [entry], total: 1 });
+    h.getAuditLogActions.mockResolvedValue([]);
+    authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+    organizationStore.clear();
+    organizationStore.setCurrentOrganization(org('owner') as never);
+  });
+
+  it('the button reloads the entries and auto-refresh is off by default', async () => {
+    render(Page);
+    await waitFor(() => expect(h.getAuditLog).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getAuditLog).toHaveBeenCalledTimes(2));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '30s' }));
+    expect(localStorage.getItem('logtide:auto-refresh:audit-log')).toBe('30000');
+  });
+});

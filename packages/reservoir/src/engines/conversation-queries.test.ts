@@ -67,3 +67,65 @@ describe('mongodb conversation pipelines', () => {
     expect(JSON.stringify(t.turns)).toContain('"$eq"');
   });
 });
+
+describe('conversation queries over several projects', () => {
+  const many = { ...base, projectId: ['p1', 'p2'] };
+  const mList = normalizeSpanConversationsParams({ ...many, search: HOSTILE });
+  const mTurns = normalizeSpanConversationTurnsParams({ ...many, conversationId: HOSTILE });
+  const single = normalizeSpanConversationsParams(base);
+  const singleTurns = normalizeSpanConversationTurnsParams({ ...base, conversationId: 'c' });
+
+  it('a list of one reads exactly as the plain project id', () => {
+    const one = normalizeSpanConversationsParams({ ...base, projectId: ['p1'] });
+    expect(timescaleList('public', one)).toEqual(timescaleList('public', single));
+    expect(clickhouseList(one)).toEqual(clickhouseList(single));
+    expect(spanConversationsPipeline(one)).toEqual(spanConversationsPipeline(single));
+    const oneTurns = normalizeSpanConversationTurnsParams({ ...base, projectId: ['p1', 'p1'], conversationId: 'c' });
+    expect(timescaleTurns('public', oneTurns)).toEqual(timescaleTurns('public', singleTurns));
+    expect(clickhouseTurns(oneTurns)).toEqual(clickhouseTurns(singleTurns));
+    expect(spanConversationTurnsPipeline(oneTurns)).toEqual(spanConversationTurnsPipeline(singleTurns));
+  });
+
+  it('timescale: ANY over the projects, a turn per project and trace, every value bound', () => {
+    const { list: l, total } = timescaleList('public', mList);
+    const t = timescaleTurns('public', mTurns);
+    expect(l.query).toContain('s.project_id = ANY($1)');
+    expect(l.query).toContain('COUNT(DISTINCT (pid, trace_id))');
+    expect(l.query).toContain('(array_agg(pid ORDER BY time, trace_id COLLATE "C", pid COLLATE "C"))[1] AS first_project');
+    expect(l.query).toContain('array_agg(DISTINCT pid) AS project_ids');
+    expect(l.parameters![0]).toEqual(['p1', 'p2']);
+    expect(total.query).not.toContain('pid');
+    expect(t.turns.query).toContain('GROUP BY pid, trace_id');
+    expect(t.turns.query).toContain('ORDER BY started_at ASC, trace_id COLLATE "C" ASC, pid COLLATE "C" ASC');
+    expect(t.total.query).toContain('COUNT(DISTINCT (pid, trace_id))');
+    for (const q of [l, total, t.turns, t.total]) {
+      expect(q.query).not.toContain('DROP TABLE');
+      const used = new Set([...(q.query as string).matchAll(/\$(\d+)/g)].map((m) => Number(m[1])));
+      expect([...used].sort((a, b) => a - b)).toEqual(Array.from({ length: q.parameters!.length }, (_, i) => i + 1));
+    }
+  });
+
+  it('clickhouse: an IN list, a turn per project and trace', () => {
+    const { list: l, total } = clickhouseList(mList);
+    const t = clickhouseTurns(mTurns);
+    expect(l.query).toContain('project_id IN {p_pid:Array(String)}');
+    expect(l.query).toContain('uniqExact(pid, trace_id) AS turns');
+    expect(l.query).toContain('argMin(pid, (time, trace_id, pid)) AS first_project, groupUniqArray(pid) AS project_ids');
+    expect(l.parameters![0]).toMatchObject({ p_pid: ['p1', 'p2'] });
+    expect(total.query).toContain('project_id IN {p_pid:Array(String)}');
+    expect(t.turns.query).toContain('GROUP BY pid, trace_id ORDER BY started_ms DESC, trace_id DESC, pid DESC');
+    expect(t.total.query).toContain('uniqExact(pid, trace_id) AS turns');
+  });
+
+  it('mongodb: $in, the project in the turn group and the first-turn key', () => {
+    const { list: l } = spanConversationsPipeline(mList);
+    expect(l[0].$match.project_id).toEqual({ $in: ['p1', 'p2'] });
+    const groups = l.filter((stage) => stage.$group).map((stage) => stage.$group);
+    expect(groups[0]._id).toEqual({ c: '$cid', t: '$trace_id', p: '$project_id' });
+    expect(groups[1].firstSpan).toEqual({ $min: { at: '$first', trace: '$_id.t', project: '$_id.p' } });
+    expect(groups[1].projects).toEqual({ $addToSet: '$_id.p' });
+    const t = spanConversationTurnsPipeline(mTurns);
+    expect(t.turns.find((stage) => stage.$group)!.$group._id).toEqual({ t: '$trace_id', p: '$project_id' });
+    expect(t.turns.at(-1)).toEqual({ $sort: { started: 1, '_id.t': 1, '_id.p': 1 } });
+  });
+});

@@ -29,6 +29,8 @@
 		/** Pack categories to list. Defaults to all of them. */
 		categories?: PackCategory[];
 		onOpenChange?: (open: boolean) => void;
+		/** Owners and admins enable, change and disable packs; members only look. */
+		canManage?: boolean;
 	}
 
 	let {
@@ -37,6 +39,7 @@
 		onSuccess,
 		categories = [...PACK_CATEGORIES],
 		onOpenChange,
+		canManage = true,
 	}: Props = $props();
 
 	let packs = $state<DetectionPackWithStatus[]>([]);
@@ -277,5 +280,6 @@
 	bind:open={showPackDialog}
 	pack={selectedPack}
 	{organizationId}
+	{canManage}
 	onSuccess={handlePackSuccess}
 />

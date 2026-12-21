@@ -63,6 +63,14 @@ describe('RuleExceptionsPanel', () => {
     expect(screen.getByText('Never')).toBeInTheDocument();
   });
 
+  it('a member reads exceptions without add or delete', async () => {
+    listExceptions.mockResolvedValue({ exceptions: [exception()] });
+    render(RuleExceptionsPanel, { ...props, canManage: false });
+    await screen.findByText('Known batch job');
+    expect(screen.queryByRole('button', { name: /Add exception/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete exception' })).toBeNull();
+  });
+
   it('shows an empty message with no exceptions', async () => {
     listExceptions.mockResolvedValue({ exceptions: [] });
     render(RuleExceptionsPanel, props);

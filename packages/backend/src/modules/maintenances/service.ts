@@ -46,13 +46,32 @@ export interface UpdateMaintenanceInput {
   monitorIds?: string[];
 }
 
+export interface PausedScope {
+  projectIds: Set<string>;
+  monitorIds: Set<string>;
+}
+
+/** Rows are (project, linked monitor or null) of running maintenances that pause checks. */
+export function buildPausedScope(rows: { projectId: string; monitorId: string | null }[]): PausedScope {
+  const scope: PausedScope = { projectIds: new Set(), monitorIds: new Set() };
+  for (const r of rows) {
+    if (r.monitorId) scope.monitorIds.add(r.monitorId);
+    else scope.projectIds.add(r.projectId);
+  }
+  return scope;
+}
+
 export class MaintenanceService {
-  async list(projectId: string, organizationId: string): Promise<Maintenance[]> {
-    const rows = await db
+  /** No projectId lists every project of the organization. */
+  async list(projectId: string | string[] | undefined, organizationId: string): Promise<Maintenance[]> {
+    let query = db
       .selectFrom('scheduled_maintenances')
       .selectAll()
-      .where('project_id', '=', projectId)
-      .where('organization_id', '=', organizationId)
+      .where('organization_id', '=', organizationId);
+    if (projectId !== undefined) {
+      query = query.where('project_id', 'in', Array.isArray(projectId) ? projectId : [projectId]);
+    }
+    const rows = await query
       .orderBy('scheduled_start', 'desc')
       .execute();
 
@@ -174,19 +193,28 @@ export class MaintenanceService {
   }
 
   /**
-   * Worker: transition scheduled → in_progress and in_progress → completed
+   * Worker: transition scheduled → in_progress and in_progress → completed.
+   * Every maintenance follows its own times. `auto_update_status` only decides
+   * whether the checks of the affected monitors are paused (see getPausedScope).
    */
   async processMaintenanceTransitions(): Promise<void> {
     const now = new Date();
 
-    // Only auto-transition maintenances with auto_update_status enabled
-    // scheduled → in_progress: when scheduled_start has passed
+    // scheduled → in_progress: window is open (start passed, end not yet)
     await db
       .updateTable('scheduled_maintenances')
       .set({ status: 'in_progress', actual_start: now, updated_at: now })
       .where('status', '=', 'scheduled')
-      .where('auto_update_status', '=', true)
       .where('scheduled_start', '<=', now)
+      .where('scheduled_end', '>', now)
+      .execute();
+
+    // scheduled → completed: the whole window was missed (worker down, or created in the past)
+    await db
+      .updateTable('scheduled_maintenances')
+      .set({ status: 'completed', actual_end: now, updated_at: now })
+      .where('status', '=', 'scheduled')
+      .where('scheduled_end', '<=', now)
       .execute();
 
     // in_progress → completed: when scheduled_end has passed
@@ -194,24 +222,27 @@ export class MaintenanceService {
       .updateTable('scheduled_maintenances')
       .set({ status: 'completed', actual_end: now, updated_at: now })
       .where('status', '=', 'in_progress')
-      .where('auto_update_status', '=', true)
       .where('scheduled_end', '<=', now)
       .execute();
   }
 
   /**
-   * Get project IDs that currently have active maintenance with auto_update_status
-   * Used by monitor service to skip checks during maintenance
+   * What the monitor worker must not check right now: the whole project when a
+   * running maintenance that pauses checks has no affected components, otherwise
+   * only the monitors of its affected components. A maintenance created with
+   * components never reaches the whole-project case: when its last linked
+   * monitor is deleted, MonitorService.deleteMonitor turns off its pausing.
    */
-  async getProjectsUnderMaintenance(): Promise<Set<string>> {
+  async getPausedScope(): Promise<PausedScope> {
     const rows = await db
       .selectFrom('scheduled_maintenances')
-      .select('project_id')
-      .where('status', '=', 'in_progress')
-      .where('auto_update_status', '=', true)
+      .leftJoin('maintenance_monitors', 'maintenance_monitors.maintenance_id', 'scheduled_maintenances.id')
+      .select(['scheduled_maintenances.project_id', 'maintenance_monitors.monitor_id'])
+      .where('scheduled_maintenances.status', '=', 'in_progress')
+      .where('scheduled_maintenances.auto_update_status', '=', true)
       .execute();
 
-    return new Set(rows.map((r) => r.project_id));
+    return buildPausedScope(rows.map((r) => ({ projectId: r.project_id, monitorId: r.monitor_id })));
   }
 
   private async loadMonitorIds(

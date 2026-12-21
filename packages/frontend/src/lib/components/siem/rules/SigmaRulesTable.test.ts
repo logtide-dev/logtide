@@ -40,6 +40,20 @@ function rule(over: Partial<SigmaRuleListItem> = {}): SigmaRuleListItem {
 const base = { loading: false, togglingId: null, onToggle: vi.fn() };
 
 describe('SigmaRulesTable', () => {
+  it('for a member the toggle is disabled and rows cannot be selected', () => {
+    render(SigmaRulesTable, { ...base, canManage: false, rules: [rule()] });
+    for (const toggle of screen.getAllByRole('switch', { name: 'Enable Suspicious login' })) {
+      expect(toggle).toBeDisabled();
+    }
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  });
+
+  it('for an admin the toggle works and rows can be selected', () => {
+    render(SigmaRulesTable, { ...base, rules: [rule()] });
+    expect(screen.getAllByRole('switch', { name: 'Enable Suspicious login' })[0]).not.toBeDisabled();
+    expect(screen.queryAllByRole('checkbox').length).toBeGreaterThan(0);
+  });
+
   it('renders one row per rule with hits formatted en-US', () => {
     render(SigmaRulesTable, {
       ...base,

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { sigmaAPI, type SigmaRule } from "$lib/api/sigma";
 	import { notificationChannelsAPI } from "$lib/api/notification-channels";
 	import { currentOrganization } from "$lib/stores/organization";
@@ -44,9 +45,11 @@
 		}
 	}
 
+	// Keyed on the id: a reload that replaces the rule object must not reset the selection.
+	const openRuleId = $derived(open ? rule?.id : undefined);
 	$effect(() => {
-		if (open && rule) {
-			loadCurrentChannels();
+		if (openRuleId) {
+			untrack(() => loadCurrentChannels());
 		}
 	});
 

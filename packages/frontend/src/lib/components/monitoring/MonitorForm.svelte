@@ -84,12 +84,14 @@
   // Numeric fields the user has edited: a type change keeps those and swaps the rest.
   const touched = new Set<string>();
 
-  // Initialise whenever the dialog opens.
+  // Initialise when the dialog opens or another monitor is edited. A reload that replaces the same
+  // monitor object must not wipe what is being typed.
+  const formKey = $derived(open ? `${mode}:${monitor?.id ?? ''}` : null);
   $effect(() => {
-    if (!open) return;
-    const currentMode = mode;
-    const source = monitor;
+    if (formKey === null) return;
     untrack(() => {
+      const currentMode = mode;
+      const source = monitor;
       touched.clear();
       errors = {};
       intervalFloor = capabilitiesStore.limitOf('monitors.min_interval_seconds', orgId);

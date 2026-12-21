@@ -1,11 +1,9 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import { untrack } from 'svelte';
   import type { HardwareEvent, HardwareHostDetailResponse } from '@logtide/shared';
   import { organizationStore, currentOrganization } from '$lib/stores/organization';
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import { toastStore } from '$lib/stores/toast';
   import {
     deleteHardwareHost,
@@ -36,15 +34,16 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
-  const REFRESH_MS = 60_000;
   const EVENTS_LIMIT = 50;
 
   interface Props {
     hostId: string;
     onForgotten?: () => void;
+    /** Bumped by the page refresh control: reload in place (quiet for automatic refreshes). */
+    refreshSignal?: { n: number; quiet: boolean };
   }
 
-  let { hostId, onForgotten }: Props = $props();
+  let { hostId, onForgotten, refreshSignal }: Props = $props();
   const projectsAPI = new ProjectsAPI(getAuthToken);
 
   // Permissions come from the organization that owns the host, not whichever one is selected.
@@ -104,9 +103,7 @@
     error = null;
     hostOrgId = null;
     void load(id, false);
-    const stopPolling = startVisiblePolling(() => void load(id, true), REFRESH_MS);
     return () => {
-      stopPolling();
       seq++;
     };
   });
@@ -135,9 +132,17 @@
     if (id && $currentOrganization?.id !== id && hostOrg) organizationStore.setCurrentOrganization(id);
   });
 
-  function refresh() {
-    if (hostId) void load(hostId, false);
-  }
+  // The page's refresh control drives this panel (one control, one R key on the page).
+  $effect(() => {
+    const signal = refreshSignal;
+    if (!signal || signal.n === 0) return;
+    const quiet = signal.quiet;
+    // Only the signal is a dependency: load() reads state of its own.
+    untrack(() => {
+      if (hostId) void load(hostId, quiet);
+    });
+  });
+  const refresh = () => { if (hostId) void load(hostId, false); };
 
   async function toggleMute() {
     if (!host) return;
@@ -184,9 +189,6 @@
         Forget host
       </Button>
     {/if}
-    <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
-      <RefreshIcon class="h-4 w-4" busy={loading} />
-    </Button>
   </div>
 
   {#if loading && !host}

@@ -136,6 +136,7 @@ function mount(props: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.getRules.mockResolvedValue({
     alertRules: [
@@ -230,6 +231,26 @@ describe('AlertsWorkspace', () => {
     const [target, opts] = h.goto.mock.calls[0];
     expect(target).toBe('/dashboard/alerts?keep=1');
     expect(opts.replaceState).toBe(true);
+  });
+
+  it('a member reads rules without any change action, and a create link does not open the dialog', async () => {
+    organizationStore.setCurrentOrganization({ ...org('org-1'), role: 'member' } as never);
+    setUrl('?create=1&name=n');
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Create alert/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete alert Rule p1-rule' })).toBeNull();
+    expect(screen.getByRole('switch', { name: /Rule p1-rule/ })).toBeDisabled();
+    expect(screen.queryByTestId('create-dialog')).toBeNull();
+  });
+
+  it('an admin sees the change actions', async () => {
+    organizationStore.setCurrentOrganization({ ...org('org-1'), role: 'admin' } as never);
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Create alert/ }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Edit alert Rule p1-rule' })).toBeTruthy();
   });
 
   it('legacy ?new=1 still opens Create', async () => {
@@ -503,5 +524,32 @@ describe('AlertsWorkspace', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('Rule stale')).toBeNull();
     expect(screen.getByText('Rule fresh')).toBeTruthy();
+  });
+
+  it('the refresh button reloads rules and history, the default is off', async () => {
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    const calls = h.getRules.mock.calls.length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getRules.mock.calls.length).toBe(calls + 1));
+    expect(h.getHistory.mock.calls.length).toBe(calls + 1);
+  });
+
+  it('a chosen interval is remembered and ticks keep the rows on screen when they fail', async () => {
+    localStorage.setItem('logtide:auto-refresh:alerts', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mount();
+      expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+      expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
+      h.getRules.mockRejectedValueOnce(new Error('down'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(h.getRules).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('Rule p1-rule')).toBeTruthy();
+      expect(screen.queryByText('down')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -462,6 +462,45 @@ describe('SigmaSyncService - extra methods', () => {
       expect(result.imported).toBe(1);
     });
 
+    it('resync with autoCreateAlerts does not duplicate or reset an existing alert rule', async () => {
+      const { sigmahqClient } = await import('../../../modules/sigma/github-client.js');
+      const file = { path: 'rules/linux/resync.yml', name: 'resync.yml', category: 'linux', downloadUrl: 'http://x', sha: 'sha1' };
+      (sigmahqClient.fetchRulesByCategory as ReturnType<typeof vi.fn>).mockResolvedValue([file]);
+      (sigmahqClient.fetchRule as ReturnType<typeof vi.fn>).mockResolvedValue(VALID_YAML);
+
+      // first sync at an older commit creates the sigma rule and its alert rule
+      (sigmahqClient.getLatestCommit as ReturnType<typeof vi.fn>).mockResolvedValueOnce('old-commit');
+      await service.syncFromSigmaHQ({
+        organizationId: orgId,
+        selection: { categories: ['linux'] },
+        autoCreateAlerts: true,
+        emailRecipients: ['first@example.com'],
+        webhookUrl: 'https://example.com/first',
+      });
+
+      const before = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      expect(before).toHaveLength(1);
+
+      // new upstream commit, resync with different recipients
+      await service.syncFromSigmaHQ({
+        organizationId: orgId,
+        selection: { categories: ['linux'] },
+        autoCreateAlerts: true,
+        emailRecipients: ['second@example.com'],
+        webhookUrl: 'https://example.com/second',
+      });
+
+      const after = await db.selectFrom('alert_rules').select(['id', 'email_recipients', 'webhook_url']).where('organization_id', '=', orgId).execute();
+      expect(after).toHaveLength(1);
+      expect(after[0].id).toBe(before[0].id);
+      expect(after[0].email_recipients).toEqual(['first@example.com']);
+      expect(after[0].webhook_url).toBe('https://example.com/first');
+
+      const rule = await db.selectFrom('sigma_rules').select(['alert_rule_id', 'sigmahq_commit']).where('sigmahq_path', '=', 'rules/linux/resync.yml').executeTakeFirstOrThrow();
+      expect(rule.alert_rule_id).toBe(before[0].id);
+      expect(rule.sigmahq_commit).toBe('commit-abc');
+    });
+
     it('does NOT create an alert rule when autoCreateAlerts=false (sigma rules are independent)', async () => {
       const { sigmahqClient } = await import('../../../modules/sigma/github-client.js');
       (sigmahqClient.fetchRulesByCategory as ReturnType<typeof vi.fn>).mockResolvedValueOnce([

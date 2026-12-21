@@ -1,11 +1,11 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import BellPlus from '@lucide/svelte/icons/bell-plus';
   import { SelectField } from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { tracesAPI, type SpanAggregateGroup } from '$lib/api/traces';
+  import { sameScope, scopeKey, scopeList, scopeParam } from '$lib/utils/trace-scope';
   import {
     toAggregateQuery,
     toHeatmapQuery,
@@ -41,7 +41,8 @@
   ];
 
   interface Props {
-    projectId: string | null;
+    /** The projects in scope; an empty list (or null) means the projects are not known yet. */
+    projectId: string | string[] | null;
     range: { from: Date; to: Date };
     filters: TraceUrlFilters;
     list: { patch: (p: Partial<TraceUrlFilters>) => void };
@@ -59,7 +60,8 @@
     paused?: boolean;
     /** Bumped by the page on a refresh; the signatures carry it, so an unchanged range is asked for again. */
     refreshKey?: number;
-    onRefresh: () => void;
+    /** The last bump of `refreshKey` came from an auto-refresh tick: reload without a loading state. */
+    quietRefresh?: boolean;
     onPeek: (traceId: string, spanId: string) => void;
     /** Opens the span alert dialog with this view; without it the page offers no alerts. */
     onCreateAlert?: (seed: CreateAlertSeed) => void;
@@ -68,7 +70,7 @@
   }
 
   let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange,
-    onUsePreset, paused = false, refreshKey = 0, onRefresh, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
+    onUsePreset, paused = false, refreshKey = 0, quietRefresh = false, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -82,73 +84,91 @@
 
   // What each area asked for is its signature; peek, span and tab changes are not in any of them.
   const asSeries = $derived(viz === 'series');
-  const aggregateQuery = $derived(projectId ? toAggregateQuery(filters, range, projectId, asSeries) : null);
-  const heatmapQuery = $derived(projectId ? toHeatmapQuery(filters, range, projectId) : null);
-  const listQuery = $derived(projectId ? toSpanListQuery(filters, range, projectId, filters.page) : null);
+  const scopeIds = $derived(scopeList(projectId));
+  const hasScope = $derived(scopeIds.length > 0);
+  const aggregateQuery = $derived(hasScope ? toAggregateQuery(filters, range, scopeParam(scopeIds), asSeries) : null);
+  const heatmapQuery = $derived(hasScope ? toHeatmapQuery(filters, range, scopeParam(scopeIds)) : null);
+  const listQuery = $derived(hasScope ? toSpanListQuery(filters, range, scopeParam(scopeIds), filters.page) : null);
   const aggregateSlot = $derived(asSeries ? data.series : data.table);
   const heatmapSlot = $derived(data.heatmap);
   // Answers of another project (a switch while a request was out) are not shown: a click would open them under this one.
-  const own = <T,>(slot: { data: T | null; meta: { projectId: string } | null }): T | null =>
-    slot.meta?.projectId === projectId ? slot.data : null;
+  const own = <T,>(slot: { data: T | null; meta: { projectId: string | string[] } | null }): T | null =>
+    slot.meta && sameScope(slot.meta.projectId, scopeIds) ? slot.data : null;
   const aggregateData = $derived(own(aggregateSlot));
   const heatmapData = $derived(own(heatmapSlot));
 
   // The signature carries the refresh counter, so a refresh asks again even for an unchanged range.
-  const asked = () => ({ projectId: projectId ?? '', from: range.from, to: range.to });
+  const asked = () => ({ projectId: scopeParam(scopeIds), from: range.from, to: range.to });
   const sigOf = (q: unknown) => `${JSON.stringify(q)}|${refreshKey}`;
 
-  function loadAggregate(force = false) {
+  function loadAggregate(force = false, quiet = false) {
     const q = aggregateQuery;
     if (!q) return;
     const run = () => tracesAPI.aggregateSpans(q);
     if (force) aggregateSlot.reload(sigOf(q), run, asked());
-    else aggregateSlot.ensure(sigOf(q), run, asked());
+    else aggregateSlot.ensure(sigOf(q), run, asked(), quiet);
   }
-  function loadHeatmap(force = false) {
+  function loadHeatmap(force = false, quiet = false) {
     const q = heatmapQuery;
     if (!q) return;
     const run = () => tracesAPI.getSpanHeatmap(q);
     if (force) data.heatmap.reload(sigOf(q), run, asked());
-    else data.heatmap.ensure(sigOf(q), run, asked());
+    else data.heatmap.ensure(sigOf(q), run, asked(), quiet);
   }
-  function loadList(force = false) {
+  function loadList(force = false, quiet = false) {
     const q = listQuery;
     if (!q) return;
     const run = () => tracesAPI.searchSpans(q);
     if (force) data.list.reload(sigOf(q), run, asked());
-    else data.list.ensure(sigOf(q), run, asked());
+    else data.list.ensure(sigOf(q), run, asked(), quiet);
   }
 
+  /** Tells an effect whether this run of it is an auto-refresh tick, not a filter or view change. */
+  function tickWatcher(): () => boolean {
+    let seen = untrack(() => refreshKey);
+    return () => {
+      const bumped = refreshKey !== seen;
+      seen = refreshKey;
+      return quietRefresh && bumped;
+    };
+  }
+  const aggregateTick = tickWatcher();
+  const heatmapTick = tickWatcher();
+  const listTick = tickWatcher();
+
   $effect(() => {
+    const quiet = aggregateTick();
     if (paused || viz === 'heatmap' || aggregateTooLong || !aggregateQuery) return;
-    untrack(() => loadAggregate());
+    untrack(() => loadAggregate(false, quiet));
   });
   $effect(() => {
+    const quiet = heatmapTick();
     if (paused || viz !== 'heatmap' || wideTooLong || !heatmapQuery) return;
-    untrack(() => loadHeatmap());
+    untrack(() => loadHeatmap(false, quiet));
   });
   $effect(() => {
+    const quiet = listTick();
     if (paused || !filters.spansOpen || wideTooLong || !listQuery) return;
-    untrack(() => loadList());
+    untrack(() => loadList(false, quiet));
   });
 
   // Attribute keys for the picker: the last 7 days at most, cached per project and window.
   function loadKeys() {
-    const id = projectId;
-    if (!id) return Promise.resolve([]);
+    if (!hasScope) return Promise.resolve([]);
+    const id = scopeParam(scopeIds);
     const end = range.to;
     const start = new Date(Math.max(range.from.getTime(), end.getTime() - MAX_ATTRIBUTE_RANGE_DAYS * DAY_MS));
-    return data.loadKeys(`${id}|${start.getTime()}|${end.getTime()}`, {
+    return data.loadKeys(`${scopeKey(scopeIds)}|${start.getTime()}|${end.getTime()}`, {
       projectId: id,
       from: start.toISOString(),
       to: end.toISOString(),
     });
   }
 
-  // The legend isolation belongs to the groups on screen.
+  // The legend isolation belongs to the groups on screen; a tick keeps it while its group is there.
   let isolated = $state<string | null>(null);
   $effect(() => {
-    void data.series.data;
+    void data.series.loads;
     isolated = null;
   });
 
@@ -223,16 +243,13 @@
       />
   </div>
 
-  {#if !projectId}
-    <p class="py-24 text-center text-muted-foreground">Select a project to analyze its spans</p>
+  {#if !hasScope}
+    <p class="py-24 text-center text-muted-foreground">No project to analyze spans for</p>
   {:else}
     <section aria-label="Analysis" class="min-w-0 rounded-lg border bg-card text-card-foreground">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         <div class="flex min-h-8 items-center gap-x-3 text-sm">
           {#if headCount}<span class="font-medium tabular-nums">{headCount}</span>{/if}
-          <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
-            <RefreshIcon class="size-3.5" busy={aggregateSlot.loading || data.heatmap.loading || data.list.loading} />
-          </Button>
         </div>
         <div class="flex flex-wrap items-center gap-2 max-md:w-full" data-testid="analyze-controls">
           <GroupByPicker value={filters.groupBy} {loadKeys} onChange={analyze.setGroupBy} />
@@ -318,7 +335,7 @@
           loading={aggregateSlot.loading}
           error={aggregateSlot.error}
           timedOut={aggregateSlot.timedOut}
-          {isolated}
+          isolated={groups.some((g) => groupKey(g.values) === isolated) ? isolated : null}
           from={aggregateSlot.meta?.from ?? range.from}
           to={aggregateSlot.meta?.to ?? range.to}
           onIsolate={(key) => (isolated = key)}
@@ -372,7 +389,7 @@
             timedOut={data.list.timedOut}
             {serviceOrder}
             focusedId={focusedSpanId}
-            {projectId}
+            projectId={scopeIds.length === 1 ? scopeIds[0] : undefined}
             sortBy={filters.sortBy}
             sortOrder={filters.sortOrder}
             onSort={(sortBy, sortOrder) => list.patch({ sortBy, sortOrder })}

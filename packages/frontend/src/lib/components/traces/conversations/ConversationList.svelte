@@ -1,5 +1,4 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import Search from '@lucide/svelte/icons/search';
@@ -16,12 +15,17 @@
   import { conversationUrl } from './conversation-links';
 
   interface Props {
-    projectId: string;
+    /** Projects to list from (already expanded: never empty). */
+    projectIds: string[];
+    projects?: { id: string; name: string }[];
     range: { from: string; to: string };
+    /** For the Retry button of the error state; the page's refresh control does the rest. */
     onRefresh: () => void;
+    /** True while the list loads, so the page's refresh control can spin. */
+    loading?: boolean;
   }
 
-  let { projectId, range, onRefresh }: Props = $props();
+  let { projectIds, projects = [], range, onRefresh, loading = $bindable(true) }: Props = $props();
 
   const PAGE_SIZE = 50;
 
@@ -32,11 +36,14 @@
 
   let rows = $state.raw<ConversationRow[]>([]);
   let total = $state(0);
-  let loading = $state(true);
   let error = $state<string | null>(null);
   const guard = createLatest();
 
   const fmt = (n: number) => n.toLocaleString('en-US');
+  const names = $derived(new Map(projects.map((p) => [p.id, p.name])));
+  const projectsOf = (row: ConversationRow) => row.projectIds.map((id) => names.get(id) ?? id).join(', ');
+  // The project is worth a line only when more than one is being read.
+  const showProjects = $derived(projectIds.length > 1);
 
   function search() {
     if (draft.trim() === q) return;
@@ -47,7 +54,7 @@
   // A new order, project or range starts from the first page.
   let shown = '';
   $effect(() => {
-    const key = JSON.stringify([projectId, range, sort]);
+    const key = JSON.stringify([projectIds, range, sort]);
     untrack(() => {
       if (key !== shown) offset = 0;
       shown = key;
@@ -56,7 +63,7 @@
 
   $effect(() => {
     const query = {
-      projectId,
+      projectId: projectIds,
       ...range,
       q: q || undefined,
       sortBy: sort?.key as ConversationSortBy | undefined,
@@ -75,7 +82,7 @@
       const result = await tracesAPI.getConversations(query);
       if (!isCurrent()) return;
       rows = result.conversations;
-      rememberStarts(query.projectId, query.from, rows);
+      rememberStarts(query.from, rows);
       total = result.total;
     } catch (e) {
       if (!isCurrent()) return;
@@ -105,9 +112,12 @@
 </script>
 
 {#snippet conversationCell(row: ConversationRow)}
-  <a href={conversationUrl(page.url, row.id)} class="block min-w-0 max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <span class="block truncate text-sm {row.preview ? '' : 'text-muted-foreground'}">{row.preview ?? 'No message recorded'}</span>
     <span class="block truncate font-mono text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>
+    {#if showProjects && row.projectIds.length > 0}
+      <span class="block truncate text-[11px] text-muted-foreground" data-testid="conversation-projects">{projectsOf(row)}</span>
+    {/if}
   </a>
 {/snippet}
 {#snippet turnsCell(row: ConversationRow)}{fmt(row.turns)}{row.sampled ? '+' : ''}{/snippet}
@@ -168,16 +178,6 @@
   <section aria-label="Results" class="rounded-lg border bg-card text-card-foreground">
     <div class="flex min-h-12 items-center gap-3 border-b px-3 py-2 text-sm">
       <span class="font-medium tabular-nums">{fmt(total)} {total === 1 ? 'conversation' : 'conversations'}</span>
-      <Button
-        {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        variant="ghost"
-        size="sm"
-        class="h-7 px-1.5"
-        aria-label="Refresh results"
-        onclick={onRefresh}
-      >
-        <RefreshIcon class="size-3.5" busy={loading} />
-      </Button>
     </div>
     <div class="p-3">
       <DataTable
@@ -186,7 +186,7 @@
         rowKey={(r) => r.id}
         loading={loading && rows.length === 0}
         bind:sort
-        rowHref={(r) => conversationUrl(page.url, r.id)}
+        rowHref={(r) => conversationUrl(page.url, r.id, r.projectIds)}
         mobileRow={mobileSnippet}
         dense
         framed

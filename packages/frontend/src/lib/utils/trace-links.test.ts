@@ -144,3 +144,21 @@ describe('compareUrl', () => {
     expect(u.searchParams.get('project')).toBe('p=1');
   });
 });
+
+describe('links over several projects', () => {
+  const range = { from: new Date('2026-10-22T10:00:00.000Z'), to: new Date('2026-10-22T11:00:00.000Z') };
+
+  it('writes the selected list comma joined, like the scope bar', () => {
+    for (const href of [
+      serviceLogsUrl('api', ['p1', 'p2'], range),
+      serviceErrorsUrl('api', ['p1', 'p2'], range),
+      tracesForServiceUrl('api', ['p1', 'p2'], range),
+    ]) {
+      expect(new URL(href, 'http://x').searchParams.get('project')).toBe('p1,p2');
+    }
+  });
+
+  it('keeps one id as it was', () => {
+    expect(new URL(serviceLogsUrl('api', 'p1', range), 'http://x').searchParams.get('project')).toBe('p1');
+  });
+});

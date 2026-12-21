@@ -29,6 +29,7 @@
     DialogTitle,
   } from '$lib/components/ui/dialog';
   import StepBuilder from '$lib/components/pipelines/StepBuilder.svelte';
+  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
   import PipelinePreview from '$lib/components/pipelines/PipelinePreview.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Upload from '@lucide/svelte/icons/upload';
@@ -94,7 +95,7 @@
     if (!organizationId || !importYaml.trim()) return;
     importing = true;
     try {
-      const pipeline = await logPipelineAPI.importYaml(organizationId, null, importYaml);
+      const pipeline = await logPipelineAPI.importYaml(organizationId, projectId, importYaml);
       toastStore.success('Pipeline imported');
       importDialogOpen = false;
       goto('/dashboard/settings/pipelines');
@@ -137,6 +138,8 @@
       {/if}
     {/snippet}
   </PageHeader>
+
+  <PipelineEngineNotice {organizationId} />
 
   {#if !canEdit}
     <ReadOnlyNotice what="log pipelines" />
@@ -228,7 +231,8 @@
     <DialogHeader>
       <DialogTitle>Import pipeline from YAML</DialogTitle>
       <DialogDescription>
-        Paste your pipeline YAML definition below to import it.
+        Paste your pipeline YAML definition below to import it. It is imported for {projectId ? 'the selected project' : 'the whole organization'}.
+        If a pipeline already exists for that scope, it is replaced. Nothing is replaced when the import fails.
       </DialogDescription>
     </DialogHeader>
     <div class="space-y-3">

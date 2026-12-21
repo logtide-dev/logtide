@@ -34,7 +34,7 @@ vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
 // Mock maintenanceService used inside MonitorService
 vi.mock('../../../modules/maintenances/service.js', () => ({
   maintenanceService: {
-    getProjectsUnderMaintenance: vi.fn().mockResolvedValue(new Set()),
+    getPausedScope: vi.fn().mockResolvedValue({ projectIds: new Set(), monitorIds: new Set() }),
   },
 }));
 

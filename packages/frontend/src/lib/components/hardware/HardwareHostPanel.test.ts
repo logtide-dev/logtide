@@ -57,6 +57,7 @@ async function renderPage() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.get.mockResolvedValue(detailResponse());
   h.events.mockResolvedValue({ events });
@@ -282,7 +283,6 @@ describe('HardwareHostPanel', () => {
     await screen.findByTestId('host-header');
     expect(screen.queryByRole('button', { name: /Mute/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Forget host' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy();
   });
 
   it('forgets a host after confirmation and goes back to the list', async () => {
@@ -310,23 +310,16 @@ describe('HardwareHostPanel', () => {
     expect(within(header).getByTestId('hardware-status').textContent).toContain('OK');
     expect(screen.getByTestId('no-findings')).toBeTruthy();
   });
-  it('pauses polling while the tab is hidden and refreshes when it is visible again', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const setVis = (v: string) => {
-      Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
-      document.dispatchEvent(new Event('visibilitychange'));
-    };
-    try {
-      await renderPage();
-      await waitFor(() => expect(h.get).toHaveBeenCalledTimes(1));
-      setVis('hidden');
-      await vi.advanceTimersByTimeAsync(180_000);
-      expect(h.get).toHaveBeenCalledTimes(1);
-      setVis('visible');
-      await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
-    } finally {
-      setVis('visible');
-      vi.useRealTimers();
-    }
+  it('has no refresh control of its own', async () => {
+    await renderPage();
+    await screen.findByTestId('host-header');
+    expect(screen.queryByTestId('refresh-control')).toBeNull();
+    expect(h.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads once more when the page refresh control has signalled', async () => {
+    render(Page, { hostId: 'h-crit', onForgotten: h.goto, refreshSignal: { n: 1, quiet: true } });
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId('host-header')).toBeTruthy();
   });
 });

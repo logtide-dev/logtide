@@ -363,6 +363,7 @@ describe('UsersService', () => {
 
             const updated = await usersService.updateUser(user.id, {
                 email: 'new@example.com',
+                currentPassword: 'password123',
             });
 
             expect(updated.email).toBe('new@example.com');

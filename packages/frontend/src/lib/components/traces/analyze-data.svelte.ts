@@ -9,7 +9,8 @@ import {
 
 /** What a slot's data was asked for: a chart must be drawn on the range (and bucket size) it was answered for. */
 export interface SlotMeta {
-  projectId: string;
+  /** The projects the answer is for; compared as a set, not by identity. */
+  projectId: string | string[];
   from: Date;
   to: Date;
 }
@@ -24,8 +25,13 @@ export interface Slot<T> {
   readonly signature: string | null;
   /** The project and range the data in `data` was asked for. */
   readonly meta: SlotMeta | null;
-  /** Fetch unless the slot already holds, or is loading, this signature. */
-  ensure(signature: string, fetcher: () => Promise<T>, meta: SlotMeta): void;
+  /** Counts the answers that were not quiet. */
+  readonly loads: number;
+  /**
+   * Fetch unless the slot already holds, or is loading, this signature. `quiet` (an auto-refresh tick)
+   * shows no loading state and keeps what the slot holds when the request fails.
+   */
+  ensure(signature: string, fetcher: () => Promise<T>, meta: SlotMeta, quiet?: boolean): void;
   /** Fetch again whatever the signature is (the retry button). */
   reload(signature: string, fetcher: () => Promise<T>, meta: SlotMeta): void;
 }
@@ -37,25 +43,32 @@ function createSlot<T>(): Slot<T> {
   let timedOut = $state(false);
   let signature = $state<string | null>(null);
   let meta = $state.raw<SlotMeta | null>(null);
+  let loads = $state(0);
   const guard = createLatest();
 
-  function run(next: string, fetcher: () => Promise<T>, asked: SlotMeta) {
+  function run(next: string, fetcher: () => Promise<T>, asked: SlotMeta, quiet = false) {
     signature = next;
     const current = guard.begin();
-    loading = true;
-    error = null;
-    timedOut = false;
+    if (!quiet) {
+      loading = true;
+      error = null;
+      timedOut = false;
+    }
     fetcher().then(
       (result) => {
         if (!current()) return;
         data = result;
         meta = asked;
         loading = false;
+        error = null;
+        timedOut = false;
+        if (!quiet) loads++;
       },
       (e: unknown) => {
-        if (!current()) return;
+        if (!current() || quiet) return;
         data = null;
         meta = null;
+        loads++;
         loading = false;
         error = e instanceof Error && e.message ? e.message : 'The request failed';
         timedOut = (e as { timedOut?: boolean } | null)?.timedOut === true;
@@ -70,11 +83,14 @@ function createSlot<T>(): Slot<T> {
     get timedOut() { return timedOut; },
     get signature() { return signature; },
     get meta() { return meta; },
-    ensure(next, fetcher, asked) {
+    get loads() { return loads; },
+    ensure(next, fetcher, asked, quiet = false) {
       if (signature === next) return;
-      run(next, fetcher, asked);
+      // The load already on its way brings the same answer.
+      if (quiet && loading) return;
+      run(next, fetcher, asked, quiet && signature !== null);
     },
-    reload: run,
+    reload: (next, fetcher, asked) => run(next, fetcher, asked),
   };
 }
 

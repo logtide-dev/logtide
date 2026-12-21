@@ -815,7 +815,9 @@ export class TimescaleEngine extends StorageEngine {
     const cursor = normalized.cursor !== undefined ? decodeSessionCursor(normalized.cursor) : null;
     const native = this.translator.translateListSessions(normalized, normalized.limit, cursor);
     const result = await this.runQuery(native.query as string, native.parameters);
+    const single = Array.isArray(normalized.projectId) ? null : normalized.projectId;
     const sessions: SessionSummary[] = result.rows.slice(0, normalized.limit).map((row) => ({
+      projectId: single ?? String(row.project_id),
       sessionId: row.session_id as string,
       service: row.service as string,
       firstEvent: row.first_event as Date,
@@ -825,7 +827,7 @@ export class TimescaleEngine extends StorageEngine {
     }));
     if (result.rows.length <= normalized.limit) return { sessions };
     const last = sessions[sessions.length - 1];
-    return { sessions, nextCursor: encodeSessionCursor(last.lastEvent, last.sessionId) };
+    return { sessions, nextCursor: encodeSessionCursor(last.lastEvent, last.sessionId, last.projectId) };
   }
 
   async hasSessions(params: HasSessionsParams): Promise<boolean> {
@@ -1508,22 +1510,24 @@ export class TimescaleEngine extends StorageEngine {
 
   /** The page and the group count under the analytics time limit (withTimedClient); filters on `time`. */
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
-    const { list, total } = spanConversationsSql(this.schema, normalizeSpanConversationsParams(params));
+    const scope = normalizeSpanConversationsParams(params);
+    const { list, total } = spanConversationsSql(this.schema, scope);
     return this.withTimedClient(async (query) => {
       const rows = (await query(list.query as string, list.parameters ?? [])).rows;
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
-      return { conversations: rows.map(toSpanConversation), total: Number(count?.n ?? 0) };
+      return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
   }
 
   /** The turns of one conversation under the analytics time limit (withTimedClient); filters on `time`. */
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
-    const { turns, total } = spanConversationTurnsSql(this.schema, normalizeSpanConversationTurnsParams(params));
+    const scope = normalizeSpanConversationTurnsParams(params);
+    const { turns, total } = spanConversationTurnsSql(this.schema, scope);
     return this.withTimedClient(async (query) => {
       const rows = (await query(turns.query as string, turns.parameters ?? [])).rows;
       const [row] = (await query(total.query as string, total.parameters ?? [])).rows;
       const summary = toSpanConversationSummary(row);
-      return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
+      return { turns: rows.map((r) => toSpanConversationTurn(r, scope.projectId)), total: summary?.turns ?? 0, summary };
     });
   }
 
@@ -1599,10 +1603,10 @@ export class TimescaleEngine extends StorageEngine {
     return mergeTraceSummaries(result.rows.map(mapRowToTraceRecord));
   }
 
-  async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
     const s = this.schema;
-    const conditions = ['project_id = $1'];
-    const values: unknown[] = [projectId];
+    const conditions = [Array.isArray(projectId) ? 'project_id = ANY($1)' : 'project_id = $1'];
+    const values: unknown[] = [Array.isArray(projectId) ? [...projectId] : projectId];
     let idx = 2;
     if (from) { conditions.push(`start_time >= $${idx++}`); values.push(from); }
     if (to) { conditions.push(`start_time <= $${idx++}`); values.push(to); }
@@ -1617,7 +1621,7 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
@@ -1632,7 +1636,7 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {

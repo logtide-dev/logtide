@@ -10,6 +10,8 @@ export const HTTP_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'O
 export const DNS_RECORD_TYPES: DnsRecordType[] = ['A', 'AAAA', 'CNAME', 'MX', 'TXT'];
 export const SEVERITY_OPTIONS = ['critical', 'high', 'medium', 'low', 'informational'] as const;
 export const MAX_HEADERS = 20;
+/** What the API returns in place of a hidden header value; sending it back keeps the saved one. */
+export const HIDDEN_HEADER_VALUE = '********';
 
 export type BodyAssertionKind = 'none' | 'contains' | 'regex';
 
@@ -131,7 +133,11 @@ export function valuesFromMonitor(m: Monitor, mode: 'edit' | 'duplicate'): Monit
   if (http) {
     values.method = (http.method ?? 'GET').toUpperCase();
     values.expectedStatus = http.expectedStatus != null ? String(http.expectedStatus) : '';
-    values.headers = Object.entries(http.headers ?? {}).map(([name, value]) => ({ name, value }));
+    // A copy cannot reuse a hidden value: the new monitor has nothing saved to keep.
+    values.headers = Object.entries(http.headers ?? {}).map(([name, value]) => ({
+      name,
+      value: mode === 'duplicate' && value === HIDDEN_HEADER_VALUE ? '' : value,
+    }));
     if (http.bodyAssertion?.type === 'contains') {
       values.bodyAssertionKind = 'contains';
       values.bodyAssertionValue = http.bodyAssertion.value;

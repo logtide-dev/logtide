@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
 import { createTestContext, createTestUser, createTestOrganization, createTestProject } from '../../helpers/index.js';
-import { verifyProjectAccess, verifyProjectsAccess } from '../../../modules/auth/verify-project-access.js';
+import { resolveProjectsAccess } from '../../../modules/auth/verify-project-access.js';
 
 const DAY = 24 * 3600_000;
 const UNKNOWN = '00000000-0000-4000-8000-00000000dead';
@@ -15,13 +15,7 @@ async function createSession(userId: string) {
   return token;
 }
 
-/** What the old loop answered: ask one id at a time, stop at the first denied. */
-async function viaLoop(ids: string[], userId: string): Promise<boolean> {
-  for (const id of ids) if (!(await verifyProjectAccess(id, userId))) return false;
-  return true;
-}
-
-describe('verifyProjectsAccess', () => {
+describe('resolveProjectsAccess', () => {
   let ctx: Awaited<ReturnType<typeof createTestContext>>;
   let mine2: { id: string };
   let foreign: { id: string };
@@ -36,81 +30,61 @@ describe('verifyProjectsAccess', () => {
     await db.updateTable('projects').set({ deleted_at: new Date() }).where('id', '=', deleted.id).execute();
   });
 
-  it('is true when the user may see every id', async () => {
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id], ctx.user.id)).toBe(true);
+  it('returns the ids when the user may see every one', async () => {
+    expect(await resolveProjectsAccess([ctx.project.id, mine2.id], ctx.user.id)).toEqual([ctx.project.id, mine2.id]);
   });
 
-  it('is false when one id is a foreign project, wherever it stands in the list', async () => {
-    expect(await verifyProjectsAccess([foreign.id, ctx.project.id], ctx.user.id)).toBe(false);
-    expect(await verifyProjectsAccess([ctx.project.id, foreign.id, mine2.id], ctx.user.id)).toBe(false);
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id, foreign.id], ctx.user.id)).toBe(false);
+  it('is null when any id is foreign or unknown', async () => {
+    expect(await resolveProjectsAccess([foreign.id, ctx.project.id], ctx.user.id)).toBeNull();
+    expect(await resolveProjectsAccess([ctx.project.id, foreign.id, mine2.id], ctx.user.id)).toBeNull();
+    expect(await resolveProjectsAccess([UNKNOWN], ctx.user.id)).toBeNull();
+    expect(await resolveProjectsAccess([ctx.project.id, UNKNOWN], ctx.user.id)).toBeNull();
   });
 
-  it('is false for an unknown id, alone or among allowed ones', async () => {
-    expect(await verifyProjectsAccess([UNKNOWN], ctx.user.id)).toBe(false);
-    expect(await verifyProjectsAccess([ctx.project.id, UNKNOWN], ctx.user.id)).toBe(false);
-  });
-
-  it('is false for a user that belongs to no organization of the projects', async () => {
-    const stranger = await createTestUser({ email: `stranger-${crypto.randomUUID()}@example.com` });
-    expect(await verifyProjectsAccess([ctx.project.id], stranger.id)).toBe(false);
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id], stranger.id)).toBe(false);
+  it('is null for a user outside the organization', async () => {
+    const stranger = await createTestUser({ email: `s-${crypto.randomUUID()}@example.com` });
+    expect(await resolveProjectsAccess([ctx.project.id], stranger.id)).toBeNull();
+    expect(await resolveProjectsAccess([ctx.project.id, mine2.id], stranger.id)).toBeNull();
   });
 
   it('follows a member that is not the owner, and loses access when removed', async () => {
     const member = await createTestUser({ email: `member-${crypto.randomUUID()}@example.com` });
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id], member.id)).toBe(false);
+    expect(await resolveProjectsAccess([ctx.project.id, mine2.id], member.id)).toBeNull();
     await db.insertInto('organization_members').values({ user_id: member.id, organization_id: ctx.organization.id, role: 'member' }).execute();
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id], member.id)).toBe(true);
+    expect(await resolveProjectsAccess([ctx.project.id, mine2.id], member.id)).toEqual([ctx.project.id, mine2.id]);
     await db.deleteFrom('organization_members').where('user_id', '=', member.id).execute();
-    expect(await verifyProjectsAccess([ctx.project.id, mine2.id], member.id)).toBe(false);
+    expect(await resolveProjectsAccess([ctx.project.id, mine2.id], member.id)).toBeNull();
   });
 
-  it('answers like verifyProjectAccess for a project with deleted_at set (the check never looked at it)', async () => {
-    const single = await verifyProjectAccess(deleted.id, ctx.user.id);
-    expect(await verifyProjectsAccess([deleted.id], ctx.user.id)).toBe(single);
-    expect(await verifyProjectsAccess([ctx.project.id, deleted.id], ctx.user.id)).toBe(single);
+  it('drops soft-deleted projects and refuses a list that is only deleted ones', async () => {
+    expect(await resolveProjectsAccess([ctx.project.id, deleted.id], ctx.user.id)).toEqual([ctx.project.id]);
+    expect(await resolveProjectsAccess([deleted.id], ctx.user.id)).toBeNull();
   });
 
-  it('accepts a repeated id and an uppercase id like the loop', async () => {
-    const upper = ctx.project.id.toUpperCase();
-    expect(await verifyProjectsAccess([ctx.project.id, ctx.project.id], ctx.user.id)).toBe(true);
-    expect(await verifyProjectsAccess([upper], ctx.user.id)).toBe(await viaLoop([upper], ctx.user.id));
-    expect(await verifyProjectsAccess([upper, foreign.id], ctx.user.id)).toBe(false);
+  it('collapses a repeated id and an uppercase id', async () => {
+    expect(await resolveProjectsAccess([ctx.project.id, ctx.project.id], ctx.user.id)).toEqual([ctx.project.id]);
+    expect(await resolveProjectsAccess([ctx.project.id.toUpperCase()], ctx.user.id)).toEqual([ctx.project.id]);
   });
 
-  it('gives the loop answer for every mix of allowed, foreign, deleted and unknown ids and both users', async () => {
-    const pool = [ctx.project.id, mine2.id, foreign.id, deleted.id, UNKNOWN];
-    const stranger = await createTestUser({ email: `s2-${crypto.randomUUID()}@example.com` });
-    for (const user of [ctx.user.id, stranger.id]) {
-      for (const a of pool) {
-        expect(await verifyProjectsAccess([a], user)).toBe(await viaLoop([a], user));
-        for (const b of pool) {
-          expect(await verifyProjectsAccess([a, b], user)).toBe(await viaLoop([a, b], user));
-          for (const c of pool) {
-            expect(await verifyProjectsAccess([a, b, c], user)).toBe(await viaLoop([a, b, c], user));
-          }
-        }
-      }
-    }
-  });
-
-  it('reads once for a list of well-formed ids', async () => {
+  it('reads once for a list of ids', async () => {
     const spy = vi.spyOn(db, 'selectFrom');
     try {
-      await verifyProjectsAccess([ctx.project.id, mine2.id, foreign.id, UNKNOWN], ctx.user.id);
+      await resolveProjectsAccess([ctx.project.id, mine2.id, foreign.id, UNKNOWN], ctx.user.id);
       expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it('keeps the database error of a malformed id, and the denial of an id before it', async () => {
-    await expect(verifyProjectsAccess(['not-a-uuid'], ctx.user.id)).rejects.toThrow();
-    await expect(verifyProjectsAccess([ctx.project.id, 'not-a-uuid'], ctx.user.id)).rejects.toThrow();
-    // the loop stopped at the denied id and never sent the malformed one
-    expect(await verifyProjectsAccess([foreign.id, 'not-a-uuid'], ctx.user.id)).toBe(false);
-    expect(await viaLoop([foreign.id, 'not-a-uuid'], ctx.user.id)).toBe(false);
+  it('refuses an id that is not a UUID without touching the database', async () => {
+    const spy = vi.spyOn(db, 'selectFrom');
+    try {
+      expect(await resolveProjectsAccess(['not-a-uuid'], ctx.user.id)).toBeNull();
+      expect(await resolveProjectsAccess([ctx.project.id, 'not-a-uuid'], ctx.user.id)).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -154,13 +128,12 @@ describe('several project ids in the traces, spans and conversations routes', ()
     ...(path.endsWith('/volume') ? { bucketSeconds: 60 } : {}),
   });
 
-  // Span routes check access for every id, then take one project only: a list of allowed ids is a 400, a denied one a 403.
-  it('serves the projects of the user as a CSV (traces) or asks for one project (spans)', async () => {
+  // Every route checks access for each id and reads all of them; a denied id is a 403.
+  it('serves the projects of the user as a CSV on every route', async () => {
     for (const path of paths) {
       const res = await request(app.server).get(path).query(q(`${ctx.project.id},${mine2.id}`, path) as any).set('Authorization', `Bearer ${token}`);
-      const traces = path.startsWith('/api/v1/traces');
-      expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(traces ? 200 : 400);
-      if (!traces) expect(res.body.error).toBe('Span queries take one project');
+      // Every route reads all the projects of the list (conversations: one conversation per id across them).
+      expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(200);
     }
   });
 

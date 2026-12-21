@@ -74,6 +74,7 @@ export { describeSpanRankConformance } from './suites/span-rank.js';
 export { describeSpanAttributeKeysConformance } from './suites/span-attribute-keys.js';
 export { describeTraceStatsConformance } from './suites/trace-stats.js';
 export { describeSpanWeightConformance } from './suites/span-weight.js';
+export { describeMultiProjectConformance } from './suites/multi-project.js';
 export { describeSpanTotalsConformance } from './suites/span-totals.js';
 export { describeSessionsConformance } from './suites/sessions.js';
 export { describeMetadataPathConformance, METADATA_PATH_CASES } from './suites/metadata-paths.js';

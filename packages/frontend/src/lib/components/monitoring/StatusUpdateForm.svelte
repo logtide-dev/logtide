@@ -21,6 +21,8 @@
     open: boolean;
     orgId: string;
     projectId: string;
+    /** Projects the update can be created in. With several, the form asks for one. */
+    projectChoices?: { id: string; name: string }[];
     monitors: Monitor[];
     prefill?: StatusUpdatePrefill | null;
     subscriptionsAvailable?: boolean;
@@ -30,12 +32,24 @@
   let {
     open = $bindable(false),
     orgId,
-    projectId,
-    monitors,
+    projectId = $bindable(),
+    projectChoices = [],
+    monitors: allMonitors,
     prefill = null,
     subscriptionsAvailable = false,
     onSaved,
   }: Props = $props();
+
+  // Components belong to one project: with a choice of projects only the chosen one's are offered.
+  const monitors = $derived(
+    projectChoices.length > 1 ? allMonitors.filter((m) => m.projectId === projectId) : allMonitors
+  );
+  $effect(() => {
+    const known = new Set(monitors.map((m) => m.id));
+    untrack(() => {
+      if (monitorIds.some((m) => !known.has(m)) && !pendingMonitorIds) monitorIds = monitorIds.filter((m) => known.has(m));
+    });
+  });
 
   const uid = $props.id();
   const id = (name: string) => `${uid}-${name}`;
@@ -52,6 +66,10 @@
   // Prefilled component ids wait here until the monitors list has loaded, so a direct load of
   // the publish link does not drop them while the shell is still fetching monitors.
   let pendingMonitorIds: string[] | null = null;
+  // Every component the prefill asked for, and how many are not in the chosen project (they stay
+  // out until a project that owns them is chosen).
+  let prefillIds: string[] = [];
+  let prefillLeftOut = $state(0);
 
   // Fill the form every time the dialog opens, from the prefill when there is one.
   $effect(() => {
@@ -65,6 +83,8 @@
       message = pre?.message ?? '';
       monitorIds = [];
       pendingMonitorIds = pre?.monitorIds?.length ? [...pre.monitorIds] : null;
+      prefillIds = pre?.monitorIds ? [...pre.monitorIds] : [];
+      prefillLeftOut = 0;
       sourceIncidentId = pre?.sourceIncidentId ?? null;
     });
   });
@@ -78,6 +98,26 @@
     pendingMonitorIds = null;
     untrack(() => {
       monitorIds = wanted.filter((m) => known.has(m));
+      prefillLeftOut = wanted.length - monitorIds.length;
+    });
+  });
+
+  // A project chosen after the prefill was applied (by the user, or by the panel once it knows which
+  // project owns the prefilled components) brings in the prefilled components that belong to it.
+  let appliedProject = '';
+  $effect(() => {
+    const next = projectId;
+    if (!open) {
+      appliedProject = '';
+      return;
+    }
+    untrack(() => {
+      const previous = appliedProject;
+      appliedProject = next;
+      if (previous === '' || previous === next) return;
+      if (prefillIds.length === 0 || pendingMonitorIds) return;
+      monitorIds = allMonitors.filter((m) => m.projectId === next && prefillIds.includes(m.id)).map((m) => m.id);
+      prefillLeftOut = prefillIds.length - monitorIds.length;
     });
   });
 
@@ -121,6 +161,24 @@
       </Dialog.Description>
     </Dialog.Header>
     <form onsubmit={submit} class="grid grid-cols-1 gap-3 sm:grid-cols-2" novalidate>
+      {#if projectChoices.length > 1}
+        <div class="space-y-1.5 sm:col-span-2">
+          <Label for={id('project')}>Project</Label>
+          <SelectField
+            id={id('project')}
+            class="w-full"
+            value={projectId}
+            options={projectChoices.map((p) => ({ value: p.id, label: p.name }))}
+            onValueChange={(v) => (projectId = v)}
+          />
+          {#if prefillLeftOut > 0}
+            <p class="text-xs text-muted-foreground" data-testid="prefill-left-out">
+              {prefillLeftOut.toLocaleString('en-US')} linked {prefillLeftOut === 1 ? 'component belongs' : 'components belong'} to other projects.
+              Choose the project that owns them to include them.
+            </p>
+          {/if}
+        </div>
+      {/if}
       <div class="space-y-1.5 sm:col-span-2">
         <Label for={id('title')}>Title</Label>
         <Input

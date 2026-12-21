@@ -1,6 +1,7 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 
 export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
 export type MonitorStatus = 'up' | 'down' | 'unknown';
@@ -55,6 +56,8 @@ export interface Monitor {
   displayName: string | null;
   groupName: string | null;
   displayOrder: number;
+  /** false keeps the monitor off the public status page (it is still checked). */
+  showOnStatusPage?: boolean;
   checkConfig: CheckConfig | null;
   createdAt: string;
   updatedAt: string;
@@ -193,10 +196,12 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 
 export async function listMonitors(
   organizationId: string,
-  projectId?: string
+  projectId?: string | string[]
 ): Promise<{ monitors: Monitor[] }> {
   const params = new URLSearchParams({ organizationId });
-  if (projectId) params.append('projectId', projectId);
+  // One id or a comma list; none means every project of the organization.
+  const ids = projectId === undefined ? '' : projectIdsParam(projectId);
+  if (ids) params.append('projectId', ids);
   return request(`/api/v1/monitors?${params}`);
 }
 

@@ -6,6 +6,8 @@
   import { missingParentIds } from '$lib/utils/trace-analysis';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import type { AutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import IconTip from '$lib/components/app/IconTip.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
@@ -38,9 +40,12 @@
     onCreateAlert?: (seed: CreateAlertSeed) => void;
     /** The AI conversation this trace is a turn of. */
     conversationId?: string | null;
+    /** The page's refresh control; the peek sheet leaves it out. */
+    refresh?: AutoRefresh;
+    refreshBusy?: boolean;
   }
 
-  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false, onCreateAlert, conversationId = null }: Props = $props();
+  let { state: view, trace, projectId, listHref, shareLink, logsHref, ranks, embedded = false, onCreateAlert, conversationId = null, refresh, refreshBusy = false }: Props = $props();
 
   let compareOpen = $state(false);
 
@@ -135,6 +140,9 @@
       data-testid="status-pill"
     >{failed ? 'ERROR' : 'OK'}</span>
     <div class="ml-auto flex gap-1.5 max-md:w-full max-md:flex-col">
+      {#if refresh}
+        <RefreshControl {refresh} busy={refreshBusy} class="max-md:[&_button]:h-11" />
+      {/if}
       <Button variant="outline" size="sm" class="max-md:h-11" href={logsHref}>
         <FileText class="size-4" aria-hidden="true" />
         View logs

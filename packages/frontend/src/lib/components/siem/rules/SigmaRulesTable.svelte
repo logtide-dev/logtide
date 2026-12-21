@@ -24,6 +24,8 @@
     packNames?: Record<string, string>;
     onEditDestinations?: (rule: SigmaRuleListItem) => void;
     onDelete?: (rule: SigmaRuleListItem) => void | Promise<void>;
+    /** Owners and admins change rules; members only read them. */
+    canManage?: boolean;
   }
 
   let {
@@ -36,6 +38,7 @@
     packNames = {},
     onEditDestinations,
     onDelete,
+    canManage = true,
   }: Props = $props();
 
   let deleteOpen = $state(false);
@@ -79,7 +82,7 @@
     </div>
     <Switch
       checked={rule.enabled}
-      disabled={togglingId === rule.id}
+      disabled={togglingId === rule.id || !canManage}
       aria-label="Enable {rule.title}"
       onCheckedChange={(v) => onToggle(rule, v)}
     />
@@ -148,7 +151,7 @@
 {#snippet enabledCell(rule: SigmaRuleListItem)}
   <Switch
     checked={rule.enabled}
-    disabled={togglingId === rule.id}
+    disabled={togglingId === rule.id || !canManage}
     aria-label="Enable {rule.title}"
     onCheckedChange={(v) => onToggle(rule, v)}
   />
@@ -203,7 +206,7 @@
   rows={rules}
   rowKey={(r: SigmaRuleListItem) => r.id}
   {loading}
-  selectable
+  selectable={canManage}
   bind:selected
   bind:sort
   mobileRow={snip(mobileRow)}

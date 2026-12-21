@@ -27,6 +27,8 @@
   import Gauge from "@lucide/svelte/icons/gauge";
   import { Alert, AlertDescription } from "$lib/components/ui/alert";
   import { layoutStore } from "$lib/stores/layout";
+  import RefreshControl from "$lib/components/app/RefreshControl.svelte";
+  import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
   import { getCapabilityUsage } from "$lib/api/usage";
   import { isAtLimit, projectLimitMessage, usageOfLimit } from "$lib/utils/limits";
 
@@ -138,11 +140,14 @@
     loadProjects(currentOrgId);
   });
 
-  async function loadProjects(orgId: string) {
+  // A background reload (the auto-refresh tick) keeps the table on screen and stays quiet on errors.
+  async function loadProjects(orgId: string, background = false) {
     if (loading) return;
 
-    loading = true;
-    error = "";
+    if (!background) {
+      loading = true;
+      error = "";
+    }
 
     // Last event, health and stats never block the table; cells degrade without them.
     void orgProjectsStore.load(orgId);
@@ -163,12 +168,23 @@
       allProjects = response.projects;
       lastLoadedOrgId = orgId;
     } catch (e) {
-      error = e instanceof Error ? e.message : "Failed to load projects";
-      toastStore.error(error);
+      if (!background) {
+        error = e instanceof Error ? e.message : "Failed to load projects";
+        toastStore.error(error);
+      }
     } finally {
-      loading = false;
+      if (!background) loading = false;
     }
   }
+
+  const autoRefresh = createAutoRefresh({
+    key: "projects",
+    onRefresh: async (reason) => {
+      const org = $currentOrganization;
+      if (org) await loadProjects(org.id, reason === "auto");
+    },
+    disabled: () => !$currentOrganization,
+  });
 
   let storesFresh = $derived($orgProjectsStore.orgId === $currentOrganization?.id);
   let lastEventAt = $derived(storesFresh ? $orgProjectsStore.lastEventAt : {});
@@ -242,6 +258,7 @@
       : undefined}
   >
     {#snippet actions()}
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
       <Button {@attach shortcutKey(PAGE_KEYS.create, 'New project')}
         onclick={() => (showCreateProjectDialog = true)}
         disabled={atProjectLimit}
@@ -387,21 +404,23 @@
                       >
                         View project
                       </a>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={restoringProjectId === project.id || atProjectLimit}
-                        title={atProjectLimit ? projectLimitNotice : undefined}
-                        onclick={() => restoreProject(project.id)}
-                        class="gap-1"
-                      >
-                        {#if restoringProjectId === project.id}
-                          <Spinner size="sm" />
-                        {:else}
-                          <RotateCcw class="w-4 h-4" />
-                        {/if}
-                        Restore
-                      </Button>
+                      {#if canManageOrg}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={restoringProjectId === project.id || atProjectLimit}
+                          title={atProjectLimit ? projectLimitNotice : undefined}
+                          onclick={() => restoreProject(project.id)}
+                          class="gap-1"
+                        >
+                          {#if restoringProjectId === project.id}
+                            <Spinner size="sm" />
+                          {:else}
+                            <RotateCcw class="w-4 h-4" />
+                          {/if}
+                          Restore
+                        </Button>
+                      {/if}
                     </div>
                   </div>
                 </CardContent>

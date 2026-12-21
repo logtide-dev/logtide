@@ -3,6 +3,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { encodeSessionCursor } from '@logtide/reservoir';
 import { resolveMetadataPath } from '@logtide/shared';
 import { parseUserAgent } from './user-agent.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
 
 /** Largest page the reservoir engines return for listSessions. */
 const ENGINE_PAGE_SIZE = 200;
@@ -14,6 +15,8 @@ const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SessionSummary {
+  /** The project the session belongs to (sessions are grouped by project and session id). */
+  projectId: string;
   sessionId: string;
   service: string;
   firstEvent: string;
@@ -29,7 +32,8 @@ export interface SessionSummary {
 }
 
 export interface SessionListParams {
-  projectId: string;
+  /** One project, or several (already authorized by the caller). */
+  projectId: string | string[];
   from: Date;
   to: Date;
   hasErrors?: boolean;
@@ -72,23 +76,11 @@ function firstString(metadata: Record<string, unknown> | undefined, keys: string
   return undefined;
 }
 
-async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 class SessionsService {
   /**
-   * List sessions for a project through the reservoir (all engines).
-   * Cursor pagination only: no total.
+   * List sessions of one or more projects through the reservoir (all
+   * engines), grouped by project and session id. Cursor pagination only: no
+   * total; a cursor from before the grouping by project is a RangeError.
    */
   async listSessions(params: SessionListParams): Promise<{
     sessions: SessionSummary[];
@@ -133,7 +125,7 @@ class SessionsService {
       if (reachedLimit) {
         if (moreAfterLimit) {
           const last = rows[rows.length - 1];
-          nextCursor = encodeSessionCursor(last.lastEvent, last.sessionId);
+          nextCursor = encodeSessionCursor(last.lastEvent, last.sessionId, last.projectId);
         }
       } else {
         // Page budget exhausted (or the engine ended): resume where the scan stopped.
@@ -144,7 +136,7 @@ class SessionsService {
     const entries = await mapWithConcurrency(rows, ENTRY_LOOKUP_CONCURRENCY, async (row) => {
       try {
         const first = await reservoir.query({
-          projectId,
+          projectId: row.projectId,
           sessionId: row.sessionId,
           limit: 1,
           offset: 0,
@@ -163,6 +155,7 @@ class SessionsService {
       const firstEvent = new Date(row.firstEvent);
       const lastEvent = new Date(row.lastEvent);
       const summary: SessionSummary = {
+        projectId: row.projectId,
         sessionId: row.sessionId,
         service: row.service,
         firstEvent: firstEvent.toISOString(),

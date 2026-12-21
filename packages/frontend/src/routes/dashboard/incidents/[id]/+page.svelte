@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type {
@@ -66,6 +68,10 @@
 	} | null>(null);
 
 	const orgId = $derived($currentOrganization?.id ?? null);
+	// Rule exceptions are rule configuration: owners and admins only.
+	const canEditRules = $derived(
+		$currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+	);
 	const incidentId = $derived(page.params.id ?? null);
 	// Derived so the realtime effect only reruns when the id itself changes.
 	const loadedId = $derived(incident?.id ?? null);
@@ -135,6 +141,13 @@
 			if (seq === loadSeq && !opts.silent) loading = false;
 		}
 	}
+
+	// The stream keeps the page live; the control adds a manual reload and an optional interval (off).
+	const autoRefresh = createAutoRefresh({
+		key: 'incident-detail',
+		onRefresh: () => loadIncident({ silent: true }),
+		disabled: () => !incident,
+	});
 
 	// Load when the organization or the route id changes.
 	$effect(() => {
@@ -220,7 +233,7 @@
 	async function falsePositive() {
 		const ok = await apply({ status: 'false_positive' }, 'Marked as false positive');
 		const d = detections[0];
-		if (ok && d) {
+		if (ok && d && canEditRules) {
 			// Snapshot, so a silent reload cannot reset the dialog while it is open.
 			exceptionTarget = { ruleId: d.sigmaRuleId, ruleTitle: d.ruleTitle, prefill: exceptionPrefillFromDetection(d) };
 			exceptionOpen = true;
@@ -309,6 +322,7 @@
 				<IncidentSourceBadge source={incident!.source} />
 			{/snippet}
 			{#snippet actions()}
+				<RefreshControl refresh={autoRefresh} note="This page updates live" />
 				<IncidentDetailActions
 					incident={incident!}
 					{busy}

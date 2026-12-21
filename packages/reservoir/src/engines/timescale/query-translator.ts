@@ -349,12 +349,17 @@ export class TimescaleQueryTranslator extends QueryTranslator {
    * precision of the cursor, so a page never skips a row whose last event
    * differs from the cursor only below the millisecond. Fetches `limit + 1`
    * groups so the caller knows whether another page exists.
+   *
+   * With a list of projects the rows are grouped by (project, session id),
+   * carry `project_id`, and ties on the session id break by project id in
+   * byte order; one project reads exactly as before.
    */
   translateListSessions(
     params: Pick<ListSessionsParams, 'projectId' | 'from' | 'to' | 'service'>,
     limit: number,
-    cursor: { lastEvent: Date; sessionId: string } | null,
+    cursor: { lastEvent: Date; sessionId: string; projectId: string } | null,
   ): NativeQuery {
+    const multi = Array.isArray(params.projectId);
     const { conditions, values } = this.sessionConditions(params);
     let idx = values.length + 1;
     if (params.service !== undefined) {
@@ -362,20 +367,27 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       values.push(params.service);
     }
     const lastMs = "date_trunc('milliseconds', MAX(time))";
+    const projectKey = 'project_id::text COLLATE "C"';
     let having = '';
-    if (cursor) {
+    if (cursor && multi) {
+      having =
+        ` HAVING ${lastMs} < $${idx} OR (${lastMs} = $${idx} AND (session_id COLLATE "C" > $${idx + 1}` +
+        ` OR (session_id = $${idx + 1} AND ${projectKey} > $${idx + 2})))`;
+      values.push(cursor.lastEvent, cursor.sessionId, cursor.projectId);
+      idx += 3;
+    } else if (cursor) {
       having = ` HAVING ${lastMs} < $${idx} OR (${lastMs} = $${idx} AND session_id COLLATE "C" > $${idx + 1})`;
       values.push(cursor.lastEvent, cursor.sessionId);
       idx += 2;
     }
     values.push(limit + 1);
     const query =
-      `SELECT session_id, MIN(service COLLATE "C") AS service, ` +
+      `SELECT ${multi ? 'project_id::text AS project_id, ' : ''}session_id, MIN(service COLLATE "C") AS service, ` +
       `date_trunc('milliseconds', MIN(time)) AS first_event, ${lastMs} AS last_event, ` +
       `COUNT(*)::bigint AS event_count, ` +
       `(COUNT(*) FILTER (WHERE level IN ('error', 'critical')))::bigint AS error_count ` +
-      `FROM ${this.table} WHERE ${conditions.join(' AND ')} GROUP BY session_id${having} ` +
-      `ORDER BY ${lastMs} DESC, session_id COLLATE "C" ASC LIMIT $${idx}`;
+      `FROM ${this.table} WHERE ${conditions.join(' AND ')} GROUP BY ${multi ? 'project_id, ' : ''}session_id${having} ` +
+      `ORDER BY ${lastMs} DESC, session_id COLLATE "C" ASC${multi ? `, ${projectKey} ASC` : ''} LIMIT $${idx}`;
     return { query, parameters: values };
   }
 
@@ -385,9 +397,10 @@ export class TimescaleQueryTranslator extends QueryTranslator {
     return { query: `SELECT 1 FROM ${this.table} WHERE ${conditions.join(' AND ')} LIMIT 1`, parameters: values };
   }
 
-  private sessionConditions(params: { projectId: string; from: Date; to: Date }): { conditions: string[]; values: unknown[] } {
+  private sessionConditions(params: { projectId: string | string[]; from: Date; to: Date }): { conditions: string[]; values: unknown[] } {
+    const project = Array.isArray(params.projectId) ? 'project_id = ANY($1)' : 'project_id = $1';
     return {
-      conditions: ['project_id = $1', 'time >= $2', 'time <= $3', 'session_id IS NOT NULL', "session_id <> ''"],
+      conditions: [project, 'time >= $2', 'time <= $3', 'session_id IS NOT NULL', "session_id <> ''"],
       values: [params.projectId, params.from, params.to],
     };
   }

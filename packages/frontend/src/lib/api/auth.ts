@@ -296,15 +296,18 @@ export class AuthAPI {
     }
   }
 
-  /** Ask for a new verification email for the signed-in user. Always succeeds unless the request fails. */
-  async resendVerification(sessionToken: string | null): Promise<void> {
+  /**
+   * Ask for a new verification email: for the signed-in user, or (signed out)
+   * for the given address. Always succeeds unless the request fails.
+   */
+  async resendVerification(sessionToken: string | null, email?: string): Promise<void> {
     const response = await fetch(`${getApiBaseUrl()}/auth/resend-verification`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       },
-      body: JSON.stringify({}),
+      body: JSON.stringify(!sessionToken && email ? { email } : {}),
     });
 
     if (!response.ok) {

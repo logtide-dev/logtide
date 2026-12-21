@@ -177,6 +177,7 @@ import {
   spanTokenProbe,
   buildTraceFilter,
   entrySpanMatch,
+  projectMatch,
   isTraceSpanMatchActive,
   latencyHistogramPipeline,
   operationQuanta,
@@ -963,7 +964,7 @@ export class MongoDBEngine extends StorageEngine {
     const rows = await this.logsCol()
       .aggregate(listSessionsPipeline(normalized, normalized.limit, cursor), { ...ctxOpts(), allowDiskUse: true })
       .toArray();
-    return assembleSessions(rows, normalized.limit);
+    return assembleSessions(rows, normalized.limit, normalized.projectId);
   }
 
   async hasSessions(params: HasSessionsParams): Promise<boolean> {
@@ -1399,21 +1400,23 @@ export class MongoDBEngine extends StorageEngine {
 
   /** The page and the group count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
-    const { list, total } = spanConversationsPipeline(normalizeSpanConversationsParams(params));
+    const scope = normalizeSpanConversationsParams(params);
+    const { list, total } = spanConversationsPipeline(scope);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
-    return { conversations: rows.map(toSpanConversation), total: toNumber(count?.n ?? 0) };
+    return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
-    const { turns, total } = spanConversationTurnsPipeline(normalizeSpanConversationTurnsParams(params));
+    const scope = normalizeSpanConversationTurnsParams(params);
+    const { turns, total } = spanConversationTurnsPipeline(scope);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [doc]] = await Promise.all([run(turns), run(total)]);
     const summary = toSpanConversationSummary(doc);
-    return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
+    return { turns: rows.map((r) => toSpanConversationTurn(r, scope.projectId)), total: summary?.turns ?? 0, summary };
   }
 
   /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */
@@ -1494,9 +1497,9 @@ export class MongoDBEngine extends StorageEngine {
     return mergeTraceSummaries(docs.map(mapDocToTraceRecord));
   }
 
-  async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
     const col = this.tracesCol();
-    const filter: Document = { project_id: projectId };
+    const filter: Document = { project_id: projectMatch(projectId) };
     if (from || to) {
       const timeFilter: Document = {};
       if (from) timeFilter.$gte = from;
@@ -1508,7 +1511,7 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
@@ -1518,8 +1521,10 @@ export class MongoDBEngine extends StorageEngine {
     // trace, and a trace at a time keeps neither the spans of the range nor a
     // list of their parents in memory. Parents are read from PARENT_MARGIN_MS
     // around the range: a call from a parent that started earlier is not drawn.
+    // With several projects a trace groups its spans of every project of the
+    // list, so a parent in one project calls a child in another.
     const around = parentRange(from, to);
-    const match: Document = { project_id: projectId };
+    const match: Document = { project_id: projectMatch(projectId) };
     if (around.from || around.to) {
       match.time = { ...(around.from ? { $gte: around.from } : {}), ...(around.to ? { $lte: around.to } : {}) };
     }
@@ -1560,11 +1565,11 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
-    const match: Document = { project_id: projectId };
+    const match: Document = { project_id: projectMatch(projectId) };
     if (from || to) {
       const timeFilter: Document = {};
       if (from) timeFilter.$gte = from;
@@ -1693,7 +1698,7 @@ export class MongoDBEngine extends StorageEngine {
   }
 
   /** Whether the scope (project, service, range) has a span of an entry kind. */
-  private async hasEntryKinds(src: SpanSource, scope: { projectId: string; service?: string; from: Date; to: Date }): Promise<boolean> {
+  private async hasEntryKinds(src: SpanSource, scope: { projectId: string | string[]; service?: string; from: Date; to: Date }): Promise<boolean> {
     const match = entrySpanMatch(scope, 'kinds', DEFAULT_OPERATION_KINDS);
     const rows = await this.runSpans(src, [...src.any(match), { $project: { _id: 0, kind: 1 } }]);
     return rows.length > 0;

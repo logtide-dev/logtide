@@ -1,4 +1,5 @@
 import { request } from './monitoring';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 
 // ---------------------------------------------------------------------------
 // Status page config, components and subscribers (admin)
@@ -22,6 +23,7 @@ export interface StatusPageComponentInput {
   displayName: string | null;
   groupName: string | null;
   order: number;
+  showOnStatusPage?: boolean;
 }
 
 export interface StatusSubscriber {
@@ -31,8 +33,12 @@ export interface StatusSubscriber {
   createdAt: string;
 }
 
-function scopeParams(organizationId: string, projectId: string, extra: Record<string, string> = {}) {
-  return new URLSearchParams({ organizationId, projectId, ...extra });
+/** No projectId (or an empty list) leaves the param out: the lists then cover every project of the organization. */
+function scopeParams(organizationId: string, projectId?: string | string[], extra: Record<string, string> = {}) {
+  const params = new URLSearchParams({ organizationId, ...extra });
+  const ids = projectId === undefined ? '' : projectIdsParam(projectId);
+  if (ids) params.set('projectId', ids);
+  return params;
 }
 
 export async function getStatusPageConfig(
@@ -113,7 +119,7 @@ export interface CreateStatusUpdateInput {
 
 export async function listStatusUpdates(
   organizationId: string,
-  projectId: string,
+  projectId?: string | string[],
   sourceIncidentId?: string
 ): Promise<{ incidents: StatusUpdateItem[] }> {
   const extra: Record<string, string> = {};
@@ -193,7 +199,7 @@ export interface CreateMaintenanceInput {
 
 export async function listMaintenances(
   organizationId: string,
-  projectId: string
+  projectId?: string | string[]
 ): Promise<{ maintenances: MaintenanceItem[] }> {
   return request(`/api/v1/maintenances?${scopeParams(organizationId, projectId)}`);
 }
@@ -259,7 +265,7 @@ export interface PublicStatusPage {
   showMonitorTypes: boolean;
   subscriptionsEnabled: boolean;
   historyDays: number;
-  overallStatus: 'operational' | 'degraded' | 'outage';
+  overallStatus: 'operational' | 'degraded' | 'outage' | 'incident' | 'maintenance' | 'unknown';
   monitors: PublicMonitorStatus[];
   activeIncidents: PublicStatusIncident[];
   recentIncidents: PublicStatusIncident[];

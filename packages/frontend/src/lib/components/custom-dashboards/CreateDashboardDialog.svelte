@@ -7,7 +7,7 @@
 
   interface Props {
     open: boolean;
-    onCreate: (input: { name: string; description?: string; isPersonal: boolean }) => void;
+    onCreate: (input: { name: string; description?: string; isPersonal: boolean }) => void | Promise<void>;
     onOpenChange: (open: boolean) => void;
   }
 
@@ -16,22 +16,34 @@
   let name = $state('');
   let description = $state('');
   let isPersonal = $state(false);
+  let submitting = $state(false);
+  let errorMessage = $state<string | null>(null);
 
   function reset() {
+    errorMessage = null;
     name = '';
     description = '';
     isPersonal = false;
   }
 
-  function handleCreate() {
-    if (name.trim().length === 0) return;
-    onCreate({
-      name: name.trim(),
-      description: description.trim() || undefined,
-      isPersonal,
-    });
-    reset();
-    onOpenChange(false);
+  async function handleCreate() {
+    if (name.trim().length === 0 || submitting) return;
+    submitting = true;
+    errorMessage = null;
+    try {
+      await onCreate({
+        name: name.trim(),
+        description: description.trim() || undefined,
+        isPersonal,
+      });
+      reset();
+      onOpenChange(false);
+    } catch (e) {
+      // Keep the dialog open with what the user typed, so they can fix it or retry.
+      errorMessage = e instanceof Error && e.message ? e.message : 'Failed to create dashboard';
+    } finally {
+      submitting = false;
+    }
   }
 </script>
 
@@ -79,11 +91,14 @@
         />
         <span>Personal - only visible to me</span>
       </label>
+      {#if errorMessage}
+        <p role="alert" class="text-sm text-destructive-text">{errorMessage}</p>
+      {/if}
     </div>
 
     <Dialog.Footer>
       <Button variant="ghost" onclick={() => onOpenChange(false)}>Cancel</Button>
-      <Button disabled={name.trim().length === 0} onclick={handleCreate}>Create dashboard</Button>
+      <Button disabled={name.trim().length === 0 || submitting} onclick={handleCreate}>Create dashboard</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

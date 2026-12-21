@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [1.9.3] - 2026-12-21
+
+### Added
+
+- **Several projects at once on every page**: Traces (list, Operations, service map, Analyze, live tail), AI conversations, Sessions, Web Vitals and Uptime now take the same multi-project selection as Logs and Metrics; no selection means every project. Services with the same name in different projects are shown as one, and the service map draws calls between the selected projects. A conversation is one across projects, with the project of each turn; sessions show their project. Uptime lists monitors, status updates and maintenance windows of all the selected projects; a new one is created in one project, and the status page settings stay per project. The API routes behind these pages accept a comma-separated `projectId` list (up to 500); a single id works as before.
+- **One refresh control on every page**: every page that shows data has the same split button next to the project and time pickers. Clicking it (or pressing R) refreshes, and its menu turns on automatic refresh every 10 seconds to 15 minutes, shows the time of the last refresh, and remembers the choice per page in the browser. Pages that refreshed on their own (metrics, hardware, host pages, admin pages) keep their interval as the default and can now be turned off; automatic refresh pauses while the tab is hidden, during live tail and while editing a dashboard. Pages that had no refresh button (dashboards, service map, metric catalog, alerts, trace, session, error, incident and rule details) now have one.
+- **Host and service pages read the selected projects**: their Logs and Traces tabs follow the project selection instead of the projects that report metrics.
+
+### Changed
+
+- **Deleting your account is blocked while you own organizations with other members**: the security page lists the organizations you own with their members and links to the ownership transfer. Organizations with no other members are deleted with the account, as before. Accounts that sign in with single sign-on can now delete themselves by typing their email, within 15 minutes of signing in (otherwise the page asks to sign in again).
+- **Maintenance windows start and end on their own** whether or not they pause checks ("Pause monitor checks"), and a window for some components pauses only the monitors of those components instead of the whole project. When the last of those monitors is deleted, the window stops pausing checks instead of pausing the whole project.
+- **A monitor can be kept off the public status page** ("Show on page" in the components editor, migration 103) while it keeps being checked.
+- **Pipelines on ClickHouse and MongoDB**: the pipelines pages now say pipelines are not applied yet on these engines, and the pipeline job is no longer queued there. The pages also say that fields are added shortly after a log is stored, so Sigma rules and alerts do not see them yet.
+- **Operations tab lists up to 200 operations** and says when the list is the top 200 by request count.
+
+### Fixed
+
+- **The status page said "All systems operational" over an open incident or a running maintenance**: the banner now shows the incident or the maintenance, says "No status information yet" with no components, counts a component as down only once its monitor reaches the failure threshold, and no longer shows a certificate in its warning window as down. Finished maintenances are no longer listed.
+- **A password-protected status page could be saved without a password**, locking everyone out. A password is now required (at least 8 characters), the page says whether one is set, and switching to Public asks first.
+- **Pausing a monitor that was down sent a "recovered" notification**: it now closes the incident without notifying, after a warning.
+- **Heartbeat monitors**: the page explains that the call needs a project API key in the `X-API-Key` header, with an example; an unknown or paused monitor answers 404 instead of 500 and a malformed id 400.
+- **An invited person who signed in with single sign-on ended up in a new organization** instead of the one that invited them.
+- **Importing a pipeline from YAML could lose the existing pipeline**: the steps are validated first and the swap happens in one transaction; the project chosen in the form is now used, and a project of another organization is refused.
+- **MITRE heatmap showed the first 10 techniques alphabetically**: it now shows the 10 most frequent.
+- **Resyncing Sigma rules through the API with automatic alert rules added a duplicate alert rule** at every new upstream commit and reset its recipients.
+- **Trace live tail stopped for good after a network drop**: it now reconnects with a new ticket and shows "Disconnected, retrying" meanwhile.
+- **Creating or importing a dashboard failed silently**: the error is shown in the dialog, which stays open.
+- **Unsaved dashboard edits and project name changes were lost without warning** when leaving the page.
+- **Menu and select options showed the arrow cursor** instead of the pointer.
+
+### Security
+
+- **Members can no longer change what admins configure**: deleting, renaming or restoring a project, API keys, receivers, alert rules (including snooze), Sigma rules and their exceptions, detection packs and monitors now need the owner or admin role, on the API and in MCP with a personal token. Members still read everything and work on incidents, error groups, saved searches and dashboards; the buttons they cannot use are hidden, and the roles table in Members says what each role can do.
+- **Monitor header values are hidden**: members see every HTTP header value of a monitor as `********`, admins see secret-looking ones (authorization, token, key, secret, password, cookie, session) masked too. Saving the form with a masked value keeps the stored one; changing the target URL (host or path) or the body check asks to type the secret again.
+- **Changing the account email needs the current password**, and changing the password signs out your other sessions. Accounts that sign in with single sign-on take their email from the identity provider.
+- **Email links opened by mail scanners**: unsubscribe and email verification links no longer act when the page opens; they wait for a click. An expired verification link offers to send a new one.
+- **Sigma rule changes went through after a refusal**: bulk actions, rule exceptions, rule validation and preview answered 403 to a user who was not a member of the organization but still carried out the request. They now stop at the refusal. A user had to be signed in and know the organization and rule ids.
+
+
 ## [1.9.2] - 2026-12-20
 
 ### Added
