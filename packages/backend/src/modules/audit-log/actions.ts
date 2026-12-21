@@ -74,6 +74,10 @@ export const AUDIT_ACTIONS = {
   'aiprice.removed': 'config_change',
   // error groups
   'errorgroup.updated': 'config_change',
+  'errorgroup.issue_created': 'config_change',
+  'errorgroup.issue_failed': 'config_change',
+  'errorgroup.issue_linked': 'config_change',
+  'errorgroup.issue_unlinked': 'config_change',
   // detection packs
   'detectionpack.enabled': 'config_change',
   // custom dashboards
@@ -89,6 +93,13 @@ export const AUDIT_ACTIONS = {
   'channel.created': 'config_change',
   'channel.updated': 'config_change',
   'channel.deleted': 'config_change',
+  // issue trackers
+  'integration.created': 'config_change',
+  'integration.updated': 'config_change',
+  'integration.deleted': 'config_change',
+  'integration.reconnect_required': 'config_change',
+  'integration.destination_set': 'config_change',
+  'integration.destination_removed': 'config_change',
   // uptime monitors (REST routes and MCP write tools) and scheduled maintenances
   'monitor.created': 'config_change',
   'monitor.updated': 'config_change',

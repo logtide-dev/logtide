@@ -19,6 +19,7 @@ import { ExceptionService } from './service.js';
 import { db } from '../../database/index.js';
 import { authenticate, checkOrganizationMembership } from './route-helpers.js';
 import { triageRoutes } from './triage-routes.js';
+import { errorIssueRoutes } from '../integrations/issue-routes.js';
 import { assertCapabilityForOrg } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 
@@ -864,4 +865,5 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
   // Triage routes (PATCH, bulk, trends, events, by-trace) live in their own
   // encapsulated plugin; it inherits the auth hook added above.
   await fastify.register(triageRoutes);
+  await fastify.register(errorIssueRoutes);
 }
