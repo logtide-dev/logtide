@@ -154,3 +154,18 @@ describe('security overview page', () => {
     expect(await screen.findByText('Brute force login')).toBeTruthy();
   });
 });
+
+describe('security overview refresh control', () => {
+  it('the button reloads stats and detections, and the menu says the page is live', async () => {
+    render(Page);
+    await screen.findByText('Brute force login');
+    api.getDashboardStats.mockClear();
+    api.getRecentDetections.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.getDashboardStats).toHaveBeenCalledTimes(1));
+    expect(api.getRecentDetections).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+  });
+});
