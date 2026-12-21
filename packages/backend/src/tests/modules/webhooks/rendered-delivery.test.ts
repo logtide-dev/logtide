@@ -199,6 +199,18 @@ describe('rendered deliveries', () => {
     expect(JSON.parse(requests[0].body)).toEqual({ token: TOKEN, text: '[redacted]' });
   });
 
+  it('retries when the channel cannot be read, without keeping the database error', async () => {
+    await enqueue();
+    vi.mocked(notificationChannelsService.getChannel).mockRejectedValueOnce(new Error('Connection terminated: host=db'));
+    await run();
+    const row = rows.get('delivery-1');
+    expect(row).toMatchObject({ status: 'failed', attempt_count: 1, last_error: 'Could not read the destination' });
+    expect(queueAdd).toHaveBeenCalledTimes(2);
+    expect(everythingStored()).not.toContain('host=db');
+    await run();
+    expect(row.status).toBe('delivered');
+  });
+
   it('gives the hooks nothing secret', async () => {
     const seen: unknown[] = [];
     vi.spyOn(hooks, 'hasHandlers').mockReturnValue(true);

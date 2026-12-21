@@ -67,9 +67,15 @@ export async function sendStoredMessage(
   render: { kind: MessagingKind; message: ChannelMessage },
   context: RenderContext
 ): Promise<DeliverOnceResult & { notSent?: boolean }> {
-  const channel = context.channelId
-    ? await notificationChannelsService.getChannel(context.channelId, context.organizationId)
-    : null;
+  let channel;
+  try {
+    channel = context.channelId
+      ? await notificationChannelsService.getChannel(context.channelId, context.organizationId)
+      : null;
+  } catch {
+    // A database error says nothing about the channel: try again later.
+    return { ...failed('Could not read the destination'), retryable: true };
+  }
   if (!channel || (channel.type as string) !== render.kind) {
     return { ...failed('The destination no longer exists'), notSent: true };
   }
