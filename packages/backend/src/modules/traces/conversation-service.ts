@@ -10,7 +10,7 @@ import {
 } from '@logtide/reservoir';
 import { reservoir } from '../../database/reservoir.js';
 import { tracesService, type SpanRecord } from './service.js';
-import { costOf, type Cost, type PriceLookup } from '../ai-prices/cost.js';
+import { costOf, sampledCost, type Cost, type PriceLookup } from '../ai-prices/cost.js';
 import { priceLookupFor } from '../ai-prices/service.js';
 
 /** Characters of the first user message a list row shows. */
@@ -201,7 +201,7 @@ async function pricedUsage(query: {
 }): Promise<PricedUsage | null> {
   try {
     if (query.conversationIds.length === 0) return null;
-    const prices = await priceLookupFor(Array.isArray(query.projectId) ? query.projectId : [query.projectId]);
+    const prices = await priceLookupFor(Array.isArray(query.projectId) ? query.projectId : [query.projectId], query);
     // Ids longer than the storage reads are not costed.
     const conversationIds = query.conversationIds.filter((id) => id.length <= 500);
     const rows = await reservoir.getSpanTokenUsage({ ...query, conversationIds, contextThresholds: prices.thresholds });
@@ -319,7 +319,7 @@ export class ConversationsService {
         preview: previews.get(c.id) ?? null,
         projectIds: c.projectIds,
         firstProjectId: c.firstProjectId,
-        cost: costFor(usage, (row) => row.conversationId === c.id),
+        cost: sampledCost(costFor(usage, (row) => row.conversationId === c.id), c.sampled),
       })),
       total: result.total,
     };
@@ -384,7 +384,7 @@ export class ConversationsService {
           firstAt: s.firstAt.toISOString(),
           lastAt: s.lastAt.toISOString(),
           sampled: s.sampled,
-          cost: costFor(usage, () => true),
+          cost: sampledCost(costFor(usage, () => true), s.sampled),
         }
       : { turns: 0, calls: 0, inputTokens: 0, outputTokens: 0, errors: 0, firstAt: null, lastAt: null, sampled: false, cost: null };
 
@@ -394,7 +394,7 @@ export class ConversationsService {
     const turns = await mapPool(page, TRACE_READ_CONCURRENCY, async (turn, i) => {
       // Each turn reads its own project's trace.
       const spans = await tracesService.getTraceSpans(turn.traceId, turn.projectId, { limit: TURN_TRACE_SPAN_CAP });
-      const cost = costFor(usage, (row) => row.projectId === turn.projectId && row.traceId === turn.traceId);
+      const cost = sampledCost(costFor(usage, (row) => row.projectId === turn.projectId && row.traceId === turn.traceId), turn.sampled);
       return describeTurn(query.id, spans, turn, firstIndex + query.offset + i, cost);
     });
     return { id: query.id, total: read.total, summary, traceIds: read.turns.map((t) => t.traceId), turns };

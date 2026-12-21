@@ -30,6 +30,7 @@ import { auditLogService } from './modules/audit-log/index.js';
 import { sigmaSyncService } from './modules/sigma/sync-service.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
 import { downloadPrices } from './modules/ai-prices/download.js';
+import { recordShippedPrices } from './modules/ai-prices/history.js';
 import { processDigestDispatch } from './queue/jobs/digest-dispatch.js';
 import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnabled } from './utils/internal-logger.js';
 import { hub } from '@logtide/core';
@@ -545,6 +546,10 @@ async function updateAiPrices() {
   });
 }
 
+// The prices of this release join the history, download or not.
+context
+  .runAsSystem('cron:ai-prices', () => recordShippedPrices())
+  .catch((error) => console.warn('[Worker] AI prices not recorded:', (error as Error).message));
 setInterval(updateAiPrices, 24 * 60 * 60 * 1000);
 setTimeout(updateAiPrices, 60000);
 

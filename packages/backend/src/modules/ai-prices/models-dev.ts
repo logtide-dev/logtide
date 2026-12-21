@@ -59,20 +59,25 @@ function tiersOf(cost: Record<string, unknown>, what: string): PriceTier[] | nul
   return tiers.sort((a, b) => a.minInput - b.minInput);
 }
 
-export function reduceModelsDev(data: unknown): ListedPrice[] {
-  const out: ListedPrice[] = [];
+export interface PriceList {
+  prices: ListedPrice[];
+  /** Listed with no price that can be applied. */
+  unpriced: Array<Pick<PriceRow, 'provider' | 'model'>>;
+}
+
+export function reduceModelsDev(data: unknown): PriceList {
+  const out: PriceList = { prices: [], unpriced: [] };
   for (const [provider, rawProvider] of Object.entries(object(data, 'The price list'))) {
     const models = object(object(rawProvider, provider).models, `${provider} models`);
     for (const [id, rawModel] of Object.entries(models)) {
       const what = `${provider}/${id.slice(0, MAX_NAME)}`;
       if (provider.length > MAX_NAME || id.length > MAX_NAME) throw new Error(`${what} has a name too long`);
       const { cost } = object(rawModel, what);
-      if (cost === undefined) continue;
-      const tiers = tiersOf(object(cost, what), what);
-      if (!tiers) continue;
+      const tiers = cost === undefined ? null : tiersOf(object(cost, what), what);
       // Vertex lists `name@default` for what its calls report as `name`.
       const model = id.endsWith('@default') && !(id.slice(0, -8) in models) ? id.slice(0, -8) : id;
-      out.push({ provider, model, tiers });
+      if (tiers) out.prices.push({ provider, model, tiers });
+      else out.unpriced.push({ provider, model });
     }
   }
   return out;

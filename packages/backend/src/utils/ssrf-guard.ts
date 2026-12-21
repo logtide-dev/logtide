@@ -138,6 +138,8 @@ export async function assertHttpTargetAllowed(rawUrl: string, allowPrivate: bool
 interface SafeFetchOptions {
   allowPrivate: boolean;
   maxRedirects?: number;
+  /** Refuses any hop, redirects included, that is not https. */
+  httpsOnly?: boolean;
 }
 
 /**
@@ -201,6 +203,9 @@ export async function safeFetch(
     }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new SsrfBlockedError('Only http and https targets are allowed');
+    }
+    if (options.httpsOnly && url.protocol !== 'https:') {
+      throw new SsrfBlockedError('Only https targets are allowed');
     }
     const addresses = await resolveAndValidateHost(url.hostname, options.allowPrivate);
 

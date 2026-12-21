@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { sql } from 'kysely';
 import { build } from '../../../server.js';
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
@@ -90,10 +91,10 @@ describe('AI call cost of conversations and spans', () => {
     const { conversations } = (await list()).body;
     const byId = new Map(conversations.map((c: any) => [c.id, c]));
     expect((byId.get('a') as any).cost).toEqual({
-      usd: 15.5, partial: true, missingModels: ['mystery'], unpricedTokens: false, missingUsage: false,
+      usd: 15.5, partial: true, missingModels: ['mystery'], unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false,
     });
     expect((byId.get('b') as any).cost).toEqual({
-      usd: null, partial: true, missingModels: ['mystery'], unpricedTokens: false, missingUsage: false,
+      usd: null, partial: true, missingModels: ['mystery'], unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false,
     });
     expect(read).toHaveBeenCalledTimes(1);
   });
@@ -105,6 +106,17 @@ describe('AI call cost of conversations and spans', () => {
     expect(body.summary.cost.usd).toBe(15.5);
     expect(body.turns.map((t: any) => [t.traceId, t.cost.usd, t.cost.partial])).toEqual([['t1', 1, false], ['t2', 14.5, true]]);
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the cost of a sampled conversation and of its sampled turns as partial', async () => {
+    await call(today, 's', 'ts1', 'big', 1000);
+    await call(today, 's', 'ts2', 'big', 1000);
+    await sql`UPDATE spans SET sample_weight = 5 WHERE trace_id = 'ts1' AND project_id = ${ctx.project.id}`.execute(db);
+    const [conversation] = (await list()).body.conversations;
+    expect(conversation.cost).toMatchObject({ partial: true, sampled: true });
+    const body = (await get('/api/v1/spans/conversations/turns', win({ id: 's' })).expect(200)).body;
+    expect(body.summary.cost).toMatchObject({ partial: true, sampled: true });
+    expect(body.turns.map((t: any) => [t.traceId, t.cost.partial, t.cost.sampled])).toEqual([['ts1', true, true], ['ts2', false, false]]);
   });
 
   it('keeps the numbers and shows no cost when the usage cannot be read', async () => {

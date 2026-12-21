@@ -31,7 +31,8 @@ const model = z.string().min(1).max(200);
 const validFrom = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .refine((v) => !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v), 'Not a date');
+  .refine((v) => !Number.isNaN(Date.parse(v)) && new Date(v).toISOString().startsWith(v), 'Not a date')
+  .refine((v) => Number(v.slice(0, 4)) >= 2000 && Number(v.slice(0, 4)) <= new Date().getUTCFullYear() + 5, 'The year is out of range');
 
 const putBody = z.object({
   organizationId,
@@ -68,7 +69,7 @@ export async function aiPricesRoutes(fastify: FastifyInstance) {
     if (!query.success) return reply.status(400).send({ error: 'organizationId is required' });
     if (await refused(query.data.organizationId, request.user.id, false, reply)) return reply;
     return reply.send({
-      models: await listModelPrices(query.data.organizationId),
+      ...(await listModelPrices(query.data.organizationId)),
       downloadEnabled: config.AI_PRICES_DOWNLOAD_ENABLED,
     });
   });

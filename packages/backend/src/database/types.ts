@@ -1431,6 +1431,9 @@ export interface AiPricesTable {
   model: string;
   valid_from: ColumnType<Date, string, string>;
   tiers: ColumnType<PriceTier[], string, string>;
+  source: Generated<'bundled' | 'downloaded'>;
+  missed: Generated<number>;
+  missed_on: ColumnType<Date | null, string | null | undefined, string | null>;
   created_at: Generated<Timestamp>;
 }
 
