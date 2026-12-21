@@ -1,0 +1,115 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+  goto: vi.fn(),
+  beforeNavigate: vi.fn(),
+  getProjects: vi.fn(),
+  list: vi.fn(),
+  create: vi.fn(),
+}));
+
+vi.mock('$app/navigation', () => ({ goto: h.goto, beforeNavigate: h.beforeNavigate }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
+vi.mock('$lib/api/log-pipeline', () => ({
+  logPipelineAPI: { list: h.list, create: h.create, preview: vi.fn(), previewRows: vi.fn(), importYaml: vi.fn() },
+}));
+
+import Page from './+page.svelte';
+import { authStore } from '$lib/stores/auth';
+import { organizationStore } from '$lib/stores/organization';
+import { openSelect } from '$lib/test-utils/select-field';
+
+const org = {
+  id: 'org-1',
+  name: 'Acme',
+  slug: 'acme',
+  ownerId: 'user-1',
+  role: 'owner',
+  createdAt: new Date('2026-01-01'),
+  updatedAt: new Date('2026-01-01'),
+};
+
+/** Runs the guard of the page on a navigation away; true when it was stopped to ask. */
+function leave(): boolean {
+  const guard = h.beforeNavigate.mock.calls.at(-1)![0] as (nav: unknown) => void;
+  const cancel = vi.fn();
+  guard({
+    cancel,
+    willUnload: false,
+    from: { url: { pathname: '/dashboard/settings/pipelines/new' } },
+    to: { url: new URL('http://localhost/dashboard/logs') },
+  });
+  return cancel.mock.calls.length > 0;
+}
+
+const nameInput = () => screen.getByLabelText('Name *');
+
+describe('new pipeline page', () => {
+  beforeEach(() => {
+    Object.values(h).forEach((m) => m.mockReset());
+    h.getProjects.mockResolvedValue({
+      projects: [
+        { id: 'p1', name: 'Checkout' },
+        { id: 'p2', name: 'Billing' },
+      ],
+    });
+    h.list.mockResolvedValue([{ id: 'x', projectId: 'p1', name: 'Old', steps: [], enabled: true }]);
+    h.create.mockResolvedValue({ id: 'new-1', projectId: null, name: 'n', steps: [], enabled: true });
+    authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+    organizationStore.clear();
+    organizationStore.setCurrentOrganization(org as never);
+  });
+
+  it('disables the projects that already have a pipeline, with a link to it', async () => {
+    render(Page);
+    const link = await screen.findByRole('link', { name: 'Checkout' });
+    expect(link).toHaveAttribute('href', '/dashboard/settings/pipelines/x');
+    await openSelect(screen.getByRole('combobox', { name: /applies to/i }));
+    expect(screen.getByRole('option', { name: 'Checkout' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('option', { name: 'Billing' })).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it('does not create a second organization-wide pipeline', async () => {
+    h.list.mockResolvedValue([{ id: 'o', projectId: null, name: 'Org', steps: [], enabled: true }]);
+    render(Page);
+    await screen.findByRole('link', { name: 'Organization-wide' });
+    await fireEvent.input(nameInput(), { target: { value: 'n' } });
+    expect(screen.getByRole('button', { name: 'Create pipeline' })).toBeDisabled();
+  });
+
+  it('asks before leaving with a draft, and not without one', async () => {
+    render(Page);
+    expect(leave()).toBe(false);
+    await fireEvent.input(nameInput(), { target: { value: 'n' } });
+    expect(leave()).toBe(true);
+    expect(await screen.findByText('Discard unsaved changes?')).toBeInTheDocument();
+  });
+
+  it('opens the new pipeline after creating it, without asking', async () => {
+    let stopped: boolean | undefined;
+    h.goto.mockImplementation(() => void (stopped = leave()));
+    render(Page);
+    await fireEvent.input(nameInput(), { target: { value: 'n' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create pipeline' }));
+    await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/dashboard/settings/pipelines/new-1'));
+    expect(stopped).toBe(false);
+  });
+
+  it('shows which step is wrong and stays', async () => {
+    h.create.mockRejectedValue(new Error('Step 2: pattern is required'));
+    render(Page);
+    await fireEvent.input(nameInput(), { target: { value: 'n' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create pipeline' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Step 2: pattern is required');
+    expect(h.goto).not.toHaveBeenCalled();
+  });
+
+  it('offers to try again when the project list cannot be loaded', async () => {
+    h.getProjects.mockRejectedValueOnce(new Error('nope'));
+    render(Page);
+    await screen.findByText('Could not load projects.');
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[0]);
+    await waitFor(() => expect(screen.queryByText('Could not load projects.')).toBeNull());
+  });
+});

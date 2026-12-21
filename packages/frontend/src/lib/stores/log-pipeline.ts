@@ -74,7 +74,8 @@ function createPipelineStore() {
       const pipeline = await logPipelineAPI.update(id, organizationId, input);
       update((s) => ({
         ...s,
-        pipelines: s.pipelines.map((p) => (p.id === id ? pipeline : p)),
+        // The answer has no counts of failures: keep the ones we have.
+        pipelines: s.pipelines.map((p) => (p.id === id ? { ...p, ...pipeline } : p)),
       }));
       return pipeline;
     },
@@ -99,7 +100,7 @@ function createPipelineStore() {
       });
       update((s) => ({
         ...s,
-        pipelines: s.pipelines.map((p) => (p.id === updated.id ? updated : p)),
+        pipelines: s.pipelines.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)),
       }));
       return updated;
     },
