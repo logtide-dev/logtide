@@ -101,7 +101,7 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   const onApplyRange = vi.fn();
   const onUsePreset = vi.fn();
   const onRefresh = vi.fn();
-  let projectId = 'p1';
+  let projectId: string | string[] = 'p1';
   let paused = false;
   let refreshKey = 0;
   const onPeek = vi.fn();
@@ -134,7 +134,7 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     onRefresh,
     onPeek,
     data,
-    setProject: async (id: string) => {
+    setProject: async (id: string | string[]) => {
       projectId = id;
       await view.rerender(props() as never);
     },
@@ -504,6 +504,19 @@ describe('AnalyzeTab final fix wave', () => {
     await waitFor(() => expect(calls().aggregate).toBe(2));
     expect(document.querySelector('[data-span-id="a"]')).toBeNull();
     expect(screen.queryByText('api')).toBeNull();
+  });
+
+  it('asks for the whole list of projects, and the same projects in another order are not a new scope', async () => {
+    const m = mount('&viz=table&spans=1&gb=service');
+    await m.setProject(['p1', 'p2']);
+    await waitFor(() => expect(calls().aggregate).toBe(2));
+    expect(api.aggregateSpans).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: ['p1', 'p2'] }));
+    expect(api.searchSpans).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: ['p1', 'p2'] }));
+    await waitFor(() => expect(document.querySelector('[data-span-id="a"]')).not.toBeNull());
+    await m.setProject(['p2', 'p1']);
+    await settle();
+    // The answer stays on screen: it was asked for the same set.
+    expect(document.querySelector('[data-span-id="a"]')).not.toBeNull();
   });
 
   it('M5: the series is drawn on the range it was answered for, not the new one', async () => {

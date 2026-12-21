@@ -177,7 +177,7 @@
   }
 
   const singleProject = $derived(projectIds.length === 1 ? projectIds[0] : null);
-  const openHref = $derived(sourceTracesHref({ attr, errorsOnly, projectId: projectIds[0] ?? null, from, to }));
+  const openHref = $derived(sourceTracesHref({ attr, errorsOnly, projectId: projectIds, from, to }));
 
   const totals = $derived(series?.totals ?? { requests: 0, errors: 0 });
   const errPct = $derived(errorRate(totals));

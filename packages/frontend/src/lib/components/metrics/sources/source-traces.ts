@@ -19,11 +19,11 @@ export function sourceTraceAttr(kind: MetricSourceKind, name: string, service: s
   return kind === 'host' && service ? `${own} resource.service.name:${quoteFieldValue(service)}` : own;
 }
 
-/** The Traces explorer with the same filter (it reads one project, the first of the source). */
+/** The Traces explorer with the same filter and the same projects (a list is written comma-joined, like the scope bar does). */
 export function sourceTracesHref(input: {
   attr: string;
   errorsOnly: boolean;
-  projectId: string | null;
+  projectId: string | string[] | null;
   from: string;
   to: string;
 }): string {
@@ -31,7 +31,8 @@ export function sourceTracesHref(input: {
     attr: input.attr,
     ...(input.errorsOnly ? { status: 'errors' as const } : {}),
   });
-  if (input.projectId) url.searchParams.set('project', input.projectId);
+  const projectIds = Array.isArray(input.projectId) ? input.projectId : input.projectId ? [input.projectId] : [];
+  if (projectIds.length > 0) url.searchParams.set('project', projectIds.join(','));
   url.searchParams.set('from', input.from);
   url.searchParams.set('to', input.to);
   return `${url.pathname}${url.search}`;

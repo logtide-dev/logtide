@@ -58,6 +58,7 @@
   import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
   import { spanAlertFromTraceList, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import { copyToClipboard } from '$lib/utils/clipboard';
+  import { resolveScopeIds, rowProject, scopeKey, scopeParam } from '$lib/utils/trace-scope';
   import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';
@@ -190,7 +191,18 @@
   });
 
   const filters = $derived(list.filters);
-  const projectId = $derived($scopeStore.projectIds[0] ?? null);
+  let projects = $state<{ id: string; name: string }[]>([]);
+  let projectsLoaded = $state(false);
+
+  // The projects the page reads: the scope bar's selection, or every project of the organization when none is
+  // picked. Empty until the projects have loaded.
+  const scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  const scopeSig = $derived(scopeKey(scopeIds));
+  const scopeReady = $derived(scopeIds.length > 0);
+  // What the API gets: the id itself for one project (the request is the same as before), the list for several.
+  const scopeProjects = $derived(scopeReady ? scopeParam(scopeIds) : null);
+  // The one project, when only one is in scope: the fallback for a row that carries no project of its own.
+  const projectId = $derived(scopeIds.length === 1 ? scopeIds[0] : null);
   // An alert watches exactly one project: with none or several in scope the Create alert actions are off.
   const alertProjectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : null);
   let alertOpen = $state(false);
@@ -226,9 +238,6 @@
   );
 
   // ─── Data ──────────────────────────────────────────────────────────────
-  let projects = $state<{ id: string; name: string }[]>([]);
-  let projectsLoaded = $state(false);
-
   let isLoading = $state(false);
   let hasLoadedOnce = $state(false);
   let listError = $state<string | null>(null);
@@ -312,23 +321,24 @@
   }
 
   // What each request depends on. A change to none of these must not fetch again.
-  const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
-  const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
-  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
-  const histogramSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
+  const listSignature = $derived(`${scopeSig}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
+  const facetsSignature = $derived(`${scopeSig}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
+  const volumeSignature = $derived(`${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
+  const histogramSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
   const statsSignature = $derived(histogramSignature);
-  const operationsSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}`);
-  const mapSignature = $derived(`${projectId}|${rangeKey}`);
+  const operationsSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}`);
+  const mapSignature = $derived(`${scopeSig}|${rangeKey}`);
 
   async function loadTraces() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const signature = untrack(() => listSignature);
     const isCurrent = listGuard.begin();
     if (!pid) {
       traces = [];
       totalTraces = 0;
       isLoading = false;
-      hasLoadedOnce = true;
+      // No project yet is not an empty list: the projects are still loading.
+      hasLoadedOnce = projectsLoaded;
       return;
     }
     if (!attrCheck.ok) {
@@ -365,7 +375,7 @@
   }
 
   async function loadFacets() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = facetsGuard.begin();
     if (!pid || !attrCheck.ok) {
       facets = null;
@@ -392,7 +402,7 @@
   }
 
   async function loadVolume() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = volumeGuard.begin();
     if (!pid || !attrCheck.ok) {
       volume = [];
@@ -416,7 +426,7 @@
   }
 
   async function loadStats() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = statsGuard.begin();
     if (!pid) {
       stats = null;
@@ -447,7 +457,7 @@
   const OPERATIONS_LIMIT = 200;
 
   async function loadOperations() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = operationsGuard.begin();
     if (!pid) {
       operations = [];
@@ -482,7 +492,7 @@
   }
 
   async function loadHistogram() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = histogramGuard.begin();
     if (!pid) {
       histogram = null;
@@ -513,7 +523,7 @@
   }
 
   async function loadMap() {
-    const pid = projectId;
+    const pid = scopeProjects;
     const isCurrent = mapGuard.begin();
     if (!pid) {
       mapData = null;
@@ -548,8 +558,10 @@
 
   // Colors: the project service list first, then services only the traces know.
   $effect(() => {
-    const pid = projectId;
-    if (pid) untrack(() => void serviceColors.ensure(pid));
+    const ids = scopeIds;
+    untrack(() => {
+      for (const id of ids) void serviceColors.ensure(id);
+    });
   });
 
   // Services in the order they were first seen. A live message adds at most its own service, so the
@@ -570,16 +582,16 @@
 
   // Another project starts its own order.
   $effect(() => {
-    void projectId;
+    void scopeSig;
     untrack(() => {
       knownSet.clear();
       knownServices = [];
     });
   });
 
-  const serviceOrder = $derived(
-    mergeServiceOrder(projectId ? ($serviceColors[projectId] ?? []) : [], knownServices),
-  );
+  // One sorted list for the whole scope, so a service keeps its colour whichever projects are in view.
+  const scopeServices = $derived([...new Set(scopeIds.flatMap((id) => $serviceColors[id] ?? []))].sort());
+  const serviceOrder = $derived(mergeServiceOrder(scopeServices, knownServices));
 
   let listWasLive = false;
   $effect(() => {
@@ -668,7 +680,7 @@
   // A changed project invalidates every filter; a changed scope restarts pagination.
   let lastScope: { project: string | null; range: string } | null = null;
   $effect(() => {
-    const now = { project: projectId, range: rangeKey };
+    const now = { project: scopeSig, range: rangeKey };
     const before = lastScope;
     lastScope = now;
     // The first project resolution (null to a project) is not a user switch.
@@ -711,7 +723,7 @@
     const candidates = [
       page.url.searchParams.get('project'),
       page.url.searchParams.get('projectId'),
-      projectId,
+      ...scopeIds,
       ...projects.map((p) => p.id),
     ].filter((v): v is string => !!v);
     untrack(async () => {
@@ -789,7 +801,7 @@
   const LIVE_RETRY_BASE_MS = 1000;
   const LIVE_RETRY_MAX_MS = 30000;
 
-  function scheduleLiveRetry(seq: number, pid: string, query: typeof liveFilters) {
+  function scheduleLiveRetry(seq: number, pid: string | string[], query: typeof liveFilters) {
     if (seq !== liveSeq) return;
     liveStatus = 'retrying';
     if (liveRetryTimer) clearTimeout(liveRetryTimer);
@@ -848,7 +860,7 @@
 
   $effect(() => {
     const live = liveTail;
-    const pid = projectId;
+    const pid = scopeProjects;
     const query = liveFilters;
     untrack(() => {
       if (!live || !pid) {
@@ -864,7 +876,7 @@
     });
   });
 
-  async function startLiveTail(pid: string, query: typeof liveFilters, retrySeq?: number) {
+  async function startLiveTail(pid: string | string[], query: typeof liveFilters, retrySeq?: number) {
     const seq = retrySeq ?? ++liveSeq;
     try {
       const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
@@ -940,10 +952,16 @@
   }
 
   // ─── Actions ───────────────────────────────────────────────────────────
+  // A trace opens under its own project, not under the selected scope.
+  function projectOfTrace(traceId: string): string | null {
+    return rowProject(traces.find((t) => t.trace_id === traceId), scopeIds);
+  }
+
   function openTrace(traceId: string) {
-    if (!projectId) return;
+    const project = projectOfTrace(traceId);
+    if (!project) return;
     rememberTraceListState(page.url);
-    goto(traceDetailUrl(traceId, projectId));
+    goto(traceDetailUrl(traceId, project));
   }
 
   /**
@@ -958,10 +976,16 @@
     openTrace(traceId);
   }
 
-  function jumpToTrace(traceId: string) {
-    if (!projectId) return;
+  // A typed trace id has no row: with several projects in scope its project is looked up.
+  async function jumpToTrace(traceId: string) {
+    if (!scopeReady) return;
+    const project = projectId ?? (await resolveTraceProject(traceId, scopeIds));
+    if (!project) {
+      toastStore.error('No trace with that id in the selected projects');
+      return;
+    }
     rememberTraceListState(page.url);
-    goto(traceDetailUrl(traceId, projectId));
+    goto(traceDetailUrl(traceId, project));
   }
 
   function copyTraceId(traceId: string) {
@@ -980,23 +1004,44 @@
   const selectedOrder = $derived([...selected]);
   const canCompare = $derived(selectedOrder.length === 2);
 
+  // The project of each picked row, so a comparison keeps working after a page change.
+  const selectedProject = new Map<string, string | null>();
+
   function toggleSelect(id: string) {
-    if (selected.has(id)) selected.delete(id);
-    else selected.add(id);
+    if (selected.has(id)) {
+      selected.delete(id);
+      selectedProject.delete(id);
+    } else {
+      selected.add(id);
+      selectedProject.set(id, projectOfTrace(id));
+    }
   }
+
+  // A comparison is of two traces of one project.
+  const compareProject = $derived.by(() => {
+    if (selectedOrder.length !== 2) return null;
+    const [a, b] = selectedOrder.map((id) => selectedProject.get(id) ?? null);
+    return a && a === b ? a : null;
+  });
+  const compareMixed = $derived(selectedOrder.length === 2 && compareProject === null);
 
   let selectionScope: string | null = null;
   $effect(() => {
-    const scope = `${projectId}|${list.facetsKey}|${filters.pageSize}`;
+    const scope = `${scopeSig}|${list.facetsKey}|${filters.pageSize}`;
     const before = selectionScope;
     selectionScope = scope;
-    if (before !== null && before !== scope) untrack(() => selected.clear());
+    if (before !== null && before !== scope) {
+      untrack(() => {
+        selected.clear();
+        selectedProject.clear();
+      });
+    }
   });
 
   function compareSelected() {
-    if (!projectId || !canCompare) return;
+    if (!compareProject || !canCompare) return;
     rememberTraceListState(page.url);
-    goto(compareUrl(selectedOrder[0], selectedOrder[1], projectId));
+    goto(compareUrl(selectedOrder[0], selectedOrder[1], compareProject));
   }
 
   function onPageSizeChange(size: PageSize) {
@@ -1110,15 +1155,15 @@
 
   // Frozen when the dialog opens, so a relative range cannot move between two pages of the export.
   let exportOpen = $state(false);
-  let exportScope = $state.raw<{ query: TraceFilters & { from: string; to: string }; total: number; projectName: string; filters: string[] } | null>(null);
+  let exportScope = $state.raw<{ query: TraceFilters & { from: string; to: string }; total: number; projects: { id: string; name: string }[]; filters: string[] } | null>(null);
   function openExport() {
     moreOpen = false;
-    if (!projectId) return;
+    if (!scopeProjects) return;
     const range = currentRange();
     exportScope = {
-      query: { ...toListQuery(filters, range, projectId), from: range.from.toISOString(), to: range.to.toISOString() },
+      query: { ...toListQuery(filters, range, scopeProjects), from: range.from.toISOString(), to: range.to.toISOString() },
       total: totalTraces,
-      projectName: projects.find((p) => p.id === projectId)?.name ?? projectId,
+      projects: scopeIds.map((id) => ({ id, name: projects.find((p) => p.id === id)?.name ?? id })),
       filters: [...chips.map((c) => c.label), ...attrCheck.chips.map((c) => `Attribute: ${c.text}`)],
     };
     exportOpen = true;
@@ -1152,6 +1197,15 @@
   // ─── Peek, focus and the rail ──────────────────────────────────────────
   const peekId = $derived(!$isMobile && (isTracesTab || isAnalyzeTab) ? list.peekId : null);
   const peekSpanId = $derived(isAnalyzeTab ? (filters.spanId ?? null) : null);
+  // The peeked trace opens under its own project. The last one stays while the sheet slides out.
+  let lastPeekProject = '';
+  const peekProject = $derived.by(() => {
+    const found = peekId ? (isAnalyzeTab ? spanProject(peekId, peekSpanId) : projectOfTrace(peekId)) : null;
+    return found ?? (peekId ? (projectId ?? '') : lastPeekProject);
+  });
+  $effect(() => {
+    if (peekProject) lastPeekProject = peekProject;
+  });
   let railCollapsed = $state(readRailCollapsed());
   let filtersSheetOpen = $state(false);
   let chartsOpen = $state(false);
@@ -1214,12 +1268,19 @@
     return rowElement(traceId);
   }
 
+  // A span of the Analyze list knows its project; failing that the scope's only one.
+  function spanProject(traceId: string, spanId: string | null): string | null {
+    const span = analyzeData.list.data?.spans.find((s) => s.trace_id === traceId && (!spanId || s.span_id === spanId));
+    return rowProject(span, scopeIds);
+  }
+
   function onAnalyzePeek(traceId: string, spanId: string) {
     if ($isMobile) {
       // The phone has no sheet: the full page opens on the span.
-      if (!projectId) return;
+      const project = spanProject(traceId, spanId);
+      if (!project) return;
       rememberTraceListState(page.url);
-      goto(traceDetailUrl(traceId, projectId, spanId));
+      goto(traceDetailUrl(traceId, project, spanId));
       return;
     }
     list.peekSpan(traceId, spanId);
@@ -1450,7 +1511,7 @@
 
   const VIEW_TITLES: Record<TraceTab, string> = { traces: 'Traces', operations: 'Operations', map: 'Service map', analyze: 'Analyze' };
   const VIEW_DESCRIPTIONS: Record<TraceTab, string> = {
-    traces: 'Search, filter and tail the traces of a project',
+    traces: 'Search, filter and tail the traces of your projects',
     operations: 'Requests, errors and latency of every operation',
     map: 'Which services call each other, and how healthy they are',
     analyze: 'Group spans by any attribute to find what is slow or failing',
@@ -1606,7 +1667,7 @@
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
   <PageHeader title={viewTitle} description={VIEW_DESCRIPTIONS[filters.tab]}>
     {#snippet actions()}
-      <ScopeBar mode="single" {projects} timeDisabled={liveTail} hideZoneOnMobile />
+      <ScopeBar mode="multi" {projects} timeDisabled={liveTail} hideZoneOnMobile />
     {/snippet}
   </PageHeader>
 
@@ -1720,7 +1781,7 @@
             />
             <TraceTable
               {traces}
-              projectId={projectId ?? ''}
+              projectId={projectId ?? undefined}
               {serviceOrder}
               loading={!hasLoadedOnce || (isLoading && traces.length === 0)}
               error={listError}
@@ -1761,8 +1822,8 @@
                     variant="outline"
                     size="sm"
                     class="h-7 px-2 text-xs"
-                    disabled={!canCompare}
-                    title={canCompare ? undefined : 'Select exactly two traces'}
+                    disabled={!canCompare || compareMixed}
+                    title={compareMixed ? 'Select two traces of the same project' : canCompare ? undefined : 'Select exactly two traces'}
                     onclick={compareSelected}
                   >
                     Compare
@@ -1777,7 +1838,7 @@
         </div>
       {/if}
     {:else if filters.tab === 'operations'}
-      {#if projectId}
+      {#if scopeReady}
         <section aria-label="Results" class="min-w-0 rounded-lg border bg-card text-card-foreground">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           {@render resultsHead(operationsLoaded ? countLabel(operations.length, 'operation', 'operations') : null)}
@@ -1813,11 +1874,11 @@
         </div>
         </section>
       {:else}
-        <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
+        <p class="py-24 text-center text-muted-foreground">No project to view operations for</p>
       {/if}
     {:else if filters.tab === 'analyze'}
       <AnalyzeTab
-        {projectId}
+        projectId={scopeIds}
         range={mapRange}
         {filters}
         {list}
@@ -1833,9 +1894,9 @@
         onCreateAlert={$currentOrganization ? openAlert : undefined}
         {alertProjectId}
       />
-    {:else if projectId}
+    {:else if scopeReady}
       <ServiceMapPanel
-        {projectId}
+        projectId={scopeIds}
         data={mapData}
         loading={isLoadingMap}
         error={mapLoadError}
@@ -1846,13 +1907,13 @@
         {#snippet actions()}{@render viewsMenu()}{/snippet}
       </ServiceMapPanel>
     {:else}
-      <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
+      <p class="py-24 text-center text-muted-foreground">No project to view the service map for</p>
     {/if}
 
     {#if !$isMobile}
       <TracePeekSheet
         traceId={peekId}
-        projectId={projectId ?? ''}
+        projectId={peekProject}
         spanId={peekSpanId}
         onClose={() => list.peek(null)}
         onOpenFull={() => {

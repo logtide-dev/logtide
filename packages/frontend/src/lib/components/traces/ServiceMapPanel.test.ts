@@ -119,3 +119,14 @@ describe('ServiceMapPanel', () => {
     expect(onRetry).toHaveBeenCalled();
   });
 });
+
+describe('ServiceMapPanel over several projects', () => {
+  it('the node links open logs and errors over every project in scope', async () => {
+    render(ServiceMapPanel, props({ projectId: ['p1', 'p2'] }));
+    await clickNode('checkout api');
+    const logs = new URL((await screen.findByRole('link', { name: 'View logs' })).getAttribute('href')!, 'http://x');
+    const errors = new URL(screen.getByRole('link', { name: 'View errors' }).getAttribute('href')!, 'http://x');
+    expect(logs.searchParams.get('project')).toBe('p1,p2');
+    expect(errors.searchParams.get('project')).toBe('p1,p2');
+  });
+});

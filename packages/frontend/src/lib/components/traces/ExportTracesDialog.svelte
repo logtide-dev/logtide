@@ -7,12 +7,15 @@
     total: number;
     /** The query of the list as it was when the dialog opened; its paging is ignored. */
     query: TraceFilters & { from: string; to: string };
-    projectName: string;
+    /** The projects in scope, by id: the dialog lists their names and the Project column follows each trace. */
+    projects: { id: string; name: string }[];
     /** The active filters in words. */
     filters: string[];
   }
 
-  let { open = $bindable(), total, query, projectName, filters }: Props = $props();
+  let { open = $bindable(), total, query, projects, filters }: Props = $props();
+
+  const nameOf = (id: string | undefined) => projects.find((p) => p.id === id)?.name ?? id ?? (projects.length === 1 ? projects[0].name : '');
 
   /** The API pages by offset, 200 at a time: past this the later pages get slow. */
   const MAX_EXPORT_TRACES = 10_000;
@@ -28,7 +31,7 @@
     headers: ['Time', 'Project', 'Service', 'Operation', 'Duration (ms)', 'Spans', 'Status', 'Trace ID'],
     row: (t: TraceRecord) => [
       t.start_time,
-      projectName,
+      nameOf(t.project_id),
       t.root_service_name || t.service_name,
       t.root_operation_name ?? '',
       String(t.duration_ms),
@@ -57,7 +60,7 @@
   {total}
   max={MAX_EXPORT_TRACES}
   range={query}
-  projects={[projectName]}
+  projects={projects.map((p) => p.name)}
   {filters}
   {order}
   {load}

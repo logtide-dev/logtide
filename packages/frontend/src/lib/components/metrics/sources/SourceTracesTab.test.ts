@@ -147,3 +147,20 @@ describe('SourceTracesTab estimated totals (FW04)', () => {
     expect(screen.queryByTestId('estimated-hint')).toBeNull();
   });
 });
+
+describe('SourceTracesTab over several projects', () => {
+  it('asks for every project of the scope and links each trace under its own project', async () => {
+    h.getTraces.mockResolvedValue({
+      traces: [trace('a', { project_id: 'p2' }), trace('b', { project_id: 'p3' })],
+      total: 2,
+    });
+    render(SourceTracesTab, {
+      props: { kind: 'host', name: 'vps-app', organizationId: 'org-1', projectIds: ['p1', 'p2', 'p3'], services: [], from: FROM, to: TO },
+    });
+    await waitFor(() => expect(document.querySelector('[data-trace-id="a"]')).not.toBeNull());
+    expect(lastList()).toMatchObject({ projectId: ['p1', 'p2', 'p3'] });
+    const hrefs = Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-trace-id] a[data-trace-link]')).map((a) => a.getAttribute('href'));
+    expect(hrefs).toContain('/dashboard/traces/a?project=p2');
+    expect(hrefs).toContain('/dashboard/traces/b?project=p3');
+  });
+});

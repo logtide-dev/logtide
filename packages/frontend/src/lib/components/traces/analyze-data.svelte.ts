@@ -9,7 +9,8 @@ import {
 
 /** What a slot's data was asked for: a chart must be drawn on the range (and bucket size) it was answered for. */
 export interface SlotMeta {
-  projectId: string;
+  /** The projects the answer is for; compared as a set, not by identity. */
+  projectId: string | string[];
   from: Date;
   to: Date;
 }

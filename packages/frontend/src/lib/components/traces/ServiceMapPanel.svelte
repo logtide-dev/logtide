@@ -20,7 +20,8 @@
   interface Props {
     /** Page controls next to the export button. */
     actions?: Snippet;
-    projectId: string;
+    /** The projects in scope: the node links open logs and errors over all of them. */
+    projectId: string | string[];
     data: EnrichedServiceDependencies | null;
     loading: boolean;
     error: string | null;
