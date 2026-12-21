@@ -158,8 +158,9 @@ describe('domain expiry check', () => {
       await nextRun();
       expect((await status(monitor.id)).status).toBe('unknown');
     }
-    // Only the missing date is asked for; no phase is announced.
-    expect(changes()).toEqual(['needs_date:ok']);
+    // The last answer is "not published" for all three: each asks for its date once, no phase is announced.
+    expect(changes()).toEqual(Array(3).fill('needs_date:ok'));
+    expect(new Set(add.mock.calls.map(([, job]) => job.monitorId)).size).toBe(3);
     expect(await incidents()).toHaveLength(0);
   });
 
