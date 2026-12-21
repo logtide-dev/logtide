@@ -39,6 +39,8 @@
     field: "text-primary-text",
     word: "text-foreground",
     phrase: "text-success-text",
+    regex: "text-success-text",
+    paren: "text-info-text",
     operator: "text-info-text",
     negation: "text-warning-text",
     error: "text-destructive-text",
