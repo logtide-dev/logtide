@@ -5,7 +5,7 @@ import { encryptionAvailable, sealSecret, openSecret, isSealed } from '../../uti
 
 const KEY = randomBytes(32).toString('base64');
 const OTHER_KEY = randomBytes(32).toString('base64');
-const AAD = { organizationId: 'org-1', rowId: 'row-1' };
+const AAD = { organizationId: 'org-1', rowId: 'row-1', field: 'token' };
 const mutable = config as { LOGTIDE_ENCRYPTION_KEY?: string };
 
 describe('secret-box', () => {
@@ -30,10 +30,11 @@ describe('secret-box', () => {
     expect(sealSecret('same', AAD)).not.toBe(sealSecret('same', AAD));
   });
 
-  it('does not open on another row or organization', () => {
+  it('does not open on another row, organization or field', () => {
     const sealed = sealSecret('abc', AAD);
     expect(openSecret(sealed, { ...AAD, rowId: 'row-2' })).toEqual({ ok: false, reason: 'corrupt' });
     expect(openSecret(sealed, { ...AAD, organizationId: 'org-2' })).toEqual({ ok: false, reason: 'corrupt' });
+    expect(openSecret(sealed, { ...AAD, field: 'apiKey' })).toEqual({ ok: false, reason: 'corrupt' });
   });
 
   it('reports a changed or missing key', () => {

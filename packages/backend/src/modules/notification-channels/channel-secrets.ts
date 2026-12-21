@@ -18,6 +18,9 @@ export type SecretState = 'encrypted' | 'plain' | 'reconnect' | 'none';
 
 type Config = Record<string, unknown>;
 
+/** The row a config belongs to; each secret is also bound to its own field name. */
+type RowContext = Omit<SecretContext, 'field'>;
+
 function storedSecrets(type: string, config: Config): [string, string][] {
   return (SECRET_FIELDS[type] ?? []).flatMap((field) => {
     const value = config[field];
@@ -26,11 +29,11 @@ function storedSecrets(type: string, config: Config): [string, string][] {
 }
 
 /** Encrypt every secret still in clear. Without a key the config is returned as it is. */
-export function sealConfig<T>(type: string, config: T, context: SecretContext): T {
+export function sealConfig<T>(type: string, config: T, context: RowContext): T {
   if (!encryptionAvailable()) return config;
   const out = { ...(config as Config) };
   for (const [field, value] of storedSecrets(type, out)) {
-    if (!isSealed(value)) out[field] = sealSecret(value, context);
+    if (!isSealed(value)) out[field] = sealSecret(value, { ...context, field });
   }
   return out as T;
 }
@@ -39,19 +42,19 @@ export function sealConfig<T>(type: string, config: T, context: SecretContext): 
 export function openConfig<T>(
   type: string,
   config: T,
-  context: SecretContext
+  context: RowContext
 ): { ok: true; config: T } | { ok: false; reason: 'no_key' | 'wrong_key' | 'corrupt' } {
   const out = { ...(config as Config) };
   for (const [field, value] of storedSecrets(type, out)) {
     if (!isSealed(value)) continue;
-    const opened = openSecret(value, context);
+    const opened = openSecret(value, { ...context, field });
     if (!opened.ok) return opened;
     out[field] = opened.value;
   }
   return { ok: true, config: out as T };
 }
 
-export function secretState(type: string, config: unknown, context: SecretContext): SecretState {
+export function secretState(type: string, config: unknown, context: RowContext): SecretState {
   const stored = storedSecrets(type, (config ?? {}) as Config);
   if (stored.length === 0) return 'none';
   if (!openConfig(type, config, context).ok) return 'reconnect';

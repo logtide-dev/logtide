@@ -23,7 +23,7 @@ import type { ChannelMessage } from '../../../modules/webhooks/types.js';
 const ORG = '11111111-1111-4111-8111-111111111111';
 const CHANNEL = '22222222-2222-4222-8222-222222222222';
 const TOKEN = 'SEGRETO-riconoscibile-1234567890';
-const AAD = { organizationId: ORG, rowId: CHANNEL };
+const AAD = { organizationId: ORG, rowId: CHANNEL, field: 'token' };
 const mutable = config as { LOGTIDE_ENCRYPTION_KEY?: string };
 
 const message: ChannelMessage = { title: 'T', body: 'B', action: 'trigger', dedupKey: 'monitor:1' };

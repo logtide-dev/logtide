@@ -2,9 +2,9 @@
  * Encryption of secrets stored in the database (AES-256-GCM, random nonce).
  *
  * Format: `v1:<key id>:<nonce>:<ciphertext + tag>`, the last two in base64url.
- * The key id tells a changed key apart from damaged data. Organization and row
- * are authenticated with the value, so a secret copied onto another row does
- * not open. The key is LOGTIDE_ENCRYPTION_KEY; there is no rotation yet, the
+ * The key id tells a changed key apart from damaged data. Organization, row and
+ * field are authenticated with the value, so a secret copied onto another row or
+ * moved to another field does not open. The key is LOGTIDE_ENCRYPTION_KEY; there is no rotation yet, the
  * format leaves room for it.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
@@ -13,6 +13,8 @@ import { config } from '../config/index.js';
 export interface SecretContext {
   organizationId: string;
   rowId: string;
+  /** Name of the column or config field that holds the value. */
+  field: string;
 }
 
 export type OpenResult =
@@ -31,7 +33,7 @@ function loadKey(): { key: Buffer; id: string } | null {
 }
 
 function aadOf(context: SecretContext): Buffer {
-  return Buffer.from(JSON.stringify([context.organizationId, context.rowId]));
+  return Buffer.from(JSON.stringify([context.organizationId, context.rowId, context.field]));
 }
 
 export function encryptionAvailable(): boolean {
