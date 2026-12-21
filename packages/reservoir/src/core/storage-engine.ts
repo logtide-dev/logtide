@@ -47,6 +47,7 @@ import type {
   TraceQueryResult,
   TraceQueryResultWithoutTotal,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -246,9 +247,10 @@ export abstract class StorageEngine {
    * and root service/operation names are set once known and never cleared by
    * a summary without them. The merge must not depend on the spans table, so
    * it is correct whatever order spans and summaries are written in. The same
-   * trace may appear more than once in `traces`.
+   * trace may appear more than once in `traces`. Rejects when it has to be done
+   * again; a summary that cannot be stored for what it contains is counted.
    */
-  abstract upsertTraces(traces: TraceRecord[]): Promise<void>;
+  abstract upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult>;
 
   /** Query spans with filters and pagination */
   abstract querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;

@@ -1,10 +1,10 @@
 // What each engine makes of an insert that fails: a row nobody can store, or
 // the service. Fake clients, so that every step a real failure can hit is reached.
 
-import { BSON, MongoBulkWriteError, MongoInvalidArgumentError } from 'mongodb';
+import { BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError } from 'mongodb';
 import { describe, expect, it, vi } from 'vitest';
 import { isWriteFailed } from '../core/ingest-outcome.js';
-import type { LogRecord, MetricRecord, SpanRecord } from '../core/types.js';
+import type { LogRecord, MetricRecord, SpanRecord, TraceRecord } from '../core/types.js';
 import { ClickHouseEngine } from './clickhouse/clickhouse-engine.js';
 import { MongoDBEngine } from './mongodb/mongodb-engine.js';
 import { TimescaleEngine } from './timescale/timescale-engine.js';
@@ -12,14 +12,16 @@ import { TimescaleEngine } from './timescale/timescale-engine.js';
 const CONFIG = { host: 'x', port: 1, database: 'x', username: 'x', password: 'x' };
 const coded = (code: string, message = 'secret text of the row') => Object.assign(new Error(message), { code });
 
+const UUID = '00000000-0000-4000-8000-000000000001';
+
 const log = (message: string): LogRecord => ({ time: new Date(), projectId: 'p', service: 'api', level: 'info', message });
 const logs = (...messages: string[]) => messages.map(log);
 const span = (operationName: string): SpanRecord => ({
   time: new Date(), startTime: new Date(), endTime: new Date(), durationMs: 1, spanId: 's', traceId: 't',
-  projectId: 'p', organizationId: 'o', serviceName: 'api', operationName,
+  projectId: 'p', organizationId: UUID, serviceName: 'api', operationName,
 });
 const metric = (metricName: string, exemplars: number[] = []): MetricRecord => ({
-  time: new Date(), projectId: 'p', organizationId: 'o', metricName, metricType: 'gauge', value: 1, serviceName: 'api',
+  time: new Date(), projectId: UUID, organizationId: UUID, metricName, metricType: 'gauge', value: 1, serviceName: 'api',
   exemplars: exemplars.map((exemplarValue) => ({ exemplarValue })),
 });
 
@@ -70,7 +72,7 @@ describe('TimescaleDB', () => {
     const result = await engine.ingestReturning(logs('a', 'bad1', 'b', 'c', 'bad2'));
     expect(result).toMatchObject({ ingested: 3, failed: 2, unstored: [{ index: 1, refused: true }, { index: 4, refused: true }] });
     expect(result.rows.map((r) => r.message)).toEqual(['a', 'b', 'c']);
-    expect(stored()).toEqual(['a', 'b', 'c']);
+    expect(stored().sort()).toEqual(['a', 'b', 'c']);
     expect(isWriteFailed(result)).toBe(false);
   });
 
@@ -114,7 +116,7 @@ describe('TimescaleDB', () => {
     expect(await engine.ingestSpans([span('a'), span('bad'), span('b')])).toMatchObject({
       ingested: 2, failed: 1, unstored: [{ index: 1, refused: true }],
     });
-    expect(stored()).toEqual(['a', 'b']);
+    expect(stored().sort()).toEqual(['a', 'b']);
   });
 
   it('metrics: a point and its exemplars are stored together or not at all', async () => {
@@ -130,18 +132,170 @@ describe('TimescaleDB', () => {
   });
 });
 
+describe('TimescaleDB, what it is known to refuse', () => {
+  const T = new Date('2026-12-20T10:00:00Z');
+  const at = (spanId: string, over: Partial<SpanRecord> = {}): SpanRecord => ({ ...span('op'), time: T, startTime: T, endTime: T, spanId, ...over });
+  const deep = (levels: number) => JSON.parse('{"a":'.repeat(levels) + '1' + '}'.repeat(levels));
+
+  /** The spans table with its key (time, span_id), and the traces table with its INTEGER column. */
+  function setup(fail: (sql: string, nth: number) => Error | null = () => null) {
+    let spans = new Map<string, { project: string; values: Record<string, any> }>();
+    const traces = new Map<string, any[]>();
+    const inserts: number[] = [];
+    const statements: string[] = [];
+    let nth = 0;
+    const session = () => {
+      let before = spans;
+      return async (text: string, v: any[] = []) => {
+        const sql = text.trim();
+        statements.push(sql);
+        const err = fail(sql, ++nth);
+        if (err) throw err;
+        if (sql === 'BEGIN' || sql.startsWith('SAVEPOINT')) before = new Map(spans);
+        else if (sql.startsWith('ROLLBACK')) spans = before;
+        else if (/INSERT INTO public\.spans/.test(sql)) {
+          inserts.push(v[0].length);
+          const next = new Map(spans);
+          v[0].forEach((time: Date, i: number) => {
+            if (Number.isNaN(time.getTime())) throw coded('22007');
+            if (Math.abs(v[10][i]) > 2 ** 31) throw coded('22003');
+            if (/\\u0000|\\ud83d/.test(v[14][i] ?? '') || v[1][i].includes('\0')) throw coded('22P05');
+            const key = `${+time}|${v[1][i]}`;
+            if (next.has(key)) throw coded('23505');
+            next.set(key, { project: v[5][i], values: { attributes: v[14][i], durationMs: v[10][i] } });
+          });
+          spans = next;
+        } else if (/JOIN public\.spans s/.test(sql)) {
+          return { rows: v[0].flatMap((time: Date, i: number) => {
+            const there = spans.get(`${+time}|${v[1][i]}`);
+            return there ? [{ n: i + 1, own: there.project === v[2][i] }] : [];
+          }) };
+        } else if (/INSERT INTO public\.traces/.test(sql)) {
+          for (let i = 0; i < v.length; i += 11) {
+            if (Math.abs(v[i + 8]) > 2 ** 31) throw coded('22003');
+            if (v[i + 3] === 'refused') throw coded('54000');
+          }
+          for (let i = 0; i < v.length; i += 11) traces.set(v[i], v.slice(i, i + 11));
+        }
+        return { rows: [] };
+      };
+    };
+    const pool = { query: session(), connect: async () => ({ query: session(), release: vi.fn(), on: vi.fn(), off: vi.fn() }) };
+    const engine = new TimescaleEngine(CONFIG, { pool: pool as never, skipInitialize: true });
+    return { engine, inserts, statements, traces, ids: () => [...spans.keys()].map((k) => k.split('|')[1]), spans: () => [...spans.values()] };
+  }
+
+  it('spans sent again count as stored, and the new ones next to them go in', async () => {
+    const { engine, ids, inserts } = setup();
+    await engine.ingestSpans([at('a'), at('b')]);
+    expect(await engine.ingestSpans([at('a'), at('b')])).toMatchObject({ ingested: 2, failed: 0, repeated: [0, 1] });
+    const mixed = await engine.ingestSpans([at('a'), at('new'), at('b')]);
+    expect(mixed).toMatchObject({ ingested: 3, failed: 0, repeated: [0, 2] });
+    expect(ids()).toEqual(['a', 'b', 'new']);
+    expect(inserts).toEqual([2, 2, 3, 1]);
+  });
+
+  it('a span id another project has at that time is refused with its own reason', async () => {
+    const { engine, ids } = setup();
+    await engine.ingestSpans([at('a', { projectId: 'staging' })]);
+    const result = await engine.ingestSpans([at('a', { projectId: 'prod' }), at('b', { projectId: 'prod' })]);
+    expect(result).toMatchObject({ ingested: 1, failed: 1, unstored: [{ index: 0, refused: true, reason: 'id_taken' }] });
+    expect(result.repeated).toBeUndefined();
+    expect(ids()).toEqual(['a', 'b']);
+  });
+
+  it('two spans of one batch with the same key', async () => {
+    const { engine } = setup();
+    expect(await engine.ingestSpans([at('a'), at('a'), at('a', { projectId: 'other' })])).toMatchObject({
+      ingested: 2, repeated: [1], unstored: [{ index: 2, refused: true, reason: 'id_taken' }],
+    });
+  });
+
+  it('repeated, refused and new spans in one batch', async () => {
+    const { engine, ids } = setup();
+    await engine.ingestSpans([at('a')]);
+    const batch = [at('bad', { time: new Date(NaN) }), at('a'), at('b'), at('worse', { attributes: deep(101) })];
+    expect(await engine.ingestSpans(batch)).toMatchObject({
+      ingested: 2, repeated: [1], unstored: [{ index: 0, refused: true }, { index: 3, refused: true }],
+    });
+    expect(ids()).toEqual(['a', 'b']);
+  });
+
+  it('is a failed write when the spans that are there cannot be read', async () => {
+    const { engine } = setup((sql) => (sql.includes('JOIN public.spans') ? new Error('connection lost') : null));
+    await engine.ingestSpans([at('a')]);
+    expect(isWriteFailed(await engine.ingestSpans([at('a'), at('b')]))).toBe(true);
+  });
+
+  it('80 bad rows spread over 8,192 cost one more insert', async () => {
+    const { engine, inserts } = setup();
+    const batch = Array.from({ length: 8192 }, (_, i) => at(`s${i}`, i % 102 === 0 && i < 8160 ? { time: new Date(NaN) } : {}));
+    const result = await engine.ingestSpans(batch);
+    expect(result).toMatchObject({ ingested: 8112, failed: 80 });
+    expect(isWriteFailed(result)).toBe(false);
+    expect(inserts).toEqual([8192, 8112]);
+  });
+
+  it('keeps the end of a span longer than an INTEGER of milliseconds, and what holds a NUL or half an emoji', async () => {
+    const { engine, spans } = setup();
+    const batch = [at('long', { durationMs: 3e9 }), at('cut', { attributes: { 'k\0': 'x \ud83d' } })];
+    expect(await engine.ingestSpans(batch)).toMatchObject({ ingested: 2, failed: 0 });
+    expect(spans().map((s) => s.values)).toEqual([
+      { attributes: null, durationMs: 2147483647 },
+      { attributes: '{"k":"x \ufffd"}', durationMs: 1 },
+    ]);
+  });
+
+  it('lifts the limit on unpacking compressed rows once, for the transaction', async () => {
+    let limited = true;
+    const { engine, statements, ids } = setup((sql) => {
+      if (sql.includes('max_tuples_decompressed')) limited = false;
+      return limited && sql.includes('INSERT INTO') ? coded('53400') : null;
+    });
+    expect(await engine.ingestSpans([at('old')])).toMatchObject({ ingested: 1 });
+    expect(ids()).toEqual(['old']);
+    expect(statements.map((s) => s.split(' ')[0])).toEqual(['WITH', 'BEGIN', 'SELECT', 'WITH', 'COMMIT']);
+  });
+
+  const summary = (traceId: string, over: Partial<TraceRecord> = {}): TraceRecord => ({
+    traceId, projectId: 'p', serviceName: 'api', startTime: T, endTime: T, durationMs: 1, spanCount: 1, error: false, ...over,
+  });
+
+  it('trace summaries: clamps the duration and leaves out only what the table cannot hold', async () => {
+    const { engine, traces, statements } = setup();
+    const result = await engine.upsertTraces([
+      summary('long', { endTime: new Date(T.getTime() + 30 * 86_400_000), durationMs: 30 * 86_400_000 }), summary('x', { serviceName: 'refused' }), summary('good'),
+    ]);
+    expect(result).toEqual({ refused: 1 });
+    expect([...traces.keys()].sort()).toEqual(['good', 'long']);
+    expect(traces.get('long')![8]).toBe(2147483647);
+    expect(statements[0]).toMatch(/LEAST\(2147483647, EXTRACT/);
+  });
+
+  it('trace summaries: a lost connection still rejects', async () => {
+    const { engine } = setup((sql) => (sql.includes('INTO public.traces') ? new Error('connection lost') : null));
+    await expect(engine.upsertTraces([summary('a')])).rejects.toThrow('connection lost');
+  });
+
+  it('trace summaries: the spans are counted again after a batch with repeated ones', async () => {
+    const { engine, statements } = setup();
+    await engine.upsertTraces([summary('a', { recount: true }), summary('b')]);
+    expect(statements.filter((s) => s.startsWith('UPDATE public.traces'))).toHaveLength(1);
+  });
+});
+
 describe('ClickHouse', () => {
   function setup(bad: string[], opts: { insert?: (table: string, nth: number) => Error | null; columns?: () => unknown[] } = {}) {
     const stored: Record<string, string[]> = {};
     const inserts: string[] = [];
-    const nameOf = (row: any) => String(row.message ?? row.operation_name ?? row.metric_name ?? row.exemplar_value);
+    const nameOf = (row: any) => String(row.message ?? row.operation_name ?? row.metric_name ?? row.exemplar_value ?? row.service_name);
     const client = {
       insert: vi.fn(async ({ table, values }: any) => {
         inserts.push(table);
         const err = opts.insert?.(table, inserts.length);
         if (err) throw err;
         if (values.some((row: any) => bad.includes(nameOf(row)))) throw coded('25');
-        if (!table.startsWith('FUNCTION')) (stored[table] ??= []).push(...values.map(nameOf));
+        if (!isCheck(table)) (stored[table] ??= []).push(...values.map(nameOf));
       }),
       query: vi.fn(async () => ({
         json: async () => (opts.columns ?? (() => [{ name: 'message', type: 'String' }, { name: 'level', type: "Enum8('a\\'b' = 1)" }]))(),
@@ -149,9 +303,10 @@ describe('ClickHouse', () => {
       close: vi.fn(),
     };
     const engine = new ClickHouseEngine(CONFIG, { client: client as never, skipInitialize: true });
-    return { engine, inserts, stored };
+    return { engine, client, inserts, stored };
   }
-  const real = (inserts: string[]) => inserts.filter((t) => !t.startsWith('FUNCTION'));
+  function isCheck(table: string) { return table.includes(' FROM input('); }
+  const real = (inserts: string[]) => inserts.filter((t) => !isCheck(t));
 
   it('finds the refused rows without storing anything, then inserts the rest once', async () => {
     const { engine, inserts, stored } = setup(['bad']);
@@ -160,7 +315,7 @@ describe('ClickHouse', () => {
     expect(result.rows.map((r) => r.message)).toEqual(['a', 'b', 'c']);
     expect(stored).toEqual({ logs: ['a', 'b', 'c'] });
     expect(real(inserts)).toEqual(['logs', 'logs']);
-    expect(inserts[1]).toBe("FUNCTION null('`message` String, `level` Enum8(\\'a\\\\\\'b\\' = 1)')");
+    expect(inserts[1]).toBe("logs (`message`, `level`) SELECT * FROM input('`message` String, `level` Enum8(\\'a\\\\\\'b\\' = 1)') WHERE ignore(*)");
   });
 
   it('a batch of refused rows only is not inserted again', async () => {
@@ -183,6 +338,33 @@ describe('ClickHouse', () => {
     expect(result).toMatchObject({ ingested: 0, failed: 2 });
     expect(real(inserts)).toHaveLength(writes);
     expect(stored).toEqual({});
+  });
+
+  it('stores a row with half an emoji after cleaning it', async () => {
+    const { engine, stored } = setup(['cut \ud83d']);
+    expect(await engine.ingest(logs('a', 'cut \ud83d'))).toMatchObject({ ingested: 2, failed: 0 });
+    expect(stored).toEqual({ logs: ['a', 'cut \ufffd'] });
+  });
+
+  it('rows of more than 100 days are written with that limit lifted, a table with too many parts is the service', async () => {
+    const partitions = setup([], { insert: (_t, nth) => (nth === 1 ? coded('252', 'Too many partitions for single INSERT block (more than 100)') : null) });
+    expect(await partitions.engine.ingest(logs('a'))).toMatchObject({ ingested: 1 });
+    const parts = setup([], { insert: () => coded('252', 'Too many parts (3000). Merges are processing significantly slower than inserts') });
+    expect(isWriteFailed(await parts.engine.ingest(logs('a')))).toBe(true);
+    expect(parts.inserts).toHaveLength(1);
+  });
+
+  it('clamps a duration UInt32 would wrap around', async () => {
+    const { engine, client } = setup([]);
+    await engine.ingestSpans([{ ...span('a'), durationMs: 5e9 }, { ...span('b'), durationMs: -3 }]);
+    expect(client.insert.mock.calls[0][0].values.map((r: any) => r.duration_ms)).toEqual([4294967295, 0]);
+  });
+
+  it('a trace summary it cannot read is counted, not thrown', async () => {
+    const { engine, stored } = setup(['bad']);
+    const trace = (serviceName: string): TraceRecord => ({ traceId: 't', projectId: 'p', serviceName, startTime: new Date(), endTime: new Date(), durationMs: 1, spanCount: 1, error: false });
+    expect(await engine.upsertTraces([trace('a'), trace('bad')])).toEqual({ refused: 1 });
+    expect(stored.traces).toEqual(['a']);
   });
 
   it('spans: leaves out the refused one', async () => {
@@ -222,7 +404,7 @@ describe('MongoDB', () => {
     inner.beforeVolumeInsert = async () => null;
     inner.afterVolumeInsert = async () => undefined;
     const spanTotals = { beforeInsert: vi.fn(async () => 'token'), landed: vi.fn(), uncertain: vi.fn() };
-    Object.defineProperty(inner, 'usesTotals', { value: true });
+    Object.defineProperty(inner, 'usesTotals', { value: true, configurable: true });
     inner.spanTotals = () => spanTotals;
     return { engine, stored, spanTotals };
   }
@@ -263,12 +445,42 @@ describe('MongoDB', () => {
     expect(isWriteFailed(await engine.ingest(logs('a', 'b')))).toBe(true);
   });
 
-  it('every row written, a write concern error on top: stored', async () => {
-    const { engine } = setup(() => { throw bulk(2, []); });
-    expect(await engine.ingest(logs('a', 'b'))).toMatchObject({ ingested: 2, failed: 0 });
+  it.each([
+    ['a timeout: stored on the primary', 64, false],
+    ['a concern the set can never meet: the same', 100, false],
+    ['the primary steps down, and may roll them back', 11602, true],
+    ['the primary stops', 91, true],
+  ])('every row written, then a write concern error, %s', async (_name, code, failed) => {
+    const { engine } = setup(() => { throw Object.assign(bulk(2, []), { result: { insertedCount: 2, getWriteConcernError: () => ({ code }) } }); });
+    expect(isWriteFailed(await engine.ingest(logs('a', 'b')))).toBe(failed);
   });
 
-  it('leaves out a document the driver cannot encode or send', async () => {
+  it('leaves out a document nested too deep, whether it is reported alone or for the whole message', async () => {
+    const deep = (levels: number) => ({ ...log('deep'), metadata: JSON.parse('{"a":'.repeat(levels) + '1' + '}'.repeat(levels)) });
+    const alone = setup(() => { throw bulk(1, [{ index: 1, code: 15 }]); });
+    expect(await alone.engine.ingest([log('a'), deep(185)])).toMatchObject({ ingested: 1, unstored: [{ index: 1, refused: true }] });
+    const whole = setup((_name, docs) => {
+      // The driver wraps the answer of the server in a bulk error without write errors.
+      if (docs.some((d) => d.message === 'deep')) throw new MongoBulkWriteError(new MongoServerError({ message: 'BSONObj exceeds maximum nested object depth: 200', code: 15 }) as never, { insertedCount: 0 } as never);
+    });
+    const result = await whole.engine.ingestReturning([log('a'), deep(210), log('b')]);
+    expect(result).toMatchObject({ ingested: 2, unstored: [{ index: 1, refused: true }] });
+    expect(whole.stored.logs.map((d: any) => d.message)).toEqual(['a', 'b']);
+  });
+
+  it('trace summaries: one refused for its content is counted, a failure rejects', async () => {
+    const trace = (traceId: string): TraceRecord => ({ traceId, projectId: 'p', serviceName: 's', startTime: new Date(), endTime: new Date(), durationMs: 1, spanCount: 1, error: false });
+    const { engine } = setup(() => undefined);
+    Object.defineProperty(engine, 'usesTotals', { value: false, configurable: true });
+    const answer = (code: number) => {
+      (engine as any).tracesCol = () => ({ bulkWrite: async () => { throw Object.assign(bulk(0, [{ index: 0, code }]), { result: { upsertedCount: 1 } }); } });
+      return engine.upsertTraces([trace('a'), trace('b')]);
+    };
+    expect(await answer(2)).toEqual({ refused: 1 });
+    await expect(answer(11600)).rejects.toThrow();
+  });
+
+  it('cleans or leaves out a document the driver cannot encode or send', async () => {
     const { engine, stored } = setup((_name, docs) => {
       for (const doc of docs) {
         if (BSON.serialize(doc).length >= 16 * 1024 * 1024) throw new MongoInvalidArgumentError('Document is larger than the maximum size');
@@ -276,9 +488,10 @@ describe('MongoDB', () => {
     });
     const nul = { ...log('nul'), metadata: { 'a\u0000b': 1 } };
     const result = await engine.ingestReturning([log('a'), nul, log('x'.repeat(16 * 1024 * 1024)), log('b')]);
-    expect(result).toMatchObject({ ingested: 2, unstored: [{ index: 1, refused: true }, { index: 2, refused: true }] });
-    expect(result.rows.map((r) => r.message)).toEqual(['a', 'b']);
-    expect(stored.logs.map((d: any) => d.message)).toEqual(['a', 'b']);
+    expect(result).toMatchObject({ ingested: 3, unstored: [{ index: 2, refused: true }] });
+    expect(result.rows.map((r) => r.message)).toEqual(['a', 'nul', 'b']);
+    // The key is stored without its NUL.
+    expect(stored.logs.map((d: any) => [d.message, d.metadata])).toEqual([['a', null], ['nul', { ab: 1 }], ['b', null]]);
   });
 
   it('metrics: no point is stored when the exemplars fail', async () => {

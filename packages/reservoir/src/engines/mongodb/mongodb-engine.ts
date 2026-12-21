@@ -1,8 +1,9 @@
-import { MongoClient, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError } from 'mongodb';
+import { MongoClient, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { notStored } from '../../core/ingest-outcome.js';
+import { notStored, storedExcept } from '../../core/ingest-outcome.js';
+import { cleanJson, inspectJson } from '../../core/storable.js';
 import type {
   LogRecord,
   LogLevel,
@@ -56,6 +57,7 @@ import type {
   TraceStatsParams,
   TraceStatsResult,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependencyResult,
   ServiceHealthStat,
   SpanTimeseriesParams,
@@ -515,7 +517,7 @@ export class MongoDBEngine extends StorageEngine {
     try {
       const unstored = await insertDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())));
       await this.afterVolumeInsert(logs, token);
-      return storedBut(logs.length, unstored, start);
+      return storedExcept(logs.length, unstored, start);
     } catch (err) {
       await this.afterVolumeInsert(logs, token);
       return notStored(logs.length, err, start);
@@ -554,7 +556,7 @@ export class MongoDBEngine extends StorageEngine {
       // Only the rows that landed, so that what comes after the storage runs for these.
       const missing = new Set(unstored.map((row) => row.index));
       const rows = logsWithIds.filter((_, i) => !missing.has(i)).map(toRow);
-      return { ...storedBut(logs.length, unstored, start), rows };
+      return { ...storedExcept(logs.length, unstored, start), rows };
     } catch (err) {
       await this.afterVolumeInsert(logsWithIds, token);
       return { ...notStored(logs.length, err, start), rows: [] };
@@ -1047,11 +1049,11 @@ export class MongoDBEngine extends StorageEngine {
       // The spans are stored: reported as failed they would be sent again. The mark stays, and expires.
       console.warn('[MongoDB] span totals after-insert note failed; the pending marks expire and are rebuilt:', err);
     }
-    return storedBut(spans.length, unstored, start);
+    return storedExcept(spans.length, unstored, start);
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
-    if (traces.length === 0) return;
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
+    if (traces.length === 0) return { refused: 0 };
     const rows = collapseTraceSummaries(traces);
     // One bulkWrite, one pipeline upsert per trace: the merge reads only the
     // stored summary (never the spans), so concurrent batches serialize on the
@@ -1083,8 +1085,16 @@ export class MongoDBEngine extends StorageEngine {
         upsert: true,
       },
     });
-    if (totals) await totals.upsert(rows, op);
-    else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
+    try {
+      if (totals) await totals.upsert(rows, op);
+      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
+      return { refused: 0 };
+    } catch (err) {
+      if (!(err instanceof MongoBulkWriteError)) throw err;
+      const left = unstoredDocs(err, rows.length);
+      if (left.some((row) => !row.refused)) throw err;
+      return { refused: left.length };
+    }
   }
 
   /** Page and count in parallel, both under the analytics time limit (maxTimeMS). */
@@ -1843,7 +1853,7 @@ export class MongoDBEngine extends StorageEngine {
         ...[...refused].map((index) => ({ index, refused: true })),
         ...missing.map((row) => ({ ...row, index: kept[row.index] })),
       ].sort((x, y) => x.index - y.index);
-      return storedBut(metrics.length, unstored, start);
+      return storedExcept(metrics.length, unstored, start);
     } catch (err) {
       return notStored(metrics.length, err, start);
     }
@@ -3139,14 +3149,24 @@ function mapDocToStoredMetricRecord(doc: Document): StoredMetricRecord {
   };
 }
 
+/** Over 180 levels in a document, or over 200 somewhere in the message, which is then refused as a whole. */
+const TOO_NESTED = 15;
 /** MongoDB errors about the content of one document, by code. Anything else may be the server. */
 const REFUSED_DOC = new Set([
   2, // BadValue
+  TOO_NESTED,
   22, // InvalidBSON
   121, // DocumentValidationFailure
   10334, // BSONObjectTooLarge
   17280, // KeyTooLong
 ]);
+/**
+ * Write concern errors of a primary that is stepping down or stopping: what it
+ * wrote can be rolled back. After any other one (a timeout, or a concern the
+ * replica set cannot meet, which would fail the same way every time) the
+ * documents are on the primary and count as stored.
+ */
+const MAY_ROLL_BACK = new Set([91, 189, 10058, 10107, 11600, 11602, 13435, 13436]);
 const MAX_DOC_BYTES = 16 * 1024 * 1024;
 
 /**
@@ -3159,15 +3179,26 @@ async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<
     await col.insertMany(docs, { ...ctxOpts(), ordered: false });
     return [];
   } catch (err) {
-    if (err instanceof MongoBulkWriteError) return unstoredDocs(err, docs.length);
-    // The driver encodes every document before it sends the first, so nothing
-    // was written: leave out the ones that cannot be encoded.
-    if (!(err instanceof MongoInvalidArgumentError) && !BSON.BSONError.isBSONError(err)) throw err;
+    // The driver also wraps a message refused as a whole, without a word on the documents.
+    const wholeTooNested = err instanceof MongoServerError && err.code === TOO_NESTED && !reportedErrors(err).length;
+    if (err instanceof MongoBulkWriteError && !wholeTooNested) return unstoredDocs(err, docs.length);
+    // The driver encodes every document before it sends the first, and the
+    // server reads a whole message before it writes: nothing was written.
+    // Clean the ones that can be, and leave out the ones that can never be sent.
+    if (!wholeTooNested && !(err instanceof MongoInvalidArgumentError) && !BSON.BSONError.isBSONError(err)) throw err;
     const sendable: number[] = [];
     const refused: number[] = [];
-    docs.forEach((doc, i) => (isSendable(doc) ? sendable : refused).push(i));
-    if (refused.length === 0) throw err;
-    const missing = await insertDocs(col, sendable.map((i) => docs[i]));
+    let cleaned = false;
+    const ready = docs.map((doc, i) => {
+      const states = Object.values(doc).map(inspectJson);
+      const tooDeep = states.includes('too_deep');
+      const fixed = !tooDeep && states.includes('unsafe') ? cleanJson(doc) : doc;
+      if (fixed !== doc) cleaned = true;
+      (!tooDeep && isSendable(fixed) ? sendable : refused).push(i);
+      return fixed;
+    });
+    if (refused.length === 0 && !cleaned) throw err;
+    const missing = await insertDocs(col, sendable.map((i) => ready[i]));
     return [
       ...refused.map((index) => ({ index, refused: true })),
       ...missing.map((row) => ({ ...row, index: sendable[row.index] })),
@@ -3175,13 +3206,18 @@ async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<
   }
 }
 
+function reportedErrors(err: MongoServerError): WriteError[] {
+  const reported = (err as Partial<MongoBulkWriteError>).writeErrors ?? [];
+  return Array.isArray(reported) ? reported : [reported as WriteError];
+}
+
 /** With ordered:false every document is tried and the ones that fail are reported by position. */
 function unstoredDocs(err: MongoBulkWriteError, total: number): UnstoredRow[] {
-  const reported = err.writeErrors ?? [];
-  const errors = Array.isArray(reported) ? reported : [reported];
-  const inserted = err.result?.insertedCount ?? 0;
+  if (MAY_ROLL_BACK.has(Number(err.result?.getWriteConcernError?.()?.code))) throw err;
+  const errors = reportedErrors(err);
+  const { insertedCount = 0, matchedCount = 0, upsertedCount = 0 } = err.result ?? {};
   // The driver wraps a lost connection in the same error, without a word on the documents.
-  if (inserted + errors.length !== total) throw err;
+  if (insertedCount + matchedCount + upsertedCount + errors.length !== total) throw err;
   return errors
     .map((e) => ({ index: e.index, refused: REFUSED_DOC.has(Number(e.code)) }))
     .sort((x, y) => x.index - y.index);
@@ -3193,15 +3229,6 @@ function isSendable(doc: Document): boolean {
   } catch {
     return false;
   }
-}
-
-function storedBut(total: number, unstored: UnstoredRow[], startedAt: number): IngestResult {
-  return {
-    ingested: total - unstored.length,
-    failed: unstored.length,
-    durationMs: Date.now() - startedAt,
-    ...(unstored.length > 0 ? { unstored } : {}),
-  };
 }
 
 async function safeCreateIndex(

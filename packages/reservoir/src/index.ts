@@ -48,6 +48,7 @@ export type {
   TraceVolumeParams,
   TraceVolumeBucket,
   IngestSpansResult,
+  UpsertTracesResult,
   ServiceDependency,
   ServiceDependencyResult,
   ServiceHealthStat,
@@ -144,6 +145,7 @@ export { StorageEngine } from './core/storage-engine.js';
 export { QueryTranslator } from './core/query-translator.js';
 export type { NativeQuery } from './core/query-translator.js';
 export { isWriteFailed } from './core/ingest-outcome.js';
+export { MAX_JSON_DEPTH, cleanJson, inspectJson, storableText, type JsonState } from './core/storable.js';
 export { NotImplementedError, QueryTimeoutError, asQueryTimeout } from './core/errors.js';
 export {
   MAX_HISTOGRAM_BUCKETS,

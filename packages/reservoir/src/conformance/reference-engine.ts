@@ -89,6 +89,7 @@ import {
   type HealthStatus,
   type IngestResult,
   type IngestSpansResult,
+  type UpsertTracesResult,
   type LatencyHistogramParams,
   type LatencyHistogramResult,
   type ListSessionsParams,
@@ -769,12 +770,13 @@ export class ReferenceEngine {
     await this.upsertTraces([trace]);
   }
 
-  async upsertTraces(traces: TraceRecord[]): Promise<void> {
+  async upsertTraces(traces: TraceRecord[]): Promise<UpsertTracesResult> {
     for (const trace of traces) {
       const key = `${trace.projectId}|${trace.traceId}`;
       const prev = this.traces.get(key);
       this.traces.set(key, structuredClone(prev ? mergeTraceSummary(prev, trace) : trace));
     }
+    return { refused: 0 };
   }
 
   async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
