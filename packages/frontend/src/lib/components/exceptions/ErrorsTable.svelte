@@ -13,6 +13,7 @@
   import Folder from '@lucide/svelte/icons/folder';
   import ErrorStatusBadges from './ErrorStatusBadges.svelte';
   import ErrorSparkline from './ErrorSparkline.svelte';
+  import IssueBadge from '$lib/components/errors/IssueBadge.svelte';
   import { buildErrorDetailHref } from './error-group-links';
   import { DEFAULT_ERRORS_LIST_STATE, type ErrorsListState } from './errors-url-state';
 
@@ -126,6 +127,7 @@
         {g.exceptionType}
       </a>
       <ErrorStatusBadges group={g} />
+      {#if g.issue}<IssueBadge issue={g.issue} />{/if}
     </div>
     {#if g.exceptionMessage}
       <p class="truncate text-sm text-muted-foreground">{g.exceptionMessage}</p>
@@ -266,6 +268,7 @@
               {/if}
               <span class="mt-2 flex flex-wrap items-center gap-1">
                 <ErrorStatusBadges group={g} />
+                {#if g.issue}<IssueBadge issue={g.issue} link={false} />{/if}
                 {#each g.affectedServices ?? [] as service (service)}
                   <Badge variant="secondary" class="max-w-full truncate font-mono font-normal">{service}</Badge>
                 {/each}
