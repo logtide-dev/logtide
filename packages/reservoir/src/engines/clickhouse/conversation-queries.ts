@@ -271,10 +271,10 @@ export function spanTokenUsageSql(params: SpanTokenUsageScope): NativeQuery {
     ` coalesce(${cr}, 0) AS cr, coalesce(${cw}, 0) AS cw, (${unpriced}) AS unpriced, operation = 'embeddings' AS embedding FROM (${inner})`;
   const query =
     'SELECT cid, pid, tid, model, provider, day, band, count() AS calls,' +
-    ' sum(greatest(coalesce(tin, 0) - cr - cw, 0)) AS input_tokens, sum(coalesce(tout, 0)) AS output_tokens,' +
-    ' sum(cr) AS cache_read, sum(cw) AS cache_write, countIf(unpriced) AS unpriced_calls,' +
+    ' sum(if(ifNull(cr + cw > tin, 0), coalesce(tin, 0), greatest(coalesce(tin, 0) - cr - cw, 0))) AS input_tokens, sum(coalesce(tout, 0)) AS output_tokens,' +
+    ' sum(cr) AS cache_read, sum(cw) AS cache_write, countIf(unpriced) AS unpriced_calls, countIf(ifNull(cr + cw > tin, 0)) AS outside,' +
     ' countIf(isNull(tin) OR (isNull(tout) AND NOT embedding)) AS no_usage' +
-    ` FROM (SELECT *, arrayCount(t -> coalesce(tin, 0) > t, {p_thr:Array(Float64)}) AS band FROM (${calls}))` +
+    ` FROM (SELECT *, arrayCount(t -> coalesce(tin, 0) + if(ifNull(cr + cw > tin, 0), cr + cw, 0) > t, {p_thr:Array(Float64)}) AS band FROM (${calls}))` +
     ' GROUP BY cid, pid, tid, model, provider, day, band';
   return { query, parameters: [queryParams] };
 }
@@ -323,6 +323,7 @@ export function toSpanTokenUsage(row: Record<string, unknown>): SpanTokenUsage {
     cacheWriteTokens: Number(row.cache_write),
     hasUnpricedTokens: Number(row.unpriced_calls) > 0,
     callsWithoutUsage: Number(row.no_usage),
+    cacheOutsideInput: Number(row.outside) > 0,
   };
 }
 

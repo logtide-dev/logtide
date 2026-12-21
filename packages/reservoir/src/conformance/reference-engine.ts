@@ -936,7 +936,7 @@ export class ReferenceEngine {
     const rows = new Map<string, SpanTokenUsage>();
     for (const { id, span } of this.conversationSpans({ ...params, service: asList(params.service) })) {
       if (!params.conversationIds.includes(id) || !isBilledCall(span.attributes)) continue;
-      const { contextInput, missingUsage, ...tokens } = billedTokens(span.attributes);
+      const { contextInput, missingUsage, cacheOutsideInput, ...tokens } = billedTokens(span.attributes);
       const group = {
         conversationId: id,
         projectId: span.projectId,
@@ -950,7 +950,7 @@ export class ReferenceEngine {
       const row = rows.get(key) ?? {
         ...group,
         calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-        hasUnpricedTokens: false, callsWithoutUsage: 0,
+        hasUnpricedTokens: false, callsWithoutUsage: 0, cacheOutsideInput: false,
       };
       row.calls += 1;
       row.inputTokens += tokens.inputTokens;
@@ -959,6 +959,7 @@ export class ReferenceEngine {
       row.cacheWriteTokens += tokens.cacheWriteTokens;
       row.hasUnpricedTokens ||= tokens.hasUnpricedTokens;
       row.callsWithoutUsage += missingUsage ? 1 : 0;
+      row.cacheOutsideInput ||= cacheOutsideInput;
       rows.set(key, row);
     }
     return [...rows.values()];

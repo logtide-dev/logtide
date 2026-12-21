@@ -227,6 +227,14 @@ const U2_SPANS: SpanRecord[] = [0, 99, 100, 101, 200, 201, 5000].map((input, i) 
   use(U2, `b${i}`, 'u-b', T(10, i), 'bands', 'chat', { ...MODEL('t', 'p'), ...IO(input, 1), 'gen_ai.usage.cache_read.input_tokens': Math.min(input, 90) }),
 );
 
+/** Cached tokens reported outside the input. */
+const U9 = project(28);
+const U9_SPANS: SpanRecord[] = [
+  use(U9, 'x1', 'u-x', T(10, 0), 'out', 'chat', { ...MODEL('k', 'p'), ...IO(10, 1), 'gen_ai.usage.cache_read.input_tokens': 150 }),
+  use(U9, 'x2', 'u-x', T(10, 1), 'out', 'chat', { ...MODEL('k', 'p'), ...IO(90, 1), 'gen_ai.usage.cache_read.input_tokens': 90, 'gen_ai.usage.cache_write.input_tokens': 40 }),
+  use(U9, 'x3', 'u-x', T(10, 2), 'out', 'chat', { ...MODEL('k', 'p'), ...IO(100, 1), 'gen_ai.usage.cache_read.input_tokens': 100 }),
+];
+
 /** Days, traces, projects, services and edges. */
 const U3 = project(22);
 const U4 = project(23);
@@ -550,7 +558,7 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
     };
     const row = (over: Partial<SpanTokenUsage>): SpanTokenUsage => ({
       conversationId: '', projectId: '', traceId: null, model: null, provider: null, day: '2026-01-09', contextBand: 0,
-      calls: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasUnpricedTokens: false, callsWithoutUsage: 0,
+      calls: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasUnpricedTokens: false, callsWithoutUsage: 0, cacheOutsideInput: false,
       ...over,
     });
 
@@ -569,11 +577,11 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect(c).toMatchObject({ calls: 5, inputTokens: 122, outputTokens: 29 });
     });
 
-    it('SC17 cached tokens leave the input of their call, which never goes below zero', async () => {
+    it('SC17 cached tokens leave the input of their call, unless they exceed it', async () => {
       const rows = await usage('u1', U1_SPANS, { projectId: U1, conversationIds: ['cache'] });
-      // c1: 100-60-10=30; c2: max(0, 5-80-4)=0; c3: 50-3=47; c4: 30-2=28.
+      // c1: 100-60-10=30; c2 reports more cached (84) than input (5), so its input did not include them: 5; c3: 50-3=47; c4: 30-2=28.
       expect(rows).toEqual([
-        row({ conversationId: 'cache', projectId: U1, model: 'k', provider: 'p', calls: 4, inputTokens: 105, outputTokens: 4, cacheReadTokens: 140, cacheWriteTokens: 19 }),
+        row({ conversationId: 'cache', projectId: U1, model: 'k', provider: 'p', calls: 4, inputTokens: 110, outputTokens: 4, cacheReadTokens: 140, cacheWriteTokens: 19, cacheOutsideInput: true }),
       ]);
     });
 
@@ -596,6 +604,16 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect(await bands([])).toEqual([[0, 7, 5161, 540]]);
       expect(await bands([0])).toEqual([[0, 1, 0, 0], [1, 6, 5161, 540]]);
       expect(await bands([1_000_000])).toEqual([[0, 7, 5161, 540]]);
+    });
+
+    it('SC24 cached tokens beyond the input are added to it for the context band', async () => {
+      const rows = await usage('u9', U9_SPANS, { projectId: U9, conversationIds: ['out'], contextThresholds: [100, 200] });
+      // x1: 10 + 150 cached = 160, band 1; x2: 90 + 90 + 40 = 220, band 2; x3: cached equal to the input stays inside it, band 0.
+      expect(rows.map((r) => [r.contextBand, r.inputTokens, r.cacheReadTokens, r.cacheWriteTokens, r.cacheOutsideInput])).toEqual([
+        [0, 0, 100, 0, false],
+        [1, 10, 150, 0, true],
+        [2, 90, 90, 40, true],
+      ]);
     });
 
     it('SC20 by UTC day, by trace and by project; only the conversations, projects, services and range asked', async () => {
