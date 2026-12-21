@@ -57,3 +57,18 @@ export async function assertProjectCapability(projectId: string, capability: Cap
     .executeTakeFirst();
   if (project) await assertCapabilityForOrg(project.organization_id, capability);
 }
+
+/**
+ * assertProjectCapability for a list: the switch is checked once per distinct
+ * organization of the projects. Call after the access check.
+ */
+export async function assertProjectsCapability(projectIds: string[], capability: CapabilityName): Promise<void> {
+  if (projectIds.length === 0) return;
+  const rows = await db
+    .selectFrom('projects')
+    .select('organization_id')
+    .distinct()
+    .where('id', 'in', projectIds)
+    .execute();
+  for (const row of rows) await assertCapabilityForOrg(row.organization_id, capability);
+}

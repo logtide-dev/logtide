@@ -16,6 +16,7 @@ import { statusSubscribersService } from './subscribers.js';
 import { auditLogService } from '../audit-log/service.js';
 import { capabilities, assertWithinLimit, assertNotBelowFloor, withLimitLockWhenCapped } from '../../capabilities/index.js';
 import { context } from '@logtide/shared/context';
+import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { MonitorHeaderSecretError, mergeHeaderSecrets, serializeMonitor, serializeMonitors } from './serialize.js';
 
 export const monitorService = new MonitorService(db);
@@ -230,7 +231,10 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
     if (!organizationId) return reply.status(400).send({ error: 'organizationId required' });
     if (!(await checkOrgMembership(request.user.id, organizationId))) return reply.status(403).send({ error: 'Forbidden' });
 
-    const monitors = await monitorService.listMonitors(organizationId, projectId);
+    const projectIds = await resolveOrgProjectFilter(request, reply, organizationId, projectId);
+    if (projectIds === null) return;
+
+    const monitors = await monitorService.listMonitors(organizationId, projectIds);
     const isAdmin = await organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
     return reply.send({ monitors: serializeMonitors(monitors, { isAdmin }) });
   });

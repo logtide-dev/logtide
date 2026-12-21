@@ -62,11 +62,12 @@ export function buildPausedScope(rows: { projectId: string; monitorId: string | 
 }
 
 export class MaintenanceService {
-  async list(projectId: string, organizationId: string): Promise<Maintenance[]> {
+  async list(projectId: string | string[], organizationId: string): Promise<Maintenance[]> {
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
     const rows = await db
       .selectFrom('scheduled_maintenances')
       .selectAll()
-      .where('project_id', '=', projectId)
+      .where('project_id', 'in', projectIds)
       .where('organization_id', '=', organizationId)
       .orderBy('scheduled_start', 'desc')
       .execute();

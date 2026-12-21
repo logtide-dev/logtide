@@ -119,7 +119,7 @@ export class MonitorService {
   // CRUD
   // ============================================================================
 
-  async listMonitors(organizationId: string, projectId?: string): Promise<Monitor[]> {
+  async listMonitors(organizationId: string, projectId?: string | string[]): Promise<Monitor[]> {
     let query = this.db
       .selectFrom('monitors')
       .leftJoin('monitor_status', 'monitor_status.monitor_id', 'monitors.id')
@@ -138,8 +138,11 @@ export class MonitorService {
       ])
       .where('monitors.organization_id', '=', organizationId);
 
-    if (projectId) {
-      query = query.where('monitors.project_id', '=', projectId);
+    const projectIds = projectId === undefined ? [] : Array.isArray(projectId) ? projectId : [projectId];
+    if (projectIds.length === 1) {
+      query = query.where('monitors.project_id', '=', projectIds[0]);
+    } else if (projectIds.length > 1) {
+      query = query.where('monitors.project_id', 'in', projectIds);
     }
 
     const rows = await query.orderBy('monitors.created_at', 'asc').execute();
