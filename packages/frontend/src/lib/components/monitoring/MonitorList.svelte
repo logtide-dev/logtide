@@ -24,6 +24,7 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Wifi from '@lucide/svelte/icons/wifi';
   import MonitorSummaryCards from './MonitorSummaryCards.svelte';
+  import { projectLabel } from '$lib/utils/scope-projects';
   import {
     filterMonitors,
     formatResponseTime,
@@ -46,6 +47,8 @@
     onCreate?: () => void;
     /** Owners and admins change monitors; members only read them. */
     canManage?: boolean;
+    /** Projects of the list, to label each row. Set only when the list spans several projects. */
+    projects?: { id: string; name: string }[];
   }
 
   let {
@@ -59,6 +62,7 @@
     onChanged,
     onCreate,
     canManage = true,
+    projects = [],
   }: Props = $props();
 
   let togglingId = $state<string | null>(null);
@@ -155,6 +159,9 @@
     </a>
     {#if m.displayName?.trim()}
       <p class="truncate text-xs text-muted-foreground">{m.name}</p>
+    {/if}
+    {#if projects.length > 1}
+      <p class="truncate text-xs text-muted-foreground" data-testid="monitor-project">{projectLabel(projects, m.projectId)}</p>
     {/if}
     {#if m.status?.incidentId}
       <p class="text-xs">

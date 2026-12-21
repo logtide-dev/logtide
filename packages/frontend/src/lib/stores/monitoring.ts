@@ -61,7 +61,7 @@ function createMonitoringStore() {
   return {
     subscribe,
 
-    async load(organizationId: string, projectId?: string): Promise<void> {
+    async load(organizationId: string, projectId?: string | string[]): Promise<void> {
       const seq = ++loadSeq;
       update((s) => ({ ...s, loading: true, error: null }));
       try {
