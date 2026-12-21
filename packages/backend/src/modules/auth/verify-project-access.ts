@@ -57,3 +57,22 @@ export async function assertProjectCapability(projectId: string, capability: Cap
     .executeTakeFirst();
   if (project) await assertCapabilityForOrg(project.organization_id, capability);
 }
+
+/**
+ * assertProjectCapability for a list of projects: one lookup, then the switch
+ * of each distinct organization (CapabilityError on the first one that is
+ * off). Call after the projects were authorized.
+ */
+export async function assertProjectsCapability(projectIds: string[], capability: CapabilityName): Promise<void> {
+  const ids = [...new Set(projectIds)];
+  if (ids.length === 0) return;
+  if (ids.length === 1) return assertProjectCapability(ids[0], capability);
+  const rows = await db
+    .selectFrom('projects')
+    .select('organization_id')
+    .where('id', 'in', ids)
+    .execute();
+  for (const organizationId of new Set(rows.map((r) => r.organization_id))) {
+    await assertCapabilityForOrg(organizationId, capability);
+  }
+}
