@@ -138,6 +138,25 @@ export interface ModelPriceView {
   custom: boolean;
 }
 
+/** How long the models seen are kept: the read covers a week of spans and can take seconds. */
+const SEEN_CACHE_MS = 5 * 60_000;
+const seenCache = new Map<string, { at: number; models: SpanModel[] }>();
+
+async function modelsSeen(organizationId: string, projectIds: string[], now: Date): Promise<SpanModel[]> {
+  // A project added or removed is read at once.
+  const key = `${organizationId}:${[...projectIds].sort().join(',')}`;
+  const cached = seenCache.get(key);
+  if (cached && now.getTime() - cached.at < SEEN_CACHE_MS) return cached.models;
+  const models = await reservoir.getSpanModels({
+    projectId: projectIds,
+    from: new Date(now.getTime() - SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS),
+    to: now,
+  });
+  for (const [other, entry] of seenCache) if (now.getTime() - entry.at >= SEEN_CACHE_MS) seenCache.delete(other);
+  seenCache.set(key, { at: now.getTime(), models });
+  return models;
+}
+
 export interface ModelPriceList {
   models: ModelPriceView[];
   /** The models called could not be read from the spans: only those with a price of the organization are listed. */
@@ -156,11 +175,7 @@ export async function listModelPrices(organizationId: string): Promise<ModelPric
   let seen: SpanModel[] = [];
   if (projects.length > 0) {
     try {
-      seen = await reservoir.getSpanModels({
-        projectId: projects.map((p) => p.id),
-        from: new Date(now.getTime() - SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS),
-        to: now,
-      });
+      seen = await modelsSeen(organizationId, projects.map((p) => p.id), now);
     } catch (error) {
       console.warn('[AI prices] The models seen could not be read:', (error as Error).message);
       seenUnavailable = true;

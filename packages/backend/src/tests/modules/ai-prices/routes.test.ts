@@ -120,6 +120,16 @@ describe('AI price routes', () => {
     expect((await read().expect(200)).body.seenUnavailable).toBe(false);
   });
 
+  it('reads the spans once for a few minutes, not again after each change', async () => {
+    const spy = vi.spyOn(reservoir, 'getSpanModels');
+    await read().expect(200);
+    await put(mine).expect(200);
+    const [model] = (await read().expect(200)).body.models;
+    expect(model).toMatchObject({ calls: 1, custom: true });
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
   it('takes a date of a sensible year only', async () => {
     await put({ ...mine, validFrom: '1999-12-31' }).expect(400);
     await put({ ...mine, validFrom: '9999-01-01' }).expect(400);
