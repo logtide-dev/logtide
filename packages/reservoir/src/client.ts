@@ -335,12 +335,14 @@ export class Reservoir implements IReservoir {
     return this.engine.querySpans(normalizeSpanQueryParams(params));
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
     this.ensureInitialized();
     if (opts?.limit !== undefined && (!Number.isInteger(opts.limit) || opts.limit < 1)) {
       throw new RangeError(`limit must be a positive integer, got ${String(opts.limit)}`);
     }
-    return this.engine.getSpansByTraceId(traceId, projectId, opts);
+    const projects = traceLookupProjects(projectId);
+    if (projects.length === 0) return [];
+    return this.engine.getSpansByTraceId(traceId, projects.length === 1 ? projects[0] : projects, opts);
   }
 
   queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
@@ -396,9 +398,11 @@ export class Reservoir implements IReservoir {
     return this.engine.getTraceStats(normalizeTraceStatsParams(params));
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
     this.ensureInitialized();
-    return this.engine.getTraceById(traceId, projectId);
+    const projects = traceLookupProjects(projectId);
+    if (projects.length === 0) return null;
+    return this.engine.getTraceById(traceId, projects.length === 1 ? projects[0] : projects);
   }
 
   async getServiceDependencies(
@@ -537,4 +541,10 @@ export class Reservoir implements IReservoir {
       throw new Error('Reservoir not initialized. Call initialize() first.');
     }
   }
+}
+
+/** The distinct, non-empty project ids of a trace lookup, in first-seen order. */
+function traceLookupProjects(projectId: string | string[]): string[] {
+  const list = Array.isArray(projectId) ? projectId : [projectId];
+  return [...new Set(list.filter((p) => typeof p === 'string' && p !== ''))];
 }

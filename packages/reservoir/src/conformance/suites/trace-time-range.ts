@@ -37,7 +37,8 @@ function partial(projectId: string, traceId: string, from: number, to: number, s
 type Filters = Partial<Omit<TraceQueryParams, 'from' | 'to' | 'projectId'>>;
 
 export function describeTraceTimeRangeConformance(ctx: ConformanceContext): void {
-  describe('trace time ranges', () => {
+  // On ClickHouse these tests take 5 to 10 s each in CI, close to the default limit.
+  describe('trace time ranges', { timeout: 30_000 }, () => {
     /** One call per partial: every summary is a separate write, as from separate ingest requests. */
     const write = async (...partials: TraceRecord[]): Promise<void> => {
       for (const p of partials) await ctx.subject().upsertTraces([p]);

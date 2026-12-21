@@ -382,6 +382,44 @@ describe('IngestionService', () => {
             expect(log?.metadata).toBeNull();
         });
 
+        it('should fold a top-level hostname into metadata.hostname', async () => {
+            const logs = [
+                { time: new Date(), service: 'api', level: 'info' as const, message: 'h1', hostname: 'web-01', metadata: { a: 1 } },
+                { time: new Date(), service: 'api', level: 'info' as const, message: 'h2', hostname: 'web-01' },
+            ];
+
+            const result = await ingestionService.ingestLogs(logs, projectId);
+            expect(result.received).toBe(2);
+
+            const rows = await db
+                .selectFrom('logs')
+                .selectAll()
+                .where('project_id', '=', projectId)
+                .orderBy('message')
+                .execute();
+
+            expect((rows[0].metadata as Record<string, unknown>).hostname).toBe('web-01');
+            expect((rows[0].metadata as Record<string, unknown>).a).toBe(1);
+            expect((rows[1].metadata as Record<string, unknown>).hostname).toBe('web-01');
+            expect(rows[0]).not.toHaveProperty('hostname');
+        });
+
+        it('should keep an explicit metadata.hostname over the top-level one', async () => {
+            const logs = [
+                { time: new Date(), service: 'api', level: 'info' as const, message: 'p', hostname: 'top', metadata: { hostname: 'meta' } },
+            ];
+
+            await ingestionService.ingestLogs(logs, projectId);
+
+            const row = await db
+                .selectFrom('logs')
+                .selectAll()
+                .where('project_id', '=', projectId)
+                .executeTakeFirst();
+
+            expect((row?.metadata as Record<string, unknown>).hostname).toBe('meta');
+        });
+
         it('should handle logs without trace_id', async () => {
             const logs = [
                 {

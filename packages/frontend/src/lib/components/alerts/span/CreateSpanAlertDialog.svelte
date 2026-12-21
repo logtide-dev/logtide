@@ -230,7 +230,7 @@
     if (field === 'name' && !submitted) return null;
     return validation.message;
   }
-  const attrState = $derived(validateAttr(attr));
+  const attrState = $derived(validateAttr(attr, 'span'));
 
   // Reset the form every time the dialog opens.
   $effect(() => {

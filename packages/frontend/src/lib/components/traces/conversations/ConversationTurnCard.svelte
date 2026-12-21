@@ -4,6 +4,7 @@
   import type { ConversationTurn } from '$lib/api/traces';
   import { traceDetailUrl } from '$lib/utils/trace-links';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import Markdown from '$lib/components/app/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
   import { formatDuration } from '../format';
 
@@ -20,7 +21,7 @@
 
 {#snippet text(value: string | null, truncated: boolean, missing: string)}
   {#if value}
-    <div class="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{value}{truncated ? '...' : ''}</div>
+    <Markdown source={truncated ? `${value}...` : value} class="text-sm leading-relaxed" />
     {#if truncated}
       <a {href} class="text-xs text-primary-text hover:underline">Read it all in the trace</a>
     {/if}

@@ -582,7 +582,7 @@ test.describe('Span analytics journeys', () => {
   });
 
   test('10. Analyze: group by http.route in the table, open the spans of a group and peek at one', async ({ page }) => {
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}&range=24h&tab=analyze`);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/analyze?project=${projectId}&range=24h`);
     await page.waitForLoadState('load');
     await expect(page.getByRole('heading', { level: 1, name: 'Analyze' })).toBeVisible();
 
@@ -629,7 +629,7 @@ test.describe('Span analytics journeys', () => {
   });
 
   test('11. Analyze: a drag on the heatmap sets the time range and the duration filter', async ({ page }) => {
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${projectId}&range=24h&tab=analyze&viz=heatmap`);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/analyze?project=${projectId}&range=24h&viz=heatmap`);
     await page.waitForLoadState('load');
 
     const heatmap = page.getByTestId('span-heatmap');

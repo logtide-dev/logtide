@@ -290,3 +290,17 @@ it('the model has no dash characters', async () => {
   const src = (await import('./span-alert-model.ts?raw')).default as string;
   expect(src.includes(EM) || src.includes(EN)).toBe(false);
 });
+
+describe('spanAlertFromTraceList comparisons', () => {
+  it('leaves out the trace duration and span count comparisons and says so', () => {
+    const seed = spanAlertFromTraceList(filters({ attr: 'duration:>500ms spans:>3 http.status:>=500' }), 'p1');
+    expect(seed.config.filters).toEqual({ attr: 'http.status:>=500' });
+    expect(seed.config.measure).toBe('count');
+    expect(seed.notes.join(' ')).toContain('duration and spans comparisons were left out');
+  });
+
+  it('keeps attribute comparisons and the entry span default when only trace ones are given', () => {
+    const seed = spanAlertFromTraceList(filters({ attr: 'spans:>3' }), 'p1');
+    expect(seed.config.filters).toEqual({ kind: ['SERVER', 'CONSUMER'] });
+  });
+});

@@ -111,3 +111,15 @@ describe('toMatchableLog', () => {
     });
   });
 });
+
+describe('numeric comparisons', () => {
+  it('match numbers and decimal strings in metadata', () => {
+    const filter = createLiveTailFilter({ query: query('status:>=500 status:<600') });
+    expect(filter(log({ metadata: { status: 503 } }))).toBe(true);
+    expect(filter(log({ metadata: { status: '503' } }))).toBe(true);
+    expect(filter(log({ metadata: { status: 600 } }))).toBe(false);
+    expect(filter(log({ metadata: { status: 'x' } }))).toBe(false);
+    expect(filter(log({ metadata: { status: true } }))).toBe(false);
+    expect(filter(log({ metadata: null }))).toBe(false);
+  });
+});

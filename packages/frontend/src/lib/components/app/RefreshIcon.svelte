@@ -34,10 +34,11 @@
 
 <span
   bind:this={el}
-  class="inline-flex shrink-0 {spinning ? 'animate-[spin_700ms_linear_infinite] motion-reduce:animate-none' : ''}"
+  class="inline-flex shrink-0"
   data-spinning={spinning ? '' : undefined}
   onanimationiteration={onTurn}
   aria-hidden="true"
 >
-  <RefreshCw class={className} />
+  <!-- The icon turns, not the span: a margin in `class` would move the centre of the span. -->
+  <RefreshCw class="{className} {spinning ? 'animate-[spin_700ms_linear_infinite] motion-reduce:animate-none' : ''}" />
 </span>

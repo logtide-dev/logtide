@@ -108,9 +108,9 @@ function instanceName(ruleName: string, metric: MetricAlertInstancePayload | und
   return alertInstanceName(ruleName, metric?.labels);
 }
 
-/** Path of the Analyze tab on the window of a span alert, null for the other rules. */
+/** Path of the Analyze page on the window of a span alert, null for the other rules. */
 function analyzePath(metric: MetricAlertInstancePayload | undefined): string | null {
-  return metric?.span ? `/dashboard/traces?${metric.span.analyze_query}` : null;
+  return metric?.span ? `/dashboard/traces/analyze?${metric.span.analyze_query}` : null;
 }
 
 function alertLink(

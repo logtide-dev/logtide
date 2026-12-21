@@ -305,4 +305,63 @@ describe('FingerprintService', () => {
       expect(FingerprintService.normalizeMessage(message)).toBe('Connection refused');
     });
   });
+  describe('build noise normalization', () => {
+    const mk = (filePath: string, extra: Partial<StackFrame> = {}, type = 'TypeError', message = 'Cannot read properties of null'): ParsedException => ({
+      exceptionType: type,
+      exceptionMessage: message,
+      language: 'nodejs',
+      rawStackTrace: '',
+      frames: [{ frameIndex: 0, filePath, functionName: 'render', lineNumber: 1, columnNumber: 100, isAppCode: true, ...extra }],
+    });
+
+    it('source-mapped and minified frames match when originals match', () => {
+      const mapped = mk('https://a.com/_nuxt/x1y2z3.js', { originalFile: 'src/pages/video.vue', originalFunction: 'setup', functionName: 'e' });
+      const other = mk('https://a.com/_nuxt/q9w8e7.js', { originalFile: 'src/pages/video.vue', originalFunction: 'setup', functionName: 't' });
+      expect(FingerprintService.generate(mapped)).toBe(FingerprintService.generate(other));
+      expect(FingerprintService.topAppFrame(mapped)).toBe(FingerprintService.topAppFrame(other));
+    });
+
+    it('groups builds with different chunk hashes', () => {
+      for (const [a, b] of [
+        ['https://a.com/_nuxt/4f3e2d1.js', 'https://a.com/_nuxt/9a8b7c6.js'],
+        ['/static/app.3f9a1c2b.js', '/static/app.77aa00ff.js'],
+        ['/assets/chunk-ABCD1234.js', '/assets/chunk-WXYZ9876.js'.replace('WXYZ', 'EF01')],
+        ['/assets/index-Dk3J9a_x.js', '/assets/index-Qz7Lm2_p.js'],
+        ['/_next/static/chunks/main-3f9a1c2b4d5e6f70.js', '/_next/static/chunks/main-0a1b2c3d4e5f6a7b.js'],
+      ]) {
+        const m1 = mk(a, { lineNumber: 1, columnNumber: 5 });
+        const m2 = mk(b, { lineNumber: 1, columnNumber: 9999 });
+        expect(FingerprintService.generate(m1)).toBe(FingerprintService.generate(m2));
+        expect(FingerprintService.topAppFrame(m1)).toBe(FingerprintService.topAppFrame(m2));
+      }
+    });
+
+    it('browser URL and server path of the same bundle group together', () => {
+      const browser = mk('https://shop.example.com:8443/_nuxt/entry.3f9a1c2b.js?v=1#frag');
+      const server = mk('/app/_nuxt/entry.aa00bb11.js');
+      expect(FingerprintService.generate(browser)).toBe(FingerprintService.generate(server));
+      expect(FingerprintService.topAppFrame(browser)).toBe(FingerprintService.topAppFrame(server));
+    });
+
+    it('keeps different types, messages and functions separate', () => {
+      const a = mk('/_nuxt/entry.3f9a1c2b.js');
+      expect(FingerprintService.generate(a)).not.toBe(FingerprintService.generate(mk('/_nuxt/entry.3f9a1c2b.js', {}, 'RangeError')));
+      expect(FingerprintService.generate(a)).not.toBe(FingerprintService.generate(mk('/_nuxt/entry.3f9a1c2b.js', { functionName: 'other' })));
+      expect(FingerprintService.generate(a)).not.toBe(FingerprintService.generate(mk('/_nuxt/other.3f9a1c2b.js')));
+    });
+
+    it('does not alter ordinary file names', () => {
+      for (const name of ['index.js', 'utils.js', 'v2.js', 'app.module.js', 'page-account1.js', 'vendor-bundle.js']) {
+        const f = mk('/app/src/' + name);
+        expect(FingerprintService.topAppFrame(f)).toBe('src/' + name + ':render');
+      }
+    });
+
+    it('legacy fingerprint keeps the raw behaviour and differs for hashed bundles', () => {
+      const f = mk('https://a.com/_nuxt/4f3e2d1.js');
+      expect(FingerprintService.generateLegacy(f)).not.toBe(FingerprintService.generate(f));
+      const plain = mk('/app/src/handler.js');
+      expect(FingerprintService.generateLegacy(plain)).toBe(FingerprintService.generate(plain));
+    });
+  });
 });

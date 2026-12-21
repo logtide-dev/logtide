@@ -100,3 +100,11 @@ describe('messageHighlights', () => {
 
   it('matches non-ASCII words', () => expect(marked('Fehler: Zeitüberschreitung', q('zeitüberschreitung'))).toEqual(['Zeitüberschreitung']));
 });
+
+describe('comparison clauses', () => {
+  it('highlight as one field token, and a bad operand as an error', () => {
+    expect(tokenSegments('spans:>3 x', tokensOf('spans:>3 x')).map((s) => s.kind)).toEqual(['field', 'plain', 'word']);
+    expect(tokensOf('spans:>x').map((t) => t.kind)).toEqual(['error']);
+    expect(tokensOf('-spans:>3').map((t) => t.kind)).toEqual(['error']);
+  });
+});

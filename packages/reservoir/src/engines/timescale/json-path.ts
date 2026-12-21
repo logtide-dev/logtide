@@ -17,8 +17,9 @@
 // is interpolated, and it comes from a fixed allowlist. A dotted key binds
 // one `text[]` holding the keys of every candidate, read by position.
 
-import { metadataPathCandidates } from '@logtide/shared';
+import { DECIMAL_NUMBER_PATTERN, metadataPathCandidates } from '@logtide/shared';
 import type { MetadataFilter } from '../../core/types.js';
+import { isNumericMetadataFilter, numericFilterBound } from '../../core/numeric-filter.js';
 import { attributeEqualitySql } from './attribute-equality.js';
 import { escapeIlike } from './text-query.js';
 
@@ -80,6 +81,33 @@ export function scalarTextExpr(jsonbExpr: string): string {
   return `CASE WHEN jsonb_typeof(${jsonbExpr}) IN ('string', 'number', 'boolean') THEN (${jsonbExpr}) #>> '{}' END`;
 }
 
+const MAX_DOUBLE_LIMIT = '1.7976931348623158079372897140530341508e308';
+// Half of the smallest denormal: everything below rounds to zero, as a double does.
+const MIN_DOUBLE_LIMIT = '2.4703282292062327e-324';
+
+/** A plain decimal text (the pattern already matched) as float8: NULL above the double range, 0 below it. Never raises. */
+function decimalTextToDouble(text: string): string {
+  const number = `(${text})::numeric`;
+  return `CASE`
+    // An exponent of 5 or more digits is outside what numeric reads.
+    + ` WHEN ${text} ~ '[eE][+-]?0*[1-9][0-9]{4,}$' THEN CASE`
+    + ` WHEN ${text} ~ '^-?0+([.]0+)?[eE]' OR ${text} ~ '[eE]-' THEN 0::float8 END`
+    + ` WHEN abs(${number}) >= ${MAX_DOUBLE_LIMIT}::numeric THEN NULL`
+    + ` WHEN abs(${number}) < ${MIN_DOUBLE_LIMIT}::numeric THEN 0::float8`
+    + ` ELSE ${number}::float8 END`;
+}
+
+/**
+ * The double a jsonb value stands for: a JSON number, or a string matching
+ * DECIMAL_NUMBER_PATTERN that is finite; NULL for anything else. Each cast
+ * sits inside a CASE branch that only reads values it can cast.
+ */
+export function numericValueExpr(jsonbExpr: string): string {
+  const text = `(${jsonbExpr} #>> '{}')`;
+  return `CASE jsonb_typeof(${jsonbExpr}) WHEN 'number' THEN ${decimalTextToDouble(text)}`
+    + ` WHEN 'string' THEN CASE WHEN ${text} ~ '${DECIMAL_NUMBER_PATTERN}' THEN ${decimalTextToDouble(text)} END END`;
+}
+
 /**
  * WHERE conditions for metadata (or span attribute) filters, AND-ed, bound
  * from `startIdx`: per filter the key (see bindJsonKey), then the value or
@@ -107,6 +135,13 @@ export function compileJsonFilters(
   };
 
   for (const f of filters) {
+    if (isNumericMetadataFilter(f)) {
+      // Never an index: the stored text of the equality indexes says nothing about order.
+      const operator = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[f.op as 'gt'];
+      const { value } = bindKey(f.key);
+      conditions.push(`(${numericValueExpr(value)} ${operator} ${bind(numericFilterBound(f))}::float8)`);
+      continue;
+    }
     // Span attributes have an index for equality, logs `metadata` does not.
     if (column !== 'metadata' && (f.op === 'equals' || f.op === 'in')) {
       const wanted = f.op === 'in' ? f.values : [f.value];
@@ -147,6 +182,8 @@ export function compileJsonFilters(
       case 'contains':
         conditions.push(`(${text} ILIKE ${bind(`%${escapeIlike(f.value ?? '')}%`)})`);
         break;
+      default:
+        throw new RangeError(`Unknown filter operator ${String(f.op)}`);
     }
   }
 

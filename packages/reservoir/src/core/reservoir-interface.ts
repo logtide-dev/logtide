@@ -132,7 +132,8 @@ export interface IReservoir {
   /** See StorageEngine.refreshSpanTotals. */
   refreshSpanTotals(): Promise<boolean>;
   querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
-  getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
+  /** One span per span id (the last stored wins) over one project or several. */
+  getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]>;
   /** With `skipTotal: true` the count is not run and the result has no `total`. */
   queryTraces(params: TraceQueryParams & { skipTotal: true }): Promise<TraceQueryResultWithoutTotal>;
   queryTraces(params: TraceQueryParams & { skipTotal?: false }): Promise<TraceQueryResult>;
@@ -141,7 +142,8 @@ export interface IReservoir {
   getTraceFacets(params: TraceFacetParams): Promise<TraceFacets>;
   /** Traces per epoch-aligned time bucket with the number of errors; non-empty buckets only, ascending. */
   getTraceVolume(params: TraceVolumeParams): Promise<TraceVolumeBucket[]>;
-  getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
+  /** With several projects, their summaries of the trace merged into one. */
+  getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null>;
   getServiceDependencies(
     projectId: string,
     from?: Date,

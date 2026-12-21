@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { sql } from 'kysely';
-import { db } from '../../../database/index.js';
+import { db, pool } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import type { LogFilterParams, LogLevel } from '@logtide/reservoir';
 import {
@@ -182,6 +182,35 @@ describe('log volume from the per-minute aggregate matches the logs table', () =
     const filter = { projectId, from: new Date(anchor - 17_000), to: now };
     expect(await histogramFromAggregate(db, reservoir, filter, 300, now)).toEqual(await reservoir.histogram({ ...filter, bucketSeconds: 300 }));
     expect(await countFromAggregate(db, reservoir, filter, now)).toBe((await reservoir.count(filter)).count);
+  });
+
+  it('logs count while a refresh is halfway: taken over but not written yet', async () => {
+    const { rows: [view] } = await sql<{ name: string }>`
+      SELECT format('%I.%I', materialization_hypertable_schema, materialization_hypertable_name) AS name
+      FROM timescaledb_information.continuous_aggregates WHERE view_name = 'logs_minute_stats'`.execute(db);
+    const late = Array.from({ length: 12 }, (_, i) => ({
+      project_id: projectId, service: 'api', level: 'error' as LogLevel, message: `mid${i}`, time: new Date(anchor + 30 * MIN + i * 4_111),
+    }));
+    await db.insertInto('logs').values(late).execute();
+    // Readers pass these row locks. The refresh has committed which ranges it takes when it meets them.
+    const blocker = await pool.connect();
+    let refresh: Promise<unknown> = Promise.resolve();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query(`SELECT 1 FROM ${view.name} WHERE project_id = $1 FOR UPDATE`, [projectId]);
+      refresh = sql`CALL refresh_continuous_aggregate('logs_minute_stats', NULL, NULL)`.execute(db);
+      await vi.waitFor(async () => {
+        const { rows } = await blocker.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))');
+        expect(rows.length).toBeGreaterThan(0);
+      }, { timeout: 10_000, interval: 50 });
+      const filter = { projectId, from: new Date(anchor - 17_000), to: now };
+      expect(await countFromAggregate(db, reservoir, filter, now)).toBe((await reservoir.count(filter)).count);
+      expect(await histogramFromAggregate(db, reservoir, filter, 300, now)).toEqual(await reservoir.histogram({ ...filter, bucketSeconds: 300 }));
+    } finally {
+      await blocker.query('ROLLBACK');
+      blocker.release();
+      await refresh;
+    }
   });
 
   it('logs deleted after the refresh stop counting at once (retention)', async () => {

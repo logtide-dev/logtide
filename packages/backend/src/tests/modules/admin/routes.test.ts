@@ -609,6 +609,27 @@ describe('Admin Routes', () => {
         });
     });
 
+    describe('GET /api/v1/admin/stats/ingestion', () => {
+        const get = (query: string, token?: string) =>
+            app.inject({
+                method: 'GET',
+                url: `/api/v1/admin/stats/ingestion${query}`,
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+
+        it('returns the stats, 24 hours by default', async () => {
+            const response = await get('', adminToken);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ range: '24h', meteringEnabled: expect.any(Boolean) });
+        });
+
+        it('refuses an unknown range and a caller without a session', async () => {
+            expect((await get('?range=90d', adminToken)).statusCode).toBe(400);
+            expect((await get('?range=toString', adminToken)).statusCode).toBe(400);
+            expect((await get('')).statusCode).toBe(401);
+        });
+    });
+
     describe('GET /api/v1/admin/stats/platform-timeline', () => {
         it('should return platform timeline for admin', async () => {
             const response = await app.inject({

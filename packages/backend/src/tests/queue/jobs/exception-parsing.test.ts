@@ -507,6 +507,40 @@ ValueError: Regressed error`;
         expect(await groupCount(org.id)).toBe(1);
       });
 
+      it('reuses a group keyed by the legacy fingerprint', async () => {
+        const { FingerprintService } = await import('../../../modules/exceptions/fingerprint-service.js');
+        const owner = await createTestUser({ name: 'Owner' });
+        const org = await createTestOrganization({ ownerId: owner.id, name: 'Org' });
+        const project = await createTestProject({ organizationId: org.id, userId: owner.id });
+        const frame = (file: string) => [{ file, function: 'render', line: 1 }];
+
+        await ingest(org.id, project.id, frame('https://a.com/_nuxt/4f3e2d1.js'), 'Cannot read x', 'TypeError');
+        expect(await groupCount(org.id)).toBe(1);
+
+        // Pretend the group was created by the previous version: legacy
+        // fingerprint of the NEXT build's frames, merge key from raw top frame.
+        const legacyFp = FingerprintService.generateLegacy({
+          exceptionType: 'TypeError', exceptionMessage: 'Cannot read x', language: 'nodejs', rawStackTrace: '',
+          frames: [{ frameIndex: 0, filePath: 'https://a.com/_nuxt/9a8b7c6.js', functionName: 'render', isAppCode: true }],
+        });
+        await db.updateTable('error_groups').set({ fingerprint: legacyFp, merge_key: null }).where('organization_id', '=', org.id).execute();
+
+        await ingest(org.id, project.id, frame('https://a.com/_nuxt/9a8b7c6.js'), 'Cannot read x', 'TypeError');
+
+        const groups = await db.selectFrom('error_groups').select(['fingerprint', 'occurrence_count']).where('organization_id', '=', org.id).execute();
+        expect(groups).toHaveLength(1);
+        expect(groups[0].fingerprint).toBe(legacyFp);
+        expect(Number(groups[0].occurrence_count)).toBe(2);
+      });
+
+      it('groups two builds of the same bundle without legacy groups', async () => {
+        const owner = await createTestUser({ name: 'Owner' });
+        const org = await createTestOrganization({ ownerId: owner.id, name: 'Org' });
+        const project = await createTestProject({ organizationId: org.id, userId: owner.id });
+        await ingest(org.id, project.id, [{ file: 'https://a.com/_nuxt/4f3e2d1.js', function: 'render', line: 1 }], 'boom');
+        await ingest(org.id, project.id, [{ file: '/app/_nuxt/9a8b7c6.js', function: 'render', line: 7 }], 'boom');
+        expect(await groupCount(org.id)).toBe(1);
+      });
       it('keeps errors from different throw sites in separate groups', async () => {
         const owner = await createTestUser({ name: 'Owner' });
         const org = await createTestOrganization({ ownerId: owner.id, name: 'Org' });

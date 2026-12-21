@@ -253,14 +253,20 @@ export abstract class StorageEngine {
   /** Query spans with filters and pagination */
   abstract querySpans(params: SpanQueryParams): Promise<SpanQueryResult>;
 
-  /** Get a single span by ID */
-  abstract getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]>;
+  /**
+   * The spans of one trace in the given project or projects, one per span id
+   * (the last one stored wins), by start time then span id.
+   */
+  abstract getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]>;
 
   /** Query traces with filters and pagination */
   abstract queryTraces(params: TraceQueryParams): Promise<TraceQueryResult | TraceQueryResultWithoutTotal>;
 
-  /** Get a single trace by ID */
-  abstract getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null>;
+  /**
+   * The summary of one trace. With several projects the per-project summaries
+   * are merged (mergeTraceSummaries) into one.
+   */
+  abstract getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null>;
 
   /** Get service dependency graph from span parent-child relationships */
   abstract getServiceDependencies(

@@ -38,3 +38,14 @@ describe('describeQuery', () => {
 
   it('returns nothing for an empty query', () => expect(describeQuery(parse(''))).toEqual([]));
 });
+
+describe('describeQuery comparisons', () => {
+  it('describes every comparison', () =>
+    expect(describeQuery(parse('a:>1 b:>=2 c:<3 d:<=4 level:error'))).toEqual([
+      'Metadata a is greater than 1',
+      'Metadata b is at least 2',
+      'Metadata c is less than 3',
+      'Metadata d is at most 4',
+      'Level is error',
+    ]));
+});

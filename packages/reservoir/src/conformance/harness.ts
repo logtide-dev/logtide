@@ -32,6 +32,7 @@ import { describeMetricsConformance } from './suites/metrics.js';
 import { describeTraceUpsertConformance } from './suites/trace-upserts.js';
 import { describeTraceTimeRangeConformance } from './suites/trace-time-range.js';
 import { describeSpanScopeConformance } from './suites/span-scope.js';
+import { describeTraceLookupConformance } from './suites/trace-lookup.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
 import { describeLeanReadsConformance } from './suites/lean-reads.js';
@@ -45,6 +46,7 @@ import { describeSpanAttributeKeysConformance } from './suites/span-attribute-ke
 import { describeTraceStatsConformance } from './suites/trace-stats.js';
 import { describeSpanWeightConformance } from './suites/span-weight.js';
 import { describeSpanTotalsConformance } from './suites/span-totals.js';
+import { describeNumericComparisonConformance } from './suites/numeric-comparisons.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -303,6 +305,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceUpsertConformance(ctx);
     describeTraceTimeRangeConformance(ctx);
     describeSpanScopeConformance(ctx);
+    describeTraceLookupConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
     describeLeanReadsConformance(ctx);
@@ -316,5 +319,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceStatsConformance(ctx);
     describeSpanWeightConformance(ctx);
     describeSpanTotalsConformance(ctx);
+    describeNumericComparisonConformance(ctx);
   });
 }

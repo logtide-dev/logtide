@@ -18,6 +18,7 @@
   import ServiceStrip from './ServiceStrip.svelte';
   import { spanBadges } from './span-semantics';
   import { formatDuration } from './format';
+  import { describeSkew } from '$lib/utils/clock-skew';
   import { createSpanRanks } from './span-rank.svelte';
   import { spanAlertFromTrace, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import type { TraceViewState } from './trace-view-state.svelte';
@@ -87,6 +88,15 @@
 
   const rank = $derived(operation ? rankHelper.rankFor(service, operation, root?.duration_ms ?? trace.duration_ms) : null);
 
+  // With clock skew corrected the stored trace duration is wrong (it spans the skew): use the adjusted one.
+  const skewed = $derived(view.clockSkew.count > 0);
+  const displayDuration = $derived(skewed ? view.traceDuration : trace.duration_ms);
+  const skewHint = $derived(
+    skewed
+      ? `${view.clockSkew.count} ${view.clockSkew.count === 1 ? 'span was' : 'spans were'} moved up to ${describeSkew(view.clockSkew.maxDeltaMs).replace(/ (earlier|later)$/, '')} to fit their parent: the clocks of the services disagree. Stored duration ${formatDuration(trace.duration_ms)}. Raw times are in the span details.`
+      : ''
+  );
+
   const loaded = $derived(view.timings.size);
   // The rows that are there; the summary total only when the trace was cut at the span cap.
   const spanCount = $derived(view.truncated ? view.total : loaded);
@@ -153,7 +163,12 @@
   <dl class="mt-2.5 flex flex-wrap gap-x-[22px] gap-y-2 text-xs">
     <div>
       <dt class="text-xs text-muted-foreground">Duration</dt>
-      <dd class="font-mono text-[13px] font-semibold tabular-nums">{formatDuration(trace.duration_ms)}</dd>
+      <dd class="font-mono text-[13px] font-semibold tabular-nums">
+        {formatDuration(displayDuration)}
+        {#if skewed}
+          <span data-testid="skew-hint" class="ml-1.5 rounded-lg border border-warning/40 px-1.5 font-sans text-[10px] font-normal text-warning-text" title={skewHint}>clock skew adjusted</span>
+        {/if}
+      </dd>
     </div>
     {#if rank}
       <div>

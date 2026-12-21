@@ -4,6 +4,7 @@
 // Used by live tail and as the conformance oracle, so every engine must give
 // the same answer on the conformance corpus.
 
+import { parseDecimalNumber } from '../schemas/metadata-filter.js';
 import { resolveMetadataPath } from '../utils/metadata-path.js';
 import { metadataValueText, tokenizeWords } from './tokenize.js';
 import type { BuiltinField, FieldClause, LogSearchQuery, MatchableLog, TextTerm } from './types.js';
@@ -28,6 +29,26 @@ function builtinValue(log: MatchableLog, field: BuiltinField): string | undefine
   }
 }
 
+/** The number a stored value stands for: a finite number or a plain decimal string, nothing else. */
+function numericValue(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') return parseDecimalNumber(value) ?? undefined;
+  return undefined;
+}
+
+function compare(op: 'gt' | 'gte' | 'lt' | 'lte', stored: number, bound: number): boolean {
+  switch (op) {
+    case 'gt':
+      return stored > bound;
+    case 'gte':
+      return stored >= bound;
+    case 'lt':
+      return stored < bound;
+    case 'lte':
+      return stored <= bound;
+  }
+}
+
 function clauseMatches(log: MatchableLog, clause: FieldClause): boolean {
   const resolved =
     'builtin' in clause.field
@@ -49,6 +70,14 @@ function clauseMatches(log: MatchableLog, clause: FieldClause): boolean {
       return resolved === undefined;
     case 'contains':
       return text !== undefined && clause.value !== undefined && text.toLowerCase().includes(clause.value.toLowerCase());
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const stored = numericValue(resolved);
+      const bound = clause.value === undefined ? null : parseDecimalNumber(clause.value);
+      return stored !== undefined && bound !== null && compare(clause.op, stored, bound);
+    }
   }
 }
 

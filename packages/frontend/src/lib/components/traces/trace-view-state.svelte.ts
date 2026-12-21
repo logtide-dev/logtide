@@ -11,6 +11,7 @@ import {
   type ServiceShare,
   type SpanTiming,
 } from '$lib/utils/trace-analysis';
+import { adjustClockSkew } from '$lib/utils/clock-skew';
 import { mergeServiceOrder } from '$lib/stores/service-colors';
 import { attrText } from './span-semantics';
 
@@ -117,7 +118,9 @@ export function createTraceViewState(input: TraceViewStateInput) {
   let colorBy = $state<TraceColorBy>('service');
 
   // ---- derived ----
-  const roots = $derived<SpanNode[]>(buildSpanTree(input.spans()));
+  // Cross-service clock skew is corrected for display only; raw times stay on `clock_skew`.
+  const skew = $derived(adjustClockSkew(input.spans()));
+  const roots = $derived<SpanNode[]>(buildSpanTree(skew.spans));
   const timings = $derived<Map<string, SpanTiming>>(spanTimings(roots));
   const critical = $derived<CriticalPath>(criticalPath(roots, timings));
   const shares = $derived<ServiceShare[]>(serviceShares(roots, timings));
@@ -427,6 +430,8 @@ export function createTraceViewState(input: TraceViewStateInput) {
     get colorBy() { return colorBy; },
     set colorBy(v: TraceColorBy) { colorBy = v; },
 
+    get spans() { return skew.spans; },
+    get clockSkew() { return { count: skew.adjustedCount, maxDeltaMs: skew.maxDeltaMs }; },
     get roots() { return roots; },
     get timings() { return timings; },
     get critical() { return critical; },

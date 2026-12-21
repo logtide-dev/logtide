@@ -280,3 +280,29 @@ describe('stripPrefillParams', () => {
     );
   });
 });
+
+describe('composeAlertQuery comparisons', () => {
+  it('writes numeric filters as comparison clauses that read back', () => {
+    const { q, skipped } = composeAlertQuery({
+      metadataFilters: [
+        filter({ key: 'status', op: 'gte', value: '500' }),
+        filter({ key: 'status', op: 'lt', value: '600' }),
+        filter({ key: 'a', op: 'gt', value: '-1.5' }),
+        filter({ key: 'b', op: 'lte', value: '1e3' }),
+      ],
+    });
+    expect(skipped).toEqual([]);
+    expect(q).toBe('status:>=500 status:<600 a:>-1.5 b:<=1e3');
+    expect(validateAlertQuery(q)).toEqual({ ok: true });
+  });
+
+  it('skips a comparison without a number', () => {
+    const { q, skipped } = composeAlertQuery({ metadataFilters: [filter({ key: 'status', op: 'gt', value: 'abc' })] });
+    expect(q).toBe('');
+    expect(skipped).toEqual(['status gt']);
+  });
+
+  it('refuses a unit on a log query', () => {
+    expect(validateAlertQuery('duration:>5ms')).toMatchObject({ ok: false, position: 11 });
+  });
+});

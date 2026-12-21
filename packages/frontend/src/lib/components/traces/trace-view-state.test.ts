@@ -49,6 +49,27 @@ beforeEach(() => {
   localStorage.clear();
 });
 
+describe('clock skew', () => {
+  it('builds the tree from adjusted times and keeps the raw ones', () => {
+    const T = Date.parse('2026-12-20T10:00:00.000Z');
+    const s = make([
+      sp('web', null, T - 300_000, T - 299_950, { service_name: 'browser' }),
+      sp('api', 'web', T, T + 40, { service_name: 'api' }),
+    ]);
+    expect(s.traceDuration).toBe(50);
+    expect(s.clockSkew.count).toBe(1);
+    const api = s.spans.find((x) => x.span_id === 'api')!;
+    expect(api.clock_skew?.raw_start_time).toBe(new Date(T).toISOString());
+    expect(s.timings.get('api')!.start).toBe(T - 300_000 + 5);
+  });
+
+  it('reports nothing for a consistent trace', () => {
+    const s = make([sp('a', null, 0, 100), sp('b', 'a', 10, 50, { service_name: 'other' })]);
+    expect(s.clockSkew.count).toBe(0);
+    expect(s.traceDuration).toBe(100);
+  });
+});
+
 describe('window', () => {
   const spans = [sp('r', null, 1000, 2000)];
 

@@ -23,6 +23,7 @@
   import { genAiSummary, spanBadges } from './span-semantics';
   import type { TraceViewState } from './trace-view-state.svelte';
   import { formatDuration } from './format';
+  import { describeSkew } from '$lib/utils/clock-skew';
 
   interface Props {
     state: TraceViewState;
@@ -286,9 +287,13 @@
               <dd class="break-all">{span.parent_span_id}</dd>
             {/if}
             <dt class="text-muted-foreground">start</dt>
-            <dd><Timestamp value={span.start_time} precision="ms" /></dd>
+            <dd><Timestamp value={span.clock_skew?.raw_start_time ?? span.start_time} precision="ms" /></dd>
             <dt class="text-muted-foreground">end</dt>
-            <dd><Timestamp value={span.end_time} precision="ms" /></dd>
+            <dd><Timestamp value={span.clock_skew?.raw_end_time ?? span.end_time} precision="ms" /></dd>
+            {#if span.clock_skew}
+              <dt class="text-muted-foreground">clock skew</dt>
+              <dd data-testid="span-skew" class="font-sans text-warning-text">adjusted, shown {describeSkew(span.clock_skew.delta_ms)} to fit its parent (raw times above)</dd>
+            {/if}
             {#if span.status_message}
               <dt class="text-muted-foreground">status message</dt>
               <dd class="break-words">{span.status_message}</dd>

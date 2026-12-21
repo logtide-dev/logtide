@@ -44,7 +44,12 @@ import {
   parentRange,
 } from '../core/aggregation-helpers.js';
 import type { StorageEngine } from '../core/storage-engine.js';
-import { mergeTraceSummary } from '../core/trace-merge.js';
+import { mergeTraceSummaries, mergeTraceSummary } from '../core/trace-merge.js';
+import { readSpanDurationMs, spanDurationUs } from '../core/span-duration.js';
+import {
+  compareNumber, isNumericMetadataFilter, numericFilterBound, satisfiesComparisons, storedNumber,
+  type NumericOp,
+} from '../core/numeric-filter.js';
 import {
   GLOBAL_SCOPE,
   metricAttrLabel,
@@ -196,7 +201,12 @@ function filtersMatch(
   text: TextQuery = EMPTY_TEXT,
   message = '',
 ): boolean {
-  const query: LogSearchQuery = { text, fields: (filters ?? []).map(toClause) };
+  const numeric = (filters ?? []).filter(isNumericMetadataFilter);
+  for (const f of numeric) {
+    const actual = storedNumber(resolveMetadataPath(values, f.key));
+    if (actual === null || !compareNumber(f.op as NumericOp, actual, numericFilterBound(f))) return false;
+  }
+  const query: LogSearchQuery = { text, fields: (filters ?? []).filter((f) => !isNumericMetadataFilter(f)).map(toClause) };
   if (!matchesLogSearch({ message, level: '', service: '', metadata: values ?? null }, query)) return false;
   for (const f of filters ?? []) {
     // include_missing: false on a value exclusion also requires the key to resolve.
@@ -743,7 +753,7 @@ export class ReferenceEngine {
   // --------------------------------------------------------------------------
 
   async ingestSpans(spans: SpanRecord[]): Promise<IngestSpansResult> {
-    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1 });
+    for (const span of spans) this.spans.push({ ...structuredClone(span), sampleWeight: span.sampleWeight ?? 1, durationUs: spanDurationUs(span) });
     return { ingested: spans.length, failed: 0, durationMs: 0 };
   }
 
@@ -759,15 +769,25 @@ export class ReferenceEngine {
     }
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
-    const trace = this.traces.get(`${projectId}|${traceId}`);
-    return trace ? structuredClone(trace) : null;
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
+    const projects = Array.isArray(projectId) ? projectId : [projectId];
+    const parts = projects.flatMap((p) => {
+      const trace = this.traces.get(`${p}|${traceId}`);
+      return trace ? [structuredClone(trace)] : [];
+    });
+    return mergeTraceSummaries(parts);
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
-    const rows = this.spans.filter((s) => s.traceId === traceId && s.projectId === projectId);
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
+    const projects = Array.isArray(projectId) ? projectId : [projectId];
+    // One per span id: the copy stored last (later in this.spans) wins.
+    const bySpanId = new Map<string, SpanRecord>();
+    for (const s of this.spans) {
+      if (s.traceId === traceId && projects.includes(s.projectId)) bySpanId.set(s.spanId, s);
+    }
+    const rows = [...bySpanId.values()];
     rows.sort((a, b) => a.startTime.getTime() - b.startTime.getTime() || compareByteOrder(a.spanId, b.spanId));
-    return structuredClone(opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows);
+    return (opts?.limit !== undefined ? rows.slice(0, opts.limit) : rows).map(readSpan);
   }
 
   /**
@@ -795,6 +815,7 @@ export class ReferenceEngine {
       && (!statuses || statuses.includes(s.statusCode ?? 'UNSET'))
       && (params.minDurationMs === undefined || s.durationMs >= params.minDurationMs)
       && (params.maxDurationMs === undefined || s.durationMs <= params.maxDurationMs)
+      && satisfiesComparisons(readSpanDurationMs(s.durationMs, s.durationUs), params.durationComparisons)
       && spanFiltersMatch(s, params.attributeFilters));
   }
 
@@ -1024,7 +1045,7 @@ export class ReferenceEngine {
     const dir = params.sortOrder === 'desc' ? -1 : 1;
     rows.sort((a, b) => dir * compareValues(key(a), key(b)) || compareByteOrder(a.spanId, b.spanId));
     const { rows: spans, ...rest } = page(rows, params.limit, params.offset);
-    const out = structuredClone(spans);
+    const out = spans.map(readSpan);
     if (params.omitEventsAndLinks) for (const s of out) { delete s.events; delete s.links; }
     return { spans: out, ...rest };
   }
@@ -1053,6 +1074,8 @@ export class ReferenceEngine {
       if (params.error !== undefined && t.error !== params.error) return false;
       if (params.minDurationMs !== undefined && t.durationMs < params.minDurationMs) return false;
       if (params.maxDurationMs !== undefined && t.durationMs > params.maxDurationMs) return false;
+      if (!satisfiesComparisons(t.durationMs, params.durationComparisons)) return false;
+      if (!satisfiesComparisons(t.spanCount, params.spanCountComparisons)) return false;
       if (!needsSpan) return true;
       // One span of the trace, starting inside [from, to], must match the
       // operation and every attribute filter together (Wave D ruling C3).
@@ -1484,4 +1507,10 @@ export async function createReferenceReservoir(): Promise<Reservoir> {
   const reservoir = Reservoir.fromEngine(new ReferenceEngine() as unknown as StorageEngine);
   await reservoir.initialize();
   return reservoir;
+}
+
+/** A stored span as the engines read it back: durationUs folded into durationMs. */
+function readSpan(span: SpanRecord): SpanRecord {
+  const { durationUs, ...rest } = structuredClone(span);
+  return { ...rest, durationMs: readSpanDurationMs(span.durationMs, durationUs) };
 }

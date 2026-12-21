@@ -14,7 +14,8 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
-  import { resolveTraceProject } from '$lib/utils/trace-resolve';
+  import { resolveTraceProject, isPlausibleTraceId } from '$lib/utils/trace-resolve';
+  import { alignOrganizationToProject } from '$lib/utils/project-org';
   import { traceDetailUrl } from '$lib/utils/trace-links';
 
   const maxWidthClass = layoutStore.maxWidthClass;
@@ -31,6 +32,22 @@
     page.url.searchParams.get('project') || page.url.searchParams.get('projectId') || '',
   );
 
+  // `/traces/service-map` and other non-ids never reach the trace view.
+  const invalidId = $derived(!isPlausibleTraceId(traceId));
+
+  // A link with a project of another organization: switch the header to that
+  // organization before the trace renders.
+  let alignedProject = $state('');
+  $effect(() => {
+    const pid = projectId;
+    if (!pid) return;
+    untrack(() => {
+      void alignOrganizationToProject(pid, () => token).finally(() => {
+        if (projectId === pid) alignedProject = pid;
+      });
+    });
+  });
+
   let alertOpen = $state(false);
   let alertSeed = $state<CreateAlertSeed | null>(null);
 
@@ -43,7 +60,7 @@
     const id = traceId;
     const hasProject = !!projectId;
     const org = $currentOrganization;
-    if (hasProject || !id) {
+    if (hasProject || !id || invalidId) {
       unresolved = false;
       resolving = false;
       return;
@@ -85,7 +102,8 @@
   }
 </script>
 
-{#if projectId}
+{#if projectId && !invalidId}
+  {#if alignedProject === projectId}
   <TraceView
     {traceId}
     {projectId}
@@ -108,13 +126,16 @@
       onSaved={(rule) => announceSpanAlertCreated(rule, (href) => void goto(href))}
     />
   {/if}
+  {:else}
+    <div class="flex items-center justify-center py-12"><Spinner size="lg" /></div>
+  {/if}
 {:else}
   <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-    {#if unresolved}
+    {#if unresolved || invalidId}
       <EmptyState
         variant="error"
         title="Trace not found"
-        description="No project in your organization has a trace with this id."
+        description={invalidId ? "This is not a valid trace id." : "No project in your organization has a trace with this id."}
       >
         {#snippet actions()}
           <Button variant="outline" size="sm" href="/dashboard/traces">Back to traces</Button>

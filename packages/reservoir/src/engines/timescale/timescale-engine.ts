@@ -2,7 +2,8 @@ import pg from 'pg';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { collapseTraceSummaries } from '../../core/trace-merge.js';
+import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
+import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
 import type {
   LogRecord,
@@ -313,9 +314,12 @@ const sqlState = (err: unknown): unknown => (err as { code?: unknown } | null)?.
  * compressed, reports success and leaves the others (with RETURNING, the next
  * one fails with "attempted to delete invisible tuple"). The planner picks such
  * a scan once a compressed chunk has late rows and statistics. Index and
- * sequential scans, also below a join, do see them (2.23.1).
+ * sequential scans, also below a join, do see them (2.23.1). They are turned
+ * on too: on a server that has them off every scan costs the same penalty and
+ * the planner can still pick the bitmap one.
  */
-const WHOLE_DELETE_SQL = "SELECT set_config('enable_bitmapscan', 'off', true)";
+const WHOLE_DELETE_SQL =
+  "SELECT set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'on', true), set_config('enable_indexscan', 'on', true)";
 
 /**
  * Times of a delete as ISO strings: node-postgres sends a Date in local time
@@ -595,10 +599,11 @@ export class TimescaleEngine extends StorageEngine {
         scope_version TEXT,
         sample_weight DOUBLE PRECISION,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        duration_us BIGINT,
         PRIMARY KEY (time, span_id)
       )
     `);
-    await pool.query(`ALTER TABLE ${s}.spans ADD COLUMN IF NOT EXISTS scope_name TEXT, ADD COLUMN IF NOT EXISTS scope_version TEXT, ADD COLUMN IF NOT EXISTS sample_weight DOUBLE PRECISION`);
+    await pool.query(`ALTER TABLE ${s}.spans ADD COLUMN IF NOT EXISTS scope_name TEXT, ADD COLUMN IF NOT EXISTS scope_version TEXT, ADD COLUMN IF NOT EXISTS sample_weight DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS duration_us BIGINT`);
     try {
       await pool.query(`SELECT create_hypertable('${s}.spans', 'time', if_not_exists => TRUE)`);
     } catch {
@@ -1224,6 +1229,7 @@ export class TimescaleEngine extends StorageEngine {
     const scopeNames: (string | null)[] = [];
     const scopeVersions: (string | null)[] = [];
     const sampleWeights: (number | null)[] = [];
+    const durationsUs: (number | null)[] = [];
 
     for (const span of spans) {
       times.push(span.time);
@@ -1247,6 +1253,7 @@ export class TimescaleEngine extends StorageEngine {
       scopeNames.push(span.scopeName ? sanitizeNull(span.scopeName) : null);
       scopeVersions.push(span.scopeVersion ? sanitizeNull(span.scopeVersion) : null);
       sampleWeights.push(span.sampleWeight ?? null);
+      durationsUs.push(spanDurationUs(span) ?? null);
     }
 
     try {
@@ -1255,18 +1262,18 @@ export class TimescaleEngine extends StorageEngine {
           time, span_id, trace_id, parent_span_id, organization_id, project_id,
           service_name, operation_name, start_time, end_time, duration_ms,
           kind, status_code, status_message, attributes, events, links, resource_attributes,
-          scope_name, scope_version, sample_weight
+          scope_name, scope_version, sample_weight, duration_us
         )
         SELECT * FROM UNNEST(
           $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
           $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
           $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
-          $19::text[], $20::text[], $21::float8[]
+          $19::text[], $20::text[], $21::float8[], $22::bigint[]
         )`;
       const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
          serviceNames, operationNames, startTimes, endTimes, durations,
          kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
-         scopeNames, scopeVersions, sampleWeights];
+         scopeNames, scopeVersions, sampleWeights, durationsUs];
       const unmarked = await this.writesUnmarked();
       try {
         if (unmarked) {
@@ -1372,16 +1379,21 @@ export class TimescaleEngine extends StorageEngine {
     };
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
     const s = this.schema;
-    const values: unknown[] = [traceId, projectId];
+    const values: unknown[] = [traceId, Array.isArray(projectId) ? projectId : [projectId]];
     let limitSql = '';
     if (opts?.limit !== undefined) {
       values.push(opts.limit);
       limitSql = ' LIMIT $3';
     }
+    // A span id stored more than once (a retried export, a client that reuses
+    // ids) reads once: the copy stored last, then the one that ends last.
     const result = await this.runQuery(
-      `SELECT * FROM ${s}.spans WHERE trace_id = $1 AND project_id = $2 ORDER BY start_time ASC, span_id COLLATE "C" ASC${limitSql}`,
+      `SELECT * FROM (
+         SELECT DISTINCT ON (span_id) * FROM ${s}.spans WHERE trace_id = $1 AND project_id = ANY($2)
+         ORDER BY span_id, created_at DESC, end_time DESC
+       ) d ORDER BY start_time ASC, span_id COLLATE "C" ASC${limitSql}`,
       values,
     );
     return result.rows.map(mapRowToSpanRecord);
@@ -1578,13 +1590,13 @@ export class TimescaleEngine extends StorageEngine {
     }));
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
     const s = this.schema;
     const result = await this.runQuery(
-      `SELECT * FROM ${s}.traces WHERE trace_id = $1 AND project_id = $2`,
-      [traceId, projectId],
+      `SELECT * FROM ${s}.traces WHERE trace_id = $1 AND project_id = ANY($2)`,
+      [traceId, Array.isArray(projectId) ? projectId : [projectId]],
     );
-    return result.rows.length > 0 ? mapRowToTraceRecord(result.rows[0]) : null;
+    return mergeTraceSummaries(result.rows.map(mapRowToTraceRecord));
   }
 
   async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
@@ -3001,7 +3013,7 @@ function mapRowToSpanRecord(row: Record<string, unknown>): SpanRecord {
     operationName: row.operation_name as string,
     startTime: row.start_time as Date,
     endTime: row.end_time as Date,
-    durationMs: row.duration_ms as number,
+    durationMs: readSpanDurationMs(row.duration_ms, row.duration_us),
     kind: row.kind as SpanKind | undefined,
     statusCode: row.status_code as SpanStatusCode | undefined,
     statusMessage: row.status_message as string | undefined,

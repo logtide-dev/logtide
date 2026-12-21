@@ -140,6 +140,14 @@ function metadataClause(f: Pick<MetadataFilter, 'key' | 'op' | 'value' | 'values
       return `-${f.key}:*`;
     case 'contains':
       return f.value === undefined ? null : `${f.key}:*${f.value}*`;
+    case 'gt':
+      return f.value === undefined ? null : `${f.key}:>${f.value}`;
+    case 'gte':
+      return f.value === undefined ? null : `${f.key}:>=${f.value}`;
+    case 'lt':
+      return f.value === undefined ? null : `${f.key}:<${f.value}`;
+    case 'lte':
+      return f.value === undefined ? null : `${f.key}:<=${f.value}`;
     default:
       return null;
   }

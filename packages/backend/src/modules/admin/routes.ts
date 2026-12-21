@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import { getIngestionStats, INGESTION_RANGES, type IngestionRange } from './ingestion-stats.js';
 import { adminService, AdminConflictError, AdminNotFoundError } from './service.js';
 import { validateUuidParams } from './params.js';
 import {
@@ -220,6 +221,30 @@ export async function adminRoutes(fastify: FastifyInstance) {
                 console.error('Error getting ingestion health stats:', error);
                 return reply.status(500).send({
                     error: 'Failed to retrieve ingestion health statistics',
+                });
+            }
+        }
+    );
+
+    // GET /api/v1/admin/stats/ingestion?range=1h|24h|7d|30d - Received volume of the whole instance
+    fastify.get(
+        '/stats/ingestion',
+        {
+            config: {
+                rateLimit: rateLimitConfig,
+            },
+        },
+        async (request, reply) => {
+            const { range = '24h' } = request.query as { range?: string };
+            if (!Object.hasOwn(INGESTION_RANGES, range)) {
+                return reply.status(400).send({ error: 'Invalid range parameter (1h, 24h, 7d, 30d)' });
+            }
+            try {
+                return reply.send(await getIngestionStats(range as IngestionRange));
+            } catch (error) {
+                console.error('Error getting ingestion stats:', error);
+                return reply.status(500).send({
+                    error: 'Failed to retrieve ingestion statistics',
                 });
             }
         }

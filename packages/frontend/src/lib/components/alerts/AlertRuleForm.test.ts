@@ -202,3 +202,33 @@ describe('AlertRuleForm span alerts', () => {
     expect(screen.queryByRole('button', { name: /Span alert/ })).toBeNull();
   });
 });
+
+describe('AlertRuleForm numeric comparison filters', () => {
+  const seed = (value: string) => ({
+    name: 'High errors',
+    channelIds: ['c1'],
+    metadataFilters: [{ key: 'http.status', op: 'gte' as const, value, include_missing: false }],
+  });
+
+  it('refuses to submit a comparison without a plain number', async () => {
+    const { onSubmit } = mount({ initial: seed('abc') });
+    expect(screen.getByTestId('metadata-filter-error').textContent).toContain('plain number');
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('submits a valid comparison as it is', async () => {
+    const { onSubmit } = mount({ initial: seed('500') });
+    expect(screen.queryByTestId('metadata-filter-error')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+    expect(onSubmit.mock.calls[0][0].metadataFilters).toEqual([
+      { key: 'http.status', op: 'gte', value: '500', include_missing: false },
+    ]);
+  });
+
+  it('offers the comparison operators', async () => {
+    mount({ initial: seed('500') });
+    const labels = await openSelect(screen.getByLabelText('Operator'));
+    expect(labels).toEqual(expect.arrayContaining(['> greater than', '>= at least', '< less than', '<= at most']));
+  });
+});

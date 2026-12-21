@@ -152,6 +152,8 @@ export interface TransformedSpan {
   start_time: string; // ISO 8601
   end_time: string; // ISO 8601
   duration_ms: number;
+  /** Exact duration in microseconds from the nanosecond timestamps (sub-millisecond spans). */
+  duration_us?: number;
   kind?: SpanKind;
   status_code?: SpanStatusCode;
   status_message?: string;
@@ -270,6 +272,7 @@ export function transformSpan(
   const startTime = nanosToIso(span.startTimeUnixNano);
   const endTime = nanosToIso(span.endTimeUnixNano);
   const durationMs = calculateDurationMs(span.startTimeUnixNano, span.endTimeUnixNano);
+  const durationUs = calculateDurationUs(span.startTimeUnixNano, span.endTimeUnixNano);
 
   return {
     trace_id: span.traceId,
@@ -280,6 +283,7 @@ export function transformSpan(
     start_time: startTime,
     end_time: endTime,
     duration_ms: durationMs,
+    ...(durationUs !== undefined ? { duration_us: durationUs } : {}),
     kind: mapSpanKind(span.kind),
     status_code: mapStatusCode(span.status?.code),
     status_message: span.status?.message ? sanitizeForPostgres(span.status.message) : undefined,
@@ -401,6 +405,26 @@ export function calculateDurationMs(
     return Number((toNanos(endNanos) - toNanos(startNanos)) / 1000000n);
   } catch {
     return 0;
+  }
+}
+
+/**
+ * Duration in whole microseconds from nanosecond timestamps, or undefined
+ * when either is missing, unreadable or the span ends before it starts.
+ */
+export function calculateDurationUs(
+  startNanos?: string | bigint | number,
+  endNanos?: string | bigint | number
+): number | undefined {
+  if (!startNanos || !endNanos) {
+    return undefined;
+  }
+
+  try {
+    const us = (toNanos(endNanos) - toNanos(startNanos)) / 1000n;
+    return us >= 0n ? Number(us) : undefined;
+  } catch {
+    return undefined;
   }
 }
 

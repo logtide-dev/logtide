@@ -60,7 +60,7 @@ export const spanAlertConfigSchema = z
       ctx.addIssue({ code: 'custom', path: ['groupBy'], message: grouping.error });
     }
 
-    const attr = parseAttrFilters(config.filters.attr);
+    const attr = parseAttrFilters(config.filters.attr, 'span');
     if (!attr.ok) {
       ctx.addIssue({
         code: 'custom',

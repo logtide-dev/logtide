@@ -1,6 +1,6 @@
 {
   "name": "@logtide/frontend",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "private": true,
   "description": "LogTide Frontend Dashboard",
   "type": "module",
@@ -29,8 +29,10 @@
     "@lucide/svelte": "^0.482.0",
     "@tanstack/svelte-table": "^8.21.3",
     "canvas-confetti": "^1.9.4",
+    "dompurify": "^3.5.1",
     "echarts": "^6.1.0",
     "leaflet": "^1.9.4",
+    "marked": "^18.4.2",
     "shiki": "^3.18.0",
     "svelte-dnd-action": "^0.9.69",
     "topojson-client": "^3.1.0",

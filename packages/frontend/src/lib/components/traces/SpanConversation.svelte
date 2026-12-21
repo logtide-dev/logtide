@@ -1,6 +1,7 @@
 <script lang="ts">
   import Wrench from '@lucide/svelte/icons/wrench';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
+  import Markdown from '$lib/components/app/Markdown.svelte';
   import { Button } from '$lib/components/ui/button';
   import type { Conversation, ConversationMessage } from '@logtide/shared';
 
@@ -41,10 +42,14 @@
   }
 </script>
 
-{#snippet long(text: string, key: string, limit: number, mono: boolean)}
+{#snippet long(text: string, key: string, limit: number, mono: boolean, md: boolean = false)}
   {@const tooLong = text.length > limit}
   {@const cut = tooLong && !expanded[key]}
-  <div class="whitespace-pre-wrap [overflow-wrap:anywhere] {mono ? 'font-mono text-[11px]' : 'text-[13px] leading-relaxed'}">{cut ? `${text.slice(0, limit)}...` : text}</div>
+  {#if md}
+    <Markdown source={cut ? `${text.slice(0, limit)}...` : text} class="text-[13px] leading-relaxed" />
+  {:else}
+    <div class="whitespace-pre-wrap [overflow-wrap:anywhere] {mono ? 'font-mono text-[11px]' : 'text-[13px] leading-relaxed'}">{cut ? `${text.slice(0, limit)}...` : text}</div>
+  {/if}
   {#if tooLong}
     <button
       type="button"
@@ -72,7 +77,7 @@
       {#each message.parts as part, i (i)}
         {@const partKey = `${key}.${i}`}
         {#if part.type === 'text'}
-          {@render long(part.text, partKey, message.role === 'system' ? LONG_SYSTEM : LONG_TEXT, false)}
+          {@render long(part.text, partKey, message.role === 'system' ? LONG_SYSTEM : LONG_TEXT, false, message.role === 'user' || message.role === 'assistant')}
         {:else if part.type === 'reasoning'}
           <div class="border-l-2 pl-2 text-muted-foreground">
             <p class="text-[11px] font-medium">Reasoning</p>

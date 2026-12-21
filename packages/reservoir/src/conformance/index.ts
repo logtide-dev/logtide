@@ -62,6 +62,7 @@ export { describeSpanTraceQueryConformance } from './suites/spans-traces.js';
 export { describeSpanTimeseriesConformance } from './suites/span-timeseries.js';
 export { describeTraceUpsertConformance } from './suites/trace-upserts.js';
 export { describeSpanScopeConformance } from './suites/span-scope.js';
+export { describeTraceLookupConformance } from './suites/trace-lookup.js';
 export { describeTraceFacetsConformance } from './suites/trace-facets.js';
 export { describeTraceVolumeConformance } from './suites/trace-volume.js';
 export { describeSpanFiltersConformance } from './suites/span-filters.js';

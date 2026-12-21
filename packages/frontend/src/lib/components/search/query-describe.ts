@@ -36,6 +36,14 @@ function describeField(clause: FieldClause): string {
       return `${label} does not exist`;
     case 'contains':
       return `${label} contains ${clause.value ?? ''}`;
+    case 'gt':
+      return `${label} is greater than ${clause.value ?? ''}`;
+    case 'gte':
+      return `${label} is at least ${clause.value ?? ''}`;
+    case 'lt':
+      return `${label} is less than ${clause.value ?? ''}`;
+    case 'lte':
+      return `${label} is at most ${clause.value ?? ''}`;
   }
 }
 

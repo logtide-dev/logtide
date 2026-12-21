@@ -37,7 +37,14 @@ import type {
   TraceVolumeParams,
   TraceQueryParams,
 } from '../../core/types.js';
-import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
+import { bindJsonKey, CH_COMPARISON_OPERATORS, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
+
+/**
+ * The duration of a span in ms with its fraction: the microseconds when they
+ * agree with the whole milliseconds within one (as readSpanDurationMs), the
+ * whole milliseconds otherwise.
+ */
+export const SPAN_DURATION_MS_SQL = '(if(abs(toFloat64(duration_us) / 1000 - duration_ms) < 1, toFloat64(duration_us) / 1000, toFloat64(duration_ms)))';
 import { jsonKeysExpr } from './log-analytics.js';
 import { toDateTime64 } from './query-translator.js';
 import {
@@ -150,6 +157,10 @@ function spanFilterConditions(params: SpanQueryParams, queryParams: Record<strin
     conditions.push('duration_ms <= {p_smax:Float64}');
     queryParams.p_smax = params.maxDurationMs;
   }
+  (params.durationComparisons ?? []).forEach((c, i) => {
+    conditions.push(`${SPAN_DURATION_MS_SQL} ${CH_COMPARISON_OPERATORS[c.op]} {p_sdc${i}:Float64}`);
+    queryParams[`p_sdc${i}`] = c.value;
+  });
   conditions.push(...attributePredicates(params.attributeFilters, queryParams, { attributes: 'p_af', resource: 'p_rf' }));
   return conditions;
 }
@@ -524,7 +535,7 @@ export function spanPageKeysSql(params: SpanQueryParams, limit: number, offset: 
 
 /**
  * Second phase: the whole rows of `keys` (spanPageKeysSql rows), found through
- * the primary key (project_id, trace_id, time). The span conditions apply
+ * the primary key (project, hour and trace). The span conditions apply
  * again, for a span sent twice with different content.
  */
 export function spanRowsSql(params: SpanQueryParams, keys: Record<string, unknown>[]): NativeQuery {
@@ -648,6 +659,14 @@ export function traceConditionParts(params: TraceQueryParams, queryParams: Recor
     common.push('duration_ms <= {p_maxDur:UInt32}');
     queryParams.p_maxDur = params.maxDurationMs;
   }
+  (params.durationComparisons ?? []).forEach((c, i) => {
+    common.push(`toFloat64(duration_ms) ${CH_COMPARISON_OPERATORS[c.op]} {p_tdc${i}:Float64}`);
+    queryParams[`p_tdc${i}`] = c.value;
+  });
+  (params.spanCountComparisons ?? []).forEach((c, i) => {
+    common.push(`toFloat64(span_count) ${CH_COMPARISON_OPERATORS[c.op]} {p_tsc${i}:Float64}`);
+    queryParams[`p_tsc${i}`] = c.value;
+  });
   const spanMatch = traceSpanMatchSql(params, queryParams);
   if (spanMatch) common.push(spanMatch);
 

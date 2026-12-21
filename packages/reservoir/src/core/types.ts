@@ -5,8 +5,8 @@
  * They align with @logtide/shared types but are designed to be storage-agnostic.
  */
 
-import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, LogSearchQuery } from '@logtide/shared';
-export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter };
+import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison, LogSearchQuery } from '@logtide/shared';
+export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison };
 
 /** Sentinel for log queries that intentionally span all projects (admin / platform). */
 export const GLOBAL_SCOPE = '__ALL_PROJECTS__' as const;
@@ -326,7 +326,16 @@ export interface SpanRecord {
   operationName: string;
   startTime: Date;
   endTime: Date;
+  /**
+   * Whole milliseconds on write (the stored, indexed duration). On read it
+   * carries the fraction too when the span was stored with `durationUs`.
+   */
   durationMs: number;
+  /**
+   * Exact duration in whole microseconds, when the source had it (OTLP
+   * nanosecond timestamps). Write-only: reads fold it into `durationMs`.
+   */
+  durationUs?: number;
   kind?: SpanKind;
   statusCode?: SpanStatusCode;
   statusMessage?: string;
@@ -389,6 +398,8 @@ export interface SpanQueryParams {
   minDurationMs?: number;
   /** Inclusive upper bound of `durationMs`, in milliseconds. */
   maxDurationMs?: number;
+  /** Comparisons on the span duration in milliseconds (fractions allowed, microsecond precision); all must hold. */
+  durationComparisons?: NumericComparison[];
   from: Date;
   to: Date;
   fromExclusive?: boolean;
@@ -415,7 +426,7 @@ export interface SpanQueryParams {
  */
 export type SpanFilterParams = Pick<
   SpanQueryParams,
-  'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs'
+  'serviceName' | 'operationName' | 'kind' | 'statusCode' | 'attributeFilters' | 'minDurationMs' | 'maxDurationMs' | 'durationComparisons'
 > & { projectId: string | string[]; from: Date; to: Date };
 
 /**
@@ -718,6 +729,10 @@ export interface TraceQueryParams {
   to: Date;
   minDurationMs?: number;
   maxDurationMs?: number;
+  /** Comparisons on the trace duration in milliseconds; all must hold. */
+  durationComparisons?: NumericComparison[];
+  /** Comparisons on the number of spans of the trace; all must hold. */
+  spanCountComparisons?: NumericComparison[];
   /**
    * `operation` and `attributeFilters` keep traces with at least one span,
    * starting inside [from, to], matching the operation and all attribute

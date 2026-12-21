@@ -1,4 +1,7 @@
-import { parseLogQuery, LOG_QUERY_LIMITS } from '@logtide/shared';
+import { parseLogQuery, isNumericFilterOp, LOG_QUERY_LIMITS } from '@logtide/shared';
+
+/** The trace list takes duration and spans comparisons, span surfaces (Analyze) only duration. */
+export type AttrSurface = 'trace' | 'span';
 
 export interface AttrChip {
   /** Clause text as typed, negation included. */
@@ -25,10 +28,10 @@ function fail(error: string, position: number): AttrValidation {
  * `key:value` clauses are accepted. The server stays the authority; this only
  * keeps bad input from firing a request.
  */
-export function validateAttr(attr: string | null | undefined): AttrValidation {
+export function validateAttr(attr: string | null | undefined, surface: AttrSurface = 'trace'): AttrValidation {
   if (attr === null || attr === undefined || attr.trim() === '') return { ok: true, chips: [], error: '', position: 0 };
 
-  const parsed = parseLogQuery(attr);
+  const parsed = parseLogQuery(attr, { durationKeys: ['duration'] });
   if (parsed.ok === false) return fail(parsed.error.message, parsed.error.position);
   const { query, tokens } = parsed;
 
@@ -46,6 +49,10 @@ export function validateAttr(attr: string | null | undefined): AttrValidation {
     const tok = fieldTokens[i];
     if (!('metadata' in query.fields[i].field)) {
       return fail('Use the service and operation filters instead of built-in keys', tok?.start ?? 0);
+    }
+    const clause = query.fields[i];
+    if (surface === 'span' && 'metadata' in clause.field && clause.field.metadata === 'spans' && isNumericFilterOp(clause.op)) {
+      return fail('The spans field counts the spans of a trace, it does not apply to spans', tok?.start ?? 0);
     }
     if (!tok) continue;
     // A negation token directly before the clause belongs to it.

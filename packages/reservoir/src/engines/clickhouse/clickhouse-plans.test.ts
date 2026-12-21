@@ -433,6 +433,56 @@ describe('clickhouse query plans', () => {
     });
   });
 
+  describe('spans of a short range and of one trace', () => {
+    const DAY = new Date('2026-04-01T00:00:00.000Z');
+    const at = (hour: number) => new Date(DAY.getTime() + hour * 3_600_000);
+    const TRACE = '11111111111111111111111111111111';
+
+    /** Granules left after the last step of the indexes of the spans read, of all in the table. */
+    const granules = (text: string): { read: number; all: number } => {
+      const steps = [...text.matchAll(/Granules: (\d+)\/(\d+)/g)];
+      expect(steps.length, text).toBeGreaterThan(0);
+      return { read: Number(steps[steps.length - 1][1]), all: Number(steps[0][2]) };
+    };
+
+    beforeAll(async () => {
+      if (!available) return;
+      // A day of 480k spans, merged: 60 granules, 2.5 an hour.
+      await client.command({
+        query: `INSERT INTO spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                SELECT toDateTime64('2026-04-01 00:00:00', 3) + toIntervalMillisecond(number * 180) AS t, toString(number),
+                  if(number = 240000, '${TRACE}', lower(hex(sipHash128(intDiv(number, 10))))), '${P1}', 'api', 'op', t, t + 1, 1000 FROM numbers(480000)`,
+      });
+      await client.command({ query: 'OPTIMIZE TABLE spans FINAL' });
+    }, 60_000);
+
+    const scope = (from: Date, to: Date) => ({ projectId: P1, from, to });
+    const reads: [string, (e: ClickHouseEngine, range: ReturnType<typeof scope>) => Promise<unknown>][] = [
+      ['list', (e, r) => e.querySpans(r)],
+      ['aggregate', (e, r) => e.aggregateSpans(r)],
+      ['service health', (e, r) => e.getServiceHealthStats(P1, r.from, r.to)],
+      ['attribute filter', (e, r) => e.querySpans({ ...r, attributeFilters: [{ key: 'user.id', op: 'contains', value: 'u', include_missing: false }] })],
+    ];
+    it.each(reads)('%s: an hour reads its hour, not the day', async (_name, read) => {
+      const [hour] = await recorded(() => read(engine, scope(at(10), new Date(at(11).getTime() - 1))));
+      const { text } = await explain(hour);
+      const { read: n, all } = granules(text);
+      expect(all, text).toBeGreaterThanOrEqual(55);
+      expect(n, text).toBeLessThanOrEqual(5);
+      const [day] = await recorded(() => read(engine, scope(at(0), at(24))));
+      expect(granules((await explain(day)).text).read).toBeLessThanOrEqual(60);
+    });
+
+    it('a trace is looked up without a time in a few granules', async () => {
+      const [lookup] = await recorded(() => engine.getSpansByTraceId(TRACE, P1));
+      const { text, steps } = await explain(lookup);
+      expect(steps[0].skipIndexes, text).toContain('idx_spans_trace_id');
+      expect(steps[0].primaryKey, text).toContain('trace_id');
+      expect(granules(text).read, text).toBeLessThanOrEqual(3);
+      expect(await engine.getSpansByTraceId(TRACE, P1)).toHaveLength(1);
+    });
+  });
+
   // Runs last: it rewrites the logs table's index state.
   describe('upgrade of an existing table', () => {
     it('adds the lowercase index on the next initialize without a mutation; older logs stay searchable', async () => {

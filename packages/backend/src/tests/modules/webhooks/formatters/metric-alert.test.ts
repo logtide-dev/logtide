@@ -18,7 +18,7 @@ function envelope(type: string, labels: Record<string, string>, extra: Record<st
       log_count: 0,
       threshold: 500,
       time_window: 5,
-      link: 'https://app.logtide.dev/dashboard/traces?tab=analyze',
+      link: 'https://app.logtide.dev/dashboard/traces/analyze',
       metric: {
         query_id: 'p95Ms',
         source: 'p95 duration',

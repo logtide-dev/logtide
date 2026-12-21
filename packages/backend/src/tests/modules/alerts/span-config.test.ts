@@ -113,3 +113,25 @@ describe('spanAlertConfigSchema', () => {
     expect(spanAlertConfigSchema.safeParse(valid({ minSpans: 1 })).success).toBe(true);
   });
 });
+
+describe('spanAlertConfigSchema comparisons', () => {
+  it('accepts comparisons and a duration with a unit', () => {
+    const attr = 'duration:>500ms http.response.status_code:>=500 http.response.status_code:<600';
+    expect(spanAlertConfigSchema.safeParse(valid({ filters: { attr } })).success).toBe(true);
+  });
+
+  it('rejects spans, other units and negated comparisons with a position', () => {
+    for (const attr of ['spans:>3', 'http.status:>5ms', '-duration:>5', 'duration:>x']) {
+      const error = reject({ filters: { attr } });
+      expect(JSON.stringify(error?.issues)).toContain('position');
+    }
+  });
+
+  it('builds the span query with the duration comparisons', async () => {
+    const { spanAlertQuery } = await import('../../../modules/alerts/span-evaluator.js');
+    const config = spanAlertConfigSchema.parse(valid({ filters: { attr: 'duration:>=1.5s k:>2' } }));
+    const q = spanAlertQuery('p1', config as never);
+    expect(q.durationComparisons).toEqual([{ op: 'gte', value: 1500 }]);
+    expect(q.attributeFilters).toMatchObject([{ key: 'k', op: 'gt', value: '2' }]);
+  });
+});

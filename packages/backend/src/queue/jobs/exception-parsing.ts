@@ -105,32 +105,61 @@ export async function processExceptionParsing(job: IJob<ExceptionParsingJobData>
         .where('organization_id', '=', organizationId)
         .executeTakeFirst();
 
-      // No exact fingerprint match: auto-merge into an existing group that shares
-      // the coarse key (same type + normalized message + top app frame), so a
-      // stack that differs only in its deep frames does not spawn a duplicate
-      // group. The key is computed by the same Postgres function on both sides.
+      // Groups created before frame normalization carry the old fingerprint and
+      // merge key (raw minified path, build hashes). Look those up too, in this
+      // project only, so new events of an existing error keep landing in it.
+      const legacyFingerprint = FingerprintService.generateLegacy(parsed);
+      const legacyTopFrame = FingerprintService.legacyTopAppFrame(parsed);
       let effectiveFingerprint = fingerprint;
-      if (!existingGroup && topFrame) {
-        const mergeMatch = await db
+
+      if (!existingGroup && legacyFingerprint !== fingerprint) {
+        const legacyMatch = await db
           .selectFrom('error_groups')
           .select(['id', 'fingerprint', 'occurrence_count', 'status'])
           .where('organization_id', '=', organizationId)
           .where('project_id', '=', projectId)
-          .where(
-            'merge_key',
-            '=',
-            sql<string>`logtide_merge_key(${parsed.exceptionType}, ${parsed.exceptionMessage}, ${topFrame})`
-          )
-          .orderBy('first_seen', 'asc')
+          .where('fingerprint', '=', legacyFingerprint)
           .executeTakeFirst();
-
-        if (mergeMatch) {
-          effectiveFingerprint = mergeMatch.fingerprint;
+        if (legacyMatch) {
+          effectiveFingerprint = legacyMatch.fingerprint;
           existingGroup = {
-            id: mergeMatch.id,
-            occurrence_count: mergeMatch.occurrence_count,
-            status: mergeMatch.status,
+            id: legacyMatch.id,
+            occurrence_count: legacyMatch.occurrence_count,
+            status: legacyMatch.status,
           };
+        }
+      }
+
+      // No exact fingerprint match: auto-merge into an existing group that shares
+      // the coarse key (same type + normalized message + top app frame), so a
+      // stack that differs only in its deep frames does not spawn a duplicate
+      // group. The key is computed by the same Postgres function on both sides.
+      // The legacy top frame is tried second for groups keyed before normalization.
+      if (!existingGroup && topFrame) {
+        const frames = legacyTopFrame && legacyTopFrame !== topFrame ? [topFrame, legacyTopFrame] : [topFrame];
+        for (const frame of frames) {
+          const mergeMatch = await db
+            .selectFrom('error_groups')
+            .select(['id', 'fingerprint', 'occurrence_count', 'status'])
+            .where('organization_id', '=', organizationId)
+            .where('project_id', '=', projectId)
+            .where(
+              'merge_key',
+              '=',
+              sql<string>`logtide_merge_key(${parsed.exceptionType}, ${parsed.exceptionMessage}, ${frame})`
+            )
+            .orderBy('first_seen', 'asc')
+            .executeTakeFirst();
+
+          if (mergeMatch) {
+            effectiveFingerprint = mergeMatch.fingerprint;
+            existingGroup = {
+              id: mergeMatch.id,
+              occurrence_count: mergeMatch.occurrence_count,
+              status: mergeMatch.status,
+            };
+            break;
+          }
         }
       }
 

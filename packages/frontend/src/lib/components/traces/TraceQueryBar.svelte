@@ -6,7 +6,7 @@
   import type { FilterChip } from '$lib/utils/trace-filters';
   import QuerySyntaxHelp from '$lib/components/search/QuerySyntaxHelp.svelte';
   import { validateAttr, removeAttrChip } from './attr';
-  import { ATTR_EXAMPLES, ATTR_NOTE } from './attr-help';
+  import { ATTR_EXAMPLES, ATTR_NOTE, SPAN_ATTR_EXAMPLES } from './attr-help';
 
   interface Props {
     /** The committed attr string (from the URL). */
@@ -33,8 +33,10 @@
     draft = attr;
   });
 
-  const validation = $derived(validateAttr(draft));
-  const committed = $derived(validateAttr(attr));
+  // Without the trace id box this is the Analyze tab, where a clause applies to spans.
+  const surface = $derived(showTraceJump ? 'trace' : 'span');
+  const validation = $derived(validateAttr(draft, surface));
+  const committed = $derived(validateAttr(attr, surface));
   const attrChips = $derived(committed.ok ? committed.chips : []);
   const hasChips = $derived(chips.length > 0 || attrChips.length > 0);
 
@@ -99,7 +101,7 @@
 
     <QuerySyntaxHelp
       class="max-md:size-11"
-      rows={ATTR_EXAMPLES}
+      rows={showTraceJump ? ATTR_EXAMPLES : SPAN_ATTR_EXAMPLES}
       intro={showTraceJump ? 'A trace matches when one of its spans satisfies every clause.' : 'A span matches when it satisfies every clause.'}
       note={ATTR_NOTE}
     />

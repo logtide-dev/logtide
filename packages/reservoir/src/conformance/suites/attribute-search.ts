@@ -143,6 +143,7 @@ function matches(f: MetadataFilter, i: number): boolean {
     case 'exists': return value !== undefined;
     case 'not_exists': return value === undefined;
     case 'contains': return text !== null && text.toLowerCase().includes(f.value!.toLowerCase());
+    default: return false;
   }
 }
 

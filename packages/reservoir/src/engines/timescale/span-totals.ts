@@ -431,6 +431,7 @@ interface TotalsCandidate {
   attributeFilters?: unknown[];
   minDurationMs?: number;
   maxDurationMs?: number;
+  durationComparisons?: unknown[];
   bucketSeconds?: number;
   bucket?: string;
   groupBy?: object[];
@@ -442,6 +443,7 @@ export function spanTotalsScope(p: TotalsCandidate): SpanTotalsScope | null {
   if (projects.length === 0) return null;
   if (p.from && p.to && p.to.getTime() - p.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
   if (p.traceId !== undefined || p.minDurationMs !== undefined || p.maxDurationMs !== undefined) return null;
+  if (p.durationComparisons && p.durationComparisons.length > 0) return null;
   if (p.attributeFilters && p.attributeFilters.length > 0) return null;
   if (p.groupBy?.some((d) => 'attribute' in d)) return null;
   if (p.bucketSeconds !== undefined && p.bucketSeconds % 3600 !== 0) return null;
