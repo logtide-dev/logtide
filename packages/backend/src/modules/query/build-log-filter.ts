@@ -9,8 +9,9 @@
 
 import { legacySubstringQuery, metadataFiltersSchema, parseLogQuery } from '@logtide/shared';
 import type { LogLevel, LogSearchQuery, MetadataFilter } from '@logtide/shared';
-import { compileLogSearch, mergeCompiledSearch } from '@logtide/reservoir';
+import { compileLogSearch, engineRegexProblem, expressionRegexes, mergeCompiledSearch } from '@logtide/reservoir';
 import type { QueryParams } from '@logtide/reservoir';
+import { STORAGE_ENGINE } from '../../database/storage-config.js';
 
 export type SearchMode = 'fulltext' | 'substring';
 
@@ -32,7 +33,8 @@ export type BuiltLogFilter = {
   filter: Pick<
     QueryParams,
     'service' | 'level' | 'hostname' | 'traceId' | 'sessionId' | 'spanId' | 'textQuery' | 'exclude' | 'metadataFilters'
-  > & { matchNothing?: boolean };
+  > &
+    Pick<QueryParams, 'expression'> & { matchNothing?: boolean };
   /** Parsed q (levels lowercased by the parser); an empty query when there is no q. */
   query: LogSearchQuery;
 };
@@ -96,6 +98,13 @@ export function buildLogFilter(input: LogSearchInput): BuiltLogFilter {
   if (merged.textQuery !== undefined) filter.textQuery = merged.textQuery;
   if (merged.exclude !== undefined) filter.exclude = merged.exclude;
   if (merged.matchNothing) filter.matchNothing = true;
+  if (merged.expression !== undefined) {
+    // Said here, with a position, rather than when the engine refuses it: saved
+    // searches and live tail never reach the engine.
+    const problem = engineRegexProblem(STORAGE_ENGINE, expressionRegexes(merged.expression));
+    if (problem !== null) throw new LogQueryError(problem, Math.max(0, input.q?.search(/~i?\(/) ?? 0));
+    filter.expression = merged.expression;
+  }
 
   if (merged.metadataFilters !== undefined && merged.metadataFilters.length > 0) {
     if (merged.metadataFilters.length > MAX_METADATA_FILTERS) {

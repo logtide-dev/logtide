@@ -3,6 +3,7 @@ import { CONTEXT_DEFAULT_SIZE, CONTEXT_MAX_SIZE, LogNotFoundError, queryService 
 import type { LogLevel } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import { logExplorerRoutes } from './explorer-routes.js';
 import {
   LOG_FILTER_QUERYSTRING_PROPERTIES,
@@ -73,6 +74,11 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       } catch (err) {
         if (err instanceof LogQueryError) {
           return reply.code(400).send({ error: err.message, position: err.position });
+        }
+        if (err instanceof QueryTimeoutError) {
+          return reply.code(503).send({
+            error: 'The query took too long to run. Narrow the time range or pick a service and try again.',
+          });
         }
         throw err;
       }

@@ -1,10 +1,17 @@
 import { parseLogQuery, type LogLevel, type MetadataFilter } from '@logtide/shared';
-import { compileLogSearch, mergeCompiledSearch, type CountParams } from '@logtide/reservoir';
+import {
+  compileLogSearch,
+  engineRegexProblem,
+  expressionRegexes,
+  mergeCompiledSearch,
+  type CountParams,
+} from '@logtide/reservoir';
+import { STORAGE_ENGINE } from '../../database/storage-config.js';
 
 /**
  * Thin adapter between an alert rule and the shared log query compiler (F3).
- * W8 adds no grammar rules and no rejections of its own: every restriction is
- * a parser error with a position, and a contradiction between the query and
+ * W8 adds no grammar rules of its own: every restriction is a parser error with
+ * a position, or a regex the storage engine refuses (as search does), and a contradiction between the query and
  * the rule's own filters merges to `matchNothing` (count 0, never breaches).
  */
 
@@ -18,6 +25,7 @@ const FILTER_KEYS = [
   'textQuery',
   'exclude',
   'metadataFilters',
+  'expression',
 ] as const;
 
 export type AlertLogFilter = Pick<CountParams, (typeof FILTER_KEYS)[number]> & { matchNothing?: boolean };
@@ -56,6 +64,8 @@ export function compileAlertQuery(input: AlertQueryInput): CompileAlertQueryResu
   if (!parsed.ok) return { ok: false, error: parsed.error };
 
   const merged = mergeCompiledSearch(base, compileLogSearch(parsed.query));
+  const problem = engineRegexProblem(STORAGE_ENGINE, expressionRegexes(merged.expression));
+  if (problem !== null) return { ok: false, error: { message: problem, position: Math.max(0, query.search(/~i?\(/)) } };
   const filter: AlertLogFilter = {};
   for (const key of FILTER_KEYS) {
     if (merged[key] !== undefined) (filter as Record<string, unknown>)[key] = merged[key];
