@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { reservoir } from '../../../database/reservoir.js';
-import { webVitalsService, MAX_VITAL_SAMPLES, normalizeRoute } from '../../../modules/web-vitals/service.js';
+import { webVitalsService, MAX_VITAL_SAMPLES, PROJECT_READ_CONCURRENCY, normalizeRoute } from '../../../modules/web-vitals/service.js';
 import { percentile } from '../../../modules/web-vitals/percentile.js';
 
 const FROM = new Date('2025-01-01T00:00:00Z');
@@ -225,5 +225,26 @@ describe('WebVitalsService.getSummary with several projects', () => {
         await webVitalsService.getSummary({ projectId: ['p1'], from: FROM, to: TO });
         expect(spy).toHaveBeenCalledTimes(1);
         expect((spy.mock.calls[0][0] as any)).toMatchObject({ projectId: 'p1', limit: MAX_VITAL_SAMPLES });
+    });
+});
+
+describe('WebVitalsService.getSummary concurrency', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reads at most PROJECT_READ_CONCURRENCY projects at once and still reads them all', async () => {
+        let inFlight = 0;
+        let peak = 0;
+        const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
+        const spy = vi.spyOn(reservoir, 'query').mockImplementation(async () => {
+            inFlight++;
+            peak = Math.max(peak, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 2));
+            inFlight--;
+            return { logs: [], total: 0, hasMore: false, limit: 1, offset: 0 } as any;
+        });
+        await webVitalsService.getSummary({ projectId: ids, from: FROM, to: TO });
+        expect(spy).toHaveBeenCalledTimes(30);
+        expect(peak).toBeLessThanOrEqual(PROJECT_READ_CONCURRENCY);
+        expect(peak).toBeGreaterThan(1);
     });
 });

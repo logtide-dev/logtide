@@ -17,34 +17,6 @@ export async function verifyProjectAccess(projectId: string, userId: string): Pr
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * verifyProjectAccess for a list, in one query for the well-formed ids. True
- * only when the user has access to every id, same as asking one by one and
- * stopping at the first denied: an id that is not a canonical UUID (the
- * column would reject it with a database error) goes through
- * verifyProjectAccess when its turn comes, so the error, and the 403 of an
- * earlier denied id before it, stay what a loop gave.
- */
-export async function verifyProjectsAccess(projectIds: string[], userId: string): Promise<boolean> {
-  const wellFormed = [...new Set(projectIds.filter((id) => CANONICAL_UUID.test(id)).map((id) => id.toLowerCase()))];
-  const allowed = new Set<string>();
-  if (wellFormed.length > 0) {
-    const rows = await db
-      .selectFrom('projects')
-      .innerJoin('organization_members', 'projects.organization_id', 'organization_members.organization_id')
-      .select(['projects.id'])
-      .where('projects.id', 'in', wellFormed)
-      .where('organization_members.user_id', '=', userId)
-      .execute();
-    for (const row of rows) allowed.add(row.id.toLowerCase());
-  }
-  for (const id of projectIds) {
-    const ok = CANONICAL_UUID.test(id) ? allowed.has(id.toLowerCase()) : await verifyProjectAccess(id, userId);
-    if (!ok) return false;
-  }
-  return true;
-}
-
-/**
  * The projects a user may read together, for routes that take a list of
  * project ids: in one query, every id must be a project of an organization
  * the user belongs to, and all of them of the same organization. Projects

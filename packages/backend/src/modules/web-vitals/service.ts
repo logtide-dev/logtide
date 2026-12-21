@@ -9,8 +9,11 @@ import {
 } from '@logtide/shared';
 import { reservoir } from '../../database/reservoir.js';
 import { percentile } from './percentile.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
 
 export const MAX_VITAL_SAMPLES = 10000;
+/** Per project reads in flight at once. */
+export const PROJECT_READ_CONCURRENCY = 8;
 const MAX_ROUTES = 20;
 const MAX_ROUTE_LENGTH = 200;
 const UNKNOWN_ROUTE = '(unknown)';
@@ -83,8 +86,10 @@ class WebVitalsService {
     // busy project cannot push the others out of the newest samples. One project
     // keeps the whole budget.
     const perProjectLimit = Math.max(1, Math.floor(MAX_VITAL_SAMPLES / projectIds.length));
-    const results = await Promise.all(
-      projectIds.map((id) =>
+    const results = await mapWithConcurrency(
+      projectIds,
+      PROJECT_READ_CONCURRENCY,
+      (id) =>
         reservoir.query({
           projectId: id,
           from,
@@ -95,7 +100,6 @@ class WebVitalsService {
           limit: perProjectLimit,
           offset: 0,
         })
-      )
     );
 
     const logs = results.flatMap((r) => r.logs ?? []);

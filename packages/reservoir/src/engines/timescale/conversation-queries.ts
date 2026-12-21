@@ -132,7 +132,7 @@ export function spanConversationsSql(schema: string, params: SpanConversationsSc
 
   const tb = new Binder();
   const t = grouped(tb, false);
-  const total =`SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${t.source}) s${t.search} GROUP BY cid LIMIT ${tb.bind(SPAN_AGGREGATE_TOTAL_GROUPS_CAP)}) t`;
+  const total = `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${t.source}) s${t.search} GROUP BY cid LIMIT ${tb.bind(SPAN_AGGREGATE_TOTAL_GROUPS_CAP)}) t`;
   return { list: { query: list, parameters: lb.values }, total: { query: total, parameters: tb.values } };
 }
 
