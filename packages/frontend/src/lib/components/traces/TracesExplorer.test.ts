@@ -42,10 +42,11 @@ vi.mock('$lib/stores/organization', async () => {
   return { currentOrganization: writable({ id: 'o1', name: 'Org' }) };
 });
 
+const orgProjects = vi.hoisted(() => ({ list: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] }));
 vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
     async getProjects() {
-      return { projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] };
+      return { projects: orgProjects.list };
     }
     async getProjectDataAvailability() {
       return { logs: [], traces: ['p1', 'p2'], metrics: [] };
@@ -1992,6 +1993,21 @@ describe('TracesExplorer create alert (EP05)', () => {
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     expect(await screen.findByRole('button', { name: 'Create alert' })).toBeDisabled();
+  });
+
+  it('offers it for the only project of the organization when none is picked', async () => {
+    const all = orgProjects.list;
+    orgProjects.list = all.slice(0, 1);
+    try {
+      scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+      setPageUrl('/analyze?range=24h&viz=table&gb=service');
+      render(TracesExplorer);
+      await screen.findByText('api');
+      await fireEvent.click(screen.getByRole('button', { name: 'Create alert' }));
+      expect((await screen.findByTestId('span-dialog')).getAttribute('data-project')).toBe('p1');
+    } finally {
+      orgProjects.list = all;
+    }
   });
 });
 

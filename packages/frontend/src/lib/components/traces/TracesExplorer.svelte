@@ -206,8 +206,9 @@
   const scopeProjects = $derived(scopeReady ? scopeParam(scopeIds) : null);
   // The one project, when only one is in scope: the fallback for a row that carries no project of its own.
   const projectId = $derived(scopeIds.length === 1 ? scopeIds[0] : null);
-  // An alert watches exactly one project: with none or several in scope the Create alert actions are off.
-  const alertProjectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : null);
+  // An alert watches exactly one project: with several in scope the Create alert actions are off. The only
+  // project of an organization counts, picked or not.
+  const alertProjectId = $derived(projectId);
   let alertOpen = $state(false);
   let alertSeed = $state<CreateAlertSeed | null>(null);
   function openAlert(seed: CreateAlertSeed) {
