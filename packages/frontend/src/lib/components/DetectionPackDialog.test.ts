@@ -56,6 +56,22 @@ afterEach(() => {
 });
 
 describe('DetectionPackDialog', () => {
+  it('a member sees no enable, save or disable action', () => {
+    render(DetectionPackDialog, { ...base, canManage: false, pack: pack() });
+    expect(screen.getByTestId('pack-readonly')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Enable pack/ })).toBeNull();
+    cleanup();
+    render(DetectionPackDialog, { ...base, canManage: false, pack: pack({ enabled: true }) });
+    expect(screen.queryByRole('button', { name: /Disable pack/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Save changes/ })).toBeNull();
+  });
+
+  it('an admin sees Enable pack', () => {
+    render(DetectionPackDialog, { ...base, pack: pack() });
+    expect(screen.getByRole('button', { name: /Enable pack/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('pack-readonly')).toBeNull();
+  });
+
   it('security pack dialog says Security overview and incidents', () => {
     render(DetectionPackDialog, { ...base, pack: pack({ category: 'security', name: 'Auth attacks' }) });
     const text = screen.getByTestId('pack-destination').textContent ?? '';

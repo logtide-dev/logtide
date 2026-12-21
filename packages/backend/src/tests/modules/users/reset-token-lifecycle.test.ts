@@ -33,7 +33,7 @@ describe('AU1: reset tokens die when the account email or password changes', () 
     await db.updateTable('users').set({ email_verified_at: null }).where('id', '=', user.id).execute();
     const token = await issueToken(user.id);
 
-    await usersService.updateUser(user.id, { email: uniqueEmail('new') });
+    await usersService.updateUser(user.id, { email: uniqueEmail('new'), currentPassword: user.plainPassword as string });
 
     const res = await passwordResetService.confirm(token, 'brand-new-pass-1');
     expect(res.ok).toBe(false);

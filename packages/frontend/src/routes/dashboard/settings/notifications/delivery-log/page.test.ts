@@ -169,3 +169,25 @@ describe('delivery log page', () => {
 		expect(deliveriesApi.listWebhookDeliveries).toHaveBeenCalledTimes(2);
 	});
 });
+
+describe('delivery log refresh control', () => {
+	beforeEach(() => {
+		localStorage.clear();
+		deliveriesApi.listWebhookDeliveries.mockReset();
+		deliveriesApi.listWebhookDeliveries.mockResolvedValue([]);
+		channelsApi.list.mockReset();
+		channelsApi.list.mockResolvedValue([]);
+		notificationChannelsStore.reset();
+		authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+		organizationStore.clear();
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+	});
+
+	it('the header button reloads the log and auto-refresh is off by default', async () => {
+		render(Page);
+		await waitFor(() => expect(deliveriesApi.listWebhookDeliveries).toHaveBeenCalledTimes(1));
+		expect(screen.queryByTestId('refresh-interval')).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => expect(deliveriesApi.listWebhookDeliveries).toHaveBeenCalledTimes(2));
+	});
+});

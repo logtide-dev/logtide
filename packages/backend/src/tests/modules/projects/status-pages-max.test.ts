@@ -113,7 +113,7 @@ describe('status_pages.max enforcement', () => {
     const a = await insertProject(orgId, userId, 'Page A', false, 'public');
     await setLimit(orgId, 1);
 
-    const res = await put(a.id, { statusPageVisibility: 'password', statusPagePassword: 'secret' });
+    const res = await put(a.id, { statusPageVisibility: 'password', statusPagePassword: 'secret-pass' });
     expect(res.statusCode).toBe(200);
   });
 

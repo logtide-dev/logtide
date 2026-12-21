@@ -34,6 +34,8 @@
 		/** Rule to mark as the target of a deep link (`?rule=<id>`). */
 		highlightRuleId?: string | null;
 		empty?: Snippet;
+		/** Owners and admins change rules; members only read them. */
+		canManage?: boolean;
 	}
 
 	let {
@@ -51,6 +53,7 @@
 		onUnsnooze,
 		highlightRuleId = null,
 		empty,
+		canManage = true,
 	}: Props = $props();
 
 	const isBusy = (r: AlertRule) => busyIds.includes(r.id);
@@ -145,13 +148,16 @@
 {#snippet enabledCell(r: AlertRule)}
 	<Switch
 		checked={r.enabled}
-		disabled={isBusy(r)}
+		disabled={isBusy(r) || !canManage}
 		aria-label="{r.enabled ? 'Disable' : 'Enable'} {r.name}"
 		onCheckedChange={() => onToggle(r)}
 	/>
 {/snippet}
 
 {#snippet actionsCell(r: AlertRule)}
+	{#if !canManage}
+		<span class="text-muted-foreground">-</span>
+	{:else}
 	<span class="inline-flex items-center">
 		<Button data-list-open
 			variant="ghost"
@@ -190,6 +196,7 @@
 			<Trash2 class="h-4 w-4 text-destructive-text" aria-hidden="true" />
 		</Button>
 	</span>
+	{/if}
 {/snippet}
 
 <DataTable

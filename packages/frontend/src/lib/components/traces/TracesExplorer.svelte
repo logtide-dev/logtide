@@ -1,5 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import KeyLegend from '$lib/components/app/KeyLegend.svelte';
   import { SelectField } from '$lib/components/ui/select';
   import { onMount, onDestroy, untrack, tick } from 'svelte';
@@ -58,6 +59,8 @@
   import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
   import { spanAlertFromTraceList, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import { copyToClipboard } from '$lib/utils/clipboard';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
+  import { rowProject, scopeKey, scopeParam } from '$lib/utils/trace-scope';
   import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';
@@ -96,11 +99,10 @@
     'traces:open',
     'traces:facets',
     'traces:errors',
-    'traces:refresh',
     'traces:select',
   ];
   // The embedded trace view of the peek sheet sits over this page; these keys stay off while it is open.
-  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh', 'traces:select'];
+  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:select'];
   // Live tail: the highlight of a new row plays for 300 ms; the id is dropped a little after, and at most this many are kept.
   const FRESH_MS = 400;
   const FRESH_CAP = 100;
@@ -177,6 +179,8 @@
 
   // Bumped by a refresh: a relative range is resolved again, and the Analyze signatures carry it.
   let refreshTick = $state(0);
+  // The last bump came from an auto-refresh tick.
+  let refreshQuiet = $state(false);
 
   let traces = $state<TraceRecord[]>([]);
   let totalTraces = $state(0);
@@ -190,9 +194,21 @@
   });
 
   const filters = $derived(list.filters);
-  const projectId = $derived($scopeStore.projectIds[0] ?? null);
-  // An alert watches exactly one project: with none or several in scope the Create alert actions are off.
-  const alertProjectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : null);
+  let projects = $state<{ id: string; name: string }[]>([]);
+  let projectsLoaded = $state(false);
+
+  // The projects the page reads: the scope bar's selection, or every project of the organization when none is
+  // picked. Empty until the projects have loaded.
+  const scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  const scopeSig = $derived(scopeKey(scopeIds));
+  const scopeReady = $derived(scopeIds.length > 0);
+  // What the API gets: the id itself for one project (the request is the same as before), the list for several.
+  const scopeProjects = $derived(scopeReady ? scopeParam(scopeIds) : null);
+  // The one project, when only one is in scope: the fallback for a row that carries no project of its own.
+  const projectId = $derived(scopeIds.length === 1 ? scopeIds[0] : null);
+  // An alert watches exactly one project: with several in scope the Create alert actions are off. The only
+  // project of an organization counts, picked or not.
+  const alertProjectId = $derived(projectId);
   let alertOpen = $state(false);
   let alertSeed = $state<CreateAlertSeed | null>(null);
   function openAlert(seed: CreateAlertSeed) {
@@ -226,9 +242,6 @@
   );
 
   // ─── Data ──────────────────────────────────────────────────────────────
-  let projects = $state<{ id: string; name: string }[]>([]);
-  let projectsLoaded = $state(false);
-
   let isLoading = $state(false);
   let hasLoadedOnce = $state(false);
   let listError = $state<string | null>(null);
@@ -312,23 +325,28 @@
   }
 
   // What each request depends on. A change to none of these must not fetch again.
-  const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
-  const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
-  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
-  const histogramSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
+  const listSignature = $derived(`${scopeSig}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
+  const facetsSignature = $derived(`${scopeSig}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
+  const volumeSignature = $derived(`${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
+  const histogramSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
   const statsSignature = $derived(histogramSignature);
-  const operationsSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}`);
-  const mapSignature = $derived(`${projectId}|${rangeKey}`);
+  const operationsSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}`);
+  const mapSignature = $derived(`${scopeSig}|${rangeKey}`);
 
-  async function loadTraces() {
-    const pid = projectId;
+  // An auto-refresh tick is quiet: no loading state, an answer replaces the data and clears the error, a
+  // failure keeps both and is thrown on, so the refresh control does not record a refresh. A load already
+  // on its way brings the same answer, so the tick leaves it alone.
+  async function loadTraces(quiet = false) {
+    if (quiet && isLoading) return;
+    const pid = scopeProjects;
     const signature = untrack(() => listSignature);
     const isCurrent = listGuard.begin();
     if (!pid) {
       traces = [];
       totalTraces = 0;
       isLoading = false;
-      hasLoadedOnce = true;
+      // No project yet is not an empty list: the projects are still loading.
+      hasLoadedOnce = projectsLoaded;
       return;
     }
     if (!attrCheck.ok) {
@@ -341,17 +359,22 @@
       listLoadedSig = signature;
       return;
     }
-    isLoading = true;
-    listError = null;
+    if (!quiet) {
+      isLoading = true;
+      listError = null;
+    }
     try {
       const response = await tracesAPI.getTraces(toListQuery(filters, currentRange(), pid));
       if (!isCurrent()) return;
+      if (quiet && (liveTail || signature !== listSignature)) return;
+      listError = null;
       traces = response.traces;
       totalTraces = response.total;
       listLoadedSig = signature;
       noteServices(response.traces.map(rootServiceOf));
     } catch (e) {
       if (!isCurrent()) return;
+      if (quiet) throw e;
       listError = errorMessage(e, 'Failed to load traces');
       traces = [];
       totalTraces = 0;
@@ -364,8 +387,9 @@
     }
   }
 
-  async function loadFacets() {
-    const pid = projectId;
+  async function loadFacets(quiet = false) {
+    if (quiet && facetsLoading) return;
+    const pid = scopeProjects;
     const isCurrent = facetsGuard.begin();
     if (!pid || !attrCheck.ok) {
       facets = null;
@@ -373,16 +397,20 @@
       facetsLoading = false;
       return;
     }
-    facetsLoading = true;
-    facetsError = null;
+    if (!quiet) {
+      facetsLoading = true;
+      facetsError = null;
+    }
     try {
       const result = await tracesAPI.getTraceFacets(toFacetsQuery(filters, currentRange(), pid, facetsLimit));
       if (isCurrent()) {
         facets = result;
+        facetsError = null;
         noteServices(result.services.map((v) => v.value));
       }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         facets = null;
         facetsError = errorMessage(e, 'Failed to load filters');
       }
@@ -391,8 +419,9 @@
     }
   }
 
-  async function loadVolume() {
-    const pid = projectId;
+  async function loadVolume(quiet = false) {
+    if (quiet && volumeLoading) return;
+    const pid = scopeProjects;
     const isCurrent = volumeGuard.begin();
     if (!pid || !attrCheck.ok) {
       volume = [];
@@ -400,13 +429,19 @@
       volumeLoading = false;
       return;
     }
-    volumeLoading = true;
-    volumeError = null;
+    if (!quiet) {
+      volumeLoading = true;
+      volumeError = null;
+    }
     try {
       const result = await tracesAPI.getTraceVolume(toVolumeQuery(filters, currentRange(), pid));
-      if (isCurrent()) volume = result;
+      if (isCurrent()) {
+        volume = result;
+        volumeError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         volume = [];
         volumeError = errorMessage(e, 'Failed to load volume');
       }
@@ -415,8 +450,9 @@
     }
   }
 
-  async function loadStats() {
-    const pid = projectId;
+  async function loadStats(quiet = false) {
+    if (quiet && statsLoading) return;
+    const pid = scopeProjects;
     const isCurrent = statsGuard.begin();
     if (!pid) {
       stats = null;
@@ -424,17 +460,23 @@
       statsLoading = false;
       return;
     }
-    statsLoading = true;
-    statsError = null;
+    if (!quiet) {
+      statsLoading = true;
+      statsError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
         service: scopeService,
         operation: filters.operation,
       });
-      if (isCurrent()) stats = result;
+      if (isCurrent()) {
+        stats = result;
+        statsError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         stats = null;
         statsError = errorMessage(e, 'Failed to load stats');
       }
@@ -443,8 +485,12 @@
     }
   }
 
-  async function loadOperations() {
-    const pid = projectId;
+  // The server returns the busiest operations first; the table sorts only what it got.
+  const OPERATIONS_LIMIT = 200;
+
+  async function loadOperations(quiet = false) {
+    if (quiet && operationsLoading) return;
+    const pid = scopeProjects;
     const isCurrent = operationsGuard.begin();
     if (!pid) {
       operations = [];
@@ -452,8 +498,10 @@
       operationsLoading = false;
       return;
     }
-    operationsLoading = true;
-    operationsError = null;
+    if (!quiet) {
+      operationsLoading = true;
+      operationsError = null;
+    }
     try {
       const range = currentRange();
       const rows = await tracesAPI.getOperations({
@@ -461,14 +509,17 @@
         service: scopeService,
         from: range.from.toISOString(),
         to: range.to.toISOString(),
+        limit: OPERATIONS_LIMIT,
       });
       if (isCurrent()) {
         operations = rows;
+        operationsError = null;
         operationsLoaded = true;
         noteServices(rows.map((o) => o.service));
       }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         operations = [];
         operationsError = errorMessage(e, 'Failed to load operations');
       }
@@ -477,8 +528,9 @@
     }
   }
 
-  async function loadHistogram() {
-    const pid = projectId;
+  async function loadHistogram(quiet = false) {
+    if (quiet && histogramLoading) return;
+    const pid = scopeProjects;
     const isCurrent = histogramGuard.begin();
     if (!pid) {
       histogram = null;
@@ -486,8 +538,10 @@
       histogramLoading = false;
       return;
     }
-    histogramLoading = true;
-    histogramError = null;
+    if (!quiet) {
+      histogramLoading = true;
+      histogramError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getLatencyHistogram({
@@ -497,9 +551,13 @@
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
-      if (isCurrent()) histogram = result;
+      if (isCurrent()) {
+        histogram = result;
+        histogramError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         histogram = null;
         histogramError = errorMessage(e, 'Failed to load latency histogram');
       }
@@ -508,22 +566,29 @@
     }
   }
 
-  async function loadMap() {
-    const pid = projectId;
+  async function loadMap(quiet = false) {
+    if (quiet && isLoadingMap) return;
+    const pid = scopeProjects;
     const isCurrent = mapGuard.begin();
     if (!pid) {
       mapData = null;
       return;
     }
-    isLoadingMap = true;
-    mapLoadError = null;
+    if (!quiet) {
+      isLoadingMap = true;
+      mapLoadError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getServiceMap(pid, range.from.toISOString(), range.to.toISOString());
-      if (isCurrent()) mapData = result;
+      if (isCurrent()) {
+        mapData = result;
+        mapLoadError = null;
+      }
     } catch (e) {
       console.error('Failed to load service map:', e);
       if (isCurrent()) {
+        if (quiet) throw e;
         mapLoadError = 'Failed to load service map data';
         mapData = null;
       }
@@ -544,8 +609,10 @@
 
   // Colors: the project service list first, then services only the traces know.
   $effect(() => {
-    const pid = projectId;
-    if (pid) untrack(() => void serviceColors.ensure(pid));
+    const ids = scopeIds;
+    untrack(() => {
+      for (const id of ids) void serviceColors.ensure(id);
+    });
   });
 
   // Services in the order they were first seen. A live message adds at most its own service, so the
@@ -566,16 +633,16 @@
 
   // Another project starts its own order.
   $effect(() => {
-    void projectId;
+    void scopeSig;
     untrack(() => {
       knownSet.clear();
       knownServices = [];
     });
   });
 
-  const serviceOrder = $derived(
-    mergeServiceOrder(projectId ? ($serviceColors[projectId] ?? []) : [], knownServices),
-  );
+  // One sorted list for the whole scope, so a service keeps its colour whichever projects are in view.
+  const scopeServices = $derived([...new Set(scopeIds.flatMap((id) => $serviceColors[id] ?? []))].sort());
+  const serviceOrder = $derived(mergeServiceOrder(scopeServices, knownServices));
 
   let listWasLive = false;
   $effect(() => {
@@ -664,7 +731,7 @@
   // A changed project invalidates every filter; a changed scope restarts pagination.
   let lastScope: { project: string | null; range: string } | null = null;
   $effect(() => {
-    const now = { project: projectId, range: rangeKey };
+    const now = { project: scopeSig, range: rangeKey };
     const before = lastScope;
     lastScope = now;
     // The first project resolution (null to a project) is not a user switch.
@@ -707,7 +774,7 @@
     const candidates = [
       page.url.searchParams.get('project'),
       page.url.searchParams.get('projectId'),
-      projectId,
+      ...scopeIds,
       ...projects.map((p) => p.id),
     ].filter((v): v is string => !!v);
     untrack(async () => {
@@ -778,6 +845,25 @@
   const freshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let eventSource: EventSource | null = null;
   let liveSeq = 0;
+  // 'retrying' while the stream is down and a new ticket is being requested; the indicator must not claim live.
+  let liveStatus = $state<'live' | 'retrying'>('live');
+  let liveRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveRetryAttempt = 0;
+  const LIVE_RETRY_BASE_MS = 1000;
+  const LIVE_RETRY_MAX_MS = 30000;
+
+  function scheduleLiveRetry(seq: number, pid: string | string[], query: typeof liveFilters) {
+    if (seq !== liveSeq) return;
+    liveStatus = 'retrying';
+    if (liveRetryTimer) clearTimeout(liveRetryTimer);
+    const delay = Math.min(LIVE_RETRY_BASE_MS * 2 ** liveRetryAttempt, LIVE_RETRY_MAX_MS);
+    liveRetryAttempt += 1;
+    liveRetryTimer = setTimeout(() => {
+      liveRetryTimer = null;
+      if (seq !== liveSeq) return;
+      startLiveTail(pid, query, seq);
+    }, delay);
+  }
 
   function dropFresh(id: string) {
     const timer = freshTimers.get(id);
@@ -825,7 +911,7 @@
 
   $effect(() => {
     const live = liveTail;
-    const pid = projectId;
+    const pid = scopeProjects;
     const query = liveFilters;
     untrack(() => {
       if (!live || !pid) {
@@ -841,8 +927,8 @@
     });
   });
 
-  async function startLiveTail(pid: string, query: typeof liveFilters) {
-    const seq = ++liveSeq;
+  async function startLiveTail(pid: string | string[], query: typeof liveFilters, retrySeq?: number) {
+    const seq = retrySeq ?? ++liveSeq;
     try {
       const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
       if (seq !== liveSeq) {
@@ -869,15 +955,34 @@
           console.error('[TracesLiveTail] parse error', e);
         }
       };
-      es.onerror = (err) => console.error('[TracesLiveTail] EventSource error:', err);
+      es.onopen = () => {
+        if (seq !== liveSeq) return;
+        liveRetryAttempt = 0;
+        liveStatus = 'live';
+      };
+      es.onerror = (err) => {
+        console.error('[TracesLiveTail] EventSource error:', err);
+        // The browser would reconnect with the same one-time ticket and get a 401 forever.
+        // Close it and ask for a new ticket after a backoff.
+        es.close();
+        if (eventSource === es) eventSource = null;
+        scheduleLiveRetry(seq, pid, query);
+      };
       eventSource = es;
     } catch (e) {
       console.error('[TracesLiveTail] failed to start:', e);
+      scheduleLiveRetry(seq, pid, query);
     }
   }
 
   function stopLiveTail() {
     liveSeq++;
+    if (liveRetryTimer) {
+      clearTimeout(liveRetryTimer);
+      liveRetryTimer = null;
+    }
+    liveRetryAttempt = 0;
+    liveStatus = 'live';
     if (eventSource) {
       eventSource.close();
       eventSource = null;
@@ -898,10 +1003,17 @@
   }
 
   // ─── Actions ───────────────────────────────────────────────────────────
+  // A trace opens under its own project, not under the selected scope.
+  function projectOfTrace(traceId: string): string | null {
+    return rowProject(traces.find((t) => t.trace_id === traceId), scopeIds);
+  }
+
   function openTrace(traceId: string) {
-    if (!projectId) return;
+    // The peeked trace may have no row any more.
+    const project = traceId === peekId ? peekProject : projectOfTrace(traceId);
+    if (!project) return;
     rememberTraceListState(page.url);
-    goto(traceDetailUrl(traceId, projectId));
+    goto(traceDetailUrl(traceId, project));
   }
 
   /**
@@ -916,10 +1028,16 @@
     openTrace(traceId);
   }
 
-  function jumpToTrace(traceId: string) {
-    if (!projectId) return;
+  // A typed trace id has no row: with several projects in scope its project is looked up.
+  async function jumpToTrace(traceId: string) {
+    if (!scopeReady) return;
+    const project = projectId ?? (await resolveTraceProject(traceId, scopeIds));
+    if (!project) {
+      toastStore.error('No trace with that id in the selected projects');
+      return;
+    }
     rememberTraceListState(page.url);
-    goto(traceDetailUrl(traceId, projectId));
+    goto(traceDetailUrl(traceId, project));
   }
 
   function copyTraceId(traceId: string) {
@@ -938,23 +1056,44 @@
   const selectedOrder = $derived([...selected]);
   const canCompare = $derived(selectedOrder.length === 2);
 
+  // The project of each picked row, so a comparison keeps working after a page change.
+  const selectedProject = new Map<string, string | null>();
+
   function toggleSelect(id: string) {
-    if (selected.has(id)) selected.delete(id);
-    else selected.add(id);
+    if (selected.has(id)) {
+      selected.delete(id);
+      selectedProject.delete(id);
+    } else {
+      selected.add(id);
+      selectedProject.set(id, projectOfTrace(id));
+    }
   }
+
+  // A comparison is of two traces of one project.
+  const compareProject = $derived.by(() => {
+    if (selectedOrder.length !== 2) return null;
+    const [a, b] = selectedOrder.map((id) => selectedProject.get(id) ?? null);
+    return a && a === b ? a : null;
+  });
+  const compareMixed = $derived(selectedOrder.length === 2 && compareProject === null);
 
   let selectionScope: string | null = null;
   $effect(() => {
-    const scope = `${projectId}|${list.facetsKey}|${filters.pageSize}`;
+    const scope = `${scopeSig}|${list.facetsKey}|${filters.pageSize}`;
     const before = selectionScope;
     selectionScope = scope;
-    if (before !== null && before !== scope) untrack(() => selected.clear());
+    if (before !== null && before !== scope) {
+      untrack(() => {
+        selected.clear();
+        selectedProject.clear();
+      });
+    }
   });
 
   function compareSelected() {
-    if (!projectId || !canCompare) return;
+    if (!compareProject || !canCompare) return;
     rememberTraceListState(page.url);
-    goto(compareUrl(selectedOrder[0], selectedOrder[1], projectId));
+    goto(compareUrl(selectedOrder[0], selectedOrder[1], compareProject));
   }
 
   function onPageSizeChange(size: PageSize) {
@@ -1019,33 +1158,42 @@
     list.patch({ attr: attr || undefined, peek: undefined });
   }
 
-  function refreshAll() {
+  function refreshAll(quiet: boolean): Promise<unknown> {
+    // The navigation under way loads everything itself.
+    if (quiet && rangeNavigating) return Promise.resolve();
+    refreshQuiet = quiet;
     refreshTick += 1;
+    const pending: Promise<unknown>[] = [];
     // What this view does not show is forgotten: it loads again when its view opens.
     for (const key of Object.keys(requested) as (keyof typeof requested)[]) requested[key] = null;
     if (isTracesTab || isOperationsTab) {
       requested.stats = statsSignature;
-      loadStats();
+      pending.push(loadStats(quiet));
     }
     if (isOperationsTab) {
       requested.operations = operationsSignature;
-      loadOperations();
+      pending.push(loadOperations(quiet));
     }
     if (isTracesTab) {
       requested.list = listSignature;
       requested.facets = facetsSignature;
       requested.volume = volumeSignature;
       requested.histogram = histogramSignature;
-      loadTraces();
-      loadFacets();
-      loadVolume();
-      loadHistogram();
+      pending.push(loadTraces(quiet), loadFacets(quiet), loadVolume(quiet), loadHistogram(quiet));
     }
     if (filters.tab === 'map') {
       requested.map = mapSignature;
-      loadMap();
+      pending.push(loadMap(quiet));
     }
+    return Promise.all(pending);
   }
+
+  // One control for every view; the view on screen reloads. Off while the live tail streams.
+  const autoRefresh = createAutoRefresh({
+    key: 'traces',
+    onRefresh: (reason) => refreshAll(reason === 'auto'),
+    disabled: () => liveTail,
+  });
 
   let moreOpen = $state(false);
 
@@ -1068,15 +1216,15 @@
 
   // Frozen when the dialog opens, so a relative range cannot move between two pages of the export.
   let exportOpen = $state(false);
-  let exportScope = $state.raw<{ query: TraceFilters & { from: string; to: string }; total: number; projectName: string; filters: string[] } | null>(null);
+  let exportScope = $state.raw<{ query: TraceFilters & { from: string; to: string }; total: number; projects: { id: string; name: string }[]; filters: string[] } | null>(null);
   function openExport() {
     moreOpen = false;
-    if (!projectId) return;
+    if (!scopeProjects) return;
     const range = currentRange();
     exportScope = {
-      query: { ...toListQuery(filters, range, projectId), from: range.from.toISOString(), to: range.to.toISOString() },
+      query: { ...toListQuery(filters, range, scopeProjects), from: range.from.toISOString(), to: range.to.toISOString() },
       total: totalTraces,
-      projectName: projects.find((p) => p.id === projectId)?.name ?? projectId,
+      projects: scopeIds.map((id) => ({ id, name: projects.find((p) => p.id === id)?.name ?? id })),
       filters: [...chips.map((c) => c.label), ...attrCheck.chips.map((c) => `Attribute: ${c.text}`)],
     };
     exportOpen = true;
@@ -1110,6 +1258,44 @@
   // ─── Peek, focus and the rail ──────────────────────────────────────────
   const peekId = $derived(!$isMobile && (isTracesTab || isAnalyzeTab) ? list.peekId : null);
   const peekSpanId = $derived(isAnalyzeTab ? (filters.spanId ?? null) : null);
+  // The peeked trace opens under its own project. The last one stays while the sheet slides out.
+  let lastPeekProject = '';
+  // Known once per peek: a refresh may take the row it came from off the page.
+  let peeked: { key: string; project: string } | null = null;
+  // A link can open a peek whose row is not on the page: its project is looked up (null: not found).
+  let peekLookup = $state.raw<{ id: string; project: string | null } | null>(null);
+  const peekLookedUp = $derived(peekId !== null && peekLookup?.id === peekId);
+  const peekProject = $derived.by(() => {
+    if (!peekId) {
+      peeked = null;
+      return lastPeekProject;
+    }
+    const key = `${peekId}|${peekSpanId ?? ''}`;
+    if (peeked?.key === key) return peeked.project;
+    const own = isAnalyzeTab ? spanProject(peekId, peekSpanId) : projectOfTrace(peekId);
+    const found = own ?? projectId ?? (peekLookedUp ? peekLookup?.project : null) ?? '';
+    if (found) peeked = { key, project: found };
+    return found;
+  });
+  $effect(() => {
+    if (peekProject) lastPeekProject = peekProject;
+  });
+  let lookingUp: string | null = null;
+  $effect(() => {
+    const id = peekId;
+    if (!id) {
+      lookingUp = null;
+      peekLookup = null;
+      return;
+    }
+    // The list on its way may bring the row.
+    if (peekProject || !scopeReady || (isTracesTab && (!hasLoadedOnce || isLoading))) return;
+    if (lookingUp === id) return;
+    lookingUp = id;
+    void resolveTraceProject(id, scopeIds).then((project) => {
+      if (lookingUp === id) peekLookup = { id, project };
+    });
+  });
   let railCollapsed = $state(readRailCollapsed());
   let filtersSheetOpen = $state(false);
   let chartsOpen = $state(false);
@@ -1172,12 +1358,19 @@
     return rowElement(traceId);
   }
 
+  // A span of the Analyze list knows its project; failing that the scope's only one.
+  function spanProject(traceId: string, spanId: string | null): string | null {
+    const span = analyzeData.list.data?.spans.find((s) => s.trace_id === traceId && (!spanId || s.span_id === spanId));
+    return rowProject(span, scopeIds);
+  }
+
   function onAnalyzePeek(traceId: string, spanId: string) {
     if ($isMobile) {
       // The phone has no sheet: the full page opens on the span.
-      if (!projectId) return;
+      const project = spanProject(traceId, spanId);
+      if (!project) return;
       rememberTraceListState(page.url);
-      goto(traceDetailUrl(traceId, projectId, spanId));
+      goto(traceDetailUrl(traceId, project, spanId));
       return;
     }
     list.peekSpan(traceId, spanId);
@@ -1332,17 +1525,6 @@
         if (isTracesTab && id && !$isMobile) toggleSelect(id);
       },
     },
-    {
-      id: 'traces:refresh',
-      combo: 'r',
-      label: 'Refresh results',
-      scope: SHORTCUT_SCOPE,
-      category: 'actions',
-      action: () => {
-        if (isAnalyzeTab) refreshTick += 1;
-        else refreshAll();
-      },
-    },
   ];
 
   // Registering is idempotent (same id replaces), so one effect covers mount and every peek change.
@@ -1408,7 +1590,7 @@
 
   const VIEW_TITLES: Record<TraceTab, string> = { traces: 'Traces', operations: 'Operations', map: 'Service map', analyze: 'Analyze' };
   const VIEW_DESCRIPTIONS: Record<TraceTab, string> = {
-    traces: 'Search, filter and tail the traces of a project',
+    traces: 'Search, filter and tail the traces of your projects',
     operations: 'Requests, errors and latency of every operation',
     map: 'Which services call each other, and how healthy they are',
     analyze: 'Group spans by any attribute to find what is slow or failing',
@@ -1446,7 +1628,7 @@
     onToggleStatus={list.toggleStatus}
     {onDuration}
     {onExpand}
-    onRetry={loadFacets}
+    onRetry={() => loadFacets()}
   />
 {/snippet}
 
@@ -1509,7 +1691,7 @@
     >
       <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
         <Radio
-          class="size-3.5 {liveTail ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
+          class="size-3.5 {liveTail && liveStatus === 'live' ? `${stateTone('ok').text} animate-pulse` : 'text-muted-foreground'}"
           aria-hidden="true"
         />
         Live tail
@@ -1534,12 +1716,12 @@
 {#snippet resultsHead(count: string | null)}
   <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="traces-stats">
     {#if count}<span class="font-medium tabular-nums">{count}</span>{/if}
-    {#if !liveTail}
-      <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
-        <RefreshIcon class="size-3.5" busy={isTracesTab ? isLoading || facetsLoading : operationsLoading} />
-      </Button>
-    {:else}
-      <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>
+    {#if liveTail}
+      {#if liveStatus === 'retrying'}
+        <span class="text-muted-foreground" role="status" data-testid="live-tail-retrying">Disconnected, retrying</span>
+      {:else}
+        <span class="text-muted-foreground">Newest first, up to {fmt(liveTailLimit)} kept</span>
+      {/if}
     {/if}
     {#if statsLine}
       <p class="flex flex-wrap items-center gap-x-3 tabular-nums text-muted-foreground">
@@ -1551,7 +1733,7 @@
     {#if statsError && statsSameSet}
       <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
         <span>Could not load stats: {statsError}</span>
-        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
+        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={() => loadStats()}>Retry</Button>
       </p>
     {/if}
   </div>
@@ -1560,7 +1742,19 @@
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
   <PageHeader title={viewTitle} description={VIEW_DESCRIPTIONS[filters.tab]}>
     {#snippet actions()}
-      <ScopeBar mode="single" {projects} timeDisabled={liveTail} hideZoneOnMobile />
+      <ScopeBar mode="multi" {projects} timeDisabled={liveTail} hideZoneOnMobile />
+      <RefreshControl
+        refresh={autoRefresh}
+        busy={isTracesTab
+          ? isLoading || facetsLoading
+          : isOperationsTab
+            ? operationsLoading
+            : isAnalyzeTab
+              ? analyzeData.heatmap.loading || analyzeData.list.loading
+              : false}
+        disabled={liveTail}
+        disabledReason="Refresh is paused while the live tail runs"
+      />
     {/snippet}
   </PageHeader>
 
@@ -1623,13 +1817,13 @@
             {#if volumeError}
               <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
                 <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={loadVolume}>Retry</Button>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>
               </div>
             {/if}
             {#if histogramError}
               <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
                 <span class="text-muted-foreground">Could not load the latency histogram: {histogramError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={loadHistogram}>Retry</Button>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>
               </div>
             {/if}
             {#if $isMobile}
@@ -1674,7 +1868,7 @@
             />
             <TraceTable
               {traces}
-              projectId={projectId ?? ''}
+              projectId={projectId ?? undefined}
               {serviceOrder}
               loading={!hasLoadedOnce || (isLoading && traces.length === 0)}
               error={listError}
@@ -1700,7 +1894,7 @@
               onOpen={onTableOpen}
               onCopyId={copyTraceId}
               onClearFilters={list.clearFilters}
-              onRetry={loadTraces}
+              onRetry={() => loadTraces()}
             />
             </div>
             <!-- Floating, so it takes no room in the list: the rows never move when the first one is picked. The region is always there so a screen reader announces the count politely. -->
@@ -1715,8 +1909,8 @@
                     variant="outline"
                     size="sm"
                     class="h-7 px-2 text-xs"
-                    disabled={!canCompare}
-                    title={canCompare ? undefined : 'Select exactly two traces'}
+                    disabled={!canCompare || compareMixed}
+                    title={compareMixed ? 'Select two traces of the same project' : canCompare ? undefined : 'Select exactly two traces'}
                     onclick={compareSelected}
                   >
                     Compare
@@ -1731,7 +1925,7 @@
         </div>
       {/if}
     {:else if filters.tab === 'operations'}
-      {#if projectId}
+      {#if scopeReady}
         <section aria-label="Results" class="min-w-0 rounded-lg border bg-card text-card-foreground">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
           {@render resultsHead(operationsLoaded ? countLabel(operations.length, 'operation', 'operations') : null)}
@@ -1749,24 +1943,29 @@
             </Button>
           </div>
         {/if}
+        {#if operationsLoaded && operations.length >= OPERATIONS_LIMIT}
+          <p class="mb-2 text-xs text-muted-foreground" data-testid="operations-truncated">
+            Top {OPERATIONS_LIMIT} operations by request count. Slower but less used operations may not be listed; narrow the time range or pick a service.
+          </p>
+        {/if}
         <OperationsTab
           rows={operations}
           loading={operationsLoading}
           error={operationsError}
           {serviceOrder}
           onOpen={onOpenOperation}
-          onRetry={loadOperations}
+          onRetry={() => loadOperations()}
           onCreateAlert={$currentOrganization ? openAlert : undefined}
           {alertProjectId}
         />
         </div>
         </section>
       {:else}
-        <p class="py-24 text-center text-muted-foreground">Select a project to view its operations</p>
+        <p class="py-24 text-center text-muted-foreground">No project to view operations for</p>
       {/if}
     {:else if filters.tab === 'analyze'}
       <AnalyzeTab
-        {projectId}
+        projectId={scopeIds}
         range={mapRange}
         {filters}
         {list}
@@ -1774,7 +1973,7 @@
         data={analyzeData}
         paused={rangeNavigating}
         refreshKey={refreshTick}
-        onRefresh={() => (refreshTick += 1)}
+        quietRefresh={refreshQuiet}
         onUsePreset={(preset) => applyRange({ kind: 'preset', preset }, {})}
         onApplyRange={(from, to, patch) =>
           applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}
@@ -1782,26 +1981,26 @@
         onCreateAlert={$currentOrganization ? openAlert : undefined}
         {alertProjectId}
       />
-    {:else if projectId}
+    {:else if scopeReady}
       <ServiceMapPanel
-        {projectId}
+        projectId={scopeIds}
         data={mapData}
         loading={isLoadingMap}
         error={mapLoadError}
         range={mapRange}
-        onRetry={loadMap}
+        onRetry={() => loadMap()}
         onViewTraces={viewOperationsForService}
       >
         {#snippet actions()}{@render viewsMenu()}{/snippet}
       </ServiceMapPanel>
     {:else}
-      <p class="py-24 text-center text-muted-foreground">Select a project to view the service map</p>
+      <p class="py-24 text-center text-muted-foreground">No project to view the service map for</p>
     {/if}
 
     {#if !$isMobile}
       <TracePeekSheet
-        traceId={peekId}
-        projectId={projectId ?? ''}
+        traceId={peekProject || peekLookedUp ? peekId : null}
+        projectId={peekProject}
         spanId={peekSpanId}
         onClose={() => list.peek(null)}
         onOpenFull={() => {

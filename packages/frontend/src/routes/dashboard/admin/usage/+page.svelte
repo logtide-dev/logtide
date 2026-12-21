@@ -23,7 +23,8 @@
     import { Card } from "$lib/components/ui/card";
     import BarChart3 from "@lucide/svelte/icons/bar-chart-3";
     import HardDrive from "@lucide/svelte/icons/hard-drive";
-    import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+    import RefreshControl from "$lib/components/app/RefreshControl.svelte";
+    import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
     import { levelLabel } from "$lib/utils/severity";
     import AdminOrgPicker, { type PickedOrg } from "$lib/components/admin/AdminOrgPicker.svelte";
     import UsageTable, { type UsageTableRow } from "$lib/components/admin/UsageTable.svelte";
@@ -76,10 +77,14 @@
         hasData = false;
     }
 
-    async function load(org: PickedOrg, days: number) {
+    // A tick (quiet) shows no loading state and keeps the data when the answer fails.
+    async function load(org: PickedOrg, days: number, quiet = false) {
+        if (quiet && loading) return;
         const ticket = guard.begin();
-        loading = true;
-        error = "";
+        if (!quiet) {
+            loading = true;
+            error = "";
+        }
         try {
             const to = new Date().toISOString();
             const from = new Date(Date.now() - days * 86_400_000).toISOString();
@@ -97,14 +102,17 @@
             // A newer request (another org or range) owns the page now.
             if (!guard.isCurrent(ticket)) return;
 
+            error = "";
             byDayEvents = dayEvt.usage;
             byDayBytes = dayByt.usage;
             breakdown = bd.breakdown;
-            storage = stor.value;
-            storageFailed = !stor.ok;
+            if (stor.ok || !quiet) {
+                storage = stor.value;
+                storageFailed = !stor.ok;
+            }
             hasData = true;
         } catch (e) {
-            if (!guard.isCurrent(ticket)) return;
+            if (!guard.isCurrent(ticket) || quiet) return;
             clearData();
             error = e instanceof Error ? e.message : "Failed to load usage data";
             toastStore.error(error);
@@ -160,6 +168,14 @@
     function refresh() {
         if (selectedOrg) void load(selectedOrg, selectedDays);
     }
+
+    const autoRefresh = createAutoRefresh({
+        key: "admin-usage",
+        onRefresh: async (reason) => {
+            if (selectedOrg) await load(selectedOrg, selectedDays, reason === "auto");
+        },
+        disabled: () => !selectedOrg,
+    });
 
     const initialLoading = $derived(loading && !hasData);
 
@@ -218,7 +234,16 @@
         title="Instance usage"
         appliesTo="instance"
         description="Metering data for one organization at a time"
-    />
+    >
+        {#snippet actions()}
+            <RefreshControl
+                refresh={autoRefresh}
+                busy={loading}
+                disabled={!selectedOrg}
+                disabledReason="Pick an organization first"
+            />
+        {/snippet}
+    </PageHeader>
 
     <div class="flex flex-wrap items-end gap-3">
         <div class="space-y-1">
@@ -243,11 +268,6 @@
                 {/each}
             </div>
         </div>
-
-        <Button variant="outline" size="sm" onclick={refresh} disabled={loading || !selectedOrg}>
-            <RotateCcw class="mr-1.5 h-4 w-4 {loading ? 'animate-spin' : ''}" />
-            Refresh
-        </Button>
     </div>
 
     {#if !selectedOrg}

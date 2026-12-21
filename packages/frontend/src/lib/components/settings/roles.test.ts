@@ -9,12 +9,14 @@ describe('roles', () => {
     expect(roleLabel('member')).toBe('Member');
   });
 
-  it('lists exactly the eight capabilities', () => {
+  it('lists exactly the ten capabilities', () => {
     expect(ROLE_CAPABILITIES.map((c) => c.label)).toEqual([
-      'View and use all organization data',
+      'View all organization data and work on incidents, errors, saved searches and dashboards',
       'Manage members and invitations',
+      'Change or delete projects, API keys and receivers',
+      'Change alert rules, detection rules and detection packs',
       'Change PII masking, pipelines and identifier extraction',
-      'Change status page settings',
+      'Change monitors and status page settings',
       'Manage notification destinations and digests',
       'View the audit log and billing',
       'Edit organization name and URL slug',

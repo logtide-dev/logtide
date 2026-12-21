@@ -48,7 +48,7 @@ beforeEach(() => {
 });
 
 function renderPanel() {
-  return render(MaintenancePanel, { props: { orgId: 'org-1', projectId: 'proj-1', monitors: MONITORS } });
+  return render(MaintenancePanel, { props: { orgId: 'org-1', projectIds: ['proj-1'], monitors: MONITORS } });
 }
 
 describe('MaintenancePanel', () => {
@@ -98,6 +98,52 @@ describe('MaintenancePanel', () => {
     expect(api.deleteMaintenance).not.toHaveBeenCalled();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete maintenance' }));
     await waitFor(() => expect(api.deleteMaintenance).toHaveBeenCalledWith('mt1', 'org-1'));
+  });
+
+  describe('several projects', () => {
+    const PROJECTS = [{ id: 'proj-1', name: 'Alpha' }, { id: 'proj-2', name: 'Beta' }];
+    const renderMulti = () => render(MaintenancePanel, {
+      props: { orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], projects: PROJECTS, monitors: MONITORS },
+    });
+
+    it('lists across the projects with a project label on each row', async () => {
+      api.listMaintenances.mockResolvedValue({
+        maintenances: [ITEM, { ...ITEM, id: 'mt2', projectId: 'proj-2', title: 'Beta window', monitorIds: [] }],
+      });
+      renderMulti();
+      await screen.findByText('Beta window');
+      expect(api.listMaintenances).toHaveBeenCalledWith('org-1', ['proj-1', 'proj-2']);
+      expect(screen.getAllByTestId('row-project').map((e) => e.textContent?.trim())).toEqual(['Alpha', 'Beta']);
+    });
+
+    it('nothing selected lists the whole organization without sending any project id', async () => {
+      render(MaintenancePanel, {
+        props: { orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], scopeAll: true, projects: PROJECTS, monitors: MONITORS },
+      });
+      await screen.findByText('Database upgrade');
+      expect(api.listMaintenances).toHaveBeenCalledWith('org-1', undefined);
+    });
+
+    it('one project lists as before, without labels', async () => {
+      renderPanel();
+      await screen.findByText('Database upgrade');
+      expect(api.listMaintenances).toHaveBeenCalledWith('org-1', 'proj-1');
+      expect(screen.queryByTestId('row-project')).toBeNull();
+    });
+
+    it('scheduling asks for one project, the first selected by default', async () => {
+      renderMulti();
+      await screen.findByText('Database upgrade');
+      await fireEvent.click(screen.getByRole('button', { name: 'Schedule maintenance' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByLabelText('Project')).toHaveTextContent('Alpha');
+      await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'Window' } });
+      await fireEvent.input(within(dialog).getByLabelText('Start'), { target: { value: '2026-10-25T10:00' } });
+      await fireEvent.input(within(dialog).getByLabelText('End'), { target: { value: '2026-10-25T11:00' } });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Schedule maintenance' }));
+      await waitFor(() => expect(api.createMaintenance).toHaveBeenCalledTimes(1));
+      expect(api.createMaintenance.mock.calls[0][0].projectId).toBe('proj-1');
+    });
   });
 
   it('shows an empty state without maintenance', async () => {

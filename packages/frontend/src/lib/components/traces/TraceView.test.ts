@@ -124,6 +124,23 @@ describe('TraceView', () => {
     expect(api.getTrace).toHaveBeenLastCalledWith('trace-two', 'p1');
   });
 
+  it('the refresh button loads the trace again without the spinner, and the embedded view has none', async () => {
+    mockTrace('t1', 'checkout');
+    const view = render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findAllByText('checkout');
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    mockTrace('t1', 'checkout again');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText('checkout again')).length).toBeGreaterThan(0);
+    view.unmount();
+
+    mockTrace('t1', 'checkout');
+    render(TraceView, { traceId: 't1', projectId: 'p1', embedded: true });
+    await screen.findAllByText('checkout');
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
+  });
+
   it('ignores a slow response of the previous trace', async () => {
     const slowTrace = deferred<any>();
     const slowSpans = deferred<any>();
@@ -760,5 +777,43 @@ describe('TraceView embedded', () => {
       next.action();
       expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
     });
+  });
+});
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('TraceView auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:trace-detail', '900000'));
+
+  it('a tick that works clears an earlier error and applies the span of the link', async () => {
+    at('?project=p1&span=s-t1');
+    api.getTrace.mockRejectedValueOnce(new Error('boom'));
+    api.getTraceSpans.mockResolvedValueOnce({ spans: [], total: 0 });
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await screen.findByText(/boom/);
+    mockTrace('t1', 'checkout');
+    autoTick();
+    expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/boom/)).toBeNull();
+    expect(await screen.findByLabelText('Span details')).toBeInTheDocument();
+  });
+
+  it('a tick leaves a first load that is still running alone', async () => {
+    const slow = deferred<any>();
+    api.getTrace.mockReturnValueOnce(slow.promise);
+    api.getTraceSpans.mockResolvedValue({ spans: [makeSpan('s1', 't1', 'checkout')], total: 1 });
+    render(TraceView, { traceId: 't1', projectId: 'p1' });
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(1));
+    api.getTrace.mockRejectedValue(new Error('boom'));
+    autoTick();
+    slow.resolve(makeTrace('t1', 'checkout'));
+    expect((await screen.findAllByText('checkout')).length).toBeGreaterThan(0);
+  });
+
+  it('is not loading forever without a project', async () => {
+    render(TraceView, { traceId: 't1', projectId: '', embedded: true });
+    expect(await screen.findByText('This trace is no longer available')).toBeInTheDocument();
+    expect(api.getTrace).not.toHaveBeenCalled();
   });
 });

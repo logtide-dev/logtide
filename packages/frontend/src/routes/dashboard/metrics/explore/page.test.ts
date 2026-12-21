@@ -101,6 +101,7 @@ const gotoQuery = () => {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '1h' } });
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] });
@@ -222,6 +223,16 @@ describe('explore page', () => {
     await waitFor(() => expect(h.query).toHaveBeenCalledTimes(2));
   });
 
+  it('is off by default and a chosen interval reruns the query', async () => {
+    render(ExplorePage);
+    await waitFor(() => expect(h.query).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '10s' }));
+    expect(localStorage.getItem('logtide:auto-refresh:metrics-explore')).toBe('10000');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
+  });
+
   it('shows a request error', async () => {
     h.query.mockRejectedValue(new Error('backend down'));
     render(ExplorePage);
@@ -243,5 +254,49 @@ describe('explore page', () => {
     expect(config.timeRange).toBe('1h');
     expect(config.query.queries[0].metricName).toBe('system.cpu.utilization');
     expect(config.query.projectIds).toBeNull();
+  });
+});
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('explore page auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:metrics-explore', '900000'));
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it('shows no loading state and keeps the data when the request or a query fails', async () => {
+    render(ExplorePage);
+    await screen.findByText('vps-app');
+    let fail!: (e: Error) => void;
+    h.query.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    autoTick();
+    await settle();
+    expect(h.query).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Updating')).toBeNull();
+    fail(new Error('backend down'));
+    await settle();
+    expect(screen.queryByText('backend down')).toBeNull();
+    expect(screen.getByText('vps-app')).toBeInTheDocument();
+
+    h.query.mockResolvedValueOnce({ ...response, series: [], queries: [{ ...response.queries[0], error: 'timed out' }] });
+    autoTick();
+    await settle();
+    expect(h.query).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/timed out/)).toBeNull();
+    expect(screen.getByText('vps-app')).toBeInTheDocument();
+  });
+
+  it('a tick that works clears an earlier error', async () => {
+    h.query.mockRejectedValueOnce(new Error('backend down'));
+    render(ExplorePage);
+    await screen.findByText('backend down');
+    let answer!: (v: unknown) => void;
+    h.query.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    autoTick();
+    await settle();
+    expect(screen.getByText('backend down')).toBeInTheDocument();
+    answer(response);
+    expect(await screen.findByText('vps-app')).toBeInTheDocument();
+    expect(screen.queryByText('backend down')).toBeNull();
   });
 });

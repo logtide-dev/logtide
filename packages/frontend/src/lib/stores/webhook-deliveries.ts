@@ -33,6 +33,9 @@ function createWebhookDeliveriesStore() {
   const store = writable<WebhookDeliveriesState>(initialState);
   const { subscribe, update } = store;
 
+  // Only the answer of the newest request is applied.
+  let latest = 0;
+
   // Asks for one extra row so "has another page" is known without a count call.
   async function fetchPage(
     organizationId: string,
@@ -52,14 +55,22 @@ function createWebhookDeliveriesStore() {
   return {
     subscribe,
 
-    async load(organizationId: string, status?: WebhookDeliveryStatus, page = 1) {
-      const pageSize = get(store).pageSize;
-      update((s) => ({ ...s, loading: true, error: null, statusFilter: status ?? '', page }));
+    /** `silent` reloads without the loading state and keeps the rows on screen when it fails. */
+    async load(organizationId: string, status?: WebhookDeliveryStatus, page = 1, opts: { silent?: boolean } = {}) {
+      const { pageSize, loading } = get(store);
+      // A tick must not supersede a full load in flight.
+      if (opts.silent && loading) return;
+      const request = ++latest;
+      if (!opts.silent) {
+        update((s) => ({ ...s, loading: true, error: null, statusFilter: status ?? '', page }));
+      }
 
       try {
         const result = await fetchPage(organizationId, status, page, pageSize);
-        update((s) => ({ ...s, ...result, loading: false }));
+        if (request !== latest) return;
+        update((s) => ({ ...s, ...result, loading: false, error: null }));
       } catch (error) {
+        if (opts.silent || request !== latest) return;
         const errorMessage = error instanceof Error ? error.message : 'Failed to load deliveries';
         update((s) => ({ ...s, deliveries: [], hasMore: false, loading: false, error: errorMessage }));
       }
@@ -71,14 +82,19 @@ function createWebhookDeliveriesStore() {
     },
 
     async replay(organizationId: string, id: string) {
+      let request: number | undefined;
       try {
         await replayWebhookDelivery(id);
         const { statusFilter, page, pageSize } = get(store);
+        request = ++latest;
         const result = await fetchPage(organizationId, statusFilter || undefined, page, pageSize);
-        update((s) => ({ ...s, ...result }));
+        if (request !== latest) return;
+        update((s) => ({ ...s, ...result, loading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to replay delivery';
-        update((s) => ({ ...s, error: errorMessage }));
+        // A newer load owns the loading state.
+        const current = request === undefined || request === latest;
+        update((s) => ({ ...s, error: errorMessage, loading: current ? false : s.loading }));
         throw error;
       }
     },

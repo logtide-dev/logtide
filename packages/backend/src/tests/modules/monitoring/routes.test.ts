@@ -4,13 +4,15 @@ import { db } from '../../../database/index.js';
 import { monitoringRoutes, heartbeatRoutes, publicStatusRoutes } from '../../../modules/monitoring/routes.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/index.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
+import { createTestProject } from '../../helpers/factories.js';
+import { usersService } from '../../../modules/users/service.js';
 
 vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
   monitorNotificationQueue: { add: vi.fn().mockResolvedValue(undefined) },
 }));
 vi.mock('../../../modules/maintenances/service.js', () => ({
   maintenanceService: {
-    getProjectsUnderMaintenance: vi.fn().mockResolvedValue(new Set()),
+    getPausedScope: vi.fn().mockResolvedValue({ projectIds: new Set(), monitorIds: new Set() }),
   },
 }));
 vi.mock('../../../modules/monitoring/checker.js', async (importOriginal) => {
@@ -56,7 +58,17 @@ let authToken: string;
 beforeAll(async () => {
   app = Fastify();
   await app.register(monitoringRoutes, { prefix: '/api/v1/monitors' });
-  await app.register(heartbeatRoutes, { prefix: '/api/v1/heartbeat' });
+  // In the server the global auth plugin resolves the session before this route; do the same here.
+  await app.register(async (scope) => {
+    scope.addHook('onRequest', async (request: any) => {
+      const header = request.headers.authorization;
+      if (typeof header === 'string' && header.startsWith('Bearer ')) {
+        const user = await usersService.validateSession(header.slice(7));
+        if (user) request.user = user;
+      }
+    });
+    await scope.register(heartbeatRoutes, { prefix: '/api/v1/heartbeat' });
+  });
   await app.register(publicStatusRoutes, { prefix: '/status' });
   await app.ready();
 });
@@ -232,6 +244,45 @@ describe('GET /api/v1/monitors', () => {
   });
 });
 
+describe('GET /api/v1/monitors with projectId', () => {
+  const mk = (projectId: string, name: string) => app.inject({
+    method: 'POST', url: '/api/v1/monitors', headers: authHeaders(authToken),
+    payload: { organizationId: ctx.organization.id, projectId, name, type: 'heartbeat' },
+  });
+  const list = (qs: string) => app.inject({
+    method: 'GET', url: `/api/v1/monitors?organizationId=${ctx.organization.id}${qs}`, headers: authHeaders(authToken),
+  });
+
+  it('one project filters as before, several project ids list across them', async () => {
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const third = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    await mk(ctx.project.id, 'A');
+    await mk(second.id, 'B');
+    await mk(third.id, 'C');
+
+    const one = JSON.parse((await list(`&projectId=${ctx.project.id}`)).payload).monitors;
+    expect(one.map((m: any) => m.name)).toEqual(['A']);
+
+    const two = JSON.parse((await list(`&projectId=${ctx.project.id},${second.id}`)).payload).monitors;
+    expect(two.map((m: any) => m.name).sort()).toEqual(['A', 'B']);
+    expect(two.every((m: any) => typeof m.projectId === 'string')).toBe(true);
+
+    const all = JSON.parse((await list('')).payload).monitors;
+    expect(all).toHaveLength(3);
+  });
+
+  it('403 when a project belongs to another organization, nothing returned', async () => {
+    const other = await createTestContext();
+    const res = await list(`&projectId=${ctx.project.id},${other.project.id}`);
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.payload).monitors).toBeUndefined();
+  });
+
+  it('400 for a malformed project id', async () => {
+    expect((await list('&projectId=nope')).statusCode).toBe(400);
+  });
+});
+
 describe('GET /api/v1/monitors/:id', () => {
   it('returns a monitor by id', async () => {
     const createRes = await app.inject({
@@ -385,6 +436,44 @@ describe('POST /api/v1/heartbeat/:id/heartbeat', () => {
     expect(res.statusCode).toBe(401);
   });
 
+  it('returns 400 for a malformed monitor id without touching the database', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/heartbeat/not-a-uuid/heartbeat?organizationId=' + ctx.organization.id,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('returns 404 for an unknown monitor', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v1/heartbeat/00000000-0000-0000-0000-000000000000/heartbeat?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('returns 404 for a paused heartbeat monitor and 204 once it is enabled', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/monitors',
+      headers: authHeaders(authToken),
+      payload: { organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'Cron', type: 'heartbeat', enabled: false },
+    });
+    const { monitor } = JSON.parse(createRes.payload);
+    const url = `/api/v1/heartbeat/${monitor.id}/heartbeat?organizationId=${ctx.organization.id}`;
+
+    expect((await app.inject({ method: 'POST', url, headers: authHeaders(authToken) })).statusCode).toBe(404);
+
+    await app.inject({
+      method: 'PUT',
+      url: `/api/v1/monitors/${monitor.id}?organizationId=${ctx.organization.id}`,
+      headers: authHeaders(authToken),
+      payload: { enabled: true },
+    });
+    expect((await app.inject({ method: 'POST', url, headers: authHeaders(authToken) })).statusCode).toBe(204);
+  });
 });
 
 describe('GET /status/:orgSlug/:projectSlug', () => {
@@ -425,7 +514,7 @@ describe('GET /status/:orgSlug/:projectSlug', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.projectSlug).toBe(ctx.project.slug);
-    expect(body.overallStatus).toBe('operational');
+    expect(body.overallStatus).toBe('unknown');
   });
 
   it('returns password challenge for password-protected project', async () => {
@@ -565,7 +654,7 @@ describe('GET /status/:orgSlug/:projectSlug/badge.svg', () => {
     expect(res.payload).toContain('<svg');
   });
 
-  it('returns operational badge SVG for public project', async () => {
+  it('returns a neutral badge SVG for a public project with nothing checked yet', async () => {
     await db
       .updateTable('projects')
       .set({ status_page_visibility: 'public' })
@@ -577,7 +666,8 @@ describe('GET /status/:orgSlug/:projectSlug/badge.svg', () => {
       url: `/status/${ctx.organization.slug}/${ctx.project.slug}/badge.svg`,
     });
     expect(res.statusCode).toBe(200);
-    expect(res.payload).toContain('operational');
+    expect(res.payload).toContain('unknown');
+    expect(res.payload).not.toContain('operational');
   });
 
   it('supports flat-square style', async () => {

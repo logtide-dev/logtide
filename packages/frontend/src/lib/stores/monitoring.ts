@@ -61,15 +61,20 @@ function createMonitoringStore() {
   return {
     subscribe,
 
-    async load(organizationId: string, projectId?: string): Promise<void> {
+    /** `quiet` (a timed refresh) keeps what is on screen: no loading state, and a failure leaves the list as it was. */
+    async load(organizationId: string, projectId?: string | string[], quiet = false): Promise<void> {
       const seq = ++loadSeq;
-      update((s) => ({ ...s, loading: true, error: null }));
+      if (!quiet) update((s) => ({ ...s, loading: true, error: null }));
       try {
         const { monitors } = await listMonitors(organizationId, projectId);
         if (seq !== loadSeq) return;
         update((s) => ({ ...s, monitors, loading: false }));
       } catch (err) {
         if (seq !== loadSeq) return;
+        if (quiet) {
+          update((s) => ({ ...s, loading: false }));
+          return;
+        }
         update((s) => ({
           ...s,
           loading: false,
@@ -78,12 +83,12 @@ function createMonitoringStore() {
       }
     },
 
-    async loadDetail(id: string, organizationId: string): Promise<void> {
+    async loadDetail(id: string, organizationId: string, quiet = false): Promise<void> {
       // Loading a monitor also cancels any range reload still in flight.
       const seq = ++detailSeq;
       responseTimeSeq++;
       const range = get({ subscribe }).responseTimeRange;
-      update((s) => ({ ...s, detailLoading: true, detailError: null }));
+      if (!quiet) update((s) => ({ ...s, detailLoading: true, detailError: null }));
       try {
         // The summary, chart and outages are supplementary: a failure there
         // leaves the section empty instead of failing the whole page.
@@ -108,6 +113,10 @@ function createMonitoringStore() {
         }));
       } catch (err) {
         if (seq !== detailSeq) return;
+        if (quiet) {
+          update((s) => ({ ...s, detailLoading: false }));
+          return;
+        }
         update((s) => ({
           ...s,
           detailLoading: false,

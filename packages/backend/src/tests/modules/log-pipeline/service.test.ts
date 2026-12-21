@@ -231,3 +231,56 @@ steps:
       .rejects.toThrow('steps');
   });
 });
+
+describe('pipelineService.importFromYaml', () => {
+  it('keeps the existing pipeline when the YAML steps are invalid', async () => {
+    await pipelineService.create({
+      organizationId: ctx.organization.id,
+      projectId: null,
+      name: 'Existing',
+      steps: [{ type: 'parser', parser: 'nginx' }],
+    });
+
+    const bad = 'name: Broken\nsteps:\n  - type: parser\n    parser: nginxx\n';
+    await expect(
+      pipelineService.importFromYaml(bad, ctx.organization.id, null)
+    ).rejects.toThrow(/Invalid pipeline steps/);
+
+    const list = await pipelineService.listForOrg(ctx.organization.id);
+    expect(list).toHaveLength(1);
+    expect(list[0].name).toBe('Existing');
+  });
+
+  it('keeps the existing pipeline when the insert fails', async () => {
+    await pipelineService.create({
+      organizationId: ctx.organization.id,
+      projectId: null,
+      name: 'Existing',
+      steps: [],
+    });
+
+    // name longer than the column allows makes the insert fail after the delete
+    const yamlText = `name: ${'x'.repeat(5000)}\nsteps: []\n`;
+    await expect(
+      pipelineService.importFromYaml(yamlText, ctx.organization.id, null)
+    ).rejects.toThrow();
+
+    const list = await pipelineService.listForOrg(ctx.organization.id);
+    expect(list.map((p) => p.name)).toEqual(['Existing']);
+  });
+
+  it('replaces the pipeline of the chosen project only', async () => {
+    await pipelineService.create({ organizationId: ctx.organization.id, projectId: null, name: 'Org', steps: [] });
+    await pipelineService.create({ organizationId: ctx.organization.id, projectId: ctx.project.id, name: 'Old proj', steps: [] });
+
+    const imported = await pipelineService.importFromYaml(
+      'name: New proj\nsteps:\n  - type: parser\n    parser: json\n',
+      ctx.organization.id,
+      ctx.project.id
+    );
+    expect(imported.projectId).toBe(ctx.project.id);
+
+    const names = (await pipelineService.listForOrg(ctx.organization.id)).map((p) => p.name).sort();
+    expect(names).toEqual(['New proj', 'Org']);
+  });
+});

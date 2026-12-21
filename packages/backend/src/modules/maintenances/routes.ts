@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { maintenanceService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
+import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { db } from '../../database/connection.js';
 import { InvalidMonitorIdsError } from '../monitoring/component-links.js';
 import {
@@ -34,17 +35,20 @@ async function checkOrgMember(userId: string, organizationId: string): Promise<b
 export async function maintenanceRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', authenticate);
 
-  // List maintenances for a project
+  // List maintenances of some projects, or of the whole organization without projectId
   fastify.get('/', async (request: any, reply) => {
     const { organizationId, projectId } = request.query;
-    if (!organizationId || !projectId) {
-      return reply.status(400).send({ error: 'organizationId and projectId required' });
+    if (!organizationId) {
+      return reply.status(400).send({ error: 'organizationId required' });
     }
     if (!(await checkOrgMember(request.user.id, organizationId))) {
       return reply.status(403).send({ error: 'Forbidden' });
     }
 
-    const maintenances = await maintenanceService.list(projectId, organizationId);
+    const projectIds = await resolveOrgProjectFilter(request, reply, organizationId, projectId);
+    if (projectIds === null) return;
+
+    const maintenances = await maintenanceService.list(projectIds, organizationId);
     return reply.send({ maintenances });
   });
 

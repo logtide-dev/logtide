@@ -91,3 +91,18 @@ describe('estimated requests chart (FW04)', () => {
     expect(option.tooltip.valueFormatter(1234)).toBe('1,234');
   });
 });
+
+describe('source traces link over several projects', () => {
+  it('writes every project of the scope, comma joined', () => {
+    const url = new URL(
+      sourceTracesHref({ attr: 'a:b', errorsOnly: false, projectId: ['p1', 'p2'], from: 'f', to: 't' }),
+      'http://x',
+    );
+    expect(url.searchParams.get('project')).toBe('p1,p2');
+  });
+
+  it('leaves project out for an empty list', () => {
+    const url = new URL(sourceTracesHref({ attr: 'a:b', errorsOnly: false, projectId: [], from: 'f', to: 't' }), 'http://x');
+    expect(url.searchParams.has('project')).toBe(false);
+  });
+});

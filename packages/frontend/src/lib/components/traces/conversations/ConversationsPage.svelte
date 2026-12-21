@@ -9,9 +9,12 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import ConversationList from './ConversationList.svelte';
   import ConversationDetail from './ConversationDetail.svelte';
   import { conversationsListUrl } from './conversation-links';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
 
   const maxWidthClass = layoutStore.maxWidthClass;
   const containerPadding = layoutStore.containerPadding;
@@ -47,7 +50,9 @@
     }
   }
 
-  const projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // Empty selection = every project of the organization.
+  const projectIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  const idsKey = $derived(projectIds.join(','));
   let refreshTick = $state(0);
   // A preset resolves against now, so the range is fixed until something asks for a new one.
   const rangeKey = $derived(JSON.stringify($scopeStore.range));
@@ -57,7 +62,15 @@
     const { from, to } = resolveRange(untrack(() => $scopeStore.range));
     return { from: from.toISOString(), to: to.toISOString() };
   });
-  const refresh = () => (refreshTick += 1);
+  // The list and the conversation load again when the range is resolved again.
+  let childLoading = $state(false);
+  const autoRefresh = createAutoRefresh({
+    key: 'conversations',
+    onRefresh: () => {
+      refreshTick += 1;
+    },
+  });
+  const ready = $derived(projectsLoaded && projectIds.length > 0 && !projectsError);
 </script>
 
 <svelte:head>
@@ -75,7 +88,8 @@
       : undefined}
   >
     {#snippet actions()}
-      <ScopeBar mode="single" {projects} />
+      <ScopeBar mode="multi" {projects} />
+      <RefreshControl refresh={autoRefresh} busy={childLoading} disabled={!ready} />
     {/snippet}
   </PageHeader>
 
@@ -83,15 +97,13 @@
     <EmptyState variant="error" title="Could not load projects" description={projectsError} />
   {:else if projectsLoaded && projects.length === 0}
     <EmptyState variant="setup" title="No projects yet" description="Create a project and send it the traces of your assistant." />
-  {:else if projectsLoaded && !projectId}
-    <EmptyState variant="no-data" title="No project selected" description="Select a project to see its conversations." />
-  {:else if projectId}
+  {:else if projectsLoaded && projectIds.length > 0}
     {#if conversationId}
-      {#key `${projectId} ${conversationId}`}
-        <ConversationDetail {projectId} {conversationId} {range} onRefresh={refresh} />
+      {#key `${idsKey} ${conversationId}`}
+        <ConversationDetail {projectIds} {projects} {conversationId} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
       {/key}
     {:else}
-      <ConversationList {projectId} {range} onRefresh={refresh} />
+      <ConversationList {projectIds} {projects} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
     {/if}
   {/if}
 </div>

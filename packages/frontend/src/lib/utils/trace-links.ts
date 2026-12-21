@@ -1,4 +1,5 @@
 import { addFieldClause } from '@logtide/shared';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 import { resolveRange, writeScopeToUrl, type TimeRangeValue } from '$lib/stores/scope-url';
 
 // Every cross-area link of the Traces pages is built here so the window and
@@ -90,27 +91,27 @@ export function spanLogsUrl(
   return withQuery('/dashboard/logs', params);
 }
 
-export function serviceLogsUrl(service: string, projectId: string, range: RangeInput): string {
+export function serviceLogsUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
   params.set('q', addFieldClause('', 'service', service, false));
-  params.set('project', projectId);
+  params.set('project', projectIdsParam(projectId));
   const iso = isoRange(range);
   params.set('from', iso.from);
   params.set('to', iso.to);
   return withQuery('/dashboard/logs', params);
 }
 
-export function serviceErrorsUrl(service: string, projectId: string, range: RangeInput): string {
+export function serviceErrorsUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
-  params.set('project', projectId);
+  params.set('project', projectIdsParam(projectId));
   params.set('service', service);
   applyScopeRange(params, range);
   return withQuery('/dashboard/errors', params);
 }
 
-export function tracesForServiceUrl(service: string, projectId: string, range: RangeInput): string {
+export function tracesForServiceUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
-  params.set('project', projectId);
+  params.set('project', projectIdsParam(projectId));
   params.set('service', service);
   applyScopeRange(params, range);
   return withQuery('/dashboard/traces', params);

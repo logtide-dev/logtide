@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { reservoir } from '../../../database/reservoir.js';
-import { webVitalsService, MAX_VITAL_SAMPLES, normalizeRoute } from '../../../modules/web-vitals/service.js';
+import { webVitalsService, MAX_VITAL_SAMPLES, PROJECT_READ_CONCURRENCY, normalizeRoute } from '../../../modules/web-vitals/service.js';
 import { percentile } from '../../../modules/web-vitals/percentile.js';
 
 const FROM = new Date('2025-01-01T00:00:00Z');
@@ -179,5 +179,72 @@ describe('WebVitalsService.getSummary', () => {
         expect(result.routes).toHaveLength(1);
         expect(result.routes[0].route).toBe('(unknown)');
         expect(result.routes[0].samples).toBe(2);
+    });
+});
+
+describe('WebVitalsService.getSummary with several projects', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const page = (logs: any[], hasMore = false) => ({ logs, total: logs.length, hasMore, limit: 0, offset: 0 }) as any;
+
+    it('reads each project on its own with its share of the budget and merges the samples', async () => {
+        const spy = vi.spyOn(reservoir, 'query').mockImplementation(async (q: any) =>
+            q.projectId === 'a' ? page([vital('LCP', 1000), vital('LCP', 1000)]) : page([vital('LCP', 5000)]));
+        const result = await webVitalsService.getSummary({ projectId: ['a', 'b'], from: FROM, to: TO });
+
+        expect(spy).toHaveBeenCalledTimes(2);
+        for (const call of spy.mock.calls) {
+            expect(typeof (call[0] as any).projectId).toBe('string');
+            expect((call[0] as any).limit).toBe(MAX_VITAL_SAMPLES / 2);
+        }
+        expect(result.sampleCount).toBe(3);
+        expect(result.projectId).toBe('a');
+        expect(result.projectIds).toEqual(['a', 'b']);
+    });
+
+    it('a busy project does not push a quiet one out', async () => {
+        vi.spyOn(reservoir, 'query').mockImplementation(async (q: any) =>
+            q.projectId === 'busy'
+                ? page(Array.from({ length: q.limit }, () => vital('LCP', 100)), true)
+                : page([vital('LCP', 9000)]));
+        const result = await webVitalsService.getSummary({ projectId: ['busy', 'quiet'], from: FROM, to: TO });
+        const lcp = result.metrics.find((m) => m.name === 'LCP')!;
+        expect(lcp.samples).toBe(MAX_VITAL_SAMPLES / 2 + 1);
+        expect(lcp.distribution.poor).toBe(1);
+        expect(result.truncated).toBe(true);
+    });
+
+    it('is not truncated when no project has more', async () => {
+        vi.spyOn(reservoir, 'query').mockResolvedValue(page([vital('LCP', 100)]));
+        const result = await webVitalsService.getSummary({ projectId: ['a', 'b'], from: FROM, to: TO });
+        expect(result.truncated).toBe(false);
+    });
+
+    it('a list with one id behaves as before', async () => {
+        const spy = vi.spyOn(reservoir, 'query').mockResolvedValue(page([]));
+        await webVitalsService.getSummary({ projectId: ['p1'], from: FROM, to: TO });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect((spy.mock.calls[0][0] as any)).toMatchObject({ projectId: 'p1', limit: MAX_VITAL_SAMPLES });
+    });
+});
+
+describe('WebVitalsService.getSummary concurrency', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reads at most PROJECT_READ_CONCURRENCY projects at once and still reads them all', async () => {
+        let inFlight = 0;
+        let peak = 0;
+        const ids = Array.from({ length: 30 }, (_, i) => `p${i}`);
+        const spy = vi.spyOn(reservoir, 'query').mockImplementation(async () => {
+            inFlight++;
+            peak = Math.max(peak, inFlight);
+            await new Promise((resolve) => setTimeout(resolve, 2));
+            inFlight--;
+            return { logs: [], total: 0, hasMore: false, limit: 1, offset: 0 } as any;
+        });
+        await webVitalsService.getSummary({ projectId: ids, from: FROM, to: TO });
+        expect(spy).toHaveBeenCalledTimes(30);
+        expect(peak).toBeLessThanOrEqual(PROJECT_READ_CONCURRENCY);
+        expect(peak).toBeGreaterThan(1);
     });
 });

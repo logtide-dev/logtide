@@ -1,8 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import crypto from 'crypto';
+import { MAX_SCOPE_PROJECTS } from '../../../modules/auth/scope-limits.js';
 import Fastify, { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 import { maintenanceRoutes } from '../../../modules/maintenances/routes.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
+import { createTestProject } from '../../helpers/factories.js';
 
 vi.mock('../../../queue/jobs/monitor-status-subscribers.js', () => ({
   enqueueStatusSubscriberNotification: vi.fn().mockResolvedValue(undefined),
@@ -32,6 +35,66 @@ beforeEach(async () => {
   ctx = await createTestContext();
   const session = await createTestSession(ctx.user.id);
   authToken = session.token;
+});
+
+describe('GET /api/v1/maintenances with several projects', () => {
+  const create = (projectId: string, title: string) => app.inject({
+    method: 'POST', url: '/api/v1/maintenances', headers: authHeaders(authToken),
+    payload: { organizationId: ctx.organization.id, projectId, title, scheduledStart: futureStart, scheduledEnd: futureEnd },
+  });
+  const list = (qs: string) => app.inject({
+    method: 'GET', url: `/api/v1/maintenances?organizationId=${ctx.organization.id}&projectId=${qs}`, headers: authHeaders(authToken),
+  });
+
+  it('lists across the projects with the project on every row', async () => {
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    await create(ctx.project.id, 'One');
+    await create(second.id, 'Two');
+
+    expect(JSON.parse((await list(ctx.project.id)).payload).maintenances).toHaveLength(1);
+    const both = JSON.parse((await list(`${ctx.project.id},${second.id}`)).payload).maintenances;
+    expect(both.map((m: any) => m.projectId).sort()).toEqual([ctx.project.id, second.id].sort());
+  });
+
+  it('403 when a project belongs to another organization', async () => {
+    const other = await createTestContext();
+    const res = await list(`${ctx.project.id},${other.project.id}`);
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.payload).maintenances).toBeUndefined();
+  });
+
+  const listAll = (suffix: string) => app.inject({
+    method: 'GET', url: `/api/v1/maintenances?organizationId=${ctx.organization.id}${suffix}`, headers: authHeaders(authToken),
+  });
+
+  it('lists every project of the organization without projectId, and nothing of another one', async () => {
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    await create(ctx.project.id, 'One');
+    await create(second.id, 'Two');
+    const other = await createTestContext();
+    await app.inject({
+      method: 'POST', url: '/api/v1/maintenances', headers: authHeaders((await createTestSession(other.user.id)).token),
+      payload: { organizationId: other.organization.id, projectId: other.project.id, title: 'Foreign', scheduledStart: futureStart, scheduledEnd: futureEnd },
+    });
+
+    const res = await listAll('');
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.payload).maintenances.map((m: any) => m.projectId).sort()).toEqual([ctx.project.id, second.id].sort());
+  });
+
+  it('treats an empty or comma only projectId as every project, always with a reply', async () => {
+    await create(ctx.project.id, 'One');
+    for (const suffix of ['&projectId=', '&projectId=,', '&projectId=,,']) {
+      const res = await listAll(suffix);
+      expect(res.statusCode, suffix).toBe(200);
+      expect(JSON.parse(res.payload).maintenances).toHaveLength(1);
+    }
+  });
+
+  it('400 above the project cap', async () => {
+    const ids = Array.from({ length: MAX_SCOPE_PROJECTS + 1 }, () => crypto.randomUUID()).join(',');
+    expect((await listAll(`&projectId=${ids}`)).statusCode).toBe(400);
+  });
 });
 
 describe('POST /api/v1/maintenances', () => {
@@ -141,15 +204,6 @@ describe('GET /api/v1/maintenances', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/api/v1/maintenances?projectId=${ctx.project.id}`,
-      headers: authHeaders(authToken),
-    });
-    expect(res.statusCode).toBe(400);
-  });
-
-  it('returns 400 when missing projectId', async () => {
-    const res = await app.inject({
-      method: 'GET',
-      url: `/api/v1/maintenances?organizationId=${ctx.organization.id}`,
       headers: authHeaders(authToken),
     });
     expect(res.statusCode).toBe(400);

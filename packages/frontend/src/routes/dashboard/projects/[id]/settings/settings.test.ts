@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
-import { readable } from 'svelte/store';
 
 const m = vi.hoisted(() => ({
   getProjects: vi.fn(),
@@ -15,6 +14,7 @@ const m = vi.hoisted(() => ({
   deleteReceiver: vi.fn(),
   firstSignal: vi.fn(),
   goto: vi.fn(),
+  beforeNavigate: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
 }));
@@ -22,9 +22,16 @@ const m = vi.hoisted(() => ({
 vi.mock('$app/state', () => ({
   page: { params: { id: 'p1' }, url: new URL('http://localhost/dashboard/projects/p1/settings') },
 }));
-vi.mock('$app/navigation', () => ({ goto: m.goto }));
+vi.mock('$app/navigation', () => ({ goto: m.goto, beforeNavigate: m.beforeNavigate }));
+const viewer = vi.hoisted(() => ({ role: 'owner' as 'owner' | 'admin' | 'member' }));
+
 vi.mock('$lib/stores/organization', () => ({
-  currentOrganization: readable({ id: 'o1', name: 'Acme', slug: 'acme' }),
+  currentOrganization: {
+    subscribe(run: (value: unknown) => void) {
+      run({ id: 'o1', name: 'Acme', slug: 'acme', role: viewer.role });
+      return () => {};
+    },
+  },
 }));
 vi.mock('$lib/stores/toast', () => ({
   toastStore: { success: m.toastSuccess, error: m.toastError, info: vi.fn(), warning: vi.fn() },
@@ -115,6 +122,7 @@ async function renderLoaded() {
 }
 
 beforeEach(() => {
+  viewer.role = 'owner';
   for (const fn of Object.values(m)) fn.mockReset();
   m.getProjects.mockResolvedValue({ projects: [project] });
   m.listKeys.mockResolvedValue({ apiKeys: keys });
@@ -215,6 +223,64 @@ it('offers the MCP configuration for full-access keys behind a toggle', async ()
       })
     );
     expect(m.toastSuccess).toHaveBeenCalledWith('Project updated');
+  });
+
+  it('asks in a dialog before leaving with unsaved name changes, and not without them', async () => {
+    await renderLoaded();
+    const guard = m.beforeNavigate.mock.calls.at(-1)![0] as (nav: any) => void;
+    const nav = () => ({
+      cancel: vi.fn(),
+      willUnload: false,
+      from: { url: new URL('http://localhost/dashboard/projects/p1/settings') },
+      to: { url: new URL('http://localhost/dashboard/logs?x=1') },
+    });
+
+    const clean = nav();
+    guard(clean);
+    expect(clean.cancel).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    await fireEvent.input(screen.getByLabelText('Project name'), { target: { value: 'Checkout v2' } });
+    const dirty = nav();
+    guard(dirty);
+    expect(dirty.cancel).toHaveBeenCalled();
+    let dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Discard unsaved changes?')).toBeInTheDocument();
+
+    // Dismissing stays on the page.
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(m.goto).not.toHaveBeenCalled();
+
+    guard(nav());
+    dialog = await screen.findByRole('alertdialog');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Leave and discard' }));
+    await waitFor(() => expect(m.goto).toHaveBeenCalledWith('/dashboard/logs?x=1'));
+  });
+
+  it('hides every change action from a member and keeps the data readable', async () => {
+    viewer.role = 'member';
+    await renderLoaded();
+    expect(screen.getByText('CI hook')).toBeInTheDocument();
+    expect(screen.getByLabelText('Project name')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect(screen.getByTestId('project-settings-readonly')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create API key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete API key Server key' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create receiver' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete receiver CI hook' })).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Enable receiver CI hook' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Move to trash' })).toBeNull();
+    expect(document.getElementById('danger-zone')).toBeNull();
+  });
+
+  it('shows the change actions to an admin', async () => {
+    viewer.role = 'admin';
+    await renderLoaded();
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create API key' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Move to trash' })).toBeInTheDocument();
+    expect(screen.queryByTestId('project-settings-readonly')).toBeNull();
   });
 
   it('never says successfully in toasts', async () => {

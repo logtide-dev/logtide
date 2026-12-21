@@ -1,5 +1,7 @@
 <script lang="ts">
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   // Orchestration of the /dashboard page. The route file only renders this
   // component with the current URL and a navigate callback, which keeps the
   // URL sync testable without SvelteKit's router.
@@ -27,6 +29,8 @@
     dashboardVariables,
     variableValuesMap,
   } from '$lib/stores/custom-dashboards';
+  import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
+  import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { customDashboardsAPI } from '$lib/api/custom-dashboards';
   import type { DashboardTemplateSummary } from '$lib/api/custom-dashboards';
   import DashboardContainer from './DashboardContainer.svelte';
@@ -48,7 +52,6 @@
   import * as Select from '$lib/components/ui/select';
   import { Skeleton } from '$lib/components/ui/skeleton';
   import Button from '$lib/components/ui/button/button.svelte';
-  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Clock from '@lucide/svelte/icons/clock';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
@@ -358,44 +361,34 @@
       description: input.description,
       isPersonal: input.isPersonal,
     });
-    if (created) {
-      toastStore.success(`Dashboard "${created.name}" created`);
-      await customDashboardsStore.switchTo(created.id);
+    if (!created) {
+      // The dialog shows this and stays open.
+      throw new Error(listErrorOr('Failed to create dashboard'));
     }
+    toastStore.success(`Dashboard "${created.name}" created`);
+    await customDashboardsStore.switchTo(created.id);
   }
 
   async function handleImportConfirm(yamlText: string) {
     if (!$currentOrganization) return;
     const imported = await customDashboardsStore.importYaml($currentOrganization.id, yamlText);
-    if (imported) {
-      toastStore.success(`Dashboard "${imported.name}" imported`);
-      await customDashboardsStore.switchTo(imported.id);
+    if (!imported) {
+      throw new Error(listErrorOr('Failed to import dashboard'));
     }
+    toastStore.success(`Dashboard "${imported.name}" imported`);
+    await customDashboardsStore.switchTo(imported.id);
   }
 
   // ─── Toolbar ──────────────────────────────────────────────────────────
 
-  let autoRefreshMs = $state(0);
-  const autoRefreshOptions = [
-    { value: '0', label: 'Auto-refresh off', short: 'Off' },
-    { value: '30000', label: 'Every 30s', short: '30s' },
-    { value: '60000', label: 'Every 1m', short: '1m' },
-    { value: '300000', label: 'Every 5m', short: '5m' },
-  ];
-  const autoRefreshShort = $derived(
-    autoRefreshOptions.find((o) => o.value === String(autoRefreshMs))?.short ?? 'Off'
-  );
-
-  function setAutoRefresh(v: string | undefined) {
-    autoRefreshMs = v ? parseInt(v, 10) || 0 : 0;
-    if (browser) {
-      try {
-        localStorage.setItem('logtide_dashboard_autorefresh', String(autoRefreshMs));
-      } catch {
-        // Storage may be blocked; the choice then lasts for this visit only.
-      }
-    }
-  }
+  // Paused while editing so a refresh does not clobber unsaved layout edits. The old key of the
+  // Select this replaced is read once when the new one has no value yet.
+  const autoRefresh = createAutoRefresh({
+    key: 'dashboards',
+    legacyKey: 'logtide_dashboard_autorefresh',
+    onRefresh: (reason) => customDashboardsStore.fetchAllPanelData({ quiet: reason === 'auto' }),
+    disabled: () => $editMode,
+  });
 
   function setDashboardTimeRange(v: string | undefined) {
     if (!v) return;
@@ -404,22 +397,26 @@
     );
   }
 
-  $effect(() => {
-    if (!browser) return;
-    const ms = autoRefreshMs;
-    // Pause while editing so a refresh does not clobber unsaved layout edits.
-    if (ms <= 0 || $editMode) return;
-    const id = setInterval(() => {
-      void customDashboardsStore.fetchAllPanelData();
-    }, ms);
-    return () => clearInterval(id);
-  });
-
   function startEdit() {
     customDashboardsStore.enterEditMode();
   }
 
+  // Unsaved edits: panels or variables of the draft that differ from the saved dashboard.
+  const hasUnsavedEdits = $derived(
+    $editMode &&
+      $activeDashboard !== null &&
+      $pendingPanels !== null &&
+      (JSON.stringify($pendingPanels) !== JSON.stringify($activeDashboard.panels) ||
+        JSON.stringify($dashboardVariables) !== JSON.stringify($activeDashboard.variables ?? []))
+  );
+  let pendingDiscard = $state<(() => void) | null>(null);
+  guardUnsavedChanges(() => hasUnsavedEdits, (proceed) => (pendingDiscard = proceed));
+
   function cancelEdit() {
+    if (hasUnsavedEdits) {
+      pendingDiscard = () => customDashboardsStore.cancelEdit();
+      return;
+    }
     customDashboardsStore.cancelEdit();
   }
 
@@ -490,28 +487,7 @@
   // ─── Shortcuts ────────────────────────────────────────────────────────
 
   onMount(() => {
-    try {
-      const savedAutoRefresh = localStorage.getItem('logtide_dashboard_autorefresh');
-      if (savedAutoRefresh) {
-        const parsed = parseInt(savedAutoRefresh, 10);
-        if (!isNaN(parsed) && parsed >= 0) autoRefreshMs = parsed;
-      }
-    } catch {
-      // Storage may be blocked; fall back to no auto-refresh.
-    }
     shortcutsStore.setScope('dashboard');
-    shortcutsStore.register([
-      {
-        id: 'dashboard:refresh',
-        combo: 'r',
-        label: 'Refresh dashboard',
-        scope: 'dashboard',
-        category: 'actions',
-        action: () => {
-          void customDashboardsStore.fetchAllPanelData();
-        },
-      },
-    ]);
   });
 
   onDestroy(() => {
@@ -585,17 +561,7 @@
             {/each}
           </Select.Content>
         </Select.Root>
-        <Select.Root type="single" value={String(autoRefreshMs)} onValueChange={setAutoRefresh}>
-          <Select.Trigger class="w-auto gap-2" title="Auto-refresh (R refreshes now)" aria-label="Auto-refresh" data-key="R">
-            <RefreshCw class="w-4 h-4 shrink-0 {autoRefreshMs > 0 ? 'text-primary' : 'text-muted-foreground'}" />
-            <span class="whitespace-nowrap">{autoRefreshShort}</span>
-          </Select.Trigger>
-          <Select.Content>
-            {#each autoRefreshOptions as opt (opt.value)}
-              <Select.Item value={opt.value}>{opt.label}</Select.Item>
-            {/each}
-          </Select.Content>
-        </Select.Root>
+        <RefreshControl refresh={autoRefresh} />
         <Button variant="outline" onclick={startEdit} class="gap-2">
           <Pencil class="w-4 h-4" />
           Edit
@@ -725,6 +691,7 @@
   onCreate={handleTemplateCreate}
   onOpenChange={(o) => (showTemplates = o)}
 />
+<UnsavedChangesDialog bind:pending={pendingDiscard} />
 <ConfirmDialog
   bind:open={showDelete}
   title="Delete dashboard"

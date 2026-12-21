@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { db } from '../../../database/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { sessionsRoutes } from '../../../modules/sessions/routes.js';
-import { createTestContext } from '../../helpers/factories.js';
+import { createTestContext, createTestOrganization, createTestProject } from '../../helpers/factories.js';
 
 async function createTestSession(userId: string) {
     const token = crypto.randomBytes(32).toString('hex');
@@ -33,8 +33,9 @@ async function insertSessionLog(overrides: {
         .execute();
 }
 
-function engineSession(sessionId: string, errorCount = 0) {
+function engineSession(sessionId: string, errorCount = 0, projectId = 'p') {
     return {
+        projectId,
         sessionId,
         service: 'web',
         firstEvent: new Date('2025-01-01T10:00:00Z'),
@@ -117,7 +118,7 @@ describe('Sessions Routes', () => {
 
         it('returns sessions and the cursor from the reservoir', async () => {
             const spy = vi.spyOn(reservoir, 'listSessions').mockResolvedValue({
-                sessions: [engineSession('session-001', 1)],
+                sessions: [engineSession('session-001', 1, testProject.id)],
                 nextCursor: 'abc',
             });
 
@@ -126,10 +127,50 @@ describe('Sessions Routes', () => {
             expect(res.statusCode).toBe(200);
             const body = JSON.parse(res.payload);
             expect(body.sessions[0]).toMatchObject({
-                sessionId: 'session-001', eventCount: 2, errorCount: 1, durationMs: 300000,
+                projectId: testProject.id, sessionId: 'session-001', eventCount: 2, errorCount: 1, durationMs: 300000,
             });
             expect(body.nextCursor).toBe('abc');
+            // One id still reaches the reservoir as a plain string.
             expect(spy.mock.calls[0][0]).toMatchObject({ projectId: testProject.id, limit: 1, cursor: 'prev' });
+        });
+
+        it('reads several projects of the user in one request, each row with its project', async () => {
+            const second = await createTestProject({ organizationId: testProject.organization_id, userId: testUser.id });
+            const spy = vi.spyOn(reservoir, 'listSessions').mockResolvedValue({
+                sessions: [engineSession('same-id', 0, second.id), engineSession('same-id', 1, testProject.id)],
+            });
+
+            const res = await get(`/api/v1/sessions?projectId=${testProject.id},${second.id}`);
+
+            expect(res.statusCode).toBe(200);
+            expect(spy.mock.calls[0][0].projectId).toEqual([testProject.id, second.id]);
+            const body = JSON.parse(res.payload);
+            expect(body.sessions.map((s: any) => [s.projectId, s.sessionId])).toEqual([
+                [second.id, 'same-id'],
+                [testProject.id, 'same-id'],
+            ]);
+        });
+
+        it('returns 403 and reads nothing when one id of the list is not the user\'s', async () => {
+            const otherOrg = await createTestOrganization({ ownerId: testUser.id });
+            const otherOrgProject = await createTestProject({ organizationId: otherOrg.id, userId: testUser.id });
+            const forbidden = await createTestContext();
+            const spy = vi.spyOn(reservoir, 'listSessions').mockResolvedValue({ sessions: [engineSession('leak', 0, forbidden.project.id)] });
+
+            const res = await get(
+                `/api/v1/sessions?projectId=${testProject.id},${otherOrgProject.id},${forbidden.project.id}`,
+            );
+
+            expect(res.statusCode).toBe(403);
+            expect(res.payload).not.toContain('leak');
+            expect(spy).not.toHaveBeenCalled();
+        });
+
+        it('returns 400 for a cursor issued before sessions carried their project', async () => {
+            const legacy = Buffer.from(JSON.stringify({ t: '2025-01-01T10:05:00.000Z', s: 'session-001' }), 'utf8').toString('base64url');
+            const res = await get(`/api/v1/sessions?projectId=${testProject.id}&cursor=${legacy}`);
+            expect(res.statusCode).toBe(400);
+            expect(JSON.parse(res.payload).error).toBe('Invalid sessions cursor');
         });
 
         it('returns 400 when limit is above 50', async () => {
@@ -153,7 +194,7 @@ describe('Sessions Routes', () => {
 
         it('filters sessions by hasErrors=true on errorCount', async () => {
             vi.spyOn(reservoir, 'listSessions').mockResolvedValue({
-                sessions: [engineSession('clean', 0), engineSession('broken', 2)],
+                sessions: [engineSession('clean', 0, testProject.id), engineSession('broken', 2, testProject.id)],
             });
 
             const res = await get(`/api/v1/sessions?projectId=${testProject.id}&hasErrors=true`);

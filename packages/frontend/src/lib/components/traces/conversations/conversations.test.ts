@@ -9,18 +9,18 @@ vi.mock('$app/state', () => ({ page: { url: new URL('http://x/dashboard/traces/c
 import ConversationList from './ConversationList.svelte';
 import ConversationDetail from './ConversationDetail.svelte';
 import TurnPosition from './TurnPosition.svelte';
-import { conversationUrl, conversationsListUrl, rangeAround, turnPosition } from './conversation-links';
+import { conversationFromTraceUrl, conversationUrl, conversationsListUrl, rangeAround, turnPosition } from './conversation-links';
 
 const range = { from: '2026-12-15T00:00:00.000Z', to: '2026-12-16T00:00:00.000Z' };
 const counts = { turns: 3, calls: 5, inputTokens: 1200, outputTokens: 300, errors: 0, firstAt: range.from, lastAt: range.to, sampled: false };
 const turn = (index: number, over = {}) => ({
-  index, traceId: `t${index}`, startedAt: range.from, durationMs: 1000 * index, service: 'api', operation: 'POST /chat', calls: 1,
+  index, traceId: `t${index}`, projectId: 'p1', startedAt: range.from, durationMs: 1000 * index, service: 'api', operation: 'POST /chat', calls: 1,
   inputTokens: 10, outputTokens: 5, errors: 0, models: ['gpt-4o-mini'], tools: [], question: `question ${index}`, answer: `answer ${index}`,
   questionTruncated: false, answerTruncated: false, spanId: `s${index}`, sampled: false, ...over,
 });
 
 beforeEach(() => {
-  api.getConversations.mockReset().mockResolvedValue({ conversations: [{ id: 'conv/1 "a"', preview: 'Where is it?', ...counts }], total: 1 });
+  api.getConversations.mockReset().mockResolvedValue({ conversations: [{ id: 'conv/1 "a"', preview: 'Where is it?', projectIds: ['p1'], firstProjectId: 'p1', ...counts }], total: 1 });
   api.getConversationTurns.mockReset();
 });
 
@@ -30,6 +30,17 @@ describe('conversation links', () => {
     const url = new URL(conversationUrl(here, 'a/b&c=d "e"'), 'http://x');
     expect(url.searchParams.get('id')).toBe('a/b&c=d "e"');
     expect(conversationsListUrl(url)).toBe('/dashboard/traces/conversations?project=p1&range=24h');
+  });
+
+  it('carries the projects of the row, comma-separated, and keeps a single id working', () => {
+    const here = new URL('http://x/dashboard/traces/conversations?project=p9&range=24h');
+    const multi = new URL(conversationUrl(here, 'c1', ['p1', 'p2']), 'http://x');
+    expect(multi.searchParams.get('project')).toBe('p1,p2');
+    expect(multi.searchParams.get('range')).toBe('24h');
+    expect(new URL(conversationUrl(here, 'c1', ['p1']), 'http://x').searchParams.get('project')).toBe('p1');
+    expect(new URL(conversationUrl(here, 'c1'), 'http://x').searchParams.get('project')).toBe('p9');
+    expect(new URL(conversationFromTraceUrl('p1', 'c1', range.from), 'http://x').searchParams.get('project')).toBe('p1');
+    expect(new URL(conversationFromTraceUrl(['p1', 'p2'], 'c1', range.from), 'http://x').searchParams.get('project')).toBe('p1,p2');
   });
 
   it('never asks past now, and always a range that is not empty', () => {
@@ -47,18 +58,18 @@ describe('conversation links', () => {
 });
 
 describe('ConversationList', () => {
-  const props = () => ({ projectId: 'p1', range, onRefresh: vi.fn() });
+  const props = () => ({ projectIds: ['p1'], range, onRefresh: vi.fn() });
 
   it('lists what each conversation took and links to it', async () => {
     render(ConversationList, props());
     const link = await screen.findByRole('link', { name: /Where is it\?/ });
     expect(new URL(link.getAttribute('href')!, 'http://x').searchParams.get('id')).toBe('conv/1 "a"');
     expect(screen.getByText('1,500')).toHaveAttribute('title', '1,200 in, 300 out');
-    expect(api.getConversations).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', sortBy: 'lastAt', sortOrder: 'desc', limit: 50, offset: 0 }));
+    expect(api.getConversations).toHaveBeenCalledWith(expect.objectContaining({ projectId: ['p1'], sortBy: 'lastAt', sortOrder: 'desc', limit: 50, offset: 0 }));
   });
 
   it('searches on Enter and goes back to the first page', async () => {
-    api.getConversations.mockResolvedValue({ conversations: [{ id: 'c', preview: null, ...counts }], total: 120 });
+    api.getConversations.mockResolvedValue({ conversations: [{ id: 'c', preview: null, projectIds: ['p1'], firstProjectId: 'p1', ...counts }], total: 120 });
     render(ConversationList, props());
     await screen.findByText('No message recorded');
     await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -80,8 +91,27 @@ describe('ConversationList', () => {
   });
 });
 
+describe('ConversationList across projects', () => {
+  it('links each row with its own projects and names them', async () => {
+    api.getConversations.mockResolvedValue({
+      conversations: [{ id: 'c1', preview: 'Hi', projectIds: ['p1', 'p2'], firstProjectId: 'p1', ...counts }],
+      total: 1,
+    });
+    render(ConversationList, {
+      projectIds: ['p1', 'p2', 'p3'],
+      projects: [{ id: 'p1', name: 'Alpha' }, { id: 'p2', name: 'Beta' }, { id: 'p3', name: 'Gamma' }],
+      range,
+      onRefresh: vi.fn(),
+    });
+    const link = await screen.findByRole('link', { name: /Hi/ });
+    expect(new URL(link.getAttribute('href')!, 'http://x').searchParams.get('project')).toBe('p1,p2');
+    expect(screen.getByTestId('conversation-projects')).toHaveTextContent('Alpha, Beta');
+    expect(api.getConversations).toHaveBeenCalledWith(expect.objectContaining({ projectId: ['p1', 'p2', 'p3'] }));
+  });
+});
+
 describe('ConversationDetail', () => {
-  const props = () => ({ projectId: 'p1', conversationId: 'c1', range, onRefresh: vi.fn() });
+  const props = () => ({ projectIds: ['p1'], conversationId: 'c1', range, onRefresh: vi.fn() });
 
   it('shows the turns in order with question, answer, tools and a way to the trace', async () => {
     api.getConversationTurns.mockResolvedValue({
@@ -122,6 +152,39 @@ describe('ConversationDetail', () => {
     expect(screen.getAllByText('question 2')).toHaveLength(1);
     expect(api.getConversationTurns).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }));
     expect(screen.queryByRole('button', { name: /Show more turns/ })).toBeNull();
+  });
+});
+
+describe('ConversationDetail across projects', () => {
+  it('links every turn with its own project and labels the projects', async () => {
+    api.getConversationTurns.mockResolvedValue({
+      id: 'c1', total: 2, summary: { ...counts, turns: 2 }, traceIds: ['t1', 't2'],
+      turns: [turn(1, { projectId: 'p1' }), turn(2, { projectId: 'p2' })],
+    });
+    render(ConversationDetail, { projectIds: ['p1', 'p2'], projects: [{ id: 'p1', name: 'Alpha' }, { id: 'p2', name: 'Beta' }], conversationId: 'c1', range, onRefresh: vi.fn() });
+    const links = await screen.findAllByRole('link', { name: 'Open trace' });
+    expect(links[0]).toHaveAttribute('href', '/dashboard/traces/t1?project=p1&span=s1');
+    expect(links[1]).toHaveAttribute('href', '/dashboard/traces/t2?project=p2&span=s2');
+    expect(screen.getAllByTestId('turn-project').map((e) => e.textContent)).toEqual(['Alpha', 'Beta']);
+    expect(api.getConversationTurns).toHaveBeenCalledWith(expect.objectContaining({ projectId: ['p1', 'p2'] }));
+  });
+
+  it('keeps two turns with the same trace id in two projects apart', async () => {
+    api.getConversationTurns.mockResolvedValue({
+      id: 'c1', total: 2, summary: { ...counts, turns: 2 }, traceIds: ['t1', 't1'],
+      turns: [turn(1, { projectId: 'p1' }), turn(2, { traceId: 't1', projectId: 'p2', question: 'other project' })],
+    });
+    render(ConversationDetail, { projectIds: ['p1', 'p2'], projects: [{ id: 'p1', name: 'Alpha' }, { id: 'p2', name: 'Beta' }], conversationId: 'c1', range, onRefresh: vi.fn() });
+    await screen.findByText('other project');
+    const links = screen.getAllByRole('link', { name: 'Open trace' });
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(['/dashboard/traces/t1?project=p1&span=s1', '/dashboard/traces/t1?project=p2&span=s2']);
+  });
+
+  it('shows no project label when the conversation is in one project', async () => {
+    api.getConversationTurns.mockResolvedValue({ id: 'c1', total: 1, summary: counts, traceIds: ['t1'], turns: [turn(1)] });
+    render(ConversationDetail, { projectIds: ['p1', 'p2'], projects: [{ id: 'p1', name: 'Alpha' }], conversationId: 'c1', range, onRefresh: vi.fn() });
+    await screen.findByText('question 1');
+    expect(screen.queryByTestId('turn-project')).toBeNull();
   });
 });
 

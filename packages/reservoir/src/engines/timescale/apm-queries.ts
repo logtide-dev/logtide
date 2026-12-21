@@ -778,7 +778,7 @@ export function traceOrderSql(params: Pick<TraceQueryParams, 'sortBy' | 'sortOrd
 export type EntryMode = 'kinds' | 'root' | 'all';
 
 interface EntryScope {
-  projectId: string;
+  projectId: string | string[];
   service?: string;
   from: Date;
   to: Date;
@@ -791,6 +791,14 @@ export function entryKinds(kinds: SpanKind[] | 'all' | undefined): SpanKind[] {
   return Array.isArray(kinds) ? [...kinds] : [...DEFAULT_OPERATION_KINDS];
 }
 
+/**
+ * `<column> = $n` for one project, `<column> = ANY($n)` for a list: a single
+ * project reads exactly as before lists.
+ */
+function projectSql(column: string, projectId: string | string[], bind: (value: unknown) => string): string {
+  return Array.isArray(projectId) ? `${column} = ANY(${bind([...projectId])})` : `${column} = ${bind(projectId)}`;
+}
+
 /** Scope plus selection conditions shared by the entry span queries, bound from $1. */
 function entryConditions(p: EntryScope, mode: EntryMode, operation: string | undefined, totals: SpanTotalsPlan | undefined): SqlConditions {
   const out: SqlConditions = { conditions: [], values: [], nextIdx: 1 };
@@ -798,7 +806,7 @@ function entryConditions(p: EntryScope, mode: EntryMode, operation: string | und
     out.values.push(value);
     return `$${out.nextIdx++}`;
   };
-  out.conditions.push(`project_id = ${bind(p.projectId)}`, `time >= ${bind(p.from)}`, `time <= ${bind(p.to)}`);
+  out.conditions.push(projectSql('project_id', p.projectId, bind), `time >= ${bind(p.from)}`, `time <= ${bind(p.to)}`);
   if (p.service !== undefined) out.conditions.push(`service_name = ${bind(p.service)}`);
   if (mode === 'kinds') out.conditions.push(`kind = ANY(${bind(entryKinds(p.kinds))})`);
   else if (mode === 'root') out.conditions.push(totals ? 'root' : ROOT_SPAN_SQL);
@@ -904,15 +912,16 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
  * the range, with the p95 of the stored spans (percentile_cont over the
  * window, not a maximum of per-bucket percentiles).
  */
-export function serviceHealthSql(schema: string, projectId: string, from?: Date, to?: Date, totals?: SpanTotalsPlan): NativeQuery {
-  const values: unknown[] = [projectId];
+export function serviceHealthSql(schema: string, projectId: string | string[], from?: Date, to?: Date, totals?: SpanTotalsPlan): NativeQuery {
+  const values: unknown[] = [];
+  const project = projectSql('project_id', projectId, (value) => `$${values.push(value)}`);
   const range = optionalRangeSql('time', from, to, values);
   const rows = rankedSpanRows(
     schema,
     totals,
     (value) => `$${values.push(value)}`,
     [{ as: 'service_name', sql: 'service_name' }],
-    [`project_id = $1${range}`],
+    [`${project}${range}`],
   );
   const { m } = rows;
   return {
@@ -928,22 +937,26 @@ export function serviceHealthSql(schema: string, projectId: string, from?: Date,
 /**
  * Calls between services: spans started in the range whose parent, in the same
  * trace and project, is of another service, by the weight of the called span.
+ * With a list of projects the parent may be in any project of the list.
  * Parents are read from PARENT_MARGIN_MS around the range, so the cost follows
  * the range: a call from a parent that started earlier is not drawn.
  */
-export function serviceDependenciesSql(schema: string, projectId: string, from?: Date, to?: Date): NativeQuery {
-  const values: unknown[] = [projectId];
+export function serviceDependenciesSql(schema: string, projectId: string | string[], from?: Date, to?: Date): NativeQuery {
+  const values: unknown[] = [Array.isArray(projectId) ? [...projectId] : projectId];
   const range = optionalRangeSql('child.time', from, to, values);
   const around = parentRange(from, to);
   const parents = optionalRangeSql('parent.time', around.from, around.to, values);
   const weight = 'COALESCE(child.sample_weight, 1)';
+  const scope = Array.isArray(projectId)
+    ? { join: '', where: 'child.project_id = ANY($1) AND parent.project_id = ANY($1)' }
+    : { join: ' AND parent.project_id = child.project_id', where: 'child.project_id = $1' };
   return {
     query:
       'SELECT parent.service_name AS source_service, child.service_name AS target_service,' +
       ` SUM(${weight}) AS call_count, MAX(${weight}) > 1 AS estimated` +
       ` FROM ${schema}.spans child INNER JOIN ${schema}.spans parent` +
-      ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id AND parent.project_id = child.project_id' +
-      ` WHERE child.project_id = $1 AND child.service_name <> parent.service_name${range}${parents}` +
+      ` ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id${scope.join}` +
+      ` WHERE ${scope.where} AND child.service_name <> parent.service_name${range}${parents}` +
       ' GROUP BY parent.service_name, child.service_name',
     parameters: values,
   };

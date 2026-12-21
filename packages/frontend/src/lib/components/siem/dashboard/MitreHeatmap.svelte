@@ -7,6 +7,7 @@
 	import { themeStore } from '$lib/stores/theme';
 	import { getEChartsTheme, getTooltipStyle } from '$lib/utils/echarts-theme';
 	import { severityTone } from '$lib/utils/severity';
+	import { topTechniquesByCount } from './mitre-top';
 
 	interface Props {
 		cells: MitreHeatmapCell[] | undefined;
@@ -109,10 +110,8 @@
 
 		// Extract unique tactics and techniques
 		const tactics = [...new Set(validCells.map((c) => c.tactic))].sort();
-		const techniques = [...new Set(validCells.map((c) => c.technique))].sort();
-
-		// Limit to top 10 techniques if more
-		const topTechniques = techniques.slice(0, 10);
+		// Keep the 10 techniques with the most detections
+		const topTechniques = topTechniquesByCount(validCells, 10);
 
 		// Build data matrix
 		const data: [number, number, number][] = [];

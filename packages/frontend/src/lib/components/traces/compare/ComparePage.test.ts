@@ -37,6 +37,7 @@ function at(search: string) {
 const rowEls = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>('[data-compare-row]')];
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   serviceColors.reset();
   api.getServices.mockResolvedValue([]);
@@ -77,6 +78,24 @@ describe('ComparePage', () => {
     serve({ ta: { spans: smallTrace('a') }, tb: { spans: smallTrace('b') } });
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.getByTestId('compare-tree')).toBeTruthy());
+  });
+
+  it('the refresh button loads both traces again, and the interval starts off', async () => {
+    const { container } = render(ComparePage);
+    await waitFor(() => expect(rowEls(container).length).toBeGreaterThan(0));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    api.getTrace.mockClear();
+    api.getTraceSpans.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(2));
+    expect(api.getTraceSpans).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(rowEls(container).length).toBeGreaterThan(0));
+  });
+
+  it('has no refresh to press without a project', () => {
+    at('?a=ta&b=tb');
+    render(ComparePage);
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
   });
 
   it('says trace B was not found and shows no tree', async () => {
@@ -196,5 +215,38 @@ describe('ComparePage service colors', () => {
     const wanted = serviceColorVar('web', ['aaa-first', 'auth', 'pg', 'web']);
     expect(wanted).not.toBe(serviceColorVar('web', ['auth', 'pg', 'web']));
     await waitFor(() => expect(dot(container, 'web')).toContain(wanted));
+  });
+});
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('ComparePage auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:trace-compare', '900000'));
+
+  it('a tick that works clears an earlier error, a failed one keeps the traces', async () => {
+    api.getTrace.mockRejectedValueOnce(new Error('boom'));
+    render(ComparePage);
+    await screen.findByText('boom');
+    autoTick();
+    expect(await screen.findByTestId('compare-tree')).toBeTruthy();
+    expect(screen.queryByText('boom')).toBeNull();
+    api.getTrace.mockClear();
+    api.getTrace.mockRejectedValue(new Error('boom'));
+    autoTick();
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('compare-tree')).toBeTruthy();
+  });
+
+  it('a tick leaves a first load that is still running alone', async () => {
+    let answer!: (v: unknown) => void;
+    api.getTrace.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    render(ComparePage);
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(2));
+    api.getTrace.mockRejectedValue(new Error('boom'));
+    autoTick();
+    answer(traceRecord('ta', smallTrace('a')));
+    expect(await screen.findByTestId('compare-tree')).toBeTruthy();
   });
 });

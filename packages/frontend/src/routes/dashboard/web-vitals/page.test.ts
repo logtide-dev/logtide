@@ -59,6 +59,7 @@ function summary(extra: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   capabilitiesStore.reset();
   h.listCapabilities.mockResolvedValue({});
@@ -70,6 +71,21 @@ beforeEach(() => {
 });
 
 describe('web vitals page', () => {
+  it('the refresh button loads the summary again, interval off', async () => {
+    render(WebVitalsPage);
+    await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getSummary).toHaveBeenCalledTimes(2));
+  });
+
+  it('uses the interval the user chose before', async () => {
+    localStorage.setItem('logtide:auto-refresh:web-vitals', '30000');
+    render(WebVitalsPage);
+    await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
+  });
+
   it('renders five cards with p75 and rating', async () => {
     render(WebVitalsPage);
     await waitFor(() => expect(screen.getAllByTestId('vital-card')).toHaveLength(5));
@@ -117,6 +133,24 @@ describe('web vitals page', () => {
     const second = h.getSummary.mock.calls[1][0];
     expect(Date.parse(second.to) - Date.parse(second.from)).toBe(3600_000);
     expect(second.projectId).toBe('p1');
+  });
+
+  it('an empty selection asks for every project, with the per project truncation hint', async () => {
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] });
+    h.getSummary.mockResolvedValue(summary({ truncated: true, projectIds: ['p1', 'p2'] }));
+    render(WebVitalsPage);
+    const line = await screen.findByTestId('sample-line');
+    expect(h.getSummary.mock.calls[0][0].projectId).toEqual(['p1', 'p2']);
+    expect(line).toHaveTextContent('(most recent 5,000 per project)');
+  });
+
+  it('a selection of several projects sends only those', async () => {
+    scopeStore.set({ projectIds: ['p2', 'p3'], range: { kind: 'preset', preset: '24h' } });
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }, { id: 'p3', name: 'Three' }] });
+    render(WebVitalsPage);
+    await waitFor(() => expect(h.getSummary).toHaveBeenCalled());
+    expect(h.getSummary.mock.calls[0][0].projectId).toEqual(['p2', 'p3']);
   });
 
   it('error state offers retry', async () => {

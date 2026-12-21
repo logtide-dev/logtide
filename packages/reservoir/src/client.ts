@@ -94,6 +94,7 @@ import {
   normalizeFacetsParams,
   normalizeDiscoverParams,
   normalizeOperationStatsParams,
+  normalizeProjectScope,
   normalizeSpanQueryParams,
   normalizeSpanTimeseriesParams,
   normalizeTraceFacetParams,
@@ -406,26 +407,26 @@ export class Reservoir implements IReservoir {
   }
 
   async getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
     this.ensureInitialized();
-    return this.engine.getServiceDependencies(projectId, from, to);
+    return this.engine.getServiceDependencies(normalizeProjectScope(projectId), from, to);
   }
 
-  async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
     this.ensureInitialized();
-    return this.engine.getTraceServices(projectId, from, to);
+    return this.engine.getTraceServices(normalizeProjectScope(projectId), from, to);
   }
 
   async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {
     this.ensureInitialized();
-    return this.engine.getServiceHealthStats(projectId, from, to);
+    return this.engine.getServiceHealthStats(normalizeProjectScope(projectId), from, to);
   }
 
   async getSpanTimeseries(params: SpanTimeseriesParams): Promise<SpanTimeseriesBucket[]> {
@@ -446,7 +447,7 @@ export class Reservoir implements IReservoir {
   async getLatencyHistogram(params: LatencyHistogramParams): Promise<LatencyHistogramResult> {
     this.ensureInitialized();
     assertTimeRange(params.from, params.to);
-    return this.engine.getLatencyHistogram(params);
+    return this.engine.getLatencyHistogram({ ...params, projectId: normalizeProjectScope(params.projectId) });
   }
 
   // =========================================================================

@@ -8,8 +8,28 @@ export interface UpdateUserInput {
   newPassword?: string;
 }
 
+/**
+ * Accounts with a password send it; SSO-only accounts type their email address
+ * and need a session signed in within the last 15 minutes
+ * (403 RECENT_SIGN_IN_REQUIRED otherwise).
+ */
 export interface DeleteUserInput {
-  password: string;
+  password?: string;
+  confirmEmail?: string;
+}
+
+export interface OwnedOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  memberCount: number;
+  otherMemberCount: number;
+}
+
+export interface AccountInfo {
+  /** False for accounts that sign in with SSO only. */
+  hasPassword: boolean;
+  ownedOrganizations: OwnedOrganization[];
 }
 
 export interface UserProfile {
@@ -41,7 +61,12 @@ export class UsersAPI {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ error: 'Request failed' }));
-      throw new Error(weakPasswordMessage(error) ?? (error.error || `HTTP ${response.status}`));
+      const err = new Error(weakPasswordMessage(error) ?? (error.error || `HTTP ${response.status}`)) as Error & {
+        code?: string;
+      };
+      // Machine-readable reason, e.g. RECENT_SIGN_IN_REQUIRED on account delete.
+      if (typeof error.code === 'string') err.code = error.code;
+      throw err;
     }
 
     // Handle 204 No Content responses (like DELETE)
@@ -54,6 +79,10 @@ export class UsersAPI {
 
   async getCurrentUser(): Promise<{ user: UserProfile }> {
     return this.request('/auth/me');
+  }
+
+  async getAccount(): Promise<AccountInfo> {
+    return this.request('/auth/me/account');
   }
 
   async updateCurrentUser(input: UpdateUserInput): Promise<{ user: UserProfile }> {

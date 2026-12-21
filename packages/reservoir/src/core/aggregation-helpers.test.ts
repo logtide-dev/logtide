@@ -156,15 +156,15 @@ describe('latencyBucketIndex', () => {
 
 describe('session cursors', () => {
   it('session cursors round trip and reject garbage', () => {
-    expect(decodeSessionCursor(encodeSessionCursor(BASE, 'abc'))).toEqual({ lastEvent: BASE, sessionId: 'abc' });
-    for (const bad of ['', 'not-base64!', Buffer.from('{"t":"x","s":"a"}').toString('base64url')]) expect(() => decodeSessionCursor(bad)).toThrow(RangeError);
+    expect(decodeSessionCursor(encodeSessionCursor(BASE, 'abc', 'p1'))).toEqual({ lastEvent: BASE, sessionId: 'abc', projectId: 'p1' });
+    for (const bad of ['', 'not-base64!', Buffer.from('{"t":"x","s":"a","p":"p1"}').toString('base64url')]) expect(() => decodeSessionCursor(bad)).toThrow(RangeError);
   });
 
   it('round trips unusual session ids and is URL safe', () => {
     const id = 'sess/é?東=+';
-    const cursor = encodeSessionCursor(BASE, id);
+    const cursor = encodeSessionCursor(BASE, id, 'p/é');
     expect(cursor).toMatch(/^[A-Za-z0-9_-]+$/);
-    expect(decodeSessionCursor(cursor)).toEqual({ lastEvent: BASE, sessionId: id });
+    expect(decodeSessionCursor(cursor)).toEqual({ lastEvent: BASE, sessionId: id, projectId: 'p/é' });
   });
 
   it.each([
@@ -175,7 +175,10 @@ describe('session cursors', () => {
     ['numeric s', Buffer.from(JSON.stringify({ t: BASE.toISOString(), s: 1 })).toString('base64url')],
     ['numeric t', Buffer.from(JSON.stringify({ t: 0, s: 'a' })).toString('base64url')],
     ['non ISO t', Buffer.from(JSON.stringify({ t: '2026-01-05', s: 'a' })).toString('base64url')],
-    ['padding', encodeSessionCursor(BASE, 'abc') + '='],
+    ['padding', encodeSessionCursor(BASE, 'abc', 'p1') + '='],
+    ['missing p (a cursor from before 1.9.3)', Buffer.from(JSON.stringify({ t: BASE.toISOString(), s: 'a' })).toString('base64url')],
+    ['empty p', Buffer.from(JSON.stringify({ t: BASE.toISOString(), s: 'a', p: '' })).toString('base64url')],
+    ['numeric p', Buffer.from(JSON.stringify({ t: BASE.toISOString(), s: 'a', p: 1 })).toString('base64url')],
   ])('rejects a cursor with %s', (_label, cursor) => {
     expect(() => decodeSessionCursor(cursor)).toThrow('Invalid sessions cursor');
   });

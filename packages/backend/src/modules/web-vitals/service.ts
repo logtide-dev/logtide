@@ -9,8 +9,11 @@ import {
 } from '@logtide/shared';
 import { reservoir } from '../../database/reservoir.js';
 import { percentile } from './percentile.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
 
 export const MAX_VITAL_SAMPLES = 10000;
+/** Per project reads in flight at once. */
+export const PROJECT_READ_CONCURRENCY = 8;
 const MAX_ROUTES = 20;
 const MAX_ROUTE_LENGTH = 200;
 const UNKNOWN_ROUTE = '(unknown)';
@@ -32,7 +35,9 @@ export interface WebVitalRouteRow {
 }
 
 export interface WebVitalsSummary {
+  /** The first project of the request (the only one for a single project). */
   projectId: string;
+  projectIds: string[];
   from: string;
   to: string;
   sampleCount: number;
@@ -43,7 +48,7 @@ export interface WebVitalsSummary {
 }
 
 export interface WebVitalsSummaryInput {
-  projectId: string;
+  projectId: string | string[];
   from: Date;
   to: Date;
 }
@@ -73,22 +78,33 @@ function routeOf(metadata: Record<string, unknown> | undefined): string {
 
 class WebVitalsService {
   async getSummary(input: WebVitalsSummaryInput): Promise<WebVitalsSummary> {
-    const { projectId, from, to } = input;
+    const { from, to } = input;
+    const projectIds = [...new Set(Array.isArray(input.projectId) ? input.projectId : [input.projectId])];
+    const projectId = projectIds[0];
 
-    const result = await reservoir.query({
-      projectId,
-      from,
-      to,
-      metadataFilters: [metadataFilterSchema.parse({ key: 'performance.metric', op: 'exists' })],
-      sortBy: 'time',
-      sortOrder: 'desc',
-      limit: MAX_VITAL_SAMPLES,
-      offset: 0,
-    });
+    // One read per project, each capped at its share of the sample budget, so a
+    // busy project cannot push the others out of the newest samples. One project
+    // keeps the whole budget.
+    const perProjectLimit = Math.max(1, Math.floor(MAX_VITAL_SAMPLES / projectIds.length));
+    const results = await mapWithConcurrency(
+      projectIds,
+      PROJECT_READ_CONCURRENCY,
+      (id) =>
+        reservoir.query({
+          projectId: id,
+          from,
+          to,
+          metadataFilters: [metadataFilterSchema.parse({ key: 'performance.metric', op: 'exists' })],
+          sortBy: 'time',
+          sortOrder: 'desc',
+          limit: perProjectLimit,
+          offset: 0,
+        })
+    );
 
-    const logs = result.logs ?? [];
-    // hasMore is true only when a row exists past the limit, so exactly 10,000 samples is not truncated.
-    const truncated = result.hasMore === true;
+    const logs = results.flatMap((r) => r.logs ?? []);
+    // hasMore is true only when a row exists past the limit, so exactly the limit is not truncated.
+    const truncated = results.some((r) => r.hasMore === true);
 
     const perMetric = new Map<WebVitalName, number[]>(WEB_VITAL_NAMES.map((n) => [n, []]));
     const perRoute = new Map<string, { samples: number; values: Map<WebVitalName, number[]> }>();
@@ -153,6 +169,7 @@ class WebVitalsService {
 
     return {
       projectId,
+      projectIds,
       from: from.toISOString(),
       to: to.toISOString(),
       sampleCount,

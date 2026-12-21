@@ -215,11 +215,11 @@ describe('MaintenanceService.processMaintenanceTransitions', () => {
     expect(updated!.status).toBe('completed');
   });
 
-  it('does not auto-transition when autoUpdateStatus=false', async () => {
+  it('still starts and ends on its own when autoUpdateStatus=false (checks are not paused)', async () => {
     const m = await service.create({
       organizationId: ctx.organization.id,
       projectId: ctx.project.id,
-      title: 'Manual only',
+      title: 'No pause',
       scheduledStart: new Date(Date.now() - 1000),
       scheduledEnd: new Date(Date.now() + 3_600_000),
       autoUpdateStatus: false,
@@ -229,11 +229,30 @@ describe('MaintenanceService.processMaintenanceTransitions', () => {
     await service.processMaintenanceTransitions();
 
     const updated = await service.getById(m.id, ctx.organization.id);
-    expect(updated!.status).toBe('scheduled');
+    expect(updated!.status).toBe('in_progress');
+    const scope = await service.getPausedScope();
+    expect(scope.projectIds.has(ctx.project.id)).toBe(false);
+  });
+
+  it('completes a scheduled maintenance whose window already ended', async () => {
+    const m = await service.create({
+      organizationId: ctx.organization.id,
+      projectId: ctx.project.id,
+      title: 'Missed',
+      scheduledStart: new Date(Date.now() - 7_200_000),
+      scheduledEnd: new Date(Date.now() - 1000),
+      autoUpdateStatus: false,
+      createdBy: ctx.user.id,
+    });
+
+    await service.processMaintenanceTransitions();
+
+    const updated = await service.getById(m.id, ctx.organization.id);
+    expect(updated!.status).toBe('completed');
   });
 });
 
-describe('MaintenanceService.getProjectsUnderMaintenance', () => {
+describe('MaintenanceService.getPausedScope', () => {
   it('returns projects with active in_progress maintenance', async () => {
     await service.create({
       organizationId: ctx.organization.id,
@@ -246,12 +265,13 @@ describe('MaintenanceService.getProjectsUnderMaintenance', () => {
     });
     await service.processMaintenanceTransitions();
 
-    const projects = await service.getProjectsUnderMaintenance();
-    expect(projects.has(ctx.project.id)).toBe(true);
+    const scope = await service.getPausedScope();
+    expect(scope.projectIds.has(ctx.project.id)).toBe(true);
   });
 
   it('returns empty set when no active maintenance', async () => {
-    const projects = await service.getProjectsUnderMaintenance();
-    expect(projects.size).toBe(0);
+    const scope = await service.getPausedScope();
+    expect(scope.projectIds.size).toBe(0);
+    expect(scope.monitorIds.size).toBe(0);
   });
 });

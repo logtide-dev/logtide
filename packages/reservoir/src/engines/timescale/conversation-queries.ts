@@ -17,6 +17,7 @@ import {
   SPAN_CONVERSATION_TOKEN_KEYS,
 } from '../../core/constants.js';
 import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
+import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
 /** Binds values in order and hands out their `$n` placeholders. */
 class Binder {
@@ -57,7 +58,7 @@ const ATTRIBUTES = [
  * decompresses on every access; jsonb_to_record reads the few keys needed in
  * one pass (the `?` test keeps spans without the id from reaching it).
  */
-function spanSource(schema: string, b: Binder, where: string[], idFilter: ((id: string) => string) | null): string {
+function spanSource(schema: string, b: Binder, where: string[], idFilter: ((id: string) => string) | null, withProject = false): string {
   const key = b.bind(SPAN_CONVERSATION_ATTRIBUTE, '::text');
   const calls = b.bind([...SPAN_CONVERSATION_CALL_OPERATIONS], '::text[]');
   const max = b.bind(SPAN_CONVERSATION_MAX_TOKEN_VALUE, '::numeric');
@@ -71,7 +72,7 @@ function spanSource(schema: string, b: Binder, where: string[], idFilter: ((id: 
     ...(idFilter ? [idFilter(`(${id} #>> '{}')`)] : []),
   ];
   return (
-    `SELECT ${id} #>> '{}' AS cid, s.trace_id, s.time, s.status_code, COALESCE(s.sample_weight, 1) AS w,` +
+    `SELECT ${id} #>> '{}' AS cid, ${withProject ? 's.project_id::text AS pid, ' : ''}s.trace_id, s.time, s.status_code, COALESCE(s.sample_weight, 1) AS w,` +
     ` COALESCE(${column('gen_ai.operation.name')} #>> '{}' = ANY(${calls}), false) AS call,` +
     ` ${side(SPAN_CONVERSATION_TOKEN_KEYS.input)} AS tin, ${side(SPAN_CONVERSATION_TOKEN_KEYS.output)} AS tout` +
     ` FROM ${schema}.spans s, LATERAL jsonb_to_record(s.attributes) AS x(${ATTRIBUTES.map((k) => `"${k}" jsonb`).join(', ')})` +
@@ -102,33 +103,42 @@ const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
  * SPAN_AGGREGATE_TOTAL_GROUPS_CAP. Each query binds its own parameters.
  */
 export function spanConversationsSql(schema: string, params: SpanConversationsScope): { list: NativeQuery; total: NativeQuery } {
-  const grouped = (b: Binder): { source: string; search: string } => {
+  // A list of projects: one conversation per id across them, a turn per (project, trace).
+  const multi = Array.isArray(params.projectId);
+  const grouped = (b: Binder, withProject: boolean): { source: string; search: string } => {
     const where = [
-      `s.project_id = ${b.bind(params.projectId)}`,
+      multi ? `s.project_id = ANY(${b.bind(params.projectId)})` : `s.project_id = ${b.bind(params.projectId)}`,
       `s.time >= ${b.bind(params.from)}`,
       `s.time <= ${b.bind(params.to)}`,
       ...(params.service ? [`s.service_name = ANY(${b.bind(params.service, '::text[]')})`] : []),
     ];
     const search = params.search ? ` WHERE strpos(lower(cid), lower(${b.bind(params.search, '::text')})) > 0` : '';
-    return { source: spanSource(schema, b, where, null), search };
+    return { source: spanSource(schema, b, where, null, withProject), search };
   };
   const direction = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
 
   const lb = new Binder();
-  const l = grouped(lb);
+  const l = grouped(lb, multi);
+  const firstOrder = 'ORDER BY time, trace_id COLLATE "C", pid COLLATE "C"';
+  const perConversation = multi
+    ? `COUNT(DISTINCT (pid, trace_id))::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at,` +
+      ` (array_agg(trace_id ${firstOrder}))[1] AS first_trace, (array_agg(pid ${firstOrder}))[1] AS first_project,` +
+      ' array_agg(DISTINCT pid) AS project_ids'
+    : `COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at,` +
+      ' (array_agg(trace_id ORDER BY time, trace_id COLLATE "C"))[1] AS first_trace';
   const list =
-    `SELECT * FROM (SELECT cid, COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at,` +
-    ` (array_agg(trace_id ORDER BY time, trace_id COLLATE "C"))[1] AS first_trace FROM (${l.source}) s${l.search} GROUP BY cid) g` +
+    `SELECT * FROM (SELECT cid, ${perConversation} FROM (${l.source}) s${l.search} GROUP BY cid) g` +
     ` ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid COLLATE "C" ASC LIMIT ${lb.bind(params.limit)} OFFSET ${lb.bind(params.offset)}`;
 
   const tb = new Binder();
-  const t = grouped(tb);
+  const t = grouped(tb, false);
   const total = `SELECT COUNT(*)::int AS n FROM (SELECT 1 FROM (${t.source}) s${t.search} GROUP BY cid LIMIT ${tb.bind(SPAN_AGGREGATE_TOTAL_GROUPS_CAP)}) t`;
   return { list: { query: list, parameters: lb.values }, total: { query: total, parameters: tb.values } };
 }
 
-/** One list row as a conversation. */
-export function toSpanConversation(row: Record<string, unknown>): SpanConversation {
+/** One list row as a conversation; `projectId` is the scope read (a single project's rows carry no project columns). */
+export function toSpanConversation(row: Record<string, unknown>, projectId: string | string[]): SpanConversation {
+  const single = Array.isArray(projectId) ? null : projectId;
   return {
     id: String(row.cid),
     turns: Number(row.turns),
@@ -139,6 +149,8 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
     firstAt: new Date(row.first_at as Date),
     lastAt: new Date(row.last_at as Date),
     firstTraceId: String(row.first_trace),
+    firstProjectId: single ?? String(row.first_project),
+    projectIds: single !== null ? [single] : sortedProjectIds(row.project_ids),
     sampled: row.sampled === true,
   };
 }
@@ -149,25 +161,38 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
  * the summary of all of them in one pass. Each query binds its own parameters.
  */
 export function spanConversationTurnsSql(schema: string, params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
+  // A list of projects: a turn per (project, trace), ties on the trace broken by project id.
+  const multi = Array.isArray(params.projectId);
   const source = (b: Binder): string =>
     spanSource(
       schema,
       b,
-      [`s.project_id = ${b.bind(params.projectId)}`, `s.time >= ${b.bind(params.from)}`, `s.time <= ${b.bind(params.to)}`],
+      [
+        multi ? `s.project_id = ANY(${b.bind(params.projectId)})` : `s.project_id = ${b.bind(params.projectId)}`,
+        `s.time >= ${b.bind(params.from)}`,
+        `s.time <= ${b.bind(params.to)}`,
+      ],
       (id) => `${id} = ${b.bind(params.conversationId, '::text')}`,
+      multi,
     );
   const tb = new Binder();
-  const turns =
-    `SELECT * FROM (SELECT trace_id, MIN(time) AS started_at, ${TOTALS} FROM (${source(tb)}) s GROUP BY trace_id` +
-    ` ORDER BY MIN(time) DESC, trace_id COLLATE "C" DESC LIMIT ${tb.bind(params.limit)}) t ORDER BY started_at ASC, trace_id COLLATE "C" ASC`;
+  const turns = multi
+    ? `SELECT * FROM (SELECT pid, trace_id, MIN(time) AS started_at, ${TOTALS} FROM (${source(tb)}) s GROUP BY pid, trace_id` +
+      ` ORDER BY MIN(time) DESC, trace_id COLLATE "C" DESC, pid COLLATE "C" DESC LIMIT ${tb.bind(params.limit)}) t` +
+      ' ORDER BY started_at ASC, trace_id COLLATE "C" ASC, pid COLLATE "C" ASC'
+    : `SELECT * FROM (SELECT trace_id, MIN(time) AS started_at, ${TOTALS} FROM (${source(tb)}) s GROUP BY trace_id` +
+      ` ORDER BY MIN(time) DESC, trace_id COLLATE "C" DESC LIMIT ${tb.bind(params.limit)}) t ORDER BY started_at ASC, trace_id COLLATE "C" ASC`;
   const nb = new Binder();
-  const total = `SELECT COUNT(DISTINCT trace_id)::bigint AS turns, ${TOTALS}, MIN(time) AS first_at, MAX(time) AS last_at FROM (${source(nb)}) s`;
+  const total =
+    `SELECT COUNT(DISTINCT ${multi ? '(pid, trace_id)' : 'trace_id'})::bigint AS turns, ${TOTALS},` +
+    ` MIN(time) AS first_at, MAX(time) AS last_at FROM (${source(nb)}) s`;
   return { turns: { query: turns, parameters: tb.values }, total: { query: total, parameters: nb.values } };
 }
 
-/** One turns row as a turn. */
-export function toSpanConversationTurn(row: Record<string, unknown>): SpanConversationTurn {
+/** One turns row as a turn; `projectId` is the scope read. */
+export function toSpanConversationTurn(row: Record<string, unknown>, projectId: string | string[]): SpanConversationTurn {
   return {
+    projectId: Array.isArray(projectId) ? String(row.pid) : projectId,
     traceId: String(row.trace_id),
     startedAt: new Date(row.started_at as Date),
     calls: Number(row.calls),

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
 	import { untrack } from 'svelte';
@@ -24,7 +24,6 @@
 		type MitreHeatmapCell,
 	} from '$lib/api/siem';
 	import { projectsAPI } from '$lib/api/projects';
-	import { toastStore } from '$lib/stores/toast';
 	import { layoutStore } from '$lib/stores/layout';
 	import { stateTone } from '$lib/utils/severity';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
@@ -51,7 +50,6 @@
 	$effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
 	let projects = $state<Project[]>([]);
-	let refreshing = $state(false);
 	let recentEvents = $state<DetectionEvent[]>([]);
 	let eventsLoading = $state(false);
 	let showPacks = $state(false);
@@ -121,12 +119,12 @@
 		}
 	}
 
-	async function handleRefresh() {
-		refreshing = true;
-		await Promise.all([loadDashboard(), loadRecentEvents()]);
-		refreshing = false;
-		toastStore.success('Overview refreshed');
-	}
+	// The stream keeps the page live; the control adds a manual reload and an optional interval (off).
+	const autoRefresh = createAutoRefresh({
+		key: 'security-overview',
+		onRefresh: () => Promise.all([loadDashboard(), loadRecentEvents()]),
+		disabled: () => !$currentOrganization,
+	});
 
 	async function retry() {
 		await Promise.all([loadDashboard(), loadRecentEvents()]);
@@ -221,16 +219,7 @@
 		{/snippet}
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} presets={[...SCOPE_PRESETS]} hideZoneOnMobile />
-			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-				variant="outline"
-				size="sm"
-				class="h-8 max-md:h-11 max-md:flex-1"
-				onclick={handleRefresh}
-				disabled={refreshing || $dashboardLoading}
-			>
-				<RefreshIcon class="w-3.5 h-3.5 mr-1.5" busy={refreshing} />
-				Refresh
-			</Button>
+			<RefreshControl refresh={autoRefresh} busy={$dashboardLoading} note="This page updates live" />
 			<Button variant="outline" size="sm" class="h-8 max-md:h-11 max-md:flex-1" href={incidentsLink({})}>View incidents</Button>
 		{/snippet}
 	</PageHeader>
@@ -306,6 +295,7 @@
 			bind:open={showPacks}
 			organizationId={$currentOrganization.id}
 			categories={['security']}
+			canManage={$currentOrganization.role === 'owner' || $currentOrganization.role === 'admin'}
 			onSuccess={retry}
 		/>
 	{/if}

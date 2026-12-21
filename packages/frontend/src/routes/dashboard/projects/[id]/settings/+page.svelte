@@ -2,6 +2,8 @@
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { browser } from '$app/environment';
+  import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
+  import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
   import { currentOrganization } from '$lib/stores/organization';
   import { projectsAPI } from '$lib/api/projects';
   import { apiKeysAPI, type ApiKey, type ApiKeyType } from '$lib/api/api-keys';
@@ -46,6 +48,10 @@
   let error = $state('');
   let showTrashDialog = $state(false);
   let lastLoadedKey = $state<string | null>(null);
+  // Changing the project, its keys and receivers is for owners and admins.
+  const canManage = $derived(
+    $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+  );
 
   let name = $state('');
   let description = $state('');
@@ -207,6 +213,8 @@
       await projectsAPI.deleteProject($currentOrganization.id, projectId);
 
       toastStore.success(PROJECT_TRASH_TOAST);
+      // The project is gone: its unsaved name or description has nothing left to save.
+      leavingAfterTrash = true;
       goto('/dashboard/projects');
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Could not move the project to the trash');
@@ -327,6 +335,9 @@
   const hasChanges = $derived(
     project && (name !== project.name || description !== (project.description || ''))
   );
+  let leavingAfterTrash = false;
+  let pendingLeave = $state<(() => void) | null>(null);
+  guardUnsavedChanges(() => !!hasChanges && !leavingAfterTrash, (proceed) => (pendingLeave = proceed));
 
   // Template snippets are typed against the compiler's Snippet; DataTable wants svelte's.
   const asCell = <T,>(snippet: unknown) => snippet as DataTableColumn<T>['cell'];
@@ -399,16 +410,18 @@
 {/snippet}
 
 {#snippet keyActionsCell(k: ApiKey)}
-  <Button
-    variant="ghost"
-    size="sm"
-    aria-label="Delete API key {k.name}"
-    onclick={() => (apiKeyToDelete = k)}
-    class="gap-2 text-destructive-text hover:text-destructive-text"
-  >
-    <Trash2 class="h-4 w-4" aria-hidden="true" />
-    Delete
-  </Button>
+  {#if canManage}
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label="Delete API key {k.name}"
+      onclick={() => (apiKeyToDelete = k)}
+      class="gap-2 text-destructive-text hover:text-destructive-text"
+    >
+      <Trash2 class="h-4 w-4" aria-hidden="true" />
+      Delete
+    </Button>
+  {/if}
 {/snippet}
 
 {#snippet receiverNameCell(r: Receiver)}
@@ -426,6 +439,7 @@
   <Switch
     checked={r.enabled}
     aria-label="Enable receiver {r.name}"
+    disabled={!canManage}
     onCheckedChange={(checked) => handleToggleReceiver(r, checked)}
   />
 {/snippet}
@@ -442,16 +456,18 @@
       <ScrollText class="h-4 w-4" aria-hidden="true" />
       Events
     </Button>
-    <Button
-      variant="ghost"
-      size="sm"
-      aria-label="Delete receiver {r.name}"
-      onclick={() => (receiverToDelete = r)}
-      class="gap-2 text-destructive-text hover:text-destructive-text"
-    >
-      <Trash2 class="h-4 w-4" aria-hidden="true" />
-      Delete
-    </Button>
+    {#if canManage}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label="Delete receiver {r.name}"
+        onclick={() => (receiverToDelete = r)}
+        class="gap-2 text-destructive-text hover:text-destructive-text"
+      >
+        <Trash2 class="h-4 w-4" aria-hidden="true" />
+        Delete
+      </Button>
+    {/if}
   </div>
 {/snippet}
 
@@ -473,7 +489,7 @@
         <div class="space-y-4">
           <div class="space-y-2">
             <Label for="name">Project name</Label>
-            <Input id="name" type="text" placeholder="My project" bind:value={name} disabled={saving} />
+            <Input id="name" type="text" placeholder="My project" bind:value={name} disabled={saving || !canManage} />
           </div>
 
           <div class="space-y-2">
@@ -483,18 +499,24 @@
               type="text"
               placeholder="Optional description"
               bind:value={description}
-              disabled={saving}
+              disabled={saving || !canManage}
             />
           </div>
 
-          <div class="flex justify-end">
-            <Button onclick={handleSave} disabled={!hasChanges || saving}>
-              {#if saving}
-                <Spinner size="sm" />
-              {/if}
-              Save changes
-            </Button>
-          </div>
+          {#if canManage}
+            <div class="flex justify-end">
+              <Button onclick={handleSave} disabled={!hasChanges || saving}>
+                {#if saving}
+                  <Spinner size="sm" />
+                {/if}
+                Save changes
+              </Button>
+            </div>
+          {:else}
+            <p class="text-sm text-muted-foreground" data-testid="project-settings-readonly">
+              Only organization owners and admins can change project settings, API keys and receivers.
+            </p>
+          {/if}
 
           <dl class="grid gap-3 border-t border-border pt-4 text-sm sm:grid-cols-3">
             <div class="space-y-1">
@@ -564,7 +586,7 @@
         {#if $currentOrganization}
           <ProjectTraceSampling
             projectId={projectId ?? ''}
-            canManage={$currentOrganization.role === 'owner' || $currentOrganization.role === 'admin'}
+            {canManage}
           />
         {/if}
       </SettingsSection>
@@ -589,12 +611,14 @@
               <McpConfigSnippet />
             {/if}
           </div>
-          <div class="flex justify-end">
-            <Button onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
-              <Plus class="h-4 w-4" aria-hidden="true" />
-              Create API key
-            </Button>
-          </div>
+          {#if canManage}
+            <div class="flex justify-end">
+              <Button onclick={() => (showCreateApiKeyDialog = true)} class="gap-2">
+                <Plus class="h-4 w-4" aria-hidden="true" />
+                Create API key
+              </Button>
+            </div>
+          {/if}
           <DataTable columns={keyColumns} rows={apiKeys} rowKey={(k: ApiKey) => k.id} loading={loadingApiKeys}>
             {#snippet empty()}
               <div class="space-y-1 py-4">
@@ -613,12 +637,14 @@
         description="Receive events from external systems (CI/CD, uptime monitors) as log entries"
       >
         <div class="space-y-4">
-          <div class="flex justify-end">
-            <Button onclick={() => (showCreateReceiverDialog = true)} class="gap-2">
-              <Plus class="h-4 w-4" aria-hidden="true" />
-              Create receiver
-            </Button>
-          </div>
+          {#if canManage}
+            <div class="flex justify-end">
+              <Button onclick={() => (showCreateReceiverDialog = true)} class="gap-2">
+                <Plus class="h-4 w-4" aria-hidden="true" />
+                Create receiver
+              </Button>
+            </div>
+          {/if}
           <DataTable
             columns={receiverColumns}
             rows={receivers}
@@ -645,12 +671,13 @@
           <ProjectNotificationSettings
             projectId={projectId ?? ''}
             organizationId={$currentOrganization.id}
-            canManage={$currentOrganization.role === 'owner' || $currentOrganization.role === 'admin'}
+            {canManage}
           />
         {/if}
       </SettingsSection>
     </div>
 
+    {#if canManage}
     <div id="danger-zone" class="scroll-mt-20">
       <DangerZone>
         <div class="flex flex-wrap items-center justify-between gap-4">
@@ -662,6 +689,7 @@
         </div>
       </DangerZone>
     </div>
+    {/if}
   {/if}
 </div>
 
@@ -686,6 +714,8 @@
   confirmLabel="Delete API key"
   onConfirm={handleDeleteApiKey}
 />
+
+<UnsavedChangesDialog bind:pending={pendingLeave} />
 
 <ConfirmDialog
   bind:open={showTrashDialog}

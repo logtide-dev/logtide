@@ -34,6 +34,8 @@
 		organizationId: string;
 		onSuccess?: () => void;
 		onOpenChange?: (open: boolean) => void;
+		/** Owners and admins enable, change and disable packs; members only look. */
+		canManage?: boolean;
 	}
 
 	let {
@@ -42,6 +44,7 @@
 		organizationId,
 		onSuccess,
 		onOpenChange,
+		canManage = true,
 	}: Props = $props();
 
 	let customThresholds = $state<ThresholdMap>({});
@@ -378,7 +381,12 @@
 			</div>
 
 			<Dialog.Footer class="flex-col sm:flex-row gap-2">
-				{#if pack.enabled}
+				{#if !canManage}
+					<p class="text-sm text-muted-foreground sm:mr-auto" data-testid="pack-readonly">
+						Only organization owners and admins can change detection packs.
+					</p>
+					<Button variant="outline" onclick={() => (open = false)}>Close</Button>
+				{:else if pack.enabled}
 					<Button
 						variant="destructive"
 						onclick={handleDisable}

@@ -233,6 +233,13 @@ const snoozeBodySchema = z.object({
   until: z.string().datetime({ offset: true }),
 });
 
+const ADMIN_ONLY_ERROR = 'Only organization owners and admins can change alert rules';
+
+/** Alert rules are configured by owners and admins; members read them. */
+async function isRuleAdmin(request: any, organizationId: string): Promise<boolean> {
+  return organizationsService.isOwnerOrAdmin(organizationId, request.user.id);
+}
+
 /**
  * Shared body of POST/DELETE /:id/snooze: membership (403), rule in the
  * organization (404), update, audit `rule.updated`, enriched response.
@@ -249,6 +256,9 @@ async function setSnooze(
     return reply.status(403).send({
       error: 'You are not a member of this organization',
     });
+  }
+  if (!(await isRuleAdmin(request, organizationId))) {
+    return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
   }
 
   const alertRule = await snoozeAlertRuleChecked(id, organizationId, until);
@@ -302,6 +312,10 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({
           error: 'You are not a member of this organization',
         });
+      }
+
+      if (!(await isRuleAdmin(request, body.organizationId))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
       const alertRule = await createAlertRuleChecked(body as CreateAlertRuleCommandInput);
@@ -568,6 +582,10 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         });
       }
 
+      if (!(await isRuleAdmin(request, organizationId))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
+
       const alertRule = await updateAlertRuleChecked(id, organizationId, body as UpdateAlertRuleCommandInput);
       if (!alertRule) {
         return reply.status(404).send({
@@ -614,6 +632,10 @@ export async function alertsRoutes(fastify: FastifyInstance) {
         return reply.status(403).send({
           error: 'You are not a member of this organization',
         });
+      }
+
+      if (!(await isRuleAdmin(request, organizationId))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
       }
 
       const deleted = await alertsService.deleteAlertRule(id, organizationId);

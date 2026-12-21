@@ -18,6 +18,8 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { projectLabel } from '$lib/utils/scope-projects';
+  import { SelectField } from '$lib/components/ui/select';
   import { stateTone } from '$lib/utils/severity';
   import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import Plus from '@lucide/svelte/icons/plus';
@@ -28,11 +30,29 @@
 
   interface Props {
     orgId: string;
-    projectId: string;
+    /** The projects in view; scheduling asks for one of them. */
+    projectIds: string[];
+    /** Nothing is selected in the scope bar: list every project of the organization (no projectId sent). */
+    scopeAll?: boolean;
+    projects?: { id: string; name: string }[];
     monitors: Monitor[];
   }
 
-  let { orgId, projectId, monitors }: Props = $props();
+  let { orgId, projectIds, scopeAll = false, projects = [], monitors: allMonitors }: Props = $props();
+
+  // A maintenance belongs to one project, the first in view unless the form says otherwise.
+  let createProjectId = $state(untrack(() => projectIds[0] ?? ''));
+  $effect(() => {
+    const ids = projectIds;
+    untrack(() => {
+      if (!ids.includes(createProjectId)) createProjectId = ids[0] ?? '';
+    });
+  });
+  const projectChoices = $derived(projects.filter((p) => projectIds.includes(p.id)));
+  // Components of the project the window is created in; the rows name any monitor in view.
+  const monitors = $derived(
+    projectIds.length > 1 ? allMonitors.filter((m) => m.projectId === createProjectId) : allMonitors
+  );
 
   const STATUS_LABELS: Record<string, string> = {
     scheduled: 'Scheduled',
@@ -63,14 +83,14 @@
   let deleteTarget = $state<MaintenanceItem | null>(null);
   let deleteOpen = $state(false);
 
-  const monitorNames = $derived(new Map(monitors.map((m) => [m.id, monitorTitle(m)])));
+  const monitorNames = $derived(new Map(allMonitors.map((m) => [m.id, monitorTitle(m)])));
   const urlState = $derived(parseUptimeUrl(page.url));
 
   async function load() {
     loading = true;
     loadError = null;
     try {
-      const res = await listMaintenances(orgId, projectId);
+      const res = await listMaintenances(orgId, scopeAll ? undefined : projectIds.length === 1 ? projectIds[0] : projectIds);
       items = res.maintenances;
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load maintenance windows';
@@ -81,11 +101,13 @@
 
   $effect(() => {
     orgId;
-    projectId;
+    scopeAll;
+    projectIds.join(',');
     untrack(load);
   });
 
   function openForm() {
+    createProjectId = projectIds.includes(createProjectId) ? createProjectId : (projectIds[0] ?? '');
     title = '';
     description = '';
     start = '';
@@ -139,7 +161,7 @@
     try {
       await createMaintenance({
         organizationId: orgId,
-        projectId,
+        projectId: createProjectId,
         title: title.trim(),
         description: description.trim() || undefined,
         scheduledStart: new Date(start).toISOString(),
@@ -226,6 +248,9 @@
               <Trash2 class="h-4 w-4 text-destructive-text" />
             </Button>
           </div>
+          {#if projectIds.length > 1}
+            <p class="mt-1 text-xs text-muted-foreground" data-testid="row-project">{projectLabel(projects, m.projectId)}</p>
+          {/if}
           {#if m.description}
             <p class="mt-1 text-xs text-muted-foreground">{m.description}</p>
           {/if}
@@ -247,7 +272,9 @@
             </div>
           {/if}
           {#if m.autoUpdateStatus}
-            <p class="mt-1 text-xs text-muted-foreground">Monitor alerts are paused during the window.</p>
+            <p class="mt-1 text-xs text-muted-foreground">
+              Checks are paused during the window{m.monitorIds.length > 0 ? ' for the affected components' : ' for every monitor'}.
+            </p>
           {/if}
         </li>
       {/each}
@@ -262,6 +289,21 @@
       <Dialog.Description>Times use your browser's time zone.</Dialog.Description>
     </Dialog.Header>
     <form onsubmit={submit} class="grid grid-cols-1 gap-3 sm:grid-cols-2" novalidate>
+      {#if projectChoices.length > 1}
+        <div class="space-y-1.5 sm:col-span-2">
+          <Label for="maint-project">Project</Label>
+          <SelectField
+            id="maint-project"
+            class="w-full"
+            value={createProjectId}
+            options={projectChoices.map((p) => ({ value: p.id, label: p.name }))}
+            onValueChange={(v) => {
+              createProjectId = v;
+              monitorIds = [];
+            }}
+          />
+        </div>
+      {/if}
       <div class="space-y-1.5 sm:col-span-2">
         <Label for="maint-title">Title</Label>
         <Input
@@ -309,8 +351,12 @@
       <div class="sm:col-span-2">
         <label class="flex items-center gap-2 text-sm">
           <input type="checkbox" bind:checked={suppress} class="rounded" />
-          Pause monitor alerts during maintenance
+          Pause monitor checks during maintenance
         </label>
+        <p class="mt-1 text-xs text-muted-foreground">
+          Pauses the checks (and so the alerts) of the affected components, or of every monitor in the project when
+          none is selected. The maintenance starts and ends at its times either way.
+        </p>
       </div>
       <div class="flex justify-end gap-2 sm:col-span-2">
         <Button type="button" variant="outline" onclick={() => (formOpen = false)}>Cancel</Button>

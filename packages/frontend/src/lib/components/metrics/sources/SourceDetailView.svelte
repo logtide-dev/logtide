@@ -10,8 +10,8 @@
   SourceTemplateView; Hardware embeds the hardware host panel.
 -->
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -28,7 +28,6 @@
   import { scopeStore, resolveRange } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
@@ -57,8 +56,8 @@
 
   let { kind, name }: Props = $props();
 
-  const REFRESH_MS = 60_000;
-  const STUCK_MS = 3 * REFRESH_MS;
+  // A background refresh that has not answered after this long stops counting.
+  const STUCK_MS = 3 * 60_000;
 
   type TabId = 'resources' | 'overview' | 'hardware' | 'services' | 'hosts' | 'logs' | 'traces';
 
@@ -157,17 +156,29 @@
       detail = null;
       void load(false);
     });
-    const stop = startVisiblePolling(() => void load(true), REFRESH_MS);
     return () => {
-      stop();
       seq++;
     };
   });
 
+  // A press shows the loading state; a tick refreshes quietly. Every minute unless the user chose otherwise.
+  const autoRefresh = createAutoRefresh({
+    key: 'metrics-source-detail',
+    defaultMs: 60_000,
+    onRefresh: (reason) => {
+      hardwareRefresh = { n: hardwareRefresh.n + 1, quiet: reason === 'auto' };
+      return load(reason === 'auto');
+    },
+    disabled: () => !projectsLoaded || !org,
+  });
+  let hardwareRefresh = $state({ n: 0, quiet: true });
+
   const host = $derived(detail?.kind === 'host' ? detail : null);
   const service = $derived(detail?.kind === 'service' ? detail : null);
   const effectiveProjectIds = $derived(scopeProjectIds);
-  const detailProjectIds = $derived(detail?.projectIds ?? []);
+  // The Logs and Traces tabs follow the selected scope (every project of the organization when none is picked),
+  // not only the projects that report metrics for this source.
+  const tabProjectIds = $derived(effectiveProjectIds ?? projects.map((p) => p.id));
 
   // ---- tabs (URL) ----------------------------------------------------------
 
@@ -346,6 +357,7 @@
     {/snippet}
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} />
+      <RefreshControl refresh={autoRefresh} busy={loading} />
       <Button variant="outline" size="sm" href={exploreHref}>
         <ExternalLink class="mr-2 h-4 w-4" aria-hidden="true" />
         Open in Explore
@@ -353,9 +365,6 @@
       <Button size="sm" onclick={customize} disabled={customizing || !detail}>
         <LayoutDashboard class="mr-2 h-4 w-4" aria-hidden="true" />
         Customize
-      </Button>
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
     {/snippet}
   </PageHeader>
@@ -454,7 +463,7 @@
           {/if}
           {#if hardwareId}
             {#key hardwareId}
-              <HardwareHostPanel hostId={hardwareId} onForgotten={() => { setTab('resources'); void load(false); }} />
+              <HardwareHostPanel hostId={hardwareId} refreshSignal={hardwareRefresh} onForgotten={() => { setTab('resources'); void load(false); }} />
             {/key}
           {/if}
         {/if}
@@ -477,13 +486,13 @@
           to={win.to}
         />
       {:else if activeTab === 'logs'}
-        <SourceLogsTab {kind} {name} projectIds={detailProjectIds} from={win.from} to={win.to} />
+        <SourceLogsTab {kind} {name} projectIds={tabProjectIds} from={win.from} to={win.to} />
       {:else if activeTab === 'traces'}
         <SourceTracesTab
           {kind}
           {name}
           organizationId={org.id}
-          projectIds={detailProjectIds}
+          projectIds={tabProjectIds}
           services={host?.services ?? []}
           from={win.from}
           to={win.to}

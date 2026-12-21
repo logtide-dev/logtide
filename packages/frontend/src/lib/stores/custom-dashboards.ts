@@ -126,6 +126,9 @@ function createDashboardStore() {
   // dashboard that has since been switched away from.
   let panelFetchSeq = 0;
 
+  // Batches in flight that show the panels as loading; a quiet one never replaces them.
+  let loadingBatches = 0;
+
   // Monotonic guard for "which dashboard is being activated": a slower earlier
   // switch / initialize must not overwrite the one the user asked for last.
   let activationSeq = 0;
@@ -342,7 +345,13 @@ function createDashboardStore() {
 
     // ─── Panel data ─────────────────────────────────────────────────────
 
-    async fetchAllPanelData(): Promise<void> {
+    /**
+     * Reloads every panel that is not paused. `quiet` (an auto-refresh tick) shows no loading state,
+     * keeps the data of a panel that fails, and rejects when the whole request fails.
+     */
+    async fetchAllPanelData(opts: { quiet?: boolean } = {}): Promise<void> {
+      const quiet = opts.quiet === true;
+      if (quiet && loadingBatches > 0) return;
       const state = getState();
       const dashboard = state.activeDashboard;
       if (!dashboard || dashboard.panels.length === 0) return;
@@ -361,7 +370,7 @@ function createDashboardStore() {
       const fetchedDashboardId = dashboard.id;
 
       // Mark the fetched panels as loading
-      update((s) => {
+      if (!quiet) update((s) => {
         const next: Record<string, PanelDataEntry> = { ...s.panelData };
         for (const p of targetPanels) {
           next[p.id] = {
@@ -374,6 +383,7 @@ function createDashboardStore() {
         return { ...s, panelData: next };
       });
 
+      if (!quiet) loadingBatches++;
       try {
         const result = await fetchBatch(
           dashboard,
@@ -393,6 +403,11 @@ function createDashboardStore() {
           const next: Record<string, PanelDataEntry> = { ...s.panelData };
           for (const [panelId, entry] of Object.entries(result.panels)) {
             if (!targetIdSet.has(panelId)) continue;
+            if (quiet) {
+              // The panel was refreshed on its own meanwhile: that answer wins.
+              if (s.panelData[panelId] !== state.panelData[panelId]) continue;
+              if (entry.error && s.panelData[panelId]) continue;
+            }
             next[panelId] = {
               data: entry.data,
               loading: false,
@@ -403,6 +418,7 @@ function createDashboardStore() {
           return { ...s, panelData: next };
         });
       } catch (e) {
+        if (quiet) throw e;
         const message = e instanceof Error ? e.message : 'Failed to load panel data';
         update((s) => {
           if (fetchSeq !== panelFetchSeq || s.activeDashboard?.id !== fetchedDashboardId) {
@@ -418,6 +434,8 @@ function createDashboardStore() {
           }
           return { ...s, panelData: next };
         });
+      } finally {
+        if (!quiet) loadingBatches--;
       }
     },
 

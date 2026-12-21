@@ -7,7 +7,7 @@ import { sessionsRoutes } from '../../../modules/sessions/routes.js';
 import { webVitalsRoutes } from '../../../modules/web-vitals/routes.js';
 import { capabilities } from '../../../capabilities/index.js';
 import type { CapabilityName } from '../../../capabilities/registry.js';
-import { createTestContext, truncateAllTables } from '../../helpers/index.js';
+import { createTestContext, createTestProject, truncateAllTables } from '../../helpers/index.js';
 
 // The queue connection is mocked so the exception parsing and notification
 // jobs can run in process.
@@ -305,6 +305,18 @@ describe('feature switches', () => {
       const res = await get(urls(ctx)[0], token);
       expect(res.statusCode).toBe(200);
       expect(res.json().sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(['sess-while-off']);
+    });
+
+    it('checks the switch of the organization of a project list', async () => {
+      const ctx = await createTestContext();
+      const token = await createSessionToken(ctx.user.id);
+      const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+      const url = `/api/v1/sessions?projectId=${ctx.project.id},${second.id}`;
+      expect((await get(url, token)).statusCode).toBe(200);
+      await setSwitch(ctx.organization.id, 'sessions.enabled', false);
+      const res = await get(url, token);
+      expect(res.statusCode).toBe(403);
+      expect(res.json().code).toBe('capability.sessions.enabled.denied');
     });
   });
 

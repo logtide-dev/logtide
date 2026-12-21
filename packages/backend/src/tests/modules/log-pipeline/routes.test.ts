@@ -166,6 +166,40 @@ describe('POST /api/v1/pipelines/import-yaml', () => {
   });
 });
 
+describe('project scope of another organization', () => {
+  it('create and YAML import refuse a projectId outside the organization', async () => {
+    const other = await createTestContext();
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/v1/pipelines',
+      headers: authHeaders(authToken),
+      payload: {
+        organizationId: ctx.organization.id,
+        projectId: other.project.id,
+        name: 'Foreign',
+        steps: [{ type: 'parser', parser: 'nginx' }],
+      },
+    });
+    expect(created.statusCode).toBe(404);
+
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/api/v1/pipelines/import-yaml',
+      headers: authHeaders(authToken),
+      payload: {
+        organizationId: ctx.organization.id,
+        projectId: other.project.id,
+        yaml: 'name: foreign\nsteps:\n  - type: parser\n    parser: nginx\n',
+      },
+    });
+    expect(imported.statusCode).toBe(404);
+
+    const rows = await db.selectFrom('log_pipelines').select('id').execute();
+    expect(rows).toHaveLength(0);
+  });
+});
+
 describe('GET /api/v1/pipelines', () => {
   it('lists pipelines for org', async () => {
     // Create a pipeline first

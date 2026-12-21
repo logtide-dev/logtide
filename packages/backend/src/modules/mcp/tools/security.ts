@@ -23,7 +23,7 @@ import {
   requireWrite,
   type McpAccessContext,
 } from '../access-context.js';
-import { checkWriteRate, recordMcpWrite, requireUser, resolveActor } from '../write.js';
+import { checkWriteRate, recordMcpWrite, requireAdmin, requireUser, resolveActor } from '../write.js';
 import { MAX_RANGE_MS, inOrganization, inProject, organizationIdArg, runTool } from '../output.js';
 import {
   isRowReachable,
@@ -555,6 +555,7 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         const rule = await loadReachableSigmaRule(ctx, args.ruleId, args.organizationId);
         const organizationId = rule.organizationId;
         const actor = await resolveActor(ctx, organizationId);
+        requireAdmin(actor, 'Enabling or disabling a Sigma rule');
         checkWriteRate(ctx);
 
         const toggled = await asSecurityToolError(() =>
@@ -592,6 +593,7 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
         if (!getPackById(args.packId)) throw new McpToolError(`Detection pack not found: ${args.packId}`);
         const channelIds = args.channelIds ? [...new Set(args.channelIds)] : undefined;
         const actor = await resolveActor(ctx, organizationId);
+        requireAdmin(actor, 'Enabling a detection pack');
         checkWriteRate(ctx);
 
         await asSecurityToolError(() =>

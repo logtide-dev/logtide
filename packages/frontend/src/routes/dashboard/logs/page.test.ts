@@ -356,7 +356,7 @@ describe('logs page: scope, url, window, states, shortcuts', () => {
     expect(await screen.findByText('Results as of 10:42:13')).toBeInTheDocument();
     expect(screen.getAllByText('3 logs').length).toBeGreaterThan(0);
     vi.setSystemTime(new Date(NOW.getTime() + 60_000));
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh results' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(2));
     expect(logsCall()).toMatchObject({ from: '2026-10-21T09:43:13.000Z', to: '2026-10-21T10:43:13.000Z' });
     expect(await screen.findByText('Results as of 10:43:13')).toBeInTheDocument();
@@ -836,6 +836,16 @@ describe('logs page: live tail', () => {
     expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
   });
 
+  it('turns the refresh control off while live', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(3)));
+    await renderPage('/dashboard/logs?project=p1');
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    await turnLiveOn();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Auto-refresh options' })).toBeDisabled();
+  });
+
   it('streams matching logs to the top of the table', async () => {
     h.getLogs.mockResolvedValue(response(logsList(2, 'old')));
     await renderPage('/dashboard/logs?project=p1&q=level:info');
@@ -1043,5 +1053,143 @@ describe('logs page on a phone', () => {
     expect(h.getHistogram).not.toHaveBeenCalled();
     expect(screen.queryByLabelText('Log volume')).toBeNull();
     expect(screen.getAllByText('3 logs').length).toBeGreaterThan(0);
+  });
+});
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('logs page: auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:logs', '900000'));
+  const later = () => vi.setSystemTime(new Date(NOW.getTime() + 60_000));
+  const overlay = () => document.querySelector('[aria-busy="true"]');
+
+  async function open(first = response(logsList(3))) {
+    h.getLogs.mockResolvedValueOnce(first);
+    await renderPage();
+    await waitFor(() => expect(rowMessages()[0]).toBe('row-0'));
+    later();
+  }
+
+  async function openTwoPages() {
+    const all = logsList(60);
+    await open(response(all.slice(0, 50), { total: 60, hasMore: true, nextCursor: 'c1' }));
+    h.getLogs.mockResolvedValueOnce(response(all.slice(50), { total: 60, hasMore: true, nextCursor: 'c2' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(2));
+    await settle();
+    return all;
+  }
+
+  /** Loaded rows counted through the list height: every row is 36 px. */
+  async function messagesAtEnd() {
+    const scroller = screen.getByTestId('log-results-scroll');
+    scroller.scrollTop = 100_000;
+    await fireEvent.scroll(scroller);
+    await settle();
+    return rowMessages().filter(Boolean);
+  }
+
+  it('replaces the rows without a loading state and keeps the open details', async () => {
+    await open();
+    const before = document.querySelectorAll('[aria-busy="true"]').length;
+    await fireEvent.click(document.querySelector('[data-log-row]')!);
+    await screen.findByRole('button', { name: /close/i });
+    const answer = deferred<ReturnType<typeof response>>();
+    h.getLogs.mockReturnValueOnce(answer.promise);
+    autoTick();
+    await settle();
+    expect(document.querySelectorAll('[aria-busy="true"]').length).toBe(before);
+    expect(rowMessages()[0]).toBe('row-0');
+    expect(screen.getByText('Results as of 10:42:13')).toBeInTheDocument();
+    answer.resolve(response(logsList(2, 'new')));
+    await waitFor(() => expect(rowMessages()).toEqual(['new-0', 'new-1']));
+    expect(screen.getByText('Results as of 10:43:13')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /close/i })).toBeInTheDocument();
+  });
+
+  it('a failed tick keeps rows, chart total and time', async () => {
+    h.getHistogram.mockResolvedValueOnce({ buckets: [], bucketSeconds: 60, total: 77, from: '', to: '' });
+    await open();
+    h.getLogs.mockRejectedValueOnce(new Error('boom'));
+    h.getHistogram.mockRejectedValueOnce(new Error('boom'));
+    h.getFacets.mockRejectedValueOnce(new Error('boom'));
+    autoTick();
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(rowMessages()).toHaveLength(3);
+    expect(screen.queryByText(/boom/)).toBeNull();
+    expect(screen.getAllByText('77 logs').length).toBeGreaterThan(0);
+    expect(screen.getByText('Results as of 10:42:13')).toBeInTheDocument();
+  });
+
+  it('a tick that works clears an earlier error', async () => {
+    h.getLogs.mockRejectedValueOnce(new Error('boom'));
+    await renderPage();
+    await screen.findByText('Could not load logs');
+    const answer = deferred<ReturnType<typeof response>>();
+    h.getLogs.mockReturnValueOnce(answer.promise);
+    autoTick();
+    await settle();
+    expect(screen.getByText('Could not load logs')).toBeInTheDocument();
+    answer.resolve(response(logsList(2)));
+    await waitFor(() => expect(rowMessages()).toHaveLength(2));
+    expect(screen.queryByText('Could not load logs')).toBeNull();
+  });
+
+  it('puts new rows ahead of several loaded pages, without duplicates, and loads on from the last row', async () => {
+    const all = await openTwoPages();
+    const fresh = [...logsList(2, 'new'), ...all.slice(0, 48)];
+    h.getLogs.mockResolvedValueOnce(response(fresh, { total: 62, hasMore: true, nextCursor: 'other' }));
+    autoTick();
+    await waitFor(() => expect(rowMessages().slice(0, 3)).toEqual(['new-0', 'new-1', 'row-0']));
+    expect(screen.getByText('Results as of 10:43:13')).toBeInTheDocument();
+    h.getLogs.mockResolvedValueOnce(response([]));
+    const end = await messagesAtEnd();
+    expect(end.at(-1)).toBe('row-59');
+    expect(end.indexOf('row-50')).toBe(end.indexOf('row-49') + 1);
+    expect(new Set(end).size).toBe(end.length);
+    await waitFor(() => expect(logsCall()).toMatchObject({ cursor: 'c2' }));
+  });
+
+  it('leaves several loaded pages alone when the new page does not reach them, and follows the chart', async () => {
+    await openTwoPages();
+    h.getHistogram.mockResolvedValueOnce({ buckets: [], bucketSeconds: 60, total: 500, from: '', to: '' });
+    h.getLogs.mockResolvedValueOnce(response(logsList(50, 'far'), { hasMore: true, nextCursor: 'x' }));
+    autoTick();
+    await waitFor(() => expect(screen.getAllByText('500 logs').length).toBeGreaterThan(0));
+    expect(rowMessages()[0]).toBe('row-0');
+    expect(screen.getByText('Results as of 10:42:13')).toBeInTheDocument();
+  });
+
+  it('does not move the rows under a scrolled list', async () => {
+    await open(response(logsList(40)));
+    const scroller = screen.getByTestId('log-results-scroll');
+    scroller.scrollTop = 200;
+    await fireEvent.scroll(scroller);
+    h.getLogs.mockResolvedValue(response(logsList(40, 'new')));
+    autoTick();
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(rowMessages().some((m) => m.startsWith('new'))).toBe(false);
+    scroller.scrollTop = 0;
+    await fireEvent.scroll(scroller);
+    autoTick();
+    await waitFor(() => expect(rowMessages()[0]).toBe('new-0'));
+  });
+
+  it('drops the answer of a tick when the query changed meanwhile', async () => {
+    await open();
+    const slow = deferred<ReturnType<typeof response>>();
+    h.getLogs.mockReturnValueOnce(slow.promise);
+    autoTick();
+    await settle();
+    expect(overlay()).toBeNull();
+    h.getLogs.mockResolvedValueOnce(response(logsList(1, 'query')));
+    await submitQuery('timeout');
+    await waitFor(() => expect(rowMessages()).toEqual(['query-0']));
+    slow.resolve(response(logsList(2, 'late')));
+    await settle();
+    expect(rowMessages()).toEqual(['query-0']);
   });
 });

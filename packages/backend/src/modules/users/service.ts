@@ -1,6 +1,6 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
-import { sql, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
 import type { Database } from '../../database/types.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -51,6 +51,58 @@ export interface UpdateUserInput {
   email?: string;
   currentPassword?: string;
   newPassword?: string;
+}
+
+/** An organization the user owns, as the account page lists it. */
+export interface OwnedOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  /** Members including the owner. */
+  memberCount: number;
+  /** Members other than this user: any blocks the account delete. */
+  otherMemberCount: number;
+}
+
+/**
+ * What confirms an account delete: the password for an account that has one;
+ * an account without one (SSO only) types its email address instead, from a
+ * session signed in within RECENT_SIGN_IN_MS (sessionToken).
+ */
+export interface DeleteUserConfirmation {
+  password?: string;
+  confirmEmail?: string;
+  /** The session the request comes from: an SSO-only account needs a recent one. */
+  sessionToken?: string;
+}
+
+/** How fresh the session of an SSO-only account must be to delete it. */
+export const RECENT_SIGN_IN_MS = 15 * 60 * 1000;
+
+/**
+ * An SSO-only account has no password to confirm with: deleting it needs a
+ * session created in the last RECENT_SIGN_IN_MS, so a stolen or forgotten
+ * session alone cannot do it.
+ */
+export class RecentSignInRequiredError extends Error {
+  constructor() {
+    super('Sign in again to delete your account');
+    this.name = 'RecentSignInRequiredError';
+  }
+}
+
+/**
+ * The account still owns organizations other people work in: it cannot be
+ * deleted until each has another owner.
+ */
+export class OwnedOrganizationsHaveMembersError extends Error {
+  constructor(public readonly organizations: OwnedOrganization[]) {
+    super(
+      `Transfer ownership of ${organizations.map((o) => o.name).join(', ')} before deleting your account: ` +
+        'other members still use them.'
+    );
+    this.name = 'OwnedOrganizationsHaveMembersError';
+  }
 }
 
 export class UsersService {
@@ -287,6 +339,77 @@ export class UsersService {
   }
 
   /**
+   * Revoke every session of a user except the one making the request (after a
+   * password change, other browsers must sign in again). Returns the number
+   * of sessions removed.
+   */
+  async revokeOtherSessions(userId: string, keepToken: string): Promise<number> {
+    const sessions = await db
+      .deleteFrom('sessions')
+      .where('user_id', '=', userId)
+      .where('token', '!=', keepToken)
+      .returning('token')
+      .execute();
+
+    for (const s of sessions) {
+      await CacheManager.invalidateSession(s.token);
+    }
+
+    return sessions.length;
+  }
+
+  /**
+   * Whether the account has a local password (false: it signs in with SSO only).
+   */
+  async hasPassword(userId: string): Promise<boolean> {
+    const row = await db.selectFrom('users').select('password_hash').where('id', '=', userId).executeTakeFirst();
+    return Boolean(row?.password_hash);
+  }
+
+  /**
+   * The organizations the user owns that an account delete would take along,
+   * with their member counts. The self-monitoring organization is left out:
+   * it passes to another administrator instead.
+   */
+  async getOwnedOrganizations(userId: string, executor: Kysely<Database> = db): Promise<OwnedOrganization[]> {
+    const rows = await executor
+      .selectFrom('organizations')
+      .select((eb) => [
+        'organizations.id',
+        'organizations.name',
+        'organizations.slug',
+        eb
+          .selectFrom('organization_members')
+          .select(eb.fn.countAll<string>().as('n'))
+          .whereRef('organization_members.organization_id', '=', 'organizations.id')
+          .as('member_count'),
+        eb
+          .selectFrom('organization_members')
+          .select(eb.fn.countAll<string>().as('n'))
+          .whereRef('organization_members.organization_id', '=', 'organizations.id')
+          .where('organization_members.user_id', '!=', userId)
+          .as('other_member_count'),
+      ])
+      .where('organizations.owner_id', '=', userId)
+      .where('organizations.deleted_at', 'is', null)
+      .orderBy('organizations.name')
+      .execute();
+
+    const owned: OwnedOrganization[] = [];
+    for (const row of rows) {
+      if (await isInternalOrganization(executor, row.id, row.slug, userId)) continue;
+      owned.push({
+        id: row.id,
+        name: row.name,
+        slug: row.slug,
+        memberCount: Number(row.member_count ?? 0),
+        otherMemberCount: Number(row.other_member_count ?? 0),
+      });
+    }
+    return owned;
+  }
+
+  /**
    * Get user by ID
    */
   async getUserById(userId: string): Promise<UserProfile | null> {
@@ -336,12 +459,12 @@ export class UsersService {
       }
     }
 
-    // If changing password, verify current password first
-    if (input.newPassword) {
-      if (!input.currentPassword) {
-        throw new Error('Current password is required to set a new password');
-      }
+    const emailChanging = Boolean(normalizedEmail && normalizedEmail !== user.email);
 
+    // A new password or a new email address needs the current password: with
+    // a stolen session alone, a new address plus "forgot password" would take
+    // the account over.
+    if (input.newPassword || emailChanging) {
       const userWithPassword = await db
         .selectFrom('users')
         .select('password_hash')
@@ -352,8 +475,23 @@ export class UsersService {
         throw new Error('User not found');
       }
 
+      // SSO-only accounts have nothing to re-authenticate with here: their
+      // email cannot be changed from the profile (it belongs to the identity
+      // provider), and there is no password to change.
       if (!userWithPassword.password_hash) {
-        throw new Error('Password cannot be changed for external auth users');
+        throw new Error(
+          input.newPassword
+            ? 'Password cannot be changed for external auth users'
+            : 'Your account signs in with single sign-on, so its email cannot be changed here'
+        );
+      }
+
+      if (!input.currentPassword) {
+        throw new Error(
+          input.newPassword
+            ? 'Current password is required to set a new password'
+            : 'Current password is required to change the email'
+        );
       }
 
       const isValidPassword = await this.verifyPassword(
@@ -366,10 +504,12 @@ export class UsersService {
       }
 
       // Judged only once the caller proved they own the account.
-      assertStrongPassword(input.newPassword, {
-        email: normalizedEmail ?? user.email,
-        name: input.name ?? user.name,
-      });
+      if (input.newPassword) {
+        assertStrongPassword(input.newPassword, {
+          email: normalizedEmail ?? user.email,
+          name: input.name ?? user.name,
+        });
+      }
     }
 
     // Build update object
@@ -418,12 +558,18 @@ export class UsersService {
   }
 
   /**
-   * Delete user account
+   * Delete user account. An account with a password confirms with it; an
+   * SSO-only account (no password) confirms by typing its email address,
+   * from a session signed in within the last 15 minutes
+   * (RecentSignInRequiredError). Refused while the user owns an organization other people are members of
+   * (OwnedOrganizationsHaveMembersError): ownership goes to one of them first.
    */
-  async deleteUser(userId: string, password: string): Promise<void> {
+  async deleteUser(userId: string, confirmation: string | DeleteUserConfirmation): Promise<void> {
+    const confirm: DeleteUserConfirmation =
+      typeof confirmation === 'string' ? { password: confirmation } : confirmation;
     const user = await db
       .selectFrom('users')
-      .select('password_hash')
+      .select(['password_hash', 'email'])
       .where('id', '=', userId)
       .executeTakeFirst();
 
@@ -431,23 +577,37 @@ export class UsersService {
       throw new Error('User not found');
     }
 
-    // Verify password before deletion
-    if (!user.password_hash) {
-      throw new Error('Account deletion requires a local password. Please contact your administrator.');
-    }
-    const isValidPassword = await this.verifyPassword(password, user.password_hash);
-    if (!isValidPassword) {
-      throw new Error('Invalid password');
+    if (user.password_hash) {
+      if (!confirm.password || !(await this.verifyPassword(confirm.password, user.password_hash))) {
+        throw new Error('Invalid password');
+      }
+    } else {
+      if ((confirm.confirmEmail ?? '').trim().toLowerCase() !== user.email.toLowerCase()) {
+        throw new Error('Type your email address to confirm');
+      }
+      const session = confirm.sessionToken
+        ? await db
+            .selectFrom('sessions')
+            .select('created_at')
+            .where('token', '=', confirm.sessionToken)
+            .where('user_id', '=', userId)
+            .executeTakeFirst()
+        : undefined;
+      if (!session || Date.now() - new Date(session.created_at).getTime() > RECENT_SIGN_IN_MS) {
+        throw new RecentSignInRequiredError();
+      }
     }
 
-    // The organizations the user owns go with the account, whoever else is in
-    // them (as the account page says): marked deleted in the same transaction
-    // and purged by the worker, like an organization delete. Deleting the user
-    // row cannot take them along: their projects' logs, spans and metrics do
-    // not cascade (migration 051), and on ClickHouse and MongoDB nothing would
-    // remove them. Memberships elsewhere, personal access tokens, identities
-    // and pending tokens go with the row (cascade); projects created in
-    // organizations of others stay (creator set to null, migration 099).
+    // The organizations the user owns without other members go with the
+    // account: marked deleted in the same transaction and purged by the
+    // worker, like an organization delete. Deleting the user row cannot take
+    // them along: their projects' logs, spans and metrics do not cascade
+    // (migration 051), and on ClickHouse and MongoDB nothing would remove
+    // them. One with other members blocks the delete (checked under the row
+    // locks, so a transfer racing the delete is seen). Memberships elsewhere,
+    // personal access tokens, identities and pending tokens go with the row
+    // (cascade); projects created in organizations of others stay (creator
+    // set to null, migration 099).
     // The self-monitoring organization is the instance's, not the user's: it
     // passes to another administrator instead (none: it stays without owner),
     // so internal logging goes on.
@@ -461,6 +621,10 @@ export class UsersService {
           .orderBy('id')
           .forUpdate()
           .execute();
+        const shared = (await this.getOwnedOrganizations(userId, trx)).filter((o) => o.otherMemberCount > 0);
+        if (shared.length > 0) {
+          throw new OwnedOrganizationsHaveMembersError(shared);
+        }
         const orgs: DeletedOrganization[] = [];
         for (const { id, slug } of owned) {
           if (await isInternalOrganization(trx, id, slug, userId)) {
@@ -521,7 +685,7 @@ export const usersService = new UsersService();
  * since 1.9, but an older instance may hold a user's organization with it),
  * an administrator as owner, and its "Internal Monitoring" project.
  */
-async function isInternalOrganization(trx: Transaction<Database>, organizationId: string, slug: string, ownerId: string): Promise<boolean> {
+async function isInternalOrganization(trx: Kysely<Database>, organizationId: string, slug: string, ownerId: string): Promise<boolean> {
   if (slug !== INTERNAL_ORGANIZATION_SLUG) return false;
   const owner = await trx.selectFrom('users').select('is_admin').where('id', '=', ownerId).executeTakeFirst();
   if (!owner?.is_admin) return false;

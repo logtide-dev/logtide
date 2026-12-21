@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { z } from 'zod';
 import { statusIncidentService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
@@ -98,22 +99,24 @@ const orgIdSchema = z.string().guid();
 export async function statusIncidentRoutes(fastify: FastifyInstance) {
   fastify.addHook('onRequest', authenticate);
 
-  // List incidents for a project
+  // List incidents of some projects, or of the whole organization without projectId
   fastify.get('/', async (request: any, reply) => {
     const { organizationId, projectId } = request.query;
-    if (!orgIdSchema.safeParse(organizationId).success || !orgIdSchema.safeParse(projectId).success) {
-      return reply.status(400).send({ error: 'valid organizationId and projectId required' });
+    if (!orgIdSchema.safeParse(organizationId).success) {
+      return reply.status(400).send({ error: 'valid organizationId required' });
     }
     if (!(await checkOrgMember(request.user.id, organizationId))) {
       return reply.status(403).send({ error: 'Forbidden' });
     }
+    const projectIds = await resolveOrgProjectFilter(request, reply, organizationId, projectId);
+    if (projectIds === null) return;
 
     const { sourceIncidentId } = request.query;
     if (sourceIncidentId !== undefined && !orgIdSchema.safeParse(sourceIncidentId).success) {
       return reply.status(400).send({ error: 'sourceIncidentId must be a UUID' });
     }
 
-    const incidents = await statusIncidentService.list(projectId, organizationId, {
+    const incidents = await statusIncidentService.list(projectIds, organizationId, {
       sourceIncidentId: sourceIncidentId || undefined,
     });
     return reply.send({ incidents });

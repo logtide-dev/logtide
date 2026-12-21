@@ -1,6 +1,8 @@
 <script lang="ts">
   import ListKeys from '$lib/components/app/ListKeys.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -79,32 +81,49 @@
   let loading = $state(false);
   let error = $state<string | null>(null);
 
-  $effect(() => {
+  let seq = 0;
+  /** Loads the catalog for the current filters. A tick (`quiet`) keeps what is on screen if it fails. */
+  function load(quiet: boolean): Promise<void> {
     const orgId = $currentOrganization?.id;
-    const projectIds = scopeIds;
-    const term = search;
-    const src = source;
-    if (!orgId) return;
-    let cancelled = false;
-    loading = true;
-    error = null;
-    metricsV2API
-      .getCatalog({ organizationId: orgId, projectIds, search: term || undefined, source: src ? `${src.kind}:${src.name}` : undefined })
+    if (!orgId) return Promise.resolve();
+    const mine = ++seq;
+    if (!quiet) {
+      loading = true;
+      error = null;
+    }
+    return metricsV2API
+      .getCatalog({ organizationId: orgId, projectIds: scopeIds, search: search || undefined, source: source ? `${source.kind}:${source.name}` : undefined })
       .then((r) => {
-        if (!cancelled) entries = r.metrics;
+        if (mine !== seq) return;
+        entries = r.metrics;
+        error = null;
       })
       .catch((e) => {
-        if (!cancelled) {
-          entries = [];
-          error = e instanceof Error ? e.message : 'Could not load the metric catalog';
-        }
+        if (mine !== seq || quiet) return;
+        entries = [];
+        error = e instanceof Error ? e.message : 'Could not load the metric catalog';
       })
       .finally(() => {
-        if (!cancelled) loading = false;
+        if (mine === seq) loading = false;
       });
+  }
+
+  $effect(() => {
+    void $currentOrganization?.id;
+    void scopeIds;
+    void search;
+    void source;
+    untrack(() => void load(false));
     return () => {
-      cancelled = true;
+      seq++;
     };
+  });
+
+  // Off unless the user picks an interval.
+  const autoRefresh = createAutoRefresh({
+    key: 'metrics-catalog',
+    onRefresh: (reason) => load(reason === 'auto'),
+    disabled: () => !$currentOrganization?.id,
   });
 
   // ---- derived view ----
@@ -176,7 +195,11 @@
 </svelte:head>
 
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
-  <PageHeader title="Metric catalog" description="Every metric your sources send, with its type, unit and attributes" />
+  <PageHeader title="Metric catalog" description="Every metric your sources send, with its type, unit and attributes">
+    {#snippet actions()}
+      <RefreshControl refresh={autoRefresh} busy={loading} />
+    {/snippet}
+  </PageHeader>
 
 
   <div class="mb-4">

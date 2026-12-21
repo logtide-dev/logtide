@@ -24,6 +24,7 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Wifi from '@lucide/svelte/icons/wifi';
   import MonitorSummaryCards from './MonitorSummaryCards.svelte';
+  import { projectLabel } from '$lib/utils/scope-projects';
   import {
     filterMonitors,
     formatResponseTime,
@@ -44,6 +45,10 @@
     onDuplicate: (m: Monitor) => void;
     onChanged: () => void;
     onCreate?: () => void;
+    /** Owners and admins change monitors; members only read them. */
+    canManage?: boolean;
+    /** Projects of the list, to label each row. Set only when the list spans several projects. */
+    projects?: { id: string; name: string }[];
   }
 
   let {
@@ -56,11 +61,15 @@
     onDuplicate,
     onChanged,
     onCreate,
+    canManage = true,
+    projects = [],
   }: Props = $props();
 
   let togglingId = $state<string | null>(null);
   let deleteTarget = $state<Monitor | null>(null);
   let deleteOpen = $state(false);
+  let pauseTarget = $state<Monitor | null>(null);
+  let pauseOpen = $state(false);
 
   const filtered = $derived(filterMonitors(monitors, status, q));
   const filtersActive = $derived(status !== 'all' || q.trim() !== '');
@@ -77,6 +86,16 @@
     if (type === 'dns') return Network;
     if (type === 'log_heartbeat') return Activity;
     return Heart;
+  }
+
+  /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
+  function requestToggle(m: Monitor) {
+    if (m.enabled && m.status?.status === 'down') {
+      pauseTarget = m;
+      pauseOpen = true;
+      return;
+    }
+    return toggleEnabled(m);
   }
 
   async function toggleEnabled(m: Monitor) {
@@ -141,6 +160,9 @@
     {#if m.displayName?.trim()}
       <p class="truncate text-xs text-muted-foreground">{m.name}</p>
     {/if}
+    {#if projects.length > 1}
+      <p class="truncate text-xs text-muted-foreground" data-testid="monitor-project">{projectLabel(projects, m.projectId)}</p>
+    {/if}
     {#if m.status?.incidentId}
       <p class="text-xs">
         <a
@@ -178,11 +200,14 @@
 
 {#snippet actionsCell(m: Monitor)}
   {@const title = monitorTitle(m)}
+  {#if !canManage}
+    <span class="text-muted-foreground">-</span>
+  {:else}
   <div class="flex items-center justify-end gap-1">
     <Button
       variant="ghost"
       size="sm"
-      onclick={() => toggleEnabled(m)}
+      onclick={() => requestToggle(m)}
       disabled={togglingId === m.id}
       aria-label={m.enabled ? `Pause ${title}` : `Resume ${title}`}
     >
@@ -198,6 +223,7 @@
       <Trash2 class="h-4 w-4 text-destructive-text" />
     </Button>
   </div>
+  {/if}
 {/snippet}
 
 {#if !loading && monitors.length === 0}
@@ -208,7 +234,7 @@
     description="Create a monitor to track the uptime and health of your services."
   >
     {#snippet actions()}
-      {#if onCreate}
+      {#if onCreate && canManage}
         <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={onCreate}>
           <Plus class="mr-2 h-4 w-4" />
           Create monitor
@@ -256,6 +282,17 @@
     {/if}
   </div>
 {/if}
+
+<ConfirmDialog
+  bind:open={pauseOpen}
+  title="Pause a monitor that is down"
+  description={pauseTarget
+    ? `"${monitorTitle(pauseTarget)}" is down right now. Pausing it stops the checks and closes its open incident without a recovery notification. The service is not fixed, and nobody will be alerted about it until you resume the monitor.`
+    : undefined}
+  confirmLabel="Pause monitor"
+  destructive={false}
+  onConfirm={() => (pauseTarget ? toggleEnabled(pauseTarget) : undefined)}
+/>
 
 <ConfirmDialog
   bind:open={deleteOpen}

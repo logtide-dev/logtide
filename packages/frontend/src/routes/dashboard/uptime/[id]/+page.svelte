@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { getApiUrl } from '$lib/config';
@@ -52,6 +52,8 @@
 
   const monitorId = $derived(page.params.id);
   const org = $derived($currentOrganization);
+  // Changing a monitor is for owners and admins; members read it.
+  const canManage = $derived(org?.role === 'owner' || org?.role === 'admin');
   const monitor = $derived($selectedMonitor);
   const results = $derived($monitorResults);
   const uptime = $derived($monitorUptime);
@@ -89,13 +91,33 @@
   const overall90 = $derived(weightedUptime(slots));
   const detail = $derived(monitor?.status?.detail ?? null);
   const heartbeatUrl = $derived(monitor ? `${getApiUrl()}/api/v1/monitors/${monitor.id}/heartbeat` : '');
+  const heartbeatCurl = $derived(`curl -X POST -H "X-API-Key: YOUR_PROJECT_API_KEY" ${heartbeatUrl}`);
 
-  function refresh() {
-    if (org && monitorId) monitoringStore.loadDetail(monitorId, org.id);
+  function reload(quiet = false): Promise<void> | undefined {
+    if (org && monitorId) return monitoringStore.loadDetail(monitorId, org.id, quiet);
   }
+  const refresh = () => void reload();
+
+  // Off unless the user picks an interval: a tick refreshes quietly.
+  const autoRefresh = createAutoRefresh({
+    key: 'uptime-detail',
+    onRefresh: (reason) => reload(reason === 'auto'),
+    disabled: () => !org || !monitorId,
+  });
 
   function changeRange(range: ResponseTimeRange) {
     if (org && monitorId) monitoringStore.loadResponseTimes(monitorId, org.id, range);
+  }
+
+  let pauseOpen = $state(false);
+
+  /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
+  function requestToggle() {
+    if (monitor?.enabled && monitor.status?.status === 'down') {
+      pauseOpen = true;
+      return;
+    }
+    return toggleEnabled();
   }
 
   async function toggleEnabled() {
@@ -134,12 +156,12 @@
     breadcrumbs={[{ label: 'Uptime', href: '/dashboard/uptime' }, { label: title }]}
   >
     {#snippet actions()}
-      {#if monitor}
+      {#if monitor && canManage}
         <Button variant="outline" size="sm" onclick={() => (editOpen = true)}>
           <Pencil class="mr-2 h-4 w-4" />
           Edit
         </Button>
-        <Button variant="outline" size="sm" onclick={toggleEnabled} disabled={toggling}>
+        <Button variant="outline" size="sm" onclick={requestToggle} disabled={toggling}>
           {#if monitor.enabled}
             <Pause class="mr-2 h-4 w-4" />
             Pause
@@ -153,9 +175,7 @@
           Delete
         </Button>
       {/if}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} />
     {/snippet}
   </PageHeader>
 
@@ -380,6 +400,16 @@
                 </code>
                 <CopyButton value={heartbeatUrl} ariaLabel="Copy heartbeat URL" />
               </div>
+              <p class="mb-1 mt-3 text-xs text-muted-foreground" data-testid="heartbeat-auth-note">
+                The call needs a project API key, sent in the <code class="rounded bg-muted px-1">X-API-Key</code>
+                header. Without it the endpoint answers 401. A paused or unknown monitor answers 404.
+              </p>
+              <div class="flex items-center gap-1">
+                <code class="flex-1 break-all rounded bg-muted px-2 py-1.5 font-mono text-xs">
+                  {heartbeatCurl}
+                </code>
+                <CopyButton value={heartbeatCurl} ariaLabel="Copy heartbeat curl example" />
+              </div>
             </div>
           {/if}
           {#if monitor.type === 'log_heartbeat'}
@@ -448,6 +478,14 @@
     projectId={monitor.projectId}
     projects={[]}
     onSaved={refresh}
+  />
+  <ConfirmDialog
+    bind:open={pauseOpen}
+    title="Pause a monitor that is down"
+    description={`"${title}" is down right now. Pausing it stops the checks and closes its open incident without a recovery notification. The service is not fixed, and nobody will be alerted about it until you resume the monitor.`}
+    confirmLabel="Pause monitor"
+    destructive={false}
+    onConfirm={toggleEnabled}
   />
   <ConfirmDialog
     bind:open={deleteOpen}

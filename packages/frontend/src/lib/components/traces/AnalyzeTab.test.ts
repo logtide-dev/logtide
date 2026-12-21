@@ -100,16 +100,17 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   const data = createAnalyzeData();
   const onApplyRange = vi.fn();
   const onUsePreset = vi.fn();
-  const onRefresh = vi.fn();
-  let projectId = 'p1';
+  let projectId: string | string[] = 'p1';
   let paused = false;
   let refreshKey = 0;
+  let quietRefresh = false;
   const onPeek = vi.fn();
   const list = { patch: vi.fn() };
   const props = () => ({
     projectId,
     paused,
     refreshKey,
+    quietRefresh,
     range: currentRange,
     filters,
     list,
@@ -117,7 +118,6 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     data,
     onApplyRange,
     onUsePreset,
-    onRefresh,
     onPeek,
     ...over,
   });
@@ -131,10 +131,9 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     list,
     onApplyRange,
     onUsePreset,
-    onRefresh,
     onPeek,
     data,
-    setProject: async (id: string) => {
+    setProject: async (id: string | string[]) => {
       projectId = id;
       await view.rerender(props() as never);
     },
@@ -142,7 +141,8 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
       paused = on;
       await view.rerender(props() as never);
     },
-    refresh: async () => {
+    refresh: async (quiet = false) => {
+      quietRefresh = quiet;
       refreshKey += 1;
       await view.rerender(props() as never);
     },
@@ -485,13 +485,12 @@ describe('AnalyzeTab final fix wave', () => {
     expect(calls().aggregate).toBe(2);
   });
 
-  it('I10: a refresh asks again for an unchanged range, and the Refresh button calls the page', async () => {
+  it('I10: a refresh asks again for an unchanged range, and the tab has no refresh button of its own', async () => {
     const m = mount('&viz=table&spans=1&gb=service');
     await waitFor(() => expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 }));
     await m.refresh();
     await waitFor(() => expect(calls()).toEqual({ aggregate: 2, heatmap: 0, list: 2 }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(m.onRefresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
   });
 
   it('M8: shows nothing of the old project after a switch, and nothing to click', async () => {
@@ -504,6 +503,19 @@ describe('AnalyzeTab final fix wave', () => {
     await waitFor(() => expect(calls().aggregate).toBe(2));
     expect(document.querySelector('[data-span-id="a"]')).toBeNull();
     expect(screen.queryByText('api')).toBeNull();
+  });
+
+  it('asks for the whole list of projects, and the same projects in another order are not a new scope', async () => {
+    const m = mount('&viz=table&spans=1&gb=service');
+    await m.setProject(['p1', 'p2']);
+    await waitFor(() => expect(calls().aggregate).toBe(2));
+    expect(api.aggregateSpans).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: ['p1', 'p2'] }));
+    expect(api.searchSpans).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: ['p1', 'p2'] }));
+    await waitFor(() => expect(document.querySelector('[data-span-id="a"]')).not.toBeNull());
+    await m.setProject(['p2', 'p1']);
+    await settle();
+    // The answer stays on screen: it was asked for the same set.
+    expect(document.querySelector('[data-span-id="a"]')).not.toBeNull();
   });
 
   it('M5: the series is drawn on the range it was answered for, not the new one', async () => {
@@ -560,5 +572,59 @@ describe('AnalyzeTab estimated responses', () => {
     mount('&viz=table&gb=service');
     await screen.findByText('120');
     expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+});
+
+describe('AnalyzeTab auto-refresh ticks', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api) as any[]) fn.mockReset();
+    api.aggregateSpans.mockResolvedValue(aggregate());
+    api.getSpanHeatmap.mockResolvedValue(heatmap);
+    api.searchSpans.mockResolvedValue({ spans: [span('a')], total: 1 });
+    api.getSpanAttributeKeys.mockResolvedValue([]);
+  });
+
+  it('keep the heatmap when they fail, and clear an earlier error when they work', async () => {
+    const m = mount('&viz=heatmap');
+    await waitFor(() => expect(m.data.heatmap.data).not.toBeNull());
+    const slow = deferred<any>();
+    api.getSpanHeatmap.mockReturnValueOnce(slow.promise);
+    await m.refresh(true);
+    expect(calls().heatmap).toBe(2);
+    expect(m.data.heatmap.loading).toBe(false);
+    slow.reject(new Error('boom'));
+    await settle();
+    expect(m.data.heatmap.error).toBeNull();
+    expect(m.data.heatmap.data).not.toBeNull();
+
+    api.getSpanHeatmap.mockRejectedValueOnce(new Error('boom'));
+    await m.refresh();
+    await waitFor(() => expect(m.data.heatmap.error).toBe('boom'));
+    await m.refresh(true);
+    await waitFor(() => expect(m.data.heatmap.error).toBeNull());
+  });
+
+  it('a filter change after a tick still shows its loading state', async () => {
+    const m = mount('&viz=table&gb=service');
+    await waitFor(() => expect(m.data.table.data).not.toBeNull());
+    await m.refresh(true);
+    await settle();
+    api.aggregateSpans.mockReturnValueOnce(new Promise(() => {}));
+    await m.change({ minDuration: 5 });
+    expect(m.data.table.loading).toBe(true);
+  });
+
+  it('keep the isolated series', async () => {
+    const group = { ...aggregate().groups[0], series: [{ time: '2026-12-14T12:00:00.000Z', count: 1, errorCount: 0 }] };
+    api.aggregateSpans.mockImplementation(async () => aggregate({ groups: [{ ...group }] as never }));
+    const m = mount('&gb=service');
+    const legend = () => within(screen.getByRole('list', { name: 'Series' })).getAllByRole('button')[0];
+    await screen.findByRole('list', { name: 'Series' });
+    await fireEvent.click(legend());
+    expect(legend()).toHaveAttribute('aria-pressed', 'true');
+    await m.refresh(true);
+    await settle();
+    expect(calls().aggregate).toBe(2);
+    expect(legend()).toHaveAttribute('aria-pressed', 'true');
   });
 });

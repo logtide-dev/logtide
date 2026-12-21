@@ -218,11 +218,27 @@ export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(pa
   };
 }
 
-/** Operation stats: `limit` defaulted and clamped; `kinds` stays undefined when omitted, is `'all'` or a non-empty list otherwise. */
+/**
+ * The project scope of the entry span, service map, sessions and conversations
+ * reads: one id, or a
+ * non-empty list of non-empty ids. Repeats are dropped and a list of one id
+ * becomes that id, so a single project always reads as it did before lists.
+ */
+export function normalizeProjectScope(projectId: unknown): string | string[] {
+  const list: unknown[] = Array.isArray(projectId) ? projectId : [projectId];
+  if (list.length === 0 || list.some((p) => typeof p !== 'string' || p === '')) {
+    throw new RangeError('projectId must name at least one project');
+  }
+  const unique = [...new Set(list as string[])];
+  return unique.length === 1 ? unique[0] : unique;
+}
+
+/** Operation stats: project scope (normalizeProjectScope), `limit` defaulted and clamped; `kinds` stays undefined when omitted, is `'all'` or a non-empty list otherwise. */
 export function normalizeOperationStatsParams<T extends OperationStatsParams>(params: T): T {
   assertTimeRange(params.from, params.to);
   const out: T = {
     ...params,
+    projectId: normalizeProjectScope(params.projectId),
     limit: clampLimit(params.limit, OPERATION_STATS_DEFAULT_LIMIT, OPERATION_STATS_MAX_LIMIT, 'limit'),
   };
   if (params.kinds !== undefined && params.kinds !== 'all') {
@@ -480,11 +496,13 @@ export function normalizeSpanHeatmapParams(params: SpanHeatmapParams): SpanHeatm
 }
 
 /**
- * getSpanDurationRank: one project, one service and one operation (non-empty
- * strings), a finite duration >= 0 and the span analytics range rules.
+ * getSpanDurationRank: one project or several (normalizeProjectScope), one
+ * service and one operation (non-empty strings), a finite duration >= 0 and
+ * the span analytics range rules.
  */
 export function normalizeSpanDurationRankParams(params: SpanDurationRankParams): SpanDurationRankParams {
-  for (const key of ['projectId', 'serviceName', 'operationName'] as const) {
+  const projectId = normalizeProjectScope(params.projectId);
+  for (const key of ['serviceName', 'operationName'] as const) {
     const value: unknown = params[key];
     if (typeof value !== 'string' || value === '') throw new RangeError(`${key} must be a non-empty string`);
   }
@@ -492,7 +510,7 @@ export function normalizeSpanDurationRankParams(params: SpanDurationRankParams):
   if (typeof d !== 'number' || !Number.isFinite(d) || d < 0) {
     throw new RangeError(`durationMs must be a finite number of milliseconds >= 0 (got ${String(d)})`);
   }
-  const { projectId, serviceName, operationName, from, to, durationMs } = params;
+  const { serviceName, operationName, from, to, durationMs } = params;
   normalizeSpanFilterParams({ projectId, from, to });
   return { projectId, serviceName, operationName, from, to, durationMs };
 }
@@ -572,13 +590,13 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
 
 const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
 
-/** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and one project. */
-function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): void {
+/** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and the projects (normalizeProjectScope). */
+function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): string | string[] {
   assertTimeRange(params.from, params.to);
   if (params.to.getTime() - params.from.getTime() > SPAN_ANALYTICS_MAX_RANGE_MS) {
     throw new RangeError(`The time range can be at most ${fmt(SPAN_ANALYTICS_MAX_RANGE_MS / 86_400_000)} days`);
   }
-  if (typeof params.projectId !== 'string' || params.projectId === '') throw new RangeError('projectId must name one project');
+  return normalizeProjectScope(params.projectId);
 }
 
 /** getSpanConversations params as engines receive them. */
@@ -600,7 +618,7 @@ export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | '
  * `offset` an integer from 0 to SPAN_CONVERSATIONS_MAX_OFFSET.
  */
 export function normalizeSpanConversationsParams(params: SpanConversationsParams): SpanConversationsScope {
-  checkConversationScope(params);
+  const projectId = checkConversationScope(params);
   const service = normalizeNameFilter(params.service, 'service');
   const { search } = params;
   if (search !== undefined && typeof search !== 'string') throw new RangeError('search must be a string');
@@ -616,7 +634,7 @@ export function normalizeSpanConversationsParams(params: SpanConversationsParams
     throw new RangeError(`offset must be an integer from 0 to ${fmt(SPAN_CONVERSATIONS_MAX_OFFSET)} (got ${String(offset)})`);
   }
   return {
-    projectId: params.projectId,
+    projectId,
     from: params.from,
     to: params.to,
     ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
@@ -633,13 +651,13 @@ export type SpanConversationTurnsScope = SpanConversationTurnsParams & { limit: 
 
 /** getSpanConversationTurns: the range rules of the span analytics, one project, a conversation id of 1 to SPAN_CONVERSATION_ID_MAX_LENGTH characters, `limit` defaulted to and clamped at SPAN_CONVERSATION_TURNS_MAX_LIMIT. */
 export function normalizeSpanConversationTurnsParams(params: SpanConversationTurnsParams): SpanConversationTurnsScope {
-  checkConversationScope(params);
+  const projectId = checkConversationScope(params);
   const id = params.conversationId;
   if (typeof id !== 'string' || id === '' || id.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
     throw new RangeError(`conversationId must be 1 to ${fmt(SPAN_CONVERSATION_ID_MAX_LENGTH)} characters`);
   }
   return {
-    projectId: params.projectId,
+    projectId,
     conversationId: id,
     from: params.from,
     to: params.to,
@@ -732,13 +750,14 @@ export function traceFacetScopes(params: TraceFacetParams): {
   return { status, services, operations };
 }
 
-/** Sessions: positive integer `limit` clamped to SESSIONS_MAX_LIMIT, a valid cursor, `from <= to`. */
+/** Sessions: positive integer `limit` clamped to SESSIONS_MAX_LIMIT, a valid cursor, `from <= to`, the projects. */
 export function normalizeListSessionsParams<T extends ListSessionsParams>(params: T): T {
   assertTimeRange(params.from, params.to);
   const limit = params.limit;
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1) {
     throw new RangeError(`limit must be a positive integer (got ${String(limit)})`);
   }
+  const projectId = normalizeProjectScope(params.projectId);
   if (params.cursor !== undefined) decodeSessionCursor(params.cursor);
-  return { ...params, limit: Math.min(limit, SESSIONS_MAX_LIMIT) };
+  return { ...params, projectId, limit: Math.min(limit, SESSIONS_MAX_LIMIT) };
 }

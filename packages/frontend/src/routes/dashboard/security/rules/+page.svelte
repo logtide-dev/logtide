@@ -9,6 +9,8 @@
   import { detectionPacksAPI } from '$lib/api/detection-packs';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
@@ -43,6 +45,11 @@
   let showBulkDelete = $state(false);
   let showChannels = $state(false);
   let channelsRule = $state<SigmaRuleListItem | null>(null);
+
+  // Rule changes are for owners and admins; members read the rules.
+  const canManage = $derived(
+    $currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
+  );
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -119,12 +126,15 @@
 
   let loadSequence = 0;
 
-  async function load() {
+  // A tick (quiet) shows no loading state and keeps the table when the answer fails.
+  async function load(quiet = false) {
     const org = $currentOrganization;
-    if (!org) return;
+    if (!org || (quiet && loading)) return;
     const current = ++loadSequence;
-    loading = true;
-    error = '';
+    if (!quiet) {
+      loading = true;
+      error = '';
+    }
     try {
       const res = await sigmaAPI.listRules({
         organizationId: org.id,
@@ -141,16 +151,23 @@
         sortOrder: sortKey ? sortDir : undefined,
       });
       if (current !== loadSequence) return;
+      error = '';
       rules = res.rules;
       total = res.total;
       selected = selected.filter((id) => res.rules.some((r) => r.id === id));
     } catch (e) {
-      if (current !== loadSequence) return;
+      if (current !== loadSequence || quiet) return;
       error = e instanceof Error ? e.message : 'Failed to load detection rules';
     } finally {
       if (current === loadSequence) loading = false;
     }
   }
+
+  const autoRefresh = createAutoRefresh({
+    key: 'security-rules',
+    onRefresh: (reason) => load(reason === 'auto'),
+    disabled: () => !$currentOrganization,
+  });
 
   // Reload when the organization or any URL filter changes.
   $effect(() => {
@@ -243,25 +260,30 @@
     appliesTo="organization"
   >
     {#snippet actions()}
-      <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
-        <FileUp aria-hidden="true" />
-        Import rule
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
+      {#if canManage}
+        <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
+          <FileUp aria-hidden="true" />
+          Import rule
+        </Button>
+      {/if}
       <Button variant="outline" class="max-md:flex-1" onclick={() => (showPacks = true)}>
         <Package aria-hidden="true" />
         Detection packs
       </Button>
-      <Button class="max-md:w-full" onclick={() => (showSync = true)}>
-        <Download aria-hidden="true" />
-        Sync from SigmaHQ
-      </Button>
+      {#if canManage}
+        <Button class="max-md:w-full" onclick={() => (showSync = true)}>
+          <Download aria-hidden="true" />
+          Sync from SigmaHQ
+        </Button>
+      {/if}
     {/snippet}
   </PageHeader>
 
   {#if error}
     <EmptyState variant="error" title="Could not load detection rules" description={error}>
       {#snippet actions()}
-        <Button variant="outline" onclick={load}>Retry</Button>
+        <Button variant="outline" onclick={() => load()}>Retry</Button>
       {/snippet}
     </EmptyState>
   {:else if !loading && total === 0 && !filtersActive}
@@ -271,16 +293,20 @@
       description="Import Sigma rules to find security threats in your logs"
     >
       {#snippet actions()}
-        <Button variant="outline" onclick={() => (showImport = true)}>Import rule</Button>
+        {#if canManage}
+          <Button variant="outline" onclick={() => (showImport = true)}>Import rule</Button>
+        {/if}
         <Button variant="outline" onclick={() => (showPacks = true)}>Browse detection packs</Button>
-        <Button onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+        {#if canManage}
+          <Button onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+        {/if}
       {/snippet}
     </EmptyState>
   {:else}
     <div class="space-y-4">
       <RuleFilters value={filters} onChange={onFiltersChange} />
 
-      {#if selected.length > 0}
+      {#if canManage && selected.length > 0}
         <div
           class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2"
           role="region"
@@ -312,12 +338,15 @@
           bind:sort={tableSort}
           {togglingId}
           {packNames}
+          {canManage}
           onToggle={toggle}
-          onEditDestinations={(rule) => {
-            channelsRule = rule;
-            showChannels = true;
-          }}
-          onDelete={deleteOne}
+          onEditDestinations={canManage
+            ? (rule) => {
+                channelsRule = rule;
+                showChannels = true;
+              }
+            : undefined}
+          onDelete={canManage ? deleteOne : undefined}
         />
         <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={goToPage} />
       {/if}
@@ -342,6 +371,7 @@
     bind:open={showPacks}
     organizationId={$currentOrganization.id}
     categories={['security']}
+    {canManage}
     onSuccess={() => load()}
   />
 

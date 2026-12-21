@@ -215,7 +215,7 @@ export class SigmaSyncService {
           // Check if rule already exists (by sigmahq_path)
           const existing = await db
             .selectFrom('sigma_rules')
-            .select(['id', 'sigmahq_commit'])
+            .select(['id', 'sigmahq_commit', 'alert_rule_id'])
             .where('organization_id', '=', organizationId)
             .where('sigmahq_path', '=', ruleFile.path)
             .executeTakeFirst();
@@ -263,7 +263,11 @@ export class SigmaSyncService {
           let conversionStatus: 'success' | 'partial' | 'failed' = 'success';
           let conversionNotes = '';
 
-          if (autoCreateAlerts) {
+          // A rule that already has an alert rule keeps it untouched (recipients,
+          // webhook, threshold): a resync must not add a second one or reset it.
+          const hasAlertRule = !!existing?.alert_rule_id;
+
+          if (autoCreateAlerts && !hasAlertRule) {
             const conversion = SigmaConverter.convert(sigmaRule, {
               organizationId,
               projectId,
@@ -316,8 +320,7 @@ export class SigmaSyncService {
                 status: sigmaRule.status || null,
                 logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
                 detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
-                email_recipients: emailRecipients,
-                webhook_url: webhookUrl || null,
+                ...(hasAlertRule ? {} : { email_recipients: emailRecipients, webhook_url: webhookUrl || null }),
                 tags: sigmaRule.tags || null,
                 mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
                 mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
@@ -325,8 +328,8 @@ export class SigmaSyncService {
                 sigmahq_commit: result.commitHash,
                 raw_yaml: yamlContent,
                 last_synced_at: new Date(),
-                conversion_status: conversionStatus,
-                conversion_notes: conversionNotes || null,
+                // Conversion fields describe the alert rule: keep them when it was not re-created.
+                ...(hasAlertRule ? {} : { conversion_status: conversionStatus, conversion_notes: conversionNotes || null }),
                 // Only set alert_rule_id when we just created one; otherwise
                 // leave the existing value alone (don't clobber with the
                 // sigma_rule's own id — that column is a FK to alert_rules).

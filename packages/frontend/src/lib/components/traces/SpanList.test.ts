@@ -276,3 +276,10 @@ describe('SpanList sort (M11)', () => {
     expect(screen.queryByRole('button', { name: /^Duration/ })).toBeNull();
   });
 });
+
+describe('SpanList links over several projects', () => {
+  it('a span links under its own project', () => {
+    render(SpanList, props({ spans: [span('a', { project_id: 'p2' })], total: 1, projectId: undefined }));
+    expect(screen.getAllByRole('link')[0].getAttribute('href')).toBe('/dashboard/traces/trace-a?project=p2&span=a');
+  });
+});

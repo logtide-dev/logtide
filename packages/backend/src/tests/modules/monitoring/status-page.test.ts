@@ -468,7 +468,7 @@ describe('public status payload', () => {
     const res = await app.inject({ method: 'GET', url: url() });
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.overallStatus).toBe('operational');
+    expect(body.overallStatus).toBe('unknown');
     expect(body.monitors).toEqual([]);
   });
 

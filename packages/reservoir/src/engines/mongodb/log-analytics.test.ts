@@ -355,8 +355,26 @@ describe('listSessionsPipeline', () => {
 
   it('a cursor keeps groups strictly after the last row', () => {
     const lastEvent = at('10:05:00');
-    const pipeline = listSessionsPipeline(base, 10, { lastEvent, sessionId: 's-1' });
+    const pipeline = listSessionsPipeline(base, 10, { lastEvent, sessionId: 's-1', projectId: PROJECT });
     expect(pipeline[2]).toEqual({ $match: { $or: [{ last: { $lt: lastEvent } }, { last: lastEvent, _id: { $gt: 's-1' } }] } });
+  });
+
+  it('several projects: $in, groups by session and project, ties and cursor on the project', () => {
+    const multi = { ...base, projectId: ['p1', 'p2'] };
+    const lastEvent = at('10:05:00');
+    const pipeline = listSessionsPipeline(multi, 10, { lastEvent, sessionId: 's-1', projectId: 'p1' });
+    expect(pipeline[0].$match.project_id).toEqual({ $in: ['p1', 'p2'] });
+    expect(pipeline[1].$group._id).toEqual({ s: '$session_id', p: '$project_id' });
+    expect(pipeline[2]).toEqual({
+      $match: {
+        $or: [
+          { last: { $lt: lastEvent } },
+          { last: lastEvent, '_id.s': { $gt: 's-1' } },
+          { last: lastEvent, '_id.s': 's-1', '_id.p': { $gt: 'p1' } },
+        ],
+      },
+    });
+    expect(pipeline.slice(-2)).toEqual([{ $sort: { last: -1, '_id.s': 1, '_id.p': 1 } }, { $limit: 11 }]);
   });
 });
 
@@ -366,13 +384,23 @@ describe('assembleSessions', () => {
   });
 
   it('maps groups and returns a cursor only when more exist', () => {
-    const page = assembleSessions([group('s1', '10:05:00'), group('s2', '10:05:00'), group('s3', '10:01:00')], 2);
+    const page = assembleSessions([group('s1', '10:05:00'), group('s2', '10:05:00'), group('s3', '10:01:00')], 2, PROJECT);
     expect(page.sessions).toEqual([
-      { sessionId: 's1', service: 'api', firstEvent: at('10:00:00'), lastEvent: at('10:05:00'), eventCount: 2, errorCount: 1 },
-      { sessionId: 's2', service: 'api', firstEvent: at('10:00:00'), lastEvent: at('10:05:00'), eventCount: 2, errorCount: 1 },
+      { projectId: PROJECT, sessionId: 's1', service: 'api', firstEvent: at('10:00:00'), lastEvent: at('10:05:00'), eventCount: 2, errorCount: 1 },
+      { projectId: PROJECT, sessionId: 's2', service: 'api', firstEvent: at('10:00:00'), lastEvent: at('10:05:00'), eventCount: 2, errorCount: 1 },
     ]);
-    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('10:05:00'), sessionId: 's2' });
-    expect(assembleSessions([group('s1', '10:05:00')], 2)).toEqual({ sessions: [expect.objectContaining({ sessionId: 's1' })] });
+    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('10:05:00'), sessionId: 's2', projectId: PROJECT });
+    expect(assembleSessions([group('s1', '10:05:00')], 2, PROJECT)).toEqual({ sessions: [expect.objectContaining({ sessionId: 's1' })] });
+  });
+
+  it('several projects: the project and session come from the group id', () => {
+    const page = assembleSessions(
+      [group('x', '10:05:00', { _id: { s: 's1', p: 'p2' } }), group('x', '10:04:00', { _id: { s: 's1', p: 'p1' } }), group('x', '10:01:00', { _id: { s: 's3', p: 'p1' } })],
+      2,
+      ['p1', 'p2'],
+    );
+    expect(page.sessions.map((s) => [s.projectId, s.sessionId])).toEqual([['p2', 's1'], ['p1', 's1']]);
+    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('10:04:00'), sessionId: 's1', projectId: 'p1' });
   });
 });
 
@@ -391,7 +419,7 @@ describe('MongoDBEngine sessions', () => {
   it('passes a decoded cursor and rejects an invalid one', async () => {
     const { db, calls } = fakeLogsDb([]);
     const engine = new MongoDBEngine(config, { db: db as never, skipInitialize: true });
-    await engine.listSessions({ ...base, limit: 5, cursor: encodeSessionCursor(at('10:05:00'), 's-9') });
+    await engine.listSessions({ ...base, limit: 5, cursor: encodeSessionCursor(at('10:05:00'), 's-9', PROJECT) });
     expect(JSON.stringify(calls[0].pipeline[2])).toContain('"s-9"');
     await expect(engine.listSessions({ ...base, limit: 5, cursor: 'not a cursor' })).rejects.toBeInstanceOf(RangeError);
     await expect(engine.listSessions({ ...base, limit: 0 })).rejects.toBeInstanceOf(RangeError);

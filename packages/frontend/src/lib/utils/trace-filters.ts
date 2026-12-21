@@ -298,7 +298,7 @@ function rootServiceOf(filters: TraceUrlFilters): string[] | undefined {
 export function toListQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string
+  projectId: string | string[]
 ): TraceFilters {
   const limit = filters.pageSize;
   const query: TraceFilters = {
@@ -326,7 +326,7 @@ export function toListQuery(
 export function toVolumeQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string
+  projectId: string | string[]
 ): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'from' | 'to'> & { from: string; to: string } {
   const { sortBy: _sortBy, sortOrder: _sortOrder, offset: _offset, limit: _limit, ...rest } = toListQuery(
     filters,
@@ -340,7 +340,7 @@ export function toVolumeQuery(
 export function toFacetsQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string,
+  projectId: string | string[],
   limit: number
 ): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit: number } {
   return { ...toVolumeQuery(filters, range, projectId), limit };
@@ -354,7 +354,7 @@ const TABLE_GROUP_LIMIT = 20;
 export function toSpanQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string
+  projectId: string | string[]
 ): SpanFilters {
   const query: SpanFilters = {
     projectId,
@@ -377,7 +377,7 @@ export function toSpanQuery(
 export function toAggregateQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string,
+  projectId: string | string[],
   series: boolean
 ): SpanAggregateParams {
   const query: SpanAggregateParams = {
@@ -394,7 +394,7 @@ export function toAggregateQuery(
 export function toHeatmapQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string
+  projectId: string | string[]
 ): SpanFilters {
   return toSpanQuery(filters, range, projectId);
 }
@@ -403,7 +403,7 @@ export function toHeatmapQuery(
 export function toSpanListQuery(
   filters: TraceUrlFilters,
   range: { from: Date; to: Date },
-  projectId: string,
+  projectId: string | string[],
   page: number
 ): SpanListFilters {
   return {

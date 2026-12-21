@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import { Button } from '$lib/components/ui/button';
@@ -13,6 +14,12 @@
     destructive?: boolean;
     requireText?: string;
     busy?: boolean;
+    /** Extra fields shown above the typed confirmation. */
+    children?: Snippet;
+    /** Keeps the confirm button off until the caller's own fields are filled. */
+    confirmDisabled?: boolean;
+    /** What the user typed in the confirmation input (bindable). */
+    typed?: string;
     onConfirm: () => void | Promise<void>;
   }
 
@@ -24,10 +31,12 @@
     destructive = true,
     requireText,
     busy = false,
+    children,
+    confirmDisabled = false,
+    typed = $bindable(''),
     onConfirm,
   }: Props = $props();
 
-  let typed = $state('');
   let submitting = $state(false);
   let cancelEl = $state<HTMLElement | null>(null);
 
@@ -48,7 +57,7 @@
   }
 
   async function confirm() {
-    if (working || !textOk) return;
+    if (working || !textOk || confirmDisabled) return;
     submitting = true;
     try {
       await onConfirm();
@@ -78,6 +87,8 @@
       {/if}
     </AlertDialog.Header>
 
+    {@render children?.()}
+
     {#if requireText !== undefined}
       <div class="space-y-2">
         <Label for={inputId}>Type <span class="font-mono font-semibold">{requireText}</span> to confirm</Label>
@@ -97,7 +108,7 @@
       </Button>
       <Button
         variant={destructive ? 'destructive' : 'default'}
-        disabled={working || !textOk}
+        disabled={working || !textOk || confirmDisabled}
         onclick={confirm}
       >
         {#if working}

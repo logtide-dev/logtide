@@ -22,6 +22,7 @@ import {
   traceOrderSql,
   traceSpanMatchSql,
 } from './apm-queries.js';
+import { serviceDependenciesSql as mpServiceDependenciesSql, serviceHealthSql as mpServiceHealthSql } from './apm-queries.js';
 import type { MetadataFilter, SpanAggregateParams, SpanQueryParams } from '../../core/types.js';
 
 const from = new Date('2026-01-05T10:00:00.000Z');
@@ -434,5 +435,35 @@ describe('spanTimeseriesSql', () => {
     const plain = spanTimeseriesSql('public', { ...tsBase, bucket: 'hour' }).query as string;
     expect(plain).not.toContain('service_name');
     expect(plain).toMatch(/GROUP BY 1 ORDER BY 1 ASC$/);
+  });
+});
+
+describe('project lists in the entry span and service map SQL', () => {
+  const window = { from: new Date('2026-01-09T10:00:00Z'), to: new Date('2026-01-09T11:00:00Z') };
+
+  it('one project binds = $1 as before, a list binds = ANY($1)', () => {
+    const one = operationStatsSql('public', { projectId: 'p1', ...window, limit: 10 }, 'kinds');
+    expect(one.query).toContain('project_id = $1');
+    expect(one.parameters![0]).toBe('p1');
+    const many = operationStatsSql('public', { projectId: ['p1', 'p2'], ...window, limit: 10 }, 'kinds');
+    expect(many.query).toContain('project_id = ANY($1)');
+    expect(many.parameters![0]).toEqual(['p1', 'p2']);
+  });
+
+  it('service health takes a list', () => {
+    expect(mpServiceHealthSql('public', 'p1', window.from, window.to).query).toContain('project_id = $1');
+    const many = mpServiceHealthSql('public', ['p1', 'p2'], window.from, window.to);
+    expect(many.query).toContain('project_id = ANY($1)');
+    expect(many.parameters![0]).toEqual(['p1', 'p2']);
+  });
+
+  it('dependencies of one project keep the same-project join; a list puts both sides in the list instead', () => {
+    const one = mpServiceDependenciesSql('public', 'p1', window.from, window.to).query as string;
+    expect(one).toContain('AND parent.project_id = child.project_id');
+    expect(one).toContain('WHERE child.project_id = $1 AND');
+    const many = mpServiceDependenciesSql('public', ['p1', 'p2'], window.from, window.to);
+    expect(many.query).not.toContain('parent.project_id = child.project_id');
+    expect(many.query).toContain('child.project_id = ANY($1) AND parent.project_id = ANY($1)');
+    expect(many.parameters![0]).toEqual(['p1', 'p2']);
   });
 });

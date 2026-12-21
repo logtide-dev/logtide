@@ -322,6 +322,7 @@ function registerMonitoringWriteTools(server: McpServer, ctx: McpAccessContext, 
         requireWrite(ctx, 'monitoring');
         const { item, project } = await loadReachableMonitor(ctx, args.monitorId, args.projectId);
         const actor = await resolveActor(ctx, project.organizationId);
+        requireAdmin(actor, 'Pausing or resuming a monitor');
         checkWriteRate(ctx);
 
         const updated = await inProject(base, project, () =>

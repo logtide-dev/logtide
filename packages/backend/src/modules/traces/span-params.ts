@@ -34,7 +34,8 @@ export const SPAN_FILTER_QUERY_PROPERTIES = {
 } as const;
 
 export interface SpanScope {
-  projectId: string;
+  /** One id as a plain string, several as a list (the shape the reservoir takes). */
+  projectId: string | string[];
   service?: string | string[];
   operation?: string;
   kind?: SpanKind | SpanKind[];
@@ -55,9 +56,10 @@ function collapse<T>(values: T[] | undefined): T | T[] | undefined {
 
 /**
  * Resolves the scope of a span request the way the trace list does: `attr`
- * (400 with `position`), the project boundary and access (403), then the
- * window (400). Sends the error itself and returns null when the request must
- * stop. Spans are scoped by one project; an organization id is never read.
+ * (400 with `position`), the project boundary and access (403; several ids
+ * as a comma list, all of one organization), then the window (400). Sends
+ * the error itself and returns null when the request must stop. Spans are
+ * scoped by project; an organization id is never read.
  */
 export async function parseSpanScope(
   request: FastifyRequest,
@@ -84,10 +86,6 @@ export async function parseSpanScope(
 
   const projectIds = await resolveScopeProjects(request, reply, query.projectId);
   if (!projectIds) return null;
-  if (projectIds.length !== 1) {
-    reply.code(400).send({ error: 'Span queries take one project' });
-    return null;
-  }
 
   const from = query.from ? new Date(query.from) : null;
   const to = query.to ? new Date(query.to) : null;
@@ -105,7 +103,7 @@ export async function parseSpanScope(
   }
 
   return {
-    projectId: projectIds[0],
+    projectId: projectIds.length === 1 ? projectIds[0] : projectIds,
     service: collapse(
       (Array.isArray(query.service) ? query.service : query.service ? [query.service] : []).filter((s) => s !== '')
     ),

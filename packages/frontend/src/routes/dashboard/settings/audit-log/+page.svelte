@@ -42,7 +42,8 @@
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import Download from '@lucide/svelte/icons/download';
 
 	const CATEGORIES: { value: AuditCategory; label: string; color: string }[] = [
@@ -134,10 +135,16 @@
 		}
 	});
 
-	async function loadEntries() {
-		if (!currentOrg) return;
-		loading = true;
-		error = '';
+	// A background reload (the auto-refresh tick) keeps the rows on screen and stays quiet on errors.
+	let loadSequence = 0;
+
+	async function loadEntries(background = false) {
+		if (!currentOrg || (background && loading)) return;
+		const current = ++loadSequence;
+		if (!background) {
+			loading = true;
+			error = '';
+		}
 		try {
 			const result = await getAuditLog({
 				organizationId: currentOrg.id,
@@ -150,14 +157,23 @@
 				limit: pageSize,
 				offset: (currentPage - 1) * pageSize,
 			});
+			if (current !== loadSequence) return;
+			error = '';
 			entries = result.entries;
 			total = result.total;
 		} catch (e) {
-			error = e instanceof Error ? e.message : 'Could not load audit log';
+			if (current !== loadSequence) return;
+			if (!background) error = e instanceof Error ? e.message : 'Could not load audit log';
 		} finally {
-			loading = false;
+			if (current === loadSequence) loading = false;
 		}
 	}
+
+	const autoRefresh = createAutoRefresh({
+		key: 'audit-log',
+		onRefresh: (reason) => loadEntries(reason === 'auto'),
+		disabled: () => !canManage || !currentOrg,
+	});
 
 	async function loadActions() {
 		if (!currentOrg) return;
@@ -315,10 +331,7 @@
 					<Download class="h-4 w-4 mr-1" />
 					{exporting ? 'Exporting...' : 'Export CSV'}
 				</Button>
-				<Button variant="outline" size="sm" onclick={() => loadEntries()}>
-					<RotateCcw class="h-4 w-4 mr-1" />
-					Refresh
-				</Button>
+				<RefreshControl refresh={autoRefresh} busy={loading} />
 			{/if}
 		{/snippet}
 	</PageHeader>

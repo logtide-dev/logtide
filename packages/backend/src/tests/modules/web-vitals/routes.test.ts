@@ -3,7 +3,7 @@ import Fastify, { FastifyInstance } from 'fastify';
 import crypto from 'node:crypto';
 import { db } from '../../../database/index.js';
 import { webVitalsRoutes } from '../../../modules/web-vitals/routes.js';
-import { createTestContext } from '../../helpers/factories.js';
+import { createTestContext, createTestProject } from '../../helpers/factories.js';
 
 async function createTestSession(userId: string) {
     const token = crypto.randomBytes(32).toString('hex');
@@ -117,5 +117,35 @@ describe('Web vitals routes', () => {
         expect(lcp.p75).toBe(2500);
         expect(lcp.rating).toBe('good');
         expect(body.routes[0]).toMatchObject({ route: '/home', samples: 2 });
+    });
+
+    describe('several projects', () => {
+        it('200 merges the samples of every project, one id unchanged', async () => {
+            const second = await createTestContext();
+            // second project in the same org of the user
+            const proj2 = await createTestProject({ organizationId: testProject.organization_id, userId: testUser.id });
+            const now = new Date();
+            const row = (projectId: string, value: number) => ({
+                project_id: projectId, service: 'web', level: 'info', message: 'web vital', time: now,
+                metadata: JSON.stringify({ 'performance.metric': 'LCP', 'performance.value': value }),
+            });
+            await db.insertInto('logs').values([row(testProject.id, 1000), row(proj2.id, 3000), row(second.project.id, 9000)] as any).execute();
+            const to = encodeURIComponent(new Date(now.getTime() + 60_000).toISOString());
+            const from = encodeURIComponent(new Date(now.getTime() - 3600_000).toISOString());
+
+            const both = await get(`/api/v1/web-vitals/summary?projectId=${testProject.id},${proj2.id}&from=${from}&to=${to}`);
+            expect(both.statusCode).toBe(200);
+            expect(JSON.parse(both.payload)).toMatchObject({ sampleCount: 2, projectIds: [testProject.id, proj2.id] });
+
+            const one = await get(`/api/v1/web-vitals/summary?projectId=${testProject.id}&from=${from}&to=${to}`);
+            expect(JSON.parse(one.payload)).toMatchObject({ sampleCount: 1, projectId: testProject.id });
+        });
+
+        it('403 and nothing returned when one id belongs to another organization', async () => {
+            const other = await createTestContext();
+            const res = await get(`/api/v1/web-vitals/summary?projectId=${testProject.id},${other.project.id}&${range()}`);
+            expect(res.statusCode).toBe(403);
+            expect(JSON.parse(res.payload).metrics).toBeUndefined();
+        });
     });
 });

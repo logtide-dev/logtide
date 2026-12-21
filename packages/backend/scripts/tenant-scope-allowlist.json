@@ -162,6 +162,12 @@
     "reason": "intentional cross-org worker: second transition (in_progress -> completed) across all orgs"
   },
   {
+    "file": "packages/backend/src/modules/maintenances/service.ts",
+    "table": "scheduled_maintenances",
+    "snippet": ".updateTable('scheduled_maintenances')",
+    "reason": "intentional cross-org worker: third transition (scheduled -> completed for a missed window) across all orgs"
+  },
+  {
     "file": "packages/backend/src/modules/monitoring/checker.ts",
     "table": "monitor_results",
     "snippet": ".selectFrom('monitor_results')",

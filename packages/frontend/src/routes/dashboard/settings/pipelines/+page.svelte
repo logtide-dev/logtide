@@ -14,6 +14,7 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
+  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import Pencil from '@lucide/svelte/icons/pencil';
@@ -89,13 +90,20 @@
 <PageHeader
   title="Pipelines"
   appliesTo="organization"
-  description="Define steps to parse and enrich incoming log messages before they are stored."
+  description="Define steps to parse and enrich log messages. Extracted fields are added shortly after a log is stored."
 />
 
 <div class="space-y-6">
   {#if !canEdit}
     <ReadOnlyNotice what="log pipelines" />
   {/if}
+
+  <PipelineEngineNotice {organizationId} />
+
+  <p class="text-sm text-muted-foreground" data-testid="pipeline-timing">
+    A log is stored first and the pipeline adds its fields a few seconds later. Sigma rules, exception parsing and
+    alerts run on the log as it arrived, so they do not see fields extracted by a pipeline yet.
+  </p>
 
   <p class="text-sm text-muted-foreground" data-testid="pipeline-precedence">
     A project pipeline runs instead of the organization-wide pipeline for that project. They are not chained.

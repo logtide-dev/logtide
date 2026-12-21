@@ -31,6 +31,8 @@ async function checkOrganizationMembership(
   return organizations.some((org) => org.id === organizationId);
 }
 
+const RULE_ADMIN_ERROR = 'Only organization owners and admins can change Sigma rules';
+
 /**
  * Sigma Rules API Routes
  */
@@ -97,6 +99,10 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           return reply.code(403).send({
             error: 'User is not a member of this organization',
           });
+        }
+
+        if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
+          return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
 
         try {
@@ -325,6 +331,10 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         });
       }
 
+      if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
+        return reply.code(403).send({ error: RULE_ADMIN_ERROR });
+      }
+
       let rule = null;
 
       // Edit the rule definition from YAML (custom rules only)
@@ -468,6 +478,10 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         });
       }
 
+      if (!(await organizationsService.isOwnerOrAdmin(query.organizationId, request.user.id))) {
+        return reply.code(403).send({ error: RULE_ADMIN_ERROR });
+      }
+
       try {
         await sigmaService.deleteSigmaRule(
           params.id,
@@ -568,6 +582,10 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
           return reply.code(403).send({
             error: 'User is not a member of this organization',
           });
+        }
+
+        if (!(await organizationsService.isOwnerOrAdmin(body.organizationId, request.user.id))) {
+          return reply.code(403).send({ error: RULE_ADMIN_ERROR });
         }
 
         console.log(`[Sigma Sync API] Starting sync for organization ${body.organizationId}`);
