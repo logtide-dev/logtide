@@ -22,6 +22,8 @@ export function costExplanation(cost: Cost | null | undefined): string {
     cost.missingModels.length > 0 ? `No price set for ${cost.missingModels.join(', ')}.` : '',
     cost.unpricedTokens ? 'Reasoning or audio tokens have no price of their own.' : '',
     cost.missingUsage ? 'Some calls carried no token counts.' : '',
+    cost.sampled ? 'Some turns were sampled out and are not counted.' : '',
+    cost.cacheOutsideInput ? 'Some calls reported more cached tokens than input tokens, so their input may be incomplete.' : '',
   ]
     .filter(Boolean)
     .join(' ');

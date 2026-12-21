@@ -25,6 +25,7 @@
 
   let models = $state.raw<ModelPrice[]>([]);
   let downloadEnabled = $state(true);
+  let seenUnavailable = $state(false);
   let loading = $state(true);
   let error = $state<string | null>(null);
 
@@ -40,9 +41,11 @@
       if (id !== orgId) return;
       models = result.models;
       downloadEnabled = result.downloadEnabled;
+      seenUnavailable = result.seenUnavailable;
     } catch (e) {
       if (id !== orgId) return;
       models = [];
+      seenUnavailable = false;
       error = e instanceof Error ? e.message : 'Could not load the prices';
     } finally {
       if (id === orgId) loading = false;
@@ -178,6 +181,12 @@
 
   {#if !canEdit}
     <ReadOnlyNotice what="AI prices" />
+  {/if}
+
+  {#if seenUnavailable && !loading}
+    <p role="status" class="rounded-md border border-warning/40 px-3 py-2 text-sm text-muted-foreground">
+      The models called in the last 7 days could not be read. Only those with a price of yours are listed.
+    </p>
   {/if}
 
   <Card>

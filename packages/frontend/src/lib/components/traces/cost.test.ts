@@ -3,7 +3,7 @@ import type { Cost } from '$lib/api/traces';
 import { costExplanation, costLabel, formatUsd } from './cost';
 
 const cost = (over: Partial<Cost> = {}): Cost => ({
-  usd: 1.5, partial: false, missingModels: [], unpricedTokens: false, missingUsage: false, ...over,
+  usd: 1.5, partial: false, missingModels: [], unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false, ...over,
 });
 
 describe('cost display', () => {
@@ -21,6 +21,13 @@ describe('cost display', () => {
     expect(costLabel(cost({ usd: null }))).toBe('-');
     expect(costLabel(null)).toBe('-');
     expect(costLabel(undefined)).toBe('-');
+  });
+
+  it('says when turns were sampled out or cached tokens were not part of the input', () => {
+    expect(costExplanation(cost({ partial: true, sampled: true }))).toBe('Some turns were sampled out and are not counted.');
+    expect(costExplanation(cost({ partial: true, cacheOutsideInput: true }))).toBe(
+      'Some calls reported more cached tokens than input tokens, so their input may be incomplete.',
+    );
   });
 
   it('says why, naming the models', () => {

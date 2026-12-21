@@ -287,6 +287,10 @@ export interface Cost {
   missingModels: string[];
   unpricedTokens: boolean;
   missingUsage: boolean;
+  /** Turns that were sampled out are not counted. */
+  sampled: boolean;
+  /** Calls reported more cached tokens than input. */
+  cacheOutsideInput: boolean;
 }
 
 export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
