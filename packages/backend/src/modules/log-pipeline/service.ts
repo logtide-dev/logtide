@@ -9,7 +9,8 @@ interface CacheEntry { pipeline: Pipeline | null; expiresAt: number }
 
 export class PipelineService {
   private cache = new Map<string, CacheEntry>();
-  private cacheTTL = 5 * 60 * 1000;
+  // Processes do not tell each other about an edit: this is how late one learns of it.
+  private cacheTTL = 60 * 1000;
 
   private mapRow(row: Record<string, unknown>): Pipeline {
     return {
@@ -109,7 +110,7 @@ export class PipelineService {
     return row ? this.mapRow(row as unknown as Record<string, unknown>) : null;
   }
 
-  /** Used by the BullMQ job - cached. Project pipeline takes priority over org-wide. */
+  /** Used at ingestion, cached. Project pipeline takes priority over org-wide. */
   async getForProject(projectId: string, organizationId: string): Promise<Pipeline | null> {
     const cacheKey = `${organizationId}:${projectId}`;
     const cached = this.cache.get(cacheKey);

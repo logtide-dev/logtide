@@ -25,9 +25,4 @@ describe('logPipelineAPI', () => {
     await logPipelineAPI.importYaml('org1', null, 'y');
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).projectId).toBeNull();
   });
-
-  it('getStorageEngine reads the engine from the list response', async () => {
-    fetchMock.mockReturnValue(ok({ pipelines: [], storageEngine: 'clickhouse' }));
-    expect(await logPipelineAPI.getStorageEngine('org1')).toBe('clickhouse');
-  });
 });

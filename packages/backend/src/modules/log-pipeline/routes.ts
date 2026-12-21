@@ -5,7 +5,6 @@ import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
 import { stepSchema } from './step-schema.js';
-import { STORAGE_ENGINE } from '../../database/storage-config.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
@@ -73,7 +72,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!orgId) return reply.status(400).send({ error: 'organizationId required' });
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipelines = await pipelineService.listForOrg(orgId);
-    return reply.send({ pipelines, storageEngine: STORAGE_ENGINE });
+    return reply.send({ pipelines });
   });
 
   // Preview (before /:id routes to avoid conflict)

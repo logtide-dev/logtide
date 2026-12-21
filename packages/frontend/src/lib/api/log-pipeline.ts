@@ -71,18 +71,6 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
 
 export const logPipelineAPI = {
   /**
-   * Storage engine of the instance (timescale, clickhouse or mongodb). Pipelines
-   * are only applied on timescale for now.
-   */
-  async getStorageEngine(organizationId: string): Promise<string | null> {
-    const params = new URLSearchParams({ organizationId });
-    const response = await fetchWithAuth(`${getApiUrl()}/api/v1/log-pipelines?${params}`);
-    if (!response.ok) return null;
-    const data = await response.json();
-    return typeof data.storageEngine === 'string' ? data.storageEngine : null;
-  },
-
-  /**
    * List all pipelines for an organization
    */
   async list(organizationId: string, projectId?: string): Promise<Pipeline[]> {

@@ -29,7 +29,6 @@
     DialogTitle,
   } from '$lib/components/ui/dialog';
   import StepBuilder from '$lib/components/pipelines/StepBuilder.svelte';
-  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
   import PipelinePreview from '$lib/components/pipelines/PipelinePreview.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Upload from '@lucide/svelte/icons/upload';
@@ -138,8 +137,6 @@
       {/if}
     {/snippet}
   </PageHeader>
-
-  <PipelineEngineNotice {organizationId} />
 
   {#if !canEdit}
     <ReadOnlyNotice what="log pipelines" />
