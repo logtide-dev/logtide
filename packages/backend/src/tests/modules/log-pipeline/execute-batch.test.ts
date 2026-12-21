@@ -126,7 +126,7 @@ describe('executeBatch results', () => {
 
   it('returns one empty result per log without steps, and nothing for an empty batch', async () => {
     expect((await PipelineExecutor.executeBatch([log('a')], [], opts())).logs).toEqual([{ merged: {}, origins: {}, steps: [] }]);
-    expect(await PipelineExecutor.executeBatch([], [{ type: 'parser', parser: 'json' }], opts())).toEqual({ logs: [], failures: [] });
+    expect(await PipelineExecutor.executeBatch([], [{ type: 'parser', parser: 'json' }], opts())).toMatchObject({ logs: [], failures: [] });
   });
 });
 
@@ -261,6 +261,70 @@ describe('executeBatch failures', () => {
       expect(logs[0].merged).toEqual({ x: '1', y: '2' });
     }
     expect(run).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('executeBatch stored values', () => {
+  it('drops what is nested too deep to be stored, never the log', async () => {
+    const deep = '{"a":'.repeat(9000) + '1' + '}'.repeat(9000);
+    const { logs, failures } = await PipelineExecutor.executeBatch(
+      [log(`{"ok":{"b":[1,{"c":2}]},"deep":${deep},"list":[${'['.repeat(9000)}${']'.repeat(9000)},7]}`)],
+      [{ type: 'parser', parser: 'json' }],
+      opts()
+    );
+    expect(failures).toEqual([]);
+    expect(() => JSON.stringify(logs)).not.toThrow();
+    expect(logs[0].merged.ok).toEqual({ b: [1, { c: 2 }] });
+    expect((logs[0].merged.list as unknown[])[1]).toBe(7);
+  });
+
+  it('replaces characters jsonb rejects, in values and keys', async () => {
+    const { logs } = await PipelineExecutor.executeBatch(
+      [log('{"a":"x\\ud800y","b\\udc00":{"c\\u0000":["\\u0000z","\\ud83d\\ude00"]},"\\u0000__proto__":{"p":1}}')],
+      [{ type: 'parser', parser: 'json' }],
+      opts()
+    );
+    expect(logs[0].merged).toEqual({ a: 'x\ufffdy', 'b\ufffd': { c: ['z', '\u{1f600}'] } });
+    expect((logs[0].merged as Record<string, unknown>).p).toBeUndefined();
+  });
+
+  it('keeps the text a number was read from when it is written differently', async () => {
+    const { logs } = await PipelineExecutor.executeBatch(
+      [log('pin=1e3 n=20')],
+      [{ type: 'grok', pattern: 'pin=%{NUMBER:pin:float} n=%{INT:n:int}' }],
+      opts()
+    );
+    expect(logs[0].merged).toEqual({ pin: 1000, n: 20 });
+    expect(logs[0].matched).toEqual({ pin: '1e3' });
+  });
+});
+
+describe('executeBatch and other work', () => {
+  it('looks up a large geoip batch well within the budget, other batches running', async () => {
+    const batch = () => PipelineExecutor.executeBatch(
+      Array.from({ length: 1000 }, () => log('x', { ip: '81.2.69.160' })),
+      [{ type: 'geoip', field: 'ip', target: 'geo' }],
+      opts()
+    );
+    // 20 us a lookup: 20 ms for a batch, 800 ms and more for all of them.
+    lookup.mockImplementation((ip: string) => {
+      const end = performance.now() + 0.02;
+      while (performance.now() < end);
+      return { ip, ...GEO };
+    });
+    const results = await Promise.all(Array.from({ length: 40 }, batch));
+    for (const { failures, run } of results) {
+      expect(failures).toEqual([]);
+      expect(run.usedMs).toBeLessThan(500);
+    }
+  }, 30_000);
+
+  it('does not let a slow preview suspend the pattern for ingestion', async () => {
+    const steps: PipelineStep[] = [{ type: 'grok', pattern: '^(?:a|aa)+$|%{WORD:w} ok preview' }];
+    await PipelineExecutor.execute(log('a'.repeat(60) + '!'), steps, { organizationId: 'org' });
+    const { logs, failures } = await PipelineExecutor.executeBatch([log('fine ok preview')], steps, opts());
+    expect(failures).toEqual([]);
+    expect(logs[0].merged).toEqual({ w: 'fine' });
   });
 });
 

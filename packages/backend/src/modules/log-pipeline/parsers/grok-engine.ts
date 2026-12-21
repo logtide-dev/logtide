@@ -61,6 +61,20 @@ export function expandGrok(
   return { source: re, fields };
 }
 
+/** The text of the numbers that is not how String() writes them. */
+export function readGrokNumberTexts(
+  fields: GrokField[],
+  groups: Record<string, string | undefined>
+): Record<string, string> {
+  const texts: Record<string, string> = {};
+  const values = readGrokFields(fields, groups);
+  for (const { name, type } of fields) {
+    const text = groups[name];
+    if (type !== 'string' && text !== undefined && String(values[name]) !== text) texts[name] = text;
+  }
+  return texts;
+}
+
 /** The fields of a match, converted to their types. */
 export function readGrokFields(
   fields: GrokField[],
