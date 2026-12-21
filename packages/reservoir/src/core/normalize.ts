@@ -219,7 +219,8 @@ export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(pa
 }
 
 /**
- * The project scope of the entry span and service map reads: one id, or a
+ * The project scope of the entry span, service map, sessions and conversations
+ * reads: one id, or a
  * non-empty list of non-empty ids. Repeats are dropped and a list of one id
  * becomes that id, so a single project always reads as it did before lists.
  */
@@ -747,20 +748,6 @@ export function traceFacetScopes(params: TraceFacetParams): {
   const { rootServiceName: _root, serviceName: _service, ...services } = base;
   const { operationExact: _op, ...operations } = base;
   return { status, services, operations };
-}
-
-/**
- * The projects of a sessions or conversations read: non-empty strings,
- * deduplicated in first-seen order; a list of one becomes the plain string,
- * so it reads exactly as the single-project call.
- */
-export function normalizeProjectScope(projectId: unknown): string | string[] {
-  const projects = Array.isArray(projectId) ? projectId : [projectId];
-  if (projects.length === 0 || projects.some((p) => typeof p !== 'string' || p === '')) {
-    throw new RangeError('projectId must name at least one project');
-  }
-  const unique = [...new Set(projects as string[])];
-  return unique.length === 1 ? unique[0] : unique;
 }
 
 /** Sessions: positive integer `limit` clamped to SESSIONS_MAX_LIMIT, a valid cursor, `from <= to`, the projects. */
