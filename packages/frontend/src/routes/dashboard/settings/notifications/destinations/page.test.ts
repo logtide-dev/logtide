@@ -97,6 +97,18 @@ describe('destinations page', () => {
 		expect(screen.getByRole('button', { name: 'Actions for Ops email' })).toBeInTheDocument();
 	});
 
+	it('flags destinations stored unencrypted or needing to be reconnected', async () => {
+		const jsm = { ...channels[2], id: 'c4', name: 'Ops JSM', type: 'jsm', config: { apiKey: '********' }, secretState: 'reconnect' };
+		api.list.mockResolvedValue([{ ...channels[2], secretState: 'plain' }, jsm]);
+		organizationStore.setCurrentOrganization({ ...baseOrg, role: 'admin' });
+		render(Page);
+
+		expect(await screen.findByText('Not encrypted')).toBeInTheDocument();
+		expect(screen.getByText('Reconnect')).toBeInTheDocument();
+		expect(screen.getByText(/keep their secrets unencrypted/)).toBeInTheDocument();
+		expect(screen.getByText(/the encryption key changed/)).toBeInTheDocument();
+	});
+
 	it('shows a read-only list to a member', async () => {
 		organizationStore.setCurrentOrganization({ ...baseOrg, role: 'member' });
 		render(Page);
