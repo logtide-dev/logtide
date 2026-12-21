@@ -6,7 +6,14 @@
 // projects.
 
 import { describe, expect, it } from 'vitest';
-import type { SpanConversation, SpanConversationsParams, SpanConversationTurnsParams, SpanRecord } from '../../core/types.js';
+import type {
+  SpanConversation,
+  SpanConversationsParams,
+  SpanConversationTurnsParams,
+  SpanRecord,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
+} from '../../core/types.js';
 import type { ConformanceContext } from '../harness.js';
 
 const T = (hh: number, mm = 0, ss = 0, ms = 0): number => Date.UTC(2026, 0, 9, hh, mm, ss, ms);
@@ -156,6 +163,106 @@ const C8_SPANS: SpanRecord[] = [
 const C9 = project(9);
 const CAP_BASE = Date.UTC(2026, 0, 9, 9, 0, 0);
 const C9_SPANS: SpanRecord[] = Array.from({ length: 10_050 }, (_, i) => chat(C9, `k${i}`, `ck${i}`, CAP_BASE + i * 1000, `cap-${String(i).padStart(5, '0')}`, 1, 1));
+
+/** A span with `gen_ai.*` attributes of conversation `id`, the operation and short names for the usual keys. */
+const use = (
+  projectId: string,
+  spanId: string,
+  traceId: string,
+  at: number,
+  id: unknown,
+  operation: string | null,
+  attributes: Record<string, unknown>,
+  extra: Partial<SpanRecord> = {},
+): SpanRecord => inConv(projectId, spanId, traceId, at, id, { ...(operation === null ? {} : { 'gen_ai.operation.name': operation }), ...attributes }, extra);
+
+const MODEL = (request: unknown, provider?: unknown): Record<string, unknown> => ({
+  'gen_ai.request.model': request,
+  ...(provider === undefined ? {} : { 'gen_ai.provider.name': provider }),
+});
+const IO = (input?: unknown, output?: unknown): Record<string, unknown> => ({
+  ...(input === undefined ? {} : { 'gen_ai.usage.input_tokens': input }),
+  ...(output === undefined ? {} : { 'gen_ai.usage.output_tokens': output }),
+});
+
+/** Token usage: models and providers, which spans are calls, cached and unpriced tokens. */
+const U1 = project(20);
+const U1_SPANS: SpanRecord[] = [
+  // m: two models, two spellings of the model and of the provider.
+  use(U1, 'm1', 'u-m1', T(10, 0), 'm', 'chat', { ...MODEL('gpt-4o', 'openai'), 'gen_ai.response.model': 'gpt-4o-2024-08-06', ...IO(100, 10) }),
+  use(U1, 'm2', 'u-m1', T(10, 1), 'm', 'chat', { ...MODEL('gpt-4o', 'openai'), 'gen_ai.response.model': 'gpt-4o-2024-08-06', ...IO(1, 2) }),
+  use(U1, 'm3', 'u-m1', T(10, 2), 'm', 'text_completion', { 'gen_ai.request.model': 'claude-x', 'gen_ai.system': 'anthropic', ...IO('7', '3') }),
+  use(U1, 'm4', 'u-m2', T(10, 3), 'm', 'generate_content', { 'gen_ai.response.model': '', 'gen_ai.request.model': 'gem', 'gen_ai.provider.name': '', 'gen_ai.system': 'gcp.gemini', ...IO(5, 5) }),
+  use(U1, 'm5', 'u-m2', T(10, 4), 'm', 'embeddings', { ...MODEL('embed', 'openai'), ...IO(1000) }),
+  // Model and provider that are not non-empty strings are unknown.
+  use(U1, 'm6', 'u-m2', T(10, 5), 'm', 'chat', { ...MODEL(42, ['openai']), ...IO(9, 9) }),
+  // Not calls: the agent repeats the sum of its calls, a tool and a span of no operation carry nothing to price.
+  use(U1, 'm7', 'u-m2', T(10, 6), 'm', 'invoke_agent', { ...MODEL('gpt-4o', 'openai'), ...IO(122, 29) }),
+  use(U1, 'm8', 'u-m2', T(10, 7), 'm', 'execute_tool', IO(50, 50)),
+  use(U1, 'm9', 'u-m2', T(10, 8), 'm', null, { ...MODEL('gpt-4o', 'openai'), ...IO(50, 50) }),
+
+  // cache: input holds the cached tokens, which leave it call by call, never below zero.
+  use(U1, 'c1', 'u-c1', T(10, 0), 'cache', 'chat', { ...MODEL('k', 'p'), ...IO(100, 1), 'gen_ai.usage.cache_read.input_tokens': 60, 'gen_ai.usage.cache_write.input_tokens': 10 }),
+  use(U1, 'c2', 'u-c1', T(10, 1), 'cache', 'chat', { ...MODEL('k', 'p'), ...IO(5, 1), 'gen_ai.usage.cache_read.input_tokens': '80', 'gen_ai.usage.cache_creation.input_tokens': 4 }),
+  use(U1, 'c3', 'u-c1', T(10, 2), 'cache', 'chat', { ...MODEL('k', 'p'), ...IO(50, 1), 'gen_ai.usage.cache_write.input_tokens': 3, 'gen_ai.usage.cache_creation.input_tokens': 999 }),
+  use(U1, 'c4', 'u-c1', T(10, 3), 'cache', 'chat', { ...MODEL('k', 'p'), ...IO(30, 1), 'gen_ai.usage.cache_read.input_tokens': -2, 'gen_ai.usage.cache_write.input_tokens': 'x', 'gen_ai.usage.cache_creation.input_tokens': 2 }),
+
+  // flags: tokens with no price of their own, and calls with no token counts.
+  use(U1, 'f1', 'u-f', T(10, 0), 'flag-reasoning', 'chat', { ...MODEL('r'), ...IO(1, 1), 'gen_ai.usage.reasoning.output_tokens': 1 }),
+  use(U1, 'f2', 'u-f', T(10, 1), 'flag-audio-in', 'chat', { ...MODEL('r'), ...IO(1, 1), 'gen_ai.usage.audio.input_tokens': '3' }),
+  use(U1, 'f3', 'u-f', T(10, 2), 'flag-audio-out', 'chat', { ...MODEL('r'), ...IO(1, 1), 'gen_ai.usage.audio.output_tokens': 2 }),
+  use(U1, 'f4', 'u-f', T(10, 3), 'flag-zero', 'chat', { ...MODEL('r'), ...IO(1, 1), 'gen_ai.usage.reasoning.output_tokens': 0, 'gen_ai.usage.audio.input_tokens': 'no' }),
+  use(U1, 'n1', 'u-n', T(10, 0), 'nousage', 'chat', MODEL('r')),
+  use(U1, 'n2', 'u-n', T(10, 1), 'nousage', 'chat', { ...MODEL('r'), ...IO(5) }),
+  use(U1, 'n3', 'u-n', T(10, 2), 'nousage', 'chat', { ...MODEL('r'), ...IO(undefined, 5) }),
+  use(U1, 'n4', 'u-n', T(10, 3), 'nousage', 'chat', { ...MODEL('r'), ...IO(1.5e16, 'abc') }),
+  use(U1, 'n5', 'u-n', T(10, 4), 'nousage', 'embeddings', { ...MODEL('r'), ...IO(5) }),
+  use(U1, 'n6', 'u-n', T(10, 5), 'nousage', 'embeddings', MODEL('r')),
+  use(U1, 'n7', 'u-n', T(10, 6), 'nousage', 'chat', { ...MODEL('r'), 'gen_ai.usage.prompt_tokens': 2, 'gen_ai.usage.completion_tokens': 3 }),
+];
+
+/** Context thresholds: calls below, on and above them. */
+const U2 = project(21);
+const U2_SPANS: SpanRecord[] = [0, 99, 100, 101, 200, 201, 5000].map((input, i) =>
+  use(U2, `b${i}`, 'u-b', T(10, i), 'bands', 'chat', { ...MODEL('t', 'p'), ...IO(input, 1), 'gen_ai.usage.cache_read.input_tokens': Math.min(input, 90) }),
+);
+
+/** Days, traces, projects, services and edges. */
+const U3 = project(22);
+const U4 = project(23);
+const U5 = project(24);
+const DAY = (d: number, hh: number, mm = 0, ss = 0, ms = 0): number => Date.UTC(2026, 0, d, hh, mm, ss, ms);
+const U_DAYS = { from: new Date(DAY(9, 0)), to: new Date(DAY(12, 0)) };
+const ONE = { ...MODEL('d', 'p'), ...IO(1, 1) };
+const U3_SPANS: SpanRecord[] = [
+  use(U3, 'd1', 'u-d1', DAY(9, 23, 59, 59, 999), 'days', 'chat', ONE),
+  use(U3, 'd2', 'u-d1', DAY(10, 0), 'days', 'chat', ONE, { serviceName: 'worker' }),
+  use(U3, 'd3', 'u-d2', DAY(10, 12), 'days', 'chat', ONE),
+  use(U3, 'o1', 'u-d2', DAY(10, 12), 'other', 'chat', ONE),
+  use(U3, 'x1', 'u-d2', DAY(10, 13), '', 'chat', ONE),
+  use(U3, 'x2', 'u-d2', DAY(10, 13), 7, 'chat', ONE),
+  use(U4, 'p1', 'u-d1', DAY(10, 1), 'days', 'chat', ONE),
+  use(U5, 'z1', 'u-d1', DAY(10, 1), 'days', 'chat', { ...MODEL('secret', 'p'), ...IO(1000, 1000) }),
+];
+
+/** Models seen: with and without a conversation. */
+const U6 = project(25);
+const U7 = project(26);
+const U6_SPANS: SpanRecord[] = [
+  use(U6, 's1', 'u-s', T(10, 0), 'c', 'chat', { ...MODEL('a', 'openai'), ...IO(1, 1) }),
+  span(U6, 's2', 'u-s', T(10, 1), { attributes: { 'gen_ai.operation.name': 'embeddings', ...MODEL('a', 'openai') } }),
+  span(U6, 's3', 'u-s', T(10, 2), { attributes: { 'gen_ai.operation.name': 'chat', 'gen_ai.request.model': 'req', 'gen_ai.response.model': 'res', 'gen_ai.system': 'sys' } }),
+  span(U6, 's4', 'u-s', T(10, 3), { attributes: { 'gen_ai.operation.name': 'chat' } }),
+  span(U6, 's5', 'u-s', T(10, 4), { attributes: { 'gen_ai.operation.name': 'invoke_agent', ...MODEL('agent-only', 'p') } }),
+  span(U6, 's6', 'u-s', T(10, 5), { attributes: { http: 'x' } }),
+  span(U7, 's7', 'u-s', T(10, 6), { attributes: { 'gen_ai.operation.name': 'chat', ...MODEL('hidden', 'p') } }),
+];
+
+/** A page of conversations, each with many calls to several models. */
+const U8 = project(27);
+const U8_SPANS: SpanRecord[] = Array.from({ length: 3000 }, (_, i) =>
+  use(U8, `pg${i}`, `u-pg${i % 100}`, T(10, 0) + i * 100, `page-${i % 100}`, 'chat', { ...MODEL(`model-${i % 3}`, 'p'), ...IO(2, 1) }),
+);
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const ids = (conversations: SpanConversation[]): string[] => conversations.map((c) => c.id);
@@ -433,6 +540,126 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect((await turnsOf('twin', TWIN_SPANS, [C10, C11], 'twin', { limit: 2 })).turns.map((t) => [t.projectId, t.traceId]))
         .toEqual([[C11, 'tw-1'], [C11, 'tw-2']]);
       expect((await list('twin', TWIN_SPANS, C11)).conversations[0]).toMatchObject({ turns: 2, firstTraceId: 'tw-1', firstProjectId: C11 });
+    });
+
+    const usage = async (name: string, spans: SpanRecord[], params: Partial<SpanTokenUsageParams> & Pick<SpanTokenUsageParams, 'projectId' | 'conversationIds'>) => {
+      await seed(name, spans);
+      const rows = await ctx.subject().getSpanTokenUsage({ ...RANGE, groupByTrace: false, contextThresholds: [], ...params });
+      const key = (r: SpanTokenUsage) => [r.conversationId, r.projectId, r.traceId ?? '', r.model ?? '', r.provider ?? '', r.day, r.contextBand].join('|');
+      return [...rows].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+    };
+    const row = (over: Partial<SpanTokenUsage>): SpanTokenUsage => ({
+      conversationId: '', projectId: '', traceId: null, model: null, provider: null, day: '2026-01-09', contextBand: 0,
+      calls: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, hasUnpricedTokens: false, callsWithoutUsage: 0,
+      ...over,
+    });
+
+    it('SC16 token usage by model and provider: model calls and embeddings, no other span', async () => {
+      const rows = await usage('u1', U1_SPANS, { projectId: U1, conversationIds: ['m'] });
+      const m = (over: Partial<SpanTokenUsage>) => row({ conversationId: 'm', projectId: U1, ...over });
+      expect(rows).toEqual([
+        m({ model: 'claude-x', provider: 'anthropic', inputTokens: 7, outputTokens: 3 }),
+        m({ model: 'embed', provider: 'openai', inputTokens: 1000 }),
+        m({ model: 'gem', provider: 'gcp.gemini', inputTokens: 5, outputTokens: 5 }),
+        m({ model: 'gpt-4o-2024-08-06', provider: 'openai', calls: 2, inputTokens: 101, outputTokens: 12 }),
+        m({ inputTokens: 9, outputTokens: 9 }),
+      ]);
+      // The conversation numbers of today do not move: the embedding is no call and adds no token there.
+      const [c] = (await list('u1', U1_SPANS, U1, { search: 'm' })).conversations.filter((x) => x.id === 'm');
+      expect(c).toMatchObject({ calls: 5, inputTokens: 122, outputTokens: 29 });
+    });
+
+    it('SC17 cached tokens leave the input of their call, which never goes below zero', async () => {
+      const rows = await usage('u1', U1_SPANS, { projectId: U1, conversationIds: ['cache'] });
+      // c1: 100-60-10=30; c2: max(0, 5-80-4)=0; c3: 50-3=47; c4: 30-2=28.
+      expect(rows).toEqual([
+        row({ conversationId: 'cache', projectId: U1, model: 'k', provider: 'p', calls: 4, inputTokens: 105, outputTokens: 4, cacheReadTokens: 140, cacheWriteTokens: 19 }),
+      ]);
+    });
+
+    it('SC18 tokens with no price of their own and calls with no token counts are marked', async () => {
+      const flags = await usage('u1', U1_SPANS, { projectId: U1, conversationIds: ['flag-reasoning', 'flag-audio-in', 'flag-audio-out', 'flag-zero'] });
+      expect(flags.map((r) => [r.conversationId, r.hasUnpricedTokens])).toEqual([
+        ['flag-audio-in', true], ['flag-audio-out', true], ['flag-reasoning', true], ['flag-zero', false],
+      ]);
+      const [r] = await usage('u1', U1_SPANS, { projectId: U1, conversationIds: ['nousage'] });
+      // n1, n3 (no input), n2 (a chat with no output), n4 and n6 lack counts; the embedding n5 needs no output.
+      expect(r).toMatchObject({ calls: 7, callsWithoutUsage: 5, inputTokens: 12, outputTokens: 8, hasUnpricedTokens: false });
+    });
+
+    it('SC19 the context band counts the thresholds the input of the call exceeds', async () => {
+      const bands = async (contextThresholds: number[]) =>
+        (await usage('u2', U2_SPANS, { projectId: U2, conversationIds: ['bands'], contextThresholds }))
+          .map((r) => [r.contextBand, r.calls, r.inputTokens, r.cacheReadTokens]);
+      // The band is decided on the whole input of one call, cached tokens included.
+      expect(await bands([200, 100, 100])).toEqual([[0, 3, 19, 180], [1, 2, 121, 180], [2, 2, 5021, 180]]);
+      expect(await bands([])).toEqual([[0, 7, 5161, 540]]);
+      expect(await bands([0])).toEqual([[0, 1, 0, 0], [1, 6, 5161, 540]]);
+      expect(await bands([1_000_000])).toEqual([[0, 7, 5161, 540]]);
+    });
+
+    it('SC20 by UTC day, by trace and by project; only the conversations, projects, services and range asked', async () => {
+      const base = { projectId: [U3, U4], conversationIds: ['days'], ...U_DAYS };
+      const d = (over: Partial<SpanTokenUsage>) => row({ conversationId: 'days', projectId: U3, model: 'd', provider: 'p', inputTokens: 1, outputTokens: 1, ...over });
+      const all = [...U3_SPANS];
+      expect(await usage('u3', all, base)).toEqual([
+        d({ day: '2026-01-09' }),
+        d({ day: '2026-01-10', calls: 2, inputTokens: 2, outputTokens: 2 }),
+        d({ projectId: U4, day: '2026-01-10' }),
+      ]);
+      expect(await usage('u3', all, { ...base, groupByTrace: true })).toEqual([
+        d({ traceId: 'u-d1', day: '2026-01-09' }),
+        d({ traceId: 'u-d1', day: '2026-01-10' }),
+        d({ traceId: 'u-d2', day: '2026-01-10' }),
+        d({ projectId: U4, traceId: 'u-d1', day: '2026-01-10' }),
+      ]);
+      expect((await usage('u3', all, { ...base, service: 'worker' })).map((r) => [r.day, r.calls])).toEqual([['2026-01-10', 1]]);
+      expect((await usage('u3', all, { ...base, service: [] })).reduce((n, r) => n + r.calls, 0)).toBe(4);
+      expect((await usage('u3', all, { ...base, conversationIds: ['days', 'other', 'days'] })).map((r) => r.conversationId)).toEqual(['days', 'days', 'days', 'other']);
+      const edge = { from: new Date(DAY(10, 0)), to: new Date(DAY(10, 12)) };
+      expect((await usage('u3', all, { ...base, projectId: U3, ...edge })).map((r) => [r.day, r.calls])).toEqual([['2026-01-10', 2]]);
+      expect(await usage('u3', all, { ...base, conversationIds: [] })).toEqual([]);
+      expect(await usage('u3', all, { ...base, conversationIds: ['nobody', "it's", 'q"uote'] })).toEqual([]);
+      expect(await usage('u3', all, { ...base, projectId: project(99) })).toEqual([]);
+    });
+
+    it('SC21 a page of conversations in one read', async () => {
+      const ids100 = Array.from({ length: 100 }, (_, i) => `page-${i}`);
+      const rows = await usage('u8', U8_SPANS, { projectId: U8, conversationIds: ids100 });
+      expect(rows).toHaveLength(300);
+      expect(rows.reduce((n, r) => n + r.calls, 0)).toBe(3000);
+      expect(rows.reduce((n, r) => n + r.inputTokens, 0)).toBe(6000);
+    });
+
+    it('SC22 token usage refuses invalid parameters', async () => {
+      await seed('u3', U3_SPANS);
+      const base = { projectId: U3, ...U_DAYS, conversationIds: ['days'], groupByTrace: false, contextThresholds: [] };
+      const read = (over: Partial<SpanTokenUsageParams>) => ctx.subject().getSpanTokenUsage({ ...base, ...over });
+      await expect(read({ projectId: '' })).rejects.toThrow(RangeError);
+      await expect(read({ projectId: [] })).rejects.toThrow(RangeError);
+      await expect(read({ from: new Date(DAY(11, 0)), to: new Date(DAY(10, 0)) })).rejects.toThrow(RangeError);
+      await expect(read({ to: new Date(DAY(9, 0) + 32 * 86_400_000) })).rejects.toThrow(RangeError);
+      await expect(read({ conversationIds: [''] })).rejects.toThrow(RangeError);
+      await expect(read({ conversationIds: ['x'.repeat(501)] })).rejects.toThrow(RangeError);
+      await expect(read({ conversationIds: Array.from({ length: 101 }, (_, i) => `i${i}`) })).rejects.toThrow(RangeError);
+      await expect(read({ contextThresholds: [-1] })).rejects.toThrow(RangeError);
+      await expect(read({ contextThresholds: [1.5] })).rejects.toThrow(RangeError);
+      await expect(read({ contextThresholds: [Number.NaN] })).rejects.toThrow(RangeError);
+      await expect(read({ contextThresholds: Array.from({ length: 257 }, (_, i) => i) })).rejects.toThrow(RangeError);
+    });
+
+    it('SC23 the models seen, inside conversations or not', async () => {
+      await seed('u6', U6_SPANS);
+      const models = async (projectId: string | string[]) =>
+        [...(await ctx.subject().getSpanModels({ projectId, ...RANGE }))].sort((a, b) => (`${a.model}|${a.provider}` < `${b.model}|${b.provider}` ? -1 : 1));
+      expect(await models(U6)).toEqual([
+        { provider: 'openai', model: 'a', calls: 2 },
+        { provider: 'sys', model: 'res', calls: 1 },
+      ]);
+      expect((await models([U6, U7])).map((m) => m.model)).toEqual(['a', 'hidden', 'res']);
+      expect(await models(project(99))).toEqual([]);
+      const span8 = { projectId: U6, from: new Date(T(10, 0)), to: new Date(T(10, 0) + 8 * 86_400_000) };
+      await expect(ctx.subject().getSpanModels(span8)).rejects.toThrow(RangeError);
     });
   });
 }

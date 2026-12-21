@@ -32,6 +32,10 @@ import type {
   SpanConversationsParams,
   SpanConversationsResult,
   SpanConversationTurnsParams,
+  SpanModel,
+  SpanModelsParams,
+  SpanTokenUsage,
+  SpanTokenUsageParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -324,6 +328,16 @@ export abstract class StorageEngine {
   /** Conversations of the spans sharing a `gen_ai.conversation.id` (1.9 conversations) */
   async getSpanConversations(_params: SpanConversationsParams): Promise<SpanConversationsResult> {
     throw new NotImplementedError('getSpanConversations', this.constructor.name);
+  }
+
+  /** Tokens of the billed calls of the named conversations, grouped as they are priced. */
+  async getSpanTokenUsage(_params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
+    throw new NotImplementedError('getSpanTokenUsage', this.constructor.name);
+  }
+
+  /** The models called in the range. */
+  async getSpanModels(_params: SpanModelsParams): Promise<SpanModel[]> {
+    throw new NotImplementedError('getSpanModels', this.constructor.name);
   }
 
   /** The turns of one conversation (1.9 conversations) */

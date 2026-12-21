@@ -85,6 +85,8 @@ export type ConformanceSubject = Pick<
   | 'aggregateSpans'
   | 'getSpanConversations'
   | 'getSpanConversationTurns'
+  | 'getSpanTokenUsage'
+  | 'getSpanModels'
   | 'getSpanHeatmap'
   | 'getSpanDurationRank'
   | 'getSpanAttributeKeys'

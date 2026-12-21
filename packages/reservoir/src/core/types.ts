@@ -592,6 +592,62 @@ export interface SpanConversationsResult {
   total: number;
 }
 
+/**
+ * Parameters of getSpanTokenUsage: the billed spans (SPAN_TOKEN_USAGE_OPERATIONS)
+ * of the named conversations, over the projects, range and services of the
+ * conversation reads.
+ */
+export interface SpanTokenUsageParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  service?: string | string[];
+  /** At most SPAN_CONVERSATIONS_MAX_LIMIT ids, each matched exactly; none reads nothing. */
+  conversationIds: string[];
+  /** One row per trace too. */
+  groupByTrace: boolean;
+  /** Input sizes above which a call is priced differently: non-negative integers, in any order. */
+  contextThresholds: number[];
+}
+
+/** The tokens of the calls of one conversation that are priced alike. */
+export interface SpanTokenUsage {
+  conversationId: string;
+  projectId: string;
+  /** Null unless `groupByTrace`. */
+  traceId: string | null;
+  model: string | null;
+  provider: string | null;
+  /** UTC day of the span `time`, `YYYY-MM-DD`. */
+  day: string;
+  /** How many of the thresholds the input tokens of each call exceed; 0 is below the first. */
+  contextBand: number;
+  calls: number;
+  /** Input tokens at full price: the reported input less the cached read and write, call by call, never below 0. */
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** A call reported reasoning or audio tokens, whose own price is not applied. */
+  hasUnpricedTokens: boolean;
+  /** Calls with no usable input tokens, or (embeddings aside) no usable output tokens. */
+  callsWithoutUsage: number;
+}
+
+/** Parameters of getSpanModels: the range is at most SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS. */
+export interface SpanModelsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+}
+
+/** A model called in the range, with its provider when the spans name one. */
+export interface SpanModel {
+  provider: string | null;
+  model: string;
+  calls: number;
+}
+
 /** Parameters of getSpanConversationTurns: the turns of one conversation over one or more projects. */
 export interface SpanConversationTurnsParams {
   /** One project, or a list (deduplicated; a list of one is the single case). */
