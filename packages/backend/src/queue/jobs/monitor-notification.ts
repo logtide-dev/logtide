@@ -15,6 +15,8 @@ import { createQueue } from '../connection.js';
 import { generateMonitorEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '@logtide/shared';
+import type { ExpiryChange, ExpiryPhase } from '../../modules/monitoring/domain-expiry/phase.js';
+import { processDomainExpiryNotification } from './domain-expiry-notification.js';
 
 export interface MonitorNotificationJob {
   monitorId: string;
@@ -34,6 +36,15 @@ export interface MonitorNotificationJob {
   resolvedBy?: 'disabled' | 'deleted';
   /** Channels the monitor had when this was queued (a delete removes the links). */
   channelIds?: string[];
+  /** Set for a domain monitor: an expiry phase, not an up or down change. */
+  domainExpiry?: {
+    noticeId: string;
+    kind: ExpiryChange['kind'];
+    phase: ExpiryPhase;
+    previousPhase: ExpiryPhase;
+    expiresAt: string | null;
+    daysRemaining: number | null;
+  };
 }
 
 /**
@@ -121,6 +132,10 @@ async function sendMonitorWebhook(target: DeliveryTargets['webhooks'][number], j
 
 export async function processMonitorNotification(job: IJob<MonitorNotificationJob>): Promise<void> {
   const data = job.data;
+  if (data.domainExpiry) {
+    await processDomainExpiryNotification({ ...data, domainExpiry: data.domainExpiry });
+    return;
+  }
   const isDown = data.status === 'down';
   console.log(`[MonitorNotification] Processing ${data.status} notification for monitor ${data.monitorName}`);
 
