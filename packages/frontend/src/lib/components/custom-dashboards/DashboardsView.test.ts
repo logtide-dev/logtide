@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/svelte';
 import { chooseSelectOption } from '$lib/test-utils/select-field';
 
 const { api } = vi.hoisted(() => ({
@@ -51,6 +51,7 @@ const home = {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   api.list.mockReset().mockResolvedValue([home]);
   api.getDefault.mockReset().mockResolvedValue(home);
   api.getById.mockReset().mockResolvedValue(home);
@@ -196,5 +197,74 @@ describe('DashboardsView unsaved edits', () => {
     (await screen.findByRole('button', { name: 'Cancel' })).click();
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+});
+
+describe('DashboardsView refresh', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const withPanel = {
+    ...home,
+    panels: [
+      {
+        id: 'p1',
+        layout: { x: 0, y: 0, w: 6, h: 4 },
+        config: {
+          type: 'metrics',
+          title: 'CPU',
+          source: 'metrics',
+          timeRange: '24h',
+          query: { projectIds: null, queries: [], formulas: [], interval: 'auto', compareTo: 'none', display: 'lines' },
+        },
+      },
+    ],
+  };
+  const open = async () => {
+    api.list.mockResolvedValue([withPanel]);
+    api.getDefault.mockResolvedValue(withPanel);
+    api.getById.mockResolvedValue(withPanel);
+    render(DashboardsView, { props: { url: new URL('http://localhost/dashboard'), navigate: vi.fn() } });
+    const button = await screen.findByRole('button', { name: 'Refresh' });
+    await waitFor(() => expect(api.fetchPanelData).toHaveBeenCalled());
+    return button;
+  };
+
+  it('the button reloads the panels, and auto-refresh is off by default', async () => {
+    const button = await open();
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    const before = api.fetchPanelData.mock.calls.length;
+    await fireEvent.click(button);
+    await waitFor(() => expect(api.fetchPanelData.mock.calls.length).toBe(before + 1));
+  });
+
+  it('keeps the interval chosen with the old Select once, then follows the new key', async () => {
+    localStorage.setItem('logtide_dashboard_autorefresh', '300000');
+    await open();
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('5m');
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '30s' }));
+    expect(localStorage.getItem('logtide:auto-refresh:dashboards')).toBe('30000');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
+  });
+
+  it('refreshes on its interval and pauses while editing', async () => {
+    localStorage.setItem('logtide:auto-refresh:dashboards', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await open();
+      const { customDashboardsStore } = await import('$lib/stores/custom-dashboards');
+      const base = api.fetchPanelData.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(api.fetchPanelData.mock.calls.length).toBe(base + 1));
+      customDashboardsStore.enterEditMode();
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api.fetchPanelData.mock.calls.length).toBe(base + 1);
+      customDashboardsStore.cancelEdit();
+      await screen.findByRole('button', { name: 'Refresh' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(api.fetchPanelData.mock.calls.length).toBe(base + 2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
