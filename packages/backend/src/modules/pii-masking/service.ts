@@ -428,7 +428,8 @@ export class PiiMaskingService {
    * Mask a batch of logs in place.
    * Returns the indices of records whose masking FAILED. Callers must treat
    * those records as unmasked and must not persist them (fail-closed).
-   * If rule compilation itself fails, every index is returned.
+   * Throws when the rules cannot be read: nothing is masked then, and the
+   * batch can be sent again once they can.
    *
    * Pass the rule set when something else is masked with it later (the fields
    * a pipeline extracted), so that a rule changed in between cannot make the
@@ -440,13 +441,7 @@ export class PiiMaskingService {
     projectId: string,
     rules?: CompiledRuleSet
   ): Promise<number[]> {
-    let ruleSet: CompiledRuleSet;
-    try {
-      ruleSet = rules ?? (await this.getCompiledRules(organizationId, projectId));
-    } catch (err) {
-      console.error('[PII] Failed to compile masking rules, failing batch closed:', err);
-      return logs.map((_, i) => i);
-    }
+    const ruleSet = rules ?? (await this.getCompiledRules(organizationId, projectId));
 
     // Fast path: no enabled rules
     if (ruleSet.contentRules.length === 0 && ruleSet.fieldRules.length === 0) {
@@ -476,20 +471,14 @@ export class PiiMaskingService {
    * Mask a batch of spans in place (attributes, resource attributes, and the
    * attributes on each event/link). Mirrors maskLogBatch: returns the indices
    * of spans whose masking FAILED so the caller can drop them (fail-closed).
-   * If rule compilation fails, every index is returned.
+   * Throws when the rules cannot be read.
    */
   async maskSpanBatch(
     spans: SpanMaskInput[],
     organizationId: string,
     projectId: string
   ): Promise<number[]> {
-    let ruleSet: CompiledRuleSet;
-    try {
-      ruleSet = await this.getCompiledRules(organizationId, projectId);
-    } catch (err) {
-      console.error('[PII] Failed to compile masking rules, failing span batch closed:', err);
-      return spans.map((_, i) => i);
-    }
+    const ruleSet = await this.getCompiledRules(organizationId, projectId);
 
     // Fast path: no enabled rules
     if (ruleSet.contentRules.length === 0 && ruleSet.fieldRules.length === 0) {

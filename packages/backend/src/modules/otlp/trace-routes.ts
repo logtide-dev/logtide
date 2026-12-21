@@ -42,7 +42,9 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
 export function buildPartialSuccess(
   invalidIds: number,
   maskingDropped: number,
-  storageRejected = 0
+  storageRejected = 0,
+  /** How many of storageRejected are for an id that is taken. */
+  idTaken = 0
 ): { partialSuccess: { rejectedSpans: number; errorMessage?: string } } {
   const rejectedSpans = invalidIds + maskingDropped + storageRejected;
   if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
@@ -50,7 +52,8 @@ export function buildPartialSuccess(
   const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
   if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
   if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
-  if (storageRejected > 0) parts.push(`${spans(storageRejected)} not stored`);
+  if (idTaken > 0) parts.push(`${spans(idTaken)} with the id and start time of a span of another project`);
+  if (storageRejected > idTaken) parts.push(`${spans(storageRejected - idTaken)} not stored`);
   return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
 }
 
@@ -259,7 +262,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
           throw asIngestError(err);
         });
 
-        return buildPartialSuccess(skipped, outcome.maskingDropped, outcome.storageRejected);
+        return buildPartialSuccess(skipped, outcome.maskingDropped, outcome.storageRejected, outcome.idTaken);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 

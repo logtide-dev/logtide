@@ -6,6 +6,7 @@
  * @see https://opentelemetry.io/docs/specs/otel/logs/data-model/
  */
 
+import { MAX_JSON_DEPTH } from '@logtide/reservoir';
 import { mapSeverityToLevel, type LogTideLevel } from './severity-mapper.js';
 
 // ============================================================================
@@ -329,8 +330,8 @@ export function normalizeTraceId(traceId?: string): string | undefined {
  * Extract message from OTLP body.
  * Body can be string, structured data, or missing.
  */
-export function extractMessage(body?: OtlpAnyValue): string {
-  if (!body) {
+export function extractMessage(body?: OtlpAnyValue, depth = 0): string {
+  if (!body || depth > MAX_JSON_DEPTH) {
     return '';
   }
 
@@ -356,7 +357,7 @@ export function extractMessage(body?: OtlpAnyValue): string {
 
   // Array value - stringify
   if (body.arrayValue?.values) {
-    return JSON.stringify(body.arrayValue.values.map(extractMessage));
+    return JSON.stringify(body.arrayValue.values.map((item) => extractMessage(item, depth + 1)));
   }
 
   // KVList value - stringify as object
@@ -389,7 +390,7 @@ export function extractStructuredBody(
   if (!body) return undefined;
 
   if (body.arrayValue?.values) {
-    return body.arrayValue.values.map(anyValueToJs) as unknown[];
+    return body.arrayValue.values.map((item) => anyValueToJs(item));
   }
 
   if (body.kvlistValue?.values) {
@@ -448,10 +449,12 @@ function withCamelCaseKeys(value: OtlpAnyValue): OtlpAnyValue {
 }
 
 /**
- * Convert OTLP AnyValue to JavaScript value.
+ * Convert OTLP AnyValue to JavaScript value. What is nested over the limit of
+ * the storage is cut just past it: enough for the record to be refused for it,
+ * alone, and not so deep that this overflows the stack for the whole request.
  */
-export function anyValueToJs(input?: OtlpAnyValue): unknown {
-  if (!input) return null;
+export function anyValueToJs(input?: OtlpAnyValue, depth = 0): unknown {
+  if (!input || depth > MAX_JSON_DEPTH) return null;
   const value = withCamelCaseKeys(input);
 
   if (value.stringValue !== undefined) return sanitizeForPostgres(value.stringValue);
@@ -470,13 +473,13 @@ export function anyValueToJs(input?: OtlpAnyValue): unknown {
   if (value.bytesValue !== undefined) return value.bytesValue;
 
   if (value.arrayValue?.values) {
-    return value.arrayValue.values.map(anyValueToJs);
+    return value.arrayValue.values.map((item) => anyValueToJs(item, depth + 1));
   }
 
   if (value.kvlistValue?.values) {
     const obj: Record<string, unknown> = {};
     for (const kv of value.kvlistValue.values) {
-      obj[kv.key] = anyValueToJs(kv.value);
+      obj[kv.key] = anyValueToJs(kv.value, depth + 1);
     }
     return obj;
   }

@@ -39,9 +39,44 @@ export function asIngestError(err: unknown): Error {
 }
 
 export interface WriteScope {
-  signal: 'logs' | 'spans' | 'metrics';
+  /** traces: the summaries of spans that are stored. */
+  signal: 'logs' | 'spans' | 'metrics' | 'traces';
   organizationId: string | undefined;
   projectId: string;
+}
+
+/**
+ * Why records are not stored. unavailable: the sender was asked for them
+ * again. refused: no storage can hold them. id_taken: a span with the time and
+ * id of one of another project. partial: the storage took the others.
+ */
+export type NotStoredReason = 'unavailable' | 'refused' | 'id_taken' | 'partial';
+
+/** Counts records that are not stored (not billed, shown to the admins). */
+export function recordNotStored({ signal, organizationId, projectId }: WriteScope, quantity: number, reason: NotStoredReason): void {
+  if (quantity === 0) return;
+  console.error(`[Storage] ${quantity} ${signal} not stored (${reason}), project ${projectId}`);
+  if (!organizationId) return;
+  metering.record({
+    type: 'ingestion.storage_failed',
+    quantity,
+    organizationId,
+    projectId,
+    metadata: { signal, reason },
+  });
+}
+
+/**
+ * Runs something that comes after a successful write. The records are stored
+ * and the sender has to hear so: an error here is only logged.
+ */
+export function afterWrite(what: string, work: () => void): void {
+  try {
+    work();
+  } catch (err) {
+    // Without the message, which can quote a record.
+    console.error(`[Ingestion] ${what} failed after the write:`, err instanceof Error ? err.name : typeof err);
+  }
 }
 
 /**
@@ -52,41 +87,31 @@ export interface WriteScope {
  */
 export async function writeToStorage<T extends IngestResult>(
   total: number,
-  { signal, organizationId, projectId }: WriteScope,
+  scope: WriteScope,
   write: () => Promise<T>
 ): Promise<T & { unstored: UnstoredRow[] }> {
-  const count = (quantity: number, reason: 'unavailable' | 'refused' | 'partial') => {
-    if (quantity === 0) return;
-    console.error(`[Storage] ${quantity} of ${total} ${signal} not stored (${reason}), project ${projectId}`);
-    if (!organizationId) return;
-    metering.record({
-      type: 'ingestion.storage_failed',
-      quantity,
-      organizationId,
-      projectId,
-      metadata: { signal, reason },
-    });
-  };
 
   let result: T;
   try {
     result = await write();
   } catch (err) {
     logCause((err as { code?: unknown } | null)?.code, err instanceof Error ? err.message : String(err));
-    count(total, 'unavailable');
+    recordNotStored(scope, total, 'unavailable');
     throw new StorageUnavailableError();
   }
   if (isWriteFailed(result)) {
     const { code, error } = result.errors?.[0] ?? {};
     logCause(code, error);
-    count(total, 'unavailable');
+    recordNotStored(scope, total, 'unavailable');
     throw new StorageUnavailableError();
   }
 
   const unstored = result.unstored ?? [];
-  const refused = unstored.filter((row) => row.refused).length;
-  count(refused, 'refused');
-  count(unstored.length - refused, 'partial');
+  const taken = unstored.filter((row) => row.reason === 'id_taken').length;
+  const refused = unstored.filter((row) => row.refused).length - taken;
+  recordNotStored(scope, refused, 'refused');
+  recordNotStored(scope, taken, 'id_taken');
+  recordNotStored(scope, unstored.length - refused - taken, 'partial');
   return { ...result, unstored };
 }
 

@@ -13,7 +13,7 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpRequest, detectContentType, decompressGzip, isGzipCompressed } from './parser.js';
 import { transformOtlpToLogTide } from './transformer.js';
-import { ingestionService } from '../ingestion/service.js';
+import { ingestionService, type IngestResult } from '../ingestion/service.js';
 import { config } from '../../config/index.js';
 import { db } from '../../database/index.js';
 import { context } from '@logtide/shared/context';
@@ -241,7 +241,7 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
           span_id: log.span_id,
         }));
 
-        let ingestResult = { received: 0, rejected: [] as Array<{ index: number; reason: string }> };
+        let ingestResult: IngestResult = { received: 0, rejected: [] };
         await context.runAsSystem('otlp:log-ingest', async () => {
           await context.with({ organizationId: project.organization_id }, async () => {
             ingestResult = await ingestionService.ingestLogs(logInputs, projectId);

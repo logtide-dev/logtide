@@ -1,13 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
-import type { LogLevel as ReservoirLogLevel } from '@logtide/reservoir';
+import type { LogLevel as ReservoirLogLevel, StoredLogRecord } from '@logtide/reservoir';
 import type { LogInput } from '@logtide/shared';
 import { createQueue } from '../../queue/connection.js';
 import type { LogEntry } from '../sigma/detection-engine.js';
 import { CacheManager } from '../../utils/cache.js';
 import { notificationPublisher } from '../streaming/index.js';
 import { correlationService, type IdentifierMatch } from '../correlation/service.js';
-import { piiMaskingService, type CompiledRuleSet } from '../pii-masking/service.js';
+import { piiMaskingService } from '../pii-masking/service.js';
 import { projectsService } from '../projects/service.js';
 import { extractHostname } from './routes.js';
 import { recordLogIngestion, metering } from '../metering/index.js';
@@ -18,18 +19,20 @@ import type { BeforeIngestContext } from '../../hooks/index.js';
 import { hub } from '@logtide/core';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { createSkewTracker } from './skew.js';
-import { asIngestError, writeToStorage } from './storage-write.js';
+import { afterWrite, asIngestError, recordNotStored, writeToStorage } from './storage-write.js';
+import { storable, storableBatch } from './storable.js';
 import { runPipeline, maskPipelineFields } from '../log-pipeline/ingest-stage.js';
 import type { ExtractedFields } from '../log-pipeline/types.js';
 
 export interface IngestRejection {
-  /** Index of the record in the submitted batch. */
-  index: number;
+  /** Index of the record in the submitted batch, null for one that a hook made. */
+  index: number | null;
   /**
    * storage_refused: the database cannot hold the log, whatever its state.
    * storage_failed: it stored the others but not this one.
+   * nested_too_deep: over 100 levels of metadata, which not every storage takes.
    */
-  reason: 'pii_masking_failed' | 'storage_refused' | 'storage_failed';
+  reason: 'pii_masking_failed' | 'storage_refused' | 'storage_failed' | 'nested_too_deep';
 }
 
 export interface IngestResult {
@@ -49,30 +52,16 @@ interface IngestEntry {
   identifiers: IdentifierMatch[];
 }
 
+type IngestRecord = BeforeIngestContext['records'][number];
+
+export interface IngestOptions {
+  /** Ids to store the logs with, one per log, for a caller that can meet the same logs again. */
+  ids?: string[];
+}
+
 /** Extracted fields win over the ones of the log. The log itself is not modified. */
 function withFields(log: LogInput, fields: ExtractedFields | null): LogInput {
   return fields ? { ...log, metadata: { ...log.metadata, ...fields } } : log;
-}
-
-/**
- * Remove null characters (\u0000) that PostgreSQL doesn't support in text fields.
- */
-function sanitizeForPostgres<T>(value: T): T {
-  if (value === null || value === undefined) return value;
-  if (typeof value === 'string') {
-    return value.replace(/\u0000/g, '') as T;
-  }
-  if (Array.isArray(value)) {
-    return value.map(sanitizeForPostgres) as T;
-  }
-  if (typeof value === 'object') {
-    const result: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      result[k] = sanitizeForPostgres(v);
-    }
-    return result as T;
-  }
-  return value;
 }
 
 export class IngestionService {
@@ -81,16 +70,16 @@ export class IngestionService {
    * when neither can be said it throws StorageUnavailableError and the whole
    * batch can be sent again. Any other error is a refusal with its own status.
    */
-  async ingestLogs(logs: LogInput[], projectId: string): Promise<IngestResult> {
+  async ingestLogs(logs: LogInput[], projectId: string, options: IngestOptions = {}): Promise<IngestResult> {
     try {
-      return await this.ingestBatch(logs, projectId);
+      return await this.ingestBatch(logs, projectId, options);
     } catch (err) {
       throw asIngestError(err);
     }
   }
 
-  private async ingestBatch(logs: LogInput[], projectId: string): Promise<IngestResult> {
-    if (logs.length === 0) {
+  private async ingestBatch(received: LogInput[], projectId: string, { ids }: IngestOptions): Promise<IngestResult> {
+    if (received.length === 0) {
       return { received: 0, rejected: [] };
     }
 
@@ -121,13 +110,19 @@ export class IngestionService {
     }
 
     const rejected: IngestRejection[] = [];
+    const scope = { signal: 'logs' as const, organizationId, projectId };
+    // Before the pipeline and masking, which walk the metadata.
+    const { records: logs, positions, tooDeep } = storableBatch(received);
+    rejected.push(...tooDeep.map((index) => ({ index, reason: 'nested_too_deep' as const })));
+    recordNotStored(scope, tooDeep.length, 'refused');
+
     let entries: IngestEntry[];
     if (organizationId) {
-      entries = await this.prepareLogs(logs, organizationId, projectId, rejected);
+      entries = await this.prepareLogs(logs, positions, organizationId, projectId, rejected);
     } else {
       entries = await Promise.all(
-        logs.map(async (log, index) => ({
-          index,
+        logs.map(async (log, i) => ({
+          index: positions[i],
           received: log,
           complete: log,
           extracted: null,
@@ -144,12 +139,12 @@ export class IngestionService {
     }
 
     // Convert logs to reservoir LogRecord format
-    // Note: reservoir handles null byte sanitization internally
     // Clock skew (#279): observed inside the existing map so a large batch costs
     // one extra subtraction per record and one Date.now() per batch.
     const skewTracker = createSkewTracker(Date.now());
-    let records: BeforeIngestContext['records'] = entries.map(({ received, extracted }) => {
+    let records: IngestRecord[] = entries.map(({ index, received, extracted }) => {
       const record = this.toRecord(received, extracted, projectId);
+      if (ids && index !== null) record.id = ids[index];
       skewTracker.observe(record.time);
       return record;
     });
@@ -173,64 +168,69 @@ export class IngestionService {
     // hasHandlers guard keeps the OSS no-hooks path at zero overhead
     // (no byteSize computation, no ctx allocation).
     if (hooks.hasHandlers('beforeIngest')) {
-      const originalRecords = records.slice();
+      const byteSize = Buffer.byteLength(
+        JSON.stringify(
+          entries.some((e) => e.extracted)
+            ? // What was received: the fields of a pipeline must not use up a limit.
+              entries.map((e) => this.toRecord(e.received, null, projectId))
+            : records
+        )
+      );
+      // A hook works on its own copy, and the id tells which log a record is
+      // about also when the hook replaces it with a copy.
+      for (const record of records) {
+        record.id ??= randomUUID();
+        record.metadata = structuredClone(record.metadata);
+      }
+      const original = records.slice();
       const hookCtx: BeforeIngestContext = {
         organizationId: organizationId ?? null,
         projectId,
         eventCount: records.length,
-        // What was received: the fields of a pipeline must not use up a limit.
-        byteSize: Buffer.byteLength(
-          JSON.stringify(
-            entries.some((e) => e.extracted)
-              ? entries.map((e) => this.toRecord(e.received, null, projectId))
-              : records
-          )
-        ),
+        byteSize,
         records,
       };
       await hooks.run('beforeIngest', hookCtx);
-      records = hookCtx.records;
 
       // Tenancy guard: a hook must never move records across projects.
       // Fail closed rather than silently writing into another tenant.
-      if (records.some((r) => r.projectId !== projectId)) {
+      if (hookCtx.records.some((r) => r.projectId !== projectId)) {
         throw new HookExecutionError(
           'beforeIngest',
           new Error('beforeIngest hook changed record projectId')
         );
       }
 
+      const paired = this.pairWithLogs(hookCtx.records, original, entries);
+      records = [];
+      entries = [];
+      for (const { record, entry } of paired) {
+        const usable = storable(record);
+        if (usable === null) {
+          rejected.push({ index: entry.index, reason: 'nested_too_deep' });
+          continue;
+        }
+        records.push(usable);
+        entries.push(entry);
+      }
+      recordNotStored(scope, paired.length - records.length, 'refused');
+
       if (records.length === 0) {
         this.runAfterIngest(organizationId, projectId, 0, rejected);
         return { received: 0, rejected };
-      }
-
-      // Realign the entries with the (possibly filtered/reordered/replaced)
-      // records, so downstream consumers that pair logs[i] with
-      // insertedLogs[i] (sigma, exception parsing, metering, correlation)
-      // never see phantom entries.
-      const changed =
-        records.length !== originalRecords.length ||
-        records.some((r, i) => originalRecords[i] !== r);
-      if (changed) {
-        const entryOf = new Map(originalRecords.map((r, i) => [r, entries[i]]));
-        const extractedKeys = new Set(entries.flatMap((e) => Object.keys(e.extracted ?? {})));
-        entries = records.map((r) => entryOf.get(r) ?? this.hookEntry(r, extractedKeys));
       }
     }
 
     // Insert via reservoir (raw parametrized SQL with RETURNING *)
     const ingestResult = await writeToStorage(
       records.length,
-      { signal: 'logs', organizationId, projectId },
+      scope,
       () => reservoir.ingestReturning(records)
     );
     if (ingestResult.unstored.length > 0) {
       const missing = new Map(ingestResult.unstored.map((row) => [row.index, row]));
       for (const [i, { refused }] of missing) {
-        const { index } = entries[i];
-        // A record made by a hook is not one the sender can recognize.
-        if (index !== null) rejected.push({ index, reason: refused ? 'storage_refused' : 'storage_failed' });
+        rejected.push({ index: entries[i].index, reason: refused ? 'storage_refused' : 'storage_failed' });
       }
       // The rows returned are the stored ones: keep the entries paired with them.
       entries = entries.filter((_, i) => !missing.has(i));
@@ -239,7 +239,37 @@ export class IngestionService {
         return { received: 0, rejected };
       }
     }
-    const insertedLogs = ingestResult.rows.map((row: { id: string; time: Date; projectId: string; service: string; level: string; message: string; metadata?: Record<string, unknown>; traceId?: string; spanId?: string; sessionId?: string }) => ({
+    afterWrite('Processing of the stored logs', () =>
+      this.processStored(entries, ingestResult.rows, organizationId, projectId)
+    );
+    afterWrite('The afterIngest hook', () =>
+      this.runAfterIngest(organizationId, projectId, ingestResult.rows.length, rejected)
+    );
+
+    return { received: ingestResult.rows.length, rejected };
+  }
+
+  /** What follows from logs that are stored, `rows` paired with `entries`. Nothing of it can change the answer. */
+  private processStored(
+    entries: IngestEntry[],
+    rows: StoredLogRecord[],
+    organizationId: string | undefined,
+    projectId: string
+  ): void {
+    // Record resource usage (#212). Fire-and-forget, never blocks ingestion.
+    if (organizationId) {
+      afterWrite('Metering', () =>
+        recordLogIngestion({
+          // Without the fields of the pipeline, which are not billed.
+          logs: entries.map((e) => e.received),
+          eventCount: rows.length,
+          organizationId,
+          projectId,
+        })
+      );
+    }
+
+    const insertedLogs = rows.map((row) => ({
       id: row.id,
       time: row.time,
       project_id: row.projectId,
@@ -289,30 +319,17 @@ export class IngestionService {
     notificationPublisher.publishLogIngestion(projectId, logIds).catch((err) => {
       console.error('[Ingestion] Failed to publish notification:', err);
     });
-
-    // Record resource usage (#212). Fire-and-forget, never blocks ingestion.
-    if (organizationId) {
-      recordLogIngestion({
-        // Without the fields of the pipeline, which are not billed.
-        logs: entries.map((e) => e.received),
-        eventCount: insertedLogs.length,
-        organizationId,
-        projectId,
-      });
-    }
-
-    this.runAfterIngest(organizationId, projectId, insertedLogs.length, rejected);
-
-    return { received: insertedLogs.length, rejected };
   }
 
   /**
    * Everything between the received logs and the record to store: pipeline on
    * the logs in clear, masking, masking of the extracted fields, identifiers.
    * Masks `logs` in place; the ones that cannot be masked go to `rejected`.
+   * `positions` are those of the logs in the submitted batch.
    */
   private async prepareLogs(
     logs: LogInput[],
+    positions: number[],
     organizationId: string,
     projectId: string,
     rejected: IngestRejection[]
@@ -320,30 +337,22 @@ export class IngestionService {
     const scope = { organizationId, projectId };
 
     // One set for the logs, their extracted fields and their identifiers.
-    // Fail-closed (WS1): without the rules nothing can be stored.
-    let ruleSet: CompiledRuleSet | null = null;
-    try {
-      ruleSet = await piiMaskingService.getRuleSet(organizationId, projectId);
-    } catch (err) {
-      console.error('[PII] Failed to compile masking rules, failing batch closed:', err);
-    }
+    // Fail-closed (WS1): without the rules nothing is stored. That they cannot
+    // be read is not the fault of the logs, so the sender is asked for them again.
+    const ruleSet = await piiMaskingService.getRuleSet(organizationId, projectId);
 
-    const run = ruleSet ? await runPipeline(logs, scope) : null;
+    const run = await runPipeline(logs, scope);
 
     // Masking works in place: what comes after it needs the clear text too.
     // Without rules nothing changes, so there is nothing to copy.
-    const hasRules = ruleSet !== null && piiMaskingService.hasRules(ruleSet);
+    const hasRules = piiMaskingService.hasRules(ruleSet);
     const raw = hasRules ? logs.map((log) => ({ ...log, metadata: structuredClone(log.metadata) })) : logs;
 
     // PII masking: apply before DB insert so sensitive data never touches disk.
     // Fail-closed (WS1): records whose masking fails are rejected, never stored.
-    const failed = new Set(
-      ruleSet
-        ? await piiMaskingService.maskLogBatch(logs, organizationId, projectId, ruleSet)
-        : logs.keys()
-    );
+    const failed = new Set(await piiMaskingService.maskLogBatch(logs, organizationId, projectId, ruleSet));
     if (failed.size > 0) {
-      rejected.push(...[...failed].map((index) => ({ index, reason: 'pii_masking_failed' as const })));
+      rejected.push(...[...failed].map((i) => ({ index: positions[i], reason: 'pii_masking_failed' as const })));
       metering.record({
         type: 'ingestion.pii_rejected',
         quantity: failed.size,
@@ -358,7 +367,7 @@ export class IngestionService {
         });
       }
     }
-    if (!ruleSet || failed.size === logs.length) return [];
+    if (failed.size === logs.length) return [];
 
     const fields = run
       ? await maskPipelineFields(
@@ -371,16 +380,16 @@ export class IngestionService {
 
     const hashOf = async (value: string) => piiMaskingService.hashWith(ruleSet, value);
     const entries: IngestEntry[] = [];
-    for (let index = 0; index < logs.length; index++) {
-      if (failed.has(index)) continue;
-      const received = logs[index];
-      const extracted = fields[index] && Object.keys(fields[index]).length > 0 ? fields[index] : null;
+    for (let i = 0; i < logs.length; i++) {
+      if (failed.has(i)) continue;
+      const received = logs[i];
+      const extracted = fields[i] && Object.keys(fields[i]).length > 0 ? fields[i] : null;
       const complete = withFields(received, extracted);
       // Note: org_id and project_id are excluded from extraction to avoid storing useless data
       const identifiers = await this.extractIdentifiers(organizationId, projectId, () =>
         hasRules
           ? correlationService.extractStorableIdentifiers(
-              withFields(raw[index], run?.batch.logs[index].merged ?? null),
+              withFields(raw[i], run?.batch.logs[i].merged ?? null),
               complete,
               organizationId,
               projectId,
@@ -388,7 +397,7 @@ export class IngestionService {
             )
           : correlationService.extractIdentifiersAsync(complete, organizationId, projectId)
       );
-      entries.push({ index, received, complete, extracted, identifiers });
+      entries.push({ index: positions[i], received, complete, extracted, identifiers });
     }
     return entries;
   }
@@ -420,7 +429,7 @@ export class IngestionService {
     log: LogInput,
     extracted: ExtractedFields | null,
     projectId: string
-  ): BeforeIngestContext['records'][number] {
+  ): IngestRecord {
     // Extract hostname if not already set in metadata
     const hostname = log.metadata?.hostname || extractHostname(log);
 
@@ -435,35 +444,79 @@ export class IngestionService {
     return {
       time: typeof log.time === 'string' ? new Date(log.time) : log.time,
       projectId,
-      service: sanitizeForPostgres(log.service),
+      service: log.service,
       level: log.level as ReservoirLogLevel,
-      message: sanitizeForPostgres(log.message),
-      metadata: hasMetadata ? sanitizeForPostgres(metadata) : undefined,
-      traceId: sanitizeForPostgres(log.trace_id) || undefined,
-      spanId: sanitizeForPostgres((log as { span_id?: string }).span_id) || undefined,
-      sessionId: sanitizeForPostgres((log as { session_id?: string }).session_id) || undefined,
+      message: log.message,
+      metadata: hasMetadata ? metadata : undefined,
+      traceId: log.trace_id || undefined,
+      spanId: (log as { span_id?: string }).span_id || undefined,
+      sessionId: (log as { session_id?: string }).session_id || undefined,
     };
   }
 
   /**
-   * The entry of a record a hook made: a log view for downstream consumers.
-   * The hook may have copied one of ours, so the fields that the pipeline
-   * extracted in this batch are left out of what is billed.
+   * The entries of the records a hook left, which it may have filtered, put in
+   * another order, changed, or replaced with copies. A record that is about one
+   * of the logs is billed as that log and rejected at its position; what comes
+   * after the storage reads the record as the hook left it. Any other record is
+   * the hook's own.
    */
-  private hookEntry(r: BeforeIngestContext['records'][number], extractedKeys: Set<string>): IngestEntry {
-    const complete = {
+  private pairWithLogs(
+    records: IngestRecord[],
+    original: IngestRecord[],
+    entries: IngestEntry[]
+  ): Array<{ record: IngestRecord; entry: IngestEntry }> {
+    const byRecord = new Map(original.map((r, i) => [r, entries[i]]));
+    const byId = new Map(original.map((r, i) => [r.id, entries[i]]));
+    // The records themselves come first: a hook can add a copy next to one.
+    const free = new Set(entries);
+    for (const record of records) free.delete(byRecord.get(record)!);
+
+    // Fields only the pipeline made are not billed on the hook's own records either.
+    const sent = new Set(entries.flatMap((e) => Object.keys(e.received.metadata ?? {})));
+    const extracted = new Set(entries.flatMap((e) => Object.keys(e.extracted ?? {})).filter((key) => !sent.has(key)));
+
+    const usedIds = new Set<string>();
+    return records.map((record) => {
+      let entry = byRecord.get(record);
+      if (!entry) {
+        const copied = byId.get(record.id);
+        if (copied && free.delete(copied)) entry = copied;
+      }
+      // Two rows cannot have one id.
+      if (record.id !== undefined && usedIds.has(record.id)) record = { ...record, id: randomUUID() };
+      if (record.id !== undefined) usedIds.add(record.id);
+
+      const complete = this.toLog(record);
+      if (!entry) return { record, entry: this.hookEntry(complete, extracted) };
+      // A hook that takes a value out of a log takes it out of the identifiers too.
+      const text = entry.identifiers.length > 0 ? `${complete.message}\n${JSON.stringify(complete.metadata ?? {})}` : '';
+      const identifiers = entry.identifiers.filter(({ value }) => text.includes(value));
+      return { record, entry: { ...entry, complete, identifiers } };
+    });
+  }
+
+  /** The log view of a record, for the consumers after the storage. */
+  private toLog(r: IngestRecord): LogInput {
+    return {
       time: r.time,
       service: r.service,
       level: r.level,
       message: r.message,
       metadata: r.metadata,
       trace_id: r.traceId,
+      span_id: r.spanId,
+      session_id: r.sessionId,
     } as LogInput;
+  }
+
+  /** The entry of a record a hook made itself. */
+  private hookEntry(complete: LogInput, extracted: Set<string>): IngestEntry {
     const received =
-      r.metadata && extractedKeys.size > 0
+      complete.metadata && extracted.size > 0
         ? {
             ...complete,
-            metadata: Object.fromEntries(Object.entries(r.metadata).filter(([key]) => !extractedKeys.has(key))),
+            metadata: Object.fromEntries(Object.entries(complete.metadata).filter(([key]) => !extracted.has(key))),
           }
         : complete;
     return { index: null, received, complete, extracted: null, identifiers: [] };

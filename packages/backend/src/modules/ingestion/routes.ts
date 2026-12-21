@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { ingestRequestSchema, logSchema } from '@logtide/shared';
-import { ingestionService } from './service.js';
+import { ingestionService, type IngestRejection } from './service.js';
 import { config } from '../../config/index.js';
 import { requireFullAccess } from '../auth/guards.js';
 
@@ -215,6 +215,10 @@ const normalizeLogData = (logData: any) => {
   };
 };
 
+/** The rejections as the sender reads them, by position in what it sent. One without `index` is about a record a hook made. */
+const forSender = (rejected: IngestRejection[], positions?: number[]) =>
+  rejected.map(({ index, reason }) => (index === null ? { reason } : { index: positions?.[index] ?? index, reason }));
+
 const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
   // Add parser for Fluent Bit's NDJSON format (application/x-ndjson)
   fastify.addContentTypeParser('application/x-ndjson', { parseAs: 'string' }, (_req, body, done) => {
@@ -359,7 +363,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
 
       // Ingest all valid logs
       const result = await ingestionService.ingestLogs(validLogs, projectId);
-      const rejected = result.rejected.map((r) => ({ ...r, index: originalIndexes[r.index] }));
+      const rejected = forSender(result.rejected, originalIndexes);
 
       return {
         received: result.received,
@@ -491,10 +495,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
         const result = await ingestionService.ingestLogs(validLogs, projectId);
         // ingestLogs indexes rejections against validLogs; remap to the index in
         // the batch the client actually submitted.
-        const rejected = result.rejected.map((r) => ({
-          ...r,
-          index: validOriginalIndices[r.index] ?? r.index,
-        }));
+        const rejected = forSender(result.rejected, validOriginalIndices);
         return {
           received: result.received,
           ...(rejected.length > 0 && { rejected }),
@@ -519,7 +520,7 @@ const ingestionRoutes: FastifyPluginAsync = async (fastify) => {
 
       return {
         received: result.received,
-        ...(result.rejected.length > 0 && { rejected: result.rejected }),
+        ...(result.rejected.length > 0 && { rejected: forSender(result.rejected) }),
         timestamp: new Date().toISOString(),
       };
     },

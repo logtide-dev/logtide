@@ -208,14 +208,13 @@ describe('pipelines at ingestion', () => {
     });
   });
 
-  it('rejects the logs when the masking rules cannot be read', async () => {
+  it('asks for the logs again when the masking rules cannot be read, and stores nothing', async () => {
     await pipeline(STATUS);
-    vi.spyOn(piiMaskingService, 'getRuleSet').mockRejectedValue(new Error('db down'));
-    expect(await ingestionService.ingestLogs([log('status 200')], projectId)).toEqual({
-      received: 0,
-      rejected: [{ index: 0, reason: 'pii_masking_failed' }],
-    });
+    const rules = vi.spyOn(piiMaskingService, 'getRuleSet').mockRejectedValue(new Error('db down'));
+    await expect(ingestionService.ingestLogs([log('status 200')], projectId)).rejects.toMatchObject({ statusCode: 503 });
     expect((await stored()).size).toBe(0);
+    rules.mockRestore();
+    expect((await ingestionService.ingestLogs([log('status 200')], projectId)).received).toBe(1);
   });
 
   it('keeps fields and identifiers on their log when masking rejects one', async () => {
