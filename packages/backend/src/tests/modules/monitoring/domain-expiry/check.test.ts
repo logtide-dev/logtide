@@ -130,20 +130,20 @@ describe('domain expiry check', () => {
     const monitor = await createDomain();
     answer = found(inDays(9));
     await nextRun();
-    const readAt = ((await status(monitor.id)).detail as { readAt: string }).readAt;
     add.mockClear();
 
-    // The stored date is by now inside the critical window: still nothing without a fresh read.
+    // The stored date is by now inside the critical window, but the read is too old to act on.
+    const readAt = inDays(-5);
     await db
       .updateTable('domain_expiry_lookups')
-      .set({ expires_at: inDays(2) })
+      .set({ expires_at: inDays(2), read_at: readAt })
       .execute();
     answer = failed('unavailable');
     await nextRun();
 
     const row = await status(monitor.id);
     expect(row.status).toBe('unknown');
-    expect(row.detail).toMatchObject({ lookup: 'unavailable', readAt, daysRemaining: 2, phase: 'warning' });
+    expect(row.detail).toMatchObject({ lookup: 'unavailable', readAt: readAt.toISOString(), daysRemaining: 2, phase: 'warning' });
     expect(row.consecutive_failures).toBe(0);
     expect(add).not.toHaveBeenCalled();
     expect(await incidents()).toHaveLength(0);
