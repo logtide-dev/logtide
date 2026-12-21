@@ -17,6 +17,7 @@ import {
   BUILTIN_FIELD_RULES,
 } from './built-in-rules.js';
 import isSafeRegex from 'safe-regex2';
+import { redactionLabel } from './masked-text.js';
 import { maskFormTextFields, maskJsonTextFields } from './json-text-fields.js';
 
 // Span attribute keys that carry full request/response payloads. Their values
@@ -56,7 +57,8 @@ export interface CompiledFieldRule {
   redactLabel: string;
 }
 
-interface CompiledRuleSet {
+/** The rules of a project at one moment. Opaque outside this service. */
+export interface CompiledRuleSet {
   contentRules: CompiledContentRule[];
   fieldRules: CompiledFieldRule[];
   orgSalt: string | null;
@@ -427,15 +429,20 @@ export class PiiMaskingService {
    * Returns the indices of records whose masking FAILED. Callers must treat
    * those records as unmasked and must not persist them (fail-closed).
    * If rule compilation itself fails, every index is returned.
+   *
+   * Pass the rule set when something else is masked with it later (the fields
+   * a pipeline extracted), so that a rule changed in between cannot make the
+   * two differ. By default the current rules are used.
    */
   async maskLogBatch(
     logs: LogInput[],
     organizationId: string,
-    projectId: string
+    projectId: string,
+    rules?: CompiledRuleSet
   ): Promise<number[]> {
     let ruleSet: CompiledRuleSet;
     try {
-      ruleSet = await this.getCompiledRules(organizationId, projectId);
+      ruleSet = rules ?? (await this.getCompiledRules(organizationId, projectId));
     } catch (err) {
       console.error('[PII] Failed to compile masking rules, failing batch closed:', err);
       return logs.map((_, i) => i);
@@ -594,9 +601,12 @@ export class PiiMaskingService {
     return { handled: false, value };
   }
 
-  /** Whether any rule applies to the project. Throws when the rules cannot be read. */
-  async hasActiveRules(organizationId: string, projectId: string): Promise<boolean> {
-    const ruleSet = await this.getCompiledRules(organizationId, projectId);
+  /** The current rules of a project, to use for a whole batch. Throws when they cannot be read. */
+  async getRuleSet(organizationId: string, projectId: string): Promise<CompiledRuleSet> {
+    return this.getCompiledRules(organizationId, projectId);
+  }
+
+  hasRules(ruleSet: CompiledRuleSet): boolean {
     return ruleSet.contentRules.length > 0 || ruleSet.fieldRules.length > 0;
   }
 
@@ -604,22 +614,67 @@ export class PiiMaskingService {
    * Masks a set of fields like the metadata of a log and returns a new copy.
    * Throws when masking fails: the fields must not be stored then.
    */
-  async maskFields(
-    fields: Record<string, unknown>,
-    organizationId: string,
-    projectId: string
-  ): Promise<Record<string, unknown>> {
-    const ruleSet = await this.getCompiledRules(organizationId, projectId);
+  applyRules(ruleSet: CompiledRuleSet, fields: Record<string, unknown>): Record<string, unknown> {
     const copy = structuredClone(fields);
     this.maskObject(copy, ruleSet, '', false);
     return copy;
   }
 
+  /**
+   * The parts of `text` that masking leaves as they are, as [start, end) in
+   * `text`. Null when `masked` is not what the content rules make of it (a
+   * rule on the name replaced it whole, for instance).
+   */
+  untouchedRanges(ruleSet: CompiledRuleSet, text: string, masked: string): Array<[number, number]> | null {
+    // `at` is the position in the text after the rules applied so far.
+    let kept = [{ at: 0, start: 0, length: text.length }];
+    const result = this.maskText(text, ruleSet, (edits) => {
+      const next: typeof kept = [];
+      let e = 0;
+      let shift = 0;
+      for (const part of kept) {
+        const end = part.at + part.length;
+        let from = part.at;
+        while (e < edits.length && edits[e].at < end) {
+          const { at, length, newLength } = edits[e];
+          if (at > from) next.push({ at: from + shift, start: part.start + from - part.at, length: at - from });
+          from = Math.max(from, at + length);
+          // The edit can go on into the next part: it is needed there again.
+          if (at + length > end) break;
+          shift += newLength - length;
+          e++;
+        }
+        if (from < end) next.push({ at: from + shift, start: part.start + from - part.at, length: end - from });
+      }
+      kept = next;
+    });
+    return result === masked ? kept.map(({ start, length }) => [start, start + length]) : null;
+  }
+
   /** The token the hash action writes for a value, null when no rule uses that action. */
-  async hashToken(value: string, organizationId: string, projectId: string): Promise<string | null> {
-    const { contentRules, fieldRules, orgSalt } = await this.getCompiledRules(organizationId, projectId);
+  hashWith(ruleSet: CompiledRuleSet, value: string): string | null {
+    const { contentRules, fieldRules, orgSalt } = ruleSet;
     if (![...contentRules, ...fieldRules].some((rule) => rule.action === 'hash')) return null;
     return this.applyAction(value, 'hash', BODY_REDACTION_LABEL, () => BODY_REDACTION_LABEL, orgSalt);
+  }
+
+  /** `hasRules` with the current rules. */
+  async hasActiveRules(organizationId: string, projectId: string): Promise<boolean> {
+    return this.hasRules(await this.getCompiledRules(organizationId, projectId));
+  }
+
+  /** `applyRules` with the current rules. */
+  async maskFields(
+    fields: Record<string, unknown>,
+    organizationId: string,
+    projectId: string
+  ): Promise<Record<string, unknown>> {
+    return this.applyRules(await this.getCompiledRules(organizationId, projectId), fields);
+  }
+
+  /** `hashWith` with the current rules. */
+  async hashToken(value: string, organizationId: string, projectId: string): Promise<string | null> {
+    return this.hashWith(await this.getCompiledRules(organizationId, projectId), value);
   }
 
   /**
@@ -763,8 +818,8 @@ export class PiiMaskingService {
           name,
           regex,
           action: dbRule.action,
-          redactLabel: `[REDACTED_${name.toUpperCase()}]`,
-          maskFormatter: () => `[REDACTED_${name.toUpperCase()}]`,
+          redactLabel: redactionLabel(name),
+          maskFormatter: () => redactionLabel(name),
         });
       } catch {
         console.warn(`[PiiMasking] Invalid regex for custom rule "${name}", skipping`);
@@ -782,7 +837,7 @@ export class PiiMaskingService {
         name,
         fieldNamesLower: new Set(dbRule.field_names.map((f) => f.toLowerCase())),
         action: dbRule.action,
-        redactLabel: `[REDACTED_${name.toUpperCase()}]`,
+        redactLabel: redactionLabel(name),
       });
     }
 
@@ -838,7 +893,12 @@ export class PiiMaskingService {
   // Masking helpers
   // -------------------------------------------------------------------------
 
-  private maskText(text: string, ruleSet: CompiledRuleSet): string {
+  /** `onEdits` gets, after each rule, what it replaced: positions refer to the text it read. */
+  private maskText(
+    text: string,
+    ruleSet: CompiledRuleSet,
+    onEdits?: (edits: Array<{ at: number; length: number; newLength: number }>) => void
+  ): string {
     // Early exit only for strings too short to contain any supported PII. Do NOT
     // skip pure-alphanumeric strings: credit card numbers, account numbers, phone
     // numbers and similar are all-digit and must still run through the rules.
@@ -850,9 +910,17 @@ export class PiiMaskingService {
     for (const rule of ruleSet.contentRules) {
       // Reuse compiled regex - just reset lastIndex for global regexes
       rule.regex.lastIndex = 0;
-      result = result.replace(rule.regex, (match) => {
-        return this.applyAction(match, rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt);
+      const edits: Array<{ at: number; length: number; newLength: number }> = [];
+      result = result.replace(rule.regex, (match: string, ...args: unknown[]) => {
+        const written = this.applyAction(match, rule.action, rule.redactLabel, rule.maskFormatter, ruleSet.orgSalt);
+        // The capture groups come first, the position is the first number.
+        if (onEdits) {
+          const at = args.find((arg) => typeof arg === 'number') as number;
+          edits.push({ at, length: match.length, newLength: written.length });
+        }
+        return written;
       });
+      if (onEdits && edits.length > 0) onEdits(edits);
     }
     return result;
   }

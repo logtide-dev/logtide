@@ -181,27 +181,31 @@ export class CorrelationService {
 
   /**
    * Identifiers are extracted from the log in clear; this keeps the ones that
-   * can be stored. A value still in sight stays, one replaced by its hash is
+   * can be stored. A value still in sight stays, and so does one that is found
+   * again in the masked log; one replaced by its hash is
    * stored as the hash token (so logs with the same value stay linked), any
    * other is dropped. A masking label never becomes an identifier.
    *
    * @param raw identifierText of the complete log before masking
    * @param masked identifierText of the same log after masking
    * @param hashOf the hash token of a value, null when no rule hashes
+   * @param idsInMasked what the same extraction finds in the masked log
    */
   async filterMaskedIdentifiers(
     ids: IdentifierMatch[],
     raw: string,
     masked: string,
-    hashOf: (value: string) => Promise<string | null>
+    hashOf: (value: string) => Promise<string | null>,
+    idsInMasked: IdentifierMatch[] = []
   ): Promise<IdentifierMatch[]> {
+    const visible = new Set(idsInMasked.map((id) => `${id.type}:${id.value}`));
     const text = new MaskedText(raw, masked);
     const kept: IdentifierMatch[] = [];
     const seen = new Set<string>();
     for (const id of ids) {
       if (containsMaskingLabel(id.value)) continue;
       let value = id.value;
-      if (!text.shows(value)) {
+      if (!visible.has(`${id.type}:${value}`) && !text.shows(value)) {
         const token = await hashOf(value);
         if (token === null || !text.includes(token)) continue;
         value = token;
@@ -212,6 +216,27 @@ export class CorrelationService {
       kept.push({ ...id, value });
     }
     return kept;
+  }
+
+  /**
+   * The identifiers to store for a log, from its complete version (extracted
+   * fields included) before and after masking. When nothing was masked this is
+   * a plain extraction.
+   */
+  async extractStorableIdentifiers(
+    raw: LogInput,
+    masked: LogInput,
+    organizationId: string,
+    projectId: string,
+    hashOf: (value: string) => Promise<string | null>
+  ): Promise<IdentifierMatch[]> {
+    const ids = await this.extractIdentifiersAsync(raw, organizationId, projectId);
+    if (ids.length === 0) return [];
+    const rawText = identifierText(raw);
+    const maskedText = identifierText(masked);
+    const idsInMasked =
+      rawText === maskedText ? [] : await this.extractIdentifiersAsync(masked, organizationId, projectId);
+    return this.filterMaskedIdentifiers(ids, rawText, maskedText, hashOf, idsInMasked);
   }
 
   /**
