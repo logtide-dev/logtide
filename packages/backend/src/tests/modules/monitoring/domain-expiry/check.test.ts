@@ -158,7 +158,8 @@ describe('domain expiry check', () => {
       await nextRun();
       expect((await status(monitor.id)).status).toBe('unknown');
     }
-    expect(add).not.toHaveBeenCalled();
+    // Only the missing date is asked for; no phase is announced.
+    expect(changes()).toEqual(['needs_date:ok']);
     expect(await incidents()).toHaveLength(0);
   });
 
@@ -362,7 +363,7 @@ describe('domain expiry check', () => {
     await service.updateMonitor(monitor.id, ctx.organization.id, { enabled: true });
     await nextRun();
 
-    expect(changes()).toEqual(['expiring:critical', 'expiring:critical']);
+    expect(changes()).toEqual(['expiring:critical', 'silent:ok', 'expiring:critical']);
     expect((await incidents()).map((i) => i.status).sort()).toEqual(['open', 'resolved']);
   });
 
