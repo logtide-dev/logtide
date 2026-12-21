@@ -5,6 +5,13 @@ import { stepSchema } from './step-schema.js';
 import { z } from 'zod';
 import type { Pipeline, CreatePipelineInput, UpdatePipelineInput, PipelineStep } from './types.js';
 
+/** Logs a pipeline could not process, by reason: a log counts once per step that failed on it. */
+export interface PipelineFailures {
+  error: number;
+  timeout: number;
+  overload: number;
+}
+
 interface CacheEntry { pipeline: Pipeline | null; expiresAt: number }
 
 export class PipelineService {
@@ -78,6 +85,30 @@ export class PipelineService {
       .orderBy('created_at', 'asc')
       .execute();
     return rows.map((r) => this.mapRow(r as unknown as Record<string, unknown>));
+  }
+
+  /** Failures of the last 24 hours, by pipeline id. */
+  async failures24h(organizationId: string): Promise<Map<string, PipelineFailures>> {
+    const pipelineId = sql<string | null>`metadata->>'pipelineId'`;
+    const reason = sql<string | null>`metadata->>'reason'`;
+    const rows = await db
+      .selectFrom('metering_events')
+      .select((eb) => [pipelineId.as('pipeline_id'), reason.as('reason'), eb.fn.sum<string>('quantity').as('total')])
+      .where('organization_id', '=', organizationId)
+      .where('type', '=', 'ingestion.pipeline_failed')
+      .where('time', '>=', new Date(Date.now() - 24 * 60 * 60 * 1000))
+      .groupBy([pipelineId, reason])
+      .execute();
+
+    const byPipeline = new Map<string, PipelineFailures>();
+    for (const row of rows) {
+      // Without a pipeline id the configuration itself could not be read.
+      if (!row.pipeline_id || !(row.reason === 'error' || row.reason === 'timeout' || row.reason === 'overload')) continue;
+      const counts = byPipeline.get(row.pipeline_id) ?? { error: 0, timeout: 0, overload: 0 };
+      counts[row.reason] += Number(row.total);
+      byPipeline.set(row.pipeline_id, counts);
+    }
+    return byPipeline;
   }
 
   async countForOrg(organizationId: string): Promise<number> {

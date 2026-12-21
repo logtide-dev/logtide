@@ -4,6 +4,8 @@ import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { pipelineService } from './service.js';
+import { previewRows } from './preview-rows.js';
+import type { Pipeline, PipelineStep } from './types.js';
 import { stepSchema } from './step-schema.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -37,6 +39,13 @@ const previewSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
+const previewRowsSchema = z.object({
+  organizationId: z.string().guid(),
+  projectId: z.string().guid(),
+  steps: z.array(stepSchema),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+
 const importYamlSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
@@ -58,6 +67,14 @@ async function projectInOrg(projectId: string | null | undefined, organizationId
   return projectsService.projectBelongsToOrg(projectId, organizationId);
 }
 
+async function withFailures(pipelines: Pipeline[], organizationId: string) {
+  const failures = await pipelineService.failures24h(organizationId);
+  return pipelines.map((pipeline) => ({
+    ...pipeline,
+    failures24h: failures.get(pipeline.id) ?? { error: 0, timeout: 0, overload: 0 },
+  }));
+}
+
 async function checkMembership(userId: string, orgId: string): Promise<boolean> {
   const orgs = await organizationsService.getUserOrganizations(userId);
   return orgs.some((o) => o.id === orgId);
@@ -72,7 +89,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!orgId) return reply.status(400).send({ error: 'organizationId required' });
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipelines = await pipelineService.listForOrg(orgId);
-    return reply.send({ pipelines });
+    return reply.send({ pipelines: await withFailures(pipelines, orgId) });
   });
 
   // Preview (before /:id routes to avoid conflict)
@@ -83,6 +100,29 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       const logEntry = { id: '', time: new Date(), message: body.message, metadata: body.metadata ?? null };
       const result = await PipelineExecutor.execute(logEntry, body.steps as any, { organizationId: body.organizationId });
+      return reply.send(result);
+    } catch (e) {
+      if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
+      throw e;
+    }
+  });
+
+  // What the steps would do to the latest logs of a project. Members can use it.
+  fastify.post('/preview-rows', async (request: any, reply) => {
+    try {
+      const orgIdFromQuery = (request.query as any).organizationId;
+      const body = previewRowsSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
+      const { organizationId, projectId, limit } = body;
+      if (!await checkMembership(request.user.id, organizationId)) return reply.status(403).send({ error: 'Forbidden' });
+      if (!await projectInOrg(projectId, organizationId)) return reply.status(404).send({ error: 'Project not found' });
+      const preview = () =>
+        context.with({ organizationId, projectId }, () =>
+          previewRows({ organizationId, projectId, steps: body.steps as PipelineStep[], limit })
+        );
+      // Without the context plugin there is nothing to patch.
+      const result = context.currentOrNull()
+        ? await preview()
+        : await context.runAsSystem('pipelines:preview-rows', preview);
       return reply.send(result);
     } catch (e) {
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
@@ -155,7 +195,8 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
     if (!await checkMembership(request.user.id, orgId)) return reply.status(403).send({ error: 'Forbidden' });
     const pipeline = await pipelineService.getById((request.params as any).id, orgId);
     if (!pipeline) return reply.status(404).send({ error: 'Not found' });
-    return reply.send({ pipeline });
+    const [withCounts] = await withFailures([pipeline], orgId);
+    return reply.send({ pipeline: withCounts });
   });
 
   // Update pipeline
