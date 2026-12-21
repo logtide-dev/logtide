@@ -135,7 +135,20 @@ exports[`PagerDuty wire format > monitor down and recovered > up 1`] = `
 ]
 `;
 
-exports[`PagerDuty wire format > new error 1`] = `[]`;
+exports[`PagerDuty wire format > new error 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"error:group-1","payload":{"summary":"New Error: TypeError in api","source":"LogTide","severity":"error","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"x is undefined","exception_type":"TypeError","service":"api","language":"nodejs","organization":"Acme","project":"Shop"}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/errors/group-1","links":[{"href":"https://logs.example.test/dashboard/errors/group-1","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
 
 exports[`PagerDuty wire format > project health opened and resolved > opened 1`] = `
 [
