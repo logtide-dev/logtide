@@ -25,6 +25,8 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { layoutStore } from '$lib/stores/layout';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -174,6 +176,36 @@
 		}
 	}
 
+	/** A tick: the group, its duplicates and the trend change under the viewer; the event and the logs they are reading stay put. */
+	async function loadQuiet(id: string, org: string) {
+		const token = guard.next();
+		try {
+			const [data, dupes] = await Promise.all([
+				getErrorGroupById(id, org),
+				getDuplicateErrorGroups(id, org).catch(() => null),
+			]);
+			if (!guard.isLatest(token) || !data) return;
+			group = data;
+			if (dupes) duplicates = dupes;
+		} catch {
+			// The page keeps what it shows; the next tick tries again.
+		}
+	}
+
+	// A press reloads everything; a tick refreshes quietly. Off unless the user picks an interval.
+	const autoRefresh = createAutoRefresh({
+		key: 'error-detail',
+		onRefresh: (reason) => {
+			const id = groupId;
+			const org = organizationId;
+			if (!id || !org) return;
+			const range = $scopeStore.range;
+			if (reason === 'auto') return Promise.all([loadQuiet(id, org), loadTrend(id, org, range)]);
+			return Promise.all([loadAll(id, org), loadTrend(id, org, range)]);
+		},
+		disabled: () => !groupId || !organizationId,
+	});
+
 	async function loadTrend(id: string, org: string, range: typeof $scopeStore.range) {
 		const token = trendGuard.next();
 		const { from, to } = resolveRange(range);
@@ -298,6 +330,7 @@
 	>
 		{#snippet actions()}
 			<ScopeBar mode="multi" projects={[]} showProjects={false} />
+			<RefreshControl refresh={autoRefresh} busy={loading} />
 		{/snippet}
 	</PageHeader>
 
