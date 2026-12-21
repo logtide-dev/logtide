@@ -42,7 +42,14 @@ export const jsmProvider: RegisteredProvider = {
       body: {
         message: truncate(message.title, MESSAGE_MAX),
         alias,
-        description: withLink(messageText(message), message.link, DESCRIPTION_MAX),
+        // A title cut to fit the message is repeated whole on top of the description.
+        description: withLink(
+          message.title.length > MESSAGE_MAX
+            ? `${message.title}\n\n${messageText(message)}`
+            : messageText(message),
+          message.link,
+          DESCRIPTION_MAX
+        ),
         priority: PRIORITIES[message.severity ?? 'high'],
         source: 'LogTide',
       },
