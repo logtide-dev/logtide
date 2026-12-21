@@ -452,46 +452,155 @@ export function toPcre(r: LogRegex): string {
 }
 
 // ----------------------------------------------------------------------------
-// ClickHouse: bounded time per value
+// ClickHouse: only patterns with a small automaton
 // ----------------------------------------------------------------------------
+// ClickHouse checks max_execution_time between blocks, never inside a value, so
+// a regex must run at scanning speed on any data. RE2 does while its DFA fits
+// in memory; a pattern whose DFA explodes (a counted wildcard after something
+// that can recur, like `a.{0,100}b`) runs tens of times slower and is refused.
 
-/**
- * RE2 never backtracks, but ClickHouse cannot stop it inside a value, and a
- * pattern that overflows its automaton runs at one step per byte and per
- * position of the pattern. This bounds the positions that can cause it (a
- * class or `.`, counted repeats written out) over all the regexes of a query.
- */
-const MAX_WIDE_POSITIONS = 256;
+/** DFA states of the search a pattern may need. */
+const MAX_DFA_STATES = 3_000;
+/** Bound on the work of finding that out. */
+const MAX_DFA_WORK = 6_000_000;
 
-function widePositions(node: RegexNode): number {
+interface Nfa {
+  /** Empty moves of each state. */
+  empty: number[][];
+  /** The one character move of a state: which set, and where to. */
+  move: ({ set: number; to: number } | undefined)[];
+  sets: Ranges[];
+}
+
+/** Adds `node` to the automaton starting at `from`; returns the state it ends in. */
+function build(nfa: Nfa, node: RegexNode, from: number, ic: boolean, setOf: Map<RegexNode, number>): number {
+  const state = (): number => {
+    nfa.empty.push([]);
+    nfa.move.push(undefined);
+    return nfa.empty.length - 1;
+  };
   switch (node.type) {
-    case 'any':
-    case 'set':
-      return 1;
     case 'seq':
-      return node.nodes.reduce((sum, n) => sum + widePositions(n), 0);
-    case 'alt':
-      return node.options.reduce((sum, n) => sum + widePositions(n), 0);
-    case 'repeat':
-      return Math.max(1, node.max ?? node.min) * widePositions(node.node);
-    default:
-      return 0;
+      return node.nodes.reduce((at, child) => build(nfa, child, at, ic, setOf), from);
+    case 'alt': {
+      const end = state();
+      for (const option of node.options) {
+        const start = state();
+        nfa.empty[from].push(start);
+        nfa.empty[build(nfa, option, start, ic, setOf)].push(end);
+      }
+      return end;
+    }
+    case 'repeat': {
+      let at = from;
+      for (let n = 0; n < node.min; n++) at = build(nfa, node.node, at, ic, setOf);
+      const end = state();
+      if (node.max === null) {
+        const loop = state();
+        nfa.empty[at].push(loop);
+        nfa.empty[build(nfa, node.node, loop, ic, setOf)].push(loop);
+        nfa.empty[loop].push(end);
+      } else {
+        for (let n = node.min; n < node.max; n++) {
+          nfa.empty[at].push(end);
+          at = build(nfa, node.node, at, ic, setOf);
+        }
+        nfa.empty[at].push(end);
+      }
+      return end;
+    }
+    // Anchors and boundaries only narrow a match: leaving them out never needs fewer states.
+    case 'start':
+    case 'end':
+    case 'boundary':
+      return from;
+    default: {
+      let set = setOf.get(node);
+      if (set === undefined) {
+        set = nfa.sets.push(atomSet(node, ic)) - 1;
+        setOf.set(node, set);
+      }
+      const start = state();
+      const end = state();
+      nfa.empty[from].push(start);
+      nfa.move[start] = { set, to: end };
+      return end;
+    }
   }
 }
 
+/** The characters split into groups no set of the pattern tells apart: per group, the sets holding it. */
+function alphabet(sets: Ranges[]): Set<number>[] {
+  const cuts = [...new Set([0, ...sets.flatMap((set) => set.flatMap(([from, to]) => [from, to + 1]))])];
+  const groups = new Map<string, Set<number>>();
+  for (const cp of cuts) {
+    if (cp > MAX_CP) continue;
+    const holding = sets.flatMap((set, i) => (contains(set, cp) ? [i] : []));
+    groups.set(holding.join(), new Set(holding));
+  }
+  return [...groups.values()].filter((group) => group.size > 0).concat([new Set<number>()]);
+}
+
+const startsAnchored = (node: RegexNode): boolean => {
+  if (node.type === 'alt') return node.options.every(startsAnchored);
+  if (node.type === 'seq') return node.nodes.length > 0 && startsAnchored(node.nodes[0]);
+  return node.type === 'start';
+};
+
+function smallAutomaton(r: LogRegex): boolean {
+  const nfa: Nfa = { empty: [[]], move: [undefined], sets: [] };
+  const accept = build(nfa, r.ast, 0, r.ignoreCase, new Map());
+  const closure = (seeds: number[]): number[] => {
+    const seen = new Set<number>(seeds);
+    for (const at of seen) for (const next of nfa.empty[at]) seen.add(next);
+    return [...seen].filter((at) => nfa.move[at] !== undefined || at === accept).sort((a, b) => a - b);
+  };
+  const groups = alphabet(nfa.sets);
+  // A match can start at any character unless the pattern is anchored.
+  const restart = startsAnchored(r.ast) ? [] : [0];
+  const first = closure([0]);
+  const known = new Set([first.join()]);
+  const pending = [first];
+  let work = 0;
+  while (pending.length > 0) {
+    const states = pending.pop()!;
+    for (const group of groups) {
+      const targets = [...restart];
+      for (const at of states) {
+        const move = nfa.move[at];
+        if (move && group.has(move.set)) targets.push(move.to);
+      }
+      const next = closure(targets);
+      work += states.length + next.length;
+      const key = next.join();
+      if (!known.has(key)) {
+        known.add(key);
+        pending.push(next);
+      }
+      if (known.size > MAX_DFA_STATES || work > MAX_DFA_WORK) return false;
+    }
+  }
+  return true;
+}
+
+const automata = new WeakMap<LogRegex, boolean>();
+
+const CLICKHOUSE_REFUSED =
+  'This regex is too expensive for ClickHouse, which cannot stop it inside a long value. ' +
+  'Replace a counted repeat like .{0,100} with .* or use a smaller bound.';
+
 /** Why an engine cannot run these regexes of one query within its time limit; null when it can. */
 export function engineRegexProblem(engine: EngineType, regexes: readonly LogRegex[]): string | null {
-  if (engine === 'mongodb') {
-    for (const regex of regexes) {
+  for (const regex of regexes) {
+    if (engine === 'mongodb') {
       const problem = mongoRegexProblem(regex);
       if (problem !== null) return problem;
     }
-  }
-  if (engine === 'clickhouse' && regexes.reduce((sum, r) => sum + widePositions(r.ast), 0) > MAX_WIDE_POSITIONS) {
-    return (
-      'This query repeats too many wildcards and classes for ClickHouse, which cannot stop a regex inside a long value. ' +
-      `Keep them within ${MAX_WIDE_POSITIONS} positions, counting each repeat.`
-    );
+    if (engine === 'clickhouse') {
+      let small = automata.get(regex);
+      if (small === undefined) automata.set(regex, (small = smallAutomaton(regex)));
+      if (!small) return CLICKHOUSE_REFUSED;
+    }
   }
   return null;
 }

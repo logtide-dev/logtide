@@ -99,10 +99,25 @@ describe('MongoDB form', () => {
 });
 
 describe('engineRegexProblem', () => {
-  it('bounds what ClickHouse cannot interrupt', () => {
-    expect(engineRegexProblem('clickhouse', [regex('a.{0,255}b')])).toBeNull();
-    expect(engineRegexProblem('clickhouse', [regex('a.{0,200}b'), regex('[ab]{100}')])).toMatch(/ClickHouse/);
-    expect(engineRegexProblem('timescale', [regex('x(a+)+$'), regex('[ab]{255}')])).toBeNull();
+  it.each([
+    'user [0-9]+ failed', 'timeout.*retry', 'a.*a.*a.*b', '^/api/v[0-9]+/', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}',
+    '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'timeout.{0,20}retry', '[ab]{255}', '(a+)+$', 'a{255}b',
+    '^a[ab]{200}c', '\\bERROR\\b', 'failed (\\w+ ){1,4}times',
+  ])('ClickHouse runs %j', (source) => {
+    expect(engineRegexProblem('clickhouse', [regex(source)])).toBeNull();
+  });
+
+  it.each(['a[ab]{255}c', '[ab]*a[ab]{200}c', 'a.{0,100}b', '!.{0,200}c', '(?:a|b)*a(?:a|b){20}c'])(
+    'ClickHouse refuses %j, whose automaton explodes',
+    (source) => {
+      const start = performance.now();
+      expect(engineRegexProblem('clickhouse', [regex(source)])).toMatch(/ClickHouse/);
+      expect(performance.now() - start).toBeLessThan(1000);
+    },
+  );
+
+  it('leaves the other engines to their own rules', () => {
+    expect(engineRegexProblem('timescale', [regex('x(a+)+$'), regex('a[ab]{255}c')])).toBeNull();
     expect(engineRegexProblem('mongodb', [regex('a'), regex('x(a+)+$')])).toMatch(/MongoDB/);
   });
 });

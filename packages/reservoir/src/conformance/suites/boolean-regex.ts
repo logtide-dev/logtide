@@ -153,7 +153,8 @@ const CASES: Case[] = [
   { q: '~("e[a-z]*y")', expected: [12], refusedOn: ['mongodb'] },
   { q: '~("x(o+)+b")', expected: [], refusedOn: ['mongodb'] },
   { q: '~("o[^z]*o[^z]*z")', expected: [], refusedOn: ['mongodb'] },
-  { q: '~("[ab]{200}[cd]{100}")', expected: [], refusedOn: ['clickhouse'] },
+  { q: '~("[ab]{200}[cd]{100}")', expected: [] },
+  { q: '~("q[^z]{0,100}qz")', expected: [], refusedOn: ['clickhouse'] },
 ];
 
 // ----------------------------------------------------------------------------
@@ -181,12 +182,13 @@ const PATHOLOGICAL = [
   '(a+)+$', 'x(a+)+$', '^(a|a)*b', '(a|aa)+c', 'a*a*a*a*b', 'a+$', '[a-z]*[a-z]*[a-z]*[0-9]', 'a.*a.*a.*b',
   '(?:a{255}){3}c', 'a[ab]{255}c', '[ab]*a[ab]{200}c', '(?:a|b)*a(?:a|b){250}[ab]{250}[ab]{250}c',
   'a.{0,255}c', '!.{0,200}c', '\\b(a|b)+\\b!',
+  'a.{0,9}c', '(?:a|b){250}[ab]{250}c', '(?:[ab]{250}){4}c',
 ];
 
-/** Against many long values: slow enough in total to be stopped by the limit. */
+/** Against many long values, a pattern each engine accepts and needs longest for. */
 const SLOW: Record<string, string> = {
   timescale: '(?:a|b)*a(?:a|b){250}[ab]{250}c',
-  clickhouse: 'a[ab]{255}c',
+  clickhouse: '[ab]*a.*a.*bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc',
   mongodb: 'a.{0,255}c',
 };
 
@@ -201,7 +203,10 @@ function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', see
       const long = [
         ...big.map((message, i) => record({ message }, i, LONG_PROJECT)),
         // Enough bytes that the slow patterns cannot finish inside the limit.
-        ...Array.from({ length: 300 }, (_, i) => record({ message: noise(100_000, i + 3) }, i, MANY_PROJECT)),
+        // The `c` far from every `a`: the engine cannot tell from a missing letter that nothing matches.
+        ...Array.from({ length: 300 }, (_, i) =>
+          record({ message: `${noise(100_000, i + 3)}${'b'.repeat(600)}c` }, i, MANY_PROJECT),
+        ),
       ];
       for (let i = 0; i < long.length; i += 50) expect((await limited.ingest(long.slice(i, i + 50))).failed).toBe(0);
       return limited;
@@ -237,7 +242,8 @@ function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', see
       const other = await reservoir.count({ projectId: LONG_PROJECT, ...range } as CountParams);
       expect(other.count).toBe(4);
       const { outcome, ms } = await slow;
-      expect(outcome).toBe('timeout');
+      // What ClickHouse accepts runs at scanning speed: it may well finish first.
+      if (engine !== 'clickhouse') expect(outcome).toBe('timeout');
       expect(ms).toBeLessThan(LIMIT_MS + SLACK_MS);
       await limited!.close();
     });
