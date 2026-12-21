@@ -126,8 +126,9 @@ function sessionScope(
   queryParams.p_pid = params.projectId;
   queryParams.p_from = toDateTime64(params.from);
   queryParams.p_to = toDateTime64(params.to);
+  const project = Array.isArray(params.projectId) ? 'project_id IN {p_pid:Array(String)}' : 'project_id = {p_pid:String}';
   return (
-    `FROM ${tableName} PREWHERE project_id = {p_pid:String} AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)}` +
+    `FROM ${tableName} PREWHERE ${project} AND time >= {p_from:DateTime64(3)} AND time <= {p_to:DateTime64(3)}` +
     ` WHERE session_id IS NOT NULL AND session_id != ''`
   );
 }
@@ -138,14 +139,17 @@ function sessionScope(
  * ties; `limit` rows plus one to detect a next page. Times come back as epoch
  * milliseconds, so the cursor compares at millisecond precision. The service
  * alias is `min_service`: an alias named `service` would shadow the column
- * in WHERE.
+ * in WHERE. With a list of projects the rows are grouped by (project, session
+ * id) and ties on the session id break by project id; one project reads
+ * exactly as before.
  */
 export function translateListSessions(
   params: Pick<ListSessionsParams, 'projectId' | 'from' | 'to' | 'service'>,
   limit: number,
-  cursor: { lastEvent: Date; sessionId: string } | null,
+  cursor: { lastEvent: Date; sessionId: string; projectId: string } | null,
   tableName = 'logs',
 ): NativeQuery {
+  const multi = Array.isArray(params.projectId);
   const queryParams: Record<string, unknown> = {};
   let scope = sessionScope(params, queryParams, tableName);
   if (params.service !== undefined) {
@@ -153,17 +157,25 @@ export function translateListSessions(
     queryParams.p_service = params.service;
   }
   let having = '';
-  if (cursor) {
+  if (cursor && multi) {
+    having =
+      ' HAVING last_ms < {p_cms:Int64} OR (last_ms = {p_cms:Int64} AND (session_id > {p_csid:String}' +
+      ' OR (session_id = {p_csid:String} AND toString(project_id) > {p_cpid:String})))';
+    queryParams.p_cms = cursor.lastEvent.getTime();
+    queryParams.p_csid = cursor.sessionId;
+    queryParams.p_cpid = cursor.projectId;
+  } else if (cursor) {
     having = ' HAVING last_ms < {p_cms:Int64} OR (last_ms = {p_cms:Int64} AND session_id > {p_csid:String})';
     queryParams.p_cms = cursor.lastEvent.getTime();
     queryParams.p_csid = cursor.sessionId;
   }
   queryParams.p_limit = limit + 1;
   const query =
-    `SELECT session_id, min(toString(service)) AS min_service,` +
+    `SELECT ${multi ? 'toString(project_id) AS pid, ' : ''}session_id, min(toString(service)) AS min_service,` +
     ` toUnixTimestamp64Milli(min(time)) AS first_ms, toUnixTimestamp64Milli(max(time)) AS last_ms,` +
     ` count() AS event_count, countIf(level IN ('error', 'critical')) AS error_count` +
-    ` ${scope} GROUP BY session_id${having} ORDER BY last_ms DESC, session_id ASC LIMIT {p_limit:UInt32}`;
+    ` ${scope} GROUP BY ${multi ? 'project_id, ' : ''}session_id${having}` +
+    ` ORDER BY last_ms DESC, session_id ASC${multi ? ', pid ASC' : ''} LIMIT {p_limit:UInt32}`;
   return { query, parameters: [queryParams] };
 }
 
@@ -173,9 +185,15 @@ export function translateHasSessions(params: HasSessionsParams, tableName = 'log
   return { query: `SELECT 1 ${sessionScope(params, queryParams, tableName)} LIMIT 1`, parameters: [queryParams] };
 }
 
-/** `translateListSessions` rows (at most `limit + 1`) to one page with its next cursor. */
-export function assembleSessions(rows: Record<string, unknown>[], limit: number): ListSessionsResult {
+/**
+ * `translateListSessions` rows (at most `limit + 1`) to one page with its next
+ * cursor; `projectId` is the scope the rows were read for (a single project's
+ * rows carry no project column).
+ */
+export function assembleSessions(rows: Record<string, unknown>[], limit: number, projectId: string | string[]): ListSessionsResult {
+  const single = Array.isArray(projectId) ? null : projectId;
   const sessions: SessionSummary[] = rows.slice(0, limit).map((row) => ({
+    projectId: single ?? String(row.pid),
     sessionId: String(row.session_id),
     service: String(row.min_service),
     firstEvent: new Date(Number(row.first_ms)),
@@ -185,5 +203,5 @@ export function assembleSessions(rows: Record<string, unknown>[], limit: number)
   }));
   if (rows.length <= limit || sessions.length === 0) return { sessions };
   const tail = sessions[sessions.length - 1];
-  return { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId) };
+  return { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId, tail.projectId) };
 }

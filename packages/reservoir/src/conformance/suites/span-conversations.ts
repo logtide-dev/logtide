@@ -1,5 +1,5 @@
 // getSpanConversations and getSpanConversationTurns conformance (1.9
-// conversations): spans of one project sharing a non-empty string
+// conversations): spans of the projects read sharing a non-empty string
 // `gen_ai.conversation.id` attribute, their turns (traces), model calls,
 // tokens, errors, sort orders with byte-order ties, paging, the capped total,
 // the inclusive `time` range and project isolation. Every case reads its own
@@ -102,6 +102,15 @@ const SHARED_SPANS: SpanRecord[] = [
   chat(C7, 'sh4', 'cv-sh4', T(10, 8), 'other', 1, 1),
 ];
 
+/** The same trace id in two projects at the same instant: two turns, the smaller project first. */
+const C10 = project(10);
+const C11 = project(11);
+const TWIN_SPANS: SpanRecord[] = [
+  chat(C11, 'tw-b', 'tw-1', T(10, 0), 'twin', 2, 2),
+  chat(C10, 'tw-a', 'tw-1', T(10, 0), 'twin', 1, 1, { statusCode: 'ERROR' }),
+  chat(C11, 'tw-c', 'tw-2', T(10, 1), 'twin', 4, 4),
+];
+
 /** Ties: every sort has equal values, broken by id in byte order (`Z-up` sorts before `c-a`). */
 const C2 = project(2);
 const turn = (id: string, trace: string, at: number, input: number, output: number, error = false): SpanRecord =>
@@ -165,11 +174,11 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       }
       return p;
     };
-    const list = async (name: string, spans: SpanRecord[], projectId: string, params: Partial<SpanConversationsParams> = {}) => {
+    const list = async (name: string, spans: SpanRecord[], projectId: string | string[], params: Partial<SpanConversationsParams> = {}) => {
       await seed(name, spans);
       return ctx.subject().getSpanConversations({ projectId, ...RANGE, ...params });
     };
-    const turnsOf = async (name: string, spans: SpanRecord[], projectId: string, conversationId: string, params: Partial<SpanConversationTurnsParams> = {}) => {
+    const turnsOf = async (name: string, spans: SpanRecord[], projectId: string | string[], conversationId: string, params: Partial<SpanConversationTurnsParams> = {}) => {
       await seed(name, spans);
       return ctx.subject().getSpanConversationTurns({ projectId, conversationId, ...RANGE, ...params });
     };
@@ -186,15 +195,15 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       const byId = new Map(r.conversations.map((c) => [c.id, c]));
       expect(byId.get('alpha')).toEqual({
         id: 'alpha', turns: 2, calls: 3, inputTokens: 60, outputTokens: 20, errors: 1,
-        firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 30)), firstTraceId: 'cv-a1', sampled: false,
+        firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 30)), firstTraceId: 'cv-a1', firstProjectId: C1, projectIds: [C1], sampled: false,
       });
       expect(byId.get('beta')).toEqual({
         id: 'beta', turns: 1, calls: 7, inputTokens: 16, outputTokens: 13.5, errors: 0,
-        firstAt: new Date(T(10, 15, 1)), lastAt: new Date(T(10, 15, 9)), firstTraceId: 'cv-b1', sampled: false,
+        firstAt: new Date(T(10, 15, 1)), lastAt: new Date(T(10, 15, 9)), firstTraceId: 'cv-b1', firstProjectId: C1, projectIds: [C1], sampled: false,
       });
       expect(byId.get('gamma')).toEqual({
         id: 'gamma', turns: 3, calls: 3, inputTokens: 6, outputTokens: 6, errors: 3,
-        firstAt: new Date(T(11, 0)), lastAt: new Date(T(11, 5)), firstTraceId: 'cv-g1', sampled: true,
+        firstAt: new Date(T(11, 0)), lastAt: new Date(T(11, 5)), firstTraceId: 'cv-g1', firstProjectId: C1, projectIds: [C1], sampled: true,
       });
       expect(byId.get('delta')).toMatchObject({ turns: 1, calls: 1, inputTokens: 3, outputTokens: 3, firstTraceId: 'cv-de' });
       expect(byId.get('epsilon')).toMatchObject({ turns: 1, calls: 1, inputTokens: 4, outputTokens: 4, firstTraceId: 'cv-de' });
@@ -204,8 +213,8 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
     it('SC02 the service filter restricts the spans read, not only the conversations', async () => {
       const worker = await main({ service: 'worker' });
       expect(worker.conversations).toEqual([
-        { id: 'omega', turns: 1, calls: 1, inputTokens: 9, outputTokens: 9, errors: 0, firstAt: new Date(T(11, 30)), lastAt: new Date(T(11, 30)), firstTraceId: 'cv-o', sampled: false },
-        { id: 'alpha', turns: 1, calls: 0, inputTokens: 0, outputTokens: 0, errors: 1, firstAt: new Date(T(10, 0, 3)), lastAt: new Date(T(10, 0, 3)), firstTraceId: 'cv-a1', sampled: false },
+        { id: 'omega', turns: 1, calls: 1, inputTokens: 9, outputTokens: 9, errors: 0, firstAt: new Date(T(11, 30)), lastAt: new Date(T(11, 30)), firstTraceId: 'cv-o', firstProjectId: C1, projectIds: [C1], sampled: false },
+        { id: 'alpha', turns: 1, calls: 0, inputTokens: 0, outputTokens: 0, errors: 1, firstAt: new Date(T(10, 0, 3)), lastAt: new Date(T(10, 0, 3)), firstTraceId: 'cv-a1', firstProjectId: C1, projectIds: [C1], sampled: false },
       ]);
       expect(worker.total).toBe(2);
       const api = await main({ service: ['api'] });
@@ -315,14 +324,14 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
           firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 30)), sampled: false,
         },
         turns: [
-          { traceId: 'cv-a1', startedAt: new Date(T(10, 0)), calls: 2, inputTokens: 30, outputTokens: 12, errors: 1, sampled: false },
-          { traceId: 'cv-a2', startedAt: new Date(T(10, 30)), calls: 1, inputTokens: 30, outputTokens: 8, errors: 0, sampled: false },
+          { projectId: C1, traceId: 'cv-a1', startedAt: new Date(T(10, 0)), calls: 2, inputTokens: 30, outputTokens: 12, errors: 1, sampled: false },
+          { projectId: C1, traceId: 'cv-a2', startedAt: new Date(T(10, 30)), calls: 1, inputTokens: 30, outputTokens: 8, errors: 0, sampled: false },
         ],
       });
       const gamma = await mainTurns('gamma');
       expect(gamma.turns.map((t) => [t.traceId, t.sampled, t.errors])).toEqual([['cv-g1', false, 1], ['cv-g2', false, 1], ['cv-g3', true, 1]]);
       expect((await mainTurns('delta')).turns).toEqual([
-        { traceId: 'cv-de', startedAt: new Date(T(11, 10)), calls: 1, inputTokens: 3, outputTokens: 3, errors: 0, sampled: false },
+        { projectId: C1, traceId: 'cv-de', startedAt: new Date(T(11, 10)), calls: 1, inputTokens: 3, outputTokens: 3, errors: 0, sampled: false },
       ]);
       expect((await mainTurns('epsilon')).turns[0]).toMatchObject({ startedAt: new Date(T(11, 10, 1)), inputTokens: 4 });
       expect((await mainTurns(SPECIAL.percent)).turns.map((t) => t.traceId)).toEqual(['cv-s2']);
@@ -381,6 +390,49 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       await expect(subject.getSpanConversations({ ...base, sortOrder: 'up' as 'asc' })).rejects.toThrow(RangeError);
       await expect(subject.getSpanConversationTurns({ ...base, conversationId: '' })).rejects.toThrow(RangeError);
       await expect(subject.getSpanConversationTurns({ ...base, conversationId: 'x'.repeat(501) })).rejects.toThrow(RangeError);
+      await expect(subject.getSpanConversations({ ...base, projectId: [] })).rejects.toThrow(RangeError);
+      await expect(subject.getSpanConversationTurns({ ...base, projectId: [C1, ''], conversationId: 'alpha' })).rejects.toThrow(RangeError);
+    });
+
+    it('SC14 several projects: one conversation per id across them, each turn with its project', async () => {
+      const both = await list('shared', SHARED_SPANS, [C7, C6]);
+      expect(ids(both.conversations)).toEqual(['other', 'shared']);
+      expect(both.total).toBe(2);
+      expect(both.conversations[1]).toEqual({
+        id: 'shared', turns: 3, calls: 3, inputTokens: 16, outputTokens: 16, errors: 0,
+        firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 7)), firstTraceId: 'cv-sh1', firstProjectId: C6, projectIds: [C6, C7], sampled: false,
+      });
+      expect(both.conversations[0]).toMatchObject({ id: 'other', turns: 1, firstProjectId: C7, projectIds: [C7] });
+      const turns = await turnsOf('shared', SHARED_SPANS, [C6, C7], 'shared');
+      expect(turns.total).toBe(3);
+      expect(turns.turns.map((t) => [t.projectId, t.traceId])).toEqual([[C6, 'cv-sh1'], [C6, 'cv-sh2'], [C7, 'cv-sh3']]);
+      expect(turns.summary).toMatchObject({ turns: 3, calls: 3, inputTokens: 16, outputTokens: 16 });
+      // A list of one reads as the single project.
+      expect(await list('shared', SHARED_SPANS, [C6])).toEqual(await list('shared', SHARED_SPANS, C6));
+      expect(await list('shared', SHARED_SPANS, [C6, C6])).toEqual(await list('shared', SHARED_SPANS, C6));
+      expect(await turnsOf('shared', SHARED_SPANS, [C7], 'shared')).toEqual(await turnsOf('shared', SHARED_SPANS, C7, 'shared'));
+    });
+
+    it('SC15 the same trace id in two projects is two turns, ties broken by project id', async () => {
+      const r = await list('twin', TWIN_SPANS, [C11, C10]);
+      expect(r.conversations).toEqual([{
+        id: 'twin', turns: 3, calls: 3, inputTokens: 7, outputTokens: 7, errors: 1,
+        firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 1)), firstTraceId: 'tw-1', firstProjectId: C10, projectIds: [C10, C11], sampled: false,
+      }]);
+      const turns = await turnsOf('twin', TWIN_SPANS, [C10, C11], 'twin');
+      expect(turns.turns).toEqual([
+        { projectId: C10, traceId: 'tw-1', startedAt: new Date(T(10, 0)), calls: 1, inputTokens: 1, outputTokens: 1, errors: 1, sampled: false },
+        { projectId: C11, traceId: 'tw-1', startedAt: new Date(T(10, 0)), calls: 1, inputTokens: 2, outputTokens: 2, errors: 0, sampled: false },
+        { projectId: C11, traceId: 'tw-2', startedAt: new Date(T(10, 1)), calls: 1, inputTokens: 4, outputTokens: 4, errors: 0, sampled: false },
+      ]);
+      expect(turns.total).toBe(3);
+      expect(turns.summary).toEqual({
+        turns: 3, calls: 3, inputTokens: 7, outputTokens: 7, errors: 1, firstAt: new Date(T(10, 0)), lastAt: new Date(T(10, 1)), sampled: false,
+      });
+      // The last turns when the limit cuts: the project breaks the tie there too.
+      expect((await turnsOf('twin', TWIN_SPANS, [C10, C11], 'twin', { limit: 2 })).turns.map((t) => [t.projectId, t.traceId]))
+        .toEqual([[C11, 'tw-1'], [C11, 'tw-2']]);
+      expect((await list('twin', TWIN_SPANS, C11)).conversations[0]).toMatchObject({ turns: 2, firstTraceId: 'tw-1', firstProjectId: C11 });
     });
   });
 }

@@ -380,9 +380,41 @@ describe('clickhouse sessions', () => {
 
   it('a cursor continues strictly after its row at millisecond precision', () => {
     const last = at('2026-01-01T10:05:00.123Z');
-    const native = translateListSessions(sessionBase, 2, { lastEvent: last, sessionId: 's-1' });
+    const native = translateListSessions(sessionBase, 2, { lastEvent: last, sessionId: 's-1', projectId: sessionBase.projectId });
     expect(native.query).toContain('HAVING last_ms < {p_cms:Int64} OR (last_ms = {p_cms:Int64} AND session_id > {p_csid:String})');
     expect((native.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_cms: last.getTime(), p_csid: 's-1' });
+    expect((native.parameters as Record<string, unknown>[])[0]).not.toHaveProperty('p_cpid');
+  });
+
+  it('several projects: an IN list, grouped by project and session, ties and cursor on the project', () => {
+    const multi = { ...sessionBase, projectId: ['p1', 'p2'] };
+    const first = translateListSessions(multi, 2, null);
+    const query = first.query as string;
+    expect(query).toContain('PREWHERE project_id IN {p_pid:Array(String)} AND time >=');
+    expect(query).toContain('SELECT toString(project_id) AS pid, session_id,');
+    expect(query).toContain('GROUP BY project_id, session_id ORDER BY last_ms DESC, session_id ASC, pid ASC LIMIT {p_limit:UInt32}');
+    expect((first.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_pid: ['p1', 'p2'] });
+
+    const last = at('2026-01-01T10:05:00.123Z');
+    const next = translateListSessions(multi, 2, { lastEvent: last, sessionId: 's-1', projectId: 'p1' });
+    expect(next.query).toContain(
+      'HAVING last_ms < {p_cms:Int64} OR (last_ms = {p_cms:Int64} AND (session_id > {p_csid:String}' +
+      ' OR (session_id = {p_csid:String} AND toString(project_id) > {p_cpid:String})))',
+    );
+    expect((next.parameters as Record<string, unknown>[])[0]).toMatchObject({ p_cms: last.getTime(), p_csid: 's-1', p_cpid: 'p1' });
+  });
+
+  it('several projects: each row carries its project and the cursor round-trips it', async () => {
+    const { engine, query } = stubEngine([
+      row('s1', '2026-01-01T10:05:00.000Z', { pid: 'p2' }),
+      row('s1', '2026-01-01T10:04:00.000Z', { pid: 'p1' }),
+      row('s3', '2026-01-01T10:01:00.000Z', { pid: 'p1' }),
+    ]);
+    const page = await engine.listSessions({ ...sessionBase, projectId: ['p1', 'p2'] });
+    expect(page.sessions.map((s) => [s.projectId, s.sessionId])).toEqual([['p2', 's1'], ['p1', 's1']]);
+    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('2026-01-01T10:04:00.000Z'), sessionId: 's1', projectId: 'p1' });
+    await engine.listSessions({ ...sessionBase, projectId: ['p1', 'p2'], cursor: page.nextCursor });
+    expect(lastCall(query).query_params).toMatchObject({ p_csid: 's1', p_cpid: 'p1' });
   });
 
   it('the engine returns a cursor only when more rows exist, and it round-trips', async () => {
@@ -390,6 +422,7 @@ describe('clickhouse sessions', () => {
     const page = await more.engine.listSessions(sessionBase);
     expect(page.sessions.map((s) => s.sessionId)).toEqual(['s1', 's2']);
     expect(page.sessions[0]).toEqual({
+      projectId: sessionBase.projectId,
       sessionId: 's1',
       service: 'api',
       firstEvent: at('2026-01-01T10:00:00.000Z'),
@@ -397,7 +430,7 @@ describe('clickhouse sessions', () => {
       eventCount: 3,
       errorCount: 1,
     });
-    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('2026-01-01T10:05:00.000Z'), sessionId: 's2' });
+    expect(decodeSessionCursor(page.nextCursor!)).toEqual({ lastEvent: at('2026-01-01T10:05:00.000Z'), sessionId: 's2', projectId: sessionBase.projectId });
 
     await more.engine.listSessions({ ...sessionBase, cursor: page.nextCursor });
     expect(lastCall(more.query).query_params).toMatchObject({ p_csid: 's2', p_cms: at('2026-01-01T10:05:00.000Z').getTime() });

@@ -247,20 +247,21 @@ export function assembleMetadataKeys(rows: { _id: unknown; occurrences: unknown 
 // ----------------------------------------------------------------------------
 
 interface SessionScope {
-  projectId: string;
+  projectId: string | string[];
   from: Date;
   to: Date;
   service?: string;
 }
 
 /**
- * Logs of the project in range with a non-empty session id (and the service
- * when given, applied before grouping). Bounded by the project/time bucket
- * index of the time-series collection; no new index on `logs`.
+ * Logs of the project (or projects) in range with a non-empty session id (and
+ * the service when given, applied before grouping). Bounded by the
+ * project/time bucket index of the time-series collection; no new index on
+ * `logs`.
  */
 export function sessionMatch(scope: SessionScope): Document {
   const match: Document = {
-    project_id: scope.projectId,
+    project_id: Array.isArray(scope.projectId) ? { $in: scope.projectId } : scope.projectId,
     time: { $gte: scope.from, $lte: scope.to },
     session_id: { $nin: [null, ''] },
   };
@@ -272,18 +273,22 @@ export function sessionMatch(scope: SessionScope): Document {
  * Sessions grouped by id (byte-order smallest service, first and last event,
  * events, errors = error + critical), strictly after the cursor row, ordered
  * by last event desc then session id, `limit + 1` groups so the caller knows
- * whether another page exists. Dates compare at millisecond precision.
+ * whether another page exists. Dates compare at millisecond precision. With
+ * a list of projects the groups are (project, session id) under `_id.s` and
+ * `_id.p`, ties on the session id broken by project id; one project reads
+ * exactly as before.
  */
 export function listSessionsPipeline(
   scope: SessionScope,
   limit: number,
-  cursor: { lastEvent: Date; sessionId: string } | null,
+  cursor: { lastEvent: Date; sessionId: string; projectId: string } | null,
 ): Document[] {
+  const multi = Array.isArray(scope.projectId);
   const pipeline: Document[] = [
     { $match: sessionMatch(scope) },
     {
       $group: {
-        _id: '$session_id',
+        _id: multi ? { s: '$session_id', p: '$project_id' } : '$session_id',
         service: { $min: '$service' },
         first: { $min: '$time' },
         last: { $max: '$time' },
@@ -292,21 +297,36 @@ export function listSessionsPipeline(
       },
     },
   ];
-  if (cursor) {
+  if (cursor && multi) {
+    pipeline.push({
+      $match: {
+        $or: [
+          { last: { $lt: cursor.lastEvent } },
+          { last: cursor.lastEvent, '_id.s': { $gt: cursor.sessionId } },
+          { last: cursor.lastEvent, '_id.s': cursor.sessionId, '_id.p': { $gt: cursor.projectId } },
+        ],
+      },
+    });
+  } else if (cursor) {
     pipeline.push({
       $match: { $or: [{ last: { $lt: cursor.lastEvent } }, { last: cursor.lastEvent, _id: { $gt: cursor.sessionId } }] },
     });
   }
-  pipeline.push({ $sort: { last: -1, _id: 1 } }, { $limit: limit + 1 });
+  pipeline.push({ $sort: multi ? { last: -1, '_id.s': 1, '_id.p': 1 } : { last: -1, _id: 1 } }, { $limit: limit + 1 });
   return pipeline;
 }
 
 const asDate = (value: unknown): Date => (value instanceof Date ? value : new Date(value as string));
 
-/** One page of sessions from listSessionsPipeline rows; `nextCursor` only when more rows exist. */
-export function assembleSessions(rows: Document[], limit: number): ListSessionsResult {
+/**
+ * One page of sessions from listSessionsPipeline rows; `nextCursor` only when
+ * more rows exist. `projectId` is the scope the rows were read for.
+ */
+export function assembleSessions(rows: Document[], limit: number, projectId: string | string[]): ListSessionsResult {
+  const single = Array.isArray(projectId) ? null : projectId;
   const sessions: SessionSummary[] = rows.slice(0, limit).map((r) => ({
-    sessionId: String(r._id),
+    projectId: single ?? String((r._id as { p: unknown }).p),
+    sessionId: String(single === null ? (r._id as { s: unknown }).s : r._id),
     service: String(r.service),
     firstEvent: asDate(r.first),
     lastEvent: asDate(r.last),
@@ -315,5 +335,5 @@ export function assembleSessions(rows: Document[], limit: number): ListSessionsR
   }));
   if (rows.length <= limit || sessions.length === 0) return { sessions };
   const tail = sessions[sessions.length - 1];
-  return { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId) };
+  return { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId, tail.projectId) };
 }

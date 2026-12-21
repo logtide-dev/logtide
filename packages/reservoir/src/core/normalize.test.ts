@@ -366,9 +366,22 @@ describe('discover, operation stats, spans, traces, sessions', () => {
     expect(normalizeListSessionsParams({ ...s, limit: 50 }).limit).toBe(50);
     expect(() => normalizeListSessionsParams({ ...s, limit: 1.5 })).toThrow(RangeError);
     expect(() => normalizeListSessionsParams({ ...s, limit: Number.NaN })).toThrow(RangeError);
-    const cursor = encodeSessionCursor(new Date(1000), 'abc');
+    const cursor = encodeSessionCursor(new Date(1000), 'abc', 'p');
     expect(normalizeListSessionsParams({ ...s, limit: 5, cursor }).cursor).toBe(cursor);
     expect(() => normalizeListSessionsParams({ ...s, from: new Date(9), to: new Date(1), limit: 5 })).toThrow(RangeError);
+    // A cursor without its project (issued before sessions were grouped by project) is refused.
+    const legacy = Buffer.from(JSON.stringify({ t: new Date(1000).toISOString(), s: 'abc' }), 'utf8').toString('base64url');
+    expect(() => normalizeListSessionsParams({ ...s, limit: 5, cursor: legacy })).toThrow(RangeError);
+  });
+
+  it('sessions projects: a list is deduplicated, a list of one is the plain id, an empty one is refused', () => {
+    const s = { from: base.from, to: base.to, limit: 5 };
+    expect(normalizeListSessionsParams({ ...s, projectId: 'p' }).projectId).toBe('p');
+    expect(normalizeListSessionsParams({ ...s, projectId: ['p'] }).projectId).toBe('p');
+    expect(normalizeListSessionsParams({ ...s, projectId: ['p', 'q', 'p'] }).projectId).toEqual(['p', 'q']);
+    expect(() => normalizeListSessionsParams({ ...s, projectId: [] })).toThrow(RangeError);
+    expect(() => normalizeListSessionsParams({ ...s, projectId: ['p', ''] })).toThrow(RangeError);
+    expect(() => normalizeListSessionsParams({ ...s, projectId: '' })).toThrow(RangeError);
   });
 });
 
@@ -702,6 +715,11 @@ describe('normalizeSpanConversationsParams', () => {
     expect(run({ limit: 5000 }).limit).toBe(100);
   });
 
+  it('takes several projects: deduplicated, a list of one is the plain id', () => {
+    expect(run({ projectId: ['p'] }).projectId).toBe('p');
+    expect(run({ projectId: ['p', 'q', 'q'] }).projectId).toEqual(['p', 'q']);
+  });
+
   it('refuses what cannot be read', () => {
     expect(() => run({ sortBy: 'id' })).toThrow(RangeError);
     expect(() => run({ sortOrder: 'up' })).toThrow(RangeError);
@@ -711,7 +729,8 @@ describe('normalizeSpanConversationsParams', () => {
     expect(() => run({ search: 'x'.repeat(501) })).toThrow(RangeError);
     expect(() => run({ search: 5 })).toThrow(RangeError);
     expect(() => run({ projectId: '' })).toThrow(RangeError);
-    expect(() => run({ projectId: ['p'] })).toThrow(RangeError);
+    expect(() => run({ projectId: [] })).toThrow(RangeError);
+    expect(() => run({ projectId: ['p', ''] })).toThrow(RangeError);
     expect(() => run({ from: new Date(2), to: new Date(1) })).toThrow(RangeError);
     expect(() => run({ to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS + 1) })).toThrow(RangeError);
   });
@@ -732,6 +751,8 @@ describe('normalizeSpanConversationTurnsParams', () => {
     expect(() => run({ conversationId: 'x'.repeat(501) })).toThrow(RangeError);
     expect(run({ conversationId: 'x'.repeat(500) }).conversationId).toHaveLength(500);
     expect(() => run({ projectId: '' })).toThrow(RangeError);
+    expect(() => run({ projectId: [] })).toThrow(RangeError);
+    expect(run({ projectId: ['p', 'q'] }).projectId).toEqual(['p', 'q']);
     expect(() => run({ to: new Date(SPAN_ANALYTICS_MAX_RANGE_MS + 1) })).toThrow(RangeError);
   });
 });

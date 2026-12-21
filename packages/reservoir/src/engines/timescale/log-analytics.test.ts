@@ -281,7 +281,7 @@ describe('translateListSessions', () => {
   });
 
   it('orders and continues at millisecond precision, ties by session id in byte order', () => {
-    const cursor = { lastEvent: at('10:05:00'), sessionId: 's-1' };
+    const cursor = { lastEvent: at('10:05:00'), sessionId: 's-1', projectId: 'p1' };
     const r = translator.translateListSessions(params, 10, cursor);
     const sql = r.query as string;
     expect(sql).toContain(
@@ -289,6 +289,26 @@ describe('translateListSessions', () => {
     );
     expect(sql).toContain(`ORDER BY date_trunc('milliseconds', MAX(time)) DESC, session_id COLLATE "C" ASC LIMIT $6`);
     expect(r.parameters).toEqual(['p1', params.from, params.to, cursor.lastEvent, 's-1', 11]);
+    expect(sql).not.toContain('project_id::text');
+  });
+
+  it('several projects: grouped by project and session, ties by project id, cursor on all three', () => {
+    const multi = { ...params, projectId: ['p1', 'p2'] };
+    const first = translator.translateListSessions(multi, 10, null);
+    const sql = first.query as string;
+    expect(sql).toContain('WHERE project_id = ANY($1) AND time >= $2');
+    expect(sql).toContain('SELECT project_id::text AS project_id, session_id,');
+    expect(sql).toContain('GROUP BY project_id, session_id ORDER BY');
+    expect(sql).toContain(`ORDER BY date_trunc('milliseconds', MAX(time)) DESC, session_id COLLATE "C" ASC, project_id::text COLLATE "C" ASC LIMIT $4`);
+    expect(first.parameters).toEqual([['p1', 'p2'], params.from, params.to, 11]);
+
+    const cursor = { lastEvent: at('10:05:00'), sessionId: 's-1', projectId: 'p1' };
+    const next = translator.translateListSessions(multi, 10, cursor);
+    expect(next.query as string).toContain(
+      `HAVING date_trunc('milliseconds', MAX(time)) < $4 OR (date_trunc('milliseconds', MAX(time)) = $4 AND (session_id COLLATE "C" > $5` +
+      ` OR (session_id = $5 AND project_id::text COLLATE "C" > $6)))`,
+    );
+    expect(next.parameters).toEqual([['p1', 'p2'], params.from, params.to, cursor.lastEvent, 's-1', 'p1', 11]);
   });
 });
 
