@@ -69,6 +69,13 @@ describe('domain monitor routes', () => {
     expect(new Set(targets)).toEqual(new Set(['xn--citt-3na.it']));
   });
 
+  it('ignores a timeout: registries are asked with the server one', async () => {
+    const res = await create({ timeoutSeconds: 1 });
+    expect(res.json().monitor.timeoutSeconds).toBe(10);
+    const changed = await update(res.json().monitor.id, { timeoutSeconds: 1 });
+    expect(changed.json().monitor.timeoutSeconds).toBe(10);
+  });
+
   it('refuses intervals under 6 hours, on create and on update', async () => {
     expect((await create({ intervalSeconds: 3600 })).statusCode).toBe(400);
     const id = (await create({ intervalSeconds: 21600 })).json().monitor.id;

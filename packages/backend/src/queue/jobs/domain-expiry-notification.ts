@@ -26,6 +26,14 @@ function phrase(job: DomainJob): { severity: Severity; title: string; message: s
   const { kind, phase, expiresAt, daysRemaining } = job.domainExpiry;
   const domain = job.target;
   const date = expiresAt?.slice(0, 10);
+  if (kind === 'needs_date') {
+    return {
+      severity: 'medium',
+      title: `Expiry date needed: ${job.monitorName}`,
+      message: `The registry publishes no expiry date for ${domain}. Edit the monitor and enter it to get notices.`,
+      label: 'ACTION NEEDED',
+    };
+  }
   if (kind === 'renewed') {
     return {
       severity: 'informational',
@@ -119,7 +127,10 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
     )
   );
 
-  const emails = routing.fallback ? await resolveFallbackEmails(job.organizationId) : targets.emailRecipients;
+  // A missing date is for whoever manages the monitor, not for the alert destinations.
+  const needsDate = domainExpiry.kind === 'needs_date';
+  const emails =
+    needsDate || routing.fallback ? await resolveFallbackEmails(job.organizationId) : targets.emailRecipients;
   if (isSmtpConfigured() && emails.length > 0) {
     const transporter = nodemailer.createTransport({
       host: config.SMTP_HOST,
@@ -145,6 +156,7 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
     );
   }
 
+  if (needsDate) return;
   await Promise.all(
     targets.webhooks.map((target) =>
       webhookDispatcher

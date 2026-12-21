@@ -324,6 +324,8 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       if (!normalized.ok) return reply.status(400).send({ error: normalized.error });
       input.target = normalized.domain;
       input.httpConfig = null;
+      // Lookups are shared between organizations and run on server limits.
+      input.timeoutSeconds = undefined;
       if (input.intervalSeconds !== undefined && input.intervalSeconds < DOMAIN_CHECK_MIN_INTERVAL_SECONDS) {
         return reply.status(400).send({ error: DOMAIN_INTERVAL_ERROR });
       }
@@ -400,9 +402,15 @@ export async function monitoringRoutes(fastify: FastifyInstance) {
       update.checkConfig = checkConfig.value;
     }
 
-    if (update.target !== undefined || update.checkConfig !== undefined || update.intervalSeconds !== undefined) {
+    if (
+      update.target !== undefined ||
+      update.checkConfig !== undefined ||
+      update.intervalSeconds !== undefined ||
+      update.timeoutSeconds !== undefined
+    ) {
       const existing = await monitorService.getMonitor(id, organizationId);
       if (existing?.type === 'domain') {
+        delete update.timeoutSeconds;
         if (update.intervalSeconds !== undefined && update.intervalSeconds < DOMAIN_CHECK_MIN_INTERVAL_SECONDS) {
           return reply.status(400).send({ error: DOMAIN_INTERVAL_ERROR });
         }

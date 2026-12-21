@@ -18,7 +18,37 @@ export interface RegistryTransport {
 }
 
 export interface RegistryClient {
-  lookup(domain: string, timeoutMs: number, now?: Date): Promise<ExpiryLookup>;
+  lookup(domain: string, now?: Date): Promise<ExpiryLookup>;
+}
+
+/*
+ * Server side limits, the same for every monitor: the answer is shared between
+ * organizations, so no monitor setting may shorten it.
+ */
+export const REQUEST_TIMEOUT_MS = 8_000;
+/** Everything one lookup does (directories, RDAP, WHOIS, DNS) together. */
+export const LOOKUP_DEADLINE_MS = 20_000;
+
+/** Runs one request with what is left of the lookup, and stops waiting for it then. */
+type Bounded = <T>(request: (timeoutMs: number) => Promise<T>) => Promise<T>;
+
+function boundedBy(requestMs: number, deadlineMs: number): Bounded {
+  const end = Date.now() + deadlineMs;
+  return async (request) => {
+    const ms = Math.min(requestMs, end - Date.now());
+    if (ms <= 0) throw new Error('Registry lookup took too long');
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        request(ms),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Registry request timed out')), ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 const MAX_HTTP_BYTES = 1024 * 1024;
@@ -61,7 +91,10 @@ export const networkTransport: RegistryTransport = {
   },
 };
 
-export function createRegistryClient(transport: RegistryTransport = networkTransport): RegistryClient {
+export function createRegistryClient(
+  transport: RegistryTransport = networkTransport,
+  { requestMs = REQUEST_TIMEOUT_MS, deadlineMs = LOOKUP_DEADLINE_MS } = {}
+): RegistryClient {
   let bootstrap: { map: Map<string, string>; at: number } | null = null;
   const whoisServers = new Map<string, { server: string | null; at: number }>();
   const pausedUntil = new Map<string, number>();
@@ -70,10 +103,10 @@ export function createRegistryClient(transport: RegistryTransport = networkTrans
   const pause = (host: string, now: number) => pausedUntil.set(host, now + REFUSED_PAUSE_MS);
 
   /** undefined: the bootstrap file could not be read, so RDAP may or may not exist. */
-  async function rdapBase(tld: string, timeoutMs: number, now: number): Promise<string | null | undefined> {
+  async function rdapBase(tld: string, bounded: Bounded, now: number): Promise<string | null | undefined> {
     if (!bootstrap || now - bootstrap.at > DIRECTORY_TTL_MS) {
       try {
-        const res = await transport.get(RDAP_BOOTSTRAP_URL, timeoutMs);
+        const res = await bounded((ms) => transport.get(RDAP_BOOTSTRAP_URL, ms));
         const map = res.status === 200 ? parseBootstrap(res.body) : null;
         if (map) bootstrap = { map, at: now };
       } catch {
@@ -84,14 +117,14 @@ export function createRegistryClient(transport: RegistryTransport = networkTrans
   }
 
   /** null: this extension has no RDAP server. */
-  async function rdap(domain: string, timeoutMs: number, now: number): Promise<RegistryVerdict | null> {
-    const base = await rdapBase(topLevel(domain), timeoutMs, now);
+  async function rdap(domain: string, bounded: Bounded, now: number): Promise<RegistryVerdict | null> {
+    const base = await rdapBase(topLevel(domain), bounded, now);
     if (base === null) return null;
     if (base === undefined) return UNAVAILABLE;
     const host = new URL(base).host;
     if (paused(host, now)) return UNAVAILABLE;
     try {
-      const res = await transport.get(`${base}domain/${domain}`, timeoutMs);
+      const res = await bounded((ms) => transport.get(`${base}domain/${domain}`, ms));
       if (res.status === 200) return parseRdapDomain(res.body, domain);
       if (res.status === 404) return { kind: 'not_found' };
       if (res.status === 429) pause(host, now);
@@ -102,19 +135,20 @@ export function createRegistryClient(transport: RegistryTransport = networkTrans
   }
 
   /** null: IANA lists no WHOIS server for this extension. */
-  async function whois(domain: string, timeoutMs: number, now: number): Promise<RegistryVerdict | null> {
+  async function whois(domain: string, bounded: Bounded, now: number): Promise<RegistryVerdict | null> {
     try {
       const tld = topLevel(domain);
       let known = whoisServers.get(tld);
       if (!known || now - known.at > DIRECTORY_TTL_MS) {
-        const server = parseIanaWhois(await transport.whois(IANA_WHOIS, tld, timeoutMs));
+        const server = parseIanaWhois(await bounded((ms) => transport.whois(IANA_WHOIS, tld, ms)));
         if (server === undefined) return UNAVAILABLE;
         known = { server, at: now };
         whoisServers.set(tld, known);
       }
       if (known.server === null) return null;
       if (paused(known.server, now)) return UNAVAILABLE;
-      const verdict = parseWhois(await transport.whois(known.server, domain, timeoutMs), domain);
+      const host = known.server;
+      const verdict = parseWhois(await bounded((ms) => transport.whois(host, domain, ms)), domain);
       if (verdict.kind === 'unavailable' && verdict.refused) pause(known.server, now);
       return verdict;
     } catch {
@@ -123,12 +157,13 @@ export function createRegistryClient(transport: RegistryTransport = networkTrans
   }
 
   return {
-    async lookup(domain, timeoutMs, now = new Date()) {
+    async lookup(domain, now = new Date()) {
       if (requiresManualDate(domain)) return { ok: false, reason: 'not_published' };
 
-      const first = await rdap(domain, timeoutMs, now.getTime());
+      const bounded = boundedBy(requestMs, deadlineMs);
+      const first = await rdap(domain, bounded, now.getTime());
       if (first?.kind === 'ok') return { ok: true, expiresAt: first.expiresAt, source: 'rdap' };
-      const second = await whois(domain, timeoutMs, now.getTime());
+      const second = await whois(domain, bounded, now.getTime());
       if (second?.kind === 'ok') return { ok: true, expiresAt: second.expiresAt, source: 'whois' };
 
       // A failed source could have held the date: that is "unknown", not "no date".

@@ -22,7 +22,8 @@ export interface SharedLookup {
 const FRESH_MS = 6 * 3600_000 - 5 * 60_000;
 const RETRY_MS = 3600_000;
 const MAX_RETRY_MS = 24 * 3600_000;
-const CLAIM_MS = 2 * 60_000;
+/** Far longer than a lookup may take (LOOKUP_DEADLINE_MS), so nobody else starts the same one. */
+export const CLAIM_MS = 2 * 60_000;
 
 type Row = Selectable<DomainExpiryLookupsTable>;
 
@@ -61,7 +62,6 @@ async function refresh(
   db: Kysely<Database>,
   client: RegistryClient,
   domain: string,
-  timeoutMs: number,
   now: Date
 ): Promise<SharedLookup | null> {
   const read = () =>
@@ -94,7 +94,7 @@ async function refresh(
     return fresh(current) ? fromRow(current!) : null;
   }
 
-  const lookup = await client.lookup(domain, timeoutMs, now);
+  const lookup = await client.lookup(domain, now);
   const failures = !lookup.ok && lookup.reason === 'unavailable' ? (row?.failures ?? 0) + 1 : 0;
   const saved = await db
     .updateTable('domain_expiry_lookups')
@@ -117,12 +117,11 @@ export function sharedLookup(
   db: Kysely<Database>,
   client: RegistryClient,
   domain: string,
-  timeoutMs: number,
   now: Date
 ): Promise<SharedLookup | null> {
   let pending = inflight.get(domain);
   if (!pending) {
-    pending = refresh(db, client, domain, timeoutMs, now).finally(() => inflight.delete(domain));
+    pending = refresh(db, client, domain, now).finally(() => inflight.delete(domain));
     inflight.set(domain, pending);
   }
   return pending;

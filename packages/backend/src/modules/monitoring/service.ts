@@ -33,6 +33,8 @@ import {
   parseHostPort,
 } from './checker.js';
 import { flushExpiryNotices, queueOnCallResolve, runDomainCheck } from './domain-expiry/check.js';
+import { takeTurns } from './domain-expiry/turns.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
 import { createRegistryClient, type RegistryClient } from './domain-expiry/resolve.js';
 import { reservoir } from '../../database/reservoir.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
@@ -54,8 +56,9 @@ import {
 } from './uptime-stats.js';
 
 const MAX_CONCURRENT_CHECKS = 20;
-/** Registry lookups are slow and rate limited: a few per run is plenty for 12 hour intervals. */
-const MAX_DOMAIN_CHECKS_PER_RUN = 5;
+/** Domain checks per run, and how many of them ask registries at the same time. */
+const MAX_DOMAIN_CHECKS_PER_RUN = 50;
+const DOMAIN_CHECK_CONCURRENCY = 5;
 
 /** JSONB columns arrive parsed from pg, but tolerate a string and anything that is not an object. */
 function parseJsonObject(value: unknown): Record<string, unknown> | null {
@@ -116,6 +119,8 @@ export class HeartbeatMonitorNotFoundError extends Error {
 }
 
 export class MonitorService {
+  private domainRunActive = false;
+
   constructor(
     private db: Kysely<Database>,
     private registry: RegistryClient = createRegistryClient(),
@@ -239,19 +244,47 @@ export class MonitorService {
     if (input.enabled === false) {
       const current = await this.db
         .selectFrom('monitors')
-        .select(['id', 'organization_id', 'enabled'])
+        .select(['id', 'organization_id', 'enabled', 'type'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .executeTakeFirst();
       if (current?.enabled) {
+        if (current.type === 'domain') {
+          // Unlike a down service, an expiry page can be resolved: it is raised again on resume.
+          const monitor = await this.getMonitor(id, organizationId);
+          const channels = await notificationChannelsService.getMonitorChannels(id);
+          if (monitor) await queueOnCallResolve(this.db, monitor, channels.map((c) => c.id));
+        }
         await this.resolveMonitorIncident({ id, organizationId }, new Date(), 'manual');
         await this.db
           .updateTable('monitor_status')
-          // The expiry phase restarts too, so a resumed domain monitor announces it again.
-          .set({ incident_id: null, consecutive_failures: 0, expiry_state: null, expiry_notice: null })
+          // A resumed domain monitor announces its phase again, and a renewal since then.
+          .set({
+            incident_id: null,
+            consecutive_failures: 0,
+            expiry_state: sql<string>`expiry_state || '{"paused": true}'::jsonb`,
+            expiry_notice: null,
+          })
           .where('monitor_id', '=', id)
           .execute();
       }
+    }
+
+    // A resumed domain monitor is checked at once, not at the end of its interval.
+    if (input.enabled === true) {
+      await this.db
+        .updateTable('monitor_status')
+        .set({ last_checked_at: null })
+        .where('monitor_id', 'in', (eb) =>
+          eb
+            .selectFrom('monitors')
+            .select('id')
+            .where('id', '=', id)
+            .where('organization_id', '=', organizationId)
+            .where('type', '=', 'domain')
+            .where('enabled', '=', false)
+        )
+        .execute();
     }
 
     // What a domain monitor announced belongs to its old domain or thresholds.
@@ -764,13 +797,45 @@ export class MonitorService {
   // WORKER: run all due checks
   // ============================================================================
 
+  /** Every due check but the domain ones, which have their own run. */
   async runAllDueChecks(): Promise<void> {
-    const now = new Date();
+    const due = await this.findDueMonitors(false);
 
-    // Domain announcements a restart or a failed write left behind.
-    await flushExpiryNotices(this.db, now).catch((err) =>
-      console.error('[MonitorService] Failed to send pending domain notices:', err)
-    );
+    // Process in batches of MAX_CONCURRENT_CHECKS
+    for (let i = 0; i < due.length; i += MAX_CONCURRENT_CHECKS) {
+      const batch = due.slice(i, i + MAX_CONCURRENT_CHECKS);
+      await Promise.allSettled(
+        batch.map((row) => this.runCheck(this.mapMonitor(row as MonitorWithStatusRow)))
+      );
+    }
+  }
+
+  /**
+   * Domain lookups are slow and rate limited, so they run apart and never delay
+   * a probe. A run still going makes this one do nothing.
+   */
+  async runDueDomainChecks(): Promise<void> {
+    if (this.domainRunActive) return;
+    this.domainRunActive = true;
+    try {
+      // Announcements a restart or a failed write left behind.
+      await flushExpiryNotices(this.db).catch((err) =>
+        console.error('[MonitorService] Failed to send pending domain notices:', err)
+      );
+      const due = takeTurns(await this.findDueMonitors(true), MAX_DOMAIN_CHECKS_PER_RUN);
+      await mapWithConcurrency(due, DOMAIN_CHECK_CONCURRENCY, (row) =>
+        this.runCheck(this.mapMonitor(row as MonitorWithStatusRow)).catch((err) =>
+          console.error('[MonitorService] Domain check failed:', err)
+        )
+      );
+    } finally {
+      this.domainRunActive = false;
+    }
+  }
+
+  /** Enabled monitors whose next check is due, of domain monitors or of all the others. */
+  private async findDueMonitors(domains: boolean) {
+    const now = new Date();
 
     // Projects / monitors under an active maintenance that pauses checks
     const paused = await maintenanceService.getPausedScope();
@@ -793,6 +858,7 @@ export class MonitorService {
         'monitor_status.updated_at as ms_updated_at',
       ])
       .where('monitors.enabled', '=', true)
+      .where('monitors.type', domains ? '=' : '!=', 'domain')
       .where((eb) =>
         eb.or([
           eb('monitor_status.last_checked_at', 'is', null),
@@ -805,7 +871,7 @@ export class MonitorService {
       )
       .execute();
 
-    if (due.length === 0) return;
+    if (due.length === 0) return [];
 
     // Organizations may carry a floor on the check interval: read it once per
     // organization and drop monitors that are not yet due by the floor.
@@ -838,7 +904,7 @@ export class MonitorService {
     );
 
     // Filter out monitors whose projects are under maintenance
-    const dueFiltered = due.filter(
+    return due.filter(
       (row) =>
         !inactiveOrgs.has(row.organization_id) &&
         !paused.projectIds.has(row.project_id) &&
@@ -850,31 +916,6 @@ export class MonitorService {
           now
         )
     );
-    if (dueFiltered.length === 0) return;
-
-    // Domain lookups run beside the probes, a few per run, longest waiting first,
-    // so a slow registry never delays an HTTP check.
-    const domains = dueFiltered
-      .filter((row) => row.type === 'domain')
-      .sort((a, b) => Number(a.last_checked_at ?? 0) - Number(b.last_checked_at ?? 0))
-      .slice(0, MAX_DOMAIN_CHECKS_PER_RUN);
-    const probes = dueFiltered.filter((row) => row.type !== 'domain');
-    const run = (rows: typeof dueFiltered) =>
-      Promise.allSettled(rows.map((row) => this.runCheck(this.mapMonitor(row as MonitorWithStatusRow))));
-
-    await Promise.all([
-      run(domains).then((results) => {
-        for (const r of results) {
-          if (r.status === 'rejected') console.error('[MonitorService] Domain check failed:', r.reason);
-        }
-      }),
-      (async () => {
-        // Process in batches of MAX_CONCURRENT_CHECKS
-        for (let i = 0; i < probes.length; i += MAX_CONCURRENT_CHECKS) {
-          await run(probes.slice(i, i + MAX_CONCURRENT_CHECKS));
-        }
-      })(),
-    ]);
   }
 
   async runCheck(monitor: Monitor): Promise<void> {

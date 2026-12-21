@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createRegistryClient, type RegistryTransport } from '../../../../modules/monitoring/domain-expiry/resolve.js';
+import {
+  createRegistryClient,
+  LOOKUP_DEADLINE_MS,
+  REQUEST_TIMEOUT_MS,
+  type RegistryTransport,
+} from '../../../../modules/monitoring/domain-expiry/resolve.js';
+import { CLAIM_MS } from '../../../../modules/monitoring/domain-expiry/cache.js';
 import { fixture } from './fixtures.js';
 
 const NOW = new Date('2026-12-21T12:00:00Z');
@@ -27,7 +33,7 @@ function fakeTransport(overrides: Partial<RegistryTransport> = {}) {
   return transport;
 }
 
-const lookup = (transport: RegistryTransport, domain: string) => createRegistryClient(transport).lookup(domain, 5000, NOW);
+const lookup = (transport: RegistryTransport, domain: string) => createRegistryClient(transport).lookup(domain, NOW);
 
 describe('registry client', () => {
   it('uses RDAP first and does not touch WHOIS', async () => {
@@ -39,7 +45,7 @@ describe('registry client', () => {
   it('asks WHOIS, at the server IANA names, when there is no RDAP', async () => {
     const t = fakeTransport();
     expect(await lookup(t, 'google.it')).toMatchObject({ ok: true, source: 'whois' });
-    expect(t.whois).toHaveBeenCalledWith('whois.nic.it', 'google.it', 5000);
+    expect(t.whois).toHaveBeenCalledWith('whois.nic.it', 'google.it', REQUEST_TIMEOUT_MS);
   });
 
   it('falls back to WHOIS when RDAP fails', async () => {
@@ -97,10 +103,41 @@ describe('registry client', () => {
       server === 'whois.iana.org' ? `domain: ${query}\nwhois: whois.nic.zz\n` : fixture('whois-ch.txt')
     );
     const client = createRegistryClient(fakeTransport({ whois }));
-    await client.lookup('google.io', 5000, NOW);
-    await client.lookup('other.io', 5000, NOW);
+    await client.lookup('google.io', NOW);
+    await client.lookup('other.io', NOW);
     expect(whois.mock.calls.filter(([server]) => server === 'whois.nic.zz')).toHaveLength(1);
-    await client.lookup('other.io', 5000, new Date(NOW.getTime() + 3_600_000));
+    await client.lookup('other.io', new Date(NOW.getTime() + 3_600_000));
     expect(whois.mock.calls.filter(([server]) => server === 'whois.nic.zz')).toHaveLength(2);
+  });
+});
+
+describe('the time one lookup may take', () => {
+  const hang = () => new Promise<never>(() => {});
+
+  it('is bounded as a whole, also when no request ever settles', async () => {
+    const client = createRegistryClient({ get: hang, whois: hang }, { requestMs: 40, deadlineMs: 90 });
+    const started = Date.now();
+    expect(await client.lookup('google.com', NOW)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(Date.now() - started).toBeLessThan(400);
+  });
+
+  it('hands each request no more than what is left', async () => {
+    const given: number[] = [];
+    const slow = (ms: number) => {
+      given.push(ms);
+      return new Promise<never>((_, reject) => setTimeout(() => reject(new Error('t')), ms));
+    };
+    const client = createRegistryClient(
+      { get: (_url, ms) => slow(ms), whois: (_server, _query, ms) => slow(ms) },
+      { requestMs: 200, deadlineMs: 300 }
+    );
+    await client.lookup('google.com', NOW);
+    expect(given[0]).toBe(200);
+    expect(given[1]).toBeGreaterThan(0);
+    expect(given[1]).toBeLessThanOrEqual(105);
+  });
+
+  it('ends well before the claim on the domain does', () => {
+    expect(LOOKUP_DEADLINE_MS).toBeLessThan(CLAIM_MS / 2);
   });
 });

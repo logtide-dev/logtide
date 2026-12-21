@@ -113,4 +113,14 @@ describe('domain expiry notification', () => {
     expect(createNotification.mock.calls.at(-1)![0].message).toContain('no longer lists the domain');
     expect(pagerDuty.mock.calls.at(-1)![1].details.message).toContain('last read on 2026-12-19');
   });
+
+  it('asks owners for the date without paging or webhooks', async () => {
+    await run({ kind: 'needs_date', phase: 'ok', expiresAt: null, daysRemaining: null });
+    expect(createNotification.mock.calls[0][0]).toMatchObject({
+      title: 'Expiry date needed: Main domain',
+      message: 'The registry publishes no expiry date for google.com. Edit the monitor and enter it to get notices.',
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(pagerDuty).not.toHaveBeenCalled();
+  });
 });

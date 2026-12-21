@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../../database/index.js';
 import { MonitorService } from '../../../../modules/monitoring/service.js';
-import { runDomainCheck } from '../../../../modules/monitoring/domain-expiry/check.js';
+import { flushExpiryNotices, runDomainCheck } from '../../../../modules/monitoring/domain-expiry/check.js';
 import type { ExpiryLookup, RegistryClient } from '../../../../modules/monitoring/domain-expiry/resolve.js';
 import { monitorNotificationQueue } from '../../../../queue/jobs/monitor-notification.js';
 import { createTestContext } from '../../../helpers/index.js';
@@ -55,7 +55,7 @@ function createDomain(domain = 'google.com', checkConfig: Record<string, unknown
 async function nextRun() {
   await db.updateTable('monitor_status').set({ last_checked_at: null }).execute();
   await db.updateTable('domain_expiry_lookups').set({ next_attempt_at: new Date(0) }).execute();
-  await service.runAllDueChecks();
+  await service.runDueDomainChecks();
 }
 
 const status = (id: string) =>
@@ -65,10 +65,12 @@ const incidents = () =>
 const changes = () =>
   add.mock.calls.map(([, job]) => `${job.domainExpiry!.kind}:${job.domainExpiry!.phase}`);
 
+const publicPage = () => service.getPublicStatus(ctx.project.slug, ctx.project.id);
+
 describe('domain expiry check', () => {
   it('records the date and stays quiet while it is far, without check results or uptime', async () => {
     const monitor = await createDomain();
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
 
     const row = await status(monitor.id);
     expect(row.status).toBe('up');
@@ -119,7 +121,7 @@ describe('domain expiry check', () => {
     const loaded = (await service.getMonitor(monitor.id, ctx.organization.id))!;
 
     await Promise.all([service.runCheck(loaded), other.runCheck(loaded)]);
-    await Promise.all([service.runAllDueChecks(), other.runAllDueChecks()]);
+    await Promise.all([service.runDueDomainChecks(), other.runDueDomainChecks()]);
 
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(changes()).toEqual(['expiring:critical']);
@@ -183,11 +185,11 @@ describe('domain expiry check', () => {
   it('asks once for monitors on the same domain and reuses a fresh answer', async () => {
     const first = await createDomain();
     const second = await createDomain();
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
     expect(lookup).toHaveBeenCalledTimes(1);
 
     await db.updateTable('monitor_status').set({ last_checked_at: null }).execute();
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
     expect(lookup).toHaveBeenCalledTimes(1);
     expect((await status(first.id)).status).toBe('up');
     expect((await status(second.id)).status).toBe('up');
@@ -214,7 +216,7 @@ describe('domain expiry check', () => {
       .insertInto('domain_expiry_lookups')
       .values({ domain: 'google.com', next_attempt_at: new Date(0), claimed_until: inDays(1) })
       .execute();
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
 
     expect(lookup).not.toHaveBeenCalled();
     expect((await status(monitor.id)).last_checked_at).toBeNull();
@@ -224,16 +226,20 @@ describe('domain expiry check', () => {
     const monitor = await createDomain();
     answer = found(inDays(5));
     add.mockRejectedValueOnce(new Error('redis down'));
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
     expect((await status(monitor.id)).expiry_notice).not.toBeNull();
 
     // Restarted: a new service, after the claim ran out.
     await db
       .updateTable('monitor_status')
-      .set({ expiry_notice: JSON.stringify({ ...((await status(monitor.id)).expiry_notice as object), claimedUntil: new Date(0) }) })
+      .set({
+        expiry_notice: JSON.stringify(
+          ((await status(monitor.id)).expiry_notice as object[]).map((n) => ({ ...n, claimedUntil: new Date(0) }))
+        ),
+      })
       .execute();
     add.mockClear();
-    await new MonitorService(db, client).runAllDueChecks();
+    await new MonitorService(db, client).runDueDomainChecks();
 
     expect(changes()).toEqual(['expiring:critical']);
     expect(add.mock.calls[0][2]?.jobKey).toMatch(/^domain-expiry-/);
@@ -241,12 +247,34 @@ describe('domain expiry check', () => {
     expect(await incidents()).toHaveLength(1);
   });
 
-  it('runs at most a few domain lookups per pass', async () => {
+  it('runs the waiting domain lookups apart from the other checks', async () => {
     for (let i = 0; i < 7; i++) await createDomain(`google${i}.com`);
     await service.runAllDueChecks();
-    expect(lookup).toHaveBeenCalledTimes(5);
-    await service.runAllDueChecks();
+    expect(lookup).not.toHaveBeenCalled();
+    await service.runDueDomainChecks();
     expect(lookup).toHaveBeenCalledTimes(7);
+  });
+
+  it('keeps probing while a registry hangs, and does not start a second domain run', async () => {
+    await createDomain();
+    const beat = await service.createMonitor({
+      organizationId: ctx.organization.id,
+      projectId: ctx.project.id,
+      name: 'beat',
+      type: 'heartbeat',
+    });
+    let release!: (value: ExpiryLookup) => void;
+    lookup.mockImplementationOnce(() => new Promise<ExpiryLookup>((resolve) => (release = resolve)));
+    const hanging = service.runDueDomainChecks();
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled());
+
+    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
+
+    expect((await status(beat.id)).last_checked_at).not.toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    release(found(inDays(100)));
+    await hanging;
   });
 
   it('resolves the on-call alert when a paged monitor is deleted', async () => {
@@ -259,6 +287,71 @@ describe('domain expiry check', () => {
 
     expect(changes()).toEqual(['silent:ok']);
     expect((await incidents())[0].status).toBe('resolved');
+  });
+
+  it.each([5, -1])('resolves the on-call alert when paused with %s days left', async (days) => {
+    const monitor = await createDomain();
+    answer = found(inDays(days));
+    await nextRun();
+    add.mockClear();
+
+    await service.updateMonitor(monitor.id, ctx.organization.id, { enabled: false });
+    expect(changes()).toEqual(['silent:ok']);
+    expect(add.mock.calls[0][1].domainExpiry!.previousPhase).toBe(days > 0 ? 'critical' : 'expired');
+
+    // Nothing is left to resolve on a later retarget or delete.
+    await service.updateMonitor(monitor.id, ctx.organization.id, { target: 'google.it' });
+    await service.deleteMonitor(monitor.id, ctx.organization.id);
+    expect(changes()).toEqual(['silent:ok']);
+  });
+
+  it('announces a renewal that happened during a pause, checking at once on resume', async () => {
+    const monitor = await createDomain();
+    answer = found(inDays(5));
+    await nextRun();
+    await service.updateMonitor(monitor.id, ctx.organization.id, { enabled: false });
+    add.mockClear();
+
+    answer = found(inDays(370));
+    await service.updateMonitor(monitor.id, ctx.organization.id, { enabled: true });
+    expect((await status(monitor.id)).last_checked_at).toBeNull();
+    await db.updateTable('domain_expiry_lookups').set({ next_attempt_at: new Date(0) }).execute();
+    await service.runDueDomainChecks();
+
+    expect(changes()).toEqual(['renewed:ok']);
+  });
+
+  it('keeps a renewal and a later notice that are both still waiting, in order', async () => {
+    const monitor = await createDomain();
+    const sent = () => changes();
+    answer = found(inDays(5));
+    await nextRun();
+    add.mockClear();
+    add.mockRejectedValue(new Error('redis down'));
+    answer = found(inDays(370));
+    await nextRun();
+    answer = found(inDays(20));
+    await nextRun();
+    expect((await status(monitor.id)).expiry_notice).toHaveLength(2);
+
+    add.mockReset();
+    add.mockResolvedValue(undefined as never);
+    await flushExpiryNotices(db, new Date(Date.now() + 600_000));
+
+    expect(sent()).toEqual(['renewed:ok', 'expiring:warning']);
+    expect((await status(monitor.id)).expiry_notice).toBeNull();
+    expect((await incidents()).map((i) => i.status)).toEqual(['resolved']);
+  });
+
+  it('asks the owner for a date once when the registry publishes none', async () => {
+    answer = failed('not_published');
+    const monitor = await createDomain('google.pl');
+    await nextRun();
+    await nextRun();
+
+    expect(changes()).toEqual(['needs_date:ok']);
+    expect((await status(monitor.id)).detail).toMatchObject({ lookup: 'not_published', dateRequested: true });
+    expect(await incidents()).toHaveLength(0);
   });
 
   it('announces again after a pause and resume', async () => {
@@ -286,8 +379,6 @@ describe('domain expiry check', () => {
     expect(await status(monitor.id)).toMatchObject({ status: 'unknown', detail: null, expiry_state: null, incident_id: null });
   });
 
-  const publicPage = () => service.getPublicStatus(ctx.project.slug, ctx.project.id);
-
   it.each([
     ['warning', 20, 'up', 'operational'],
     ['critical', 5, 'up', 'operational'],
@@ -311,7 +402,7 @@ describe('domain expiry check', () => {
     await nextRun();
     answer = found(inDays(-3));
     const second = await createDomain('google.it');
-    await service.runAllDueChecks();
+    await service.runDueDomainChecks();
 
     expect((await status(second.id)).status).toBe('down');
     expect((await publicPage())?.overallStatus).toBe('degraded');
@@ -401,6 +492,21 @@ describe('domain expiry while the registry does not answer', () => {
     await check(monitor.id, 3);
 
     expect(changes()).toEqual(['expired:expired']);
+  });
+
+  it('keeps an expired domain down until a renewal is read, however long the registry is silent', async () => {
+    const monitor = await readOnce(1);
+    answer = found(after(1));
+    await check(monitor.id, 2);
+    answer = failed('unavailable');
+    await check(monitor.id, 20);
+
+    expect(await status(monitor.id)).toMatchObject({ status: 'down', last_error_code: 'domain_expired' });
+    expect((await publicPage())?.monitors[0].status).toBe('down');
+
+    answer = found(after(400));
+    await check(monitor.id, 21);
+    expect((await status(monitor.id)).status).toBe('up');
   });
 
   it('takes "not found" after the last known date as the expiry, however old the read', async () => {

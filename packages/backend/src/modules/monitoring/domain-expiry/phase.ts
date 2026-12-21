@@ -14,11 +14,16 @@ export interface ExpiryThresholds {
 export interface ExpiryState extends ExpiryThresholds {
   phase: ExpiryPhase;
   expiresAt: string;
+  /** The monitor was paused since: the incident and page are closed, only a renewal still refers to this. */
+  paused?: true;
 }
 
 export interface ExpiryChange {
-  /** `silent` moves the phase down without a renewal: nothing to announce. */
-  kind: 'expiring' | 'expired' | 'renewed' | 'silent';
+  /**
+   * `silent` moves the phase down without a renewal: nothing to announce.
+   * `needs_date`: the registry publishes none and none was entered.
+   */
+  kind: 'expiring' | 'expired' | 'renewed' | 'silent' | 'needs_date';
   phase: ExpiryPhase;
   previousPhase: ExpiryPhase;
 }

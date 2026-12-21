@@ -3,7 +3,7 @@
  * `down` once that date has passed (no failure count, no uptime) and `unknown`
  * otherwise. Nothing is written to monitor_results.
  *
- * A phase change is stored together with its announcement (expiry_notice) under
+ * A phase change is stored together with its announcement (queued in expiry_notice) under
  * a row lock, so two workers see it once, and the announcement is kept until it
  * was handed to the incident store and the queue, so a restart does not lose it.
  */
@@ -39,6 +39,8 @@ export interface DomainDetail {
   daysRemaining: number | null;
   phase: ExpiryPhase | null;
   lookup: 'ok' | Extract<ExpiryLookup, { ok: false }>['reason'];
+  /** The owners were already asked to enter the date. */
+  dateRequested?: true;
 }
 
 /** Why a notice rests on an earlier read: what the registry says now. */
@@ -59,6 +61,7 @@ const STORED_READ_MAX_AGE_MS = 3 * 86_400_000;
 
 /** Retry delay of an announcement whose incident or queue write failed. */
 const NOTICE_CLAIM_MS = 5 * 60_000;
+const DAY_MS = 86_400_000;
 
 const json = (value: unknown) => JSON.stringify(value);
 
@@ -107,7 +110,7 @@ export async function runDomainCheck(
   now: Date = new Date()
 ): Promise<void> {
   const domain = monitor.target!;
-  const shared = await sharedLookup(db, client, domain, monitor.timeoutSeconds * 1000, now);
+  const shared = await sharedLookup(db, client, domain, now);
   if (!shared) return;
 
   await db.transaction().execute(async (trx) => {
@@ -122,7 +125,7 @@ export async function runDomainCheck(
       });
     const status = await trx
       .selectFrom('monitor_status')
-      .select(['status', 'last_status_change_at', 'expiry_state'])
+      .select(['status', 'last_status_change_at', 'expiry_state', 'detail'])
       .where('monitor_id', '=', monitor.id)
       .forUpdate()
       .executeTakeFirst();
@@ -136,11 +139,22 @@ export async function runDomainCheck(
 
     const cfg = domainThresholds(current.check_config);
     const manual = cfg.manualExpiresAt ? parseManualDate(cfg.manualExpiresAt) : null;
-    const previous = (status.expiry_state ?? null) as ExpiryState | null;
+    const stored = (status.expiry_state ?? null) as ExpiryState | null;
+    const renewedSince = (date: Date) => !!stored && date.getTime() - Date.parse(stored.expiresAt) >= DAY_MS;
     let effective = effectiveDate(shared.lookup, shared.lastKnown, manual, now);
+    // After a pause everything is announced afresh, except that a renewal is still one.
+    const previous = stored?.paused && !(effective && renewedSince(effective.expiresAt)) ? null : stored;
     let next = effective ? advanceExpiry(previous, effective.expiresAt, now, cfg) : null;
     // An earlier read only moves the phase forward: a renewal is announced from a fresh one.
     if (effective?.stored && next?.change?.kind === 'renewed') effective = next = null;
+
+    const standing = stored && !stored.paused ? stored : null;
+    // Once confirmed expired, it stays down until a renewal is read.
+    const down = next
+      ? next.state.phase === 'expired'
+      : standing?.phase === 'expired' && !(shared.lastKnown && renewedSince(shared.lastKnown.expiresAt));
+    const asked = (status.detail as DomainDetail | null)?.dateRequested;
+    const askForDate = !effective && !shared.lookup.ok && shared.lookup.reason === 'not_published';
 
     const shown = effective ?? shared.lastKnown;
     const detail: DomainDetail = {
@@ -149,18 +163,22 @@ export async function runDomainCheck(
       source: shown?.source ?? null,
       readAt: shown && shown.source !== 'manual' ? (shared.lastKnown?.readAt.toISOString() ?? null) : null,
       daysRemaining: shown ? daysRemaining(shown.expiresAt, now) : null,
-      phase: next?.state.phase ?? previous?.phase ?? null,
+      phase: next?.state.phase ?? standing?.phase ?? null,
       lookup: shared.lookup.ok ? 'ok' : shared.lookup.reason,
+      ...((asked || askForDate) && { dateRequested: true as const }),
     };
-    const state = !next ? 'unknown' : next.state.phase === 'expired' ? 'down' : 'up';
-    const notice: ExpiryNotice | null = next?.change
-      ? {
-          id: randomUUID(),
-          ...next.change,
-          expiresAt: next.state.expiresAt,
-          ...(effective?.stored && { stored: effective.stored }),
-        }
-      : null;
+    const state = down ? 'down' : next ? 'up' : 'unknown';
+    let notice: ExpiryNotice | null = null;
+    if (next?.change) {
+      notice = {
+        id: randomUUID(),
+        ...next.change,
+        expiresAt: next.state.expiresAt,
+        ...(effective?.stored && { stored: effective.stored }),
+      };
+    } else if (askForDate && !asked) {
+      notice = { id: randomUUID(), kind: 'needs_date', phase: 'ok', previousPhase: 'ok', expiresAt: null };
+    }
 
     await trx
       .updateTable('monitor_status')
@@ -173,7 +191,8 @@ export async function runDomainCheck(
         last_error_code: state === 'down' ? DOMAIN_EXPIRED_ERROR_CODE : null,
         detail: json(detail) as unknown as null,
         ...(next && { expiry_state: json(next.state) }),
-        ...(notice && { expiry_notice: json(notice) }),
+        // Queued: one that is still waiting is never overwritten.
+        ...(notice && { expiry_notice: sql<string>`coalesce(expiry_notice, '[]'::jsonb) || ${json([notice])}::jsonb` }),
         updated_at: now,
       })
       .where('monitor_id', '=', monitor.id)
@@ -186,20 +205,33 @@ export async function runDomainCheck(
 const severityFor = (phase: ExpiryPhase): Severity => (phase === 'expired' ? 'critical' : 'high');
 const needsIncident = (phase: ExpiryPhase) => PHASE_RANK[phase] >= PHASE_RANK.critical;
 
-/** Turns the pending announcement of a monitor into its incident change and notification job. */
+/** Turns the waiting announcements of a monitor, oldest first, into incident changes and notification jobs. */
 export async function dispatchExpiryNotice(db: Kysely<Database>, monitorId: string, now: Date = new Date()): Promise<void> {
   const claimedUntil = new Date(now.getTime() + NOTICE_CLAIM_MS).toISOString();
-  const claimed = await db
-    .updateTable('monitor_status')
-    .set({ expiry_notice: sql`jsonb_set(expiry_notice, '{claimedUntil}', to_jsonb(${claimedUntil}::text))` })
-    .where('monitor_id', '=', monitorId)
-    .where('expiry_notice', 'is not', null)
-    .where(sql<boolean>`coalesce((expiry_notice->>'claimedUntil')::timestamptz, '-infinity') < ${now}`)
-    .returning('expiry_notice')
-    .executeTakeFirst();
-  if (!claimed) return;
-  const notice = claimed.expiry_notice as ExpiryNotice;
+  for (;;) {
+    const claimed = await db
+      .updateTable('monitor_status')
+      .set({ expiry_notice: sql<string>`jsonb_set(expiry_notice, '{0,claimedUntil}', to_jsonb(${claimedUntil}::text))` })
+      .where('monitor_id', '=', monitorId)
+      .where('expiry_notice', 'is not', null)
+      .where(sql<boolean>`coalesce((expiry_notice->0->>'claimedUntil')::timestamptz, '-infinity') < ${now}`)
+      .returning('expiry_notice')
+      .executeTakeFirst();
+    if (!claimed) return;
+    const [notice] = claimed.expiry_notice as ExpiryNotice[];
+    if (!(await deliverNotice(db, monitorId, notice, now))) return;
 
+    await db
+      .updateTable('monitor_status')
+      .set({ expiry_notice: sql<string>`nullif(expiry_notice - 0, '[]'::jsonb)` })
+      .where('monitor_id', '=', monitorId)
+      .where(sql<boolean>`expiry_notice->0->>'id' = ${notice.id}`)
+      .execute();
+  }
+}
+
+/** false when it could not be handed over and has to be tried again. */
+async function deliverNotice(db: Kysely<Database>, monitorId: string, notice: ExpiryNotice, now: Date): Promise<boolean> {
   const monitor = await db
     .selectFrom('monitors')
     .select(['id', 'organization_id', 'project_id', 'name', 'display_name', 'target', 'enabled'])
@@ -242,15 +274,10 @@ export async function dispatchExpiryNotice(db: Kysely<Database>, monitorId: stri
   } catch (err) {
     // The claim expires and the next run tries again.
     console.error('[DomainExpiry] Could not announce the phase of monitor %s:', monitorId, err);
-    return;
+    return false;
   }
 
-  await db
-    .updateTable('monitor_status')
-    .set({ expiry_notice: null })
-    .where('monitor_id', '=', monitorId)
-    .where(sql<boolean>`expiry_notice->>'id' = ${notice.id}`)
-    .execute();
+  return true;
 }
 
 /** Opens at the critical phase, updates that same incident on expiry, closes it below. */
@@ -316,7 +343,7 @@ export async function flushExpiryNotices(db: Kysely<Database>, now: Date = new D
 }
 
 /**
- * A domain monitor is deleted or pointed at another domain while an on-call
+ * A domain monitor is paused, deleted or pointed at another domain while an on-call
  * service is paged for it: queue the resolve. Never throws.
  */
 export async function queueOnCallResolve(db: Kysely<Database>, monitor: Monitor, channelIds: string[]): Promise<void> {
@@ -326,8 +353,10 @@ export async function queueOnCallResolve(db: Kysely<Database>, monitor: Monitor,
       .select('expiry_state')
       .where('monitor_id', '=', monitor.id)
       .executeTakeFirst();
-    const previousPhase = (row?.expiry_state as ExpiryState | null)?.phase;
-    if (!previousPhase || !needsIncident(previousPhase)) return;
+    const state = row?.expiry_state as ExpiryState | null | undefined;
+    // After a pause it was already resolved.
+    if (!state || state.paused || !needsIncident(state.phase)) return;
+    const previousPhase = state.phase;
     await monitorNotificationQueue.add('monitor-domain-expiry', {
       monitorId: monitor.id,
       monitorName: monitor.name,
