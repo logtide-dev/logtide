@@ -48,8 +48,10 @@
     {#if problem && detail.source !== 'manual'}
       <p class="mt-2 text-xs text-muted-foreground" role="status">
         {PROBLEMS[problem]}
-        {#if day}
-          This is the last date read; no notice is sent from it.
+        {#if day && problem === 'unavailable'}
+          This is the last date read. Notices still follow it for 3 days after it was read.
+        {:else if day}
+          This is the last date read.
         {:else}
           Edit the monitor to enter the date by hand.
         {/if}

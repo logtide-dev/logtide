@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   daysLeftLabel,
   domainStateLabel,
+  summarizeMonitors,
   errorCodeLabel,
   monitorStateTone,
   MONITOR_TYPE_OPTIONS,
@@ -21,6 +22,7 @@ const BACKEND_ERROR_CODES = [
   'cert_expired',
   'dns_mismatch',
   'dns_no_records',
+  'domain_expired',
   'unexpected',
 ];
 
@@ -81,7 +83,7 @@ describe('formatDuration', () => {
 });
 
 describe('domain state', () => {
-  const monitor = (status: 'up' | 'unknown', phase: string | null, daysRemaining: number | null = 20) => ({
+  const monitor = (status: 'up' | 'down' | 'unknown', phase: string | null, daysRemaining: number | null = 20) => ({
     enabled: true,
     status: { status, detail: { phase, daysRemaining } },
   });
@@ -93,6 +95,15 @@ describe('domain state', () => {
     expect(domainStateLabel(monitor('up', 'expired') as never)).toBe('Expired');
     expect(domainStateLabel(monitor('unknown', 'critical') as never)).toBe('Unknown');
     expect(domainStateLabel({ ...monitor('up', 'ok'), enabled: false } as never)).toBe('Paused');
+  });
+
+  it('calls an expired domain expired, and counts it as down in the summary', () => {
+    expect(domainStateLabel(monitor('down', 'expired') as never)).toBe('Expired');
+    expect(summarizeMonitors([{ ...monitor('down', 'expired'), type: 'domain' } as never])).toMatchObject({
+      up: 0,
+      down: 1,
+    });
+    expect(errorCodeLabel('domain_expired')).toBe('Domain expired');
   });
 
   it('reads the days left in words', () => {

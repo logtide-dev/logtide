@@ -136,6 +136,8 @@ export const monitorDomainExpiryDataSchema = z
     phase: z.enum(['ok', 'warning', 'critical', 'expired']),
     expires_at: z.string().datetime(),
     days_remaining: z.number().int(),
+    // Set when the registry gave no answer since and the date is an earlier read.
+    last_read_at: z.string().datetime().nullable().optional(),
     severity: z.string(),
     title: z.string(),
     message: z.string(),

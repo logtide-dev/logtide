@@ -99,4 +99,18 @@ describe('domain expiry notification', () => {
     expect(enqueue).not.toHaveBeenCalled();
     expect(createNotification).not.toHaveBeenCalled();
   });
+
+  it('says when the date was last read, when the registry gave no answer since', async () => {
+    await run({ lastReadAt: '2026-12-19T10:30:00.000Z', registry: 'unavailable' });
+    expect(createNotification.mock.calls[0][0].message).toBe(
+      'google.com expires on 2027-01-10, in 20 days. The registry is not answering: date last read on 2026-12-19 10:30 UTC'
+    );
+    expect(parseWebhookEvent(enqueue.mock.calls[0][0].payload).data).toMatchObject({
+      last_read_at: '2026-12-19T10:30:00.000Z',
+    });
+
+    await run({ kind: 'expired', phase: 'expired', lastReadAt: '2026-12-19T10:30:00.000Z', registry: 'not_found' });
+    expect(createNotification.mock.calls.at(-1)![0].message).toContain('no longer lists the domain');
+    expect(pagerDuty.mock.calls.at(-1)![1].details.message).toContain('last read on 2026-12-19');
+  });
 });

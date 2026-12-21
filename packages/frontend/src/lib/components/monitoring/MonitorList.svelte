@@ -95,7 +95,7 @@
 
   /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
   function requestToggle(m: Monitor) {
-    if (m.enabled && m.status?.status === 'down') {
+    if (m.enabled && m.type !== 'domain' && m.status?.status === 'down') {
       pauseTarget = m;
       pauseOpen = true;
       return;

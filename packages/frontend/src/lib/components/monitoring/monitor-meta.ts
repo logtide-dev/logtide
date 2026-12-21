@@ -47,6 +47,7 @@ const ERROR_CODE_LABELS: Record<string, string> = {
   cert_expired: 'Certificate expired',
   dns_mismatch: 'DNS record does not match',
   dns_no_records: 'No DNS records found',
+  domain_expired: 'Domain expired',
   unexpected: 'Unexpected error',
 };
 
@@ -76,10 +77,13 @@ export function monitorStateLabel(
 
 type DomainMonitor = Pick<Monitor, 'enabled' | 'status'>;
 
-/** A domain is never "up" or "down": it is valid, expiring, expired or unknown. */
+/**
+ * A domain reads as valid, expiring, expired or unknown, never "up" or "down"
+ * (the public page and the summary counts do treat an expired one as down).
+ */
 export function domainStateLabel(m: DomainMonitor): string {
   if (!m.enabled) return 'Paused';
-  if (m.status?.status !== 'up') return 'Unknown';
+  if (!m.status || m.status.status === 'unknown') return 'Unknown';
   const phase = m.status.detail?.phase;
   if (phase === 'expired') return 'Expired';
   if (phase === 'warning' || phase === 'critical') return 'Expiring';
@@ -87,7 +91,7 @@ export function domainStateLabel(m: DomainMonitor): string {
 }
 
 export function domainStateTone(m: DomainMonitor): Tone {
-  if (!m.enabled || m.status?.status !== 'up') return stateTone('disabled');
+  if (!m.enabled || !m.status || m.status.status === 'unknown') return stateTone('disabled');
   const phase = m.status.detail?.phase;
   if (phase === 'warning') return severityTone('medium');
   if (phase === 'critical') return severityTone('high');

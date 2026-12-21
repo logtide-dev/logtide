@@ -1,7 +1,7 @@
 /**
- * The check of a domain monitor. Expiry is a state of its own, not an outage:
- * the monitor is `up` while a date is known and `unknown` otherwise, never
- * `down`, and nothing is written to monitor_results.
+ * The check of a domain monitor. The monitor is `up` while a date is known,
+ * `down` once that date has passed (no failure count, no uptime) and `unknown`
+ * otherwise. Nothing is written to monitor_results.
  *
  * A phase change is stored together with its announcement (expiry_notice) under
  * a row lock, so two workers see it once, and the announcement is kept until it
@@ -13,6 +13,7 @@ import { DOMAIN_DEFAULT_CRITICAL_DAYS, DOMAIN_DEFAULT_WARNING_DAYS, type Severit
 import type { Database } from '../../../database/types.js';
 import { monitorNotificationQueue } from '../../../queue/jobs/monitor-notification.js';
 import { incidentsService } from '../../incidents/service.js';
+import { DOMAIN_EXPIRED_ERROR_CODE } from '../public-status.js';
 import type { DomainCheckConfig, Monitor } from '../types.js';
 import { sharedLookup, type ReadDate } from './cache.js';
 import {
@@ -24,6 +25,7 @@ import {
   type ExpiryPhase,
   type ExpiryState,
 } from './phase.js';
+import { storedReadNote } from './stored-read.js';
 import type { ExpiryLookup, RegistryClient } from './resolve.js';
 
 /** Stored in monitor_status.detail. */
@@ -39,11 +41,21 @@ export interface DomainDetail {
   lookup: 'ok' | Extract<ExpiryLookup, { ok: false }>['reason'];
 }
 
+/** Why a notice rests on an earlier read: what the registry says now. */
+export interface StoredRead {
+  readAt: string;
+  registry: 'unavailable' | 'not_found';
+}
+
 export interface ExpiryNotice extends ExpiryChange {
   id: string;
   expiresAt: string | null;
+  stored?: StoredRead;
   claimedUntil?: string;
 }
+
+/** How old a read may be to still move the phase while the registry does not answer. */
+const STORED_READ_MAX_AGE_MS = 3 * 86_400_000;
 
 /** Retry delay of an announcement whose incident or queue write failed. */
 const NOTICE_CLAIM_MS = 5 * 60_000;
@@ -60,19 +72,32 @@ export function domainThresholds(config: unknown): DomainCheckConfig {
 }
 
 /**
- * The date the phase follows, or null when nothing trustworthy was read now.
- * An old registry read never drives a phase (the domain may have been renewed
- * since). A manual date stands in only where the registry publishes none, or
- * never gave one.
+ * The date the phase follows, or null when nothing can be trusted now. While
+ * the registry does not answer, a read at most 3 days old still counts: the
+ * date was true then. Once the last known date has passed, "not found" confirms
+ * the expiry. A manual date stands in only where the registry publishes none,
+ * or never gave one, and does not age.
  */
 function effectiveDate(
   lookup: ExpiryLookup,
   lastKnown: ReadDate | null,
-  manual: Date | null
-): { expiresAt: Date; source: 'rdap' | 'whois' | 'manual' } | null {
+  manual: Date | null,
+  now: Date
+): { expiresAt: Date; source: 'rdap' | 'whois' | 'manual'; stored?: StoredRead } | null {
   if (lookup.ok) return lookup;
   if (manual && (lookup.reason === 'not_published' || !lastKnown)) return { expiresAt: manual, source: 'manual' };
-  return null;
+  if (!lastKnown || lookup.reason === 'not_published') return null;
+
+  const usable =
+    lookup.reason === 'not_found'
+      ? lastKnown.expiresAt <= now
+      : now.getTime() - lastKnown.readAt.getTime() <= STORED_READ_MAX_AGE_MS;
+  if (!usable) return null;
+  return {
+    expiresAt: lastKnown.expiresAt,
+    source: lastKnown.source,
+    stored: { readAt: lastKnown.readAt.toISOString(), registry: lookup.reason },
+  };
 }
 
 export async function runDomainCheck(
@@ -111,9 +136,11 @@ export async function runDomainCheck(
 
     const cfg = domainThresholds(current.check_config);
     const manual = cfg.manualExpiresAt ? parseManualDate(cfg.manualExpiresAt) : null;
-    const effective = effectiveDate(shared.lookup, shared.lastKnown, manual);
     const previous = (status.expiry_state ?? null) as ExpiryState | null;
-    const next = effective ? advanceExpiry(previous, effective.expiresAt, now, cfg) : null;
+    let effective = effectiveDate(shared.lookup, shared.lastKnown, manual, now);
+    let next = effective ? advanceExpiry(previous, effective.expiresAt, now, cfg) : null;
+    // An earlier read only moves the phase forward: a renewal is announced from a fresh one.
+    if (effective?.stored && next?.change?.kind === 'renewed') effective = next = null;
 
     const shown = effective ?? shared.lastKnown;
     const detail: DomainDetail = {
@@ -125,9 +152,14 @@ export async function runDomainCheck(
       phase: next?.state.phase ?? previous?.phase ?? null,
       lookup: shared.lookup.ok ? 'ok' : shared.lookup.reason,
     };
-    const state = effective ? 'up' : 'unknown';
+    const state = !next ? 'unknown' : next.state.phase === 'expired' ? 'down' : 'up';
     const notice: ExpiryNotice | null = next?.change
-      ? { id: randomUUID(), ...next.change, expiresAt: next.state.expiresAt }
+      ? {
+          id: randomUUID(),
+          ...next.change,
+          expiresAt: next.state.expiresAt,
+          ...(effective?.stored && { stored: effective.stored }),
+        }
       : null;
 
     await trx
@@ -138,7 +170,7 @@ export async function runDomainCheck(
         last_checked_at: now,
         last_status_change_at: status.status === state ? status.last_status_change_at : now,
         response_time_ms: null,
-        last_error_code: null,
+        last_error_code: state === 'down' ? DOMAIN_EXPIRED_ERROR_CODE : null,
         detail: json(detail) as unknown as null,
         ...(next && { expiry_state: json(next.state) }),
         ...(notice && { expiry_notice: json(notice) }),
@@ -198,6 +230,8 @@ export async function dispatchExpiryNotice(db: Kysely<Database>, monitorId: stri
               previousPhase: notice.previousPhase,
               expiresAt: notice.expiresAt,
               daysRemaining: notice.expiresAt ? daysRemaining(new Date(notice.expiresAt), now) : null,
+              lastReadAt: notice.stored?.readAt ?? null,
+              registry: notice.stored?.registry,
             },
           },
           // Collapses a second hand-over if the process stops before the notice is cleared.
@@ -244,7 +278,9 @@ async function syncIncident(
   const label = monitor.display_name ?? monitor.name;
   const expired = notice.phase === 'expired';
   const title = `Domain ${expired ? 'expired' : 'expiring'}: ${label}`;
-  const summary = `${monitor.target} ${expired ? 'expired' : 'expires'} on ${notice.expiresAt?.slice(0, 10)}`;
+  const summary =
+    `${monitor.target} ${expired ? 'expired' : 'expires'} on ${notice.expiresAt?.slice(0, 10)}` +
+    storedReadNote(notice.stored?.registry, notice.stored?.readAt);
   const severity = severityFor(notice.phase);
   const { incident } = await incidentsService.openOrUpdateFromSource({
     ...source,
@@ -260,6 +296,7 @@ async function syncIncident(
       monitorType: 'domain',
       target: monitor.target,
       expiresAt: notice.expiresAt,
+      lastReadAt: notice.stored?.readAt ?? null,
       link: `/dashboard/uptime/${monitor.id}`,
     },
   });

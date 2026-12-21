@@ -307,6 +307,7 @@ export class MonitorService {
         last_checked_at: null,
         ...(moved && {
           status: 'unknown' as const,
+          last_error_code: null,
           detail: null,
           incident_id: null,
           expiry_state: null,

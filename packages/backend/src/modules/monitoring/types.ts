@@ -15,6 +15,7 @@ export type ErrorCode =
   | 'cert_expired'
   | 'dns_mismatch'
   | 'dns_no_records'
+  | 'domain_expired'
   | 'unexpected';
 
 // Alias for the database JSONB shape - single source of truth in database/types.ts

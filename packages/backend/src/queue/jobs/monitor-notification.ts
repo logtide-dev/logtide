@@ -44,6 +44,9 @@ export interface MonitorNotificationJob {
     previousPhase: ExpiryPhase;
     expiresAt: string | null;
     daysRemaining: number | null;
+    /** Set when the notice rests on an earlier read of the registry. */
+    lastReadAt?: string | null;
+    registry?: 'unavailable' | 'not_found';
   };
 }
 

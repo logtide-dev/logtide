@@ -8,6 +8,7 @@ import { config, isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
 import { generateDomainExpiryEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { PHASE_RANK } from '../../modules/monitoring/domain-expiry/phase.js';
+import { storedReadNote } from '../../modules/monitoring/domain-expiry/stored-read.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
 import { hostOf, notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
 import {
@@ -21,7 +22,7 @@ import type { MonitorNotificationJob } from './monitor-notification.js';
 
 type DomainJob = MonitorNotificationJob & Required<Pick<MonitorNotificationJob, 'domainExpiry'>>;
 
-function words(job: DomainJob): { severity: Severity; title: string; message: string; label: string } {
+function phrase(job: DomainJob): { severity: Severity; title: string; message: string; label: string } {
   const { kind, phase, expiresAt, daysRemaining } = job.domainExpiry;
   const domain = job.target;
   const date = expiresAt?.slice(0, 10);
@@ -47,6 +48,11 @@ function words(job: DomainJob): { severity: Severity; title: string; message: st
     message: `${domain} expires on ${date}, in ${daysRemaining} ${daysRemaining === 1 ? 'day' : 'days'}`,
     label: 'EXPIRING',
   };
+}
+
+function words(job: DomainJob) {
+  const said = phrase(job);
+  return { ...said, message: said.message + storedReadNote(job.domainExpiry.registry, job.domainExpiry.lastReadAt) };
 }
 
 export async function processDomainExpiryNotification(job: DomainJob): Promise<void> {
@@ -162,6 +168,7 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
               phase: domainExpiry.phase,
               expires_at: domainExpiry.expiresAt,
               days_remaining: domainExpiry.daysRemaining,
+              last_read_at: domainExpiry.lastReadAt ?? null,
               severity,
               title,
               message,

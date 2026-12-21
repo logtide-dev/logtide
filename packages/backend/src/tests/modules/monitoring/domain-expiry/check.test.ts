@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '../../../../database/index.js';
 import { MonitorService } from '../../../../modules/monitoring/service.js';
+import { runDomainCheck } from '../../../../modules/monitoring/domain-expiry/check.js';
 import type { ExpiryLookup, RegistryClient } from '../../../../modules/monitoring/domain-expiry/resolve.js';
 import { monitorNotificationQueue } from '../../../../queue/jobs/monitor-notification.js';
 import { createTestContext } from '../../../helpers/index.js';
@@ -100,7 +101,7 @@ describe('domain expiry check', () => {
     const afterExpiry = await incidents();
     expect(afterExpiry).toHaveLength(1);
     expect(afterExpiry[0]).toMatchObject({ id: opened.id, severity: 'critical', title: 'Domain expired: google.com' });
-    expect((await status(monitor.id)).status).toBe('up');
+    expect((await status(monitor.id)).status).toBe('down');
 
     answer = found(inDays(365));
     await nextRun();
@@ -285,13 +286,152 @@ describe('domain expiry check', () => {
     expect(await status(monitor.id)).toMatchObject({ status: 'unknown', detail: null, expiry_state: null, incident_id: null });
   });
 
-  it('shows no fault and no uptime on the public status page, also once expired', async () => {
+  const publicPage = () => service.getPublicStatus(ctx.project.slug, ctx.project.id);
+
+  it.each([
+    ['warning', 20, 'up', 'operational'],
+    ['critical', 5, 'up', 'operational'],
+    ['expired', -3, 'down', 'outage'],
+  ])('at the %s phase the public component and banner read right, without uptime', async (_p, days, component, banner) => {
     await createDomain();
-    answer = found(inDays(-3));
+    answer = found(inDays(days));
     await nextRun();
 
-    const page = await service.getPublicStatus(ctx.project.slug, ctx.project.id);
-    expect(page?.overallStatus).toBe('operational');
-    expect(page?.monitors).toEqual([expect.objectContaining({ status: 'up', hasUptime: false, uptimeHistory: [] })]);
+    const page = await publicPage();
+    expect(page?.monitors).toEqual([
+      expect.objectContaining({ status: component, hasUptime: false, uptimeHistory: [] }),
+    ]);
+    expect(page?.overallStatus).toBe(banner);
+    expect(await db.selectFrom('monitor_results').selectAll().execute()).toHaveLength(0);
+  });
+
+  it('degrades the banner when one of several components is an expired domain', async () => {
+    await createDomain('google.com');
+    answer = found(inDays(200));
+    await nextRun();
+    answer = found(inDays(-3));
+    const second = await createDomain('google.it');
+    await service.runAllDueChecks();
+
+    expect((await status(second.id)).status).toBe('down');
+    expect((await publicPage())?.overallStatus).toBe('degraded');
+  });
+});
+
+describe('domain expiry while the registry does not answer', () => {
+  const START = new Date('2026-03-01T12:00:00Z');
+  const after = (days: number) => new Date(START.getTime() + days * DAY);
+
+  /** A monitor whose registry was read at START, with `left` days to go then. */
+  async function readOnce(left: number) {
+    const monitor = await createDomain();
+    answer = found(after(left));
+    await check(monitor.id, 0);
+    add.mockClear();
+    return monitor;
+  }
+
+  async function check(id: string, day: number) {
+    const monitor = (await service.getMonitor(id, ctx.organization.id))!;
+    await runDomainCheck(db, client, monitor, after(day));
+  }
+
+  const lastJob = () => add.mock.calls.at(-1)![1].domainExpiry!;
+
+  it('still opens the incident at 7 days from a 2 day old read, and says when it was read', async () => {
+    const monitor = await readOnce(8);
+    answer = failed('unavailable');
+    await check(monitor.id, 2);
+    await check(monitor.id, 2.6);
+
+    expect(changes()).toEqual(['expiring:critical']);
+    expect(lastJob()).toMatchObject({ lastReadAt: START.toISOString(), registry: 'unavailable' });
+    const [incident] = await incidents();
+    expect(incident.status).toBe('open');
+    expect(incident.description).toContain('last read on 2026-03-01');
+    expect((await status(monitor.id)).status).toBe('up');
+  });
+
+  it('still announces the expiry from a 2 day old read', async () => {
+    const monitor = await readOnce(1);
+    answer = failed('unavailable');
+    await check(monitor.id, 2);
+
+    expect(changes()).toEqual(['expired:expired']);
+    expect(lastJob().lastReadAt).toBe(START.toISOString());
+    expect((await incidents())[0].severity).toBe('critical');
+    expect((await status(monitor.id)).status).toBe('down');
+  });
+
+  it.each([
+    ['the 7 day step', 11],
+    ['the expiry', 4],
+  ])('changes nothing across %s when the read is 5 days old', async (_name, left) => {
+    const monitor = await readOnce(left);
+    const before = (await status(monitor.id)).expiry_state;
+    const open = (await incidents()).length;
+    answer = failed('unavailable');
+    await check(monitor.id, 5);
+
+    expect((await status(monitor.id)).status).toBe('unknown');
+    expect((await status(monitor.id)).expiry_state).toEqual(before);
+    expect(add).not.toHaveBeenCalled();
+    expect(await incidents()).toHaveLength(open);
+  });
+
+  it('closes the incident and says so once when a renewal is seen after a notice from a stored date', async () => {
+    const monitor = await readOnce(8);
+    answer = failed('unavailable');
+    await check(monitor.id, 2);
+
+    answer = found(after(373));
+    await check(monitor.id, 3);
+    await check(monitor.id, 4);
+
+    expect(changes()).toEqual(['expiring:critical', 'renewed:ok']);
+    expect(lastJob().lastReadAt).toBeNull();
+    expect((await incidents()).map((i) => i.status)).toEqual(['resolved']);
+  });
+
+  it('does not repeat a stored date notice when the registry comes back with the same date', async () => {
+    const monitor = await readOnce(1);
+    answer = failed('unavailable');
+    await check(monitor.id, 2);
+    answer = found(after(1));
+    await check(monitor.id, 3);
+
+    expect(changes()).toEqual(['expired:expired']);
+  });
+
+  it('takes "not found" after the last known date as the expiry, however old the read', async () => {
+    const monitor = await readOnce(10);
+    answer = failed('not_found');
+    await check(monitor.id, 30);
+
+    expect(changes()).toEqual(['expired:expired']);
+    expect(lastJob()).toMatchObject({ registry: 'not_found', lastReadAt: START.toISOString() });
+    expect((await status(monitor.id)).status).toBe('down');
+  });
+
+  it('changes nothing on "not found" before that date, also with a fresh read', async () => {
+    const monitor = await readOnce(8);
+    answer = failed('not_found');
+    await check(monitor.id, 2);
+
+    expect((await status(monitor.id)).status).toBe('unknown');
+    expect(add).not.toHaveBeenCalled();
+    expect(await incidents()).toHaveLength(0);
+  });
+
+  it('follows a manual date however long ago anything was read', async () => {
+    answer = failed('not_published');
+    const monitor = await createDomain('google.de', { manualExpiresAt: '2026-04-30' });
+    await check(monitor.id, 0);
+    await check(monitor.id, 40);
+    await check(monitor.id, 55);
+    await check(monitor.id, 70);
+
+    expect(changes()).toEqual(['expiring:warning', 'expiring:critical', 'expired:expired']);
+    expect(lastJob().lastReadAt).toBeNull();
   });
 });
