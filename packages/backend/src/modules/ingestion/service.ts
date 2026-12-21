@@ -205,12 +205,11 @@ export class IngestionService {
       records = [];
       entries = [];
       for (const { record, entry } of paired) {
-        const usable = storable(record);
-        if (usable === null) {
+        if (record === null) {
           rejected.push({ index: entry.index, reason: 'nested_too_deep' });
           continue;
         }
-        records.push(usable);
+        records.push(record);
         entries.push(entry);
       }
       recordNotStored(scope, paired.length - records.length, 'refused');
@@ -459,13 +458,13 @@ export class IngestionService {
    * another order, changed, or replaced with copies. A record that is about one
    * of the logs is billed as that log and rejected at its position; what comes
    * after the storage reads the record as the hook left it. Any other record is
-   * the hook's own.
+   * the hook's own. Null for a record the hook made impossible to store.
    */
   private pairWithLogs(
     records: IngestRecord[],
     original: IngestRecord[],
     entries: IngestEntry[]
-  ): Array<{ record: IngestRecord; entry: IngestEntry }> {
+  ): Array<{ record: IngestRecord | null; entry: IngestEntry }> {
     const byRecord = new Map(original.map((r, i) => [r, entries[i]]));
     const byId = new Map(original.map((r, i) => [r.id, entries[i]]));
     // The records themselves come first: a hook can add a copy next to one.
@@ -477,12 +476,14 @@ export class IngestionService {
     const extracted = new Set(entries.flatMap((e) => Object.keys(e.extracted ?? {})).filter((key) => !sent.has(key)));
 
     const usedIds = new Set<string>();
-    return records.map((record) => {
-      let entry = byRecord.get(record);
+    return records.map((left) => {
+      let entry = byRecord.get(left);
       if (!entry) {
-        const copied = byId.get(record.id);
+        const copied = byId.get(left.id);
         if (copied && free.delete(copied)) entry = copied;
       }
+      let record = storable(left);
+      if (record === null) return { record, entry: entry ?? this.hookEntry(this.toLog(left), extracted) };
       // Two rows cannot have one id.
       if (record.id !== undefined && usedIds.has(record.id)) record = { ...record, id: randomUUID() };
       if (record.id !== undefined) usedIds.add(record.id);

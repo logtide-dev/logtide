@@ -287,8 +287,11 @@ describe('writes the storage does not confirm', () => {
       expect(await rows(table)).toHaveLength(1);
     });
 
-    it('also when a hook makes it so', async () => {
-      hooks.register('beforeIngest', async (ctx) => { ctx.records[1].metadata = deep(150); });
+    it.each([
+      ['over the limit', () => deep(150)],
+      ['a value that contains itself', () => { const loop: Record<string, unknown> = {}; loop.self = loop; return loop; }],
+    ])('also when a hook makes it so: %s', async (_name, metadata) => {
+      hooks.register('beforeIngest', async (ctx) => { ctx.records[1].metadata = metadata(); });
       const res = await post('/api/v1/ingest', { logs: native(3) });
       expect(res.json()).toMatchObject({ received: 2, rejected: [{ index: 1, reason: 'nested_too_deep' }] });
     });

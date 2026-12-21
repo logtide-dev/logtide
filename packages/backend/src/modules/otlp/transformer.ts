@@ -330,8 +330,8 @@ export function normalizeTraceId(traceId?: string): string | undefined {
  * Extract message from OTLP body.
  * Body can be string, structured data, or missing.
  */
-export function extractMessage(body?: OtlpAnyValue, depth = 0): string {
-  if (!body || depth > MAX_JSON_DEPTH) {
+export function extractMessage(body?: OtlpAnyValue): string {
+  if (!body) {
     return '';
   }
 
@@ -357,7 +357,11 @@ export function extractMessage(body?: OtlpAnyValue, depth = 0): string {
 
   // Array value - stringify
   if (body.arrayValue?.values) {
-    return JSON.stringify(body.arrayValue.values.map((item) => extractMessage(item, depth + 1)));
+    // Lists and objects in the list as JSON, not as JSON text: that would escape
+    // the inner levels again at each one, and 30 of them make a gigabyte.
+    return JSON.stringify(
+      body.arrayValue.values.map((item) => (item?.arrayValue || item?.kvlistValue ? anyValueToJs(item) : extractMessage(item)))
+    );
   }
 
   // KVList value - stringify as object
