@@ -4,6 +4,7 @@ import { db } from '../../../database/index.js';
 import { monitoringRoutes, heartbeatRoutes, publicStatusRoutes } from '../../../modules/monitoring/routes.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/index.js';
 import { createTestContext, createTestSession } from '../../helpers/index.js';
+import { createTestProject } from '../../helpers/factories.js';
 import { usersService } from '../../../modules/users/service.js';
 
 vi.mock('../../../queue/jobs/monitor-notification.js', () => ({
@@ -240,6 +241,45 @@ describe('GET /api/v1/monitors', () => {
       url: `/api/v1/monitors?organizationId=${ctx.organization.id}`,
     });
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('GET /api/v1/monitors with projectId', () => {
+  const mk = (projectId: string, name: string) => app.inject({
+    method: 'POST', url: '/api/v1/monitors', headers: authHeaders(authToken),
+    payload: { organizationId: ctx.organization.id, projectId, name, type: 'heartbeat' },
+  });
+  const list = (qs: string) => app.inject({
+    method: 'GET', url: `/api/v1/monitors?organizationId=${ctx.organization.id}${qs}`, headers: authHeaders(authToken),
+  });
+
+  it('one project filters as before, several project ids list across them', async () => {
+    const second = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    const third = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    await mk(ctx.project.id, 'A');
+    await mk(second.id, 'B');
+    await mk(third.id, 'C');
+
+    const one = JSON.parse((await list(`&projectId=${ctx.project.id}`)).payload).monitors;
+    expect(one.map((m: any) => m.name)).toEqual(['A']);
+
+    const two = JSON.parse((await list(`&projectId=${ctx.project.id},${second.id}`)).payload).monitors;
+    expect(two.map((m: any) => m.name).sort()).toEqual(['A', 'B']);
+    expect(two.every((m: any) => typeof m.projectId === 'string')).toBe(true);
+
+    const all = JSON.parse((await list('')).payload).monitors;
+    expect(all).toHaveLength(3);
+  });
+
+  it('403 when a project belongs to another organization, nothing returned', async () => {
+    const other = await createTestContext();
+    const res = await list(`&projectId=${ctx.project.id},${other.project.id}`);
+    expect(res.statusCode).toBe(403);
+    expect(JSON.parse(res.payload).monitors).toBeUndefined();
+  });
+
+  it('400 for a malformed project id', async () => {
+    expect((await list('&projectId=nope')).statusCode).toBe(400);
   });
 });
 

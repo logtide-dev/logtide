@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { maintenanceService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
+import { resolveOrgProjectFilter } from '../auth/org-project-scope.js';
 import { db } from '../../database/connection.js';
 import { InvalidMonitorIdsError } from '../monitoring/component-links.js';
 import {
@@ -44,7 +45,10 @@ export async function maintenanceRoutes(fastify: FastifyInstance) {
       return reply.status(403).send({ error: 'Forbidden' });
     }
 
-    const maintenances = await maintenanceService.list(projectId, organizationId);
+    const projectIds = await resolveOrgProjectFilter(request, reply, organizationId, projectId);
+    if (!projectIds) return;
+
+    const maintenances = await maintenanceService.list(projectIds, organizationId);
     return reply.send({ maintenances });
   });
 

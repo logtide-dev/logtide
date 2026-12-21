@@ -69,7 +69,7 @@ function setUrl(search = '') {
 
 function renderPanel(prefill = null as ReturnType<typeof parseUptimeUrl>['prefill']) {
   return render(StatusUpdatesPanel, {
-    props: { orgId: 'org-1', projectId: 'proj-1', monitors: MONITORS, prefill },
+    props: { orgId: 'org-1', projectIds: ['proj-1'], monitors: MONITORS, prefill },
   });
 }
 
@@ -99,6 +99,44 @@ describe('StatusUpdatesPanel', () => {
     expect(screen.getByText('Major')).toBeInTheDocument();
     expect(screen.getByText('Investigating')).toBeInTheDocument();
     expect(screen.getByTestId('affected-chip').textContent?.trim()).toBe('Public API');
+  });
+
+  describe('several projects', () => {
+    const PROJECTS = [{ id: 'proj-1', name: 'Alpha' }, { id: 'proj-2', name: 'Beta' }];
+    const MULTI_MONITORS = [monitor('m1', 'API'), { ...monitor('m3', 'Beta site'), projectId: 'proj-2' }];
+    const renderMulti = () => render(StatusUpdatesPanel, {
+      props: { orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], projects: PROJECTS, monitors: MULTI_MONITORS },
+    });
+
+    it('lists across the projects with a project label on each row', async () => {
+      api.listStatusUpdates.mockResolvedValue({
+        incidents: [ITEM, { ...ITEM, id: 's2', projectId: 'proj-2', title: 'Beta down', monitorIds: [] }],
+      });
+      renderMulti();
+      await screen.findByText('Beta down');
+      expect(api.listStatusUpdates).toHaveBeenCalledWith('org-1', ['proj-1', 'proj-2']);
+      expect(screen.getAllByTestId('row-project').map((e) => e.textContent?.trim())).toEqual(['Alpha', 'Beta']);
+    });
+
+    it('one project lists as before, without labels', async () => {
+      renderPanel();
+      await screen.findByText('API latency');
+      expect(api.listStatusUpdates).toHaveBeenCalledWith('org-1', 'proj-1');
+      expect(screen.queryByTestId('row-project')).toBeNull();
+    });
+
+    it('creating asks for one project, the first selected by default', async () => {
+      renderMulti();
+      await screen.findByText('API latency');
+      await fireEvent.click(screen.getByRole('button', { name: 'New status update' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByLabelText('Project')).toHaveTextContent('Alpha');
+      expect(within(dialog).queryByLabelText('Beta site')).toBeNull();
+      await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'Hello' } });
+      await fireEvent.click(within(dialog).getByRole('button', { name: 'Publish update' }));
+      await waitFor(() => expect(api.createStatusUpdate).toHaveBeenCalledTimes(1));
+      expect(api.createStatusUpdate.mock.calls[0][0].projectId).toBe('proj-1');
+    });
   });
 
   it('shows an empty state when there are no updates', async () => {

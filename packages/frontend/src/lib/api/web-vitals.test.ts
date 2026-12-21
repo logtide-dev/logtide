@@ -32,6 +32,13 @@ describe('webVitalsAPI', () => {
     expect(init.headers.Authorization).toBe('Bearer tok');
   });
 
+  it('several projects go as a comma list', async () => {
+    fetchMock.mockResolvedValue(json(200, { sampleCount: 0, metrics: [], routes: [] }));
+    await api.getSummary({ projectId: ['p1', 'p2'], from: 'a', to: 'b' });
+    const parsed = new URL(String(fetchMock.mock.calls[0][0]), 'http://localhost');
+    expect(parsed.searchParams.get('projectId')).toBe('p1,p2');
+  });
+
   it('non-2xx rejects with the server error text', async () => {
     fetchMock.mockResolvedValue(json(400, { error: 'Range must be 31 days or less' }));
     await expect(api.getSummary({ projectId: 'p1', from: 'a', to: 'b' })).rejects.toThrow(

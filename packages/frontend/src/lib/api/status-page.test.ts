@@ -12,6 +12,7 @@ import {
   updateStatusPageConfig,
   updateStatusPageComponents,
   listStatusUpdates,
+  listMaintenances,
   createStatusUpdate,
   removeStatusSubscriber,
   getPublicStatus,
@@ -50,6 +51,19 @@ describe('status-page api', () => {
     expect(url.pathname).toBe('/api/v1/status-page/config');
     expect(url.searchParams.get('organizationId')).toBe('org-1');
     expect(url.searchParams.get('projectId')).toBe('proj-1');
+  });
+
+  it('lists status updates and maintenances for several projects as a comma list', async () => {
+    respond({ incidents: [] });
+    await listStatusUpdates('org-1', ['p1', 'p2']);
+    expect(lastCall().url.searchParams.get('projectId')).toBe('p1,p2');
+    respond({ maintenances: [] });
+    await listMaintenances('org-1', ['p1', 'p2']);
+    expect(lastCall().url.pathname).toBe('/api/v1/maintenances');
+    expect(lastCall().url.searchParams.get('projectId')).toBe('p1,p2');
+    respond({ maintenances: [] });
+    await listMaintenances('org-1', 'p1');
+    expect(lastCall().url.searchParams.get('projectId')).toBe('p1');
   });
 
   it('sends organizationId and projectId in write bodies', async () => {

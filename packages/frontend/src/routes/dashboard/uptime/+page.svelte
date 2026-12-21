@@ -20,6 +20,8 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
   import type { Project } from '@logtide/shared';
+  import { resolveScopeProjectIds } from '$lib/utils/scope-projects';
+  import { SelectField } from '$lib/components/ui/select';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
   import * as Tabs from '$lib/components/ui/tabs';
@@ -88,12 +90,19 @@
   let projectsLoaded = $state(false);
   const projectsAPI = new ProjectsAPI(getAuthToken);
 
-  // The project comes from the shared scope. Until the projects of this
-  // organization are loaded a stale id from another organization is ignored.
-  const projectId = $derived.by(() => {
-    const id = $scopeStore.projectIds[0];
-    return projectsLoaded && id && projects.some((p) => p.id === id) ? id : undefined;
-  });
+  // The projects come from the shared scope, empty = every project. Until the
+  // projects of this organization are loaded a stale id from another one is ignored.
+  const scopeIds = $derived(projectsLoaded ? resolveScopeProjectIds($scopeStore.projectIds, projects) : []);
+  const scopeKey = $derived(scopeIds.join(','));
+  const scopeProjects = $derived(projects.filter((p) => scopeIds.includes(p.id)));
+  const hasScope = $derived(scopeIds.length > 0);
+
+  // The status page is per project: the picker inside its tab, the first project in view until chosen.
+  let statusPageProjectId = $state('');
+  const statusPageId = $derived(scopeIds.includes(statusPageProjectId) ? statusPageProjectId : (scopeIds[0] ?? ''));
+  const statusPageMonitors = $derived(
+    scopeIds.length > 1 ? monitorList.filter((m) => m.projectId === statusPageId) : monitorList
+  );
 
   const urlState = $derived(parseUptimeUrl(page.url));
   const activeTab = $derived(urlState.tab);
@@ -166,28 +175,28 @@
 
   $effect(() => {
     const organization = org;
-    const pid = projectId;
-    if (!organization || !pid) return;
+    const key = scopeKey;
+    if (!organization || !key) return;
     untrack(() => {
-      monitoringStore.load(organization.id, pid);
+      monitoringStore.load(organization.id, key.split(','));
     });
   });
 
   // create=1 on the monitors tab opens the create dialog once, then leaves the URL clean.
   $effect(() => {
-    if (urlState.create && urlState.tab === 'monitors' && projectId) {
+    if (urlState.create && urlState.tab === 'monitors' && hasScope) {
       untrack(() => openCreate());
       navigate(writeUptimeUrl(page.url, { create: false }), true);
     }
   });
 
   function reloadMonitors() {
-    if (org && projectId) monitoringStore.load(org.id, projectId);
+    if (org && hasScope) monitoringStore.load(org.id, scopeIds);
     if (org && usagePlan.loadUsage) void loadMonitorUsage(org.id);
   }
 
 
-  const selectedProject = $derived(projects.find((p) => p.id === projectId));
+  const selectedProject = $derived(projects.find((p) => p.id === statusPageId));
 </script>
 
 
@@ -198,10 +207,10 @@
 {#snippet noProject()}
   <EmptyState
     variant="setup"
-    title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'Select a project'}
+    title={projectsLoaded && projects.length === 0 ? 'Create a project first' : 'No projects in view'}
     description={projectsLoaded && projects.length === 0
       ? 'Monitors, status updates and the status page belong to a project.'
-      : 'Choose a project in the scope bar to see its monitors and status page.'}
+      : 'Choose projects in the scope bar to see their monitors and status page.'}
   >
     {#snippet actions()}
       {#if projectsLoaded && projects.length === 0}
@@ -218,7 +227,7 @@
     appliesTo="project"
   >
     {#snippet actions()}
-      <ScopeBar mode="single" {projects} showTime={false} />
+      <ScopeBar mode="multi" {projects} showTime={false} />
       <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reloadMonitors} aria-label="Refresh">
         <RefreshIcon class="h-4 w-4" busy={loading} />
       </Button>
@@ -258,7 +267,7 @@
       </Tabs.List>
 
       <div class="flex items-center gap-2">
-        {#if activeTab === 'monitors' && projectId && canManageOrg}
+        {#if activeTab === 'monitors' && hasScope && canManageOrg}
           <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
@@ -289,11 +298,12 @@
           </AlertDescription>
         </Alert>
       {/if}
-      {#if !projectId}
+      {#if !hasScope}
         {@render noProject()}
       {:else}
         <MonitorList
           monitors={monitorList}
+          projects={scopeProjects}
           {loading}
           orgId={org?.id ?? ''}
           bind:status={() => urlState.status, (v) => navigate(writeUptimeUrl(page.url, { status: v }), true)}
@@ -314,25 +324,31 @@
         mode={formMode}
         monitor={formMonitor}
         orgId={org?.id ?? ''}
-        projectId={projectId ?? ''}
+        projectId={scopeIds[0] ?? ''}
         {projects}
         onSaved={reloadMonitors}
       />
     </Tabs.Content>
 
     <Tabs.Content value="status-updates" class="mt-4">
-      {#if !projectId || !org}
+      {#if !hasScope || !org}
         {@render noProject()}
       {:else}
-        <StatusUpdatesPanel orgId={org.id} {projectId} monitors={monitorList} prefill={urlState.prefill} />
+        <StatusUpdatesPanel
+          orgId={org.id}
+          projectIds={scopeIds}
+          projects={scopeProjects}
+          monitors={monitorList}
+          prefill={urlState.prefill}
+        />
       {/if}
     </Tabs.Content>
 
     <Tabs.Content value="maintenance" class="mt-4">
-      {#if !projectId || !org}
+      {#if !hasScope || !org}
         {@render noProject()}
       {:else}
-        <MaintenancePanel orgId={org.id} {projectId} monitors={monitorList} />
+        <MaintenancePanel orgId={org.id} projectIds={scopeIds} projects={scopeProjects} monitors={monitorList} />
       {/if}
     </Tabs.Content>
 
@@ -340,11 +356,23 @@
       {#if !selectedProject || !org}
         {@render noProject()}
       {:else}
+        {#if scopeProjects.length > 1}
+          <div class="mb-4 flex items-center gap-2" data-testid="status-page-project">
+            <span class="text-sm text-muted-foreground">Project</span>
+            <SelectField
+              id="status-page-project"
+              class="w-56"
+              value={statusPageId}
+              options={scopeProjects.map((p) => ({ value: p.id, label: p.name }))}
+              onValueChange={(v) => (statusPageProjectId = v)}
+            />
+          </div>
+        {/if}
         <StatusPageSettings
           orgId={org.id}
           orgSlug={org.slug}
           project={selectedProject}
-          monitors={monitorList}
+          monitors={statusPageMonitors}
           onProjectChanged={(p) => (projects = projects.map((x) => (x.id === p.id ? p : x)))}
           onSaved={reloadMonitors}
         />

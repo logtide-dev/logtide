@@ -20,6 +20,7 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { projectLabel } from '$lib/utils/scope-projects';
   import { severityTone, stateTone } from '$lib/utils/severity';
   import AlertTriangle from '@lucide/svelte/icons/triangle-alert';
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
@@ -37,12 +38,23 @@
 
   interface Props {
     orgId: string;
-    projectId: string;
+    /** The projects in view; creating asks for one of them. */
+    projectIds: string[];
+    projects?: { id: string; name: string }[];
     monitors: Monitor[];
     prefill?: StatusUpdatePrefill | null;
   }
 
-  let { orgId, projectId, monitors, prefill = null }: Props = $props();
+  let { orgId, projectIds, projects = [], monitors, prefill = null }: Props = $props();
+
+  // New updates go to one project, the first in view unless the form says otherwise.
+  let createProjectId = $state(untrack(() => projectIds[0] ?? ''));
+  $effect(() => {
+    const ids = projectIds;
+    untrack(() => {
+      if (!ids.includes(createProjectId)) createProjectId = ids[0] ?? '';
+    });
+  });
 
 
   let items = $state<StatusUpdateItem[]>([]);
@@ -68,7 +80,7 @@
     loading = true;
     loadError = null;
     try {
-      const res = await listStatusUpdates(orgId, projectId);
+      const res = await listStatusUpdates(orgId, projectIds.length === 1 ? projectIds[0] : projectIds);
       items = res.incidents;
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load status updates';
@@ -80,13 +92,14 @@
   $effect(() => {
     // Reload when the organization or project changes.
     orgId;
-    projectId;
+    projectIds.join(',');
     untrack(load);
   });
 
   $effect(() => {
     const o = orgId;
-    const p = projectId;
+    const p = projectIds[0];
+    if (!p) return;
     let cancelled = false;
     getStatusPageConfig(o, p)
       .then((res) => {
@@ -126,6 +139,7 @@
   });
 
   function openCreate() {
+    createProjectId = projectIds.includes(createProjectId) ? createProjectId : (projectIds[0] ?? '');
     createOpen = true;
   }
 
@@ -250,6 +264,9 @@
               {/each}
             </div>
           {/if}
+          {#if projectIds.length > 1}
+            <p class="mt-1 text-xs text-muted-foreground" data-testid="row-project">{projectLabel(projects, item.projectId)}</p>
+          {/if}
           <p class="mt-1 text-xs text-muted-foreground">
             <Timestamp value={item.createdAt} />
             {#if item.sourceIncidentId}
@@ -268,7 +285,8 @@
 <StatusUpdateForm
   bind:open={createOpen}
   {orgId}
-  {projectId}
+  bind:projectId={createProjectId}
+  projectChoices={projects.filter((p) => projectIds.includes(p.id))}
   {monitors}
   {prefill}
   {subscriptionsAvailable}

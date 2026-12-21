@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '../auth/middleware.js';
-import { assertProjectCapability, verifyProjectAccess } from '../auth/verify-project-access.js';
+import { assertProjectsCapability } from '../auth/verify-project-access.js';
+import { resolveScopeProjects } from '../traces/list-params.js';
 import { webVitalsService } from './service.js';
 
 const MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
@@ -37,12 +38,13 @@ export async function webVitalsRoutes(fastify: FastifyInstance) {
         return reply.code(400).send({ error: 'Range must be 31 days or less' });
       }
 
-      if (!await verifyProjectAccess(projectId, request.user.id)) {
-        return reply.code(403).send({ error: 'Access denied' });
-      }
-      await assertProjectCapability(projectId, 'web_vitals.enabled');
+      // One id or a comma list; every id is access checked in one query (403 on any denied).
+      const projectIds = await resolveScopeProjects(request, reply, projectId);
+      if (!projectIds) return;
+      // The switch is per organization: checked once for each distinct one.
+      await assertProjectsCapability(projectIds, 'web_vitals.enabled');
 
-      return webVitalsService.getSummary({ projectId, from: fromDate, to: toDate });
+      return webVitalsService.getSummary({ projectId: projectIds, from: fromDate, to: toDate });
     },
   });
 }

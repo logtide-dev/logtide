@@ -195,10 +195,12 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 
 export async function listMonitors(
   organizationId: string,
-  projectId?: string
+  projectId?: string | string[]
 ): Promise<{ monitors: Monitor[] }> {
   const params = new URLSearchParams({ organizationId });
-  if (projectId) params.append('projectId', projectId);
+  // One id or a comma list; none means every project of the organization.
+  const ids = Array.isArray(projectId) ? projectId.join(',') : projectId;
+  if (ids) params.append('projectId', ids);
   return request(`/api/v1/monitors?${params}`);
 }
 

@@ -181,3 +181,49 @@ describe('WebVitalsService.getSummary', () => {
         expect(result.routes[0].samples).toBe(2);
     });
 });
+
+describe('WebVitalsService.getSummary with several projects', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    const page = (logs: any[], hasMore = false) => ({ logs, total: logs.length, hasMore, limit: 0, offset: 0 }) as any;
+
+    it('reads each project on its own with its share of the budget and merges the samples', async () => {
+        const spy = vi.spyOn(reservoir, 'query').mockImplementation(async (q: any) =>
+            q.projectId === 'a' ? page([vital('LCP', 1000), vital('LCP', 1000)]) : page([vital('LCP', 5000)]));
+        const result = await webVitalsService.getSummary({ projectId: ['a', 'b'], from: FROM, to: TO });
+
+        expect(spy).toHaveBeenCalledTimes(2);
+        for (const call of spy.mock.calls) {
+            expect(typeof (call[0] as any).projectId).toBe('string');
+            expect((call[0] as any).limit).toBe(MAX_VITAL_SAMPLES / 2);
+        }
+        expect(result.sampleCount).toBe(3);
+        expect(result.projectId).toBe('a');
+        expect(result.projectIds).toEqual(['a', 'b']);
+    });
+
+    it('a busy project does not push a quiet one out', async () => {
+        vi.spyOn(reservoir, 'query').mockImplementation(async (q: any) =>
+            q.projectId === 'busy'
+                ? page(Array.from({ length: q.limit }, () => vital('LCP', 100)), true)
+                : page([vital('LCP', 9000)]));
+        const result = await webVitalsService.getSummary({ projectId: ['busy', 'quiet'], from: FROM, to: TO });
+        const lcp = result.metrics.find((m) => m.name === 'LCP')!;
+        expect(lcp.samples).toBe(MAX_VITAL_SAMPLES / 2 + 1);
+        expect(lcp.distribution.poor).toBe(1);
+        expect(result.truncated).toBe(true);
+    });
+
+    it('is not truncated when no project has more', async () => {
+        vi.spyOn(reservoir, 'query').mockResolvedValue(page([vital('LCP', 100)]));
+        const result = await webVitalsService.getSummary({ projectId: ['a', 'b'], from: FROM, to: TO });
+        expect(result.truncated).toBe(false);
+    });
+
+    it('a list with one id behaves as before', async () => {
+        const spy = vi.spyOn(reservoir, 'query').mockResolvedValue(page([]));
+        await webVitalsService.getSummary({ projectId: ['p1'], from: FROM, to: TO });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect((spy.mock.calls[0][0] as any)).toMatchObject({ projectId: 'p1', limit: MAX_VITAL_SAMPLES });
+    });
+});

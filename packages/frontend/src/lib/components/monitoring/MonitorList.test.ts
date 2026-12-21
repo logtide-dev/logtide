@@ -206,3 +206,21 @@ describe('MonitorList', () => {
     }
   });
 });
+
+describe('MonitorList project labels', () => {
+  it('labels every row with its project when the list spans several projects', () => {
+    renderList({
+      monitors: [
+        monitor({ id: 'p1m', name: 'First', projectId: 'proj-1' }),
+        monitor({ id: 'p2m', name: 'Second', projectId: 'proj-2' }),
+      ],
+      projects: [{ id: 'proj-1', name: 'Alpha' }, { id: 'proj-2', name: 'Beta' }],
+    });
+    expect(screen.getAllByTestId('monitor-project').map((e) => e.textContent?.trim())).toEqual(['Alpha', 'Beta']);
+  });
+
+  it('shows no label for a single project', () => {
+    renderList({ monitors: [monitor({ id: 'x', name: 'Only' })], projects: [{ id: 'proj-1', name: 'Alpha' }] });
+    expect(screen.queryByTestId('monitor-project')).toBeNull();
+  });
+});

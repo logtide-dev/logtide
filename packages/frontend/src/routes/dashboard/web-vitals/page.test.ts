@@ -119,6 +119,24 @@ describe('web vitals page', () => {
     expect(second.projectId).toBe('p1');
   });
 
+  it('an empty selection asks for every project, with the per project truncation hint', async () => {
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] });
+    h.getSummary.mockResolvedValue(summary({ truncated: true, projectIds: ['p1', 'p2'] }));
+    render(WebVitalsPage);
+    const line = await screen.findByTestId('sample-line');
+    expect(h.getSummary.mock.calls[0][0].projectId).toEqual(['p1', 'p2']);
+    expect(line).toHaveTextContent('(most recent 5,000 per project)');
+  });
+
+  it('a selection of several projects sends only those', async () => {
+    scopeStore.set({ projectIds: ['p2', 'p3'], range: { kind: 'preset', preset: '24h' } });
+    h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }, { id: 'p3', name: 'Three' }] });
+    render(WebVitalsPage);
+    await waitFor(() => expect(h.getSummary).toHaveBeenCalled());
+    expect(h.getSummary.mock.calls[0][0].projectId).toEqual(['p2', 'p3']);
+  });
+
   it('error state offers retry', async () => {
     h.getSummary.mockRejectedValueOnce(new Error('boom'));
     render(WebVitalsPage);

@@ -51,14 +51,15 @@ export interface UpdateStatusIncidentInput {
 
 export class StatusIncidentService {
   async list(
-    projectId: string,
+    projectId: string | string[],
     organizationId: string,
     filter: { sourceIncidentId?: string } = {},
   ): Promise<StatusIncident[]> {
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
     let query = db
       .selectFrom('status_incidents')
       .selectAll()
-      .where('project_id', '=', projectId)
+      .where('project_id', 'in', projectIds)
       .where('organization_id', '=', organizationId);
     if (filter.sourceIncidentId) {
       query = query.where('source_incident_id', '=', filter.sourceIncidentId);
