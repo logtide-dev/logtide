@@ -11,6 +11,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { sessionsAPI, type SessionSummary } from '$lib/api/sessions';
   import { formatDuration } from '$lib/utils/format-duration';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
 
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -105,17 +106,20 @@
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
-  let projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // Empty selection = every project of the organization.
+  let scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
+  let projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
+  let multiProject = $derived(scopeIds.length > 1);
 
   async function load() {
-    const id = projectId;
-    if (!id || !bounds) return;
+    const ids = scopeIds;
+    if (ids.length === 0 || !bounds) return;
     const token = ++request;
     loading = true;
     loadError = null;
     try {
       const result = await sessionsAPI.listSessions({
-        projectId: id,
+        projectId: ids,
         from: bounds.from.toISOString(),
         to: bounds.to.toISOString(),
         hasErrors: errors === '' ? undefined : errors === '1',
@@ -141,10 +145,11 @@
   let lastBaseKey = '';
   $effect(() => {
     const scope = $scopeStore;
-    const key = JSON.stringify([scope.projectIds[0] ?? null, scope.range, errors, service, refreshTick]);
+    const ids = scopeIds;
+    const key = JSON.stringify([ids, scope.range, errors, service, refreshTick]);
     if (key === lastBaseKey) return;
     lastBaseKey = key;
-    if (!scope.projectIds[0]) {
+    if (ids.length === 0) {
       untrack(() => {
         sessions = [];
         nextCursor = undefined;
@@ -173,7 +178,7 @@
   }
 
   function sessionHref(s: SessionSummary): string {
-    return `/dashboard/sessions/${encodeURIComponent(s.sessionId)}?project=${encodeURIComponent(projectId ?? '')}`;
+    return `/dashboard/sessions/${encodeURIComponent(s.sessionId)}?project=${encodeURIComponent(s.projectId)}`;
   }
 
   function shortId(id: string): string {
@@ -206,6 +211,7 @@
   let columns = $derived.by(() => {
     const cols: DataTableColumn<SessionSummary>[] = [
       { key: 'session', header: 'Session', cell: asCell(sessionCell) },
+      ...(multiProject ? [{ key: 'project', header: 'Project', cell: asCell(projectCell) }] : []),
       { key: 'started', header: 'Started', cell: asCell(startedCell) },
       { key: 'duration', header: 'Duration', cell: asCell(durationCell) },
       { key: 'events', header: 'Events', class: 'text-right', cell: asCell(eventsCell) },
@@ -232,6 +238,10 @@
     >
     <CopyButton value={s.sessionId} ariaLabel="Copy session ID" />
   </span>
+{/snippet}
+
+{#snippet projectCell(s: SessionSummary)}
+  <span class="whitespace-nowrap">{projectNames.get(s.projectId) ?? s.projectId}</span>
 {/snippet}
 
 {#snippet startedCell(s: SessionSummary)}
@@ -295,7 +305,7 @@
         variant="outline"
         size="sm"
         class="gap-2"
-        disabled={!projectId || loading}
+        disabled={scopeIds.length === 0 || loading}
         onclick={() => (refreshTick += 1)}
       >
         <RefreshIcon class="h-4 w-4" busy={loading} />
@@ -316,17 +326,11 @@
     />
   {:else}
     <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <ScopeBar mode="single" {projects} />
+      <ScopeBar mode="multi" {projects} />
       <SessionFilters {service} {errors} onChange={handleFilterChange} />
     </div>
 
-    {#if !projectId}
-      <EmptyState
-        variant="no-data"
-        title="No project selected"
-        description="Select a project to see its sessions."
-      />
-    {:else if loadError}
+    {#if loadError}
       <EmptyState variant="error" title="Could not load sessions" description={loadError}>
         {#snippet actions()}
           <Button type="button" variant="outline" size="sm" onclick={() => void load()}>Retry</Button>
@@ -357,7 +361,7 @@
     {:else}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="rounded-md border [&_tbody_tr]:cursor-pointer" onclick={onTableClick}>
-        <DataTable {columns} rows={sessions} rowKey={(s: SessionSummary) => s.sessionId} {loading} />
+        <DataTable {columns} rows={sessions} rowKey={(s: SessionSummary) => `${s.projectId}:${s.sessionId}`} {loading} />
       </div>
 
       <div class="mt-4 flex items-center justify-between text-sm text-muted-foreground">

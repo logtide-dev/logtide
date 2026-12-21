@@ -1,8 +1,11 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { errorTextOf } from '$lib/api/metrics';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 
 export interface SessionSummary {
+  /** The project the session belongs to (the same session id can exist in several). */
+  projectId: string;
   sessionId: string;
   service: string;
   firstEvent: string;
@@ -43,7 +46,8 @@ export interface SessionEventsResponse {
 }
 
 interface ListSessionsParams {
-  projectId: string;
+  /** One id, or several (sent comma-separated in one param). */
+  projectId: string | string[];
   from?: string;
   to?: string;
   hasErrors?: boolean;
@@ -72,7 +76,7 @@ class SessionsAPI {
 
   async listSessions(params: ListSessionsParams): Promise<SessionsResponse> {
     const qs = new URLSearchParams();
-    qs.append('projectId', params.projectId);
+    qs.append('projectId', projectIdsParam(params.projectId));
     if (params.from) qs.append('from', params.from);
     if (params.to) qs.append('to', params.to);
     if (params.hasErrors !== undefined) qs.append('hasErrors', String(params.hasErrors));
