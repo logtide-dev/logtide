@@ -964,7 +964,7 @@ export class MongoDBEngine extends StorageEngine {
     const rows = await this.logsCol()
       .aggregate(listSessionsPipeline(normalized, normalized.limit, cursor), { ...ctxOpts(), allowDiskUse: true })
       .toArray();
-    return assembleSessions(rows, normalized.limit);
+    return assembleSessions(rows, normalized.limit, normalized.projectId);
   }
 
   async hasSessions(params: HasSessionsParams): Promise<boolean> {
@@ -1400,21 +1400,23 @@ export class MongoDBEngine extends StorageEngine {
 
   /** The page and the group count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
-    const { list, total } = spanConversationsPipeline(normalizeSpanConversationsParams(params));
+    const scope = normalizeSpanConversationsParams(params);
+    const { list, total } = spanConversationsPipeline(scope);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
-    return { conversations: rows.map(toSpanConversation), total: toNumber(count?.n ?? 0) };
+    return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (maxTimeMS); filters on `time`. */
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
-    const { turns, total } = spanConversationTurnsPipeline(normalizeSpanConversationTurnsParams(params));
+    const scope = normalizeSpanConversationTurnsParams(params);
+    const { turns, total } = spanConversationTurnsPipeline(scope);
     const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [doc]] = await Promise.all([run(turns), run(total)]);
     const summary = toSpanConversationSummary(doc);
-    return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
+    return { turns: rows.map((r) => toSpanConversationTurn(r, scope.projectId)), total: summary?.turns ?? 0, summary };
   }
 
   /** Heatmap cells under the analytics time limit (maxTimeMS); filters on `time`. */

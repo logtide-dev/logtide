@@ -37,6 +37,17 @@ describe('sessionsAPI', () => {
     expect(parsed.searchParams.has('offset')).toBe(false);
   });
 
+  it('sends several projects as one comma-separated projectId', async () => {
+    fetchMock.mockImplementation(async () => json(200, { sessions: [] }));
+    await sessionsAPI.listSessions({ projectId: ['p1', 'p2'] });
+    await sessionsAPI.listSessions({ projectId: 'p3' });
+
+    const first = new URL(String(fetchMock.mock.calls[0][0]), 'http://localhost');
+    expect(first.searchParams.getAll('projectId')).toEqual(['p1,p2']);
+    const second = new URL(String(fetchMock.mock.calls[1][0]), 'http://localhost');
+    expect(second.searchParams.getAll('projectId')).toEqual(['p3']);
+  });
+
   it('non-2xx rejects with the server error text', async () => {
     fetchMock.mockResolvedValue(json(404, { error: 'Session not found' }));
     await expect(sessionsAPI.getSessionEvents({ projectId: 'p1', sessionId: 'x' })).rejects.toThrow(

@@ -22,6 +22,7 @@ import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } 
 import { buildSpanFilter, sampleWeightExpr } from './apm-queries.js';
 import { toNumber } from './bson-number.js';
 import { escapeRegex } from './text-query.js';
+import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
 /** The attribute `key` of the span (the key is literal), missing when `attributes` is not an object. */
 const attr = (key: string): Document => ({
@@ -65,7 +66,7 @@ const side = (keys: readonly string[]): Document => ({ $ifNull: [...keys.map(tok
  * index, then `cid` (a non-empty string), `call` and the tokens `tin` and
  * `tout`. `idMatch` narrows the id further.
  */
-function spanStages(params: { projectId: string; from: Date; to: Date; service?: string[] }, idMatch: Document): Document[] {
+function spanStages(params: { projectId: string | string[]; from: Date; to: Date; service?: string[] }, idMatch: Document): Document[] {
   return [
     { $match: buildSpanFilter({ projectId: params.projectId, from: params.from, to: params.to, ...(params.service ? { serviceName: params.service } : {}) }) },
     {
@@ -116,6 +117,19 @@ const CONVERSATION_GROUP: Document = {
   last: { $max: '$last' },
 };
 
+/** TURN_GROUP over several projects: a turn is a (project, trace). */
+const TURN_GROUP_MULTI: Document = { ...TURN_GROUP, _id: { c: '$cid', t: '$trace_id', p: '$project_id' } };
+
+/** CONVERSATION_GROUP over several projects: the first turn also ties on the project, and the projects are kept. */
+const CONVERSATION_GROUP_MULTI: Document = {
+  ...CONVERSATION_GROUP,
+  firstSpan: { $min: { at: '$first', trace: '$_id.t', project: '$_id.p' } },
+  projects: { $addToSet: '$_id.p' },
+};
+
+/** TURN_GROUP_OF_TRACE over several projects. */
+const TURN_GROUP_OF_TRACE_MULTI: Document = { ...TURN_GROUP_OF_TRACE, _id: { t: '$trace_id', p: '$project_id' } };
+
 const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], unknown> = {
   lastAt: '$last',
   turns: '$turns',
@@ -129,12 +143,13 @@ const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], unknown> = {
  * `total`, the groups up to SPAN_AGGREGATE_TOTAL_GROUPS_CAP.
  */
 export function spanConversationsPipeline(params: SpanConversationsScope): { list: Document[]; total: Document[] } {
+  const multi = Array.isArray(params.projectId);
   const stages = spanStages(params, params.search ? { $regex: escapeRegex(params.search), $options: 'i' } : {});
   return {
     list: [
       ...stages,
-      { $group: TURN_GROUP },
-      { $group: CONVERSATION_GROUP },
+      { $group: multi ? TURN_GROUP_MULTI : TURN_GROUP },
+      { $group: multi ? CONVERSATION_GROUP_MULTI : CONVERSATION_GROUP },
       { $addFields: { k: CONVERSATION_ORDER[params.sortBy] } },
       { $sort: { k: params.sortOrder === 'asc' ? 1 : -1, _id: 1 } },
       { $skip: params.offset },
@@ -144,9 +159,10 @@ export function spanConversationsPipeline(params: SpanConversationsScope): { lis
   };
 }
 
-/** One list document as a conversation. */
-export function toSpanConversation(doc: Document): SpanConversation {
-  const { at: firstAt, trace: firstTraceId } = doc.firstSpan as { at: Date; trace: string };
+/** One list document as a conversation; `projectId` is the scope read. */
+export function toSpanConversation(doc: Document, projectId: string | string[]): SpanConversation {
+  const { at: firstAt, trace: firstTraceId, project } = doc.firstSpan as { at: Date; trace: string; project?: unknown };
+  const single = Array.isArray(projectId) ? null : projectId;
   return {
     id: String(doc._id),
     turns: toNumber(doc.turns),
@@ -157,6 +173,8 @@ export function toSpanConversation(doc: Document): SpanConversation {
     firstAt: new Date(firstAt),
     lastAt: new Date(doc.last as Date),
     firstTraceId,
+    firstProjectId: single ?? String(project),
+    projectIds: single !== null ? [single] : sortedProjectIds(doc.projects),
     sampled: toNumber(doc.maxw) > 1,
   };
 }
@@ -167,18 +185,28 @@ export function toSpanConversation(doc: Document): SpanConversation {
  * of all of them (one document, none without a span).
  */
 export function spanConversationTurnsPipeline(params: SpanConversationTurnsScope): { turns: Document[]; total: Document[] } {
+  // A list of projects: a turn is a (project, trace) under `_id.t` and `_id.p`, ties on the trace broken by project id.
+  const multi = Array.isArray(params.projectId);
   const stages = spanStages(params, { $eq: params.conversationId });
   return {
-    turns: [
-      ...stages,
-      { $group: { _id: '$trace_id', ...SUMS, started: { $min: '$time' } } },
-      { $sort: { started: -1, _id: -1 } },
-      { $limit: params.limit },
-      { $sort: { started: 1, _id: 1 } },
-    ],
+    turns: multi
+      ? [
+          ...stages,
+          { $group: { _id: { t: '$trace_id', p: '$project_id' }, ...SUMS, started: { $min: '$time' } } },
+          { $sort: { started: -1, '_id.t': -1, '_id.p': -1 } },
+          { $limit: params.limit },
+          { $sort: { started: 1, '_id.t': 1, '_id.p': 1 } },
+        ]
+      : [
+          ...stages,
+          { $group: { _id: '$trace_id', ...SUMS, started: { $min: '$time' } } },
+          { $sort: { started: -1, _id: -1 } },
+          { $limit: params.limit },
+          { $sort: { started: 1, _id: 1 } },
+        ],
     total: [
       ...stages,
-      { $group: TURN_GROUP_OF_TRACE },
+      { $group: multi ? TURN_GROUP_OF_TRACE_MULTI : TURN_GROUP_OF_TRACE },
       {
         $group: {
           _id: null,
@@ -196,10 +224,13 @@ export function spanConversationTurnsPipeline(params: SpanConversationTurnsScope
   };
 }
 
-/** One turns document as a turn. */
-export function toSpanConversationTurn(doc: Document): SpanConversationTurn {
+/** One turns document as a turn; `projectId` is the scope read. */
+export function toSpanConversationTurn(doc: Document, projectId: string | string[]): SpanConversationTurn {
+  const id = doc._id as unknown;
+  const multi = Array.isArray(projectId);
   return {
-    traceId: String(doc._id),
+    projectId: multi ? String((id as { p: unknown }).p) : (projectId as string),
+    traceId: String(multi ? (id as { t: unknown }).t : id),
     startedAt: new Date(doc.started as Date),
     calls: toNumber(doc.calls),
     inputTokens: toNumber(doc.tin),

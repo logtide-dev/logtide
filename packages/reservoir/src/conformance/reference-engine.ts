@@ -502,6 +502,12 @@ function weighSpans(spans: SpanRecord[]): { count: number; errorCount: number; s
 const spanOrder = (a: SpanRecord, b: SpanRecord): number =>
   a.time.getTime() - b.time.getTime() || compareByteOrder(a.traceId, b.traceId);
 
+/** spanOrder, then the project: the first turn of a conversation read over several projects. */
+const turnSpanOrder = (a: SpanRecord, b: SpanRecord): number => spanOrder(a, b) || compareByteOrder(a.projectId, b.projectId);
+
+/** A conversation turn: one trace of one project. */
+const turnKey = (s: SpanRecord): string => JSON.stringify([s.projectId, s.traceId]);
+
 /** Model calls, their tokens and the error spans of the spans of a conversation. */
 function conversationTotals(spans: SpanRecord[]): { calls: number; inputTokens: number; outputTokens: number; errors: number } {
   const out = { calls: 0, inputTokens: 0, outputTokens: 0, errors: 0 };
@@ -698,9 +704,10 @@ export class ReferenceEngine {
   }
 
   /** Logs of the project in range with a non-empty session id (plan D6). */
-  private sessionLogs(params: { projectId: string; from: Date; to: Date; service?: string }): StoredLogRecord[] {
+  private sessionLogs(params: { projectId: string | string[]; from: Date; to: Date; service?: string }): StoredLogRecord[] {
+    const projects = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     return this.logs.filter((log) =>
-      log.projectId === params.projectId
+      projects.includes(log.projectId)
       && inRange(log.time.getTime(), params)
       && typeof log.sessionId === 'string'
       && log.sessionId !== ''
@@ -708,15 +715,17 @@ export class ReferenceEngine {
   }
 
   async listSessions(params: ListSessionsParams): Promise<ListSessionsResult> {
+    // Grouped by (project, session id): the same id in two projects is two sessions.
     const groups = new Map<string, SessionSummary>();
     for (const log of this.sessionLogs(params)) {
       const id = log.sessionId!;
+      const key = JSON.stringify([log.projectId, id]);
       const time = log.time.getTime();
       const isError = log.level === 'error' || log.level === 'critical' ? 1 : 0;
-      const group = groups.get(id);
+      const group = groups.get(key);
       if (!group) {
-        groups.set(id, {
-          sessionId: id, service: log.service, firstEvent: new Date(time), lastEvent: new Date(time), eventCount: 1, errorCount: isError,
+        groups.set(key, {
+          projectId: log.projectId, sessionId: id, service: log.service, firstEvent: new Date(time), lastEvent: new Date(time), eventCount: 1, errorCount: isError,
         });
         continue;
       }
@@ -726,21 +735,20 @@ export class ReferenceEngine {
       group.eventCount++;
       group.errorCount += isError;
     }
-    let rows = [...groups.values()].sort((a, b) =>
-      b.lastEvent.getTime() - a.lastEvent.getTime() || compareByteOrder(a.sessionId, b.sessionId));
+    const order = (a: { lastEvent: Date; sessionId: string; projectId: string }, b: { lastEvent: Date; sessionId: string; projectId: string }): number =>
+      b.lastEvent.getTime() - a.lastEvent.getTime()
+      || compareByteOrder(a.sessionId, b.sessionId)
+      || compareByteOrder(a.projectId, b.projectId);
+    let rows = [...groups.values()].sort(order);
     if (params.cursor !== undefined) {
       const after = decodeSessionCursor(params.cursor);
-      const at = after.lastEvent.getTime();
-      rows = rows.filter((r) => {
-        const last = r.lastEvent.getTime();
-        return last < at || (last === at && compareByteOrder(r.sessionId, after.sessionId) > 0);
-      });
+      rows = rows.filter((r) => order(after, r) < 0);
     }
     const fetched = rows.slice(0, params.limit + 1);
     const sessions = fetched.slice(0, params.limit);
     const tail = sessions[sessions.length - 1];
     return fetched.length > params.limit
-      ? { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId) }
+      ? { sessions, nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId, tail.projectId) }
       : { sessions };
   }
 
@@ -871,11 +879,12 @@ export class ReferenceEngine {
 
   /** The spans of a conversation read, by conversation id: project, `time` range and services as in the engines. */
   private conversationSpans(
-    params: { projectId: string; from: Date; to: Date; service?: string[] },
+    params: { projectId: string | string[]; from: Date; to: Date; service?: string[] },
   ): Array<{ id: string; span: SpanRecord }> {
+    const projects = Array.isArray(params.projectId) ? params.projectId : [params.projectId];
     const out: Array<{ id: string; span: SpanRecord }> = [];
     for (const span of this.spans) {
-      if (span.projectId !== params.projectId || !inRange(span.time.getTime(), params)) continue;
+      if (!projects.includes(span.projectId) || !inRange(span.time.getTime(), params)) continue;
       if (params.service && !params.service.includes(span.serviceName)) continue;
       const id = conversationIdOf(span.attributes);
       if (id !== null) out.push({ id, span });
@@ -893,15 +902,18 @@ export class ReferenceEngine {
       if (list) list.push(span);
       else groups.set(id, [span]);
     }
+    // One conversation per id across the projects read; a turn is a (project, trace).
     const rows: SpanConversation[] = [...groups].map(([id, spans]) => {
-      const first = spans.reduce((a, b) => (spanOrder(b, a) < 0 ? b : a));
+      const first = spans.reduce((a, b) => (turnSpanOrder(b, a) < 0 ? b : a));
       return {
         id,
-        turns: new Set(spans.map((s) => s.traceId)).size,
+        turns: new Set(spans.map((s) => turnKey(s))).size,
         ...conversationTotals(spans),
         firstAt: new Date(first.time.getTime()),
         lastAt: new Date(Math.max(...spans.map((s) => s.time.getTime()))),
         firstTraceId: first.traceId,
+        firstProjectId: first.projectId,
+        projectIds: [...new Set(spans.map((s) => s.projectId))].sort(compareByteOrder),
         sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
       };
     });
@@ -917,17 +929,19 @@ export class ReferenceEngine {
   }
 
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
+    // A turn is a (project, trace): the same trace id in two projects is two turns.
     const byTrace = new Map<string, SpanRecord[]>();
     for (const { id, span } of this.conversationSpans(params)) {
       if (id !== params.conversationId) continue;
-      const list = byTrace.get(span.traceId);
+      const list = byTrace.get(turnKey(span));
       if (list) list.push(span);
-      else byTrace.set(span.traceId, [span]);
+      else byTrace.set(turnKey(span), [span]);
     }
-    const turns: SpanConversationTurn[] = [...byTrace].map(([traceId, spans]) => {
+    const turns: SpanConversationTurn[] = [...byTrace.values()].map((spans) => {
       const { calls, inputTokens, outputTokens, errors } = conversationTotals(spans);
       return {
-        traceId,
+        projectId: spans[0].projectId,
+        traceId: spans[0].traceId,
         startedAt: new Date(Math.min(...spans.map((s) => s.time.getTime()))),
         calls,
         inputTokens,
@@ -936,7 +950,10 @@ export class ReferenceEngine {
         sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
       };
     });
-    turns.sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime() || compareByteOrder(a.traceId, b.traceId));
+    turns.sort((a, b) =>
+      a.startedAt.getTime() - b.startedAt.getTime()
+      || compareByteOrder(a.traceId, b.traceId)
+      || compareByteOrder(a.projectId, b.projectId));
     const spans = [...byTrace.values()].flat();
     return {
       turns: turns.slice(-(params.limit ?? SPAN_CONVERSATION_TURNS_MAX_LIMIT)),

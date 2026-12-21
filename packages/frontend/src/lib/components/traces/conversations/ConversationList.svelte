@@ -16,12 +16,14 @@
   import { conversationUrl } from './conversation-links';
 
   interface Props {
-    projectId: string;
+    /** Projects to list from (already expanded: never empty). */
+    projectIds: string[];
+    projects?: { id: string; name: string }[];
     range: { from: string; to: string };
     onRefresh: () => void;
   }
 
-  let { projectId, range, onRefresh }: Props = $props();
+  let { projectIds, projects = [], range, onRefresh }: Props = $props();
 
   const PAGE_SIZE = 50;
 
@@ -37,6 +39,10 @@
   const guard = createLatest();
 
   const fmt = (n: number) => n.toLocaleString('en-US');
+  const names = $derived(new Map(projects.map((p) => [p.id, p.name])));
+  const projectsOf = (row: ConversationRow) => row.projectIds.map((id) => names.get(id) ?? id).join(', ');
+  // The project is worth a line only when more than one is being read.
+  const showProjects = $derived(projectIds.length > 1);
 
   function search() {
     if (draft.trim() === q) return;
@@ -47,7 +53,7 @@
   // A new order, project or range starts from the first page.
   let shown = '';
   $effect(() => {
-    const key = JSON.stringify([projectId, range, sort]);
+    const key = JSON.stringify([projectIds, range, sort]);
     untrack(() => {
       if (key !== shown) offset = 0;
       shown = key;
@@ -56,7 +62,7 @@
 
   $effect(() => {
     const query = {
-      projectId,
+      projectId: projectIds,
       ...range,
       q: q || undefined,
       sortBy: sort?.key as ConversationSortBy | undefined,
@@ -75,7 +81,7 @@
       const result = await tracesAPI.getConversations(query);
       if (!isCurrent()) return;
       rows = result.conversations;
-      rememberStarts(query.projectId, query.from, rows);
+      rememberStarts(query.from, rows);
       total = result.total;
     } catch (e) {
       if (!isCurrent()) return;
@@ -105,9 +111,12 @@
 </script>
 
 {#snippet conversationCell(row: ConversationRow)}
-  <a href={conversationUrl(page.url, row.id)} class="block min-w-0 max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+  <a href={conversationUrl(page.url, row.id, row.projectIds)} class="block min-w-0 max-w-[36rem] rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
     <span class="block truncate text-sm {row.preview ? '' : 'text-muted-foreground'}">{row.preview ?? 'No message recorded'}</span>
     <span class="block truncate font-mono text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>
+    {#if showProjects && row.projectIds.length > 0}
+      <span class="block truncate text-[11px] text-muted-foreground" data-testid="conversation-projects">{projectsOf(row)}</span>
+    {/if}
   </a>
 {/snippet}
 {#snippet turnsCell(row: ConversationRow)}{fmt(row.turns)}{row.sampled ? '+' : ''}{/snippet}
@@ -186,7 +195,7 @@
         rowKey={(r) => r.id}
         loading={loading && rows.length === 0}
         bind:sort
-        rowHref={(r) => conversationUrl(page.url, r.id)}
+        rowHref={(r) => conversationUrl(page.url, r.id, r.projectIds)}
         mobileRow={mobileSnippet}
         dense
         framed

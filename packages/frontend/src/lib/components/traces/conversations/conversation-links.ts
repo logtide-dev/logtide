@@ -10,10 +10,14 @@ export function conversationsListUrl(from: URL): string {
   return query ? `${BASE}?${query}` : BASE;
 }
 
-/** One conversation, keeping the scope of the list so that going back finds it as it was. */
-export function conversationUrl(from: URL, id: string): string {
+/**
+ * One conversation, keeping the scope of the list so that going back finds it as it was.
+ * With `projectIds` (the projects of the row) the link carries those, comma-separated.
+ */
+export function conversationUrl(from: URL, id: string, projectIds?: string[]): string {
   const params = new URLSearchParams(from.searchParams);
   params.set('id', id);
+  if (projectIds && projectIds.length > 0) params.set('project', projectIds.join(','));
   return `${BASE}?${params.toString()}`;
 }
 
@@ -26,8 +30,9 @@ export function rangeAround(start: string): { from: string; to: string } {
   };
 }
 
-export function conversationFromTraceUrl(projectId: string, id: string, start: string): string {
-  return `${BASE}?${new URLSearchParams({ project: projectId, ...rangeAround(start), id }).toString()}`;
+export function conversationFromTraceUrl(projectId: string | string[], id: string, start: string): string {
+  const project = Array.isArray(projectId) ? projectId.join(',') : projectId;
+  return `${BASE}?${new URLSearchParams({ project, ...rangeAround(start), id }).toString()}`;
 }
 
 /** 1-based place of a trace in its conversation; `traceIds` holds the last turns when there are more than it can list. */

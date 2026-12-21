@@ -22,6 +22,7 @@ import {
 } from '../../core/constants.js';
 import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
 import { toDateTime64 } from './query-translator.js';
+import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
 /** The value of an attribute as a number: a JSON number, or a string of 1 to 16 digits; NULL for anything else. */
 function numberOf(param: string): string {
@@ -38,7 +39,13 @@ const usable = (n: string): string => `if(${n} >= 0 AND ${n} <= {p_max:Float64},
  * `w`, `call` and the tokens `tin`, `tout` (0 when unreadable), over the
  * project, range and `extra` predicates.
  */
-function spanSource(params: { projectId: string; from: Date; to: Date; service?: string[] }, extra: string[], queryParams: Record<string, unknown>): string {
+function spanSource(
+  params: { projectId: string | string[]; from: Date; to: Date; service?: string[] },
+  extra: string[],
+  queryParams: Record<string, unknown>,
+  withProject = false,
+): string {
+  const multi = Array.isArray(params.projectId);
   queryParams.p_from = toDateTime64(params.from);
   queryParams.p_to = toDateTime64(params.to);
   queryParams.p_pid = params.projectId;
@@ -50,7 +57,7 @@ function spanSource(params: { projectId: string; from: Date; to: Date; service?:
   const keys = [...SPAN_CONVERSATION_TOKEN_KEYS.input, ...SPAN_CONVERSATION_TOKEN_KEYS.output];
   keys.forEach((key, i) => { queryParams[`p_tk${i}`] = key; });
   const where = [
-    'project_id = {p_pid:String}',
+    multi ? 'project_id IN {p_pid:Array(String)}' : 'project_id = {p_pid:String}',
     'time >= {p_from:DateTime64(3)}',
     'time <= {p_to:DateTime64(3)}',
     ...(params.service ? ['service_name IN {p_svc:Array(String)}'] : []),
@@ -60,10 +67,12 @@ function spanSource(params: { projectId: string; from: Date; to: Date; service?:
   ];
   if (params.service) queryParams.p_svc = params.service;
   const side = (from: number): string => `coalesce(${usable(`n${from}`)}, ${usable(`n${from + 1}`)}, 0)`;
+  const pid = withProject ? 'pid, ' : '';
+  const pidColumn = withProject ? 'toString(project_id) AS pid, ' : '';
   return (
-    'SELECT cid, trace_id, time, status_code, w, call, ' +
+    `SELECT cid, ${pid}trace_id, time, status_code, w, call, ` +
     `${side(0)} AS tin, ${side(2)} AS tout FROM (` +
-    "SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid, trace_id, time, status_code, sample_weight AS w," +
+    `SELECT if(JSONType(attributes, {p_key:String}) = 'String', JSONExtractString(attributes, {p_key:String}), '') AS cid, ${pidColumn}trace_id, time, status_code, sample_weight AS w,` +
     ' JSONExtractString(attributes, {p_op:String}) IN {p_calls:Array(String)} AS call,' +
     ` ${keys.map((_, i) => `${numberOf(`p_tk${i}`)} AS n${i}`).join(', ')}` +
     ` FROM spans WHERE ${where.join(' AND ')})`
@@ -88,16 +97,25 @@ const CONVERSATION_ORDER: Record<SpanConversationsScope['sortBy'], string> = {
  * SPAN_AGGREGATE_TOTAL_GROUPS_CAP.
  */
 export function spanConversationsSql(params: SpanConversationsScope): { list: NativeQuery; total: NativeQuery } {
+  // A list of projects: one conversation per id across them, a turn per (project, trace).
+  const multi = Array.isArray(params.projectId);
   const queryParams: Record<string, unknown> = {};
   if (params.search) queryParams.p_search = params.search;
-  const source = spanSource(params, params.search ? ['positionCaseInsensitiveUTF8(cid, {p_search:String}) > 0'] : [], queryParams);
+  const extra = params.search ? ['positionCaseInsensitiveUTF8(cid, {p_search:String}) > 0'] : [];
+  const source = spanSource(params, extra, queryParams);
+  const listSource = multi ? spanSource(params, extra, queryParams, true) : source;
   const direction = params.sortOrder === 'asc' ? 'ASC' : 'DESC';
+  const perConversation = multi
+    ? `uniqExact(pid, trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
+      ' toUnixTimestamp64Milli(max(time)) AS last_ms, argMin(trace_id, (time, trace_id, pid)) AS first_trace,' +
+      ' argMin(pid, (time, trace_id, pid)) AS first_project, groupUniqArray(pid) AS project_ids'
+    : `uniqExact(trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
+      ' toUnixTimestamp64Milli(max(time)) AS last_ms, argMin(trace_id, (time, trace_id)) AS first_trace';
   return {
     list: {
       query:
-        `SELECT cid, uniqExact(trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
-        ' toUnixTimestamp64Milli(max(time)) AS last_ms, argMin(trace_id, (time, trace_id)) AS first_trace' +
-        ` FROM (${source}) GROUP BY cid ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid ASC` +
+        `SELECT cid, ${perConversation}` +
+        ` FROM (${listSource}) GROUP BY cid ORDER BY ${CONVERSATION_ORDER[params.sortBy]} ${direction}, cid ASC` +
         ' LIMIT {p_limit:UInt32} OFFSET {p_offset:UInt32}',
       parameters: [{ ...queryParams, p_limit: params.limit, p_offset: params.offset }],
     },
@@ -108,8 +126,9 @@ export function spanConversationsSql(params: SpanConversationsScope): { list: Na
   };
 }
 
-/** One list row as a conversation. */
-export function toSpanConversation(row: Record<string, unknown>): SpanConversation {
+/** One list row as a conversation; `projectId` is the scope read (a single project's rows carry no project columns). */
+export function toSpanConversation(row: Record<string, unknown>, projectId: string | string[]): SpanConversation {
+  const single = Array.isArray(projectId) ? null : projectId;
   return {
     id: String(row.cid),
     turns: Number(row.turns),
@@ -120,6 +139,8 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
     firstAt: new Date(Number(row.first_ms)),
     lastAt: new Date(Number(row.last_ms)),
     firstTraceId: String(row.first_trace),
+    firstProjectId: single ?? String(row.first_project),
+    projectIds: single !== null ? [single] : sortedProjectIds(row.project_ids),
     sampled: Number(row.sampled) === 1,
   };
 }
@@ -127,30 +148,36 @@ export function toSpanConversation(row: Record<string, unknown>): SpanConversati
 /**
  * getSpanConversationTurns: `turns`, the last `limit` traces of the
  * conversation (newest first inside, ascending out), and `total`, the summary
- * of all of them in one pass.
+ * of all of them in one pass. With a list of projects a turn is a (project,
+ * trace), ties on the trace broken by project id.
  */
 export function spanConversationTurnsSql(params: SpanConversationTurnsScope): { turns: NativeQuery; total: NativeQuery } {
+  const multi = Array.isArray(params.projectId);
   const queryParams: Record<string, unknown> = { p_conv: params.conversationId };
-  const source = spanSource(params, ['cid = {p_conv:String}'], queryParams);
+  const source = spanSource(params, ['cid = {p_conv:String}'], queryParams, multi);
   return {
     turns: {
-      query:
-        `SELECT * FROM (SELECT trace_id, toUnixTimestamp64Milli(min(time)) AS started_ms, ${TOTALS} FROM (${source})` +
-        ' GROUP BY trace_id ORDER BY started_ms DESC, trace_id DESC LIMIT {p_limit:UInt32}) ORDER BY started_ms ASC, trace_id ASC',
+      query: multi
+        ? `SELECT * FROM (SELECT pid, trace_id, toUnixTimestamp64Milli(min(time)) AS started_ms, ${TOTALS} FROM (${source})` +
+          ' GROUP BY pid, trace_id ORDER BY started_ms DESC, trace_id DESC, pid DESC LIMIT {p_limit:UInt32})' +
+          ' ORDER BY started_ms ASC, trace_id ASC, pid ASC'
+        : `SELECT * FROM (SELECT trace_id, toUnixTimestamp64Milli(min(time)) AS started_ms, ${TOTALS} FROM (${source})` +
+          ' GROUP BY trace_id ORDER BY started_ms DESC, trace_id DESC LIMIT {p_limit:UInt32}) ORDER BY started_ms ASC, trace_id ASC',
       parameters: [{ ...queryParams, p_limit: params.limit }],
     },
     total: {
       query:
-        `SELECT uniqExact(trace_id) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
+        `SELECT uniqExact(${multi ? 'pid, trace_id' : 'trace_id'}) AS turns, ${TOTALS}, toUnixTimestamp64Milli(min(time)) AS first_ms,` +
         ` toUnixTimestamp64Milli(max(time)) AS last_ms FROM (${source})`,
       parameters: [queryParams],
     },
   };
 }
 
-/** One turns row as a turn. */
-export function toSpanConversationTurn(row: Record<string, unknown>): SpanConversationTurn {
+/** One turns row as a turn; `projectId` is the scope read. */
+export function toSpanConversationTurn(row: Record<string, unknown>, projectId: string | string[]): SpanConversationTurn {
   return {
+    projectId: Array.isArray(projectId) ? String(row.pid) : projectId,
     traceId: String(row.trace_id),
     startedAt: new Date(Number(row.started_ms)),
     calls: Number(row.calls),

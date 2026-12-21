@@ -6,6 +6,7 @@ import { reservoir } from '../../../database/reservoir.js';
 import { createTestContext } from '../../helpers/factories.js';
 
 type EngineSession = {
+    projectId?: string;
     sessionId: string;
     service: string;
     firstEvent: Date;
@@ -39,12 +40,15 @@ function installEngine(all: EngineSession[]) {
             start = all.findIndex((s) => s.sessionId === sessionId) + 1;
         }
         const filtered = all.filter((s) => !params.service || s.service === params.service);
-        const slice = filtered.slice(start, start + Math.min(params.limit, 200));
+        // A session without its own project belongs to the (single) project read.
+        const slice = filtered
+            .slice(start, start + Math.min(params.limit, 200))
+            .map((s) => ({ ...s, projectId: s.projectId ?? params.projectId }));
         const hasMore = start + slice.length < filtered.length;
         const tail = slice[slice.length - 1];
         return {
             sessions: slice,
-            ...(hasMore && tail ? { nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId) } : {}),
+            ...(hasMore && tail ? { nextCursor: encodeSessionCursor(tail.lastEvent, tail.sessionId, tail.projectId) } : {}),
         };
     });
 }
@@ -146,7 +150,7 @@ describe('SessionsService', () => {
             expect(spy.mock.calls.length).toBeGreaterThan(1);
             expect(spy.mock.calls.every(([p]: any[]) => p.limit === 200)).toBe(true);
             // More error sessions exist (s-0300): cursor is that of the last returned row.
-            expect(result.nextCursor).toBe(encodeSessionCursor(all[200].lastEvent, 's-0200'));
+            expect(result.nextCursor).toBe(encodeSessionCursor(all[200].lastEvent, 's-0200', testProject.id));
 
             const next = await sessionsService.listSessions({
                 projectId: testProject.id, from: FROM, to: TO, hasErrors: true, limit: 3, cursor: result.nextCursor,
@@ -172,7 +176,33 @@ describe('SessionsService', () => {
             });
             expect(spy).toHaveBeenCalledTimes(10);
             expect(result.sessions).toEqual([]);
-            expect(result.nextCursor).toBe(encodeSessionCursor(all[1999].lastEvent, 's-1999'));
+            expect(result.nextCursor).toBe(encodeSessionCursor(all[1999].lastEvent, 's-1999', testProject.id));
+        });
+
+        it('several projects: one engine read, entry lookups and cursors use each row\'s project', async () => {
+            const other = '00000000-0000-4000-8000-0000000000b2';
+            const all = [
+                { ...makeSession(0, 1), projectId: other },
+                { ...makeSession(1, 0), projectId: testProject.id },
+                { ...makeSession(2, 1), projectId: testProject.id },
+                { ...makeSession(3, 1), projectId: other },
+            ];
+            const spy = installEngine(all);
+            const querySpy = vi.spyOn(reservoir, 'query').mockResolvedValue({ logs: [], total: 0, hasMore: false, limit: 1, offset: 0 } as any);
+
+            const result = await sessionsService.listSessions({
+                projectId: [testProject.id, other], from: FROM, to: TO, hasErrors: true, limit: 2,
+            });
+
+            expect(spy.mock.calls[0][0]).toMatchObject({ projectId: [testProject.id, other] });
+            expect(result.sessions.map((s) => [s.projectId, s.sessionId])).toEqual([[other, 's-0000'], [testProject.id, 's-0002']]);
+            expect(querySpy.mock.calls.map(([p]: any[]) => [p.projectId, p.sessionId])).toEqual([
+                [other, 's-0000'],
+                [testProject.id, 's-0002'],
+            ]);
+            expect(decodeSessionCursor(result.nextCursor!)).toEqual({
+                lastEvent: all[2].lastEvent, sessionId: 's-0002', projectId: testProject.id,
+            });
         });
 
         it('forwards the service filter to the engine', async () => {

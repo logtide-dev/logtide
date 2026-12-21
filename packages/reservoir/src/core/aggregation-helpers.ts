@@ -21,6 +21,11 @@ import type {
   SpanAggregateSeriesPoint,
 } from './types.js';
 
+/** The distinct project ids an engine returned for a row (an array or not), as strings in byte order. */
+export function sortedProjectIds(value: unknown): string[] {
+  return [...new Set((Array.isArray(value) ? value : []).map(String))].sort(compareByteOrder);
+}
+
 /**
  * UTF-8 byte order (equal to Unicode code point order), the tie-break order
  * of the contract. Plain `<` compares UTF-16 code units, which differs for
@@ -253,13 +258,24 @@ export function latencyBucketIndex(durationMs: number): number {
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-/** Opaque, URL-safe cursor for the row `(lastEvent, sessionId)`. */
-export function encodeSessionCursor(lastEvent: Date, sessionId: string): string {
-  return Buffer.from(JSON.stringify({ t: lastEvent.toISOString(), s: sessionId }), 'utf8').toString('base64url');
+/** The row a sessions cursor points at. */
+export interface SessionCursor {
+  lastEvent: Date;
+  sessionId: string;
+  projectId: string;
 }
 
-/** Inverse of encodeSessionCursor; throws `RangeError('Invalid sessions cursor')` on anything else. */
-export function decodeSessionCursor(cursor: string): { lastEvent: Date; sessionId: string } {
+/** Opaque, URL-safe cursor for the row `(lastEvent, sessionId, projectId)`. */
+export function encodeSessionCursor(lastEvent: Date, sessionId: string, projectId: string): string {
+  return Buffer.from(JSON.stringify({ t: lastEvent.toISOString(), s: sessionId, p: projectId }), 'utf8').toString('base64url');
+}
+
+/**
+ * Inverse of encodeSessionCursor; throws `RangeError('Invalid sessions cursor')`
+ * on anything else, a cursor without a project (issued before sessions were
+ * grouped by project) included.
+ */
+export function decodeSessionCursor(cursor: string): SessionCursor {
   const invalid = (): never => {
     throw new RangeError('Invalid sessions cursor');
   };
@@ -271,9 +287,10 @@ export function decodeSessionCursor(cursor: string): { lastEvent: Date; sessionI
     return invalid();
   }
   if (!isPlainObject(parsed)) return invalid();
-  const { t, s } = parsed as { t?: unknown; s?: unknown };
+  const { t, s, p } = parsed as { t?: unknown; s?: unknown; p?: unknown };
   if (typeof t !== 'string' || !ISO_INSTANT.test(t) || typeof s !== 'string' || s === '') return invalid();
+  if (typeof p !== 'string' || p === '') return invalid();
   const lastEvent = new Date(t);
   if (Number.isNaN(lastEvent.getTime()) || lastEvent.toISOString() !== t) return invalid();
-  return { lastEvent, sessionId: s };
+  return { lastEvent, sessionId: s, projectId: p };
 }

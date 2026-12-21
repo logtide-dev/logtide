@@ -1092,7 +1092,7 @@ export class ClickHouseEngine extends StorageEngine {
     const normalized = normalizeListSessionsParams(params);
     const cursor = normalized.cursor !== undefined ? decodeSessionCursor(normalized.cursor) : null;
     const rows = await this.runNative(translateListSessions(normalized, normalized.limit, cursor, this.tableName), 'list-sessions');
-    return assembleSessions(rows, normalized.limit);
+    return assembleSessions(rows, normalized.limit, normalized.projectId);
   }
 
   async hasSessions(params: HasSessionsParams): Promise<boolean> {
@@ -1932,24 +1932,26 @@ export class ClickHouseEngine extends StorageEngine {
 
   /** The page and the group count in parallel under the analytics time limit (runNativeTimed), free to spill to disk; filters on `time`. */
   async getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult> {
-    const { list, total } = spanConversationsSql(normalizeSpanConversationsParams(params));
+    const scope = normalizeSpanConversationsParams(params);
+    const { list, total } = spanConversationsSql(scope);
     const spill = { max_bytes_before_external_group_by: String(CLICKHOUSE_GROUP_BY_SPILL_BYTES) };
     const [rows, [count]] = await Promise.all([
       this.runNativeTimed(list, 'span-conversations', spill),
       this.runNativeTimed(total, 'span-conversations-total', spill),
     ]);
-    return { conversations: rows.map(toSpanConversation), total: Number(count?.n ?? 0) };
+    return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
   }
 
   /** The turns of one conversation and their count in parallel under the analytics time limit (runNativeTimed); filters on `time`. */
   async getSpanConversationTurns(params: SpanConversationTurnsParams): Promise<SpanConversationTurnsResult> {
-    const { turns, total } = spanConversationTurnsSql(normalizeSpanConversationTurnsParams(params));
+    const scope = normalizeSpanConversationTurnsParams(params);
+    const { turns, total } = spanConversationTurnsSql(scope);
     const [rows, [row]] = await Promise.all([
       this.runNativeTimed(turns, 'span-conversation-turns'),
       this.runNativeTimed(total, 'span-conversation-summary'),
     ]);
     const summary = toSpanConversationSummary(row);
-    return { turns: rows.map(toSpanConversationTurn), total: summary?.turns ?? 0, summary };
+    return { turns: rows.map((r) => toSpanConversationTurn(r, scope.projectId)), total: summary?.turns ?? 0, summary };
   }
 
   /** Heatmap cells under the analytics time limit (runNativeTimed); filters on `time`. */

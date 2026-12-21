@@ -585,17 +585,17 @@ describe('TimescaleEngine', () => {
       const result = await engine.listSessions({ projectId: 'proj-1', from, to, limit: 2 });
       expect(result.sessions.map((s) => s.sessionId)).toEqual(['s1', 's2']);
       expect(result.sessions[0]).toEqual({
-        sessionId: 's1', service: 'api', firstEvent: new Date('2026-01-05T10:00:00Z'),
+        projectId: 'proj-1', sessionId: 's1', service: 'api', firstEvent: new Date('2026-01-05T10:00:00Z'),
         lastEvent: new Date('2026-01-05T10:05:00.123Z'), eventCount: 3, errorCount: 1,
       });
-      expect(decodeSessionCursor(result.nextCursor!)).toEqual({ lastEvent: new Date('2026-01-05T10:05:00.123Z'), sessionId: 's2' });
+      expect(decodeSessionCursor(result.nextCursor!)).toEqual({ lastEvent: new Date('2026-01-05T10:05:00.123Z'), sessionId: 's2', projectId: 'proj-1' });
       expect((mockQuery.mock.calls[0][1] as unknown[]).at(-1)).toBe(3);
     });
 
     it('a short page has no cursor; a cursor continues after its row', async () => {
       mockQuery.mockResolvedValueOnce({ rows: [row('s3', '2026-01-05T10:01:00Z')] });
       await engine.connect();
-      const cursor = encodeSessionCursor(new Date('2026-01-05T10:05:00.123Z'), 's2');
+      const cursor = encodeSessionCursor(new Date('2026-01-05T10:05:00.123Z'), 's2', 'proj-1');
       const result = await engine.listSessions({ projectId: 'proj-1', from, to, limit: 2, cursor });
       expect(result).toEqual({ sessions: [expect.objectContaining({ sessionId: 's3' })] });
       const params = mockQuery.mock.calls[0][1] as unknown[];

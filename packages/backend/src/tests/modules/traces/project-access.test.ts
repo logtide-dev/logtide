@@ -154,13 +154,12 @@ describe('several project ids in the traces, spans and conversations routes', ()
     ...(path.endsWith('/volume') ? { bucketSeconds: 60 } : {}),
   });
 
-  // Conversations check access for every id, then take one project only: a list of allowed ids is a 400, a denied one a 403.
-  it('serves the projects of the user as a CSV, conversations ask for one project', async () => {
+  // Every route checks access for each id and reads all of them; a denied id is a 403.
+  it('serves the projects of the user as a CSV on every route', async () => {
     for (const path of paths) {
       const res = await request(app.server).get(path).query(q(`${ctx.project.id},${mine2.id}`, path) as any).set('Authorization', `Bearer ${token}`);
-      const single = path.endsWith('/conversations');
-      expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(single ? 400 : 200);
-      if (single) expect(res.body.error).toBe('Span queries take one project');
+      // Every route reads all the projects of the list (conversations: one conversation per id across them).
+      expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(200);
     }
   });
 
