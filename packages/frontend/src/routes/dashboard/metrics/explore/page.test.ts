@@ -101,6 +101,7 @@ const gotoQuery = () => {
 };
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '1h' } });
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] });
@@ -220,6 +221,16 @@ describe('explore page', () => {
     await waitFor(() => expect(h.query).toHaveBeenCalledTimes(1));
     await fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
     await waitFor(() => expect(h.query).toHaveBeenCalledTimes(2));
+  });
+
+  it('is off by default and a chosen interval reruns the query', async () => {
+    render(ExplorePage);
+    await waitFor(() => expect(h.query).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '10s' }));
+    expect(localStorage.getItem('logtide:auto-refresh:metrics-explore')).toBe('10000');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
   });
 
   it('shows a request error', async () => {

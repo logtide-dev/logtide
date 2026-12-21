@@ -1,0 +1,78 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+  listMonitors: vi.fn(),
+  getProjects: vi.fn(),
+}));
+
+vi.mock('$lib/components/app/ScopeBar.svelte', async () => ({
+  default: (await import('../../../test-stubs/ScopeBar.stub.svelte')).default,
+}));
+vi.mock('$lib/api/monitoring', async (orig) => ({
+  ...(await orig<typeof import('$lib/api/monitoring')>()),
+  listMonitors: h.listMonitors,
+}));
+vi.mock('$lib/api/projects', () => ({
+  ProjectsAPI: class {
+    getProjects = h.getProjects;
+  },
+}));
+vi.mock('$lib/api/usage', () => ({ getCapabilityUsage: vi.fn().mockResolvedValue({ capabilities: [] }) }));
+vi.mock('$lib/stores/capabilities', () => ({ capabilitiesStore: { load: vi.fn(), limitOf: vi.fn().mockReturnValue(null) } }));
+vi.mock('$lib/utils/upgrade-availability', () => ({
+  instanceUpgradeEnabled: () => false,
+  loadUpgradeAvailability: vi.fn().mockResolvedValue(undefined),
+}));
+
+import { page } from '$app/state';
+import { organizationStore } from '$lib/stores/organization';
+import { scopeStore } from '$lib/stores/scope';
+import Page from './+page.svelte';
+
+const org = {
+  id: 'org-1',
+  name: 'Acme',
+  slug: 'acme',
+  ownerId: 'user-1',
+  role: 'owner' as const,
+  retentionDays: 90,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.values(h).forEach((m) => m.mockReset());
+  h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Project One' }] });
+  h.listMonitors.mockResolvedValue({ monitors: [] });
+  (page as { url: URL }).url = new URL('http://localhost/dashboard/uptime');
+  scopeStore.reset();
+  scopeStore.setProjects(['p1']);
+  organizationStore.clear();
+  organizationStore.setCurrentOrganization({ ...org });
+});
+
+describe('uptime page', () => {
+  it('is off by default and the button reloads the monitors', async () => {
+    render(Page);
+    await waitFor(() => expect(h.listMonitors).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.listMonitors).toHaveBeenCalledTimes(2));
+  });
+
+  it('remembers the interval chosen in the menu and ticks with it', async () => {
+    localStorage.setItem('logtide:auto-refresh:uptime', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(Page);
+      await waitFor(() => expect(h.listMonitors).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(h.listMonitors).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { onMount, untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -196,10 +197,19 @@
     }
   });
 
-  function reloadMonitors() {
-    if (org && hasScope) monitoringStore.load(org.id, scopeAll ? undefined : listIds);
-    if (org && usagePlan.loadUsage) void loadMonitorUsage(org.id);
+  function reloadMonitors(quiet = false): Promise<unknown> {
+    const jobs: Promise<unknown>[] = [];
+    if (org && hasScope) jobs.push(monitoringStore.load(org.id, scopeAll ? undefined : listIds, quiet));
+    if (org && usagePlan.loadUsage) jobs.push(loadMonitorUsage(org.id));
+    return Promise.all(jobs);
   }
+
+  // Off unless the user picks an interval: a tick refreshes quietly.
+  const autoRefresh = createAutoRefresh({
+    key: 'uptime',
+    onRefresh: (reason) => reloadMonitors(reason === 'auto'),
+    disabled: () => !org || !hasScope,
+  });
 
 
   const selectedProject = $derived(projects.find((p) => p.id === statusPageId));
@@ -234,16 +244,14 @@
   >
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} showTime={false} />
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reloadMonitors} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!org || !hasScope} />
     {/snippet}
   </PageHeader>
 
   {#if error}
     <EmptyState variant="error" title="Could not load monitors" description={error}>
       {#snippet actions()}
-        <Button variant="outline" size="sm" onclick={reloadMonitors}>Try again</Button>
+        <Button variant="outline" size="sm" onclick={() => void reloadMonitors()}>Try again</Button>
       {/snippet}
     </EmptyState>
   {/if}
@@ -317,7 +325,7 @@
           onEdit={openEdit}
           onDuplicate={openDuplicate}
           onChanged={() => {
-            if (usagePlan.reloadOnChanged) reloadMonitors();
+            if (usagePlan.reloadOnChanged) void reloadMonitors();
           }}
           onCreate={openCreate}
           canManage={canManageOrg}
@@ -332,7 +340,7 @@
         orgId={org?.id ?? ''}
         projectId={scopeIds[0] ?? ''}
         {projects}
-        onSaved={reloadMonitors}
+        onSaved={() => void reloadMonitors()}
       />
     </Tabs.Content>
 
@@ -381,7 +389,7 @@
           project={selectedProject}
           monitors={statusPageMonitors}
           onProjectChanged={(p) => (projects = projects.map((x) => (x.id === p.id ? p : x)))}
-          onSaved={reloadMonitors}
+          onSaved={() => void reloadMonitors()}
         />
       {/if}
     </Tabs.Content>

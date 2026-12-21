@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { toast } from 'svelte-sonner';
   import { page } from '$app/state';
@@ -11,7 +11,6 @@
   import { layoutStore } from '$lib/stores/layout';
   import { projectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import {
     decodeExplorerQuery,
     encodeExplorerQuery,
@@ -24,9 +23,8 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
-  import EmptyMetrics from '$lib/components/EmptyMetrics.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
-  import { SelectField } from '$lib/components/ui/select';
+  import EmptyMetrics from '$lib/components/EmptyMetrics.svelte';
   import MetricQueryBuilder from '$lib/components/metrics/v2/MetricQueryBuilder.svelte';
   import MetricSeriesView from '$lib/components/metrics/v2/MetricSeriesView.svelte';
   import BreakdownSuggestions from '$lib/components/metrics/v2/BreakdownSuggestions.svelte';
@@ -110,14 +108,13 @@
 
   // ---- running the query ----
   const rangeKey = $derived(JSON.stringify($scopeStore.range));
-  let tick = $state(0);
   let response = $state<MetricQueryResponse | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let controller: AbortController | null = null;
 
   const runKey = $derived(
-    JSON.stringify([$currentOrganization?.id ?? null, { ...effective, display: null }, rangeKey, tick]),
+    JSON.stringify([$currentOrganization?.id ?? null, { ...effective, display: null }, rangeKey]),
   );
 
   async function run() {
@@ -163,13 +160,6 @@
     return () => controller?.abort();
   });
 
-  // ---- auto refresh ----
-  const REFRESH_OPTIONS = [
-    { value: '0', label: 'Off' },
-    { value: '30000', label: '30s' },
-    { value: '60000', label: '1m' },
-    { value: '300000', label: '5m' },
-  ];
   const DISPLAYS: Array<{ value: MetricExplorerQuery['display']; label: string }> = [
     { value: 'lines', label: 'Lines' },
     { value: 'area', label: 'Area' },
@@ -178,11 +168,12 @@
     { value: 'stat', label: 'Stat' },
     { value: 'table', label: 'Table' },
   ];
-  let refreshMs = $state('0');
-  $effect(() => {
-    const ms = Number(refreshMs);
-    if (!ms) return;
-    return startVisiblePolling(() => (tick += 1), ms);
+
+  // Off unless the user picks an interval; nothing to reload until a metric is chosen.
+  const autoRefresh = createAutoRefresh({
+    key: 'metrics-explore',
+    onRefresh: () => run(),
+    disabled: () => !hasMetric,
   });
 
   // ---- actions ----
@@ -225,25 +216,7 @@
     {#snippet actions()}
       {#if !(projectsLoaded && projects.length === 0)}
         <ScopeBar mode="multi" {projects} hideZoneOnMobile />
-        <div class="flex items-center">
-          <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-            type="button"
-            variant="outline"
-            size="sm"
-            class="h-9 rounded-r-none border-r-0"
-            disabled={!hasMetric || loading}
-            aria-label="Refresh"
-            onclick={() => (tick += 1)}
-          >
-            <RefreshIcon class="h-4 w-4" busy={loading} />
-          </Button>
-          <SelectField
-            class="h-9 w-24 rounded-l-none text-xs"
-            aria-label="Auto refresh"
-            bind:value={refreshMs}
-            options={REFRESH_OPTIONS}
-          />
-        </div>
+        <RefreshControl refresh={autoRefresh} busy={loading} disabled={!hasMetric} disabledReason="Pick a metric first" />
       {/if}
     {/snippet}
   </PageHeader>

@@ -44,6 +44,7 @@ async function renderPage() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Project One' }] });
   h.list.mockResolvedValue({ hosts: hostList });
@@ -186,6 +187,16 @@ describe('hardware list page', () => {
     expect(h.list).toHaveBeenCalledTimes(2);
     expect(await screen.findByText(/Could not refresh the list: network down/)).toBeTruthy();
     expect(screen.getByText('db-01')).toBeTruthy();
+  });
+  it('the refresh button reloads and the menu can turn the minute default off', async () => {
+    await renderPage();
+    await screen.findByText('db-01');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('1m');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Off' }));
+    expect(localStorage.getItem('logtide:auto-refresh:hardware')).toBe('0');
   });
   it('pauses polling while the tab is hidden and refreshes when it is visible again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import type { HostSourceDetail, SourceSignalValue } from '@logtide/shared';
 
 const h = vi.hoisted(() => ({
@@ -106,6 +106,7 @@ function setUrl(search = '') {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   setUrl();
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'production' }, { id: 'p2', name: 'staging' }] });
@@ -329,6 +330,17 @@ describe('host page', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps the one minute default and uses the interval the user chose before', async () => {
+    render(Page);
+    await screen.findByRole('tablist');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('1m');
+    cleanup();
+    localStorage.setItem('logtide:auto-refresh:metrics-source-detail', '30000');
+    render(Page);
+    await screen.findByRole('tablist');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
   });
 
   it('shows an error with a retry when the host cannot be loaded', async () => {

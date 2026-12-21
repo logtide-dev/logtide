@@ -53,6 +53,7 @@ function visit(search = '') {
 const names = () => screen.getAllByTestId('catalog-row').map((r) => within(r).getAllByRole('button')[0].textContent?.trim());
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'One' }] });
@@ -193,5 +194,14 @@ describe('catalog page', () => {
     h.getCatalog.mockResolvedValue({ metrics: [] });
     render(CatalogPage);
     expect(await screen.findByText('No metrics yet')).toBeInTheDocument();
+  });
+
+  it('the refresh button reloads the catalog', async () => {
+    visit();
+    render(CatalogPage);
+    await waitFor(() => expect(h.getCatalog).toHaveBeenCalledTimes(1));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
   });
 });

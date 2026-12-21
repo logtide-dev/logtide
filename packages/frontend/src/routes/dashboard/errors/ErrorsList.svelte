@@ -1,5 +1,6 @@
 <script lang="ts">
-	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
@@ -185,10 +186,13 @@
 		});
 	});
 
-	async function load(orgId: string, scope: typeof $scopeStore, state: ErrorsListState) {
+	/** A tick (`quiet`) keeps the rows on screen: no loading state, and a failure leaves them as they are. */
+	async function load(orgId: string, scope: typeof $scopeStore, state: ErrorsListState, quiet = false) {
 		const token = guard.next();
-		loading = true;
-		error = null;
+		if (!quiet) {
+			loading = true;
+			error = null;
+		}
 
 		const { from, to } = resolveRange(scope.range);
 		const userId = $authStore.user?.id;
@@ -212,7 +216,8 @@
 
 			groups = response.groups;
 			total = response.total;
-			trends = {};
+			error = null;
+			if (!quiet) trends = {};
 
 			const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 			if (state.page > pages) {
@@ -222,6 +227,7 @@
 			void loadTrends(orgId, response.groups, from, to, token);
 		} catch (e) {
 			if (!guard.isLatest(token)) return;
+			if (quiet) return;
 			error = e instanceof Error ? e.message : 'Failed to load errors';
 			groups = [];
 			total = 0;
@@ -248,10 +254,15 @@
 		}
 	}
 
-	function refresh() {
-		reloadTick += 1;
-		toastStore.success('Errors refreshed');
-	}
+	// A press shows the loading state; a tick refreshes quietly. Off unless the user picks an interval.
+	const autoRefresh = createAutoRefresh({
+		key: 'errors',
+		onRefresh: (reason) => {
+			const orgId = $currentOrganization?.id;
+			return orgId ? load(orgId, $scopeStore, listState, reason === 'auto') : undefined;
+		},
+		disabled: () => !$currentOrganization?.id,
+	});
 
 	function handleSort(key: string) {
 		if (key === 'last_seen' || key === 'first_seen' || key === 'events') updateState({ sort: key });
@@ -314,10 +325,7 @@
 	<PageHeader title="Errors" description="Grouped exceptions from your logs">
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} hideZoneOnMobile />
-			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" class="max-md:h-11 max-md:w-full" onclick={refresh} disabled={loading}>
-				<RefreshIcon class="mr-2 h-4 w-4" busy={loading} />
-				Refresh
-			</Button>
+			<RefreshControl refresh={autoRefresh} busy={loading} />
 		{/snippet}
 	</PageHeader>
 

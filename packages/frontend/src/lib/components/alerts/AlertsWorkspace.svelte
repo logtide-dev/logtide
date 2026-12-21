@@ -18,6 +18,8 @@
 	import { notificationChannelsAPI } from '$lib/api/notification-channels';
 	import { parseAlertPrefill, stripPrefillParams } from '$lib/components/alerts/alert-model';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -137,11 +139,14 @@
 	// Newest request wins: an older organization's response never overwrites a newer one.
 	let seq = 0;
 
-	async function loadAll(id: string) {
+	/** A tick (`quiet`) keeps what is on screen: no loading state, and what failed to load stays as it was. */
+	async function loadAll(id: string, quiet = false) {
 		const mine = ++seq;
 		const pid = serverProjectId;
-		loading = true;
-		loadError = '';
+		if (!quiet) {
+			loading = true;
+			loadError = '';
+		}
 		try {
 			const [rulesRes, historyRes, detectionsRes, projectsRes, channelsRes] = await Promise.allSettled([
 				alertsAPI.getAlertRules(id),
@@ -157,28 +162,31 @@
 			]);
 			if (mine !== seq) return;
 			if (rulesRes.status === 'rejected') {
-				loadError =
-					rulesRes.reason instanceof Error ? rulesRes.reason.message : 'Could not load alert rules';
-				rules = [];
+				if (!quiet) {
+					loadError =
+						rulesRes.reason instanceof Error ? rulesRes.reason.message : 'Could not load alert rules';
+					rules = [];
+				}
 			} else {
 				rules = rulesRes.value.alertRules ?? [];
+				loadError = '';
 			}
 			if (historyRes.status === 'fulfilled') {
 				history = historyRes.value.history ?? [];
 				historyTotal = historyRes.value.total ?? history.length;
-			} else {
+			} else if (!quiet) {
 				history = [];
 				historyTotal = 0;
 			}
-			detections = detectionsRes.status === 'fulfilled' ? (detectionsRes.value.detections ?? []) : [];
-			projects =
-				projectsRes.status === 'fulfilled'
-					? projectsRes.value.projects.map((p) => ({ id: p.id, name: p.name }))
-					: [];
-			channelNames =
-				channelsRes.status === 'fulfilled'
-					? Object.fromEntries(channelsRes.value.map((c) => [c.id, `${c.type}: ${c.name}`]))
-					: {};
+			if (detectionsRes.status === 'fulfilled') detections = detectionsRes.value.detections ?? [];
+			else if (!quiet) detections = [];
+			if (projectsRes.status === 'fulfilled') projects = projectsRes.value.projects.map((p) => ({ id: p.id, name: p.name }));
+			else if (!quiet) projects = [];
+			if (channelsRes.status === 'fulfilled') {
+				channelNames = Object.fromEntries(channelsRes.value.map((c) => [c.id, `${c.type}: ${c.name}`]));
+			} else if (!quiet) {
+				channelNames = {};
+			}
 			loadedOrg = id;
 			loadedProject = pid;
 		} finally {
@@ -423,6 +431,13 @@
 		if (orgId) void loadAll(orgId);
 	}
 
+	// A press shows the loading state; a tick refreshes quietly. Off unless the user picks an interval.
+	const autoRefresh = createAutoRefresh({
+		key: 'alerts',
+		onRefresh: (reason) => (orgId ? loadAll(orgId, reason === 'auto') : undefined),
+		disabled: () => !orgId,
+	});
+
 	const projectLabelFor = (id: string | null) => (id ? (projectNames[id] ?? 'this project') : '');
 </script>
 
@@ -508,6 +523,7 @@
 				<a href="/dashboard/security/rules" class="underline underline-offset-2">Security &gt; Rules</a>.
 			</p>
 			<div class="flex items-center gap-2">
+				<RefreshControl refresh={autoRefresh} busy={loading} />
 				{@render createButton()}
 			</div>
 		</div>
@@ -521,6 +537,7 @@
 	>
 		{#snippet actions()}
 			<ScopeBar mode="multi" {projects} showTime={false} canonicalUrl={canonicalScopeUrl} />
+			<RefreshControl refresh={autoRefresh} busy={loading} />
 			<Button variant="outline" class="gap-2" onclick={() => (showPacks = true)}>
 				<Package class="w-4 h-4" aria-hidden="true" />
 				Detection packs

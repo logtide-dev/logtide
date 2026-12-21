@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { getApiUrl } from '$lib/config';
@@ -93,9 +93,17 @@
   const heartbeatUrl = $derived(monitor ? `${getApiUrl()}/api/v1/monitors/${monitor.id}/heartbeat` : '');
   const heartbeatCurl = $derived(`curl -X POST -H "X-API-Key: YOUR_PROJECT_API_KEY" ${heartbeatUrl}`);
 
-  function refresh() {
-    if (org && monitorId) monitoringStore.loadDetail(monitorId, org.id);
+  function reload(quiet = false): Promise<void> | undefined {
+    if (org && monitorId) return monitoringStore.loadDetail(monitorId, org.id, quiet);
   }
+  const refresh = () => void reload();
+
+  // Off unless the user picks an interval: a tick refreshes quietly.
+  const autoRefresh = createAutoRefresh({
+    key: 'uptime-detail',
+    onRefresh: (reason) => reload(reason === 'auto'),
+    disabled: () => !org || !monitorId,
+  });
 
   function changeRange(range: ResponseTimeRange) {
     if (org && monitorId) monitoringStore.loadResponseTimes(monitorId, org.id, range);
@@ -167,9 +175,7 @@
           Delete
         </Button>
       {/if}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} />
     {/snippet}
   </PageHeader>
 

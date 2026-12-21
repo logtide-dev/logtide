@@ -136,6 +136,7 @@ function mount(props: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.getRules.mockResolvedValue({
     alertRules: [
@@ -523,5 +524,32 @@ describe('AlertsWorkspace', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText('Rule stale')).toBeNull();
     expect(screen.getByText('Rule fresh')).toBeTruthy();
+  });
+
+  it('the refresh button reloads rules and history, the default is off', async () => {
+    mount();
+    expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    const calls = h.getRules.mock.calls.length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getRules.mock.calls.length).toBe(calls + 1));
+    expect(h.getHistory.mock.calls.length).toBe(calls + 1);
+  });
+
+  it('a chosen interval is remembered and ticks keep the rows on screen when they fail', async () => {
+    localStorage.setItem('logtide:auto-refresh:alerts', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mount();
+      expect(await screen.findByText('Rule p1-rule')).toBeTruthy();
+      expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
+      h.getRules.mockRejectedValueOnce(new Error('down'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(h.getRules).toHaveBeenCalledTimes(2));
+      expect(screen.getByText('Rule p1-rule')).toBeTruthy();
+      expect(screen.queryByText('down')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

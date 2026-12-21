@@ -57,6 +57,7 @@ async function renderPage() {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   h.get.mockResolvedValue(detailResponse());
   h.events.mockResolvedValue({ events });
@@ -309,6 +310,13 @@ describe('HardwareHostPanel', () => {
     const header = await screen.findByTestId('host-header');
     expect(within(header).getByTestId('hardware-status').textContent).toContain('OK');
     expect(screen.getByTestId('no-findings')).toBeTruthy();
+  });
+  it('the refresh button reloads the host and the default stays one minute', async () => {
+    await renderPage();
+    await screen.findByTestId('host-header');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('1m');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(2));
   });
   it('pauses polling while the tab is hidden and refreshes when it is visible again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

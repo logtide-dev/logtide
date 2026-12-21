@@ -1,11 +1,10 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import type { HardwareEvent, HardwareHostDetailResponse } from '@logtide/shared';
   import { organizationStore, currentOrganization } from '$lib/stores/organization';
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import { toastStore } from '$lib/stores/toast';
   import {
     deleteHardwareHost,
@@ -36,7 +35,6 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 
-  const REFRESH_MS = 60_000;
   const EVENTS_LIMIT = 50;
 
   interface Props {
@@ -104,9 +102,7 @@
     error = null;
     hostOrgId = null;
     void load(id, false);
-    const stopPolling = startVisiblePolling(() => void load(id, true), REFRESH_MS);
     return () => {
-      stopPolling();
       seq++;
     };
   });
@@ -135,9 +131,14 @@
     if (id && $currentOrganization?.id !== id && hostOrg) organizationStore.setCurrentOrganization(id);
   });
 
-  function refresh() {
-    if (hostId) void load(hostId, false);
-  }
+  // A press shows the loading state; a tick refreshes quietly. Every minute unless the user chose otherwise.
+  const autoRefresh = createAutoRefresh({
+    key: 'hardware-host',
+    defaultMs: 60_000,
+    onRefresh: (reason) => (hostId ? load(hostId, reason === 'auto') : undefined),
+    disabled: () => !hostId,
+  });
+  const refresh = () => void autoRefresh.refreshNow();
 
   async function toggleMute() {
     if (!host) return;
@@ -184,9 +185,7 @@
         Forget host
       </Button>
     {/if}
-    <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} aria-label="Refresh">
-      <RefreshIcon class="h-4 w-4" busy={loading} />
-    </Button>
+    <RefreshControl refresh={autoRefresh} busy={loading} />
   </div>
 
   {#if loading && !host}
