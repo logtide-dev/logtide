@@ -1,3 +1,4 @@
+import { projectIdsParam } from '$lib/utils/scope-ids';
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { addFieldClause } from '@logtide/shared';
@@ -292,6 +293,10 @@ export interface ConversationRow extends ConversationCounts {
   id: string;
   /** Start of the first user message; null when none was recorded. */
   preview: string | null;
+  /** Every project the spans of the conversation are in, sorted. */
+  projectIds: string[];
+  /** The project of the first turn. */
+  firstProjectId: string;
 }
 
 /** One trace of a conversation. */
@@ -299,6 +304,8 @@ export interface ConversationTurn {
   /** 1-based place in the conversation. */
   index: number;
   traceId: string;
+  /** The project this turn's trace belongs to. */
+  projectId: string;
   startedAt: string;
   durationMs: number;
   service: string;
@@ -765,7 +772,7 @@ export class TracesAPI {
   }
 
   getConversations(p: {
-    projectId: string;
+    projectId: string | string[];
     from: string;
     to: string;
     q?: string;
@@ -775,12 +782,12 @@ export class TracesAPI {
     offset?: number;
   }): Promise<{ conversations: ConversationRow[]; total: number }> {
     const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, key === 'projectId' ? projectIdsParam(value as string | string[]) : String(value));
     return this.getSpanJson('/conversations', params);
   }
 
   getConversationTurns(p: {
-    projectId: string;
+    projectId: string | string[];
     id: string;
     from: string;
     to: string;
@@ -788,7 +795,7 @@ export class TracesAPI {
     offset?: number;
   }): Promise<ConversationTurnsResponse> {
     const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, String(value));
+    for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, key === 'projectId' ? projectIdsParam(value as string | string[]) : String(value));
     return this.getSpanJson('/conversations/turns', params);
   }
 

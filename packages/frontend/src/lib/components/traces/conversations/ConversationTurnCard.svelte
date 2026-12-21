@@ -10,13 +10,14 @@
 
   interface Props {
     turn: ConversationTurn;
-    projectId: string;
+    /** Name of the turn's project, shown when the conversation spans several. */
+    projectName?: string | null;
   }
 
-  let { turn, projectId }: Props = $props();
+  let { turn, projectName = null }: Props = $props();
 
   const fmt = (n: number) => n.toLocaleString('en-US');
-  const href = $derived(traceDetailUrl(turn.traceId, projectId, turn.spanId));
+  const href = $derived(traceDetailUrl(turn.traceId, turn.projectId, turn.spanId));
 </script>
 
 {#snippet text(value: string | null, truncated: boolean, missing: string)}
@@ -31,13 +32,14 @@
 {/snippet}
 
 <li
-  data-turn={turn.traceId}
+  data-turn={`${turn.projectId}:${turn.traceId}`}
   data-list-row
   tabindex="-1"
   class="scroll-mt-4 rounded-lg border bg-card text-card-foreground {turn.errors > 0 ? 'border-destructive/40' : ''}"
 >
   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
     <h2 class="text-sm font-semibold text-foreground">Turn {fmt(turn.index)}</h2>
+    {#if projectName}<span class="rounded border px-1.5 py-0.5 text-[11px] text-foreground" data-testid="turn-project">{projectName}</span>{/if}
     <Timestamp value={turn.startedAt} precision="second" />
     <span class="tabular-nums">{formatDuration(turn.durationMs)}</span>
     <span class="tabular-nums">{fmt(turn.calls)} {turn.calls === 1 ? 'model call' : 'model calls'}</span>
