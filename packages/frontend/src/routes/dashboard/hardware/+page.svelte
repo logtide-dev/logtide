@@ -1,12 +1,11 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import type { HardwareHostSummary } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { scopeStore } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import { ProjectsAPI } from '$lib/api/projects';
   import { listHardwareHosts } from '$lib/api/hardware';
   import { getAuthToken } from '$lib/utils/auth';
@@ -26,8 +25,6 @@
 
   // Hardware Health of every host, across the projects in scope (all of them
   // when none is selected). A host opens the Hardware tab of its host page.
-
-  const REFRESH_MS = 60_000;
 
   const org = $derived($currentOrganization);
   const projectsAPI = new ProjectsAPI(getAuthToken);
@@ -133,16 +130,18 @@
       statusFilter = 'all';
       void load(ids, false);
     });
-    const stop = startVisiblePolling(() => void load(ids, true), REFRESH_MS);
     return () => {
-      stop();
       seq++;
     };
   });
 
-  function reload() {
-    if (projectIds.length > 0) void load(projectIds, false);
-  }
+  // A press shows the loading state; a tick refreshes quietly. Every minute unless the user chose otherwise.
+  const autoRefresh = createAutoRefresh({
+    key: 'hardware',
+    defaultMs: 60_000,
+    onRefresh: (reason) => (projectIds.length > 0 ? load(projectIds, reason === 'auto') : undefined),
+    disabled: () => projectIds.length === 0,
+  });
 
   const sorted = $derived(sortHosts(hosts));
   const visible = $derived(filterHosts(sorted, statusFilter));
@@ -164,9 +163,7 @@
   >
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} showTime={false} />
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={reload} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={projectIds.length === 0} />
     {/snippet}
   </PageHeader>
 
@@ -181,7 +178,7 @@
   {:else if error && !loaded && hosts.length === 0}
     <EmptyState variant="error" title="Could not load hosts" description={error}>
       {#snippet actions()}
-        <Button variant="outline" size="sm" onclick={reload}>Try again</Button>
+        <Button variant="outline" size="sm" onclick={() => void autoRefresh.refreshNow()}>Try again</Button>
       {/snippet}
     </EmptyState>
   {:else if showSetup}
@@ -211,7 +208,7 @@
         <HardwareHostTable hosts={visible} {loading} projectNames={showProjectColumn ? projectNames : null} />
       {/if}
       <p class="text-xs text-muted-foreground">
-        Refreshes every minute. Open a host to see its components, findings and trends next to its CPU, memory and disks.
+        Open a host to see its components, findings and trends next to its CPU, memory and disks.
         <a class="text-primary-text hover:underline" href={HARDWARE_DOCS_URL} target="_blank" rel="noopener noreferrer">
           How Hardware Health works
         </a>
