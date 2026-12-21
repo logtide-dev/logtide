@@ -97,6 +97,7 @@ function setUrl(search = '') {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   Object.values(h).forEach((m) => m.mockReset());
   setUrl();
   h.getProjects.mockResolvedValue({ projects: [{ id: 'p1', name: 'Project One' }] });
@@ -396,6 +397,36 @@ describe('metrics sources page', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(2));
       expect(screen.queryByText('Loading sources')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('polls every minute by default and the menu can turn it off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(Page);
+      await screen.findByTestId('hosts-section');
+      await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+      expect(await screen.findByRole('menuitemradio', { name: '1m' })).toHaveAttribute('aria-checked', 'true');
+      await fireEvent.click(screen.getByRole('menuitemradio', { name: 'Off' }));
+      expect(localStorage.getItem('logtide:auto-refresh:metrics-sources')).toBe('0');
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.getSources).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the interval the user chose before', async () => {
+    localStorage.setItem('logtide:auto-refresh:metrics-sources', '10000');
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(Page);
+      await screen.findByTestId('hosts-section');
+      expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(h.getSources).toHaveBeenCalledTimes(2));
     } finally {
       vi.useRealTimers();
     }

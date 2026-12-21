@@ -1,5 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
@@ -15,7 +16,6 @@
   import { currentOrganization } from '$lib/stores/organization';
   import { scopeStore, resolveRange } from '$lib/stores/scope';
   import { layoutStore } from '$lib/stores/layout';
-  import { startVisiblePolling } from '$lib/utils/visible-polling';
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
@@ -53,8 +53,8 @@
   } from '$lib/components/metrics/sources/source-model';
   import Search from '@lucide/svelte/icons/search';
 
-  const REFRESH_MS = 60_000;
-  const STUCK_MS = 3 * REFRESH_MS;
+  // A background refresh that has not answered after this long stops counting.
+  const STUCK_MS = 3 * 60_000;
 
   let maxWidthClass = $state('max-w-7xl');
   let containerPadding = $state('px-6 py-8');
@@ -151,11 +151,17 @@
     scopeKey;
     if (!projectsLoaded || !org) return;
     untrack(() => void load(false));
-    const stop = startVisiblePolling(() => void load(true), REFRESH_MS);
     return () => {
-      stop();
       seq++;
     };
+  });
+
+  // A press shows the loading state; a tick refreshes quietly. Every minute unless the user chose otherwise.
+  const autoRefresh = createAutoRefresh({
+    key: 'metrics-sources',
+    defaultMs: 60_000,
+    onRefresh: (reason) => load(reason === 'auto'),
+    disabled: () => !projectsLoaded || !org,
   });
 
   // Kind filter lives in the URL.
@@ -412,9 +418,7 @@
   <PageHeader title="Hosts & services" description="Everything that sends metrics, with its health at a glance" appliesTo="organization">
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} />
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => void load(false)} aria-label="Refresh">
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} />
     {/snippet}
   </PageHeader>
 
