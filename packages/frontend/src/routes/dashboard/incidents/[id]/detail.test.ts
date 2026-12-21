@@ -257,3 +257,17 @@ describe('incident detail page', () => {
     await waitFor(() => expect(h.goto).toHaveBeenCalledWith('/dashboard/incidents'));
   });
 });
+
+describe('incident detail refresh control', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('the button reloads the incident and the menu says the page is live', async () => {
+    await renderPage();
+    h.get.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+  });
+});

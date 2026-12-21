@@ -1,6 +1,8 @@
 <script lang="ts">
     import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
+    import RefreshControl from "$lib/components/app/RefreshControl.svelte";
+    import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
     import { adminAPI, type UserBasic, type UserSort } from "$lib/api/admin";
@@ -90,10 +92,13 @@
         });
     });
 
-    async function loadUsers() {
+    // A background reload (the auto-refresh tick) keeps the table as it is and stays quiet on errors.
+    async function loadUsers(background = false) {
         const id = ++requestId;
-        loading = true;
-        error = "";
+        if (!background) {
+            loading = true;
+            error = "";
+        }
         try {
             const response = await adminAPI.getUsers({
                 page: pageNum,
@@ -109,13 +114,18 @@
             total = response.total;
             loaded = true;
         } catch (err: any) {
-            if (id !== requestId) return;
+            if (id !== requestId || background) return;
             error = err?.message || "Failed to load users";
             toastStore.error(error);
         } finally {
             if (id === requestId) loading = false;
         }
     }
+
+    const autoRefresh = createAutoRefresh({
+        key: "admin-users",
+        onRefresh: (reason) => loadUsers(reason === "auto"),
+    });
 
     // Reload whenever the URL-derived query changes.
     $effect(() => {
@@ -221,6 +231,7 @@
         description="Every account on this instance"
     >
         {#snippet actions()}
+            <RefreshControl refresh={autoRefresh} busy={loading} />
             <Button
                 onclick={() => {
                     resetCreateForm();
@@ -279,7 +290,7 @@
     {#if error && !loaded}
         <EmptyState variant="error" title="Could not load users" description={error}>
             {#snippet actions()}
-                <Button variant="outline" size="sm" onclick={loadUsers}>Retry</Button>
+                <Button variant="outline" size="sm" onclick={() => loadUsers()}>Retry</Button>
             {/snippet}
         </EmptyState>
     {:else}
@@ -306,7 +317,7 @@
             {#if error}
                 <p class="text-sm text-destructive-text" role="alert">
                     {error}
-                    <button type="button" class="underline underline-offset-4" onclick={loadUsers}>Retry</button>
+                    <button type="button" class="underline underline-offset-4" onclick={() => loadUsers()}>Retry</button>
                 </p>
             {/if}
             <Pagination

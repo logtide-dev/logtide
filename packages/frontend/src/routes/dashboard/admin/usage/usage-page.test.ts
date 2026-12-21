@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   getOrganizations: vi.fn(),
@@ -75,5 +75,34 @@ describe('instance usage page', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('metering down'));
     expect(screen.queryByText('Log events ingested')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+});
+
+describe('instance usage refresh control', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/admin/usage');
+    h.getOrganizations.mockResolvedValue({ organizations: [], total: 0 });
+    authStore.setAuth({ id: 'u1', email: 'a@b.c', name: 'A', is_admin: true }, 'token');
+  });
+
+  it('is disabled until an organization is picked, then reloads it', async () => {
+    render(Usage as never);
+    await screen.findByRole('status');
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+  });
+
+  it('the button reloads the picked organization', async () => {
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/admin/usage?org=o1');
+    h.getOrganizationDetails.mockResolvedValue({ id: 'o1', name: 'Acme', slug: 'acme' });
+    h.getUsage.mockResolvedValue({ usage: [{ type: 'logs.ingested.events', project_id: null, bucket: '2026-10-01', quantity: 1234 }] });
+    h.getUsageBreakdown.mockResolvedValue(breakdown);
+    h.getStorageUsage.mockResolvedValue({ current: 2048, series: [] });
+    render(Usage as never);
+    await waitFor(() => expect(h.getUsageBreakdown).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).not.toBeDisabled());
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getUsageBreakdown).toHaveBeenCalledTimes(2));
   });
 });

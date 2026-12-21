@@ -23,7 +23,8 @@
     import { Card } from "$lib/components/ui/card";
     import BarChart3 from "@lucide/svelte/icons/bar-chart-3";
     import HardDrive from "@lucide/svelte/icons/hard-drive";
-    import RotateCcw from "@lucide/svelte/icons/rotate-ccw";
+    import RefreshControl from "$lib/components/app/RefreshControl.svelte";
+    import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
     import { levelLabel } from "$lib/utils/severity";
     import AdminOrgPicker, { type PickedOrg } from "$lib/components/admin/AdminOrgPicker.svelte";
     import UsageTable, { type UsageTableRow } from "$lib/components/admin/UsageTable.svelte";
@@ -161,6 +162,14 @@
         if (selectedOrg) void load(selectedOrg, selectedDays);
     }
 
+    const autoRefresh = createAutoRefresh({
+        key: "admin-usage",
+        onRefresh: async () => {
+            if (selectedOrg) await load(selectedOrg, selectedDays);
+        },
+        disabled: () => !selectedOrg,
+    });
+
     const initialLoading = $derived(loading && !hasData);
 
     const typeRows = $derived<UsageTableRow[]>(
@@ -218,7 +227,16 @@
         title="Instance usage"
         appliesTo="instance"
         description="Metering data for one organization at a time"
-    />
+    >
+        {#snippet actions()}
+            <RefreshControl
+                refresh={autoRefresh}
+                busy={loading}
+                disabled={!selectedOrg}
+                disabledReason="Pick an organization first"
+            />
+        {/snippet}
+    </PageHeader>
 
     <div class="flex flex-wrap items-end gap-3">
         <div class="space-y-1">
@@ -243,11 +261,6 @@
                 {/each}
             </div>
         </div>
-
-        <Button variant="outline" size="sm" onclick={refresh} disabled={loading || !selectedOrg}>
-            <RotateCcw class="mr-1.5 h-4 w-4 {loading ? 'animate-spin' : ''}" />
-            Refresh
-        </Button>
     </div>
 
     {#if !selectedOrg}

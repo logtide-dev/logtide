@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type {
@@ -139,6 +141,13 @@
 			if (seq === loadSeq && !opts.silent) loading = false;
 		}
 	}
+
+	// The stream keeps the page live; the control adds a manual reload and an optional interval (off).
+	const autoRefresh = createAutoRefresh({
+		key: 'incident-detail',
+		onRefresh: () => loadIncident({ silent: true }),
+		disabled: () => !incident,
+	});
 
 	// Load when the organization or the route id changes.
 	$effect(() => {
@@ -313,6 +322,7 @@
 				<IncidentSourceBadge source={incident!.source} />
 			{/snippet}
 			{#snippet actions()}
+				<RefreshControl refresh={autoRefresh} note="This page updates live" />
 				<IncidentDetailActions
 					incident={incident!}
 					{busy}

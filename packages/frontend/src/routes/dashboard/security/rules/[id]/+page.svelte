@@ -7,6 +7,8 @@
   import { sigmaAPI, SigmaApiError, type SigmaRule } from '$lib/api/sigma';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -132,6 +134,17 @@
     loadMatches(id, org.id);
   });
 
+  // Reloads the rule in place and its recent matches.
+  const autoRefresh = createAutoRefresh({
+    key: 'security-rule-detail',
+    onRefresh: async () => {
+      const org = $currentOrganization;
+      if (!org || !rule) return;
+      await Promise.all([loadRule(rule.id, org.id, true), loadMatches(rule.id, org.id)]);
+    },
+    disabled: () => !rule || yamlEditing,
+  });
+
   async function toggleEnabled(enabled: boolean) {
     const org = $currentOrganization;
     if (!org || !rule) return;
@@ -226,6 +239,7 @@
         />
       {/snippet}
       {#snippet actions()}
+        <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />
         {#if canManage}
           {#if rule!.editable}
             <Button variant="outline" onclick={openYamlEditor}>Edit YAML</Button>

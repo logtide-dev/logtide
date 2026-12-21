@@ -114,3 +114,28 @@ describe('instance overview', () => {
     await waitFor(() => expect(screen.getByText('All systems healthy')).toBeInTheDocument());
   });
 });
+
+describe('instance overview refresh control', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    authStore.setAuth({ id: 'u1', email: 'a@b.c', name: 'A', is_admin: true }, 'token');
+  });
+
+  it('keeps the 30s default and the button reloads every widget', async () => {
+    const getSystemStats = ok({
+      users: { total: 1500, active: 1200, growth: { today: 3, week: 10, month: 40 } },
+      organizations: { total: 20, growth: { today: 0, week: 2, month: 5 } },
+      projects: { total: 45, growth: { today: 0, week: 4, month: 9 } },
+    });
+    setApi({ getSystemStats });
+    render(Overview as never);
+    await screen.findByText('1,500');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
+    getSystemStats.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(getSystemStats).toHaveBeenCalledTimes(1));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '5m' }));
+    expect(localStorage.getItem('logtide:auto-refresh:admin-overview')).toBe('300000');
+  });
+});

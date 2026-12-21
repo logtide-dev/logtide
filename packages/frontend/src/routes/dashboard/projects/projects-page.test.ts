@@ -75,6 +75,7 @@ const project = (id: string, name: string, extra: Record<string, unknown> = {}) 
 });
 
 beforeEach(() => {
+  localStorage.clear();
   gotoMock.mockReset();
   toastSuccess.mockReset();
   getProjects.mockReset();
@@ -266,5 +267,20 @@ describe('projects page', () => {
     render(ProjectsPage);
     expect(await screen.findByText('Deleted projects')).toBeInTheDocument();
     expect(screen.queryByText('Could not load projects')).toBeNull();
+  });
+});
+
+describe('projects refresh control', () => {
+  it('the button reloads the projects, auto-refresh is off by default', async () => {
+    getProjects.mockResolvedValue({ projects: [project('p-1', 'Alpha')] });
+    render(ProjectsPage);
+    await screen.findByText('Acme - 1 project');
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    getProjects.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(getProjects).toHaveBeenCalledTimes(1));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '1m' }));
+    expect(localStorage.getItem('logtide:auto-refresh:projects')).toBe('60000');
   });
 });
