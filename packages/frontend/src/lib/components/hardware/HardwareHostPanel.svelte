@@ -1,6 +1,5 @@
 <script lang="ts">
-  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
-  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
+  import { untrack } from 'svelte';
   import type { HardwareEvent, HardwareHostDetailResponse } from '@logtide/shared';
   import { organizationStore, currentOrganization } from '$lib/stores/organization';
   import { ProjectsAPI } from '$lib/api/projects';
@@ -40,9 +39,11 @@
   interface Props {
     hostId: string;
     onForgotten?: () => void;
+    /** Bumped by the page refresh control: reload in place (quiet for automatic refreshes). */
+    refreshSignal?: { n: number; quiet: boolean };
   }
 
-  let { hostId, onForgotten }: Props = $props();
+  let { hostId, onForgotten, refreshSignal }: Props = $props();
   const projectsAPI = new ProjectsAPI(getAuthToken);
 
   // Permissions come from the organization that owns the host, not whichever one is selected.
@@ -131,14 +132,17 @@
     if (id && $currentOrganization?.id !== id && hostOrg) organizationStore.setCurrentOrganization(id);
   });
 
-  // A press shows the loading state; a tick refreshes quietly. Every minute unless the user chose otherwise.
-  const autoRefresh = createAutoRefresh({
-    key: 'hardware-host',
-    defaultMs: 60_000,
-    onRefresh: (reason) => (hostId ? load(hostId, reason === 'auto') : undefined),
-    disabled: () => !hostId,
+  // The page's refresh control drives this panel (one control, one R key on the page).
+  $effect(() => {
+    const signal = refreshSignal;
+    if (!signal || signal.n === 0) return;
+    const quiet = signal.quiet;
+    // Only the signal is a dependency: load() reads state of its own.
+    untrack(() => {
+      if (hostId) void load(hostId, quiet);
+    });
   });
-  const refresh = () => void autoRefresh.refreshNow();
+  const refresh = () => { if (hostId) void load(hostId, false); };
 
   async function toggleMute() {
     if (!host) return;
@@ -185,7 +189,6 @@
         Forget host
       </Button>
     {/if}
-    <RefreshControl refresh={autoRefresh} busy={loading} />
   </div>
 
   {#if loading && !host}

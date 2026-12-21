@@ -165,9 +165,13 @@
   const autoRefresh = createAutoRefresh({
     key: 'metrics-source-detail',
     defaultMs: 60_000,
-    onRefresh: (reason) => load(reason === 'auto'),
+    onRefresh: (reason) => {
+      hardwareRefresh = { n: hardwareRefresh.n + 1, quiet: reason === 'auto' };
+      return load(reason === 'auto');
+    },
     disabled: () => !projectsLoaded || !org,
   });
+  let hardwareRefresh = $state({ n: 0, quiet: true });
 
   const host = $derived(detail?.kind === 'host' ? detail : null);
   const service = $derived(detail?.kind === 'service' ? detail : null);
@@ -459,7 +463,7 @@
           {/if}
           {#if hardwareId}
             {#key hardwareId}
-              <HardwareHostPanel hostId={hardwareId} onForgotten={() => { setTab('resources'); void load(false); }} />
+              <HardwareHostPanel hostId={hardwareId} refreshSignal={hardwareRefresh} onForgotten={() => { setTab('resources'); void load(false); }} />
             {/key}
           {/if}
         {/if}
