@@ -49,6 +49,7 @@ export async function sendMessage(
       secrets: secretValues(kind, channelConfig),
       explainError: provider.explainError,
       retryDelayMs: provider.retryDelayMs,
+      retryable: provider.retryable,
     },
   });
 }

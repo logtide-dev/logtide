@@ -25,6 +25,7 @@ export interface DeliverOnceParams {
     secrets: string[];
     explainError: (status: number, body: string) => string;
     retryDelayMs?: (status: number, body: string) => number | undefined;
+    retryable?: (status: number) => boolean;
   };
 }
 

@@ -193,7 +193,7 @@ async function sendWire(
     return {
       ...fail(
         `HTTP ${response.status}: ${explained}`.slice(0, RESPONSE_EXCERPT_MAX),
-        response.status >= 500 || response.status === 429
+        wire.retryable?.(response.status) ?? (response.status >= 500 || response.status === 429)
       ),
       statusCode: response.status,
       retryDelayMs: wire.retryDelayMs?.(response.status, body),
