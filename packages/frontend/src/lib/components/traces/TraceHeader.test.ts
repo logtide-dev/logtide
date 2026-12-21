@@ -281,4 +281,34 @@ describe('TraceHeader rank (M2)', () => {
     await waitFor(() => expect(getSpanRank).toHaveBeenCalled());
     expect(getSpanRank.mock.calls[0][0]).toMatchObject({ operation: 'POST /api/checkout', durationMs: 300 });
   });
+
+  it('shows the duration from skew-adjusted times and a hint when a client clock is off', () => {
+    const skewedTrace = { ...trace, duration_ms: 300_040 };
+    const spans = [
+      span('web', null, -300_000, 50, { service_name: 'browser', operation_name: 'click' }),
+      span('api', 'web', 0, 40, { service_name: 'api', operation_name: 'POST /pay' }),
+    ];
+    const state = createTraceViewState({
+      spans: () => spans,
+      trace: () => skewedTrace,
+      total: () => 2,
+      projectId: () => 'p1',
+    });
+    render(TraceHeader, {
+      state,
+      trace: skewedTrace,
+      projectId: 'p1',
+      listHref: '/dashboard/traces',
+      shareLink: 'https://example.test/t',
+      logsHref: '/dashboard/logs',
+    });
+    expect(screen.getByTestId('skew-hint')).toHaveTextContent('clock skew adjusted');
+    expect(state.traceDuration).toBe(50);
+    expect(screen.queryByText(/5\.0 min|300\.0 s|300,0/)).toBeNull();
+  });
+
+  it('shows no hint for a consistent trace', () => {
+    setup(fixture());
+    expect(screen.queryByTestId('skew-hint')).toBeNull();
+  });
 });

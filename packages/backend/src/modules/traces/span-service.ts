@@ -76,6 +76,7 @@ function filterParams(scope: SpanScope) {
     attributeFilters: scope.attributeFilters,
     minDurationMs: scope.minDurationMs,
     maxDurationMs: scope.maxDurationMs,
+    durationComparisons: scope.durationComparisons,
     from: scope.from,
     to: scope.to,
   };
@@ -85,6 +86,7 @@ function toListItem(s: Awaited<ReturnType<typeof reservoir.querySpans>>['spans']
   return {
     span_id: s.spanId,
     trace_id: s.traceId,
+    project_id: s.projectId,
     parent_span_id: s.parentSpanId ?? null,
     service_name: s.serviceName,
     operation_name: s.operationName,

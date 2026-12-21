@@ -47,16 +47,15 @@ export interface NavSection {
   items: NavItem[];
 }
 
-/** A view of the traces page: one route, told apart by `tab`, so the filters survive a change of view. */
-function traceView(tab: 'operations' | 'map' | 'analyze', label: string, paletteLabel: string, shortcut: string): NavItem {
+/** A view of the trace explorer. The sidebar keeps the filters when it goes from one to another. */
+function traceView(tab: 'operations' | 'map' | 'analyze', path: string, label: string, paletteLabel: string, shortcut: string): NavItem {
   return {
     id: `traces-${tab}`,
     label,
     paletteLabel,
     shortcut,
-    href: `/dashboard/traces?tab=${tab}`,
+    href: `/dashboard/traces/${path}`,
     exact: true,
-    activeQuery: { pathPrefix: '/dashboard/traces', param: 'tab', value: tab },
   };
 }
 
@@ -76,9 +75,9 @@ export const NAV_SECTIONS: NavSection[] = [
         href: '/dashboard/traces',
         children: [
           { id: 'traces-list', label: 'Trace list', paletteLabel: 'Traces', href: '/dashboard/traces', shortcut: 'g t' },
-          traceView('operations', 'Operations', 'Trace operations', 'g o'),
-          traceView('map', 'Service map', 'Service map', 'g v'),
-          traceView('analyze', 'Analyze', 'Analyze spans', 'g y'),
+          traceView('operations', 'operations', 'Operations', 'Trace operations', 'g o'),
+          traceView('map', 'service-map', 'Service map', 'Service map', 'g v'),
+          traceView('analyze', 'analyze', 'Analyze', 'Analyze spans', 'g y'),
           { id: 'traces-conversations', label: 'Conversations', paletteLabel: 'AI conversations', href: '/dashboard/traces/conversations', shortcut: 'g b' },
         ],
       },

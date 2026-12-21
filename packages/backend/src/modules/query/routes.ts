@@ -11,6 +11,7 @@ import {
 } from './filter-params.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
+import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
 
 
 async function verifyProjectAccess(projectId: string, userId: string): Promise<boolean> {
@@ -134,7 +135,9 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      const logs = await queryService.getLogsByTraceId(projectId, traceId);
+      // Same lookup as the trace detail: every readable project of the organization.
+      const projects = await resolveTraceLookupProjects(projectId, request.user?.id);
+      const logs = await queryService.getLogsByTraceId(projects.map((p) => p.id), traceId);
 
       void auditLogService.record({
         action: 'data.trace_viewed',

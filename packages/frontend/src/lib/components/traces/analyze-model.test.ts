@@ -78,7 +78,7 @@ describe('analyze model', () => {
     expect(formatMeasure(0, 'errorRate')).toBe('0%');
     expect(formatMeasure(1, 'errorRate')).toBe('100%');
     expect(formatMeasure(0.99999, 'errorRate')).toBe('99.9%');
-    expect(formatMeasure(0.2, 'p50')).toBe('<1ms');
+    expect(formatMeasure(0.2, 'p50')).toBe('0.2ms');
   });
 });
 

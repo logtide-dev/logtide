@@ -90,7 +90,7 @@ test.describe('Span alerts journey', () => {
   });
 
   test('1. Analyze: Create alert seeds the filters, draws the preview and lists the rule', async ({ page }) => {
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${ctx.projectId}&tab=analyze&gb=service&service=${service}&measure=p95`);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/analyze?project=${ctx.projectId}&gb=service&service=${service}&measure=p95`);
     await expect(page.getByRole('region', { name: 'Analysis' })).toBeVisible({ timeout: 30000 });
 
     await page.getByRole('button', { name: 'Create alert' }).click();
@@ -135,7 +135,7 @@ test.describe('Span alerts journey', () => {
   });
 
   test('2. Operations row: Create alert seeds the operation and saves a rule', async ({ page }) => {
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${ctx.projectId}&tab=operations`);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/operations?project=${ctx.projectId}`);
     const rowButton = page.getByRole('button', { name: `Create alert for ${operation}` }).first();
     await expect(rowButton).toBeAttached({ timeout: 30000 });
     await rowButton.focus();
@@ -285,7 +285,7 @@ test.describe('Trace sampling journey', () => {
     expect(stored).toBeLessThanOrEqual(90);
 
     // Analyze shows ten spans for each one kept, marked with ~
-    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces?project=${ctx.projectId}&tab=analyze&viz=table&gb=service`);
+    await page.goto(`${TEST_FRONTEND_URL}/dashboard/traces/analyze?project=${ctx.projectId}&viz=table&gb=service`);
     const row = page.getByRole('row').filter({ hasText: service });
     await expect(row).toBeVisible({ timeout: 30000 });
     const text = await row.innerText();

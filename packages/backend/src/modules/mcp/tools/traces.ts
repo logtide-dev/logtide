@@ -6,7 +6,7 @@ import { queryService } from '../../query/service.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { MAX_RANGE_MS, asToolError, isoDate, inProject, runTool, truncateLog } from '../output.js';
 import { SPAN_ANALYTICS_ATTRIBUTE_MAX_RANGE_MS } from '@logtide/reservoir';
-import { parseAttrFilters } from '../../traces/attr-filters.js';
+import { parseAttrFilters, type AttrSurface } from '../../traces/attr-filters.js';
 import { SPAN_KINDS, SPAN_ORDER_BY, SPAN_STATUSES, parseGroupByParams } from '../../traces/span-params.js';
 import { spansService } from '../../traces/span-service.js';
 import { conversationsService } from '../../traces/conversation-service.js';
@@ -25,17 +25,27 @@ const SLOWEST_SPANS_READ = 100;
 const COMPARE_OPERATIONS_READ = 200;
 
 /** `attr` as metadata filters; a bad expression is a tool error naming the position. */
-function attrFilters(attr: string | undefined) {
-  const parsed = parseAttrFilters(attr);
+function attrFilters(attr: string | undefined, surface: AttrSurface) {
+  const parsed = parseAttrFilters(attr, surface);
   if (!parsed.ok) throw new McpToolError(`Invalid attr: ${parsed.error} (at position ${parsed.position})`);
-  return parsed.filters.length > 0 ? parsed.filters : undefined;
+  return {
+    attributeFilters: parsed.filters.length > 0 ? parsed.filters : undefined,
+    durationComparisons: parsed.durationComparisons,
+    spanCountComparisons: parsed.spanCountComparisons,
+  };
 }
 
-const ATTR_ARG = z
+const SPAN_ATTR_ARG = z
   .string()
   .max(4096)
   .optional()
-  .describe('Span attribute filters, key:value clauses separated by spaces, for example: http.route:/users http.status_code:500. No free text.');
+  .describe('Span attribute filters, key:value clauses separated by spaces, for example: http.route:/users http.status_code:500. Numeric comparisons: duration:>500ms (span duration, a bare number is milliseconds), http.response.status_code:>=500, two clauses give a range. No free text.');
+
+const TRACE_ATTR_ARG = z
+  .string()
+  .max(4096)
+  .optional()
+  .describe('Trace filters, key:value clauses separated by spaces, matched on the spans of the trace, for example: http.route:/users http.status_code:500. Numeric comparisons: duration:>500ms (trace duration, a bare number is milliseconds), spans:>3 (number of spans), http.response.status_code:>=500, two clauses give a range. No free text.');
 
 /** Filters search_spans and aggregate_spans share. */
 const SPAN_FILTER_ARGS = {
@@ -43,7 +53,7 @@ const SPAN_FILTER_ARGS = {
   operation: z.string().max(500).optional().describe('Only spans with this operation name, matched exactly.'),
   kind: z.array(z.enum(SPAN_KINDS as [string, ...string[]])).max(5).optional().describe('Only these span kinds.'),
   status: z.array(z.enum(SPAN_STATUSES as [string, ...string[]])).max(3).optional().describe('Only these status codes.'),
-  attr: ATTR_ARG,
+  attr: SPAN_ATTR_ARG,
   minDurationMs: z.number().min(0).optional().describe('Only spans at least this long, in milliseconds.'),
   maxDurationMs: z.number().min(0).optional().describe('Only spans at most this long, in milliseconds.'),
 };
@@ -65,7 +75,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         maxDurationMs: z.number().min(0).optional().describe('Only traces at most this long, in milliseconds.'),
         operation: z.string().max(500).optional().describe('Only traces with a span of this operation name.'),
         rootService: z.string().max(500).optional().describe('Only traces whose root span belongs to this service.'),
-        attr: ATTR_ARG,
+        attr: TRACE_ATTR_ARG,
         sortBy: z
           .enum(['start_time', 'duration'])
           .optional()
@@ -82,7 +92,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         requireScope(ctx, 'traces');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        const attributeFilters = attrFilters(args.attr);
+        const attr = attrFilters(args.attr, 'trace');
         return inProject(base, project, () =>
           asToolError(() =>
             tracesService.listTraces({
@@ -93,7 +103,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
               error: args.errorsOnly ? true : undefined,
               minDurationMs: args.minDurationMs,
               maxDurationMs: args.maxDurationMs,
-              attributeFilters,
+              ...attr,
               sortBy: args.sortBy,
               sortOrder: args.sortBy === 'duration' ? 'desc' : undefined,
               from: range.from,
@@ -170,7 +180,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         requireScope(ctx, 'traces');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        const attributeFilters = attrFilters(args.attr);
+        const attr = attrFilters(args.attr, 'span');
         return inProject(base, project, () =>
           asToolError(async () => {
             const result = await spansService.search({
@@ -179,7 +189,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
               operation: args.operation,
               kind: args.kind as never,
               status: args.status as never,
-              attributeFilters,
+              attributeFilters: attr.attributeFilters,
+              durationComparisons: attr.durationComparisons,
               minDurationMs: args.minDurationMs,
               maxDurationMs: args.maxDurationMs,
               from: range.from,
@@ -223,7 +234,7 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
         requireScope(ctx, 'traces');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
-        const attributeFilters = attrFilters(args.attr);
+        const attr = attrFilters(args.attr, 'span');
         const dimensions = parseGroupByParams(args.groupBy);
         if (!dimensions.ok) throw new McpToolError(dimensions.error);
         if (
@@ -241,7 +252,8 @@ export function registerTraceTools(server: McpServer, ctx: McpAccessContext, bas
                 operation: args.operation,
                 kind: args.kind as never,
                 status: args.status as never,
-                attributeFilters,
+                attributeFilters: attr.attributeFilters,
+                durationComparisons: attr.durationComparisons,
                 minDurationMs: args.minDurationMs,
                 maxDurationMs: args.maxDurationMs,
                 from: range.from,

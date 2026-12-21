@@ -148,7 +148,9 @@
   function navigate(url: URL) {
     const next = pendingRange ? writeScopeToUrl(url, { range: pendingRange }) : url;
     pendingRange = null;
-    lastNavigation = Promise.resolve(goto(next, { replaceState: true, keepFocus: true, noScroll: true }));
+    // A filter replaces the entry of its page, another view is a page to go back from.
+    const samePage = next.pathname === page.url.pathname;
+    lastNavigation = Promise.resolve(goto(next, { replaceState: samePage, keepFocus: samePage, noScroll: samePage }));
   }
 
   function setRange(range: TimeRangeValue) {
@@ -202,7 +204,7 @@
     void refreshTick;
     return resolveRange($scopeStore.range);
   });
-  const attrCheck = $derived(validateAttr(filters.attr));
+  const attrCheck = $derived(validateAttr(filters.attr, filters.tab === 'analyze' ? 'span' : 'trace'));
   const chips = $derived(activeFilterChips(filters));
   const filtersActive = $derived(list.filterCount > 0);
   const isTracesTab = $derived(filters.tab === 'traces');
@@ -312,7 +314,7 @@
   // What each request depends on. A change to none of these must not fetch again.
   const listSignature = $derived(`${projectId}|${rangeKey}|${list.listKey}|${attrCheck.ok}`);
   const facetsSignature = $derived(`${projectId}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
-  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}`);
+  const volumeSignature = $derived(`${projectId}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const histogramSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
   const statsSignature = $derived(histogramSignature);
   const operationsSignature = $derived(`${projectId}|${rangeKey}|${scopeService ?? ''}`);
@@ -392,7 +394,7 @@
   async function loadVolume() {
     const pid = projectId;
     const isCurrent = volumeGuard.begin();
-    if (!pid) {
+    if (!pid || !attrCheck.ok) {
       volume = [];
       volumeError = null;
       volumeLoading = false;
@@ -898,7 +900,7 @@
   // ─── Actions ───────────────────────────────────────────────────────────
   function openTrace(traceId: string) {
     if (!projectId) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(traceDetailUrl(traceId, projectId));
   }
 
@@ -908,7 +910,7 @@
    */
   function onTableOpen(traceId: string) {
     if ($isMobile) {
-      rememberTraceListState(page.url.search);
+      rememberTraceListState(page.url);
       return;
     }
     openTrace(traceId);
@@ -916,7 +918,7 @@
 
   function jumpToTrace(traceId: string) {
     if (!projectId) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(traceDetailUrl(traceId, projectId));
   }
 
@@ -951,7 +953,7 @@
 
   function compareSelected() {
     if (!projectId || !canCompare) return;
-    rememberTraceListState(page.url.search);
+    rememberTraceListState(page.url);
     goto(compareUrl(selectedOrder[0], selectedOrder[1], projectId));
   }
 
@@ -1174,7 +1176,7 @@
     if ($isMobile) {
       // The phone has no sheet: the full page opens on the span.
       if (!projectId) return;
-      rememberTraceListState(page.url.search);
+      rememberTraceListState(page.url);
       goto(traceDetailUrl(traceId, projectId, spanId));
       return;
     }

@@ -24,6 +24,7 @@
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import TrendingUp from '@lucide/svelte/icons/trending-up';
+	import { metadataFilterValueError } from './metadata-filter-input';
 
 	interface Props {
 		mode: 'create' | 'edit';
@@ -116,14 +117,18 @@
 		if (!id) return 'All projects';
 		return projects.find((p) => p.id === id)?.name ?? 'Unknown project';
 	});
+	const cleanFilters = $derived(metadataFilters.filter((f) => f.key.trim().length > 0));
+	const filterError = $derived(
+		cleanFilters.map((f) => metadataFilterValueError(f)).find((message) => message !== null) ?? null
+	);
 	const canPreview = $derived(
 		isThreshold &&
 			selectedLevels.length > 0 &&
 			threshold >= 1 &&
 			timeWindow >= 1 &&
-			queryCheck.ok
+			queryCheck.ok &&
+			filterError === null
 	);
-	const cleanFilters = $derived(metadataFilters.filter((f) => f.key.trim().length > 0));
 
 	function toggleLevel(level: string) {
 		selectedLevels = selectedLevels.includes(level)
@@ -147,6 +152,7 @@
 		} else if (deviationMultiplier < 1.5 || deviationMultiplier > 20) {
 			next.deviation = 'Deviation multiplier must be between 1.5 and 20';
 		}
+		if (filterError) next.filters = filterError;
 		if (selectedChannelIds.length === 0) next.channels = 'Select at least one channel';
 		return next;
 	}
@@ -316,6 +322,7 @@
 	<div class="space-y-2">
 		<Label>Metadata filters</Label>
 		<MetadataFilterBuilder bind:filters={metadataFilters} disabled={submitting} />
+		{#if errors.filters}<p class="text-xs text-destructive-text" role="alert">{errors.filters}</p>{/if}
 		<p class="text-xs text-muted-foreground">Only alert on logs matching these metadata conditions. Optional.</p>
 	</div>
 

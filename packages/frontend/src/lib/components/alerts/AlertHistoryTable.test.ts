@@ -288,7 +288,7 @@ describe('AlertHistoryTable', () => {
     expect(screen.getByText('Slow api (service=api)')).toBeInTheDocument();
     expect(screen.getByTestId('metric-value')).toHaveTextContent('1,234 ms (above 500 ms)');
     const links = hrefs();
-    expect(links).toContain('/dashboard/traces?tab=analyze&project=p1&service=api');
+    expect(links).toContain('/dashboard/traces/analyze?project=p1&service=api');
     expect(links).toContain('/dashboard/alerts?edit=r1');
     expect(links.some((h) => h.startsWith('/dashboard/logs'))).toBe(false);
   });

@@ -8,7 +8,7 @@
   import { createLatest } from '$lib/utils/latest';
   import { compareTraces } from '$lib/utils/trace-compare';
   import { traceDetailUrl } from '$lib/utils/trace-links';
-  import { readTraceListState } from '$lib/utils/trace-filters';
+  import { traceListHref } from '$lib/utils/trace-filters';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
@@ -128,11 +128,7 @@
     cameFromApp = !!nav.from;
   });
 
-  const listHref = $derived.by(() => {
-    const remembered = readTraceListState();
-    if (remembered) return `/dashboard/traces${remembered.startsWith('?') ? remembered : `?${remembered}`}`;
-    return params.project ? `/dashboard/traces?project=${encodeURIComponent(params.project)}` : '/dashboard/traces';
-  });
+  const listHref = $derived(traceListHref(params.project));
 
   function onBack(e: MouseEvent) {
     if (cameFromApp && typeof history !== 'undefined' && history.length > 1) {

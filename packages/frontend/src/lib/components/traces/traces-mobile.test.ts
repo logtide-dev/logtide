@@ -305,7 +305,7 @@ describe('the Analyze tab on a phone', () => {
   it('a span row tap navigates to the full page with the span and renders no sheet', async () => {
     api.aggregateSpans.mockResolvedValue({ groups: [], totalGroups: 0, percentiles: 'exact', bucketSeconds: 3600 });
     api.searchSpans.mockResolvedValue({ spans: [aSpan('a')], total: 1 });
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&spans=1&peek=trace-a');
     const stop = (e: Event) => e.preventDefault();
     document.addEventListener('click', stop);
     try {

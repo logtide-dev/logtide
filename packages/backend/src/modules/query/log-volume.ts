@@ -75,16 +75,30 @@ export function splitVolumeRange(range: RawRange, now: Date, stale: StaleSpan[] 
 
 /**
  * Spans TimescaleDB lists as invalid for logs_minute_stats over [from, to]:
- * changes to the logs hypertable not yet moved to the aggregates, and the
+ * changes to the logs hypertable not yet moved to the aggregates, the
  * aggregate's own pending invalidations (which also cover everything after
- * its materialization watermark and before its first refresh). Values are
- * Unix microseconds, inclusive. Null when the catalog cannot be read: the
+ * its materialization watermark and before its first refresh), and the ranges
+ * a running refresh has taken out of those but not written yet (it commits in
+ * between; a version without that table does both in one transaction). Values
+ * are Unix microseconds, inclusive. Null when the catalog cannot be read: the
  * caller then uses the logs table only.
  */
 export async function staleSpans(db: Db, from: Date, to: Date): Promise<StaleSpan[] | null> {
   const lo = BigInt(from.getTime()) * 1000n;
   const hi = BigInt(to.getTime()) * 1000n + 999n;
   try {
+    const { rows: [has] } = await sql<{ ranges: boolean }>`
+      SELECT to_regclass('_timescaledb_catalog.continuous_aggs_materialization_ranges') IS NOT NULL AS ranges`.execute(db);
+    const refreshing = has?.ranges
+      ? sql`
+      UNION ALL
+      SELECT r.lowest_modified_value::text, r.greatest_modified_value::text
+      FROM _timescaledb_catalog.continuous_aggs_materialization_ranges r
+      JOIN _timescaledb_catalog.continuous_agg ca ON ca.mat_hypertable_id = r.materialization_id
+      WHERE ca.user_view_name = 'logs_minute_stats' AND ca.user_view_schema = current_schema()
+        AND r.lowest_modified_value <= ${hi.toString()}::bigint AND r.greatest_modified_value >= ${lo.toString()}::bigint`
+      : sql``;
+    // One statement, one snapshot: a range moving between the tables is always in one of them.
     const result = await sql<{ lo: string; hi: string }>`
       SELECT l.lowest_modified_value::text AS lo, l.greatest_modified_value::text AS hi
       FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log l
@@ -96,7 +110,8 @@ export async function staleSpans(db: Db, from: Date, to: Date): Promise<StaleSpa
       FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log m
       JOIN _timescaledb_catalog.continuous_agg ca ON ca.mat_hypertable_id = m.materialization_id
       WHERE ca.user_view_name = 'logs_minute_stats' AND ca.user_view_schema = current_schema()
-        AND m.lowest_modified_value <= ${hi.toString()}::bigint AND m.greatest_modified_value >= ${lo.toString()}::bigint`.execute(db);
+        AND m.lowest_modified_value <= ${hi.toString()}::bigint AND m.greatest_modified_value >= ${lo.toString()}::bigint
+      ${refreshing}`.execute(db);
     const clamp = (us: bigint): number => Number((us < lo ? lo : us > hi ? hi : us) / 1000n);
     return result.rows.map((r) => [clamp(BigInt(r.lo)), clamp(BigInt(r.hi))] as StaleSpan);
   } catch {

@@ -1112,12 +1112,50 @@ describe('PiiMaskingService', () => {
             expect(spans[0].attributes['http.method']).toBe('POST');
         });
 
-        it('redacts a body attribute that is not parseable JSON', async () => {
+        it('keeps a body that is not JSON, with its sensitive pairs and content masked', async () => {
             await enableBodyMaskingRules();
 
-            const spans = [{ attributes: { 'http.response_body': 'token=abc.def.ghi raw text' } }];
-            await service.maskSpanBatch(spans, organizationId, projectId);
-            expect(spans[0].attributes['http.response_body']).toBe('[REDACTED]');
+            const spans = [{ attributes: { 'http.response_body': 'token=abc.def.ghi raw text, contact giuseppe@solture.it' } }];
+            const failed = await service.maskSpanBatch(spans, organizationId, projectId);
+            expect(failed).toEqual([]);
+            const body = spans[0].attributes['http.response_body'] as string;
+            expect(body).toMatch(/^token=\[REDACTED\] raw text, contact /);
+            expect(body).not.toContain('abc.def.ghi');
+            expect(body).not.toContain('giuseppe@solture.it');
+        });
+
+        it('masks the sensitive fields of a JSON body cut at a size limit and keeps the rest', async () => {
+            await enableBodyMaskingRules();
+
+            const truncated = '{"order":42,"customer":{"email":"giuseppe@solture.it","password":"Polliog80!"},"items":[{"sku":"A1","token":"eyJhbGciOi';
+            const spans = [{ attributes: { 'http.request_body': truncated, 'http.response_body': '{"ok":true,"refresh_token":"r1' } }];
+            const failed = await service.maskSpanBatch(spans, organizationId, projectId);
+            expect(failed).toEqual([]);
+            const body = spans[0].attributes['http.request_body'] as string;
+            expect(body).toContain('"order":42');
+            expect(body).toContain('"sku":"A1"');
+            expect(body).toContain('"password":"[REDACTED]"');
+            expect(body).toMatch(/"token":"\[REDACTED\]"$/);
+            expect(body).not.toContain('Polliog80!');
+            expect(body).not.toContain('eyJhbGciOi');
+            expect(body).not.toContain('giuseppe@solture.it');
+            expect(spans[0].attributes['http.response_body']).toBe('{"ok":true,"refresh_token":"[REDACTED]"');
+        });
+
+        it('redacts the body whole only when masking it fails', async () => {
+            await enableBodyMaskingRules();
+            const internals = service as unknown as { maskBodyText: (v: string, r: unknown) => string };
+            const original = internals.maskBodyText;
+            internals.maskBodyText = () => { throw new Error('boom'); };
+            try {
+                const spans = [{ attributes: { 'http.response_body': 'plain text body', 'http.method': 'GET' } }];
+                const failed = await service.maskSpanBatch(spans, organizationId, projectId);
+                expect(failed).toEqual([]);
+                expect(spans[0].attributes['http.response_body']).toBe('[REDACTED]');
+                expect(spans[0].attributes['http.method']).toBe('GET');
+            } finally {
+                internals.maskBodyText = original;
+            }
         });
 
         it('masks IPs and emails in plain attributes via content rules', async () => {

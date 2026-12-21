@@ -12,6 +12,8 @@ import {
   activeFilterChips,
   rememberTraceListState,
   readTraceListState,
+  traceListHref,
+  legacyTraceViewUrl,
   PAGE_SIZES,
   DEFAULT_PAGE_SIZE,
   PAGE_SIZE_STORAGE_KEY,
@@ -151,7 +153,8 @@ describe('trace filters url state', () => {
     expect(p.get('sortBy')).toBe('duration');
     expect(p.get('sortOrder')).toBe('asc');
     expect(p.get('page')).toBe('4');
-    expect(p.get('tab')).toBe('map');
+    expect(out.pathname).toBe('/dashboard/traces/service-map');
+    expect(p.has('tab')).toBe(false);
     expect(p.get('minDuration')).toBe('0');
     expect(p.get('peek')).toBe('t9');
     expect(p.get('view')).toBe('sv1');
@@ -185,7 +188,7 @@ describe('trace filters url state', () => {
   it('writing tab keeps a saved view id', () => {
     const out = writeTraceFilters(url('?view=sv1'), { tab: 'map' });
     expect(out.searchParams.get('view')).toBe('sv1');
-    expect(out.searchParams.get('tab')).toBe('map');
+    expect(out.pathname).toBe('/dashboard/traces/service-map');
   });
 
   it('services are written as repeated params and replace the existing ones', () => {
@@ -279,7 +282,7 @@ describe('trace filters url state', () => {
     });
   });
 
-  it('toVolumeQuery omits status, duration and attr, keeps the root operation', () => {
+  it('toVolumeQuery carries every filter of the list, without sort or paging', () => {
     const f = parseTraceFilters(
       url('?service=api&operation=op&rootOperation=r&status=errors&minDuration=5&maxDuration=9&attr=a%3Ab')
     );
@@ -290,6 +293,10 @@ describe('trace filters url state', () => {
       rootService: ['api'],
       operation: 'op',
       operationExact: 'r',
+      error: true,
+      minDurationMs: 5,
+      maxDurationMs: 9,
+      attr: 'a:b',
     });
     expect(toVolumeQuery(parseTraceFilters(url('')), range, 'p1')).toEqual({
       projectId: 'p1',
@@ -329,15 +336,38 @@ describe('trace filters url state', () => {
   });
 
   it('remembers and reads the list state', () => {
-    rememberTraceListState('?project=p1&service=api');
-    expect(readTraceListState()).toBe('?project=p1&service=api');
+    rememberTraceListState(url('?project=p1&service=api'));
+    expect(readTraceListState()).toBe('/dashboard/traces?project=p1&service=api');
   });
 
   it('rememberTraceListState drops peek', () => {
-    rememberTraceListState('?peek=t1&tab=operations');
-    expect(readTraceListState()).toBe('?tab=operations');
-    rememberTraceListState('?peek=t1');
-    expect(readTraceListState()).toBe('');
+    rememberTraceListState(url('/operations?peek=t1&project=p1'));
+    expect(readTraceListState()).toBe('/dashboard/traces/operations?project=p1');
+    rememberTraceListState(url('?peek=t1'));
+    expect(readTraceListState()).toBe('/dashboard/traces');
+  });
+
+  it('traceListHref goes back to the remembered page, else to the list of the project', () => {
+    sessionStorage.clear();
+    expect(traceListHref('p 1')).toBe('/dashboard/traces?project=p%201');
+    expect(traceListHref()).toBe('/dashboard/traces');
+    rememberTraceListState(url('/analyze?project=p1&gb=service'));
+    expect(traceListHref('p2')).toBe('/dashboard/traces/analyze?project=p1&gb=service');
+    sessionStorage.setItem('logtide_traces_list_state', '?project=p1');
+    expect(traceListHref('p2')).toBe('/dashboard/traces?project=p1');
+  });
+
+  it('sends links with the view in the query to the page of the view, filters kept', () => {
+    const target = (qs: string) => {
+      const u = legacyTraceViewUrl(url(qs));
+      return u && u.pathname + u.search;
+    };
+    expect(target('?project=p1&tab=map&service=api')).toBe('/dashboard/traces/service-map?project=p1&service=api');
+    expect(target('?tab=operations&opService=a')).toBe('/dashboard/traces/operations?opService=a');
+    expect(target('?tab=analyze&gb=service')).toBe('/dashboard/traces/analyze?gb=service');
+    expect(target('?view=map')).toBe('/dashboard/traces/service-map');
+    expect(target('?tab=traces&view=sv1')).toBe('/dashboard/traces?view=sv1');
+    expect(target('?project=p1&view=sv1')).toBeNull();
   });
 
   it('readTraceListState returns null when sessionStorage throws', () => {
@@ -350,7 +380,7 @@ describe('trace filters url state', () => {
       },
     });
     expect(readTraceListState()).toBeNull();
-    expect(() => rememberTraceListState('?a=b')).not.toThrow();
+    expect(() => rememberTraceListState(url('?a=b'))).not.toThrow();
   });
   it('opService round-trips through the URL and stays out of every request key', () => {
     const f = parseTraceFilters(url('?tab=operations&opService=payments-worker'));
@@ -365,9 +395,9 @@ describe('trace filters url state', () => {
 });
 
 describe('analyze url state', () => {
-  it('tab=analyze round trips', () => {
-    expect(parseTraceFilters(url('?tab=analyze')).tab).toBe('analyze');
-    expect(writeTraceFilters(url(''), { tab: 'analyze' }).searchParams.get('tab')).toBe('analyze');
+  it('the analyze view round trips', () => {
+    expect(parseTraceFilters(url('/analyze')).tab).toBe('analyze');
+    expect(writeTraceFilters(url(''), { tab: 'analyze' }).pathname).toBe('/dashboard/traces/analyze');
   });
 
   it('three gb params parse to two and duplicates are dropped', () => {
@@ -487,8 +517,8 @@ describe('analyze url state', () => {
   });
 
   it('rememberTraceListState keeps gb and drops span', () => {
-    rememberTraceListState('?tab=analyze&gb=service&span=abc&peek=t1');
-    expect(readTraceListState()).toBe('?tab=analyze&gb=service');
+    rememberTraceListState(url('/analyze?gb=service&span=abc&peek=t1'));
+    expect(readTraceListState()).toBe('/dashboard/traces/analyze?gb=service');
   });
 });
 

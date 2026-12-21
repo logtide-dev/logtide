@@ -213,9 +213,10 @@
 {#snippet linksCell(r: Row)}
 	<span class="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
 		{#if r.kind === 'alert' && r.data.alertType === 'span'}
-			{@const query = r.data.metricMetadata?.span?.analyze_query}
+			<!-- Alerts stored before 1.9.2 still name the view in the query. -->
+			{@const query = r.data.metricMetadata?.span?.analyze_query?.replace(/^tab=analyze&?/, '')}
 			{#if query}
-				<a class="text-primary hover:underline" href="/dashboard/traces?{query}">Open in Analyze</a>
+				<a class="text-primary hover:underline" href="/dashboard/traces/analyze?{query}">Open in Analyze</a>
 			{/if}
 			{#if ruleById.has(r.data.ruleId)}
 				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>

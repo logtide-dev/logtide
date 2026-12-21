@@ -18,14 +18,12 @@ import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { SPAN_TOTALS_MIN_RANGE_MS } from '../../core/duration-quantum.js';
 import type { NativeQuery } from '../../core/query-translator.js';
 import { toDateTime64 } from './query-translator.js';
-import { repartitionPending, type RepartitionRunner } from './repartition.js';
+import { bareCommand, moveStarted, SPAN_HOUR_SQL as HOUR_SQL, type RepartitionRunner } from './repartition.js';
 
 export const SPAN_TOTALS_PROJECTION = 'proj_span_totals';
 
 const HOUR_MS = 3_600_000;
 
-/** Hours since the epoch, whatever the server time zone. Truncates, so hour 0 also holds the last hour of 1969: it is never read. */
-const HOUR_SQL = `intDiv(toUnixTimestamp64Milli(time), ${HOUR_MS})`;
 /** Spans without a parent: the entry spans of a scope that has none of the entry kinds. */
 export const ROOT_SPAN_SQL = "ifNull(parent_span_id, '') = ''";
 // ClickHouse names the files of a projection after its expressions, and a file
@@ -108,7 +106,7 @@ const GRANULE_ROWS = 8192;
  * The two plans the choice between totals and spans weighs, for one range of
  * some projects: the read of the spans, and the read of the totals (whole
  * hours from the projection, the cut hours at the ends from the spans, which
- * cost their whole day: spans are sorted by trace inside a day).
+ * cost their whole day in a table still sorted by trace, see SPANS_SORTING_KEY).
  */
 export function totalsPlansSql(range: TotalsRange, hours: WholeHours, projectIds: string[]): { spans: NativeQuery; totals: NativeQuery } {
   const plan = (select: string, queryParams: Record<string, unknown>): NativeQuery =>
@@ -281,14 +279,14 @@ export class SpanTotals {
     const [table] = await this.run.rows<{ ddl: string }>(
       "SELECT create_table_query AS ddl FROM system.tables WHERE database = currentDatabase() AND name = 'spans'",
     );
-    if (!table || (await repartitionPending(this.run, 'spans'))) return true; // the new table is written with totals
+    if (!table || (await moveStarted(this.run, 'spans'))) return true; // the new table is written with totals
     if (!table.ddl.includes(SPAN_TOTALS_PROJECTION)) await this.run.command(addSpanTotalsSql('spans'));
 
     await this.unblockDeletes(this.patienceS, now);
-    const pending = await this.run.rows<{ id: string; command: string; reason: string }>(
+    const pending = (await this.run.rows<{ id: string; command: string; reason: string }>(
       `SELECT mutation_id AS id, command, latest_fail_reason AS reason FROM system.mutations
        WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done`,
-    );
+    )).map((m) => ({ ...m, command: bareCommand(m.command) }));
     const builds = pending.filter((m) => m.command.startsWith(`MATERIALIZE PROJECTION ${SPAN_TOTALS_PROJECTION}`));
     // A build that fails is cancelled at once, before it holds up the deletes behind it.
     for (const build of builds.filter((m) => m.reason !== '')) {
@@ -345,11 +343,11 @@ export class SpanTotals {
         "SELECT create_table_query AS ddl FROM system.tables WHERE database = currentDatabase() AND name = 'spans'",
       );
       if (!table?.ddl.includes(SPAN_TOTALS_PROJECTION)) return;
-      const all = await this.run.rows<{ id: string; command: string; reason: string; old: number | string }>(
+      const all = (await this.run.rows<{ id: string; command: string; reason: string; old: number | string }>(
         `SELECT mutation_id AS id, command, latest_fail_reason AS reason, create_time <= now() - toIntervalSecond({patience:UInt32}) AS old
          FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done ORDER BY create_time, mutation_id`,
         { patience: patienceS },
-      );
+      )).map((m) => ({ ...m, command: bareCommand(m.command) }));
       pending = all;
       failing = all.filter((m) => m.reason !== '' && Number(m.old) === 1);
     } catch (err) {
@@ -396,7 +394,7 @@ export class SpanTotals {
       clear.catch(() => undefined);
       for (let i = 0; i < 20; i++) {
         const [row] = await this.run.rows<{ n: string | number }>(
-          `SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND command = {command:String}`,
+          `SELECT count() AS n FROM system.mutations WHERE database = currentDatabase() AND table = 'spans' AND NOT is_done AND command IN ({command:String}, concat('(', {command:String}, ')'))`,
           { command: clearSql },
         );
         if (Number(row?.n) > 0) break;

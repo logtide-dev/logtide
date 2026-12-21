@@ -65,7 +65,10 @@ describe('withLimitLockWhenCapped', () => {
     const spy = vi.spyOn(db, 'transaction');
     const { events } = await overlap();
     expect(spy).toHaveBeenCalled();
-    expect(events).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+    // Either call may take the lock first; the other only starts once it ends.
+    const first = events[0].split(':')[0];
+    const second = first === 'a' ? 'b' : 'a';
+    expect(events).toEqual([`${first}:start`, `${first}:end`, `${second}:start`, `${second}:end`]);
   });
 
   it('propagates errors from fn in both modes', async () => {

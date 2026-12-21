@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { MetadataFilter, SpanKind, SpanStatusCode } from '@logtide/shared';
+import type { MetadataFilter, NumericComparison, SpanKind, SpanStatusCode } from '@logtide/shared';
 import {
   SPAN_ANALYTICS_MAX_RANGE_MS,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
@@ -42,6 +42,8 @@ export interface SpanScope {
   attributeFilters?: MetadataFilter[];
   minDurationMs?: number;
   maxDurationMs?: number;
+  /** `duration:>500ms` clauses of the attr param, on the span duration. */
+  durationComparisons?: NumericComparison[];
   from: Date;
   to: Date;
 }
@@ -74,7 +76,7 @@ export async function parseSpanScope(
     maxDurationMs?: number;
   };
 
-  const attrResult = parseAttrFilters(query.attr);
+  const attrResult = parseAttrFilters(query.attr, 'span');
   if (!attrResult.ok) {
     reply.code(400).send({ error: attrResult.error, position: attrResult.position });
     return null;
@@ -113,6 +115,7 @@ export async function parseSpanScope(
     attributeFilters: attrResult.filters.length > 0 ? attrResult.filters : undefined,
     minDurationMs: query.minDurationMs,
     maxDurationMs: query.maxDurationMs,
+    durationComparisons: attrResult.durationComparisons,
     from,
     to,
   };

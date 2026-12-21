@@ -106,7 +106,8 @@ import { GLOBAL_SCOPE, metricAttrLabel, type LogFilterParams } from '../../core/
 import { isVolumeOnlyFilter, splitByStaleMinutes } from '../../core/log-volume.js';
 import { compareByteOrder, zeroFillHistogram } from '../../core/aggregation-helpers.js';
 import { MongoLogVolume, type WriteToken } from './log-volume.js';
-import { collapseTraceSummaries } from '../../core/trace-merge.js';
+import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
+import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 import { BEGINNING, MongoSpanTotals, SPAN_TOTALS_MAX_RAW_SHARE, SPAN_TOTALS_MIN_SPANS, type Announced } from './span-totals.js';
 import {
   leftStartsExpr,
@@ -267,7 +268,7 @@ interface GroupPercentiles {
 }
 
 /** The filters of a span analytics read that decide whether the hourly totals can answer it. */
-type TotalsScope = Pick<SpanFilterParams, 'from' | 'to' | 'minDurationMs' | 'maxDurationMs' | 'attributeFilters'> & {
+type TotalsScope = Pick<SpanFilterParams, 'from' | 'to' | 'minDurationMs' | 'maxDurationMs' | 'durationComparisons' | 'attributeFilters'> & {
   projectId?: string | string[];
   bucketSeconds?: number;
 };
@@ -1210,13 +1211,22 @@ export class MongoDBEngine extends StorageEngine {
     }
   }
 
-  async getSpansByTraceId(traceId: string, projectId: string, opts?: { limit?: number }): Promise<SpanRecord[]> {
+  async getSpansByTraceId(traceId: string, projectId: string | string[], opts?: { limit?: number }): Promise<SpanRecord[]> {
     const col = this.spansCol();
-    let cursor = col
-      .find({ trace_id: traceId, project_id: projectId }, { ...ctxOpts(), projection: { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } })
-      .sort({ start_time: 1, span_id: 1 });
-    if (opts?.limit !== undefined) cursor = cursor.limit(opts.limit);
-    const docs = await cursor.toArray();
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
+    // A span id stored more than once (a retried export, a client that reuses
+    // ids) reads once: the copy stored last (the ObjectId grows with the
+    // insert), then the one that ends last.
+    const pipeline: Document[] = [
+      { $match: { trace_id: traceId, project_id: projectIds.length === 1 ? projectIds[0] : { $in: projectIds } } },
+      { $sort: { _id: -1, end_time: -1 } },
+      { $group: { _id: '$span_id', doc: { $first: '$$ROOT' } } },
+      { $replaceRoot: { newRoot: '$doc' } },
+      { $sort: { start_time: 1, span_id: 1 } },
+      ...(opts?.limit !== undefined ? [{ $limit: opts.limit }] : []),
+      { $project: { _id: 0, [ATTRIBUTE_TOKENS_FIELD]: 0 } },
+    ];
+    const docs = await col.aggregate(pipeline, { ...ctxOpts(), allowDiskUse: true }).toArray();
     return docs.map(mapDocToSpanRecord);
   }
 
@@ -1472,13 +1482,16 @@ export class MongoDBEngine extends StorageEngine {
     return rows.map((r) => ({ time: new Date(toNumber(r._id)), total: toNumber(r.n), errors: toNumber(r.e) }));
   }
 
-  async getTraceById(traceId: string, projectId: string): Promise<TraceRecord | null> {
+  async getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
     const col = this.tracesCol();
-    const doc = await col.findOne(
-      { trace_id: traceId, project_id: projectId },
-      { ...ctxOpts(), projection: { _id: 0 } },
-    );
-    return doc ? mapDocToTraceRecord(doc) : null;
+    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
+    const docs = await col
+      .find(
+        { trace_id: traceId, project_id: projectIds.length === 1 ? projectIds[0] : { $in: projectIds } },
+        { ...ctxOpts(), projection: { _id: 0 } },
+      )
+      .toArray();
+    return mergeTraceSummaries(docs.map(mapDocToTraceRecord));
   }
 
   async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
@@ -1767,7 +1780,7 @@ export class MongoDBEngine extends StorageEngine {
     if (scope.to.getTime() - scope.from.getTime() <= SPAN_TOTALS_MIN_RANGE_MS) return null;
     if (scope.bucketSeconds !== undefined && scope.bucketSeconds % 3600 !== 0) return null;
     // Only the spans know their exact duration and their attributes.
-    if (scope.minDurationMs !== undefined || scope.maxDurationMs !== undefined) return null;
+    if (scope.minDurationMs !== undefined || scope.maxDurationMs !== undefined || scope.durationComparisons?.length) return null;
     if (scope.attributeFilters && scope.attributeFilters.length > 0) return null;
     if (!(await this.canBuildTotals())) return null;
     const projects = [scope.projectId ?? []].flat();
@@ -3084,6 +3097,7 @@ function toMongoSpanDoc(span: SpanRecord): Document {
     scope_name: span.scopeName ?? null,
     scope_version: span.scopeVersion ?? null,
     sample_weight: span.sampleWeight ?? null,
+    ...(spanDurationUs(span) !== undefined ? { duration_us: spanDurationUs(span) } : {}),
   };
 }
 
@@ -3116,7 +3130,7 @@ function mapDocToSpanRecord(doc: Document): SpanRecord {
     operationName: String(doc.operation_name),
     startTime: doc.start_time instanceof Date ? doc.start_time : new Date(doc.start_time),
     endTime: doc.end_time instanceof Date ? doc.end_time : new Date(doc.end_time),
-    durationMs: Number(doc.duration_ms),
+    durationMs: readSpanDurationMs(doc.duration_ms, doc.duration_us),
     kind: doc.kind ? (String(doc.kind) as SpanKind) : undefined,
     statusCode: doc.status_code ? (String(doc.status_code) as SpanStatusCode) : undefined,
     statusMessage: doc.status_message ? String(doc.status_message) : undefined,

@@ -3,10 +3,10 @@
     import { onMount, onDestroy, untrack, type Snippet } from "svelte";
     import { BrandIcon, engineBrand } from "$lib/components/brand";
     import { formatTimestamp } from "$lib/utils/datetime";
-    import { formatCount, formatCompact, formatPercent } from "$lib/utils/format-number";
+    import { formatBytes, formatCount, formatCompact, formatPercent } from "$lib/utils/format-number";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
-    import DataTable from "$lib/components/app/DataTable.svelte";
-    import type { DataTableColumn } from "$lib/components/app/data-table";
+    import IngestionSourcesTable from "$lib/components/admin/IngestionSourcesTable.svelte";
+    import { formatRate, totalBytes } from "$lib/components/admin/ingestion-view";
     import EmptyState from "$lib/components/app/EmptyState.svelte";
     import StatsCard from "$lib/components/dashboard/StatsCard.svelte";
     import { Card, CardContent, CardHeader, CardTitle } from "$lib/components/ui/card";
@@ -24,6 +24,7 @@
         ActiveIssues,
         VersionCheckResult,
         IngestionHealthStats,
+        IngestionStats,
     } from "$lib/api/admin";
     import { authStore } from "$lib/stores/auth";
     import { toastStore } from "$lib/stores/toast";
@@ -58,6 +59,8 @@
     let version = $state<Slot<VersionCheckResult>>(emptySlot());
     let ingestion = $state<Slot<IngestionHealthStats>>(emptySlot());
 
+    let volume = $state<Slot<IngestionStats>>(emptySlot());
+
     let refreshing = $state(false);
     let lastRefreshed = $state<Date | null>(null);
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -68,7 +71,7 @@
     );
     const engineBrandSlug = $derived(engineBrand(engine ?? "timescale"));
 
-    const slots = $derived([system, logs, perf, alerts, redis, health, timeline, issues, version, ingestion]);
+    const slots = $derived([system, logs, perf, alerts, redis, health, timeline, issues, version, ingestion, volume]);
     const everythingFailed = $derived(slots.every((s) => s.loaded && s.data === null && s.error !== null));
     const someFailed = $derived(!everythingFailed && slots.some((s) => s.error !== null));
 
@@ -102,6 +105,7 @@
             adminAPI.getActiveIssues(),
             adminAPI.getVersionCheck(),
             adminAPI.getIngestionHealth(),
+            adminAPI.getIngestionStats("24h"),
         ]);
 
         system = settle(system, results[0] as PromiseSettledResult<SystemStats>);
@@ -114,6 +118,7 @@
         issues = settle(issues, results[7] as PromiseSettledResult<ActiveIssues>);
         version = settle(version, results[8] as PromiseSettledResult<VersionCheckResult>);
         ingestion = settle(ingestion, results[9] as PromiseSettledResult<IngestionHealthStats>);
+        volume = settle(volume, results[10] as PromiseSettledResult<IngestionStats>);
 
         if (results.some((r) => r.status === "fulfilled")) lastRefreshed = new Date();
         if (!background) {
@@ -139,61 +144,25 @@
         if (timer) clearInterval(timer);
     });
 
-    type OrgRow = LogsStats["topOrganizations"][number];
-    type ProjectRow = LogsStats["topProjects"][number];
-    const asCell = (s: unknown) => s as Snippet<[never]>;
     const asSnippet = (s: unknown) => s as Snippet;
 
-    const orgColumns: DataTableColumn<OrgRow>[] = [
-        { key: "name", header: "Organization", cell: asCell(orgNameCell) },
-        { key: "count", header: "Logs, 30 days", class: "text-right tabular-nums", cell: asCell(orgCountCell) },
-    ];
-    const projectColumns: DataTableColumn<ProjectRow>[] = [
-        { key: "name", header: "Project", cell: asCell(projectNameCell) },
-        { key: "org", header: "Organization", class: "hidden sm:table-cell", cell: asCell(projectOrgCell) },
-        { key: "count", header: "Logs, 30 days", class: "text-right tabular-nums", cell: asCell(projectCountCell) },
-    ];
+    const ratesText = $derived.by(() => {
+        const v = volume.data?.lastHour;
+        if (!v) return "Unavailable";
+        return `Last 24 hours. Last hour: ${formatRate(v.logs.events, 3600)} logs/s, ${formatRate(v.spans.events, 3600)} spans/s, ${formatRate(v.metrics.events, 3600)} datapoints/s`;
+    });
+    const sourcesEmpty = $derived(
+        volume.error && !volume.data
+            ? "Could not load this list."
+            : volume.data && !volume.data.meteringEnabled
+              ? "Metering is off on this instance (METERING_ENABLED=false)."
+              : "Nothing received in the last 24 hours.",
+    );
 </script>
 
 <svelte:head>
     <title>Instance overview - LogTide</title>
 </svelte:head>
-
-{#snippet orgNameCell(o: OrgRow)}
-    <a
-        href="/dashboard/admin/organizations/{o.organizationId}"
-        class="font-medium hover:text-primary hover:underline underline-offset-4"
-    >
-        {o.organizationName}
-    </a>
-{/snippet}
-{#snippet orgCountCell(o: OrgRow)}{formatCount(o.count)}{/snippet}
-{#snippet projectNameCell(p: ProjectRow)}
-    <a
-        href="/dashboard/admin/projects/{p.projectId}"
-        class="font-medium hover:text-primary hover:underline underline-offset-4"
-    >
-        {p.projectName}
-    </a>
-{/snippet}
-{#snippet projectOrgCell(p: ProjectRow)}<span class="text-muted-foreground">{p.organizationName}</span>{/snippet}
-{#snippet projectCountCell(p: ProjectRow)}{formatCount(p.count)}{/snippet}
-
-{#snippet orgMobile(o: OrgRow)}
-    <div class="flex items-center justify-between gap-2">
-        <a href="/dashboard/admin/organizations/{o.organizationId}" class="truncate font-medium hover:text-primary">{o.organizationName}</a>
-        <span class="tabular-nums">{formatCount(o.count)}</span>
-    </div>
-{/snippet}
-{#snippet projectMobile(p: ProjectRow)}
-    <div class="space-y-0.5">
-        <div class="flex items-center justify-between gap-2">
-            <a href="/dashboard/admin/projects/{p.projectId}" class="truncate font-medium hover:text-primary">{p.projectName}</a>
-            <span class="tabular-nums">{formatCount(p.count)}</span>
-        </div>
-        <p class="truncate text-xs text-muted-foreground">{p.organizationName}</p>
-    </div>
-{/snippet}
 
 <!-- One KPI: skeleton until its own data arrives, a dash when it failed. -->
 {#snippet kpi(slot: Slot<unknown>, card: Snippet)}
@@ -293,16 +262,25 @@
             {@render kpi(logs, asSnippet(totalLogsCard))}
 
             {#snippet ingestionCard()}
-                <StatsCard
-                    title="Ingestion"
-                    icon={Zap}
-                    value={perf.data ? `${perf.data.ingestion.throughput.toFixed(1)} logs/s` : "-"}
-                    description={perf.data
-                        ? `Average over the last hour${logs.data ? `, ${formatCompact(logs.data.growth.logsPerHour)} logs` : ""}`
-                        : "Unavailable"}
-                />
+                <a href="/dashboard/admin/ingestion" class="block rounded-lg transition-shadow hover:shadow-md">
+                    {#if volume.data?.meteringEnabled === false && perf.data}
+                        <StatsCard
+                            title="Ingestion"
+                            icon={Zap}
+                            value={`${perf.data.ingestion.throughput.toFixed(1)} logs/s`}
+                            description="Average over the last hour"
+                        />
+                    {:else}
+                        <StatsCard
+                            title="Data received"
+                            icon={Zap}
+                            value={volume.data ? formatBytes(totalBytes(volume.data.current)) : "-"}
+                            description={ratesText}
+                        />
+                    {/if}
+                </a>
             {/snippet}
-            {@render kpi(perf, asSnippet(ingestionCard))}
+            {@render kpi(volume, asSnippet(ingestionCard))}
 
             {#snippet storageCard()}
                 <StatsCard
@@ -370,30 +348,14 @@
             </CardContent>
         </Card>
 
-        <div class="grid gap-4 lg:grid-cols-2">
-            <section class="space-y-2" aria-labelledby="top-orgs-heading">
-                <h2 id="top-orgs-heading" class="text-sm font-medium">Top organizations by logs, last 30 days</h2>
-                <DataTable
-                    columns={orgColumns}
-                    rows={logs.data?.topOrganizations ?? []}
-                    loading={!logs.loaded}
-                    rowKey={(o) => o.organizationId}
-                    mobileRow={asCell(orgMobile)}
-                >
-                    {#snippet empty()}{logs.error && !logs.data ? "Could not load this list." : "No data yet."}{/snippet}
-                </DataTable>
+        <div class="space-y-6">
+            <section class="min-w-0 space-y-2" aria-labelledby="top-orgs-heading">
+                <h2 id="top-orgs-heading" class="text-sm font-medium">Top organizations by data, last 24 hours</h2>
+                <IngestionSourcesTable kind="organization" rows={(volume.data?.organizations ?? []).slice(0, 10)} loading={!volume.loaded} emptyText={sourcesEmpty} />
             </section>
-            <section class="space-y-2" aria-labelledby="top-projects-heading">
-                <h2 id="top-projects-heading" class="text-sm font-medium">Top projects by logs, last 30 days</h2>
-                <DataTable
-                    columns={projectColumns}
-                    rows={logs.data?.topProjects ?? []}
-                    loading={!logs.loaded}
-                    rowKey={(p) => p.projectId}
-                    mobileRow={asCell(projectMobile)}
-                >
-                    {#snippet empty()}{logs.error && !logs.data ? "Could not load this list." : "No data yet."}{/snippet}
-                </DataTable>
+            <section class="min-w-0 space-y-2" aria-labelledby="top-projects-heading">
+                <h2 id="top-projects-heading" class="text-sm font-medium">Top projects by data, last 24 hours</h2>
+                <IngestionSourcesTable kind="project" rows={(volume.data?.projects ?? []).slice(0, 10)} loading={!volume.loaded} emptyText={sourcesEmpty} />
             </section>
         </div>
     {/if}

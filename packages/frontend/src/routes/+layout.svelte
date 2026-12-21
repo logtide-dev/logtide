@@ -5,6 +5,7 @@
   import { afterNavigate } from "$app/navigation";
   import { hub } from "@logtide/core";
   import { createBoundaryHandler } from "@logtide/sveltekit";
+  import ResetOnNavigate from "$lib/components/shell/ResetOnNavigate.svelte";
   import { installAuthFetchInterceptor } from "$lib/api/fetch-interceptor";
 
   const onerror = createBoundaryHandler('RootLayout');
@@ -30,6 +31,7 @@
 <svelte:boundary {onerror}>
   <slot />
   {#snippet failed(error, reset)}
+    <ResetOnNavigate {reset} />
     <div class="min-h-screen flex items-center justify-center p-4 bg-background">
       <div class="text-center space-y-4">
         <h1 class="text-4xl font-bold text-destructive">Something went wrong</h1>

@@ -24,6 +24,8 @@
     { example: "user.id:*", meaning: "Field exists" },
     { example: "-user.id:*", meaning: "Field does not exist" },
     { example: "path:*admin*", meaning: "Field contains the text" },
+    { example: "http.status:>=500", meaning: "Field is a number, at least 500 (also >, <, <=)" },
+    { example: "latency:>=100 latency:<500", meaning: "Two comparisons make a range" },
   ];
 
   let {
@@ -31,7 +33,7 @@
     class: className = '',
     rows = ROWS,
     intro = 'Clauses separated by spaces must all match.',
-    note = 'Built-in keys: level, service, host, trace, session, span. Any other key is a metadata key; dot paths reach nested values.',
+    note = 'Built-in keys: level, service, host, trace, session, span. Any other key is a metadata key; dot paths reach nested values. Comparisons read plain numbers, without units.',
   }: Props = $props();
 </script>
 

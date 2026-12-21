@@ -558,3 +558,73 @@ describe('clickhouse upgrade specifics: span columns of 1.9.0', () => {
     }
   });
 });
+
+// A spans table from before 1.9.2 has no duration_us or ingested_at:
+// initialize() adds them without touching the rows. The spans already there
+// read their whole milliseconds and lose to any copy of their span id written
+// afterwards; spans written afterwards keep their microseconds.
+describe('clickhouse upgrade specifics: span columns of 1.9.2', () => {
+  const database = `${CH_TEST_CONFIG.database}_duration_upgrade`;
+  const config = { ...CH_TEST_CONFIG, database };
+  const projectId = '00000000-0000-4000-8000-0000000f0102';
+  let ready = false;
+
+  const addedColumns = async (): Promise<string[]> => {
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      const rs = await admin.query({
+        query: `SELECT name FROM system.columns WHERE database = {db:String} AND table = 'spans' AND name IN ('duration_us', 'ingested_at') ORDER BY name`,
+        query_params: { db: database },
+        format: 'JSONEachRow',
+      });
+      return (await rs.json<{ name: string }>()).map((r) => r.name);
+    } finally {
+      await admin.close();
+    }
+  };
+
+  beforeAll(async () => {
+    const fresh = await resolveSubject('clickhouse', () => createClickHouseSubject(database), isConformanceRequired());
+    if (!fresh) return;
+    await fresh.close();
+    const admin = createClient({ url: `http://${CH_TEST_CONFIG.host}:${CH_TEST_CONFIG.port}`, username: CH_TEST_CONFIG.username, password: CH_TEST_CONFIG.password });
+    try {
+      await admin.command({ query: `ALTER TABLE ${database}.spans DROP COLUMN IF EXISTS duration_us, DROP COLUMN IF EXISTS ingested_at` });
+      await admin.command({
+        query: `INSERT INTO ${database}.spans (time, span_id, trace_id, project_id, service_name, operation_name, start_time, end_time, duration_ms)
+                VALUES ('2026-02-01 00:05:00.000', 'old', 'duration-upgrade', '${projectId}', 'api', 'stored before', '2026-02-01 00:05:00.000', '2026-02-01 00:05:00.007', 7),
+                       ('2026-02-01 00:05:01.000', 'dup', 'duration-upgrade', '${projectId}', 'api', 'stored before', '2026-02-01 00:05:01.000', '2026-02-01 00:05:01.009', 9)`,
+      });
+    } finally {
+      await admin.close();
+    }
+    ready = true;
+  }, 60_000);
+
+  beforeEach(({ skip }) => {
+    if (!ready) skip();
+  });
+
+  it('initialize adds the columns; old rows keep working', async () => {
+    expect(await addedColumns()).toEqual([]);
+    const reservoir = Reservoir.fromEngine(new ClickHouseEngine(config, { insertFlushMs: 50, traceSummaryFlushMs: 0, autoRepartition: false }));
+    try {
+      await reservoir.initialize();
+      expect(await addedColumns()).toEqual(['duration_us', 'ingested_at']);
+      const time = new Date('2026-02-01T00:05:00.500Z');
+      const result = await reservoir.ingestSpans([
+        { time, spanId: 'new', traceId: 'duration-upgrade', projectId, serviceName: 'api', operationName: 'SELECT 1', startTime: time, endTime: time, durationMs: 0, durationUs: 412 },
+        { time, spanId: 'dup', traceId: 'duration-upgrade', projectId, serviceName: 'api', operationName: 'stored after', startTime: time, endTime: time, durationMs: 0 },
+      ]);
+      expect(result.failed).toBe(0);
+      const spans = await reservoir.getSpansByTraceId('duration-upgrade', projectId);
+      expect(spans.map((s) => [s.spanId, s.operationName, s.durationMs])).toEqual([
+        ['old', 'stored before', 7],
+        ['dup', 'stored after', 0],
+        ['new', 'SELECT 1', 0.412],
+      ]);
+    } finally {
+      await reservoir.close();
+    }
+  });
+});

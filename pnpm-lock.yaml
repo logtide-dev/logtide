@@ -9,7 +9,7 @@ overrides:
   shell-quote: '>=1.11.0'
   cross-spawn: '>=7.1.0 <8'
   form-data: '>=4.0.6'
-  vite: '>=6.4.4 <7'
+  vite: '>=6.4.6 <7'
   '@opentelemetry/core': '>=2.8.0'
   cookie: '>=0.7.0'
   express: '>=5.2.0'
@@ -21,13 +21,14 @@ overrides:
   fast-uri: '>=3.1.9 <4'
   find-my-way: '>=9.7.0'
   js-yaml: '>=4.3.2 <5'
+  semver@>=7.0.0 <7.8.6: '>=7.8.6 <8'
   postcss: '>=8.5.18'
   minimatch: '>=11.0.8'
   ajv: '>=8.18.0'
   rollup: '>=4.59.0'
   svelte: '>=5.55.7'
   '@sveltejs/kit': '>=2.70.4 <3'
-  protobufjs: '>=7.6.5 <8'
+  protobufjs: '>=7.6.6 <8'
   '@protobufjs/utf8': '>=1.1.1'
   kysely: '>=0.28.17 <0.29'
   ws: '>=8.23.0'
@@ -137,8 +138,8 @@ importers:
         specifier: ^8.16.3
         version: 8.16.3
       protobufjs:
-        specifier: '>=7.6.5 <8'
-        version: 7.6.5
+        specifier: '>=7.6.6 <8'
+        version: 7.6.6
       safe-regex2:
         specifier: ^5.0.0
         version: 5.0.0
@@ -184,7 +185,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
 
   packages/frontend:
     dependencies:
@@ -205,7 +206,7 @@ importers:
         version: link:../shared
       '@logtide/sveltekit':
         specifier: 0.7.0
-        version: 0.7.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(web-vitals@4.2.4)
+        version: 0.7.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(web-vitals@4.2.4)
       '@lucide/svelte':
         specifier: ^0.482.0
         version: 0.482.0(svelte@5.55.9)
@@ -215,12 +216,18 @@ importers:
       canvas-confetti:
         specifier: ^1.9.4
         version: 1.9.4
+      dompurify:
+        specifier: ^3.5.1
+        version: 3.5.1
       echarts:
         specifier: ^6.1.0
         version: 6.1.0
       leaflet:
         specifier: ^1.9.4
         version: 1.9.4
+      marked:
+        specifier: ^18.4.2
+        version: 18.4.2
       shiki:
         specifier: ^3.18.0
         version: 3.18.0
@@ -245,22 +252,22 @@ importers:
         version: 1.57.0
       '@prgm/sveltekit-progress-bar':
         specifier: ^3.0.2
-        version: 3.0.2(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)
+        version: 3.0.2(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)
       '@sveltejs/adapter-node':
         specifier: ^5.4.0
-        version: 5.4.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))
+        version: 5.4.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))
       '@sveltejs/kit':
         specifier: '>=2.70.4 <3'
-        version: 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+        version: 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       '@sveltejs/vite-plugin-svelte':
         specifier: ^5.1.1
-        version: 5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+        version: 5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       '@testing-library/jest-dom':
         specifier: ^6.9.1
         version: 6.9.1
       '@testing-library/svelte':
         specifier: ^5.3.1
-        version: 5.3.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))(vitest@4.1.12)
+        version: 5.3.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))(vitest@4.1.12)
       '@types/canvas-confetti':
         specifier: ^1.9.0
         version: 1.9.0
@@ -319,11 +326,11 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
       vite:
-        specifier: '>=6.4.4 <7'
-        version: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+        specifier: '>=6.4.6 <7'
+        version: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
 
   packages/reservoir:
     dependencies:
@@ -360,7 +367,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
 
   packages/shared:
     dependencies:
@@ -385,7 +392,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
 
 packages:
 
@@ -891,6 +898,7 @@ packages:
   '@opentelemetry/sdk-trace-base@2.2.0':
     resolution: {integrity: sha512-xWQgL0Bmctsalg6PaXExmzdedSp3gyKV8mQBwK/j9VGdCDu2fmXIb2gAehBKbkXCpJ4HPkgv3QfoJWRT4dHWbw==}
     engines: {node: ^18.19.0 || >=20.6.0}
+    deprecated: Use @opentelemetry/sdk-trace package
     peerDependencies:
       '@opentelemetry/api': '>=1.3.0 <1.10.0'
 
@@ -1150,7 +1158,7 @@ packages:
       '@sveltejs/vite-plugin-svelte': ^3.0.0 || ^4.0.0-next.1 || ^5.0.0 || ^6.0.0-next.0 || ^7.0.0
       svelte: '>=5.55.7'
       typescript: ^5.3.3 || ^6.0.0
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
@@ -1163,14 +1171,14 @@ packages:
     peerDependencies:
       '@sveltejs/vite-plugin-svelte': ^5.0.0
       svelte: '>=5.55.7'
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
 
   '@sveltejs/vite-plugin-svelte@5.1.1':
     resolution: {integrity: sha512-Y1Cs7hhTc+a5E9Va/xwKlAJoariQyHY+5zBgCZg4PFWNYQ1nMN9sjK1zhw1gK69DuqVP++sht/1GZg1aRwmAXQ==}
     engines: {node: ^18.0.0 || ^20.0.0 || >=22}
     peerDependencies:
       svelte: '>=5.55.7'
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
 
   '@swc/helpers@0.5.17':
     resolution: {integrity: sha512-5IKx/Y13RsYd+sauPb2x+U/xZikHjolzfuDgTAl/Tdf3Q8rslRvC19NKDLgAJQ6wsqADk10ntlv08nPFw/gO/A==}
@@ -1204,7 +1212,7 @@ packages:
     engines: {node: '>= 10'}
     peerDependencies:
       svelte: '>=5.55.7'
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
       vitest: '*'
     peerDependenciesMeta:
       vite:
@@ -1327,7 +1335,7 @@ packages:
     resolution: {integrity: sha512-fKShNpKZzupWZuY0z7egydvL0sqW4INEZBEExMBMAa6izlENEVHwoXgdaTCaBZ5fwlr4xf2o1wXC83n9RpO+NA==}
     peerDependencies:
       msw: ^2.4.9
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
     peerDependenciesMeta:
       msw:
         optional: true
@@ -1741,6 +1749,9 @@ packages:
 
   dom-accessibility-api@0.6.3:
     resolution: {integrity: sha512-7ZgogeTnjuHbo+ct10G9Ffp0mif17idi0IyWNVA/wcwcm7NPOD/WEHVP3n7n3MhXqxoIYm8d6MuZohYWIZ4T3w==}
+
+  dompurify@3.5.1:
+    resolution: {integrity: sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==}
 
   dotenv-expand@10.0.0:
     resolution: {integrity: sha512-GopVGCpVS1UKH75VKHGuQFqS1Gusej0z4FyQkPdwjil2gNIv+LNsqBlboOzpJFZKVT95GkCyWJbBSdFEFUWI2A==}
@@ -2235,6 +2246,11 @@ packages:
     resolution: {integrity: sha512-hXdUTZYIVOt1Ex//jAQi+wTZZpUpwBj/0QsOzqegb3rGMMeJiSEu5xLHnYfBrRV4RH2+OCSOO95Is/7x1WJ4bw==}
     engines: {node: '>=10'}
 
+  marked@18.4.2:
+    resolution: {integrity: sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ==}
+    engines: {node: '>= 20'}
+    hasBin: true
+
   math-intrinsics@1.1.0:
     resolution: {integrity: sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==}
     engines: {node: '>= 0.4'}
@@ -2645,8 +2661,8 @@ packages:
   property-information@7.1.0:
     resolution: {integrity: sha512-TwEZ+X+yCJmYfL7TPUOcvBZ4QfoT5YenQiJuX//0th53DE6w0xxLEtfK3iyryQFddXuvkIk51EEgrJQ0WJkOmQ==}
 
-  protobufjs@7.6.5:
-    resolution: {integrity: sha512-/FPD0nUc9jH6rfFjji9IBqOz4pcSE3CsT1m7Ep6Mdb0LxSUMj8hgl6GomOvZzpNpAqqGaXA0P3VSrZLFzIhQrw==}
+  protobufjs@7.6.6:
+    resolution: {integrity: sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==}
     engines: {node: '>=12.0.0'}
 
   proxy-addr@2.0.8:
@@ -2790,13 +2806,8 @@ packages:
   secure-json-parse@4.1.0:
     resolution: {integrity: sha512-l4KnYfEyqYJxDwlNVyRfO2E4NTHfMKAWdUuA8J0yve2Dz/E/PdBepY03RvyJpssIpRFwJoCD55wA+mEDs6ByWA==}
 
-  semver@7.7.3:
-    resolution: {integrity: sha512-SdsKMrI9TdgjdweUSR9MweHA4EJ8YxHn8DFaDisvhVlUOe4BF1tLD7GAj0lIqWVl+dPb/rExr0Btby5loQm20Q==}
-    engines: {node: '>=10'}
-    hasBin: true
-
-  semver@7.7.4:
-    resolution: {integrity: sha512-vFKC2IEtQnVhpT78h1Yp8wzwrf8CM+MzKMHGJZfBtzhZNycRFnXsHk6E5TxIkkMsgNS7mdX3AGB7x2QM2di4lA==}
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -3139,8 +3150,8 @@ packages:
   vfile@6.0.3:
     resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
 
-  vite@6.4.5:
-    resolution: {integrity: sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==}
+  vite@6.4.6:
+    resolution: {integrity: sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==}
     engines: {node: ^18.0.0 || ^20.0.0 || >=22.0.0}
     hasBin: true
     peerDependencies:
@@ -3182,7 +3193,7 @@ packages:
   vitefu@1.1.1:
     resolution: {integrity: sha512-B/Fegf3i8zh0yFbpzZ21amWzHmuNlLlmJT6n7bu5e+pCHUKQIfXSYokrqOBGEMMe9UG2sostKQF9mml/vYaWJQ==}
     peerDependencies:
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
     peerDependenciesMeta:
       vite:
         optional: true
@@ -3203,7 +3214,7 @@ packages:
       '@vitest/ui': 4.1.12
       happy-dom: '*'
       jsdom: '*'
-      vite: '>=6.4.4 <7'
+      vite: '>=6.4.6 <7'
     peerDependenciesMeta:
       '@edge-runtime/vm':
         optional: true
@@ -3635,12 +3646,12 @@ snapshots:
       fastify: 5.12.7
       fastify-plugin: 5.1.0
 
-  '@logtide/sveltekit@0.7.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(web-vitals@4.2.4)':
+  '@logtide/sveltekit@0.7.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(web-vitals@4.2.4)':
     dependencies:
       '@logtide/browser': 0.7.0(web-vitals@4.2.4)
       '@logtide/core': 0.7.0
       '@logtide/types': 0.7.0
-      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
     transitivePeerDependencies:
       - web-vitals
 
@@ -3734,7 +3745,7 @@ snapshots:
       '@opentelemetry/sdk-logs': 0.208.0(@opentelemetry/api@1.9.0)
       '@opentelemetry/sdk-metrics': 2.2.0(@opentelemetry/api@1.9.0)
       '@opentelemetry/sdk-trace-base': 2.2.0(@opentelemetry/api@1.9.0)
-      protobufjs: 7.6.5
+      protobufjs: 7.6.6
 
   '@opentelemetry/resources@2.2.0(@opentelemetry/api@1.9.0)':
     dependencies:
@@ -3776,9 +3787,9 @@ snapshots:
 
   '@polka/url@1.0.0-next.29': {}
 
-  '@prgm/sveltekit-progress-bar@3.0.2(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)':
+  '@prgm/sveltekit-progress-bar@3.0.2(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)':
     dependencies:
-      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       svelte: 5.55.9
 
   '@protobufjs/aspromise@1.1.2': {}
@@ -3951,19 +3962,19 @@ snapshots:
     dependencies:
       acorn: 8.16.0
 
-  '@sveltejs/adapter-node@5.4.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))':
+  '@sveltejs/adapter-node@5.4.0(@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))':
     dependencies:
       '@rollup/plugin-commonjs': 28.0.9(rollup@4.59.0)
       '@rollup/plugin-json': 6.1.0(rollup@4.59.0)
       '@rollup/plugin-node-resolve': 16.0.3(rollup@4.59.0)
-      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/kit': 2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       rollup: 4.59.0
 
-  '@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
+  '@sveltejs/kit@2.70.4(@opentelemetry/api@1.9.0)(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(typescript@5.9.3)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@sveltejs/acorn-typescript': 1.0.10(acorn@8.16.0)
-      '@sveltejs/vite-plugin-svelte': 5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/vite-plugin-svelte': 5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       '@types/cookie': 0.6.0
       acorn: 8.16.0
       cookie: 1.1.1
@@ -3975,30 +3986,30 @@ snapshots:
       set-cookie-parser: 3.0.1
       sirv: 3.0.2
       svelte: 5.55.9
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
     optionalDependencies:
       '@opentelemetry/api': 1.9.0
       typescript: 5.9.3
 
-  '@sveltejs/vite-plugin-svelte-inspector@4.0.1(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
+  '@sveltejs/vite-plugin-svelte-inspector@4.0.1(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
     dependencies:
-      '@sveltejs/vite-plugin-svelte': 5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/vite-plugin-svelte': 5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       debug: 4.4.3
       svelte: 5.55.9
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
     transitivePeerDependencies:
       - supports-color
 
-  '@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
+  '@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
     dependencies:
-      '@sveltejs/vite-plugin-svelte-inspector': 4.0.1(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@sveltejs/vite-plugin-svelte-inspector': 4.0.1(@sveltejs/vite-plugin-svelte@5.1.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)))(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       debug: 4.4.3
       deepmerge: 4.3.1
       kleur: 4.1.5
       magic-string: 0.30.21
       svelte: 5.55.9
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
-      vitefu: 1.1.1(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vitefu: 1.1.1(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
     transitivePeerDependencies:
       - supports-color
 
@@ -4037,14 +4048,14 @@ snapshots:
     dependencies:
       svelte: 5.55.9
 
-  '@testing-library/svelte@5.3.1(svelte@5.55.9)(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))(vitest@4.1.12)':
+  '@testing-library/svelte@5.3.1(svelte@5.55.9)(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))(vitest@4.1.12)':
     dependencies:
       '@testing-library/dom': 10.4.1
       '@testing-library/svelte-core': 1.0.0(svelte@5.55.9)
       svelte: 5.55.9
     optionalDependencies:
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
-      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
 
   '@ts-morph/common@0.29.0':
     dependencies:
@@ -4168,7 +4179,7 @@ snapshots:
       obug: 2.2.1
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
+      vitest: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
 
   '@vitest/expect@4.1.12':
     dependencies:
@@ -4179,21 +4190,21 @@ snapshots:
       chai: 6.3.0
       tinyrainbow: 3.2.0
 
-  '@vitest/mocker@4.1.12(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))':
+  '@vitest/mocker@4.1.12(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)
 
-  '@vitest/mocker@4.1.12(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
+  '@vitest/mocker@4.1.12(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -4378,7 +4389,7 @@ snapshots:
       ioredis: 5.8.2
       msgpackr: 1.11.5
       node-abort-controller: 3.1.1
-      semver: 7.7.3
+      semver: 7.8.6
       tslib: 2.8.1
       uuid: 14.0.0
     transitivePeerDependencies:
@@ -4578,6 +4589,10 @@ snapshots:
   dom-accessibility-api@0.5.16: {}
 
   dom-accessibility-api@0.6.3: {}
+
+  dompurify@3.5.1:
+    optionalDependencies:
+      '@types/trusted-types': 2.0.7
 
   dotenv-expand@10.0.0: {}
 
@@ -4797,7 +4812,7 @@ snapshots:
       process-warning: 5.1.1
       rfdc: 1.4.1
       secure-json-parse: 4.1.0
-      semver: 7.7.4
+      semver: 7.8.6
       toad-cache: 3.7.0
 
   fastq@1.20.1:
@@ -4899,7 +4914,7 @@ snapshots:
       chalk: 4.1.2
       debug: 4.4.3
       interpret: 3.1.1
-      semver: 7.7.4
+      semver: 7.8.6
       tslib: 2.8.1
       yargs: 17.7.2
     transitivePeerDependencies:
@@ -5166,7 +5181,9 @@ snapshots:
 
   make-dir@4.0.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
+
+  marked@18.4.2: {}
 
   math-intrinsics@1.1.0: {}
 
@@ -5515,7 +5532,7 @@ snapshots:
 
   property-information@7.1.0: {}
 
-  protobufjs@7.6.5:
+  protobufjs@7.6.6:
     dependencies:
       '@protobufjs/aspromise': 1.1.2
       '@protobufjs/base64': 1.1.2
@@ -5688,9 +5705,7 @@ snapshots:
 
   secure-json-parse@4.1.0: {}
 
-  semver@7.7.3: {}
-
-  semver@7.7.4: {}
+  semver@7.8.6: {}
 
   send@1.2.1:
     dependencies:
@@ -6095,7 +6110,7 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0):
+  vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.4)
@@ -6109,7 +6124,7 @@ snapshots:
       jiti: 1.21.7
       tsx: 4.21.0
 
-  vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0):
+  vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0):
     dependencies:
       esbuild: 0.25.12
       fdir: 6.5.0(picomatch@4.0.4)
@@ -6123,14 +6138,14 @@ snapshots:
       jiti: 1.21.7
       tsx: 4.21.0
 
-  vitefu@1.1.1(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)):
+  vitefu@1.1.1(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)):
     optionalDependencies:
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
 
-  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)):
+  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.25)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
+      '@vitest/mocker': 4.1.12(vite@6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -6147,7 +6162,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.15
       tinyrainbow: 3.2.0
-      vite: 6.4.5(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@20.19.25)(jiti@1.21.7)(tsx@4.21.0)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.0
@@ -6157,10 +6172,10 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)):
+  vitest@4.1.12(@opentelemetry/api@1.9.0)(@types/node@22.19.17)(@vitest/coverage-v8@4.1.12)(jsdom@29.1.1(@noble/hashes@1.8.0))(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(vite@6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
+      '@vitest/mocker': 4.1.12(vite@6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -6177,7 +6192,7 @@ snapshots:
       tinyexec: 1.3.1
       tinyglobby: 0.2.15
       tinyrainbow: 3.2.0
-      vite: 6.4.5(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
+      vite: 6.4.6(@types/node@22.19.17)(jiti@1.21.7)(tsx@4.21.0)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@opentelemetry/api': 1.9.0

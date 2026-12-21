@@ -10,7 +10,8 @@ import { LOG_QUERY_MESSAGES } from './lexer.js';
 const BAD = ['"open', 'env:(a', 'foo(bar)', 'OR a', 'AND a', '-a OR b', 'a OR env:x', 'env:()', 'env:(a b)', '-env:*a*',
   'level:warning', 'service:*a*', '-trace:x', 'service:a service:b', Array.from({ length: 11 }, (_, i) => `k${i}:v`).join(' '),
   `k:(${Array.from({ length: 51 }, (_, i) => `v${i}`).join(' OR ')})`, `k:${'v'.repeat(1001)}`, `${'k'.repeat(201)}:v`, 'a'.repeat(4097),
-  'env:(a OR)', 'a OR OR b', 'timeout OR', 'env:(a OR (b))', 'level:(warn OR fatal)', 'host:a hostname:b'];
+  'env:(a OR)', 'a OR OR b', 'timeout OR', 'env:(a OR (b))', 'level:(warn OR fatal)', 'host:a hostname:b',
+  'spans:>', 'spans:>abc', '-spans:>3', 'k:(>3 OR 5)', 'k:>3 OR k:>5', 'k:>5ms', 'duration:>5xs', 'level:>3'];
 
 function expectCopyRules(msg: string): void {
   expect(msg[0]).toMatch(/[A-Z]/);
@@ -29,7 +30,7 @@ it.each(BAD.map((q) => [q.slice(0, 40), q]))('error copy for %j follows the rule
 
 it('every message template follows the rules', () => {
   for (const entry of Object.values(LOG_QUERY_MESSAGES)) {
-    expectCopyRules(typeof entry === 'function' ? entry('service') : entry);
+    expectCopyRules(typeof entry === 'function' ? (entry as (...args: string[]) => string)('service', '<=', '3') : entry);
   }
 });
 

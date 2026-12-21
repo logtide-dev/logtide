@@ -8,6 +8,7 @@
 
 import { LOG_LEVELS, isValidFieldKey } from '@logtide/shared';
 import type { FieldClause, LogSearchQuery, TextTerm } from '@logtide/shared';
+import { numericFilterBound } from './numeric-filter.js';
 import { legacySearchToTextQuery, isEmptyTextQuery } from './text-query.js';
 import type { LogExclude, LogLevel, MetadataFilter, QueryParams, TextQuery } from './types.js';
 
@@ -84,6 +85,14 @@ function compileMetadata(key: string, clause: FieldClause): MetadataFilter {
     case 'exists':
     case 'not_exists':
       return { key, op: clause.op, include_missing };
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const filter: MetadataFilter = { key, op: clause.op, value: clauseValues(clause, `metadata ${key}`)[0], include_missing };
+      numericFilterBound(filter);
+      return filter;
+    }
     default:
       throw new RangeError(`Unknown operator ${String((clause as { op: unknown }).op)} on metadata ${key}`);
   }

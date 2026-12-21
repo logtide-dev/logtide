@@ -76,7 +76,34 @@ export const DEFAULT_TRACE_SORT_BY: TraceUrlFilters['sortBy'] = 'start_time';
 export const DEFAULT_TRACE_SORT_ORDER: TraceUrlFilters['sortOrder'] = 'desc';
 
 const DEFAULT_TAB: TraceTab = 'traces';
+/** Every view of the explorer is a page of its own. */
+export const TRACE_VIEW_PATHS: Record<TraceTab, string> = {
+  traces: '/dashboard/traces',
+  operations: '/dashboard/traces/operations',
+  map: '/dashboard/traces/service-map',
+  analyze: '/dashboard/traces/analyze',
+};
 const LIST_STATE_KEY = 'logtide_traces_list_state';
+
+/** The explorer view of a path, null for any other page (a trace, the compare page, conversations). */
+export function traceViewOfPath(pathname: string): TraceTab | null {
+  const path = pathname.replace(/\/+$/, '');
+  return (Object.keys(TRACE_VIEW_PATHS) as TraceTab[]).find((tab) => TRACE_VIEW_PATHS[tab] === path) ?? null;
+}
+
+/** The view named by the query of a link from before 1.9.2: `tab`, or the even older `view=map`. */
+function legacyTab(p: URLSearchParams): TraceTab {
+  const tab = p.get('tab');
+  if (tab === 'operations' || tab === 'map' || tab === 'analyze') return tab;
+  return tab === null && p.get('view')?.trim() === 'map' ? 'map' : DEFAULT_TAB;
+}
+
+/** Where a link with the view in its query lives now, null when the URL names no view there. */
+export function legacyTraceViewUrl(url: URL): URL | null {
+  const p = url.searchParams;
+  if (!p.has('tab') && !isLegacyView(p.get('view'))) return null;
+  return writeTraceFilters(url, { tab: legacyTab(p) });
+}
 
 function text(raw: string | null): string | undefined {
   if (raw === null) return undefined;
@@ -123,14 +150,12 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
   const status = p.get('status');
   const sortBy = p.get('sortBy');
   const sortOrder = p.get('sortOrder');
-  const tabRaw = p.get('tab');
   const viewRaw = text(p.get('view'));
   const pageRaw = Number(p.get('page'));
   const sizeRaw = p.get('size');
 
-  let tab: TraceTab = DEFAULT_TAB;
-  if (tabRaw === 'operations' || tabRaw === 'map' || tabRaw === 'analyze') tab = tabRaw;
-  else if (tabRaw === null && viewRaw === 'map') tab = 'map';
+  const pathTab = traceViewOfPath(url.pathname) ?? DEFAULT_TAB;
+  const tab = pathTab === DEFAULT_TAB ? legacyTab(p) : pathTab;
 
   const pageSize =
     sizeRaw !== null
@@ -184,10 +209,6 @@ function setOrDelete(p: URLSearchParams, key: string, value: string | number | u
 const isLegacyView = (value: string | null) => value === 'map' || value === 'list';
 
 /**
- * Writes only the keys present in `filters`; defaults and empty values are
- * removed so shared links stay short. Scope params are left alone.
- */
-/**
  * The URL of another view of the traces page (the entries under Traces in the sidebar) with the filters kept.
  * The scope of Operations belongs to that view only, an exact span status to Analyze only, and the page number
  * of the traces list is not the one of the span list.
@@ -205,6 +226,10 @@ export function traceViewUrl(url: URL, tab: TraceTab): URL {
   });
 }
 
+/**
+ * Writes only the keys present in `filters`; defaults and empty values are
+ * removed so shared links stay short. Scope params are left alone. `tab` is the path.
+ */
 export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): URL {
   const next = new URL(url.href);
   const p = next.searchParams;
@@ -257,7 +282,8 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
   }
 
   if ('tab' in filters) {
-    setOrDelete(p, 'tab', filters.tab === 'traces' ? undefined : filters.tab);
+    next.pathname = TRACE_VIEW_PATHS[filters.tab ?? DEFAULT_TAB];
+    p.delete('tab');
     if (isLegacyView(p.get('view'))) p.delete('view');
   }
 
@@ -296,6 +322,20 @@ export function toListQuery(
   return query;
 }
 
+/** Same filters as the list, without sort or paging: the volume chart counts the traces of the list. */
+export function toVolumeQuery(
+  filters: TraceUrlFilters,
+  range: { from: Date; to: Date },
+  projectId: string
+): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset' | 'from' | 'to'> & { from: string; to: string } {
+  const { sortBy: _sortBy, sortOrder: _sortOrder, offset: _offset, limit: _limit, ...rest } = toListQuery(
+    filters,
+    range,
+    projectId
+  );
+  return { ...rest, from: range.from.toISOString(), to: range.to.toISOString() };
+}
+
 /** Same filters as the list, without sort or paging. */
 export function toFacetsQuery(
   filters: TraceUrlFilters,
@@ -303,37 +343,7 @@ export function toFacetsQuery(
   projectId: string,
   limit: number
 ): Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'> & { limit: number } {
-  const { sortBy: _sortBy, sortOrder: _sortOrder, offset: _offset, limit: _limit, ...rest } = toListQuery(
-    filters,
-    range,
-    projectId
-  );
-  return { ...rest, limit };
-}
-
-/** The filters the volume series follows: service, operations and nothing else (status, duration and attr stay off). */
-export function toVolumeQuery(
-  filters: TraceUrlFilters,
-  range: { from: Date; to: Date },
-  projectId: string
-): { projectId: string; from: string; to: string; rootService?: string[]; operation?: string; operationExact?: string } {
-  const query: {
-    projectId: string;
-    from: string;
-    to: string;
-    rootService?: string[];
-    operation?: string;
-    operationExact?: string;
-  } = {
-    projectId,
-    from: range.from.toISOString(),
-    to: range.to.toISOString(),
-  };
-  const services = rootServiceOf(filters);
-  if (services) query.rootService = services;
-  if (filters.operation) query.operation = filters.operation;
-  if (filters.rootOperation) query.operationExact = filters.rootOperation;
-  return query;
+  return { ...toVolumeQuery(filters, range, projectId), limit };
 }
 
 const SPAN_LIST_PAGE_SIZE = 50;
@@ -453,23 +463,39 @@ export function activeFilterChips(filters: TraceUrlFilters): FilterChip[] {
   return chips;
 }
 
-/** Remembers the list query string (without `peek`) so "Back to traces" can restore it. */
-export function rememberTraceListState(search: string): void {
+/** Remembers the page and its query string (without `peek`) so "Back to traces" can restore it. */
+export function rememberTraceListState(url: URL): void {
   try {
-    const params = new URLSearchParams(search);
+    const params = new URLSearchParams(url.search);
     params.delete('peek');
     params.delete('span');
     const rest = params.toString();
-    sessionStorage.setItem(LIST_STATE_KEY, rest === '' ? '' : `?${rest}`);
+    sessionStorage.setItem(LIST_STATE_KEY, rest === '' ? url.pathname : `${url.pathname}?${rest}`);
   } catch {
     // Storage can be unavailable or blocked; the back link falls back to a default.
   }
 }
 
+/** Query string of the remembered page, empty when there is none. */
+export function readTraceListParams(): URLSearchParams {
+  const remembered = readTraceListState() ?? '';
+  const at = remembered.indexOf('?');
+  return new URLSearchParams(at === -1 ? '' : remembered.slice(at));
+}
+
+/** Path and query string of the remembered page. */
 export function readTraceListState(): string | null {
   try {
     return sessionStorage.getItem(LIST_STATE_KEY);
   } catch {
     return null;
   }
+}
+
+/** Target of "Back to traces": the remembered page, else the list of the project. */
+export function traceListHref(projectId?: string | null): string {
+  const remembered = readTraceListState();
+  // A bare `?...` was stored by a version that kept the query only.
+  if (remembered?.includes('?')) return remembered.startsWith('?') ? `${TRACE_VIEW_PATHS.traces}${remembered}` : remembered;
+  return projectId ? `${TRACE_VIEW_PATHS.traces}?project=${encodeURIComponent(projectId)}` : TRACE_VIEW_PATHS.traces;
 }

@@ -165,6 +165,16 @@ describe('logSchema', () => {
     expect(() => logSchema.parse({ ...validLog, time: 'not-a-date' })).toThrow();
   });
 
+  it('keeps an optional top-level hostname', () => {
+    expect(logSchema.parse({ ...validLog, hostname: 'web-01' }).hostname).toBe('web-01');
+    expect(logSchema.parse(validLog).hostname).toBeUndefined();
+  });
+
+  it('rejects hostname longer than 255 chars', () => {
+    expect(() => logSchema.parse({ ...validLog, hostname: 'h'.repeat(256) })).toThrow();
+    expect(logSchema.parse({ ...validLog, hostname: 'h'.repeat(255) }).hostname).toHaveLength(255);
+  });
+
   it('rejects missing service', () => {
     const { service: _s, ...rest } = validLog;
     expect(() => logSchema.parse(rest)).toThrow();

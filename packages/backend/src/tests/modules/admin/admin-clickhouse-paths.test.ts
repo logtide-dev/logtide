@@ -11,6 +11,7 @@ vi.mock('../../../database/reservoir.js', () => {
             aggregate: vi.fn(async () => ({ timeseries: [] })),
             query: vi.fn(async () => ({ logs: [], hasMore: false, limit: 100, offset: 0 })),
             queryTraces: vi.fn(async () => ({ traces: [], total: 0, hasMore: false, limit: 100000, offset: 0 })),
+            getSpanTimeseries: vi.fn(async () => []),
             healthCheck: vi.fn(async () => ({
                 status: 'healthy',
                 engine: 'clickhouse',
@@ -315,39 +316,31 @@ describe('AdminService - ClickHouse code paths', () => {
             expect(logEntry).toBeDefined();
         });
 
-        it('should use reservoir.queryTraces for spans timeline', async () => {
-            const traceTime = new Date();
-            traceTime.setMinutes(0, 0, 0); // align to hour
+        it('counts the spans of every project', async () => {
+            const hour = new Date();
+            hour.setMinutes(0, 0, 0);
+            vi.mocked(reservoir.getSpanTimeseries).mockResolvedValueOnce([{ time: hour, spanCount: 5, errorCount: 0 }] as never);
 
-            vi.mocked(reservoir.aggregate).mockResolvedValue({ timeseries: [] });
-            vi.mocked(reservoir.queryTraces).mockResolvedValue({
-                traces: [
-                    {
-                        traceId: 'trace-1',
-                        projectId: 'p1',
-                        serviceName: 'svc',
-                        startTime: traceTime,
-                        endTime: new Date(traceTime.getTime() + 100),
-                        durationMs: 100,
-                        spanCount: 5,
-                        error: false,
-                    },
-                ],
-                total: 1,
-                hasMore: false,
-                limit: 100000,
-                offset: 0,
-            });
-
-            await createTestContext(); // need at least one project
+            const { organization, project } = await createTestContext();
+            const other = await createTestProject({ organizationId: organization.id });
 
             const result = await adminService.getPlatformTimeline(24);
 
-            expect(reservoir.queryTraces).toHaveBeenCalled();
-            // spans should be bucketed by hour
-            const spanEntry = result.timeline.find(t => t.spansCount > 0);
-            expect(spanEntry).toBeDefined();
-            expect(spanEntry!.spansCount).toBe(5);
+            const { projectIds } = vi.mocked(reservoir.getSpanTimeseries).mock.calls[0][0] as { projectIds: string[] };
+            expect([...projectIds].sort()).toEqual([project.id, other.id].sort());
+            expect(result.timeline.find(t => t.spansCount > 0)?.spansCount).toBe(5);
+        });
+
+        it('reads received metric datapoints from metering', async () => {
+            await db.deleteFrom('metering_events').execute();
+            const { organization, project } = await createTestContext();
+            await db.insertInto('metering_events').values({
+                time: new Date(), organization_id: organization.id, project_id: project.id,
+                type: 'metrics.ingested.datapoints', quantity: 12, metadata: null,
+            }).execute();
+            const result = await adminService.getPlatformTimeline(24);
+            expect(result.timeline.reduce((n, t) => n + t.metricsCount, 0)).toBe(12);
+            await db.deleteFrom('metering_events').execute();
         });
 
         it('should return empty timeline when no projects exist', async () => {
@@ -362,9 +355,9 @@ describe('AdminService - ClickHouse code paths', () => {
             expect(Array.isArray(result.timeline)).toBe(true);
         });
 
-        it('should handle queryTraces failure gracefully', async () => {
+        it('should handle a span query failure gracefully', async () => {
             vi.mocked(reservoir.aggregate).mockResolvedValue({ timeseries: [] });
-            vi.mocked(reservoir.queryTraces).mockRejectedValue(new Error('ClickHouse connection failed'));
+            vi.mocked(reservoir.getSpanTimeseries).mockRejectedValueOnce(new Error('ClickHouse connection failed'));
 
             await createTestContext();
 

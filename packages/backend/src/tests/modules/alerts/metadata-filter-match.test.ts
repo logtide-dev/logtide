@@ -90,3 +90,28 @@ describe('matchesMetadataFilters', () => {
     expect(matchesMetadataFilters({ env: 'dev', region: 'us' }, filt)).toBe(false);
   });
 });
+
+describe('matchesMetadataFilters comparisons', () => {
+  const gte500 = [f({ key: 'status', op: 'gte', value: '500' })];
+
+  it('matches numbers and plain decimal strings only', () => {
+    expect(matchesMetadataFilters({ status: 503 }, gte500)).toBe(true);
+    expect(matchesMetadataFilters({ status: '503' }, gte500)).toBe(true);
+    expect(matchesMetadataFilters({ status: 500 }, gte500)).toBe(true);
+    expect(matchesMetadataFilters({ status: 499.9 }, gte500)).toBe(false);
+    for (const status of [' 503', '0x1f4', 'abc', true, false, null, [503], { a: 503 }, Infinity]) {
+      expect(matchesMetadataFilters({ status }, gte500)).toBe(false);
+    }
+    expect(matchesMetadataFilters({}, gte500)).toBe(false);
+    expect(matchesMetadataFilters(null, gte500)).toBe(false);
+  });
+
+  it('covers every operator and ranges', () => {
+    expect(matchesMetadataFilters({ n: 3 }, [f({ key: 'n', op: 'gt', value: '3' })])).toBe(false);
+    expect(matchesMetadataFilters({ n: 3 }, [f({ key: 'n', op: 'lte', value: '3' })])).toBe(true);
+    expect(matchesMetadataFilters({ n: 3 }, [f({ key: 'n', op: 'lt', value: '3' })])).toBe(false);
+    const range = [f({ key: 'n', op: 'gte', value: '1' }), f({ key: 'n', op: 'lt', value: '5' })];
+    expect(matchesMetadataFilters({ n: 4 }, range)).toBe(true);
+    expect(matchesMetadataFilters({ n: 5 }, range)).toBe(false);
+  });
+});

@@ -126,9 +126,9 @@ describe('nav-items', () => {
       flatNavItems().filter((i) => isNavItemActive(i, pathname, search)).map((i) => i.id);
     expect(activeIds('/dashboard/traces')).toEqual(['traces-list']);
     expect(activeIds('/dashboard/traces', '?service=api')).toEqual(['traces-list']);
-    expect(activeIds('/dashboard/traces', '?tab=operations')).toEqual(['traces-operations']);
-    expect(activeIds('/dashboard/traces', '?tab=map&service=api')).toEqual(['traces-map']);
-    expect(activeIds('/dashboard/traces', '?tab=analyze&gb=service')).toEqual(['traces-analyze']);
+    expect(activeIds('/dashboard/traces/operations')).toEqual(['traces-operations']);
+    expect(activeIds('/dashboard/traces/service-map', '?service=api')).toEqual(['traces-map']);
+    expect(activeIds('/dashboard/traces/analyze', '?gb=service')).toEqual(['traces-analyze']);
     expect(activeIds('/dashboard/traces/abc')).toEqual(['traces-list']);
     expect(activeIds('/dashboard/traces/compare', '?a=1&b=2')).toEqual(['traces-list']);
     expect(activeIds('/dashboard/traces/conversations', '?id=c1')).toEqual(['traces-conversations']);

@@ -12,7 +12,7 @@ import type {
   TraceRecord as ReservoirTraceRecord,
   TraceFacets,
 } from '@logtide/reservoir';
-import type { MetadataFilter } from '@logtide/shared';
+import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { planTraceVolume, zeroFillVolume, TRACE_VOLUME_MAX_BUCKETS, type TraceVolumePoint } from './volume.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +32,8 @@ export interface TraceListQuery {
   maxDurationMs?: number;
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  durationComparisons?: NumericComparison[];
+  spanCountComparisons?: NumericComparison[];
   sortBy?: 'start_time' | 'duration';
   sortOrder?: 'asc' | 'desc';
   limit?: number;
@@ -153,6 +155,8 @@ export interface TraceListResultWithoutTotal {
 
 export interface TraceRecord {
   trace_id: string;
+  /** The project of the root (or earliest) part when the trace spans several projects. */
+  project_id: string;
   service_name: string;
   root_service_name: string | null;
   root_operation_name: string | null;
@@ -166,6 +170,10 @@ export interface TraceRecord {
 export interface SpanRecord {
   span_id: string;
   trace_id: string;
+  /** The project the span was sent to: a trace can span several projects of an organization. */
+  project_id: string;
+  /** Set by the trace detail lookup, which reads every project of the organization. */
+  project_name?: string;
   parent_span_id: string | null;
   service_name: string;
   operation_name: string;
@@ -263,6 +271,7 @@ export class TracesService {
       startTime: new Date(span.start_time),
       endTime: new Date(span.end_time),
       durationMs: span.duration_ms,
+      ...(span.duration_us !== undefined ? { durationUs: span.duration_us } : {}),
       kind: span.kind || undefined,
       statusCode: span.status_code || undefined,
       statusMessage: span.status_message || undefined,
@@ -402,6 +411,8 @@ export class TracesService {
       operation: query.operation || undefined,
       attributeFilters:
         query.attributeFilters && query.attributeFilters.length > 0 ? query.attributeFilters : undefined,
+      durationComparisons: query.durationComparisons,
+      spanCountComparisons: query.spanCountComparisons,
     };
   }
 
@@ -550,14 +561,15 @@ export class TracesService {
     return percentileFromHistogram(histogram, 0.95);
   }
 
-  async getTrace(traceId: string, projectId: string): Promise<TraceRecord | null> {
+  /** One project, or several (the trace detail reads every readable project of the organization). */
+  async getTrace(traceId: string, projectId: string | string[]): Promise<TraceRecord | null> {
     const trace = await reservoir.getTraceById(traceId, projectId);
     return trace ? toTraceRecord(trace) : null;
   }
 
   async getTraceSpans(
     traceId: string,
-    projectId: string,
+    projectId: string | string[],
     opts?: { limit?: number }
   ): Promise<SpanRecord[]> {
     const spans = await reservoir.getSpansByTraceId(traceId, projectId, opts);
@@ -777,6 +789,7 @@ export class TracesService {
 function toTraceRecord(t: ReservoirTraceRecord): TraceRecord {
   return {
     trace_id: t.traceId,
+    project_id: t.projectId,
     service_name: t.serviceName,
     root_service_name: t.rootServiceName ?? null,
     root_operation_name: t.rootOperationName ?? null,
@@ -792,6 +805,7 @@ function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
   return {
     span_id: s.spanId,
     trace_id: s.traceId,
+    project_id: s.projectId,
     parent_span_id: s.parentSpanId ?? null,
     service_name: s.serviceName,
     operation_name: s.operationName,

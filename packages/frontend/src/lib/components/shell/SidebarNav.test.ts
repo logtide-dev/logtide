@@ -29,15 +29,25 @@ describe('SidebarNav', () => {
     const { container } = render(SidebarNav, {
       props: { pathname: '/dashboard/traces', search: '?project=p1&range=24h&service=api&page=3&peek=t1', isAdmin: false },
     });
-    const query = (id: string) =>
-      new URL(container.querySelector(`[data-nav-item="${id}"]`)!.getAttribute('href')!, 'http://x').searchParams;
-    const analyze = query('traces-analyze');
-    expect(analyze.get('tab')).toBe('analyze');
+    const link = (id: string) =>
+      new URL(container.querySelector(`[data-nav-item="${id}"]`)!.getAttribute('href')!, 'http://x');
+    expect(link('traces-analyze').pathname).toBe('/dashboard/traces/analyze');
+    const analyze = link('traces-analyze').searchParams;
+    expect(analyze.has('tab')).toBe(false);
     expect(analyze.get('service')).toBe('api');
     expect(analyze.get('range')).toBe('24h');
     expect(analyze.has('page')).toBe(false);
     expect(analyze.has('peek')).toBe(false);
-    expect(query('traces-list').has('tab')).toBe(false);
+    expect(link('traces-list').pathname).toBe('/dashboard/traces');
+  });
+
+  it('keeps the filters from one view to another', () => {
+    const { container } = render(SidebarNav, {
+      props: { pathname: '/dashboard/traces/service-map', search: '?project=p1&service=api', isAdmin: false },
+    });
+    const href = (id: string) => container.querySelector(`[data-nav-item="${id}"]`)!.getAttribute('href');
+    expect(href('traces-list')).toBe('/dashboard/traces?project=p1&service=api');
+    expect(href('traces-operations')).toBe('/dashboard/traces/operations?project=p1&service=api');
   });
 
   it('from the traces page, Conversations still opens its own page', () => {
@@ -47,7 +57,7 @@ describe('SidebarNav', () => {
 
   it('outside the traces page the views are plain links', () => {
     const { container } = render(SidebarNav, { props: { pathname: '/dashboard/traces/abc', search: '?span=s1', isAdmin: false } });
-    expect(container.querySelector('[data-nav-item="traces-map"]')!.getAttribute('href')).toBe('/dashboard/traces?tab=map');
+    expect(container.querySelector('[data-nav-item="traces-map"]')!.getAttribute('href')).toBe('/dashboard/traces/service-map');
   });
 
   it('opens the Metrics group inside Metrics, closes it elsewhere, and the chevron overrides it', async () => {

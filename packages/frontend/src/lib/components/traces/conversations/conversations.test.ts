@@ -97,6 +97,21 @@ describe('ConversationDetail', () => {
     expect(screen.getAllByRole('link', { name: 'Open trace' })[0]).toHaveAttribute('href', '/dashboard/traces/t1?project=p1&span=s1');
   });
 
+  it('renders the answer and the question as sanitized markdown', async () => {
+    api.getConversationTurns.mockResolvedValue({
+      id: 'c1', total: 1, summary: counts, traceIds: ['t1'],
+      turns: [turn(1, { question: 'is it *really* so?', answer: 'It is **bold**, see [docs](https://example.com)\n\n- a\n- b\n\n<img src=x onerror=alert(1)>' })],
+    });
+    const { container } = render(ConversationDetail, props());
+    await screen.findByText('bold');
+    expect(container.querySelector('[data-role="assistant"] strong')?.textContent).toBe('bold');
+    expect(container.querySelector('[data-role="user"] em')?.textContent).toBe('really');
+    expect(container.querySelectorAll('[data-role="assistant"] li')).toHaveLength(2);
+    expect(container.querySelector('[data-role="assistant"] a')).toHaveAttribute('href', 'https://example.com');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).not.toContain('**bold**');
+  });
+
   it('loads more turns without repeating one', async () => {
     api.getConversationTurns
       .mockResolvedValueOnce({ id: 'c1', total: 3, summary: counts, traceIds: ['t1', 't2', 't3'], turns: [turn(1), turn(2)] })

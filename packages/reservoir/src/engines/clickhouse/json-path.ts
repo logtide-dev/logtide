@@ -9,9 +9,10 @@
 // are, numbers by their JSON text, booleans as `true`/`false`; null, objects
 // and arrays have no text. Every key and value travels as a query parameter.
 
-import { metadataPathCandidates } from '@logtide/shared';
+import { DECIMAL_NUMBER_PATTERN, metadataPathCandidates } from '@logtide/shared';
 import { attributeIndexHint } from './attribute-index.js';
 import type { MetadataFilter } from '../../core/types.js';
+import { numericFilterBound } from '../../core/numeric-filter.js';
 
 export type ChJsonColumn = 'metadata' | 'attributes' | 'resource_attributes';
 
@@ -75,6 +76,18 @@ export function chScalarTextExpr(raw: string): string {
   return `multiIf(${raw} = '' OR ${raw} = 'null' OR startsWith(${raw}, '{') OR startsWith(${raw}, '['), NULL, startsWith(${raw}, '"'), JSONExtractString(${raw}), ${raw})`;
 }
 
+export const CH_COMPARISON_OPERATORS = { gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
+
+/**
+ * The double a scalar text stands for, Nullable(Float64): only text matching
+ * DECIMAL_NUMBER_PATTERN that stays finite; NULL for anything else (the
+ * parse functions of ClickHouse also read inf, nan and hex). `pattern` is a
+ * String parameter holding the pattern.
+ */
+export function chNumberExpr(scalarText: string, pattern: string): string {
+  return `if(match(${scalarText}, ${pattern}), if(isFinite(toFloat64OrNull(${scalarText})), toFloat64OrNull(${scalarText}), NULL), NULL)`;
+}
+
 /**
  * Compiles metadata filters over one JSON column into WHERE predicates
  * (ANDed by the caller). Parameters are `<prefix>k<i>` (key),
@@ -109,6 +122,13 @@ export function compileJsonFilters(
     };
     const keepMissing = f.include_missing !== false;
 
+    // Order comparisons never use the equality skip index.
+    if (f.op === 'gt' || f.op === 'gte' || f.op === 'lt' || f.op === 'lte') {
+      queryParams[`${prefix}n${i}`] = numericFilterBound(f);
+      queryParams[`${prefix}x${i}`] = DECIMAL_NUMBER_PATTERN;
+      return `ifNull(${chNumberExpr(scalar, `{${prefix}x${i}:String}`)} ${CH_COMPARISON_OPERATORS[f.op]} {${prefix}n${i}:Float64}, 0)`;
+    }
+
     switch (f.op) {
       case 'equals':
         return hinted([f.value ?? ''], `${scalar} = ${value()}`);
@@ -130,6 +150,8 @@ export function compileJsonFilters(
         return `NOT (${exists})`;
       case 'contains':
         return `ifNull(positionCaseInsensitiveUTF8(${scalar}, ${value()}), 0) > 0`;
+      default:
+        throw new RangeError(`Unknown filter operator ${String(f.op)}`);
     }
   });
 }

@@ -39,6 +39,8 @@ export const logSchema = z.object({
     .regex(/^[a-f0-9]{16}$/i)
     .optional(),
   session_id: z.string().guid().optional(),
+  // top-level host name as sent by the SDKs; the ingestion service folds it into metadata.hostname
+  hostname: z.string().min(1).max(255).optional(),
 });
 
 export const ingestRequestSchema = z.object({

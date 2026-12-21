@@ -1125,10 +1125,27 @@ const activityOverviewFetcher: PanelDataSource<
       }
     }
 
+    if (needsSpans && !isTimescale && projectIds.length > 0) {
+      // ClickHouse / MongoDB: span count and errors per bucket from the
+      // reservoir span timeseries (the hourly span totals where the engine
+      // keeps them). Calendar buckets align with buildBucketTimes (UTC).
+      tasks.push(
+        (async () => {
+          const rows = await reservoir
+            .getSpanTimeseries({ projectIds, from, to: now, bucket })
+            .catch(() => [] as Awaited<ReturnType<typeof reservoir.getSpanTimeseries>>);
+          for (const r of rows) {
+            const i = index.get(r.time.toISOString());
+            if (i === undefined) continue;
+            // Sums of sample weights: whole spans on the chart.
+            series[i].spans += Math.round(r.spanCount);
+            series[i].span_errors += Math.round(r.errorCount);
+          }
+        })(),
+      );
+    }
+
     if (needsSpans && isTimescale && projectIds.length > 0) {
-      // spans series stay at zero on non-Timescale engines: the reservoir
-      // interface has no aggregateSpans() primitive, so we follow the same
-      // convention as trace_latency / trace_volume.
       const spansTable = bucket === 'hour' ? 'spans_hourly_stats' : 'spans_daily_stats';
       // Raw span counts grouped by bucket over a half-open [fromD, toD) window.
       const rawSpans = (fromD: Date, toD: Date) =>

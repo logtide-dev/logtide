@@ -483,6 +483,45 @@ export interface IngestionHealthStats {
     };
 }
 
+export type IngestionRange = '1h' | '24h' | '7d' | '30d';
+
+export interface IngestionVolume {
+    events: number;
+    bytes: number;
+}
+
+export interface IngestionVolumes {
+    logs: IngestionVolume;
+    spans: IngestionVolume;
+    metrics: IngestionVolume;
+}
+
+export interface IngestionSource {
+    id: string;
+    /** Null when it was deleted. */
+    name: string | null;
+    logs: number;
+    spans: number;
+    metrics: number;
+    bytes: number;
+    lastReceivedAt: string | null;
+}
+
+export interface IngestionStats {
+    range: IngestionRange;
+    from: string;
+    to: string;
+    bucketSeconds: number;
+    meteringEnabled: boolean;
+    current: IngestionVolumes;
+    previous: IngestionVolumes;
+    lastHour: IngestionVolumes;
+    timeline: Array<{ bucket: string } & IngestionVolumes>;
+    organizations: IngestionSource[];
+    projects: Array<IngestionSource & { organizationId: string; organizationName: string | null }>;
+    problems: Array<{ type: string; count: number; projects: Array<{ id: string; name: string | null; count: number }> }>;
+}
+
 // System Settings Interfaces
 export interface SystemSetting {
     key: string;
@@ -656,6 +695,10 @@ export class AdminAPI {
 
     async getVersionCheck(): Promise<VersionCheckResult> {
         return this.fetch<VersionCheckResult>('/version-check');
+    }
+
+    async getIngestionStats(range: IngestionRange): Promise<IngestionStats> {
+        return this.fetch<IngestionStats>(`/stats/ingestion?range=${range}`);
     }
 
     async getIngestionHealth(): Promise<IngestionHealthStats> {

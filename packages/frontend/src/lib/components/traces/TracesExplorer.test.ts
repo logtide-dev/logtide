@@ -300,12 +300,12 @@ afterEach(() => {
 
 /** What a click on a view under Traces in the sidebar does to the page. */
 function openView(tab: 'traces' | 'operations' | 'map' | 'analyze') {
-  setPageUrl(traceViewUrl(page.url, tab).search);
+  page.url = traceViewUrl(page.url, tab);
 }
 
 describe('TracesExplorer tabs and stats', () => {
-  it('?tab=operations shows the operations table', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations');
+  it('/operations shows the operations table', async () => {
+    setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     expect(await screen.findByRole('button', { name: 'slow' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Trace filters')).toBeNull();
@@ -387,7 +387,7 @@ describe('TracesExplorer requests', () => {
     vi.unstubAllGlobals();
   });
 
-  it('clicking the Error status facet refetches only the list and the facets', async () => {
+  it('clicking the Error status facet refetches only the list, the facets and the volume', async () => {
     render(TracesExplorer);
     await loaded();
     await waitFor(() => expect(api.getTraceFacets).toHaveBeenCalled());
@@ -399,7 +399,8 @@ describe('TracesExplorer requests', () => {
     await settle();
     expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ error: true }));
     expect(api.getTraceFacets).toHaveBeenCalledTimes(1);
-    expect(api.getTraceVolume).not.toHaveBeenCalled();
+    expect(api.getTraceVolume).toHaveBeenCalledTimes(1);
+    expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ error: true }));
     expect(api.getOperations).not.toHaveBeenCalled();
     expect(api.getStats).not.toHaveBeenCalled();
     expect(api.getLatencyHistogram).not.toHaveBeenCalled();
@@ -542,21 +543,21 @@ describe('TracesExplorer requests', () => {
     await waitFor(() => expect(lastGotoUrl().searchParams.get('page')).toBe('3'));
   });
 
-  it('?traceId=abc resolves the project and navigates to the trace detail', async () => {
-    setPageUrl('?traceId=abc');
+  it('?traceId=abc0abc0abc0abc0 resolves the project and navigates to the trace detail', async () => {
+    setPageUrl('?traceId=abc0abc0abc0abc0');
     api.getTrace.mockImplementation(async (_id: string, pid: string) => {
-      if (pid === 'p2') return trace('abc');
+      if (pid === 'p2') return trace('abc0abc0abc0abc0');
       throw new Error('404');
     });
     render(TracesExplorer);
-    await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard/traces/abc?project=p2', { replaceState: true }));
+    await waitFor(() => expect(goto).toHaveBeenCalledWith('/dashboard/traces/abc0abc0abc0abc0?project=p2', { replaceState: true }));
   });
 
-  it('?traceId=abc shows the not-found state when no project has the trace', async () => {
-    setPageUrl('?traceId=abc');
+  it('?traceId=abc0abc0abc0abc0 shows the not-found state when no project has the trace', async () => {
+    setPageUrl('?traceId=abc0abc0abc0abc0');
     api.getTrace.mockRejectedValue(new Error('404'));
     render(TracesExplorer);
-    expect(await screen.findByText('No trace with id abc in your projects')).toBeInTheDocument();
+    expect(await screen.findByText('No trace with id abc0abc0abc0abc0 in your projects')).toBeInTheDocument();
   });
 });
 
@@ -644,6 +645,21 @@ describe('TracesExplorer stale responses and area errors', () => {
     await loaded();
   });
 
+  it('the volume follows duration and attributes, and skips an attribute filter that does not parse', async () => {
+    setPageUrl('?project=p1&range=24h&minDuration=5&attr=duration%3A%3E500ms');
+    const first = render(TracesExplorer);
+    await waitFor(() =>
+      expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ minDurationMs: 5, attr: 'duration:>500ms' }))
+    );
+    first.unmount();
+    clearCalls();
+    setPageUrl('?project=p1&range=24h&attr=-spans%3A%3E3');
+    render(TracesExplorer);
+    expect(await screen.findByText(/cannot be negated/)).toBeInTheDocument();
+    await settle();
+    expect(api.getTraceVolume).not.toHaveBeenCalled();
+  });
+
   it('a volume failure leaves the list and Retry reloads the volume', async () => {
     api.getTraceVolume.mockRejectedValueOnce(new Error('volume down'));
     render(TracesExplorer);
@@ -656,7 +672,7 @@ describe('TracesExplorer stale responses and area errors', () => {
 
 describe('TracesExplorer operations tab', () => {
   it('clicking an operation sets the operation filter, tab and sort but not the service', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations');
+    setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     await fireEvent.click(await screen.findByRole('button', { name: 'slow' }));
     const url = lastGotoUrl();
@@ -1005,7 +1021,7 @@ describe('TracesExplorer shortcuts', () => {
   });
 
   it('r refreshes the Operations and Map tabs too', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations');
+    setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
     await settle();
@@ -1098,7 +1114,7 @@ describe('TracesExplorer counts and tabs', () => {
   });
 
   it('e and o do nothing on the Operations tab', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations&peek=t1');
+    setPageUrl('/operations?project=p1&range=24h&peek=t1');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
     vi.mocked(goto).mockClear();
@@ -1315,7 +1331,7 @@ describe('TracesExplorer stats line', () => {
   });
 
   it('on the Operations tab, where no facets are fetched, uses the stats endpoint for every number', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations');
+    setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     const line = await screen.findByTestId('traces-stats');
     await waitFor(() => expect(line).toHaveTextContent('20,767 spans'));
@@ -1333,7 +1349,7 @@ describe('TracesExplorer service map and operations click-through', () => {
   });
 
   it('View operations on the map opens the Operations tab scoped to that service, with no root service filter', async () => {
-    setPageUrl('?project=p1&range=24h&tab=map');
+    setPageUrl('/service-map?project=p1&range=24h');
     api.getServiceMap.mockResolvedValue({
       nodes: [{ id: '1', name: 'payments-worker', callCount: 10, errorRate: 0, avgLatencyMs: 12, p95LatencyMs: 30, totalCalls: 10 }],
       edges: [],
@@ -1342,7 +1358,10 @@ describe('TracesExplorer service map and operations click-through', () => {
     await fireEvent.click(await screen.findByRole('button', { name: /^payments-worker/ }));
     await fireEvent.click(await screen.findByRole('button', { name: 'View operations' }));
     const url = lastGotoUrl();
-    expect(url.searchParams.get('tab')).toBe('operations');
+    expect(url.pathname).toBe('/dashboard/traces/operations');
+    expect(url.searchParams.has('tab')).toBe(false);
+    // Another view is another page: Back returns to the map.
+    expect(vi.mocked(goto).mock.calls.at(-1)![1]).toMatchObject({ replaceState: false });
     expect(url.searchParams.get('opService')).toBe('payments-worker');
     expect(url.searchParams.has('service')).toBe(false);
     await waitFor(() =>
@@ -1364,7 +1383,7 @@ describe('TracesExplorer service map and operations click-through', () => {
   });
 
   it('opService never reaches the list, facets or volume', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker');
+    setPageUrl('/operations?project=p1&range=24h&opService=payments-worker');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
     openView('traces');
@@ -1376,7 +1395,7 @@ describe('TracesExplorer service map and operations click-through', () => {
   });
 
   it('clicking an operation clears opService and a leftover service filter, and sets no service', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker&service=checkout');
+    setPageUrl('/operations?project=p1&range=24h&opService=payments-worker&service=checkout');
     render(TracesExplorer);
     await fireEvent.click(await screen.findByRole('button', { name: 'slow' }));
     const url = lastGotoUrl();
@@ -1389,7 +1408,7 @@ describe('TracesExplorer service map and operations click-through', () => {
   });
 
   it('leaving the Operations tab drops opService', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker');
+    setPageUrl('/operations?project=p1&range=24h&opService=payments-worker');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
     openView('traces');
@@ -1397,7 +1416,7 @@ describe('TracesExplorer service map and operations click-through', () => {
   });
 
   it('shows which service the Operations tab is scoped to and offers all services', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations&opService=payments-worker');
+    setPageUrl('/operations?project=p1&range=24h&opService=payments-worker');
     render(TracesExplorer);
     await screen.findByRole('button', { name: 'slow' });
     expect(screen.getByTestId('operations-scope')).toHaveTextContent('payments-worker');
@@ -1503,8 +1522,8 @@ describe('TracesExplorer analyze tab', () => {
     list: api.searchSpans.mock.calls.length,
   });
 
-  it('reads tab=analyze and names the view in the title', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+  it('reads the view from the path and names the view in the title', async () => {
+    setPageUrl('/analyze?project=p1&range=24h&viz=table');
     render(TracesExplorer);
     expect(screen.getByRole('heading', { level: 1, name: 'Analyze' })).toBeInTheDocument();
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
@@ -1512,7 +1531,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('shows no facet rail, charts, saved views, stats line or trace hints there', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     expect(screen.queryByLabelText('Trace filters')).toBeNull();
@@ -1529,12 +1548,12 @@ describe('TracesExplorer analyze tab', () => {
     await loaded();
     openView('analyze');
     const url = page.url;
-    expect(url.searchParams.get('tab')).toBe('analyze');
+    expect(url.pathname).toBe('/dashboard/traces/analyze');
     expect(url.searchParams.has('page')).toBe(false);
   });
 
   it('peek and span render the sheet with the span selected and fetch no analysis', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a&span=a');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&spans=1&peek=trace-a&span=a');
     render(TracesExplorer);
     expect(await screen.findByTestId('trace-peek-sheet')).toBeInTheDocument();
     await waitFor(() => expect(api.searchSpans).toHaveBeenCalledTimes(1));
@@ -1544,7 +1563,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('a span row click writes peek and span and refetches nothing', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&spans=1');
     render(TracesExplorer);
     const rowEl = await waitFor(() => {
       const el = document.querySelector<HTMLElement>('[data-span-id="b"]');
@@ -1555,14 +1574,14 @@ describe('TracesExplorer analyze tab', () => {
     const url = lastGotoUrl();
     expect(url.searchParams.get('peek')).toBe('trace-b');
     expect(url.searchParams.get('span')).toBe('b');
-    expect(url.searchParams.get('tab')).toBe('analyze');
+    expect(url.pathname).toBe('/dashboard/traces/analyze');
     await screen.findByTestId('trace-peek-sheet');
     await settle();
     expect(spanCalls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 });
   });
 
   it('J and K step through the spans of the list without a request, and Esc removes peek and span', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&spans=1&peek=trace-a&span=a');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&spans=1&peek=trace-a&span=a');
     render(TracesExplorer);
     await screen.findByTestId('trace-peek-sheet');
     await waitFor(() => expect(api.searchSpans).toHaveBeenCalled());
@@ -1578,7 +1597,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('back on Traces keeps attr and the analyze keys, and removes nothing else', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&attr=http.route:%2Fx&service=api');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&gb=service&attr=http.route:%2Fx&service=api');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     openView('traces');
@@ -1590,7 +1609,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('switching to Traces and back asks for nothing that did not change', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
     openView('traces');
@@ -1602,7 +1621,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('keeps the trace list shortcuts inactive, with / on its own filter', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     await settle();
@@ -1620,7 +1639,7 @@ describe('TracesExplorer analyze tab', () => {
   });
 
   it('a saved view neither stores nor reports the analyze keys', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&measure=p95&kind=SERVER&spans=1&span=a');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&gb=service&measure=p95&kind=SERVER&spans=1&span=a');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     expect(screen.queryByRole('button', { name: 'Saved views' })).toBeNull();
@@ -1756,7 +1775,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
   });
 
   it('I3: loads no trace list, stats or operations while on Analyze', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
     await settle();
@@ -1792,7 +1811,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
     });
 
     it('carries range, durations, page 1 and spans open together, and asks for the heatmap once more', async () => {
-      setPageUrl('?project=p1&range=24h&tab=analyze&viz=heatmap&spans=1&page=3');
+      setPageUrl('/analyze?project=p1&range=24h&viz=heatmap&spans=1&page=3');
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       const impl = vi.mocked(goto).getMockImplementation()!;
@@ -1824,7 +1843,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
     });
 
     it('"Use the last N days" navigates once with the narrowed range and leaves nothing pending', async () => {
-      setPageUrl('?project=p1&range=30d&tab=analyze&viz=table&gb=attr:http.route');
+      setPageUrl('/analyze?project=p1&range=30d&viz=table&gb=attr:http.route');
       render(TracesExplorer);
       await fireEvent.click(await screen.findByRole('button', { name: /last 7 days/i }));
       await waitFor(() => expect(vi.mocked(goto)).toHaveBeenCalledTimes(1));
@@ -1833,7 +1852,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
       await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
       // A later filter change does not bring a stale range back.
       scopeStore.setRange({ kind: 'preset', preset: '1h' });
-      setPageUrl('?project=p1&range=1h&tab=analyze&viz=table&gb=attr:http.route');
+      setPageUrl('/analyze?project=p1&range=1h&viz=table&gb=attr:http.route');
       vi.mocked(goto).mockClear();
       const input = screen.getByLabelText('Attribute filter');
       await fireEvent.input(input, { target: { value: 'a:b' } });
@@ -1845,7 +1864,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
   });
 
   it('I10: Refresh and r recompute a relative range and reload the analysis', async () => {
-    setPageUrl('?project=p1&range=1h&tab=analyze&viz=table');
+    setPageUrl('/analyze?project=p1&range=1h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
     const first = api.aggregateSpans.mock.calls[0][0];
@@ -1866,7 +1885,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
       percentiles: 'exact',
       bucketSeconds: 3600,
     });
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=status');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&gb=status');
     render(TracesExplorer);
     await fireEvent.click(await screen.findByRole('button', { name: /View spans of UNSET/ }));
     await waitFor(() => expect(lastGotoUrl().searchParams.getAll('spanStatus')).toEqual(['UNSET']));
@@ -1885,7 +1904,7 @@ describe('TracesExplorer create alert (EP05)', () => {
   const dialog = () => screen.queryByTestId('span-dialog');
 
   it('opens the dialog with the Analyze view as the seed and toasts a link after saving', async () => {
-    setPageUrl('?project=p1&range=24h&tab=analyze&viz=table&gb=service&measure=p95&service=api&kind=SERVER');
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&gb=service&measure=p95&service=api&kind=SERVER');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     await screen.findByText('api');
@@ -1912,7 +1931,7 @@ describe('TracesExplorer create alert (EP05)', () => {
   });
 
   it('seeds from an operation row', async () => {
-    setPageUrl('?project=p1&range=24h&tab=operations');
+    setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     const button = await screen.findByRole('button', { name: 'Create alert for slow' });
     await fireEvent.click(button);
@@ -1927,7 +1946,7 @@ describe('TracesExplorer create alert (EP05)', () => {
   it('offers no alert while no project is selected', async () => {
     api.getServices.mockResolvedValue([]);
     scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
-    setPageUrl('?range=24h&tab=analyze&viz=table');
+    setPageUrl('/analyze?range=24h&viz=table');
     render(TracesExplorer);
     await screen.findByText('Select a project to analyze its spans');
     expect(screen.queryByRole('button', { name: 'Create alert' })).toBeNull();

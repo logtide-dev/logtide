@@ -6,7 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [1.9.2] - 2026-12-20
+
+### Added
+
+- **Ingestion page for instance admins**: `/dashboard/admin/ingestion` shows what the whole instance receives in the last hour, 24 hours, 7 or 30 days: logs, spans and metric datapoints with their rate and size, the change from the previous period, the volume over time, the top organizations and projects with the time of their last data, and the problems met (rejected or sampled out records, timestamps out of range, revoked keys) with the projects they come from.
+- **Numeric comparisons in searches**: `key:>N`, `key:>=N`, `key:<N` and `key:<=N` compare numbers in logs, traces, Analyze, alerts, saved views and MCP, for example `http.response.status_code:>=500`; two on one key make a range (`status:>=500 status:<600`). Numbers stored as text count, anything else never matches. On the trace list `duration:>500ms` compares the duration of the trace and `spans:>3` its number of spans; in Analyze and span alerts `duration` is that of the span. Units (ns, us, ms, s, m, h) work on `duration` only. The metadata filters of alert rules have the four comparisons too. Until now `spans:>3` looked for the text ">3"; write `key:">3"` for that.
+
+### Changed
+
+- **Short time ranges of spans on ClickHouse no longer read the whole day**: the spans table is now sorted by project, hour and trace instead of project and trace. In a test with 20 million spans, reading one hour read 74,000 rows instead of 1.5 million. Existing tables are moved once, in the background after the upgrade, while reads, writes and deletes go on; in our test 31 million spans over 91 days took about 4 minutes. The move needs free disk space of about twice the spans table. If the disk fills up, or the move makes no progress for 6 hours, the copy is removed and the move is tried again a day later, with a warning in the logs. At the switch the newest spans can be missing from reads for a second or two, and deletes and retention on spans are refused for a few seconds and run again at their next pass. An interrupted move continues by itself, also after a crash of ClickHouse. Tables changed by hand, or written under another server time zone, are not moved, and the logs say why. `CLICKHOUSE_DAILY_PARTITIONS=false` keeps the current layout and finishes or removes a move that had started. Do not roll back to 1.9.1 while `spans_move_*` tables exist: span inserts would eventually be refused with "Too many parts". If it happened, start 1.9.2 once and it finishes the move; if that is not possible, run `ALTER TABLE spans RESET SETTING max_bytes_to_merge_at_max_space_in_pool, max_bytes_to_merge_at_min_space_in_pool` and keep the `spans_move_*` tables, which hold the newest spans.
+- **Admin overview counts spans and metrics too**: the Ingestion card and the top organizations and projects looked at logs only. They now show the data received in the last 24 hours across logs, spans and metrics.
+- **The volume chart of the trace list follows every filter**: status, duration and attributes too, so its bars count the traces of the list below. The latency chart still shows every duration of the service and range.
+- **Operations, Service map and Analyze are pages of their own**: they live at `/dashboard/traces/operations`, `/dashboard/traces/service-map` and `/dashboard/traces/analyze` instead of `/dashboard/traces?tab=...`. Going from one to another keeps the filters and the range, the browser's Back returns to the previous view, "Back to traces" returns to the view you came from, and old links (bookmarks, sent alerts) go to the new page.
+
+### Fixed
+
+- **Platform activity in the admin overview missing spans and metrics** (ClickHouse and MongoDB): spans were read from one project only and metrics were always zero.
+- **Refresh icons turning off centre**: on the buttons with a label (admin pages, Errors, Security) the icon swung around a point beside it while loading. It now turns on its own centre everywhere.
+- **A trace sent to several projects showed only one part**: the trace page now reads the spans, summary and logs of the trace from every project of the organization you can see. Each project's part of the waterfall is labeled with its project, and spans whose parent is in a sibling project no longer show "parent missing". API keys still read only their own project.
+- **Request and response bodies that were not valid JSON were fully redacted**: a body cut at a size limit, or plain text, now keeps its text. Sensitive field names found in it (`"password": ...`, `token=...`) and the organization's content rules are masked. The body is redacted whole only if masking fails.
+- **Spans and Span errors were always zero in Activity overview on ClickHouse and MongoDB**: they are now counted per bucket on every storage engine.
+- **Spans shorter than a millisecond read as 0 ms**: OTLP spans now keep their duration in microseconds (migration 102 on TimescaleDB, a new column added at startup on ClickHouse, a field on MongoDB), and the trace view shows durations like `0.41ms`. Spans stored before keep their whole milliseconds.
+- **The same span could appear several times in a trace**: a span id stored more than once (a retried export, a crawler that reuses ids) now shows once, the copy stored last, on every storage engine.
+- **A client clock that is off stretched the trace**: the trace view corrects clock skew between services at display time. Spans are moved into their parent, the duration comes from the adjusted times, and the raw times stay in the span details.
+- **AI conversation messages showed raw markdown**: user and assistant messages render as sanitized markdown.
+- **`/dashboard/traces/<not an id>` showed the generic error page**: it now shows "Trace not found".
+- **A trace link with `?project=` from another organization kept the previous organization in the header**: the page switches to the project's organization first.
+- **The same error from one service split into several error groups** across builds or browser vs server: source-mapped file and function are used for the fingerprint, and for plain JavaScript frames the origin, query string and bundle content hashes are ignored. New events of groups created before this change still go to the existing group.
+- **The standard `POST /api/v1/ingest` body dropped the top-level `hostname`** that the SDKs send: it was stripped by validation, so only `metadata.hostname` reached storage. It is now stored as `metadata.hostname` (max 255 characters), and an explicit `metadata.hostname` still wins.
+- **An error page stayed on screen after leaving the page that failed**: once a page showed "This page failed to load", every page opened after it showed the same error until Retry or a reload. Opening another page now clears it.
+- **Deletes on compressed data could still leave rows behind on a tuned server** (TimescaleDB before 2.29.2): with `enable_seqscan` and `enable_indexscan` off in PostgreSQL, retention and purges sometimes missed the compressed rows. These statements now turn on the scans they need.
+- **Log count and volume chart too low for a moment** (TimescaleDB): a read during the refresh that runs every minute could miss the logs being refreshed, for example 32 instead of 348. They are now always counted.
+- **LogTide did not start on ClickHouse 25.8**: the startup check did not recognise the new wording of a missing table. The bundled version stays 24.1; on 25.8 some trace and span reads do not use their fast path yet.
+
+### Security
+
+- **Dependency updates**: protobufjs 7.6.6 (malformed protobuf input, used when decoding OTLP), Vite 6.4.6 (its development server, not used by the production images) and semver 7.8.6.
 
 
 ## [1.9.1] - 2026-12-18

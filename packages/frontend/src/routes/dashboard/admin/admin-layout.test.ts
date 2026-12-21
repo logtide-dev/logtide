@@ -81,13 +81,14 @@ describe('admin layout guard', () => {
     expect(screen.queryByTestId('child')).toBeNull();
   });
 
-  it('admin sees eight labelled links with the exact labels', async () => {
+  it('admin sees nine labelled links with the exact labels', async () => {
     setAuth('t', true);
     render(Layout, { children: child });
     await waitFor(() => expect(screen.getByTestId('child')).toBeTruthy());
     const expected: Record<string, string> = {
       'Instance overview': '/dashboard/admin',
       'System health': '/dashboard/admin/system-health',
+      Ingestion: '/dashboard/admin/ingestion',
       'Instance usage': '/dashboard/admin/usage',
       'Instance settings': '/dashboard/admin/settings',
       'All organizations': '/dashboard/admin/organizations',

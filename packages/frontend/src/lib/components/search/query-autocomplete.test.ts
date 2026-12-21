@@ -183,3 +183,11 @@ describe('applySuggestion', () => {
     expect(parsed.ok && parsed.query.fields).toEqual([{ field: { builtin: 'service' }, op: 'equals', value: 'my service' }]);
   });
 });
+
+describe('comparison operands', () => {
+  it('suggests no values after an operator', () => {
+    const ctx = getCompletionContext('status:>=5', 10);
+    expect(ctx).toMatchObject({ kind: 'value', key: 'status', prefix: '>=5' });
+    expect(suggest(ctx, { fields: [], valuesFor: () => ['>=500', '503'] })).toEqual([]);
+  });
+});

@@ -44,3 +44,22 @@ describe('validateAttr', () => {
     expect(removeAttrChip('a:1', r.chips[0])).toBe('');
   });
 });
+
+describe('validateAttr comparisons', () => {
+  it('makes one chip per comparison, with units on duration only', () => {
+    const r = validateAttr('duration:>500ms spans:>=3 http.status:<600');
+    expect(r.ok).toBe(true);
+    expect(r.chips.map((c) => c.text)).toEqual(['duration:>500ms', 'spans:>=3', 'http.status:<600']);
+    expect(validateAttr('http.status:>5ms')).toMatchObject({ ok: false, position: 14 });
+  });
+
+  it('refuses spans on span surfaces with its position', () => {
+    expect(validateAttr('a:b spans:>3', 'span')).toMatchObject({ ok: false, position: 4 });
+    expect(validateAttr('spans:x duration:>5s', 'span').ok).toBe(true);
+    expect(validateAttr('spans:>3', 'trace').ok).toBe(true);
+  });
+
+  it('keeps negated comparisons an error with the opposite operator', () => {
+    expect(validateAttr('-duration:>5')).toMatchObject({ ok: false, error: expect.stringContaining('duration:<=5') });
+  });
+});
