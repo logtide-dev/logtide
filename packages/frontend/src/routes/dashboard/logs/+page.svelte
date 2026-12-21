@@ -1,5 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import KeyLegend from "$lib/components/app/KeyLegend.svelte";
   // Logs explorer (spec 5.4). The page owns the explorer state: the committed
   // query, the scope (shared scope store), a run window frozen at query time,
@@ -707,10 +708,12 @@
     else void startRun();
   }
 
-  function refresh() {
-    if (live) tail?.retry();
-    else void startRun();
-  }
+  // The control is disabled while the live tail runs, so a reload here is always a new search.
+  const autoRefresh = createAutoRefresh({
+    key: 'logs',
+    onRefresh: () => startRun(),
+    disabled: () => live,
+  });
 
   async function retry() {
     if (projectsFailed && orgId) {
@@ -1187,14 +1190,6 @@
         action: () => document.getElementById("search")?.focus(),
       },
       {
-        id: "search:refresh",
-        combo: "r",
-        label: "Refresh results",
-        scope: "search",
-        category: "actions",
-        action: () => refresh(),
-      },
-      {
         id: "search:next-log",
         combo: "j",
         label: "Next log",
@@ -1270,6 +1265,12 @@
   <PageHeader title="Logs" description="Search, filter and tail logs across your projects">
     {#snippet actions()}
       <ScopeBar mode="multi" projects={scopeProjects} timeDisabled={live} canonicalUrl={false} hideZoneOnMobile />
+      <RefreshControl
+        refresh={autoRefresh}
+        busy={loading || histogramLoading || facetsLoading}
+        disabled={live}
+        disabledReason="Refresh is paused while the live tail runs"
+      />
     {/snippet}
   </PageHeader>
 
@@ -1465,17 +1466,6 @@
             <span class="text-muted-foreground">Newest first, up to {liveLimit.toLocaleString("en-US")} kept</span>
           {:else if run && run.preset && hasRun}
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
-            <Button
-              variant="ghost"
-              size="sm"
-              class="h-7 px-1.5"
-              data-key="R"
-              aria-label="Refresh results"
-              title="Refresh results (R)"
-              onclick={refresh}
-            >
-              <RefreshIcon class="size-3.5" busy={loading || histogramLoading || facetsLoading} />
-            </Button>
           {/if}
         </div>
         <div class="flex flex-wrap items-center gap-2">

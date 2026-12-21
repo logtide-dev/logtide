@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   listCapabilities: vi.fn(),
@@ -44,6 +44,7 @@ function ev(id: string, extra: Record<string, unknown> = {}) {
 const WINDOW = { from: '2026-01-01T10:00:00.000Z', to: '2026-01-01T10:05:00.000Z' };
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   capabilitiesStore.reset();
   h.listCapabilities.mockResolvedValue({});
@@ -57,6 +58,15 @@ beforeEach(() => {
 });
 
 describe('session detail page', () => {
+  it('the refresh button loads the events again, interval off', async () => {
+    render(SessionPage);
+    await screen.findByRole('link', { name: /Trace trace-ab/ });
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.getSessionEvents).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('link', { name: /Trace trace-ab/ })).toBeInTheDocument();
+  });
+
   it('renders trace id as link with project param', async () => {
     render(SessionPage);
     const link = await screen.findByRole('link', { name: /Trace trace-ab/ });

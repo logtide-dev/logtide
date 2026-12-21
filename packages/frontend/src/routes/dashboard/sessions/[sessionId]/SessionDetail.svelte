@@ -6,6 +6,8 @@
   import { formatDuration } from '$lib/utils/format-duration';
 
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
@@ -38,12 +40,15 @@
   let notFound = $state(false);
   let request = 0;
 
-  async function loadEvents() {
+  // A tick (quiet) keeps the timeline on screen and keeps it when the answer fails.
+  async function loadEvents(quiet = false) {
     if (!projectId || !sessionId) return;
     const token = ++request;
-    loading = true;
-    error = null;
-    notFound = false;
+    if (!quiet) {
+      loading = true;
+      error = null;
+      notFound = false;
+    }
     try {
       const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT });
       if (token !== request) return;
@@ -52,7 +57,7 @@
       truncated = Boolean(result.truncated);
       notFound = events.length === 0;
     } catch (e) {
-      if (token !== request) return;
+      if (token !== request || quiet) return;
       events = [];
       windowRange = null;
       truncated = false;
@@ -73,6 +78,12 @@
       return;
     }
     void loadEvents();
+  });
+
+  const autoRefresh = createAutoRefresh({
+    key: 'session-detail',
+    onRefresh: (reason) => loadEvents(reason === 'auto'),
+    disabled: () => !projectId || !sessionId,
   });
 
   const stats = $derived.by(() => {
@@ -133,6 +144,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Session" description={shortId(sessionId)} {breadcrumbs}>
     {#snippet actions()}
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!projectId || !sessionId} />
       {#if logsHref && stats}
         <Button variant="outline" size="sm" href={logsHref}>View logs</Button>
       {/if}

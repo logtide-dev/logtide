@@ -51,6 +51,7 @@ function session(id: string, extra: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   capabilitiesStore.reset();
   h.listCapabilities.mockResolvedValue({});
@@ -83,6 +84,22 @@ describe('sessions page', () => {
     const second = h.listSessions.mock.calls[1][0];
     expect(Date.parse(second.to) - Date.parse(second.from)).toBe(3600_000);
     expect(second.projectId).toEqual(['p1']);
+  });
+
+  it('the refresh button loads the newest sessions again with a window that ends now, interval off', async () => {
+    render(SessionsPage);
+    await screen.findByText('sess-1');
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.listSessions).toHaveBeenCalledTimes(2));
+    expect(h.listSessions.mock.calls[1][0].cursor).toBeUndefined();
+  });
+
+  it('uses the interval the user chose before', async () => {
+    localStorage.setItem('logtide:auto-refresh:sessions', '10000');
+    render(SessionsPage);
+    await screen.findByText('sess-1');
+    expect(screen.getByTestId('refresh-interval')).toHaveTextContent('10s');
   });
 
   it('hides browser column when no row has it, shows it when one does', async () => {

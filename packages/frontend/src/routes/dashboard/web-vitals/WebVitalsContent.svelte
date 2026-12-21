@@ -1,6 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
@@ -58,7 +58,6 @@
   let summary = $state<WebVitalsSummary | null>(null);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
-  let refreshTick = $state(0);
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
@@ -72,12 +71,15 @@
 
   let truncatedHint = $derived(`most recent ${perProject.toLocaleString('en-US')}${projectCount > 1 ? ' per project' : ''}`);
 
-  async function load() {
+  // A tick (quiet) shows no loading state and keeps the numbers when the answer fails.
+  async function load(quiet = false) {
     const ids = scopeIds;
     if (ids.length === 0 || !bounds) return;
     const token = ++request;
-    loading = true;
-    loadError = null;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+    }
     try {
       const result = await webVitalsAPI.getSummary({
         projectId: ids.length === 1 ? ids[0] : ids,
@@ -87,7 +89,7 @@
       if (token !== request) return;
       summary = result;
     } catch (e) {
-      if (token !== request) return;
+      if (token !== request || quiet) return;
       summary = null;
       loadError = e instanceof Error ? e.message : 'Could not load web vitals';
     } finally {
@@ -95,12 +97,22 @@
     }
   }
 
-  // Reload on a project change, a range change or Refresh. Preset ranges resolve
+  // Reload on a project or range change. Preset ranges resolve
   // against "now", so bounds are recomputed only for a real change.
+  const autoRefresh = createAutoRefresh({
+    key: 'web-vitals',
+    onRefresh: async (reason) => {
+      if (scopeIds.length === 0) return;
+      bounds = resolveRange($scopeStore.range);
+      await load(reason === 'auto');
+    },
+    disabled: () => scopeIds.length === 0,
+  });
+
   let lastKey = '';
   $effect(() => {
     const scope = $scopeStore;
-    const key = JSON.stringify([scopeIds, scope.range, refreshTick]);
+    const key = JSON.stringify([scopeIds, scope.range]);
     if (key === lastKey) return;
     lastKey = key;
     if (scopeIds.length === 0) {
@@ -121,17 +133,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Web vitals" description="Core Web Vitals reported by the browser SDK">
     {#snippet actions()}
-      <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        type="button"
-        variant="outline"
-        size="sm"
-        class="gap-2"
-        disabled={!projectId || loading}
-        onclick={() => (refreshTick += 1)}
-      >
-        <RefreshIcon class="h-4 w-4" busy={loading} />
-        Refresh
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!projectId} />
     {/snippet}
   </PageHeader>
 

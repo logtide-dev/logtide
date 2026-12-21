@@ -356,7 +356,7 @@ describe('logs page: scope, url, window, states, shortcuts', () => {
     expect(await screen.findByText('Results as of 10:42:13')).toBeInTheDocument();
     expect(screen.getAllByText('3 logs').length).toBeGreaterThan(0);
     vi.setSystemTime(new Date(NOW.getTime() + 60_000));
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh results' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(2));
     expect(logsCall()).toMatchObject({ from: '2026-10-21T09:43:13.000Z', to: '2026-10-21T10:43:13.000Z' });
     expect(await screen.findByText('Results as of 10:43:13')).toBeInTheDocument();
@@ -834,6 +834,16 @@ describe('logs page: live tail', () => {
     expect(screen.queryByRole('region', { name: 'Log volume' })).toBeNull();
     await openMoreActions();
     expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled();
+  });
+
+  it('turns the refresh control off while live', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(3)));
+    await renderPage('/dashboard/logs?project=p1');
+    await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    await turnLiveOn();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Auto-refresh options' })).toBeDisabled();
   });
 
   it('streams matching logs to the top of the table', async () => {

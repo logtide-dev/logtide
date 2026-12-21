@@ -100,7 +100,6 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   const data = createAnalyzeData();
   const onApplyRange = vi.fn();
   const onUsePreset = vi.fn();
-  const onRefresh = vi.fn();
   let projectId: string | string[] = 'p1';
   let paused = false;
   let refreshKey = 0;
@@ -117,7 +116,6 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     data,
     onApplyRange,
     onUsePreset,
-    onRefresh,
     onPeek,
     ...over,
   });
@@ -131,7 +129,6 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
     list,
     onApplyRange,
     onUsePreset,
-    onRefresh,
     onPeek,
     data,
     setProject: async (id: string | string[]) => {
@@ -485,13 +482,12 @@ describe('AnalyzeTab final fix wave', () => {
     expect(calls().aggregate).toBe(2);
   });
 
-  it('I10: a refresh asks again for an unchanged range, and the Refresh button calls the page', async () => {
+  it('I10: a refresh asks again for an unchanged range, and the tab has no refresh button of its own', async () => {
     const m = mount('&viz=table&spans=1&gb=service');
     await waitFor(() => expect(calls()).toEqual({ aggregate: 1, heatmap: 0, list: 1 }));
     await m.refresh();
     await waitFor(() => expect(calls()).toEqual({ aggregate: 2, heatmap: 0, list: 2 }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-    expect(m.onRefresh).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
   });
 
   it('M8: shows nothing of the old project after a switch, and nothing to click', async () => {

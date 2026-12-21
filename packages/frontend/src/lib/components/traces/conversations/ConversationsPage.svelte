@@ -9,6 +9,8 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import ConversationList from './ConversationList.svelte';
   import ConversationDetail from './ConversationDetail.svelte';
   import { conversationsListUrl } from './conversation-links';
@@ -60,7 +62,15 @@
     const { from, to } = resolveRange(untrack(() => $scopeStore.range));
     return { from: from.toISOString(), to: to.toISOString() };
   });
-  const refresh = () => (refreshTick += 1);
+  // The list and the conversation load again when the range is resolved again.
+  let childLoading = $state(false);
+  const autoRefresh = createAutoRefresh({
+    key: 'conversations',
+    onRefresh: () => {
+      refreshTick += 1;
+    },
+  });
+  const ready = $derived(projectsLoaded && projectIds.length > 0 && !projectsError);
 </script>
 
 <svelte:head>
@@ -79,6 +89,7 @@
   >
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} />
+      <RefreshControl refresh={autoRefresh} busy={childLoading} disabled={!ready} />
     {/snippet}
   </PageHeader>
 
@@ -89,10 +100,10 @@
   {:else if projectsLoaded && projectIds.length > 0}
     {#if conversationId}
       {#key `${idsKey} ${conversationId}`}
-        <ConversationDetail {projectIds} {projects} {conversationId} {range} onRefresh={refresh} />
+        <ConversationDetail {projectIds} {projects} {conversationId} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
       {/key}
     {:else}
-      <ConversationList {projectIds} {projects} {range} onRefresh={refresh} />
+      <ConversationList {projectIds} {projects} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
     {/if}
   {/if}
 </div>

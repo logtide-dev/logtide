@@ -1,5 +1,4 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack } from 'svelte';
   import X from '@lucide/svelte/icons/x';
   import BellPlus from '@lucide/svelte/icons/bell-plus';
@@ -61,7 +60,6 @@
     paused?: boolean;
     /** Bumped by the page on a refresh; the signatures carry it, so an unchanged range is asked for again. */
     refreshKey?: number;
-    onRefresh: () => void;
     onPeek: (traceId: string, spanId: string) => void;
     /** Opens the span alert dialog with this view; without it the page offers no alerts. */
     onCreateAlert?: (seed: CreateAlertSeed) => void;
@@ -70,7 +68,7 @@
   }
 
   let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange,
-    onUsePreset, paused = false, refreshKey = 0, onRefresh, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
+    onUsePreset, paused = false, refreshKey = 0, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -234,9 +232,6 @@
       <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
         <div class="flex min-h-8 items-center gap-x-3 text-sm">
           {#if headCount}<span class="font-medium tabular-nums">{headCount}</span>{/if}
-          <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh" title="Refresh (R)" onclick={onRefresh}>
-            <RefreshIcon class="size-3.5" busy={aggregateSlot.loading || data.heatmap.loading || data.list.loading} />
-          </Button>
         </div>
         <div class="flex flex-wrap items-center gap-2 max-md:w-full" data-testid="analyze-controls">
           <GroupByPicker value={filters.groupBy} {loadKeys} onChange={analyze.setGroupBy} />
