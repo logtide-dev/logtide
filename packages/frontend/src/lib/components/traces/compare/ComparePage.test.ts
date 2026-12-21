@@ -37,6 +37,7 @@ function at(search: string) {
 const rowEls = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>('[data-compare-row]')];
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   serviceColors.reset();
   api.getServices.mockResolvedValue([]);
@@ -77,6 +78,24 @@ describe('ComparePage', () => {
     serve({ ta: { spans: smallTrace('a') }, tb: { spans: smallTrace('b') } });
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(screen.getByTestId('compare-tree')).toBeTruthy());
+  });
+
+  it('the refresh button loads both traces again, and the interval starts off', async () => {
+    const { container } = render(ComparePage);
+    await waitFor(() => expect(rowEls(container).length).toBeGreaterThan(0));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    api.getTrace.mockClear();
+    api.getTraceSpans.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledTimes(2));
+    expect(api.getTraceSpans).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(rowEls(container).length).toBeGreaterThan(0));
+  });
+
+  it('has no refresh to press without a project', () => {
+    at('?a=ta&b=tb');
+    render(ComparePage);
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
   });
 
   it('says trace B was not found and shows no tree', async () => {

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import Search from '@lucide/svelte/icons/search';
@@ -20,10 +19,13 @@
     projectIds: string[];
     projects?: { id: string; name: string }[];
     range: { from: string; to: string };
+    /** For the Retry button of the error state; the page's refresh control does the rest. */
     onRefresh: () => void;
+    /** True while the list loads, so the page's refresh control can spin. */
+    loading?: boolean;
   }
 
-  let { projectIds, projects = [], range, onRefresh }: Props = $props();
+  let { projectIds, projects = [], range, onRefresh, loading = $bindable(true) }: Props = $props();
 
   const PAGE_SIZE = 50;
 
@@ -34,7 +36,6 @@
 
   let rows = $state.raw<ConversationRow[]>([]);
   let total = $state(0);
-  let loading = $state(true);
   let error = $state<string | null>(null);
   const guard = createLatest();
 
@@ -177,16 +178,6 @@
   <section aria-label="Results" class="rounded-lg border bg-card text-card-foreground">
     <div class="flex min-h-12 items-center gap-3 border-b px-3 py-2 text-sm">
       <span class="font-medium tabular-nums">{fmt(total)} {total === 1 ? 'conversation' : 'conversations'}</span>
-      <Button
-        {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        variant="ghost"
-        size="sm"
-        class="h-7 px-1.5"
-        aria-label="Refresh results"
-        onclick={onRefresh}
-      >
-        <RefreshIcon class="size-3.5" busy={loading} />
-      </Button>
     </div>
     <div class="p-3">
       <DataTable

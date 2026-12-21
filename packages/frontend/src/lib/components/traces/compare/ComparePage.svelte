@@ -11,6 +11,8 @@
   import { traceListHref } from '$lib/utils/trace-filters';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import Checkbox from '$lib/components/ui/checkbox/checkbox.svelte';
   import Label from '$lib/components/ui/label/label.svelte';
@@ -64,18 +66,22 @@
     return { trace, spans, total: spanData?.total ?? spans.length };
   }
 
-  async function load(a: string, b: string, projectId: string) {
+  // A tick (quiet) keeps what is on screen until the answer is there, and keeps it when the answer fails.
+  async function load(a: string, b: string, projectId: string, quiet = false) {
     const current = guard.begin();
-    loading = true;
-    loadError = null;
-    missing = { a: false, b: false };
-    sideA = null;
-    sideB = null;
+    if (!quiet) {
+      loading = true;
+      loadError = null;
+      missing = { a: false, b: false };
+      sideA = null;
+      sideB = null;
+    }
     const first = loadSide(a, projectId);
     // The same trace twice is loaded once.
     const second = a === b ? first : loadSide(b, projectId);
     const [ra, rb] = await Promise.allSettled([first, second]);
     if (!current()) return;
+    if (quiet && (ra.status === 'rejected' || rb.status === 'rejected')) return;
     const notFound = (r: PromiseSettledResult<Loaded>) =>
       r.status === 'rejected' && (r.reason as { status?: number } | null)?.status === 404;
     missing = { a: notFound(ra), b: notFound(rb) };
@@ -88,6 +94,12 @@
     }
     loading = false;
   }
+
+  const autoRefresh = createAutoRefresh({
+    key: 'trace-compare',
+    onRefresh: (reason) => load(params.a, params.b, params.project, reason === 'auto'),
+    disabled: () => !ready,
+  });
 
   const comparison = $derived(sideA && sideB ? compareTraces(sideA.spans, sideB.spans) : null);
   // The colours of the traces list: the project's service order first, then services only these traces have.
@@ -145,6 +157,7 @@
 <div class="container mx-auto {$containerPadding} {$maxWidthClass}">
   <PageHeader title="Compare traces" description="Two traces side by side, span by span">
     {#snippet actions()}
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!ready} />
       <Button variant="outline" size="sm" class="gap-2 max-md:h-11" href={listHref} aria-label="Back" onclick={onBack}>
         <ArrowLeft class="size-4" aria-hidden="true" />
         Back

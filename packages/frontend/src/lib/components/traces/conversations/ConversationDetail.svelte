@@ -1,9 +1,8 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
   import { tracesAPI, type ConversationTurn, type ConversationTurnsResponse } from '$lib/api/traces';
   import { createLatest } from '$lib/utils/latest';
-  import { PAGE_KEYS, keyboardList, shortcutKey } from '$lib/utils/page-shortcuts';
+  import { keyboardList } from '$lib/utils/page-shortcuts';
   import CopyButton from '$lib/components/app/CopyButton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -19,16 +18,18 @@
     projects?: { id: string; name: string }[];
     conversationId: string;
     range: { from: string; to: string };
+    /** For the Retry button of the error state; the page's refresh control does the rest. */
     onRefresh: () => void;
+    /** True while the conversation loads, so the page's refresh control can spin. */
+    loading?: boolean;
   }
 
-  let { projectIds, projects = [], conversationId, range, onRefresh }: Props = $props();
+  let { projectIds, projects = [], conversationId, range, onRefresh, loading = $bindable(true) }: Props = $props();
 
   const PAGE_SIZE = 20;
 
   let data = $state.raw<ConversationTurnsResponse | null>(null);
   let turns = $state.raw<ConversationTurn[]>([]);
-  let loading = $state(true);
   let loadingMore = $state(false);
   let error = $state<string | null>(null);
   let moreError = $state<string | null>(null);
@@ -128,16 +129,6 @@
     <div class="mb-3 flex flex-wrap items-center gap-2">
       <span class="min-w-0 break-all font-mono text-sm font-medium">{conversationId}</span>
       <CopyButton value={conversationId} ariaLabel="Copy conversation id" tooltip="Copy conversation id" />
-      <Button
-        {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        variant="ghost"
-        size="sm"
-        class="h-7 px-1.5"
-        aria-label="Refresh"
-        onclick={onRefresh}
-      >
-        <RefreshIcon class="size-3.5" busy={loading} />
-      </Button>
       <span class="ml-auto text-xs text-muted-foreground"><Timestamp value={s.firstAt} precision="second" /> to <Timestamp value={s.lastAt} precision="second" /></span>
     </div>
     <dl class="flex flex-wrap gap-x-10 gap-y-3">
