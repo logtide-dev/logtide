@@ -1980,12 +1980,142 @@ describe('TracesExplorer create alert (EP05)', () => {
     });
   });
 
-  it('offers no alert while no project is selected', async () => {
+  it('offers no alert while several projects are in scope (an alert watches one)', async () => {
     api.getServices.mockResolvedValue([]);
     scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
     setPageUrl('/analyze?range=24h&viz=table');
     render(TracesExplorer);
-    await screen.findByText('Select a project to analyze its spans');
-    expect(screen.queryByRole('button', { name: 'Create alert' })).toBeNull();
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
+    expect(await screen.findByRole('button', { name: 'Create alert' })).toBeDisabled();
+  });
+});
+
+describe('TracesExplorer over several projects', () => {
+  const both = ['p1', 'p2'];
+  const inProject = (id: string, project: string) => ({ ...trace(id), project_id: project });
+  const allProjects = (search = '') => {
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+    setPageUrl(`?range=24h${search}`);
+  };
+
+  it('an empty selection reads every project of the organization on the list, facets, volume, histogram and stats', async () => {
+    allProjects();
+    render(TracesExplorer);
+    await loaded();
+    expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ projectId: both }));
+    await waitFor(() => expect(api.getTraceFacets).toHaveBeenCalledWith(expect.objectContaining({ projectId: both })));
+    expect(api.getTraceVolume).toHaveBeenCalledWith(expect.objectContaining({ projectId: both }));
+    expect(api.getLatencyHistogram).toHaveBeenCalledWith(expect.objectContaining({ projectId: both }));
+    expect(api.getStats).toHaveBeenCalledWith(both, expect.any(String), expect.any(String), expect.anything());
+  });
+
+  it('a selection of two projects reads those two', async () => {
+    scopeStore.set({ projectIds: ['p2'], range: { kind: 'preset', preset: '24h' } });
+    setPageUrl('?project=p1,p2&range=24h');
+    render(TracesExplorer);
+    await loaded();
+    expect(api.getTraces).toHaveBeenCalledWith(expect.objectContaining({ projectId: both }));
+  });
+
+  it('loads the service colours of every project in scope', async () => {
+    allProjects();
+    render(TracesExplorer);
+    await waitFor(() => expect(api.getServices).toHaveBeenCalledWith('p1'));
+    expect(api.getServices).toHaveBeenCalledWith('p2');
+  });
+
+  it('Operations, Service map and Analyze ask with the list', async () => {
+    allProjects('&tab=operations');
+    const ops = render(TracesExplorer);
+    await waitFor(() => expect(api.getOperations).toHaveBeenCalledWith(expect.objectContaining({ projectId: both })));
+    ops.unmount();
+    allProjects('&tab=map');
+    const map = render(TracesExplorer);
+    await waitFor(() => expect(api.getServiceMap).toHaveBeenCalledWith(both, expect.any(String), expect.any(String)));
+    map.unmount();
+    allProjects('&tab=analyze&viz=table');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledWith(expect.objectContaining({ projectId: both })));
+  });
+
+  it('each row opens under its own project', async () => {
+    api.getTraces.mockResolvedValue({ traces: [inProject('t1', 'p1'), inProject('t2', 'p2')], total: 2 });
+    allProjects();
+    render(TracesExplorer);
+    await loaded('t2');
+    const href = (id: string) => row(id)!.querySelector('a[data-trace-link]')!.getAttribute('href');
+    expect(href('t1')).toBe('/dashboard/traces/t1?project=p1');
+    expect(href('t2')).toBe('/dashboard/traces/t2?project=p2');
+    // The O shortcut opens the focused row under its project too.
+    await fireEvent.click(row('t2')!.querySelector('a[data-trace-link]')!);
+    vi.mocked(goto).mockClear();
+    action('traces:open');
+    await waitFor(() => expect(lastGotoUrl().pathname).toBe('/dashboard/traces/t2'));
+    expect(lastGotoUrl().searchParams.get('project')).toBe('p2');
+  });
+
+  it('the peek of a trace loads it under the trace project', async () => {
+    api.getTraces.mockResolvedValue({ traces: [inProject('t1', 'p1'), inProject('t2', 'p2')], total: 2 });
+    allProjects();
+    render(TracesExplorer);
+    await loaded('t2');
+    api.getTrace.mockClear();
+    await fireEvent.click(row('t2')!.querySelector('a[data-trace-link]')!);
+    await waitFor(() => expect(api.getTrace).toHaveBeenCalledWith('t2', 'p2'));
+  });
+
+  it('compares two traces of one project and refuses two of different projects', async () => {
+    api.getTraces.mockResolvedValue({
+      traces: [inProject('t1', 'p1'), inProject('t2', 'p2'), inProject('t3', 'p2')],
+      total: 3,
+    });
+    allProjects();
+    render(TracesExplorer);
+    await loaded('t3');
+    const box = (id: string) => row(id)!.querySelector<HTMLElement>('[data-select-box]')!;
+    const compare = () => screen.getByRole('button', { name: 'Compare' });
+    await fireEvent.click(box('t1'));
+    await fireEvent.click(box('t2'));
+    expect(compare()).toBeDisabled();
+    expect(compare()).toHaveAttribute('title', 'Select two traces of the same project');
+    await fireEvent.click(box('t1'));
+    await fireEvent.click(box('t3'));
+    expect(compare()).toBeEnabled();
+    await fireEvent.click(compare());
+    await waitFor(() => expect(lastGotoUrl().pathname).toBe('/dashboard/traces/compare'));
+    expect(lastGotoUrl().searchParams.get('project')).toBe('p2');
+  });
+
+  it('the live tail streams the list of projects', async () => {
+    const es = { close: vi.fn(), onmessage: null, onerror: null };
+    api.createTracesEventSource.mockResolvedValue(es);
+    allProjects();
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(screen.getByRole('switch', { name: /Live tail/ }));
+    await waitFor(() => expect(api.createTracesEventSource).toHaveBeenCalledWith(expect.objectContaining({ projectId: both })));
+  });
+
+  it('a changed scope with the same projects in another order loads nothing again', async () => {
+    scopeStore.set({ projectIds: ['p1', 'p2'], range: { kind: 'preset', preset: '24h' } });
+    setPageUrl('?project=p1,p2&range=24h');
+    render(TracesExplorer);
+    await loaded();
+    await settle();
+    const before = api.getTraces.mock.calls.length;
+    scopeStore.set({ projectIds: ['p2', 'p1'], range: { kind: 'preset', preset: '24h' } });
+    await settle();
+    expect(api.getTraces.mock.calls.length).toBe(before);
+  });
+
+  it('the export dialog names the projects it covers', async () => {
+    allProjects();
+    render(TracesExplorer);
+    await loaded();
+    await fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('One');
+    expect(dialog).toHaveTextContent('Two');
   });
 });

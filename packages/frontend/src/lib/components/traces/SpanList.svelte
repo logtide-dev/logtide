@@ -33,8 +33,8 @@
     serviceOrder: string[];
     /** The span id that holds the one tab stop; the first row when it is not on the page. */
     focusedId?: string | null;
-    /** Project of the spans, for the full page links. */
-    projectId: string;
+    /** Fallback project of the spans, for a row without its own project_id. */
+    projectId?: string;
     /** The sort of the list; with `onSort` the Start and Duration headers become sort buttons. */
     sortBy?: 'start_time' | 'duration';
     sortOrder?: 'asc' | 'desc';
@@ -190,7 +190,7 @@
     return stateTone(span.status_code === 'ERROR' ? 'failed' : span.status_code === 'OK' ? 'ok' : 'pending');
   }
 
-  const spanHref = (s: SpanListItem) => traceDetailUrl(s.trace_id, projectId, s.span_id);
+  const spanHref = (s: SpanListItem) => traceDetailUrl(s.trace_id, s.project_id ?? projectId, s.span_id);
 </script>
 
 {#snippet pill(s: SpanListItem)}

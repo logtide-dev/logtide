@@ -454,3 +454,65 @@ describe('TracesAPI', () => {
     });
   });
 });
+
+describe('TracesAPI project scope', () => {
+  let capturedUrl: string | null = null;
+  let api: TracesAPI;
+  const ids = ['p1', 'p2'];
+  const range = { from: '2026-10-22T10:00:00.000Z', to: '2026-10-22T11:00:00.000Z' };
+  const project = () => new URL(capturedUrl!, 'http://localhost').searchParams.getAll('projectId');
+
+  beforeEach(() => {
+    capturedUrl = null;
+    api = new TracesAPI(() => 'tok');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        capturedUrl = url;
+        return { ok: true, status: 200, json: async () => ({ services: [], operations: [], keys: [], spans: [], nodes: [], edges: [] }) };
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['getStats', () => api.getStats(ids, range.from, range.to)],
+    ['getOperations', () => api.getOperations({ projectId: ids, ...range })],
+    ['getLatencyHistogram', () => api.getLatencyHistogram({ projectId: ids, ...range })],
+    ['getServiceMap', () => api.getServiceMap(ids, range.from, range.to)],
+    ['getDependencies', () => api.getDependencies(ids, range.from, range.to)],
+    ['getServices', () => api.getServices(ids)],
+    ['getSpanAttributeKeys', () => api.getSpanAttributeKeys({ projectId: ids, ...range })],
+    ['searchSpans', () => api.searchSpans({ projectId: ids, ...range })],
+    ['aggregateSpans', () => api.aggregateSpans({ projectId: ids, ...range })],
+    ['getSpanHeatmap', () => api.getSpanHeatmap({ projectId: ids, ...range })],
+    ['getTraceFacets', () => api.getTraceFacets({ projectId: ids, ...range })],
+  ])('%s sends the list comma joined in one projectId', async (_name, call) => {
+    await call();
+    expect(project()).toEqual(['p1,p2']);
+  });
+
+  it.each([
+    ['getStats', () => api.getStats('p1', range.from, range.to)],
+    ['getOperations', () => api.getOperations({ projectId: 'p1', ...range })],
+    ['getLatencyHistogram', () => api.getLatencyHistogram({ projectId: 'p1', ...range })],
+    ['getServiceMap', () => api.getServiceMap('p1', range.from, range.to)],
+    ['getServices', () => api.getServices('p1')],
+    ['searchSpans', () => api.searchSpans({ projectId: 'p1', ...range })],
+  ])('%s keeps one id as it was', async (_name, call) => {
+    await call();
+    expect(project()).toEqual(['p1']);
+  });
+
+  it('the live tail stream carries the list', async () => {
+    class FakeEventSource {
+      constructor(public url: string) {}
+    }
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const es = (await api.createTracesEventSource({ projectId: ids, error: true })) as unknown as FakeEventSource;
+    expect(new URL(es.url, 'http://localhost').searchParams.get('projectId')).toBe('p1,p2');
+  });
+});

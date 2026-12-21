@@ -277,13 +277,14 @@ describe('host page', () => {
     expect(within(rows[0]).getByRole('link', { name: 'api-gateway' }).getAttribute('href')).toBe('/dashboard/metrics/services/api-gateway');
   });
 
-  it('logs tab renders the source logs for the host, its projects and the page window', async () => {
+  it('logs tab renders the source logs for the host, the selected scope and the page window', async () => {
     setUrl('?tab=logs');
     render(Page);
     const tab = await screen.findByTestId('source-tab-stub');
     expect(tab.dataset.kind).toBe('host');
     expect(tab.dataset.name).toBe('vps-app');
-    expect(tab.dataset.projects).toBe('p1');
+    // Nothing picked: every project of the organization, not only the ones that report metrics for the host.
+    expect(tab.dataset.projects).toBe('p1,p2');
     expect(Date.parse(tab.dataset.to ?? '')).toBeGreaterThan(Date.parse(tab.dataset.from ?? ''));
   });
 
@@ -293,8 +294,17 @@ describe('host page', () => {
     const tab = await screen.findByTestId('source-tab-stub');
     expect(tab.dataset.kind).toBe('host');
     expect(tab.dataset.name).toBe('vps-app');
-    expect(tab.dataset.projects).toBe('p1');
+    expect(tab.dataset.projects).toBe('p1,p2');
   });
+
+  it('logs and traces tabs follow the projects picked in the scope bar', async () => {
+    scopeStore.set({ projectIds: ['p2'], range: { kind: 'preset', preset: '24h' } });
+    setUrl('?tab=traces&project=p2');
+    render(Page);
+    const tab = await screen.findByTestId('source-tab-stub');
+    expect(tab.dataset.projects).toBe('p2');
+  });
+
   it('an old ?tab=metrics link opens Resources', async () => {
     setUrl('?tab=metrics');
     render(Page);

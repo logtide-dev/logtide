@@ -6,6 +6,7 @@
   import { SelectField } from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { tracesAPI, type SpanAggregateGroup } from '$lib/api/traces';
+  import { sameScope, scopeKey, scopeList, scopeParam } from '$lib/utils/trace-scope';
   import {
     toAggregateQuery,
     toHeatmapQuery,
@@ -41,7 +42,8 @@
   ];
 
   interface Props {
-    projectId: string | null;
+    /** The projects in scope; an empty list (or null) means the projects are not known yet. */
+    projectId: string | string[] | null;
     range: { from: Date; to: Date };
     filters: TraceUrlFilters;
     list: { patch: (p: Partial<TraceUrlFilters>) => void };
@@ -82,19 +84,21 @@
 
   // What each area asked for is its signature; peek, span and tab changes are not in any of them.
   const asSeries = $derived(viz === 'series');
-  const aggregateQuery = $derived(projectId ? toAggregateQuery(filters, range, projectId, asSeries) : null);
-  const heatmapQuery = $derived(projectId ? toHeatmapQuery(filters, range, projectId) : null);
-  const listQuery = $derived(projectId ? toSpanListQuery(filters, range, projectId, filters.page) : null);
+  const scopeIds = $derived(scopeList(projectId));
+  const hasScope = $derived(scopeIds.length > 0);
+  const aggregateQuery = $derived(hasScope ? toAggregateQuery(filters, range, scopeParam(scopeIds), asSeries) : null);
+  const heatmapQuery = $derived(hasScope ? toHeatmapQuery(filters, range, scopeParam(scopeIds)) : null);
+  const listQuery = $derived(hasScope ? toSpanListQuery(filters, range, scopeParam(scopeIds), filters.page) : null);
   const aggregateSlot = $derived(asSeries ? data.series : data.table);
   const heatmapSlot = $derived(data.heatmap);
   // Answers of another project (a switch while a request was out) are not shown: a click would open them under this one.
-  const own = <T,>(slot: { data: T | null; meta: { projectId: string } | null }): T | null =>
-    slot.meta?.projectId === projectId ? slot.data : null;
+  const own = <T,>(slot: { data: T | null; meta: { projectId: string | string[] } | null }): T | null =>
+    slot.meta && sameScope(slot.meta.projectId, scopeIds) ? slot.data : null;
   const aggregateData = $derived(own(aggregateSlot));
   const heatmapData = $derived(own(heatmapSlot));
 
   // The signature carries the refresh counter, so a refresh asks again even for an unchanged range.
-  const asked = () => ({ projectId: projectId ?? '', from: range.from, to: range.to });
+  const asked = () => ({ projectId: scopeParam(scopeIds), from: range.from, to: range.to });
   const sigOf = (q: unknown) => `${JSON.stringify(q)}|${refreshKey}`;
 
   function loadAggregate(force = false) {
@@ -134,11 +138,11 @@
 
   // Attribute keys for the picker: the last 7 days at most, cached per project and window.
   function loadKeys() {
-    const id = projectId;
-    if (!id) return Promise.resolve([]);
+    if (!hasScope) return Promise.resolve([]);
+    const id = scopeParam(scopeIds);
     const end = range.to;
     const start = new Date(Math.max(range.from.getTime(), end.getTime() - MAX_ATTRIBUTE_RANGE_DAYS * DAY_MS));
-    return data.loadKeys(`${id}|${start.getTime()}|${end.getTime()}`, {
+    return data.loadKeys(`${scopeKey(scopeIds)}|${start.getTime()}|${end.getTime()}`, {
       projectId: id,
       from: start.toISOString(),
       to: end.toISOString(),
@@ -223,8 +227,8 @@
       />
   </div>
 
-  {#if !projectId}
-    <p class="py-24 text-center text-muted-foreground">Select a project to analyze its spans</p>
+  {#if !hasScope}
+    <p class="py-24 text-center text-muted-foreground">No project to analyze spans for</p>
   {:else}
     <section aria-label="Analysis" class="min-w-0 rounded-lg border bg-card text-card-foreground">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
@@ -372,7 +376,7 @@
             timedOut={data.list.timedOut}
             {serviceOrder}
             focusedId={focusedSpanId}
-            {projectId}
+            projectId={scopeIds.length === 1 ? scopeIds[0] : undefined}
             sortBy={filters.sortBy}
             sortOrder={filters.sortOrder}
             onSort={(sortBy, sortOrder) => list.patch({ sortBy, sortOrder })}

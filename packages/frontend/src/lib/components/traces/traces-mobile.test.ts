@@ -217,12 +217,11 @@ describe('TracesExplorer on a phone', () => {
 
   it('shows the stats, and keeps the rail behind a Filters button', async () => {
     render(TracesExplorer);
-    await waitFor(() => expect(screen.getByTestId('traces-stats')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('traces-stats')).toHaveTextContent('errors'));
     expect(screen.queryByRole('tablist', { name: 'Trace views' })).toBeNull();
     expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('More');
     expect(screen.getByTestId('traces-toolbar')).toHaveTextContent('Live tail');
     expect(screen.getByTestId('scope-zone')).toHaveClass('hidden');
-    expect(screen.getByTestId('traces-stats')).toHaveTextContent('errors');
     expect(screen.queryByLabelText('Trace filters')).toBeNull();
     await fireEvent.click(await screen.findByRole('button', { name: /Filters/ }));
     expect(await screen.findByLabelText('Trace filters')).toBeInTheDocument();

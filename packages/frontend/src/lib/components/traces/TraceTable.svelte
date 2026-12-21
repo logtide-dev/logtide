@@ -31,7 +31,8 @@
 
   interface Props {
     traces: TraceRecord[];
-    projectId: string;
+    /** Fallback for a row without its own project_id (only when one project is in scope). */
+    projectId?: string;
     serviceOrder: string[];
     loading: boolean;
     error?: string | null;
@@ -270,7 +271,7 @@
           {#each traces as t (t.trace_id)}
             <li class="border-b last:border-b-0">
               <a
-                href={traceDetailUrl(t.trace_id, projectId)}
+                href={traceDetailUrl(t.trace_id, t.project_id ?? projectId)}
                 data-trace-link
                 class="block px-3 py-3 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 onclick={() => onOpen(t.trace_id)}
@@ -384,7 +385,7 @@
                   </div>
                   <div role="cell" class="relative flex min-w-0 items-center gap-2">
                     <a
-                      href={traceDetailUrl(t.trace_id, projectId)}
+                      href={traceDetailUrl(t.trace_id, t.project_id ?? projectId)}
                       data-trace-link
                       title={t.root_operation_name ?? t.trace_id}
                       class="flex min-w-0 flex-1 items-center gap-2 rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

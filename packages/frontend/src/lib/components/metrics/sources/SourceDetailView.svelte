@@ -167,7 +167,9 @@
   const host = $derived(detail?.kind === 'host' ? detail : null);
   const service = $derived(detail?.kind === 'service' ? detail : null);
   const effectiveProjectIds = $derived(scopeProjectIds);
-  const detailProjectIds = $derived(detail?.projectIds ?? []);
+  // The Logs and Traces tabs follow the selected scope (every project of the organization when none is picked),
+  // not only the projects that report metrics for this source.
+  const tabProjectIds = $derived(effectiveProjectIds ?? projects.map((p) => p.id));
 
   // ---- tabs (URL) ----------------------------------------------------------
 
@@ -477,13 +479,13 @@
           to={win.to}
         />
       {:else if activeTab === 'logs'}
-        <SourceLogsTab {kind} {name} projectIds={detailProjectIds} from={win.from} to={win.to} />
+        <SourceLogsTab {kind} {name} projectIds={tabProjectIds} from={win.from} to={win.to} />
       {:else if activeTab === 'traces'}
         <SourceTracesTab
           {kind}
           {name}
           organizationId={org.id}
-          projectIds={detailProjectIds}
+          projectIds={tabProjectIds}
           services={host?.services ?? []}
           from={win.from}
           to={win.to}

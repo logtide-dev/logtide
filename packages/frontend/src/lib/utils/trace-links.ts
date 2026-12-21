@@ -90,27 +90,32 @@ export function spanLogsUrl(
   return withQuery('/dashboard/logs', params);
 }
 
-export function serviceLogsUrl(service: string, projectId: string, range: RangeInput): string {
+/** `project` value of a link: one id, or the selected list joined on commas (the scope bar reads both). */
+function projectParam(projectId: string | string[]): string {
+  return Array.isArray(projectId) ? projectId.join(',') : projectId;
+}
+
+export function serviceLogsUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
   params.set('q', addFieldClause('', 'service', service, false));
-  params.set('project', projectId);
+  params.set('project', projectParam(projectId));
   const iso = isoRange(range);
   params.set('from', iso.from);
   params.set('to', iso.to);
   return withQuery('/dashboard/logs', params);
 }
 
-export function serviceErrorsUrl(service: string, projectId: string, range: RangeInput): string {
+export function serviceErrorsUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
-  params.set('project', projectId);
+  params.set('project', projectParam(projectId));
   params.set('service', service);
   applyScopeRange(params, range);
   return withQuery('/dashboard/errors', params);
 }
 
-export function tracesForServiceUrl(service: string, projectId: string, range: RangeInput): string {
+export function tracesForServiceUrl(service: string, projectId: string | string[], range: RangeInput): string {
   const params = new URLSearchParams();
-  params.set('project', projectId);
+  params.set('project', projectParam(projectId));
   params.set('service', service);
   applyScopeRange(params, range);
   return withQuery('/dashboard/traces', params);

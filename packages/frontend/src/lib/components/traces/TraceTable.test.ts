@@ -441,3 +441,19 @@ describe('TraceTable selection', () => {
     expect(boxes().some((b) => b.closest('[data-trace-row]')?.getAttribute('data-trace-id') === 't199')).toBe(false);
   });
 });
+
+describe('TraceTable links over several projects', () => {
+  it('each row links under its own project, not the scope fallback', () => {
+    render(TraceTable, props({
+      traces: [trace('t1', { project_id: 'p2' }), trace('t2', { project_id: 'p3' })],
+      projectId: undefined,
+    }));
+    expect(screen.getByRole('link', { name: /GET \/t1/ }).getAttribute('href')).toBe('/dashboard/traces/t1?project=p2');
+    expect(screen.getByRole('link', { name: /GET \/t2/ }).getAttribute('href')).toBe('/dashboard/traces/t2?project=p3');
+  });
+
+  it('a row without a project takes the fallback', () => {
+    render(TraceTable, props());
+    expect(screen.getByRole('link', { name: /GET \/t1/ }).getAttribute('href')).toBe('/dashboard/traces/t1?project=p1');
+  });
+});
