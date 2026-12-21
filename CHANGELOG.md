@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - 1.9.3
 
+### Added
+
+- **Several projects at once on every page**: Traces (list, Operations, service map, Analyze, live tail), AI conversations, Sessions, Web Vitals and Uptime now take the same multi-project selection as Logs and Metrics; no selection means every project. Services with the same name in different projects are shown as one, and the service map draws calls between the selected projects. A conversation is one across projects, with the project of each turn; sessions show their project. Uptime lists monitors, status updates and maintenance windows of all the selected projects; a new one is created in one project, and the status page settings stay per project. The API routes behind these pages accept a comma-separated `projectId` list (up to 500); a single id works as before.
+- **Host and service pages read the selected projects**: their Logs and Traces tabs follow the project selection instead of the projects that report metrics.
+
 ### Changed
 
 - **Members can no longer change what admins configure**: deleting, renaming or restoring a project, API keys, receivers, alert rules (including snooze), Sigma rules and their exceptions, detection packs and monitors now need the owner or admin role, on the API and in MCP with a personal token. Members still read everything and work on incidents, error groups, saved searches and dashboards; the buttons they cannot use are hidden, and the roles table in Members says what each role can do.
