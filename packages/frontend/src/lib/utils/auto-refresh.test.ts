@@ -105,19 +105,35 @@ describe('createAutoRefresh', () => {
     expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 
-  it('skips a tick while a refresh is running, and a manual press too', async () => {
-    let finish: () => void = () => undefined;
-    const onRefresh = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  it('skips a tick while a refresh is running, but a manual press always runs', async () => {
+    const finishers: Array<() => void> = [];
+    const onRefresh = vi.fn(() => new Promise<void>((resolve) => finishers.push(resolve)));
     const { refresh } = mount({ defaultMs: 10_000, onRefresh });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(refresh.busy).toBe(true);
     await vi.advanceTimersByTimeAsync(30_000);
-    void refresh.refreshNow();
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    finish();
+    expect(onRefresh).toHaveBeenLastCalledWith('auto');
+    void refresh.refreshNow();
+    expect(onRefresh).toHaveBeenCalledTimes(2);
+    expect(onRefresh).toHaveBeenLastCalledWith('manual');
+    finishers[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refresh.busy).toBe(true);
+    finishers[0]();
     await vi.advanceTimersByTimeAsync(0);
     expect(refresh.busy).toBe(false);
     await vi.advanceTimersByTimeAsync(10_000);
+    expect(onRefresh).toHaveBeenCalledTimes(3);
+  });
+
+  it('a refresh that never answers stops holding back the ticks after a few minutes', async () => {
+    const onRefresh = vi.fn(() => new Promise<void>(() => undefined));
+    mount({ defaultMs: 60_000, onRefresh });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 

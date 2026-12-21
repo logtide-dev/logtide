@@ -11,6 +11,8 @@ export const AUTO_REFRESH_OPTIONS: ReadonlyArray<{ ms: number; label: string }> 
   { ms: 900_000, label: '15m' },
 ];
 
+/** A reload that has not answered after this long no longer holds back the ticks. */
+const STUCK_MS = 180_000;
 const STORAGE_PREFIX = 'logtide:auto-refresh:';
 
 const isValid = (ms: number) => AUTO_REFRESH_OPTIONS.some((o) => o.ms === ms);
@@ -37,8 +39,11 @@ export interface AutoRefreshOptions {
   key: string;
   /** Interval when nothing is stored yet. 0 (off) if left out. */
   defaultMs?: number;
-  /** Does the reload. May return a promise: the next tick waits for it. */
-  onRefresh: () => void | Promise<unknown>;
+  /**
+   * Does the reload. May return a promise: automatic ticks wait for it. `reason` tells a press of
+   * the button (or the R key) from a tick, so a page can show its loading state only for the press.
+   */
+  onRefresh: (reason: 'manual' | 'auto') => void | Promise<unknown>;
   /** True while automatic refresh must not run (live tail, edit mode). Read reactively. */
   disabled?: () => boolean;
   /** An older storage key to read once when the new one has no value yet. */
@@ -49,7 +54,7 @@ export interface AutoRefresh {
   /** Chosen interval in ms, 0 when off. */
   readonly intervalMs: number;
   setInterval(ms: number): void;
-  /** Reloads now. Does nothing while a reload is already running. */
+  /** Reloads now, even while an earlier reload is still running (the page keeps the newest answer). */
   refreshNow(): Promise<void>;
   /** A reload is running. */
   readonly busy: boolean;
@@ -76,27 +81,30 @@ export function createAutoRefresh(opts: AutoRefreshOptions): AutoRefresh {
   let intervalMs = $state(initial());
   let busy = $state(false);
   let lastUpdated = $state<Date | null>(null);
-  let running = false;
+  let active = 0;
+  let startedAt = 0;
 
-  async function run(): Promise<void> {
-    if (running) return;
-    running = true;
+  async function run(reason: 'manual' | 'auto'): Promise<void> {
+    // A tick never piles up on a running reload; one that has hung for a few minutes stops counting.
+    if (reason === 'auto' && active > 0 && Date.now() - startedAt < STUCK_MS) return;
+    active++;
+    startedAt = Date.now();
     busy = true;
     try {
-      await opts.onRefresh();
+      await opts.onRefresh(reason);
       lastUpdated = new Date();
     } catch {
       // The page shows its own error; a failed reload must not stop the next tick.
     } finally {
-      running = false;
-      busy = false;
+      active--;
+      busy = active > 0;
     }
   }
 
   $effect(() => {
     const ms = intervalMs;
     if (ms <= 0 || opts.disabled?.()) return;
-    return startVisiblePolling(() => void run(), ms);
+    return startVisiblePolling(() => void run('auto'), ms);
   });
 
   return {
@@ -113,7 +121,7 @@ export function createAutoRefresh(opts: AutoRefreshOptions): AutoRefresh {
         // Storage may be blocked: the choice then lasts for this visit only.
       }
     },
-    refreshNow: run,
+    refreshNow: () => run('manual'),
     get busy() {
       return busy;
     },
