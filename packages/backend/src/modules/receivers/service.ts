@@ -40,6 +40,15 @@ export interface EventWithReceiver extends IngestReceiver {
   eventId: string;
   status: ReceiverEventStatus;
   rawPayload: Record<string, unknown>;
+  /** What went wrong, or for a pending event the note of its last attempt. */
+  error: string | null;
+  receivedAt: Date;
+}
+
+export interface PendingEvent {
+  id: string;
+  error: string | null;
+  receivedAt: Date;
 }
 
 export interface CreateReceiverInput {
@@ -50,7 +59,10 @@ export interface CreateReceiverInput {
 }
 
 export class ReceiversService {
+  /** Finished events kept for the UI. */
   static readonly MAX_EVENTS_PER_RECEIVER = 100;
+  /** Events waiting to be processed, which are never pruned: past this the endpoint refuses new ones. */
+  static readonly MAX_PENDING_PER_RECEIVER = 1_000;
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
@@ -190,6 +202,45 @@ export class ReceiversService {
     return result.id;
   }
 
+  /** Counts up to the limit only. */
+  async hasTooManyPending(receiverId: string, limit = ReceiversService.MAX_PENDING_PER_RECEIVER): Promise<boolean> {
+    const rows = await db
+      .selectFrom('receiver_events')
+      .select('id')
+      .where('receiver_id', '=', receiverId)
+      .where('status', '=', 'pending')
+      .limit(limit)
+      .execute();
+    return rows.length >= limit;
+  }
+
+  /** The events of every receiver that wait to be processed, oldest first. */
+  async listPendingEvents(limit: number): Promise<PendingEvent[]> {
+    const rows = await db
+      .selectFrom('receiver_events')
+      .select(['id', 'error', 'received_at'])
+      .where('status', '=', 'pending')
+      .orderBy('received_at', 'asc')
+      .limit(limit)
+      .execute();
+    return rows.map((r) => ({ id: r.id, error: r.error, receivedAt: new Date(r.received_at) }));
+  }
+
+  /**
+   * Replaces the note of a pending event. False when the event is not pending
+   * any more, or its note is not `previous`: someone else took it.
+   */
+  async notePending(eventId: string, previous: string | null, note: string): Promise<boolean> {
+    const result = await db
+      .updateTable('receiver_events')
+      .set({ error: note })
+      .where('id', '=', eventId)
+      .where('status', '=', 'pending')
+      .where((eb) => (previous === null ? eb('error', 'is', null) : eb('error', '=', previous)))
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows || 0) > 0;
+  }
+
   async getEventWithReceiver(eventId: string): Promise<EventWithReceiver | null> {
     const row = await db
       .selectFrom('receiver_events')
@@ -199,6 +250,8 @@ export class ReceiversService {
         'receiver_events.id as event_id',
         'receiver_events.status',
         'receiver_events.raw_payload',
+        'receiver_events.error',
+        'receiver_events.received_at',
         'receivers.id',
         'receivers.project_id',
         'receivers.name',
@@ -216,6 +269,8 @@ export class ReceiversService {
       eventId: row.event_id,
       status: row.status as ReceiverEventStatus,
       rawPayload: row.raw_payload as Record<string, unknown>,
+      error: row.error,
+      receivedAt: new Date(row.received_at),
       id: row.id,
       projectId: row.project_id,
       organizationId: row.organization_id,
@@ -276,16 +331,18 @@ export class ReceiversService {
       .execute();
   }
 
-  /** Keep only the newest `keep` events for a receiver. */
+  /** Keep only the newest `keep` finished events for a receiver. A pending one still has to be stored. */
   async pruneEvents(receiverId: string, keep = ReceiversService.MAX_EVENTS_PER_RECEIVER): Promise<void> {
     await db
       .deleteFrom('receiver_events')
       .where('receiver_id', '=', receiverId)
+      .where('status', '!=', 'pending')
       .where('id', 'not in', (eb) =>
         eb
           .selectFrom('receiver_events')
           .select('id')
           .where('receiver_id', '=', receiverId)
+          .where('status', '!=', 'pending')
           .orderBy('received_at', 'desc')
           .limit(keep)
       )

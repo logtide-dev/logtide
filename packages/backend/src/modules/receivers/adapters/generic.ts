@@ -1,6 +1,6 @@
 import type { LogLevel } from '@logtide/shared';
 import { LOG_LEVELS } from '@logtide/shared';
-import type { ReceiverAdapter } from './types.js';
+import { receivedTime, type ReceiverAdapter } from './types.js';
 
 /** Resolve a dot-path ("a.b.c") into a nested object. */
 export function getPath(obj: unknown, path: string): unknown {
@@ -57,7 +57,7 @@ export const genericAdapter: ReceiverAdapter = (payload, receiver) => {
     defaults.level ?? 'info'
   );
 
-  let time = new Date().toISOString();
+  let time = receivedTime(receiver);
   if (mapping.timestamp) {
     const ts = getPath(payload, mapping.timestamp);
     if (typeof ts === 'string' || typeof ts === 'number') {

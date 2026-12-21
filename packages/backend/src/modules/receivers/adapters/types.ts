@@ -5,7 +5,12 @@ export interface AdapterReceiverInfo {
   name: string;
   adapterType: ReceiverAdapterType;
   fieldMapping: ReceiverFieldMapping | null;
+  /** When the payload arrived: it can be processed much later. */
+  receivedAt?: Date;
 }
+
+/** The time of a log whose payload has none. */
+export const receivedTime = (receiver: AdapterReceiverInfo): string => (receiver.receivedAt ?? new Date()).toISOString();
 
 export type AdapterResult =
   | { kind: 'logs'; logs: LogInput[] }

@@ -1,5 +1,5 @@
 import type { LogInput, LogLevel } from '@logtide/shared';
-import type { ReceiverAdapter } from './types.js';
+import { receivedTime, type ReceiverAdapter } from './types.js';
 
 // State values that read as a problem in Odoo workflows. Everything else is info.
 const WARN_STATES = new Set(['cancel', 'cancelled', 'error', 'failed', 'exception']);
@@ -49,7 +49,7 @@ export const odooAdapter: ReceiverAdapter = (payload, receiver) => {
   }
 
   const log: LogInput = {
-    time: new Date().toISOString(),
+    time: receivedTime(receiver),
     service: (mapping.defaults?.service ?? 'odoo').slice(0, 100),
     level,
     message,

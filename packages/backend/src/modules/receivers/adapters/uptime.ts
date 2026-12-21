@@ -1,5 +1,5 @@
 import type { LogInput, LogLevel } from '@logtide/shared';
-import type { ReceiverAdapter } from './types.js';
+import { receivedTime, type ReceiverAdapter } from './types.js';
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
@@ -35,7 +35,7 @@ export const uptimeAdapter: ReceiverAdapter = (payload, receiver) => {
       return { kind: 'skipped', reason: `unknown uptime robot alertType "${String(payload.alertType)}"` };
     }
     const log: LogInput = {
-      time: new Date().toISOString(),
+      time: receivedTime(receiver),
       service: monitor.slice(0, 100),
       level,
       message,
@@ -72,7 +72,7 @@ export const uptimeAdapter: ReceiverAdapter = (payload, receiver) => {
       return { kind: 'skipped', reason: `unknown better stack incident status "${status}"` };
     }
     const log: LogInput = {
-      time: new Date().toISOString(),
+      time: receivedTime(receiver),
       service: monitor.slice(0, 100),
       level,
       message,
