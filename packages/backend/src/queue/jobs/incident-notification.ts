@@ -10,7 +10,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
@@ -222,8 +222,8 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   }
 
   // STEP 5: PagerDuty destinations
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
       action: 'trigger',
       dedupKey: `incident:${data.incidentId}`,

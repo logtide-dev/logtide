@@ -10,7 +10,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { createQueue } from '../connection.js';
 import { generateMonitorEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
@@ -248,8 +248,8 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
   }
 
   // PagerDuty: trigger on down, resolve on recovery, one dedup key per monitor.
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
       action: isDown ? 'trigger' : 'resolve',
       dedupKey: `monitor:${data.monitorId}`,

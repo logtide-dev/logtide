@@ -7,7 +7,7 @@ import {
   toDeliveryTargets,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
 import { config } from '../../config/index.js';
@@ -207,10 +207,10 @@ export async function dispatchAlertEnvelope(
   // Sigma envelopes carry no alert_rule_id (see buildTriggeredEnvelope), so
   // they never page.
   const alertRuleId = (envelope.data as { alert_rule_id?: unknown }).alert_rule_id;
-  if (targets.pagerDuty.length > 0 && typeof alertRuleId === 'string') {
+  if (targets.onCall.length > 0 && typeof alertRuleId === 'string') {
     const resolved = envelope.type === 'alert.resolved';
     const data = envelope.data as Record<string, unknown>;
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: envelope.organizationId,
       action: resolved ? 'resolve' : 'trigger',
       // One PagerDuty incident per metric instance, so groups resolve independently.

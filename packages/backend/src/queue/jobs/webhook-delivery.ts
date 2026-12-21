@@ -10,7 +10,13 @@ import { createQueue } from '../connection.js';
 import { deliverOnce, WEBHOOK_DELIVERY_QUEUE } from '../../modules/webhooks/dispatcher.js';
 import { webhookDeliveryService } from '../../modules/webhooks/service.js';
 import { OrgConcurrencyLimiter } from '../../modules/webhooks/concurrency.js';
-import type { WebhookDeliveryJobData } from '../../modules/webhooks/types.js';
+import type {
+  ChannelMessage,
+  DeliverOnceResult,
+  MessagingKind,
+  WebhookDeliveryJobData,
+} from '../../modules/webhooks/types.js';
+import { sendStoredMessage } from '../../modules/notification-channels/render.js';
 
 export const BACKOFF_SCHEDULE_MS = [1_000, 5_000, 25_000, 120_000, 600_000];
 
@@ -34,19 +40,34 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
   const meta = (delivery.metadata ?? {}) as Record<string, unknown>;
   const attemptNumber = delivery.attempt_count + 1;
 
-  const result = await limiter.run(delivery.organization_id, () =>
-    deliverOnce({
-      url: delivery.url,
-      body: meta.payload,
-      organizationId: delivery.organization_id,
-      eventType: delivery.event_type,
-      signingSecret: (meta.signingSecret as string) ?? undefined,
-      headers: (meta.headers as Record<string, string>) ?? undefined,
-      method: (meta.method as string) ?? undefined,
-      channelId: (meta.channelId as string) ?? undefined,
-      ruleId: (meta.ruleId as string) ?? undefined,
-    })
+  const render = meta.render as { kind: MessagingKind; message: ChannelMessage } | undefined;
+
+  const result: DeliverOnceResult & { notSent?: boolean } = await limiter.run(delivery.organization_id, () =>
+    render
+      ? sendStoredMessage(render, {
+          organizationId: delivery.organization_id,
+          eventType: delivery.event_type,
+          channelId: (meta.channelId as string) ?? undefined,
+          ruleId: (meta.ruleId as string) ?? undefined,
+        })
+      : deliverOnce({
+          url: delivery.url,
+          body: meta.payload,
+          organizationId: delivery.organization_id,
+          eventType: delivery.event_type,
+          signingSecret: (meta.signingSecret as string) ?? undefined,
+          headers: (meta.headers as Record<string, string>) ?? undefined,
+          method: (meta.method as string) ?? undefined,
+          channelId: (meta.channelId as string) ?? undefined,
+          ruleId: (meta.ruleId as string) ?? undefined,
+        })
   );
+
+  // Nothing was attempted and no retry can help: close it.
+  if (result.notSent) {
+    await webhookDeliveryService.markDead(delivery.id, delivery.attempt_count, result.error ?? 'not sent');
+    return;
+  }
 
   await webhookDeliveryService.recordAttempt(
     delivery.id,
@@ -71,7 +92,10 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
     return;
   }
 
-  const delay = BACKOFF_SCHEDULE_MS[Math.min(attemptNumber - 1, BACKOFF_SCHEDULE_MS.length - 1)];
+  const delay = Math.max(
+    BACKOFF_SCHEDULE_MS[Math.min(attemptNumber - 1, BACKOFF_SCHEDULE_MS.length - 1)],
+    result.retryDelayMs ?? 0
+  );
   const nextAttemptAt = new Date(Date.now() + delay);
   await webhookDeliveryService.markRetrying(delivery.id, attemptNumber, nextAttemptAt, result.error ?? 'delivery failed');
   // Per-attempt jobKey dedupes a retry if two workers race the same job.

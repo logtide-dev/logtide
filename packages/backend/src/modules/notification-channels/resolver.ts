@@ -23,6 +23,7 @@ import { getChannelDisplayType } from '@logtide/shared';
 import { isSmtpConfigured } from '../../config/index.js';
 import { db } from '../../database/connection.js';
 import { notificationChannelsService } from './service.js';
+import type { OnCallTarget } from './dispatch.js';
 import { buildWebhookRequestSettings } from './webhook-request.js';
 
 export interface ResolveChannelsInput {
@@ -90,13 +91,14 @@ export interface DeliveryTargets {
     method?: string;
     headers: Record<string, string>;
   }[];
-  pagerDuty: { channelId: string; name: string; routingKey: string }[];
+  /** PagerDuty and Jira Service Management: trigger and resolve, never one-off events. */
+  onCall: (OnCallTarget & { name: string })[];
 }
 
 export function toDeliveryTargets(channels: NotificationChannel[]): DeliveryTargets {
   const emails = new Map<string, string>();
   const webhooks = new Map<string, DeliveryTargets['webhooks'][number]>();
-  const pagerDuty = new Map<string, DeliveryTargets['pagerDuty'][number]>();
+  const onCall = new Map<string, DeliveryTargets['onCall'][number]>();
 
   for (const channel of channels) {
     if (channel.type === 'email') {
@@ -121,8 +123,8 @@ export function toDeliveryTargets(channels: NotificationChannel[]): DeliveryTarg
       }
     } else if (channel.type === 'pagerduty') {
       const routingKey = (channel.config as PagerDutyChannelConfig).routingKey;
-      if (typeof routingKey === 'string' && !pagerDuty.has(routingKey)) {
-        pagerDuty.set(routingKey, { channelId: channel.id, name: channel.name, routingKey });
+      if (typeof routingKey === 'string' && !onCall.has(routingKey)) {
+        onCall.set(routingKey, { channelId: channel.id, name: channel.name, service: 'pagerduty', routingKey });
       }
     }
   }
@@ -130,7 +132,7 @@ export function toDeliveryTargets(channels: NotificationChannel[]): DeliveryTarg
   return {
     emailRecipients: Array.from(emails.values()),
     webhooks: Array.from(webhooks.values()),
-    pagerDuty: Array.from(pagerDuty.values()),
+    onCall: Array.from(onCall.values()),
   };
 }
 

@@ -1,9 +1,12 @@
 /**
- * PagerDuty dispatch helpers for the notification jobs.
+ * Dispatch helpers for the notification jobs towards on-call services
+ * (PagerDuty, Jira Service Management).
  *
- * Jobs resolve their channels, then hand PagerDuty targets here. Deliveries go
+ * Jobs resolve their channels, then hand on-call targets here. Deliveries go
  * through the webhook dispatcher (persisted, retried with backoff, DLQ), so a
- * 429 or 5xx from PagerDuty is retried and a 400 is not.
+ * 429 or 5xx is retried and a 400 is not. PagerDuty gets its event body built
+ * here; Jira Service Management is rendered when it is sent, so its API key is
+ * not stored with the delivery.
  */
 
 import type { WebhookEventType } from '@logtide/shared';
@@ -16,7 +19,7 @@ import {
   type PagerDutyInputSeverity,
 } from './providers/pagerduty-event.js';
 
-export interface PagerDutyNotify {
+export interface OnCallNotify {
   organizationId: string;
   action: PagerDutyAction;
   dedupKey: string;
@@ -28,12 +31,20 @@ export interface PagerDutyNotify {
   ruleId?: string;
 }
 
-export interface PagerDutyTarget {
+export interface OnCallTarget {
   channelId: string;
-  routingKey: string;
+  service: 'pagerduty' | 'jsm';
+  /** PagerDuty only. */
+  routingKey?: string;
 }
 
-export async function notifyPagerDuty(target: PagerDutyTarget, event: PagerDutyNotify): Promise<void> {
+/** The short text of an event, from the details PagerDuty gets as custom_details. */
+function shortText(details: Record<string, unknown> | undefined): string {
+  const text = details?.message ?? details?.description;
+  return typeof text === 'string' ? text : '';
+}
+
+export async function notifyOnCall(target: OnCallTarget, event: OnCallNotify): Promise<void> {
   // Trigger and resolve are independent deliveries with their own retries, so
   // a retrying trigger could open an incident after its resolve was sent (or
   // the reverse). The newer action retires the still-retrying opposite one,
@@ -48,20 +59,42 @@ export async function notifyPagerDuty(target: PagerDutyTarget, event: PagerDutyN
     );
   } catch (error) {
     console.error(
-      '[PagerDuty] could not supersede in-flight deliveries:',
+      '[OnCall] could not supersede in-flight deliveries:',
       error instanceof Error ? error.message : error
     );
   }
 
-  await webhookDispatcher.enqueue({
-    url: PAGERDUTY_EVENTS_URL,
+  const common = {
     organizationId: event.organizationId,
     eventType: event.eventType,
     eventId: `${event.dedupKey}:${event.action}:${target.channelId}`,
     channelId: target.channelId,
     ruleId: event.ruleId,
+  };
+
+  if (target.service === 'jsm') {
+    await webhookDispatcher.enqueue({
+      ...common,
+      render: {
+        kind: 'jsm',
+        message: {
+          title: event.summary || 'LogTide notification',
+          body: shortText(event.details),
+          severity: event.severity,
+          link: event.link,
+          action: event.action,
+          dedupKey: event.dedupKey,
+        },
+      },
+    });
+    return;
+  }
+
+  await webhookDispatcher.enqueue({
+    ...common,
+    url: PAGERDUTY_EVENTS_URL,
     payload: buildPagerDutyEvent({
-      routingKey: target.routingKey,
+      routingKey: target.routingKey!,
       action: event.action,
       dedupKey: event.dedupKey,
       summary: event.summary,
@@ -72,16 +105,13 @@ export async function notifyPagerDuty(target: PagerDutyTarget, event: PagerDutyN
   });
 }
 
-/** Fan out to every target; one failing key never blocks the others and nothing throws. */
-export async function notifyPagerDutyTargets(
-  targets: PagerDutyTarget[],
-  event: PagerDutyNotify
-): Promise<void> {
-  const results = await Promise.allSettled(targets.map((t) => notifyPagerDuty(t, event)));
+/** Fan out to every target; one failing one never blocks the others and nothing throws. */
+export async function notifyOnCallTargets(targets: OnCallTarget[], event: OnCallNotify): Promise<void> {
+  const results = await Promise.allSettled(targets.map((t) => notifyOnCall(t, event)));
   results.forEach((result, i) => {
     if (result.status === 'rejected') {
       console.error(
-        `[PagerDuty] enqueue failed for channel ${targets[i].channelId}:`,
+        `[OnCall] enqueue failed for channel ${targets[i].channelId}:`,
         result.reason instanceof Error ? result.reason.message : result.reason
       );
     }

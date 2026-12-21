@@ -23,7 +23,7 @@ import {
   type DeliveryTargets,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
-import { notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import { capabilities } from '../../capabilities/index.js';
 
 export interface ErrorNotificationJobData {
@@ -350,8 +350,8 @@ export async function processErrorNotification(job: IJob<ErrorNotificationJobDat
   // STEP 7: PagerDuty destinations
   // Only a new group, a regression or an escalation pages; a plain repeat
   // occurrence (after the cooldown) must not reopen a resolved incident.
-  if (targets.pagerDuty.length > 0 && (data.isNewErrorGroup || data.isRegression || data.isEscalating)) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  if (targets.onCall.length > 0 && (data.isNewErrorGroup || data.isRegression || data.isEscalating)) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
       action: 'trigger',
       dedupKey: `error:${errorGroup.id}`,

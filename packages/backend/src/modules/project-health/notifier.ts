@@ -22,7 +22,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateProjectHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { getProjectHealthSettings } from './settings.js';
@@ -276,8 +276,8 @@ export async function notifyProjectHealth(
     )
   );
 
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: project.organizationId,
       action: kind === 'opened' ? 'trigger' : 'resolve',
       dedupKey: `project-health:${issue.id}`,

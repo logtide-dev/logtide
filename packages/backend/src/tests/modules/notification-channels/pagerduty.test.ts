@@ -28,8 +28,8 @@ import {
 } from '../../../modules/notification-channels/providers/pagerduty-event.js';
 import { PagerDutyProvider } from '../../../modules/notification-channels/providers/pagerduty-provider.js';
 import {
-  notifyPagerDuty,
-  notifyPagerDutyTargets,
+  notifyOnCall,
+  notifyOnCallTargets,
 } from '../../../modules/notification-channels/dispatch.js';
 import { createTestContext, createTestOrganization } from '../../helpers/factories.js';
 
@@ -157,15 +157,15 @@ describe('PagerDutyProvider', () => {
   });
 });
 
-describe('notifyPagerDuty', () => {
+describe('notifyOnCall', () => {
   beforeEach(() => {
     enqueueMock.mockReset();
     enqueueMock.mockResolvedValue({ deliveryId: 'd' });
   });
 
   it('enqueues the event body with a stable event id', async () => {
-    await notifyPagerDuty(
-      { channelId: 'ch-1', routingKey: KEY },
+    await notifyOnCall(
+      { channelId: 'ch-1', service: 'pagerduty', routingKey: KEY },
       {
         organizationId: 'org-1',
         action: 'trigger',
@@ -184,14 +184,14 @@ describe('notifyPagerDuty', () => {
     expect(arg.payload.payload.severity).toBe('critical');
   });
 
-  it('notifyPagerDutyTargets resolves when one target rejects', async () => {
+  it('notifyOnCallTargets resolves when one target rejects', async () => {
     enqueueMock.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce({ deliveryId: 'd' });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(
-      notifyPagerDutyTargets(
+      notifyOnCallTargets(
         [
-          { channelId: 'a', routingKey: KEY },
-          { channelId: 'b', routingKey: KEY },
+          { channelId: 'a', service: 'pagerduty', routingKey: KEY },
+          { channelId: 'b', service: 'pagerduty', routingKey: KEY },
         ],
         { organizationId: 'org-1', action: 'resolve', dedupKey: 'k', eventType: 'incident.created' }
       )
