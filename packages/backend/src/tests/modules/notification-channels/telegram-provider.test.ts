@@ -26,6 +26,15 @@ describe('telegramProvider', () => {
     expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
   });
 
+  it('gives the time of the event and no severity on a recovery', () => {
+    const at = '2026-12-21T09:05:07.123Z';
+    const down = telegramProvider.buildRequest(config, { ...message, occurredAt: at }).body as { text: string };
+    expect(down.text).toContain('Severity: High\nTime: 2026-12-21 09:05:07 UTC\n\n');
+    const up = telegramProvider.buildRequest(config, { ...message, action: 'resolve', occurredAt: at }).body as { text: string };
+    expect(up.text).not.toContain('Severity');
+    expect(up.text).toContain('Time: 2026-12-21 09:05:07 UTC');
+  });
+
   it('accepts only a well formed token, chat and topic', () => {
     expect(telegramProvider.isValid(config)).toBe(true);
     expect(telegramProvider.isValid({ ...config, chatId: '@ops_channel', topicId: undefined })).toBe(true);

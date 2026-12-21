@@ -199,6 +199,22 @@ describe('jobs and the new channels', () => {
     expect(messageFor('pushover').body).toContain('back to normal');
   });
 
+  it('pairs the trigger and resolution of each metric group on its own key', async () => {
+    const metric = (group_key: string) => ({
+      source: 'host.cpu',
+      group_key,
+      labels: {},
+      value: 95,
+      threshold: 90,
+      condition: 'above',
+      unit: '%',
+      window_minutes: 5,
+    });
+    await processAlertNotification(job({ ...alert, kind: 'triggered', historyId: 'h1', alert_type: 'metric', metric: metric('host=a') }));
+    expect(messageFor('ntfy').dedupKey).toBe('alert:rule-1:host=a');
+    expect(messageFor('jsm').dedupKey).toBe('alert:rule-1:host=a');
+  });
+
   it('incidents, hardware and project health reach all four', async () => {
     await processIncidentNotification(
       job({ incidentId: 'incident-2', organizationId: ORG, title: 'Breach', description: null, severity: 'high', affectedServices: [] })

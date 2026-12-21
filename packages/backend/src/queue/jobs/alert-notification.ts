@@ -203,8 +203,15 @@ function alertMessage(
     severity: sigma ? (ids.sigmaLevel ?? 'medium') : 'high',
     link: typeof data.link === 'string' ? data.link : undefined,
     action: resolved ? 'resolve' : 'trigger',
-    dedupKey: `alert:${ids.ruleId}`,
+    dedupKey: alertDedupKey(data, ids.ruleId),
+    occurredAt: typeof data.resolved_at === 'string' ? data.resolved_at : undefined,
   };
+}
+
+/** One key per rule, and per group of a metric rule, so groups resolve independently. */
+function alertDedupKey(data: Record<string, unknown>, ruleId: string): string {
+  const groupKey = (data.metric as MetricAlertInstancePayload | undefined)?.group_key;
+  return groupKey ? `alert:${ruleId}:${alertGroupKeyId(groupKey)}` : `alert:${ruleId}`;
 }
 
 /**
@@ -238,9 +245,7 @@ export async function dispatchAlertEnvelope(
       organizationId: envelope.organizationId,
       action: resolved ? 'resolve' : 'trigger',
       // One PagerDuty incident per metric instance, so groups resolve independently.
-      dedupKey: (data.metric as MetricAlertInstancePayload | undefined)?.group_key
-        ? `alert:${alertRuleId}:${alertGroupKeyId((data.metric as MetricAlertInstancePayload).group_key)}`
-        : `alert:${alertRuleId}`,
+      dedupKey: alertDedupKey(data, alertRuleId),
       eventType: envelope.type,
       summary: pagerDutySummary(data, resolved),
       severity: 'high',

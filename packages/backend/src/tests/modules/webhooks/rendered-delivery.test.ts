@@ -228,6 +228,21 @@ describe('rendered deliveries', () => {
     expect((queueAdd.mock.calls as unknown[][])[0][0]).toBe('webhook-delivery');
   });
 
+  it.each([
+    ['resolve', 'trigger'],
+    ['trigger', 'resolve'],
+  ] as const)('queuing a %s retires a %s still waiting for its channel', async (action, opposite) => {
+    const supersede = vi.spyOn(webhookDeliveryService, 'supersedeRendered').mockResolvedValue(1);
+    await notifyMessagingTargets([{ channelId: CHANNEL, name: 'n', kind: 'ntfy' }], {
+      organizationId: ORG,
+      eventType: 'monitor.status_changed',
+      eventKey: 'k',
+      message: { ...message, action },
+    });
+    expect(supersede).toHaveBeenCalledWith(ORG, CHANNEL, 'monitor:1', opposite, `superseded by ${action}`);
+    expect(rows.get('delivery-1').metadata.render.message.occurredAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+
   it('gives the hooks nothing secret', async () => {
     const seen: unknown[] = [];
     vi.spyOn(hooks, 'hasHandlers').mockReturnValue(true);

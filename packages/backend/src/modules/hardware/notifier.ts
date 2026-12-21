@@ -221,6 +221,7 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
       link: data.link,
       action: n.kind === 'degraded' ? 'trigger' : 'resolve',
       dedupKey: `hardware:${n.incidentId ?? host.id}`,
+      occurredAt: n.changedAt.toISOString(),
     },
   });
 

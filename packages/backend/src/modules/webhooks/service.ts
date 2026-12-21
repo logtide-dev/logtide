@@ -3,7 +3,7 @@
  * bounded per-delivery attempt log. The DLQ is simply status='dead'.
  */
 import { db } from '../../database/connection.js';
-import type { Selectable } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import type { WebhookDeliveriesTable, WebhookDeliveryAttemptsTable } from '../../database/types.js';
 import { reduceUrlToHost } from '../notification-channels/serialize.js';
 
@@ -151,6 +151,30 @@ export const webhookDeliveryService = {
       .where('organization_id', '=', organizationId)
       .where('event_id', '=', eventId)
       .where('status', 'in', ['pending', 'failed'])
+      .returning('id')
+      .execute();
+    return rows.length;
+  },
+
+  /**
+   * The same for rendered messages of one channel, found by what they say: the
+   * pending `action` of one dedup key. Returns how many rows were retired.
+   */
+  async supersedeRendered(
+    organizationId: string,
+    channelId: string,
+    dedupKey: string,
+    action: 'trigger' | 'resolve',
+    reason: string
+  ): Promise<number> {
+    const rows = await db
+      .updateTable('webhook_deliveries')
+      .set({ status: 'dead', next_attempt_at: null, last_error: reason, updated_at: new Date() })
+      .where('organization_id', '=', organizationId)
+      .where('status', 'in', ['pending', 'failed'])
+      .where(sql<boolean>`metadata->>'channelId' = ${channelId}`)
+      .where(sql<boolean>`metadata->'render'->'message'->>'dedupKey' = ${dedupKey}`)
+      .where(sql<boolean>`metadata->'render'->'message'->>'action' = ${action}`)
       .returning('id')
       .execute();
     return rows.length;

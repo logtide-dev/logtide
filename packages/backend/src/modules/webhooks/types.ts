@@ -48,6 +48,8 @@ export interface ChannelMessage {
   link?: string;
   action: 'trigger' | 'resolve';
   dedupKey: string;
+  /** ISO time of the event, shown in the text: a retried message can arrive late. */
+  occurredAt?: string;
 }
 
 interface EnqueueCommon {
