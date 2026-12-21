@@ -4,6 +4,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
+import { asSignedInUser } from './actor.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { encryptionAvailable } from '../../utils/secret-box.js';
 import { IntegrationError, integrationsService } from './service.js';
@@ -56,7 +57,7 @@ function admin(handler: Handler) {
       if (!request.user || !(await organizationsService.isOwnerOrAdmin(organizationId, request.user.id))) {
         return reply.status(403).send({ error: 'Only owners and admins can manage integrations' });
       }
-      return await handler(request, reply, organizationId);
+      return await asSignedInUser(request, () => handler(request, reply, organizationId));
     } catch (error) {
       if (error instanceof IntegrationError) {
         return reply.status(error.statusCode).send({ error: error.message, ...error.details });

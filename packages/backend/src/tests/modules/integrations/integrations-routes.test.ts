@@ -242,6 +242,8 @@ describe('integrations API', () => {
     expect((await api('DELETE', `/project-destinations/${ctx.project.id}`)).statusCode).toBe(204);
     await api('PUT', `/${id}`, { name: 'renamed' });
     expect((await api('DELETE', `/${id}`)).statusCode).toBe(204);
+    const actors = await db.selectFrom('audit_log').select('user_id').where('organization_id', '=', ctx.organization.id).execute();
+    expect(actors.every((r) => r.user_id === ctx.user.id)).toBe(true);
     expect(await actions()).toEqual(
       expect.arrayContaining([
         'integration.created',

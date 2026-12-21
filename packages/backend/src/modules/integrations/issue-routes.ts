@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { assertCapabilityForOrg } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { checkOrganizationMembership } from '../exceptions/route-helpers.js';
+import { asSignedInUser } from './actor.js';
 import { errorIssuesService } from './error-issues.js';
 import { MAX_BODY } from './issue-text.js';
 import { IntegrationError } from './service.js';
@@ -43,7 +44,7 @@ function member(handler: Handler) {
         return reply.status(403).send({ error: 'You are not a member of this organization' });
       }
       await assertCapabilityForOrg(organizationId, 'errors.enabled');
-      return await handler(request, reply, organizationId, id);
+      return await asSignedInUser(request, () => handler(request, reply, organizationId, id));
     } catch (error) {
       if (error instanceof CapabilityError) throw error;
       if (error instanceof IntegrationError) {
