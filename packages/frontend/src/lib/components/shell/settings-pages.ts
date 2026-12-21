@@ -20,6 +20,7 @@ const KEYWORDS: Record<string, string[]> = {
   members: ['team', 'invite', 'roles', 'users'],
   usage: ['quota', 'limits', 'plan'],
   'audit-log': ['history', 'activity', 'changes'],
+  integrations: ['github', 'linear', 'jira', 'issues', 'tracker'],
   'pii-masking': ['privacy', 'redact', 'sensitive'],
   pipelines: ['parsing', 'enrichment', 'geoip'],
   patterns: ['identifiers', 'correlation', 'extract'],

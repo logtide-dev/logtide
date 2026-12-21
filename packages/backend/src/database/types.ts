@@ -1479,6 +1479,9 @@ export interface Database {
   // Event correlation
   log_identifiers: LogIdentifiersTable;
   identifier_patterns: IdentifierPatternsTable;
+  // Issue trackers
+  issue_integrations: IssueIntegrationsTable;
+  project_issue_destinations: ProjectIssueDestinationsTable;
   // Notification channels
   notification_channels: NotificationChannelsTable;
   alert_rule_channels: AlertRuleChannelsTable;
@@ -1612,6 +1615,37 @@ export interface AlertMetricInstancesTable {
   last_notified_at: Timestamp | null;
   no_data_since: Timestamp | null;
   no_data_evaluations: Generated<number>;
+  updated_at: Generated<Timestamp>;
+}
+
+// ============================================================================
+// ISSUE TRACKERS
+// ============================================================================
+
+export interface IssueIntegrationsTable {
+  id: Generated<string>;
+  organization_id: string;
+  provider: 'github' | 'linear' | 'jira';
+  name: string;
+  account: string;
+  config: ColumnType<Record<string, unknown>, Record<string, unknown> | undefined, Record<string, unknown>>;
+  /** Sealed token, see utils/secret-box. */
+  secret: string;
+  status: Generated<'ok' | 'reconnect'>;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ProjectIssueDestinationsTable {
+  project_id: string;
+  organization_id: string;
+  integration_id: string;
+  destination_id: string;
+  destination_name: string;
+  issue_type_id: string | null;
+  issue_type_name: string | null;
+  labels: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 

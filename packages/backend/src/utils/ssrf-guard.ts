@@ -138,6 +138,8 @@ export async function assertHttpTargetAllowed(rawUrl: string, allowPrivate: bool
 interface SafeFetchOptions {
   allowPrivate: boolean;
   maxRedirects?: number;
+  /** false hands a redirect back to the caller, for requests that carry a credential. */
+  followRedirects?: boolean;
 }
 
 /**
@@ -218,6 +220,8 @@ export async function safeFetch(
     // Gracefully close the per-hop dispatcher once the request completes; this
     // does not abort the body the caller is about to read.
     void dispatcher.close().catch(() => {});
+
+    if (options.followRedirects === false) return response;
 
     const isRedirect = response.status >= 300 && response.status < 400;
     const location = isRedirect ? response.headers?.get('location') ?? null : null;
