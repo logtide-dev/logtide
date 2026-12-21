@@ -52,14 +52,18 @@ function createWebhookDeliveriesStore() {
   return {
     subscribe,
 
-    async load(organizationId: string, status?: WebhookDeliveryStatus, page = 1) {
+    /** `silent` reloads without the loading state and keeps the rows on screen when it fails. */
+    async load(organizationId: string, status?: WebhookDeliveryStatus, page = 1, opts: { silent?: boolean } = {}) {
       const pageSize = get(store).pageSize;
-      update((s) => ({ ...s, loading: true, error: null, statusFilter: status ?? '', page }));
+      if (!opts.silent) {
+        update((s) => ({ ...s, loading: true, error: null, statusFilter: status ?? '', page }));
+      }
 
       try {
         const result = await fetchPage(organizationId, status, page, pageSize);
         update((s) => ({ ...s, ...result, loading: false }));
       } catch (error) {
+        if (opts.silent) return;
         const errorMessage = error instanceof Error ? error.message : 'Failed to load deliveries';
         update((s) => ({ ...s, deliveries: [], hasMore: false, loading: false, error: errorMessage }));
       }

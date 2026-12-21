@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import { SelectField } from '$lib/components/ui/select';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import type { Snippet } from 'svelte';
 	import { browser } from '$app/environment';
 	import { goto } from '$app/navigation';
@@ -94,10 +96,16 @@
 		}
 	});
 
-	function reload() {
-		if (!currentOrg) return;
-		void webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, storeState.page);
+	function reload(silent = false): Promise<void> {
+		if (!currentOrg) return Promise.resolve();
+		return webhookDeliveriesStore.load(currentOrg.id, statusFilter || undefined, storeState.page, { silent });
 	}
+
+	const autoRefresh = createAutoRefresh({
+		key: 'delivery-log',
+		onRefresh: (reason) => reload(reason === 'auto'),
+		disabled: () => !currentOrg,
+	});
 
 	function onStatusChange() {
 		if (!currentOrg) return;
@@ -225,10 +233,7 @@
 						onStatusChange();
 					}}
 				/>
-				<Button variant="outline" size="sm" onclick={reload}>
-					<RotateCcw class="mr-1 h-4 w-4" aria-hidden="true" />
-					Refresh
-				</Button>
+				<RefreshControl refresh={autoRefresh} busy={storeState.loading} disabled={!currentOrg} />
 			</div>
 		{/snippet}
 	</PageHeader>
@@ -236,7 +241,7 @@
 	{#if storeState.error && storeState.deliveries.length === 0 && !storeState.loading}
 		<EmptyState variant="error" title="Could not load the delivery log" description={storeState.error}>
 			{#snippet actions()}
-				<Button variant="outline" size="sm" onclick={reload}>Retry</Button>
+				<Button variant="outline" size="sm" onclick={() => reload()}>Retry</Button>
 			{/snippet}
 		</EmptyState>
 	{:else}
