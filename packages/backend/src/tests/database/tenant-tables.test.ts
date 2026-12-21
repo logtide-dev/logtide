@@ -22,6 +22,7 @@ const ALL_TABLES = [
   'organization_creation_log', 'saved_searches', 'sigma_rule_exceptions', 'status_page_config',
   'status_page_subscribers', 'project_health_issues', 'project_notification_settings', 'project_health_state',
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'metric_sources_state', 'metric_source_holes', 'alert_metric_instances', 'access_tokens', 'access_token_projects',
+  'issue_integrations', 'project_issue_destinations', 'error_group_issues',
 ];
 
 describe('tenant-tables manifest', () => {
