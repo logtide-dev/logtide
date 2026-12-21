@@ -1144,9 +1144,10 @@ export class ReferenceEngine {
    * in that scope, the root spans of the same scope (plan D6). `kinds: 'all'`
    * keeps every span of the scope, kindless ones included, with no fallback.
    */
-  private entrySpans(params: { projectId: string; service?: string; from: Date; to: Date; kinds?: SpanKind[] | 'all' }): SpanRecord[] {
+  private entrySpans(params: { projectId: string | string[]; service?: string; from: Date; to: Date; kinds?: SpanKind[] | 'all' }): SpanRecord[] {
+    const projects = [params.projectId].flat();
     const scope = this.spans.filter((s) =>
-      s.projectId === params.projectId
+      projects.includes(s.projectId)
       && (params.service === undefined || s.serviceName === params.service)
       && inRange(s.time.getTime(), params));
     if (params.kinds === 'all') return scope;
@@ -1252,12 +1253,24 @@ export class ReferenceEngine {
     return { deleted: before - this.spans.length };
   }
 
-  /** Spans of the project starting inside `[from, to]` (each end optional). */
-  private spansStarted(projectId: string, from?: Date, to?: Date): SpanRecord[] {
-    return this.spans.filter((s) => s.projectId === projectId && (!from || s.startTime >= from) && (!to || s.startTime <= to));
+  /** Spans of the projects starting inside `[from, to]` (each end optional). */
+  private spansStarted(projectId: string | string[], from?: Date, to?: Date): SpanRecord[] {
+    const projects = [projectId].flat();
+    return this.spans.filter((s) => projects.includes(s.projectId) && (!from || s.startTime >= from) && (!to || s.startTime <= to));
   }
 
-  async getServiceHealthStats(projectId: string, from?: Date, to?: Date): Promise<ServiceHealthStat[]> {
+  /** Distinct non-empty service names of the trace summaries of the projects starting inside `[from, to]`, byte order. */
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
+    const projects = [projectId].flat();
+    const names = new Set<string>();
+    for (const t of this.traces.values()) {
+      if (!projects.includes(t.projectId) || (from && t.startTime < from) || (to && t.startTime > to)) continue;
+      if (t.serviceName) names.add(t.serviceName);
+    }
+    return [...names].sort(compareByteOrder);
+  }
+
+  async getServiceHealthStats(projectId: string | string[], from?: Date, to?: Date): Promise<ServiceHealthStat[]> {
     const services = new Map<string, SpanRecord[]>();
     for (const s of this.spansStarted(projectId, from, to)) services.set(s.serviceName, [...(services.get(s.serviceName) ?? []), s]);
     return [...services].map(([serviceName, spans]) => {
@@ -1273,8 +1286,13 @@ export class ReferenceEngine {
     });
   }
 
-  /** Calls between services: a span and its parent of another service (started around the range), in the same trace and project, by the weight of the called span. */
-  async getServiceDependencies(projectId: string, from?: Date, to?: Date): Promise<ServiceDependencyResult> {
+  /**
+   * Calls between services: a span and its parent of another service (started
+   * around the range), in the same trace and one of the projects (a parent in
+   * one project of the list calls a child in another), by the weight of the
+   * called span.
+   */
+  async getServiceDependencies(projectId: string | string[], from?: Date, to?: Date): Promise<ServiceDependencyResult> {
     const around = parentRange(from, to);
     const parents = this.spansStarted(projectId, around.from, around.to);
     const calls = new Map<string, { source: string; target: string; spans: SpanRecord[] }>();

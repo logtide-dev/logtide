@@ -29,6 +29,7 @@ import {
   traceMatchPipeline,
   traceSort,
 } from './apm-queries.js';
+import { projectMatch } from './apm-queries.js';
 import { MongoDBEngine } from './mongodb-engine.js';
 import { DEFAULT_OPERATION_KINDS, LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { latencyBucketIndex } from '../../core/aggregation-helpers.js';
@@ -746,5 +747,20 @@ describe('spanTimeseriesPipeline', () => {
     const plainEngine = new MongoDBEngine(config, { db: plain.db as never, skipInitialize: true });
     const rows = await plainEngine.getSpanTimeseries({ ...tsBase, bucketSeconds: 300 });
     expect(Object.hasOwn(rows[0], 'serviceName')).toBe(false);
+  });
+});
+
+describe('mongodb project lists in the entry span match', () => {
+  it('one project matches the id as before, a list matches $in', () => {
+    expect(entrySpanMatch(statsBase, 'kinds', DEFAULT_OPERATION_KINDS).project_id).toBe(PROJECT);
+    expect(entrySpanMatch({ ...statsBase, projectId: [PROJECT] }, 'kinds', DEFAULT_OPERATION_KINDS).project_id).toBe(PROJECT);
+    expect(entrySpanMatch({ ...statsBase, projectId: [PROJECT, 'p2'] }, 'kinds', DEFAULT_OPERATION_KINDS).project_id).toEqual({ $in: [PROJECT, 'p2'] });
+  });
+
+  it('projectMatch copies the list', () => {
+    const list = ['a', 'b'];
+    const match = projectMatch(list) as { $in: string[] };
+    expect(match.$in).toEqual(list);
+    expect(match.$in).not.toBe(list);
   });
 });

@@ -34,7 +34,8 @@ export const SPAN_FILTER_QUERY_PROPERTIES = {
 } as const;
 
 export interface SpanScope {
-  projectId: string;
+  /** One id as a plain string, several as a list (the shape the reservoir takes). */
+  projectId: string | string[];
   service?: string | string[];
   operation?: string;
   kind?: SpanKind | SpanKind[];
@@ -53,15 +54,32 @@ function collapse<T>(values: T[] | undefined): T | T[] | undefined {
   return values.length === 1 ? values[0] : values;
 }
 
+/** The scope of a span route that reads one project only. */
+export type SingleProjectSpanScope = Omit<SpanScope, 'projectId'> & { projectId: string };
+
 /**
  * Resolves the scope of a span request the way the trace list does: `attr`
- * (400 with `position`), the project boundary and access (403), then the
- * window (400). Sends the error itself and returns null when the request must
- * stop. Spans are scoped by one project; an organization id is never read.
+ * (400 with `position`), the project boundary and access (403; several ids
+ * as a comma list, all of one organization), then the window (400). Sends
+ * the error itself and returns null when the request must stop. Spans are
+ * scoped by project; an organization id is never read.
+ *
+ * Without `{ multiProject: true }` the route reads one project: several ids
+ * are a 400 and `projectId` is a string.
  */
 export async function parseSpanScope(
   request: FastifyRequest,
   reply: FastifyReply
+): Promise<SingleProjectSpanScope | null>;
+export async function parseSpanScope(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: { multiProject: true }
+): Promise<SpanScope | null>;
+export async function parseSpanScope(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  options: { multiProject?: boolean } = {}
 ): Promise<SpanScope | null> {
   const query = request.query as {
     projectId?: string;
@@ -84,7 +102,7 @@ export async function parseSpanScope(
 
   const projectIds = await resolveScopeProjects(request, reply, query.projectId);
   if (!projectIds) return null;
-  if (projectIds.length !== 1) {
+  if (projectIds.length !== 1 && !options.multiProject) {
     reply.code(400).send({ error: 'Span queries take one project' });
     return null;
   }
@@ -105,7 +123,7 @@ export async function parseSpanScope(
   }
 
   return {
-    projectId: projectIds[0],
+    projectId: projectIds.length === 1 ? projectIds[0] : projectIds,
     service: collapse(
       (Array.isArray(query.service) ? query.service : query.service ? [query.service] : []).filter((s) => s !== '')
     ),

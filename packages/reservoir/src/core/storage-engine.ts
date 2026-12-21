@@ -268,19 +268,23 @@ export abstract class StorageEngine {
    */
   abstract getTraceById(traceId: string, projectId: string | string[]): Promise<TraceRecord | null>;
 
-  /** Get service dependency graph from span parent-child relationships */
+  /**
+   * Get service dependency graph from span parent-child relationships. With
+   * several projects a parent and its child may be in different projects of
+   * the list, and a service name is one node whatever its project.
+   */
   abstract getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult>;
 
-  /** Distinct service names appearing in traces within the time range */
-  abstract getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]>;
+  /** Distinct service names appearing in traces within the time range (one project or several) */
+  abstract getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]>;
 
-  /** Per-service health stats (calls, errors, avg + true window p95) from raw spans */
+  /** Per-service health stats (calls, errors, avg + true window p95) from raw spans; a service of several projects is one row */
   abstract getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]>;

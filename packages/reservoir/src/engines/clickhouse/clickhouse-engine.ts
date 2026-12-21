@@ -2020,7 +2020,7 @@ export class ClickHouseEngine extends StorageEngine {
     return mergeTraceSummaries(rows.map(mapClickHouseRowToTraceRecord));
   }
 
-  async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
     const read = async (source: string, where: string, queryParams: Record<string, unknown>) => {
       const resultSet = await this.runQuery({
         query: `SELECT DISTINCT service_name FROM ${source} WHERE ${where} ORDER BY service_name`,
@@ -2040,16 +2040,17 @@ export class ClickHouseEngine extends StorageEngine {
         return read(source, conditions.join(' AND '), queryParams);
       });
     } else {
+      const many = Array.isArray(projectId);
       rows = await read(
-        'traces FINAL', `project_id = {p_pid:String}${to ? ' AND start_time <= {p_to:DateTime64(3)}' : ''}`,
-        { p_pid: projectId, ...(to ? { p_to: toDateTime64(to) } : {}) },
+        'traces FINAL', `${many ? 'project_id IN {p_pids:Array(String)}' : 'project_id = {p_pid:String}'}${to ? ' AND start_time <= {p_to:DateTime64(3)}' : ''}`,
+        { ...(many ? { p_pids: [...projectId] } : { p_pid: projectId }), ...(to ? { p_to: toDateTime64(to) } : {}) },
       );
     }
     return rows.map((r) => r.service_name).filter((s) => s != null && s !== '');
   }
 
   async getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
@@ -2063,7 +2064,7 @@ export class ClickHouseEngine extends StorageEngine {
   }
 
   async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {

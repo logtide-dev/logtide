@@ -1599,10 +1599,10 @@ export class TimescaleEngine extends StorageEngine {
     return mergeTraceSummaries(result.rows.map(mapRowToTraceRecord));
   }
 
-  async getTraceServices(projectId: string, from?: Date, to?: Date): Promise<string[]> {
+  async getTraceServices(projectId: string | string[], from?: Date, to?: Date): Promise<string[]> {
     const s = this.schema;
-    const conditions = ['project_id = $1'];
-    const values: unknown[] = [projectId];
+    const conditions = [Array.isArray(projectId) ? 'project_id = ANY($1)' : 'project_id = $1'];
+    const values: unknown[] = [Array.isArray(projectId) ? [...projectId] : projectId];
     let idx = 2;
     if (from) { conditions.push(`start_time >= $${idx++}`); values.push(from); }
     if (to) { conditions.push(`start_time <= $${idx++}`); values.push(to); }
@@ -1617,7 +1617,7 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async getServiceDependencies(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceDependencyResult> {
@@ -1632,7 +1632,7 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   async getServiceHealthStats(
-    projectId: string,
+    projectId: string | string[],
     from?: Date,
     to?: Date,
   ): Promise<ServiceHealthStat[]> {

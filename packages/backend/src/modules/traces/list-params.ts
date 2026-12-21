@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { resolveQueryProjectId } from '../auth/guards.js';
-import { verifyProjectsAccess } from '../auth/verify-project-access.js';
+import { resolveProjectsAccess } from '../auth/verify-project-access.js';
 import { parseAttrFilters } from './attr-filters.js';
 
 /** Query string schema of the filters shared by the list, facets and volume routes. */
@@ -65,10 +65,12 @@ export function parseRootServiceParam(raw: RawServices): string | string[] | und
 }
 
 /**
- * Resolves and authorizes the projects of a request: the API key boundary,
- * then access for every session project id, checked in one query (403 when
- * any is denied). Sends the 400/403 itself and returns null when the request
- * must stop.
+ * Resolves and authorizes the projects of a request (`projectId` as one id, a
+ * comma list or a repeated key): the API key boundary (its own project only),
+ * then for a session, in one query (resolveProjectsAccess), access to every
+ * id, all of them in one organization, soft-deleted projects left out (403
+ * when any id is refused, or nothing is left). Sends the 400/403 itself and
+ * returns null when the request must stop. One id keeps working as before.
  */
 export async function resolveScopeProjects(
   request: FastifyRequest,
@@ -83,9 +85,10 @@ export async function resolveScopeProjects(
     return null;
   }
 
-  const projectIds: string[] = Array.isArray(resolved)
-    ? (resolved as string[])
-    : String(resolved).split(',').map((s) => s.trim()).filter(Boolean);
+  const projectIds: string[] = (Array.isArray(resolved) ? (resolved as string[]) : [String(resolved)])
+    .flatMap((value) => value.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   if (projectIds.length === 0) {
     reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
@@ -94,13 +97,15 @@ export async function resolveScopeProjects(
 
   const user = (request as any).user;
   if (user?.id) {
-    if (!(await verifyProjectsAccess(projectIds, user.id))) {
+    const allowed = await resolveProjectsAccess(projectIds, user.id);
+    if (!allowed) {
       reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
       return null;
     }
+    return allowed;
   }
 
-  return projectIds;
+  return [...new Set(projectIds)];
 }
 
 /**

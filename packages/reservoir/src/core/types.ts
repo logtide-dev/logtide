@@ -664,7 +664,7 @@ export interface SpanHeatmap {
  * status.
  */
 export interface SpanDurationRankParams {
-  projectId: string;
+  projectId: string | string[];
   serviceName: string;
   operationName: string;
   from: Date;
@@ -1391,7 +1391,8 @@ export interface MetadataKeyOccurrence {
  * scope, the root spans of the same scope are used instead.
  */
 export interface OperationStatsParams {
-  projectId: string;
+  /** One project or several: a service and operation of several projects is one row. */
+  projectId: string | string[];
   service?: string;
   from: Date;
   to: Date;
@@ -1425,7 +1426,7 @@ export interface OperationStat {
 
 /** Latency distribution of the same entry spans as getOperationStats. */
 export interface LatencyHistogramParams {
-  projectId: string;
+  projectId: string | string[];
   service?: string;
   operation?: string;
   from: Date;

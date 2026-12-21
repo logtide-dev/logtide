@@ -4,7 +4,7 @@ import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { sendQueryError } from './query-errors.js';
-import { parseListScope, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
+import { parseListScope, resolveScopeProjects, TRACE_FILTER_QUERY_PROPERTIES } from './list-params.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -19,34 +19,20 @@ const TRACE_FACETS_DEFAULT_LIMIT = 20;
 const TRACE_FACETS_MAX_LIMIT = 100;
 
 /**
- * Single-project scope for the APM read endpoints: API-key boundary via
- * resolveQueryProjectId, then session project access. Sends 400/403 itself
- * and returns null when the request must stop.
+ * Project scope of the APM read endpoints: one id, a comma list or a repeated
+ * key, resolved and authorized by resolveScopeProjects (API key boundary,
+ * session access, one organization, soft-deleted projects left out). One id
+ * as a plain string, several as a list (the shape the reservoir takes). Sends
+ * 400/403 itself and returns null when the request must stop.
  */
 async function resolveProjectScope(
   request: FastifyRequest,
   reply: FastifyReply,
   queryProjectId: string | undefined
-): Promise<string | null> {
-  const resolved = await resolveQueryProjectId(request, reply, queryProjectId);
-  if (resolved === null) return null; // 403 already sent
-
-  const projectId = Array.isArray(resolved) ? resolved[0] : resolved;
-  if (!projectId) {
-    reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
-    return null;
-  }
-
-  const user = (request as any).user;
-  if (user?.id) {
-    const hasAccess = await verifyProjectAccess(projectId, user.id);
-    if (!hasAccess) {
-      reply.code(403).send({ error: 'Access denied - you do not have access to this project' });
-      return null;
-    }
-  }
-
-  return projectId;
+): Promise<string | string[] | null> {
+  const projectIds = await resolveScopeProjects(request, reply, queryProjectId);
+  if (!projectIds) return null;
+  return projectIds.length === 1 ? projectIds[0] : projectIds;
 }
 
 /** Parses an optional from/to pair; sends 400 and returns null when from is after to. */
@@ -414,25 +400,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
 
       const { projectId: queryProjectId } = request.query as { projectId?: string };
 
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedServicesProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedServicesProjectId === null) return; // 403 already sent
-      const projectId = resolvedServicesProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
+      const projectId = await resolveProjectScope(request, reply, queryProjectId);
+      if (!projectId) return;
 
       const services = await tracesService.getServices(projectId);
 
@@ -460,25 +429,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         to?: string;
       };
 
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedDepsProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedDepsProjectId === null) return; // 403 already sent
-      const projectId = resolvedDepsProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
+      const projectId = await resolveProjectScope(request, reply, queryProjectId);
+      if (!projectId) return;
 
       const dependencies = await tracesService.getServiceDependencies(
         projectId,
@@ -510,25 +462,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         to?: string;
       };
 
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedSvcMapProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedSvcMapProjectId === null) return; // 403 already sent
-      const projectId = resolvedSvcMapProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
+      const projectId = await resolveProjectScope(request, reply, queryProjectId);
+      if (!projectId) return;
 
       const data = await tracesService.getEnrichedServiceDependencies(
         projectId,
@@ -564,25 +499,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
         operation?: string;
       };
 
-      // Resolve projectId enforcing API-key tenant boundary
-      const resolvedStatsProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
-      if (resolvedStatsProjectId === null) return; // 403 already sent
-      const projectId = resolvedStatsProjectId as string | undefined;
-
-      if (!projectId) {
-        return reply.code(400).send({
-          error: 'Project context missing - provide projectId query parameter',
-        });
-      }
-
-      if (request.user?.id) {
-        const hasAccess = await verifyProjectAccess(projectId, request.user.id);
-        if (!hasAccess) {
-          return reply.code(403).send({
-            error: 'Access denied - you do not have access to this project',
-          });
-        }
-      }
+      const projectId = await resolveProjectScope(request, reply, queryProjectId);
+      if (!projectId) return;
 
       try {
         return await tracesService.getStats(
