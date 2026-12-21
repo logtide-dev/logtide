@@ -1,6 +1,13 @@
+import {
+  DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS,
+  DOMAIN_CHECK_MIN_INTERVAL_SECONDS,
+  DOMAIN_DEFAULT_CRITICAL_DAYS,
+  DOMAIN_DEFAULT_WARNING_DAYS,
+} from '@logtide/shared';
 import type {
   CreateMonitorInput,
   DnsRecordType,
+  DomainCheckConfig,
   HttpConfig,
   Monitor,
   MonitorType,
@@ -40,6 +47,9 @@ export interface MonitorFormValues {
   warnDays: string;
   recordType: DnsRecordType;
   expectedValue: string;
+  warningDays: string;
+  criticalDays: string;
+  manualExpiresAt: string;
   displayName: string;
   groupName: string;
 }
@@ -98,12 +108,16 @@ export function defaultValues(type: MonitorType, floor?: number | null): Monitor
     warnDays: '14',
     recordType: 'A',
     expectedValue: '',
+    warningDays: String(DOMAIN_DEFAULT_WARNING_DAYS),
+    criticalDays: String(DOMAIN_DEFAULT_CRITICAL_DAYS),
+    manualExpiresAt: '',
     displayName: '',
     groupName: '',
   };
   const raised = (seconds: number) => String(Math.max(seconds, floor ?? 0));
   if (type === 'ssl') return { ...base, intervalSeconds: raised(3600), failureThreshold: '1' };
   if (type === 'dns') return { ...base, intervalSeconds: raised(300) };
+  if (type === 'domain') return { ...base, intervalSeconds: raised(DOMAIN_CHECK_DEFAULT_INTERVAL_SECONDS) };
   return { ...base, intervalSeconds: raised(60) };
 }
 
@@ -151,6 +165,12 @@ export function valuesFromMonitor(m: Monitor, mode: 'edit' | 'duplicate'): Monit
     if (dns.recordType) values.recordType = dns.recordType;
     values.expectedValue = dns.expectedValue ?? '';
   }
+  if (m.type === 'domain') {
+    const c = m.checkConfig as Partial<DomainCheckConfig> | null;
+    if (c?.warningDays != null) values.warningDays = String(c.warningDays);
+    if (c?.criticalDays != null) values.criticalDays = String(c.criticalDays);
+    values.manualExpiresAt = c?.manualExpiresAt ?? '';
+  }
   return values;
 }
 
@@ -187,6 +207,8 @@ export function validateMonitorForm(
   floor?: number | null,
   /** Interval of the monitor being edited: keeping it as it is never trips the floor. */
   originalIntervalSeconds?: number | null,
+  /** The domain's extension publishes no expiry. */
+  manualDateRequired = false,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const target = v.target.trim();
@@ -194,8 +216,9 @@ export function validateMonitorForm(
   if (!v.name.trim()) errors.name = 'Enter a name';
   else if (v.name.length > 255) errors.name = 'Use 255 characters or fewer';
 
-  if (!inRange(v.intervalSeconds, 30, 86400)) {
-    errors.intervalSeconds = 'Enter a whole number between 30 and 86,400';
+  const minInterval = v.type === 'domain' ? DOMAIN_CHECK_MIN_INTERVAL_SECONDS : 30;
+  if (!inRange(v.intervalSeconds, minInterval, 86400)) {
+    errors.intervalSeconds = `Enter a whole number between ${n(minInterval)} and 86,400`;
   } else if (
     floor != null &&
     parseIntField(v.intervalSeconds) < floor &&
@@ -253,6 +276,16 @@ export function validateMonitorForm(
     if (!inRange(v.warnDays, 1, 365)) errors.warnDays = 'Enter a whole number between 1 and 365';
   }
 
+  if (v.type === 'domain') {
+    if (!target) errors.target = 'Enter a domain';
+    if (!inRange(v.warningDays, 2, 365)) errors.warningDays = 'Enter a whole number between 2 and 365';
+    if (!inRange(v.criticalDays, 1, 364)) errors.criticalDays = 'Enter a whole number between 1 and 364';
+    else if (parseIntField(v.criticalDays) >= parseIntField(v.warningDays)) {
+      errors.criticalDays = 'Use fewer days than the first notice';
+    }
+    if (manualDateRequired && !v.manualExpiresAt) errors.manualExpiresAt = 'Enter the expiry date';
+  }
+
   if (v.type === 'dns') {
     if (!target) errors.target = 'Enter a hostname';
     else if (!isHostnameNotIp(target)) errors.target = 'Enter a hostname, not an IP address or URL';
@@ -306,6 +339,13 @@ export function buildPayload(
   if (hasProbeFields(v.type)) payload.timeoutSeconds = parseIntField(v.timeoutSeconds);
   if (v.type === 'http') payload.httpConfig = buildHttpConfig(v);
   if (v.type === 'ssl') payload.checkConfig = { warnDays: parseIntField(v.warnDays) };
+  if (v.type === 'domain') {
+    payload.checkConfig = {
+      warningDays: parseIntField(v.warningDays),
+      criticalDays: parseIntField(v.criticalDays),
+      ...(v.manualExpiresAt ? { manualExpiresAt: v.manualExpiresAt } : {}),
+    };
+  }
   if (v.type === 'dns') {
     const expected = v.expectedValue.trim();
     payload.checkConfig = {

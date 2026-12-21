@@ -6,6 +6,8 @@
   import { currentOrganization } from '$lib/stores/organization';
   import {
     getMonitorChannels,
+    previewDomain,
+    type DomainPreview,
     setMonitorChannels,
     type Monitor,
     type MonitorType,
@@ -78,6 +80,8 @@
   let selectedProjectId = $state('');
   let submitting = $state(false);
   let availableServices = $state<string[]>([]);
+  let domainPreview = $state<DomainPreview | null>(null);
+  let domainError = $state('');
   // Minimum check interval of the plan in seconds (null = none), read when the dialog opens.
   let intervalFloor = $state<number | null>(null);
   const presets = $derived(intervalOptions(intervalFloor));
@@ -136,6 +140,28 @@
     };
   });
 
+  // What the typed name will be monitored as, and whether it needs a date by hand.
+  $effect(() => {
+    const typed = open && values.type === 'domain' ? values.target.trim() : '';
+    domainPreview = null;
+    domainError = '';
+    if (!typed) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      previewDomain(typed)
+        .then((res) => {
+          if (!cancelled) domainPreview = res;
+        })
+        .catch((err) => {
+          if (!cancelled) domainError = err instanceof Error ? err.message : '';
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
+
   function changeType(next: MonitorType) {
     const d = defaultValues(next, intervalFloor);
     const merged: MonitorFormValues = { ...values, type: next, target: '' };
@@ -158,7 +184,13 @@
     e.preventDefault();
     if (submitting) return;
     if (editing && channelsState === 'loading') return;
-    const found = validateMonitorForm(values, editing, intervalFloor, monitor?.intervalSeconds);
+    const found = validateMonitorForm(
+      values,
+      editing,
+      intervalFloor,
+      monitor?.intervalSeconds,
+      domainPreview?.manualDateRequired ?? false,
+    );
     errors = found;
     if (Object.keys(found).length > 0) return;
 
@@ -239,7 +271,14 @@
         </div>
       {/if}
 
-      <MonitorTypeFields bind:values {errors} {availableServices} idPrefix={uid} />
+      <MonitorTypeFields
+        bind:values
+        {errors}
+        {availableServices}
+        {domainPreview}
+        {domainError}
+        idPrefix={uid}
+      />
 
       <div class="space-y-1.5">
         <Label for={id('interval')}>Check interval (seconds)</Label>
@@ -292,6 +331,7 @@
         </div>
       {/if}
 
+      {#if values.type !== 'domain'}
       <div class="space-y-1.5">
         <Label for={id('threshold')}>Failure threshold</Label>
         <Input
@@ -307,10 +347,12 @@
           <p class="text-xs text-muted-foreground">Consecutive failures before the monitor goes down.</p>
         {/if}
       </div>
+      {/if}
 
       <fieldset class="space-y-3 border-t pt-4 sm:col-span-2">
         <legend class="pr-2 text-sm font-medium">Alerting</legend>
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {#if values.type !== 'domain'}
           <div class="space-y-1.5">
             <Label for={id('severity')}>Severity</Label>
             <SelectField
@@ -320,11 +362,18 @@
               options={severityOptions}
             />
           </div>
+          {/if}
           <div class="flex flex-col justify-end gap-2">
-            <label class="flex items-center gap-2 text-sm">
-              <input type="checkbox" bind:checked={values.autoResolve} class="rounded" />
-              Resolve the incident automatically on recovery
-            </label>
+            {#if values.type !== 'domain'}
+              <label class="flex items-center gap-2 text-sm">
+                <input type="checkbox" bind:checked={values.autoResolve} class="rounded" />
+                Resolve the incident automatically on recovery
+              </label>
+            {:else}
+              <p class="text-xs text-muted-foreground">
+                An incident opens at the second notice and closes when the domain is renewed.
+              </p>
+            {/if}
             <label class="flex items-center gap-2 text-sm">
               <input type="checkbox" bind:checked={values.enabled} class="rounded" />
               Enabled

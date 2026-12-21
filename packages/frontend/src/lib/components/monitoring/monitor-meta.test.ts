@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { errorCodeLabel, monitorStateTone, MONITOR_TYPE_OPTIONS } from './monitor-meta';
+import {
+  daysLeftLabel,
+  domainStateLabel,
+  errorCodeLabel,
+  monitorStateTone,
+  MONITOR_TYPE_OPTIONS,
+} from './monitor-meta';
 import { stateTone } from '$lib/utils/severity';
 
 // Mirrors the backend ErrorCode union in modules/monitoring/types.ts.
@@ -49,7 +55,7 @@ describe('monitorStateTone', () => {
 });
 
 describe('MONITOR_TYPE_OPTIONS', () => {
-  it('offers the six types with the agreed labels', () => {
+  it('offers the seven types with the agreed labels', () => {
     expect(MONITOR_TYPE_OPTIONS.map((o) => o.label)).toEqual([
       'HTTP(S)',
       'TCP port',
@@ -57,6 +63,7 @@ describe('MONITOR_TYPE_OPTIONS', () => {
       'Log heartbeat',
       'SSL certificate',
       'DNS record',
+      'Domain expiry',
     ]);
   });
 });
@@ -70,5 +77,29 @@ describe('formatDuration', () => {
     expect(formatDuration(7500)).toBe('2 h 5 min');
     expect(formatDuration(3 * 86400 + 4 * 3600)).toBe('3 d 4 h');
     expect(formatDuration(null)).toBe('-');
+  });
+});
+
+describe('domain state', () => {
+  const monitor = (status: 'up' | 'unknown', phase: string | null, daysRemaining: number | null = 20) => ({
+    enabled: true,
+    status: { status, detail: { phase, daysRemaining } },
+  });
+
+  it('names the expiry phase, never up or down', () => {
+    expect(domainStateLabel(monitor('up', 'ok') as never)).toBe('Valid');
+    expect(domainStateLabel(monitor('up', 'warning') as never)).toBe('Expiring');
+    expect(domainStateLabel(monitor('up', 'critical') as never)).toBe('Expiring');
+    expect(domainStateLabel(monitor('up', 'expired') as never)).toBe('Expired');
+    expect(domainStateLabel(monitor('unknown', 'critical') as never)).toBe('Unknown');
+    expect(domainStateLabel({ ...monitor('up', 'ok'), enabled: false } as never)).toBe('Paused');
+  });
+
+  it('reads the days left in words', () => {
+    expect(daysLeftLabel(20)).toBe('20 days left');
+    expect(daysLeftLabel(1)).toBe('1 day left');
+    expect(daysLeftLabel(0)).toBe('Less than a day left');
+    expect(daysLeftLabel(-1)).toBe('Expired');
+    expect(daysLeftLabel(null)).toBe('-');
   });
 });

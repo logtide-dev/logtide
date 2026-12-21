@@ -1,5 +1,5 @@
-import type { MonitorType } from '$lib/api/monitoring';
-import { stateTone, type Tone } from '$lib/utils/severity';
+import type { Monitor, MonitorType } from '$lib/api/monitoring';
+import { severityTone, stateTone, type Tone } from '$lib/utils/severity';
 
 export const MONITOR_TYPE_OPTIONS: { value: MonitorType; label: string; description: string }[] = [
   { value: 'http', label: 'HTTP(S)', description: 'Request a URL and check the status code and body' },
@@ -23,6 +23,11 @@ export const MONITOR_TYPE_OPTIONS: { value: MonitorType; label: string; descript
     value: 'dns',
     label: 'DNS record',
     description: 'Resolve a record and compare it to an expected value',
+  },
+  {
+    value: 'domain',
+    label: 'Domain expiry',
+    description: 'Warn before a domain registration expires',
   },
 ];
 
@@ -67,6 +72,34 @@ export function monitorStateLabel(
   if (status === 'up') return 'Up';
   if (status === 'down') return 'Down';
   return 'Unknown';
+}
+
+type DomainMonitor = Pick<Monitor, 'enabled' | 'status'>;
+
+/** A domain is never "up" or "down": it is valid, expiring, expired or unknown. */
+export function domainStateLabel(m: DomainMonitor): string {
+  if (!m.enabled) return 'Paused';
+  if (m.status?.status !== 'up') return 'Unknown';
+  const phase = m.status.detail?.phase;
+  if (phase === 'expired') return 'Expired';
+  if (phase === 'warning' || phase === 'critical') return 'Expiring';
+  return 'Valid';
+}
+
+export function domainStateTone(m: DomainMonitor): Tone {
+  if (!m.enabled || m.status?.status !== 'up') return stateTone('disabled');
+  const phase = m.status.detail?.phase;
+  if (phase === 'warning') return severityTone('medium');
+  if (phase === 'critical') return severityTone('high');
+  if (phase === 'expired') return severityTone('critical');
+  return stateTone('up');
+}
+
+export function daysLeftLabel(days: number | null | undefined): string {
+  if (days == null) return '-';
+  if (days < 0) return 'Expired';
+  if (days === 0) return 'Less than a day left';
+  return `${days.toLocaleString('en-US')} ${days === 1 ? 'day' : 'days'} left`;
 }
 
 export function formatResponseTime(ms: number | null | undefined): string {
