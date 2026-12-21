@@ -572,7 +572,7 @@ export interface IncidentsTable {
 // SERVICE HEALTH MONITORING TABLES
 // ============================================================================
 
-export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
+export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns' | 'domain';
 export type MonitorStatusValue = 'up' | 'down' | 'unknown';
 
 export interface MonitorHttpConfig {
@@ -620,7 +620,23 @@ export interface MonitorStatusTable {
   incident_id: string | null;
   // W12: last check detail (ssl certificate facts, dns records)
   detail: unknown | null;
+  // Domain expiry (migration 105)
+  expiry_state: ColumnType<unknown, string | null | undefined, string | null>;
+  expiry_notice: ColumnType<unknown, string | null | undefined, string | null>;
   updated_at: Generated<Timestamp>;
+}
+
+/** Registry lookups shared by every domain monitor; global, no tenant data. */
+export interface DomainExpiryLookupsTable {
+  domain: string;
+  reason: string | null;
+  expires_at: Timestamp | null;
+  source: string | null;
+  read_at: Timestamp | null;
+  attempted_at: Timestamp | null;
+  failures: Generated<number>;
+  next_attempt_at: Timestamp;
+  claimed_until: Timestamp | null;
 }
 
 export interface MonitorResultsTable {
@@ -1516,6 +1532,7 @@ export interface Database {
   monitors: MonitorsTable;
   monitor_status: MonitorStatusTable;
   monitor_results: MonitorResultsTable;
+  domain_expiry_lookups: DomainExpiryLookupsTable;
   monitor_uptime_daily: MonitorUptimeDailyTable;
   // Status page incidents & maintenances
   status_incidents: StatusIncidentsTable;

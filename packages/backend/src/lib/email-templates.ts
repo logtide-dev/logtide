@@ -1501,3 +1501,54 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
   return { html, text: lines.join('\n') };
 }
 
+
+export interface DomainExpiryEmailData {
+  title: string;
+  message: string;
+  /** EXPIRING, EXPIRED or RENEWED. */
+  label: string;
+  domain: string;
+  expiresAt: string | null;
+  organizationName: string;
+  url: string;
+}
+
+export function generateDomainExpiryEmail(data: DomainExpiryEmailData): { html: string; text: string } {
+  const tone = data.label === 'RENEWED' ? 'success' : data.label === 'EXPIRED' ? 'error' : 'warning';
+  const expires = data.expiresAt?.slice(0, 10) ?? '-';
+
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: data.organizationName,
+    body:
+      ui.pill(data.label.charAt(0) + data.label.slice(1).toLowerCase(), tone) +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      ui.logBlock([
+        { key: 'domain', value: data.domain },
+        { key: 'expires', value: expires },
+      ]) +
+      ui.button('View monitor', data.url),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+
+Organization: ${data.organizationName}
+Domain: ${data.domain}
+Expires: ${expires}
+
+View details: ${data.url}
+
+---
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}

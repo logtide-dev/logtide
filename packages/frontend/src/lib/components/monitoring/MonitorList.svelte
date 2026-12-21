@@ -10,6 +10,7 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
+  import CalendarClock from '@lucide/svelte/icons/calendar-clock';
   import Activity from '@lucide/svelte/icons/activity';
   import Copy from '@lucide/svelte/icons/copy';
   import Globe from '@lucide/svelte/icons/globe';
@@ -26,6 +27,9 @@
   import MonitorSummaryCards from './MonitorSummaryCards.svelte';
   import { projectLabel } from '$lib/utils/scope-projects';
   import {
+    daysLeftLabel,
+    domainStateLabel,
+    domainStateTone,
     filterMonitors,
     formatResponseTime,
     monitorStateLabel,
@@ -85,12 +89,13 @@
     if (type === 'ssl') return ShieldCheck;
     if (type === 'dns') return Network;
     if (type === 'log_heartbeat') return Activity;
+    if (type === 'domain') return CalendarClock;
     return Heart;
   }
 
   /** Pausing a monitor that is down needs a confirmation: it closes the incident and stops the checks. */
   function requestToggle(m: Monitor) {
-    if (m.enabled && m.status?.status === 'down') {
+    if (m.enabled && m.type !== 'domain' && m.status?.status === 'down') {
       pauseTarget = m;
       pauseOpen = true;
       return;
@@ -142,10 +147,13 @@
 </script>
 
 {#snippet statusCell(m: Monitor)}
-  {@const tone = monitorStateTone(m.status?.status ?? 'unknown', m.enabled)}
+  {@const domain = m.type === 'domain'}
+  {@const tone = domain ? domainStateTone(m) : monitorStateTone(m.status?.status ?? 'unknown', m.enabled)}
   <span class="inline-flex items-center gap-2">
     <span class="h-2.5 w-2.5 shrink-0 rounded-full {tone.dot}" aria-hidden="true"></span>
-    <span class="font-medium {tone.text}">{monitorStateLabel(m.status?.status, m.enabled)}</span>
+    <span class="font-medium {tone.text}">
+      {domain ? domainStateLabel(m) : monitorStateLabel(m.status?.status, m.enabled)}
+    </span>
   </span>
 {/snippet}
 
@@ -185,7 +193,11 @@
 {/snippet}
 
 {#snippet responseCell(m: Monitor)}
-  <span class="text-muted-foreground">{formatResponseTime(m.status?.responseTimeMs)}</span>
+  <span class="text-muted-foreground">
+    {m.type === 'domain'
+      ? daysLeftLabel(m.status?.detail?.daysRemaining)
+      : formatResponseTime(m.status?.responseTimeMs)}
+  </span>
 {/snippet}
 
 {#snippet checkedCell(m: Monitor)}

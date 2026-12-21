@@ -948,6 +948,24 @@ setInterval(runMonitorChecks, 30000);
 // Run immediately on start
 runMonitorChecks();
 
+// Domain expiry lookups on their own: a slow registry must not hold the probes.
+// The service skips a run while the previous one is still going.
+async function runDomainChecks() {
+  await context.runAsSystem('cron:domain-checks', async () => {
+    try {
+      await monitorService.runDueDomainChecks();
+    } catch (error) {
+      console.error('[Worker] Domain check error:', error);
+      if (isInternalLoggingEnabled()) {
+        hub.captureLog('error', `Domain check failed: ${(error as Error).message}`);
+      }
+    }
+  });
+}
+
+setInterval(runDomainChecks, 30000);
+runDomainChecks();
+
 // ============================================================================
 // Scheduled Maintenance Transitions (every 60 seconds)
 // ============================================================================

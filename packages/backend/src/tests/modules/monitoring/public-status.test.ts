@@ -61,3 +61,20 @@ describe('computeOverallStatus', () => {
     expect(computeOverallStatus({ ...calm, componentStatuses: ['down'] })).toBe('outage');
   });
 });
+
+describe('an expired domain', () => {
+  const component = (status: string, lastErrorCode: string | null) =>
+    publicComponentStatus({ status, consecutiveFailures: 0, failureThreshold: 2, lastErrorCode });
+
+  it('is down without any failure count, and turns the banner', () => {
+    expect(component('down', 'domain_expired')).toBe('down');
+    expect(computeOverallStatus({ componentStatuses: ['down'], openIncidents: 0, activeMaintenances: 0 })).toBe('outage');
+    expect(
+      computeOverallStatus({ componentStatuses: ['up', 'down'], openIncidents: 0, activeMaintenances: 0 })
+    ).toBe('degraded');
+  });
+
+  it('leaves a domain that is only expiring up', () => {
+    expect(component('up', null)).toBe('up');
+  });
+});

@@ -39,7 +39,7 @@
       {#each group.monitors as monitor, i (monitor.name + '-' + i)}
         {@const slots = buildDaySlots(monitor.uptimeHistory, days)}
         <div class="rounded-lg border bg-card p-4" data-testid="public-monitor">
-          <div class="mb-3 flex items-center gap-3">
+          <div class="flex items-center gap-3 {monitor.hasUptime === false ? '' : 'mb-3'}">
             <span
               class="h-2.5 w-2.5 shrink-0 rounded-full {tone(monitor.status).dot}"
               role="img"
@@ -54,11 +54,15 @@
                 {monitorTypeLabel(monitor.type as never)}
               </span>
             {/if}
-            <span class="text-xs font-semibold tabular-nums {tone(monitor.status).text}" data-testid="uptime-pct">
-              {pctText(monitor)}
-            </span>
+            {#if monitor.hasUptime !== false}
+              <span class="text-xs font-semibold tabular-nums {tone(monitor.status).text}" data-testid="uptime-pct">
+                {pctText(monitor)}
+              </span>
+            {/if}
           </div>
-          <UptimeBars {slots} dense />
+          {#if monitor.hasUptime !== false}
+            <UptimeBars {slots} dense />
+          {/if}
         </div>
       {/each}
     </section>

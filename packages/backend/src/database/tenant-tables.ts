@@ -36,6 +36,7 @@ export const GLOBAL_TABLES = new Set<string>([
   'organization_invitations', 'user_identities', 'oidc_states',
   'system_settings', 'auth_providers', 'user_onboarding',
   'email_verification_tokens', 'organization_creation_log', 'metric_sources_state', 'metric_source_holes',
+  'domain_expiry_lookups',
 ]);
 
 export type TableCategory = 'tenant' | 'child' | 'global' | 'unknown';
