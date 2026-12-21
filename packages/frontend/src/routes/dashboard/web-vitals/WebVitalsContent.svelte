@@ -16,7 +16,7 @@
   import RouteTable from '$lib/components/web-vitals/RouteTable.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { MAX_VITAL_SAMPLES } from '$lib/components/web-vitals/format';
-  import { resolveScopeProjectIds } from '$lib/utils/scope-projects';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
 
 
   let maxWidthClass = $state('max-w-7xl');
@@ -63,7 +63,7 @@
   let request = 0;
 
   // Empty selection = every project of the organization.
-  let scopeIds = $derived(resolveScopeProjectIds($scopeStore.projectIds, projects));
+  let scopeIds = $derived(resolveScopeIds($scopeStore.projectIds, projects));
   let projectId = $derived(scopeIds.length > 0 ? scopeIds.join(',') : null);
 
   // The server reads each project on its own with an equal share of the sample cap.

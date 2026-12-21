@@ -597,19 +597,19 @@ describe('mongodb specifics', () => {
     it('pages by last event then session id with a cursor', async () => {
       const first = await list({ limit: 2 });
       expect(first.sessions).toEqual([
-        { sessionId: 'sess-1', service: 'spec', firstEvent: sec(60), lastEvent: sec(300), eventCount: 3, errorCount: 1 },
-        { sessionId: 'sess-2', service: 'spec', firstEvent: sec(200), lastEvent: sec(300), eventCount: 2, errorCount: 1 },
+        { sessionId: 'sess-1', projectId: SPEC_PROJECT, service: 'spec', firstEvent: sec(60), lastEvent: sec(300), eventCount: 3, errorCount: 1 },
+        { sessionId: 'sess-2', projectId: SPEC_PROJECT, service: 'spec', firstEvent: sec(200), lastEvent: sec(300), eventCount: 2, errorCount: 1 },
       ]);
       expect(typeof first.nextCursor).toBe('string');
       const second = await list({ limit: 2, cursor: first.nextCursor });
       expect(second).toEqual({
-        sessions: [{ sessionId: 'sess-3', service: 'spec', firstEvent: sec(60), lastEvent: sec(60), eventCount: 1, errorCount: 0 }],
+        sessions: [{ sessionId: 'sess-3', projectId: SPEC_PROJECT, service: 'spec', firstEvent: sec(60), lastEvent: sec(60), eventCount: 1, errorCount: 0 }],
       });
     });
 
     it('the service filter keeps only that service', async () => {
       expect((await list({ service: 'web' })).sessions).toEqual([
-        { sessionId: 'sess-1', service: 'web', firstEvent: sec(120), lastEvent: sec(120), eventCount: 1, errorCount: 1 },
+        { sessionId: 'sess-1', projectId: SPEC_PROJECT, service: 'web', firstEvent: sec(120), lastEvent: sec(120), eventCount: 1, errorCount: 1 },
       ]);
     });
 

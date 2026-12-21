@@ -3,13 +3,6 @@
 
 export type ProjectScope = string | string[] | null | undefined;
 
-/** The selected ids that exist in the organization, or every project when none does. Empty until the projects load. */
-export function resolveScopeIds(selected: string[], available: { id: string }[]): string[] {
-  const valid = new Set(available.map((p) => p.id));
-  const inOrg = selected.filter((id) => valid.has(id));
-  return inOrg.length > 0 ? inOrg : available.map((p) => p.id);
-}
-
 /** The scope as a list (an id becomes a one item list, nothing an empty one). */
 export function scopeList(scope: ProjectScope): string[] {
   if (!scope) return [];

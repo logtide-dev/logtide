@@ -725,12 +725,31 @@ export class TracesService {
       return [];
     }
 
-    const result = await pool.query<{
-      source_service: string;
-      target_service: string;
-      co_occurrence_count: string;
-    }>(
-      `SELECT
+    // One project keeps the original query. Several projects: services may
+    // meet across projects, so the join drops the same-project condition.
+    const single = !Array.isArray(projectId) || projectId.length === 1;
+    const one = Array.isArray(projectId) ? projectId[0] : projectId;
+    const sql = single
+      ? `SELECT
+         a.service  AS source_service,
+         b.service  AS target_service,
+         COUNT(*)::int AS co_occurrence_count
+       FROM logs a
+       JOIN logs b
+         ON  a.trace_id   = b.trace_id
+         AND a.project_id = b.project_id
+         AND a.service    < b.service
+       WHERE a.project_id = $1
+         AND a.trace_id   IS NOT NULL
+         AND a.time >= $2
+         AND a.time <= $3
+         AND b.time >= $2
+         AND b.time <= $3
+       GROUP BY a.service, b.service
+       HAVING COUNT(*) >= 2
+       ORDER BY co_occurrence_count DESC
+       LIMIT 500`
+      : `SELECT
          a.service  AS source_service,
          b.service  AS target_service,
          COUNT(*)::int AS co_occurrence_count
@@ -748,9 +767,12 @@ export class TracesService {
        GROUP BY a.service, b.service
        HAVING COUNT(*) >= 2
        ORDER BY co_occurrence_count DESC
-       LIMIT 500`,
-      [Array.isArray(projectId) ? projectId : [projectId], from, to],
-    );
+       LIMIT 500`;
+    const result = await pool.query<{
+      source_service: string;
+      target_service: string;
+      co_occurrence_count: string;
+    }>(sql, [single ? one : projectId, from, to]);
 
     return result.rows.map((r) => ({
       source_service: r.source_service,

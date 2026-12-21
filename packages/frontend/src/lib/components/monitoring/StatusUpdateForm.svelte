@@ -66,6 +66,10 @@
   // Prefilled component ids wait here until the monitors list has loaded, so a direct load of
   // the publish link does not drop them while the shell is still fetching monitors.
   let pendingMonitorIds: string[] | null = null;
+  // Every component the prefill asked for, and how many are not in the chosen project (they stay
+  // out until a project that owns them is chosen).
+  let prefillIds: string[] = [];
+  let prefillLeftOut = $state(0);
 
   // Fill the form every time the dialog opens, from the prefill when there is one.
   $effect(() => {
@@ -79,6 +83,8 @@
       message = pre?.message ?? '';
       monitorIds = [];
       pendingMonitorIds = pre?.monitorIds?.length ? [...pre.monitorIds] : null;
+      prefillIds = pre?.monitorIds ? [...pre.monitorIds] : [];
+      prefillLeftOut = 0;
       sourceIncidentId = pre?.sourceIncidentId ?? null;
     });
   });
@@ -92,6 +98,26 @@
     pendingMonitorIds = null;
     untrack(() => {
       monitorIds = wanted.filter((m) => known.has(m));
+      prefillLeftOut = wanted.length - monitorIds.length;
+    });
+  });
+
+  // A project chosen after the prefill was applied (by the user, or by the panel once it knows which
+  // project owns the prefilled components) brings in the prefilled components that belong to it.
+  let appliedProject = '';
+  $effect(() => {
+    const next = projectId;
+    if (!open) {
+      appliedProject = '';
+      return;
+    }
+    untrack(() => {
+      const previous = appliedProject;
+      appliedProject = next;
+      if (previous === '' || previous === next) return;
+      if (prefillIds.length === 0 || pendingMonitorIds) return;
+      monitorIds = allMonitors.filter((m) => m.projectId === next && prefillIds.includes(m.id)).map((m) => m.id);
+      prefillLeftOut = prefillIds.length - monitorIds.length;
     });
   });
 
@@ -145,6 +171,12 @@
             options={projectChoices.map((p) => ({ value: p.id, label: p.name }))}
             onValueChange={(v) => (projectId = v)}
           />
+          {#if prefillLeftOut > 0}
+            <p class="text-xs text-muted-foreground" data-testid="prefill-left-out">
+              {prefillLeftOut.toLocaleString('en-US')} linked {prefillLeftOut === 1 ? 'component belongs' : 'components belong'} to other projects.
+              Choose the project that owns them to include them.
+            </p>
+          {/if}
         </div>
       {/if}
       <div class="space-y-1.5 sm:col-span-2">

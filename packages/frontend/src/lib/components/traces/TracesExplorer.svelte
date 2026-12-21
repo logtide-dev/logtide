@@ -58,7 +58,8 @@
   import { announceSpanAlertCreated } from '$lib/components/alerts/span/span-alert-toast';
   import { spanAlertFromTraceList, type CreateAlertSeed } from '$lib/components/alerts/span/span-alert-model';
   import { copyToClipboard } from '$lib/utils/clipboard';
-  import { resolveScopeIds, rowProject, scopeKey, scopeParam } from '$lib/utils/trace-scope';
+  import { resolveScopeIds } from '$lib/utils/scope-ids';
+  import { rowProject, scopeKey, scopeParam } from '$lib/utils/trace-scope';
   import { createAnalyzeData } from './analyze-data.svelte';
   import { createTraceListState } from './trace-list-state.svelte';
   import { applyViewState, viewStateFromPage } from './trace-view-model';

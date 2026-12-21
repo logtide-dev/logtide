@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { MetadataFilter, NumericComparison } from '@logtide/shared';
 import { resolveQueryProjectId } from '../auth/guards.js';
 import { resolveProjectsAccess } from '../auth/verify-project-access.js';
+import { MAX_SCOPE_PROJECTS } from '../auth/scope-limits.js';
 import { parseAttrFilters } from './attr-filters.js';
 
 /** Query string schema of the filters shared by the list, facets and volume routes. */
@@ -69,7 +70,8 @@ export function parseRootServiceParam(raw: RawServices): string | string[] | und
  * comma list or a repeated key): the API key boundary (its own project only),
  * then for a session, in one query (resolveProjectsAccess), access to every
  * id, all of them in one organization, soft-deleted projects left out (403
- * when any id is refused, or nothing is left). Sends the 400/403 itself and
+ * when any id is refused, or nothing is left; 400 above MAX_SCOPE_PROJECTS
+ * ids). Sends the 400/403 itself and
  * returns null when the request must stop. One id keeps working as before.
  */
 export async function resolveScopeProjects(
@@ -92,6 +94,11 @@ export async function resolveScopeProjects(
 
   if (projectIds.length === 0) {
     reply.code(400).send({ error: 'Project context missing - provide projectId query parameter' });
+    return null;
+  }
+
+  if (projectIds.length > MAX_SCOPE_PROJECTS) {
+    reply.code(400).send({ error: `projectId lists at most ${MAX_SCOPE_PROJECTS} projects` });
     return null;
   }
 

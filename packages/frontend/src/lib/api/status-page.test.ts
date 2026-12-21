@@ -66,6 +66,27 @@ describe('status-page api', () => {
     expect(lastCall().url.searchParams.get('projectId')).toBe('p1');
   });
 
+  it('leaves projectId out when no project is given (every project of the organization)', async () => {
+    respond({ incidents: [] });
+    await listStatusUpdates('org-1');
+    expect(lastCall().url.searchParams.has('projectId')).toBe(false);
+    expect(lastCall().url.searchParams.get('organizationId')).toBe('org-1');
+    respond({ incidents: [] });
+    await listStatusUpdates('org-1', []);
+    expect(lastCall().url.searchParams.has('projectId')).toBe(false);
+    respond({ maintenances: [] });
+    await listMaintenances('org-1');
+    expect(lastCall().url.pathname).toBe('/api/v1/maintenances');
+    expect(lastCall().url.searchParams.has('projectId')).toBe(false);
+  });
+
+  it('keeps sourceIncidentId when no project is given', async () => {
+    respond({ incidents: [] });
+    await listStatusUpdates('org-1', undefined, 'inc-9');
+    expect(lastCall().url.searchParams.get('sourceIncidentId')).toBe('inc-9');
+    expect(lastCall().url.searchParams.has('projectId')).toBe(false);
+  });
+
   it('sends organizationId and projectId in write bodies', async () => {
     respond({ config: {} });
     await updateStatusPageConfig('org-1', 'proj-1', { title: 'Acme' });

@@ -116,6 +116,14 @@ describe('MaintenancePanel', () => {
       expect(screen.getAllByTestId('row-project').map((e) => e.textContent?.trim())).toEqual(['Alpha', 'Beta']);
     });
 
+    it('nothing selected lists the whole organization without sending any project id', async () => {
+      render(MaintenancePanel, {
+        props: { orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], scopeAll: true, projects: PROJECTS, monitors: MONITORS },
+      });
+      await screen.findByText('Database upgrade');
+      expect(api.listMaintenances).toHaveBeenCalledWith('org-1', undefined);
+    });
+
     it('one project lists as before, without labels', async () => {
       renderPanel();
       await screen.findByText('Database upgrade');

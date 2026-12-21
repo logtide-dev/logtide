@@ -1,26 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { resolveScopeIds, rowProject, sameScope, scopeKey, scopeList, scopeParam } from './trace-scope';
+import { rowProject, sameScope, scopeKey, scopeList, scopeParam } from './trace-scope';
 
 const org = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }];
-
-describe('resolveScopeIds', () => {
-  it('an empty selection is every project of the organization', () => {
-    expect(resolveScopeIds([], org)).toEqual(['p1', 'p2', 'p3']);
-  });
-
-  it('keeps the selected projects, in the order picked', () => {
-    expect(resolveScopeIds(['p3', 'p1'], org)).toEqual(['p3', 'p1']);
-  });
-
-  it('drops ids the organization does not have, and falls back to all when none is left', () => {
-    expect(resolveScopeIds(['p2', 'gone'], org)).toEqual(['p2']);
-    expect(resolveScopeIds(['gone'], org)).toEqual(['p1', 'p2', 'p3']);
-  });
-
-  it('is empty until the projects are known', () => {
-    expect(resolveScopeIds(['p1'], [])).toEqual([]);
-  });
-});
 
 describe('scope identity', () => {
   it('does not depend on order or repeats', () => {

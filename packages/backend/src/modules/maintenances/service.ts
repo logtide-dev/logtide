@@ -62,13 +62,16 @@ export function buildPausedScope(rows: { projectId: string; monitorId: string | 
 }
 
 export class MaintenanceService {
-  async list(projectId: string | string[], organizationId: string): Promise<Maintenance[]> {
-    const projectIds = Array.isArray(projectId) ? projectId : [projectId];
-    const rows = await db
+  /** No projectId lists every project of the organization. */
+  async list(projectId: string | string[] | undefined, organizationId: string): Promise<Maintenance[]> {
+    let query = db
       .selectFrom('scheduled_maintenances')
       .selectAll()
-      .where('project_id', 'in', projectIds)
-      .where('organization_id', '=', organizationId)
+      .where('organization_id', '=', organizationId);
+    if (projectId !== undefined) {
+      query = query.where('project_id', 'in', Array.isArray(projectId) ? projectId : [projectId]);
+    }
+    const rows = await query
       .orderBy('scheduled_start', 'desc')
       .execute();
 

@@ -284,11 +284,6 @@ describe('several projects in the APM and span analytics routes', () => {
     }
   });
 
-  it('conversations still take one project', async () => {
-    const res = await get('/api/v1/spans/conversations', { projectId: both(), ...window() }).expect(400);
-    expect(res.body.error).toBe('Span queries take one project');
-  });
-
   it('an API key reads its own project only', async () => {
     const key = f.ctx.apiKey.plainKey;
     for (const { path, extra } of ROUTES) {

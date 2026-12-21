@@ -3,6 +3,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { encodeSessionCursor } from '@logtide/reservoir';
 import { resolveMetadataPath } from '@logtide/shared';
 import { parseUserAgent } from './user-agent.js';
+import { mapWithConcurrency } from '../../utils/concurrency.js';
 
 /** Largest page the reservoir engines return for listSessions. */
 const ENGINE_PAGE_SIZE = 200;
@@ -73,19 +74,6 @@ function firstString(metadata: Record<string, unknown> | undefined, keys: string
     if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   }
   return undefined;
-}
-
-async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
 }
 
 class SessionsService {

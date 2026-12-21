@@ -1,4 +1,5 @@
 import { request } from './monitoring';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 
 // ---------------------------------------------------------------------------
 // Status page config, components and subscribers (admin)
@@ -32,12 +33,12 @@ export interface StatusSubscriber {
   createdAt: string;
 }
 
-function scopeParams(organizationId: string, projectId: string | string[], extra: Record<string, string> = {}) {
-  return new URLSearchParams({
-    organizationId,
-    projectId: Array.isArray(projectId) ? projectId.join(',') : projectId,
-    ...extra,
-  });
+/** No projectId (or an empty list) leaves the param out: the lists then cover every project of the organization. */
+function scopeParams(organizationId: string, projectId?: string | string[], extra: Record<string, string> = {}) {
+  const params = new URLSearchParams({ organizationId, ...extra });
+  const ids = projectId === undefined ? '' : projectIdsParam(projectId);
+  if (ids) params.set('projectId', ids);
+  return params;
 }
 
 export async function getStatusPageConfig(
@@ -118,7 +119,7 @@ export interface CreateStatusUpdateInput {
 
 export async function listStatusUpdates(
   organizationId: string,
-  projectId: string | string[],
+  projectId?: string | string[],
   sourceIncidentId?: string
 ): Promise<{ incidents: StatusUpdateItem[] }> {
   const extra: Record<string, string> = {};
@@ -198,7 +199,7 @@ export interface CreateMaintenanceInput {
 
 export async function listMaintenances(
   organizationId: string,
-  projectId: string | string[]
+  projectId?: string | string[]
 ): Promise<{ maintenances: MaintenanceItem[] }> {
   return request(`/api/v1/maintenances?${scopeParams(organizationId, projectId)}`);
 }

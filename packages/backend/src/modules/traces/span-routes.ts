@@ -49,7 +49,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
       if (!await requireFullAccess(request, reply)) return;
       const { sortBy, sortOrder, limit, offset } = request.query;
 
-      const scope = await parseSpanScope(request, reply, { multiProject: true });
+      const scope = await parseSpanScope(request, reply);
       if (!scope) return;
 
       try {
@@ -84,7 +84,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
         series?: boolean;
       };
 
-      const scope = await parseSpanScope(request, reply, { multiProject: true });
+      const scope = await parseSpanScope(request, reply);
       if (!scope) return;
 
       const dimensions = parseGroupByParams(groupBy);
@@ -206,7 +206,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const scope = await parseSpanScope(request, reply, { multiProject: true });
+      const scope = await parseSpanScope(request, reply);
       if (!scope) return;
 
       try {
@@ -236,7 +236,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
       if (!await requireFullAccess(request, reply)) return;
       const { service, limit } = request.query as { service?: string; limit?: number };
 
-      const scope = await parseSpanScope(request, reply, { multiProject: true });
+      const scope = await parseSpanScope(request, reply);
       if (!scope) return;
 
       try {
@@ -271,7 +271,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
         durationMs: number;
       };
 
-      const scope = await parseSpanScope(request, reply, { multiProject: true });
+      const scope = await parseSpanScope(request, reply);
       if (!scope) return;
 
       try {

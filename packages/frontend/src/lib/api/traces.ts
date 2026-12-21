@@ -351,11 +351,6 @@ export class SpanQueryError extends Error {
 }
 
 
-/** Project scope on the wire: one id, or several joined on commas (the backend accepts both). */
-export function projectScopeParam(projectId: string | string[]): string {
-  return Array.isArray(projectId) ? projectId.join(',') : projectId;
-}
-
 export class TracesAPI {
   constructor(private getToken: () => string | null) {}
 
@@ -375,7 +370,7 @@ export class TracesAPI {
 
   private appendFilters(params: URLSearchParams, filters: Partial<TraceFilters>): void {
     if (filters.projectId !== undefined) {
-      params.append('projectId', projectScopeParam(filters.projectId));
+      params.append('projectId', projectIdsParam(filters.projectId));
     }
     for (const key of ['service', 'rootService'] as const) {
       const raw = filters[key];
@@ -496,7 +491,7 @@ export class TracesAPI {
 
   async getServices(projectId: string | string[]): Promise<string[]> {
     const params = new URLSearchParams();
-    params.append('projectId', projectScopeParam(projectId));
+    params.append('projectId', projectIdsParam(projectId));
 
     const url = `${getApiBaseUrl()}/traces/services?${params.toString()}`;
 
@@ -520,7 +515,7 @@ export class TracesAPI {
     filter: { service?: string; operation?: string } = {}
   ): Promise<TraceStats> {
     const params = new URLSearchParams();
-    params.append('projectId', projectScopeParam(projectId));
+    params.append('projectId', projectIdsParam(projectId));
     if (from) params.append('from', from);
     if (to) params.append('to', to);
     if (filter.service) params.append('service', filter.service);
@@ -552,7 +547,7 @@ export class TracesAPI {
     kinds?: 'all';
   }): Promise<OperationRow[]> {
     const query = new URLSearchParams();
-    query.append('projectId', projectScopeParam(params.projectId));
+    query.append('projectId', projectIdsParam(params.projectId));
     if (params.service) query.append('service', params.service);
     if (params.from) query.append('from', params.from);
     if (params.to) query.append('to', params.to);
@@ -581,7 +576,7 @@ export class TracesAPI {
     to?: string;
   }): Promise<LatencyHistogram> {
     const query = new URLSearchParams();
-    query.append('projectId', projectScopeParam(params.projectId));
+    query.append('projectId', projectIdsParam(params.projectId));
     if (params.service) query.append('service', params.service);
     if (params.operation) query.append('operation', params.operation);
     if (params.from) query.append('from', params.from);
@@ -639,7 +634,7 @@ export class TracesAPI {
     limit?: number;
   }): Promise<SpanLog[]> {
     const query = new URLSearchParams();
-    query.append('projectId', projectScopeParam(params.projectId));
+    query.append('projectId', projectIdsParam(params.projectId));
     query.append('q', addFieldClause('', 'span', params.spanId, false));
     query.append('from', params.from);
     query.append('to', params.to);
@@ -683,7 +678,7 @@ export class TracesAPI {
 
   async getServiceMap(projectId: string | string[], from?: string, to?: string): Promise<EnrichedServiceDependencies> {
     const params = new URLSearchParams();
-    params.append('projectId', projectScopeParam(projectId));
+    params.append('projectId', projectIdsParam(projectId));
     if (from) params.append('from', from);
     if (to) params.append('to', to);
 
@@ -703,7 +698,7 @@ export class TracesAPI {
 
   async getDependencies(projectId: string | string[], from?: string, to?: string): Promise<ServiceDependencies> {
     const params = new URLSearchParams();
-    params.append('projectId', projectScopeParam(projectId));
+    params.append('projectId', projectIdsParam(projectId));
     if (from) params.append('from', from);
     if (to) params.append('to', to);
 
@@ -724,7 +719,7 @@ export class TracesAPI {
   // ---- Span analytics ----
 
   private appendSpanFilters(params: URLSearchParams, f: SpanFilters): void {
-    params.append('projectId', projectScopeParam(f.projectId));
+    params.append('projectId', projectIdsParam(f.projectId));
     params.append('from', f.from);
     params.append('to', f.to);
     if (f.service !== undefined) {
@@ -820,7 +815,7 @@ export class TracesAPI {
     limit?: number;
   }): Promise<SpanAttributeKey[]> {
     const params = new URLSearchParams();
-    params.append('projectId', projectScopeParam(p.projectId));
+    params.append('projectId', projectIdsParam(p.projectId));
     params.append('from', p.from);
     params.append('to', p.to);
     if (p.service) params.append('service', p.service);

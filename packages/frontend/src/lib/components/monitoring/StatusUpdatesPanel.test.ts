@@ -125,6 +125,59 @@ describe('StatusUpdatesPanel', () => {
       expect(screen.queryByTestId('row-project')).toBeNull();
     });
 
+    it('nothing selected lists the whole organization without sending any project id', async () => {
+      render(StatusUpdatesPanel, {
+        props: { orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], scopeAll: true, projects: PROJECTS, monitors: MULTI_MONITORS },
+      });
+      await screen.findByText('API latency');
+      expect(api.listStatusUpdates).toHaveBeenCalledWith('org-1', undefined);
+    });
+
+    it('subscribers hint follows the project chosen in the form, not the first in view', async () => {
+      api.getStatusPageConfig.mockImplementation(async (_org: string, project: string) => ({
+        config: {}, subscriptionsAvailable: project === 'proj-2',
+      }));
+      renderMulti();
+      await screen.findByText('API latency');
+      await waitFor(() => expect(api.getStatusPageConfig).toHaveBeenCalledWith('org-1', 'proj-1'));
+      await fireEvent.click(screen.getByRole('button', { name: 'New status update' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).queryByTestId('subscribers-hint')).toBeNull();
+      await chooseSelectOption(within(dialog).getByLabelText('Project'), 'Beta');
+      await waitFor(() => expect(api.getStatusPageConfig).toHaveBeenCalledWith('org-1', 'proj-2'));
+      expect(await within(dialog).findByTestId('subscribers-hint')).toBeInTheDocument();
+    });
+
+    it('a prefill whose components share a project creates the update in that project and keeps them', async () => {
+      setUrl('?tab=status-updates&create=1&title=Beta%20down&monitorIds=m3');
+      render(StatusUpdatesPanel, {
+        props: {
+          orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], projects: PROJECTS, monitors: MULTI_MONITORS,
+          prefill: parseUptimeUrl(page.url).prefill,
+        },
+      });
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(within(dialog).getByLabelText('Project')).toHaveTextContent('Beta'));
+      await waitFor(() => expect((within(dialog).getByLabelText('Beta site') as HTMLInputElement).checked).toBe(true));
+      expect(within(dialog).queryByTestId('prefill-left-out')).toBeNull();
+    });
+
+    it('a prefill spanning projects says what is left out and brings the components back with their project', async () => {
+      setUrl('?tab=status-updates&create=1&title=Both&monitorIds=m1,m3');
+      render(StatusUpdatesPanel, {
+        props: {
+          orgId: 'org-1', projectIds: ['proj-1', 'proj-2'], projects: PROJECTS, monitors: MULTI_MONITORS,
+          prefill: parseUptimeUrl(page.url).prefill,
+        },
+      });
+      const dialog = await screen.findByRole('dialog');
+      expect((await within(dialog).findByTestId('prefill-left-out')).textContent).toContain('1 linked component belongs');
+      expect((within(dialog).getByLabelText('API') as HTMLInputElement).checked).toBe(true);
+      await chooseSelectOption(within(dialog).getByLabelText('Project'), 'Beta');
+      await waitFor(() => expect((within(dialog).getByLabelText('Beta site') as HTMLInputElement).checked).toBe(true));
+      expect(within(dialog).getByTestId('prefill-left-out').textContent).toContain('1 linked component belongs');
+    });
+
     it('creating asks for one project, the first selected by default', async () => {
       renderMulti();
       await screen.findByText('API latency');
