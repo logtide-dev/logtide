@@ -15,7 +15,7 @@ const ALL_TABLES = [
   'system_settings', 'auth_providers', 'detection_pack_activations', 'log_identifiers',
   'identifier_patterns', 'notification_channels', 'alert_rule_channels',
   'sigma_rule_channels', 'monitor_channels', 'incident_channels', 'error_group_channels',
-  'organization_default_channels', 'pii_masking_rules', 'organization_pii_salts',
+  'organization_default_channels', 'pii_masking_rules', 'organization_pii_salts', 'ai_prices', 'ai_price_overrides',
   'audit_log', 'metrics_hourly_stats', 'metrics_daily_stats', 'metrics',
   'metric_exemplars', 'custom_dashboards', 'log_pipelines', 'digest_configs',
   'digest_recipients', 'receivers', 'receiver_events', 'email_verification_tokens',

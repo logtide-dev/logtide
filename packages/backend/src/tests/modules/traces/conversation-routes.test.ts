@@ -316,7 +316,7 @@ describe('Conversation routes', () => {
       const empty = {
         id: 'nothing',
         total: 0,
-        summary: { turns: 0, calls: 0, inputTokens: 0, outputTokens: 0, errors: 0, firstAt: null, lastAt: null, sampled: false },
+        summary: { turns: 0, calls: 0, inputTokens: 0, outputTokens: 0, errors: 0, firstAt: null, lastAt: null, sampled: false, cost: null },
         traceIds: [],
         turns: [],
       };
