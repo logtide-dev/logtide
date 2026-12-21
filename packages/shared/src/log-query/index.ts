@@ -4,5 +4,14 @@ export { tokenizeWords, metadataValueText } from './tokenize.js';
 export { isValidFieldKey, resolveFieldKey } from './keys.js';
 export { parseLogQuery, legacySubstringQuery, type ParseLogQueryOptions } from './parser.js';
 export { parseDurationMs, splitNumberUnit, DURATION_UNITS } from './duration.js';
-export { matchesLogSearch } from './matcher.js';
+export { matchesLogSearch, logQueryRegexes, regexSubject, type LogRegexCondition } from './matcher.js';
+export {
+  parseLogRegex,
+  LOG_REGEX_LIMITS,
+  type LogRegex,
+  type ParseLogRegexResult,
+  type RegexClassItem,
+  type RegexNode,
+} from './regex.js';
+export { describeLogQuery } from './describe.js';
 export { addFieldClause, removeFieldClause, quoteFieldValue } from './edit.js';

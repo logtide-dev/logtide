@@ -84,6 +84,18 @@ function isOperator(item: LexItem | undefined): boolean {
   return item !== undefined && (item.type === 'or' || item.type === 'and');
 }
 
+/** The items inside a group: click-to-filter leaves them alone, the query is narrowed around them. */
+function grouped(items: LexItem[]): Set<number> {
+  const out = new Set<number>();
+  let depth = 0;
+  items.forEach((item, k) => {
+    if (item.type === 'open') depth++;
+    else if (item.type === 'close') depth--;
+    else if (depth > 0) out.add(k);
+  });
+  return out;
+}
+
 /**
  * Applies removals and replacements. A removed clause takes an adjacent
  * OR/AND with it (the one on its right when there is one) and one adjacent
@@ -151,9 +163,10 @@ export function addFieldClause(input: string, key: string, value: string, negate
   let identical = false;
   let narrowedPositive = false;
   let positiveRemains = false;
+  const inside = grouped(items);
 
   items.forEach((item, k) => {
-    if (!isFieldOf(item, target)) return;
+    if (inside.has(k) || !isFieldOf(item, target)) return;
     const { op, values } = shapeOf(item);
     const hasValue = values.some((v) => eq(v, value));
     if (!negate) {
@@ -200,9 +213,10 @@ export function removeFieldClause(input: string, key: string, value?: string): s
   const items = lex.items;
   const eq = valueEquality(target);
   const edits: Edits = new Map();
+  const inside = grouped(items);
 
   items.forEach((item, k) => {
-    if (!isFieldOf(item, target)) return;
+    if (inside.has(k) || !isFieldOf(item, target)) return;
     if (value === undefined) {
       edits.set(k, null);
       return;
