@@ -24,6 +24,7 @@ import {
   traceOrderSql,
   traceSpanMatchSql,
 } from './apm-queries.js';
+import { serviceDependenciesSql as mpServiceDependenciesSql, serviceHealthSql as mpServiceHealthSql } from './apm-queries.js';
 import { ClickHouseEngine } from './clickhouse-engine.js';
 import { LATENCY_HISTOGRAM_BOUNDS_MS } from '../../core/constants.js';
 import { traceFacetScopes } from '../../core/normalize.js';
@@ -599,5 +600,31 @@ describe('clickhouse span timeseries', () => {
     ]);
     const plain = await engine.getSpanTimeseries({ ...tsBase, bucketSeconds: 300, groupByService: false });
     expect(Object.hasOwn(plain[0], 'serviceName')).toBe(false);
+  });
+});
+
+describe('clickhouse project lists in the entry span and service map sql', () => {
+  it('one project binds a String as before, a list an Array(String)', () => {
+    const one = operationStatsSql(normalizeEntryParams(statsBase), 'kinds');
+    expect(one.query).toContain('project_id = {p_pid:String}');
+    expect(one.parameters[0]).toMatchObject({ p_pid: 'p1' });
+    const many = operationStatsSql(normalizeEntryParams({ ...statsBase, projectId: ['p1', 'p2'] }), 'kinds');
+    expect(many.query).toContain('project_id IN {p_pids:Array(String)}');
+    expect(many.parameters[0]).toMatchObject({ p_pids: ['p1', 'p2'] });
+    expect(many.parameters[0]).not.toHaveProperty('p_pid');
+    // A list of one id is that id.
+    expect(operationStatsSql(normalizeEntryParams({ ...statsBase, projectId: ['p1'] }), 'kinds')).toEqual(one);
+  });
+
+  it('service health and dependencies take a list on both sides of the join', () => {
+    expect(mpServiceHealthSql('p1', from, to).query).toContain('project_id = {projectId:String}');
+    const health = mpServiceHealthSql(['p1', 'p2'], from, to);
+    expect(health.query).toContain('project_id IN {projectIds:Array(String)}');
+    expect(health.parameters[0]).toMatchObject({ projectIds: ['p1', 'p2'] });
+    const one = mpServiceDependenciesSql('p1', from, to).query as string;
+    expect(one.match(/project_id = \{projectId:String\}/g)).toHaveLength(2);
+    const many = mpServiceDependenciesSql(['p1', 'p2'], from, to);
+    expect((many.query as string).match(/project_id IN \{projectIds:Array\(String\)\}/g)).toHaveLength(2);
+    expect(many.parameters[0]).toMatchObject({ projectIds: ['p1', 'p2'] });
   });
 });

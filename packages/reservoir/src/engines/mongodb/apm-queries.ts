@@ -54,6 +54,9 @@ const RESOURCE_PREFIX = 'resource.';
 const list = <T>(value: T | T[]): T[] => (Array.isArray(value) ? value : [value]);
 const eqOrIn = (values: unknown[]): unknown => (values.length === 1 ? values[0] : { $in: values });
 
+/** `project_id` match of one project (the id itself, as before lists) or several (`$in`). */
+export const projectMatch = (projectId: string | string[]): unknown => eqOrIn([...list(projectId)]);
+
 /**
  * Span attribute filters split by target: a key starting with `resource.`
  * addresses `resource_attributes` with the rest of the key, any other key
@@ -393,7 +396,7 @@ export type EntryMode = 'kinds' | 'root' | 'all';
 export type PercentileStrategy = 'native' | 'buckets' | 'quanta';
 
 interface EntryScope {
-  projectId: string;
+  projectId: string | string[];
   service?: string;
   from: Date;
   to: Date;
@@ -401,7 +404,7 @@ interface EntryScope {
 
 /** `$match` of the entry spans in scope for one mode. */
 export function entrySpanMatch(scope: EntryScope, mode: EntryMode, kinds: readonly SpanKind[]): Document {
-  const match: Document = { project_id: scope.projectId, time: { $gte: scope.from, $lte: scope.to } };
+  const match: Document = { project_id: projectMatch(scope.projectId), time: { $gte: scope.from, $lte: scope.to } };
   if (scope.service !== undefined) match.service_name = scope.service;
   if (mode === 'kinds') match.kind = { $in: [...kinds] };
   else if (mode === 'root') match.parent_span_id = { $in: [null, ''] };

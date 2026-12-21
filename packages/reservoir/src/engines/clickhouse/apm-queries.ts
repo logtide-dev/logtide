@@ -855,7 +855,7 @@ export type EntryMode = 'kinds' | 'root' | 'all';
 
 /** Validated scope of getOperationStats and getLatencyHistogram. */
 export interface EntryScope {
-  projectId: string;
+  projectId: string | string[];
   from: Date;
   to: Date;
   service?: string;
@@ -891,12 +891,26 @@ export function normalizeEntryParams(params: OperationStatsParams & { operation?
   };
 }
 
+/**
+ * `project_id = {<name>:String}` for one project, `project_id IN
+ * {<name>s:Array(String)}` for a list: a single project reads exactly as
+ * before lists.
+ */
+function projectSql(projectId: string | string[], queryParams: Record<string, unknown>, name: string, column = 'project_id'): string {
+  if (Array.isArray(projectId)) {
+    queryParams[`${name}s`] = [...projectId];
+    return `${column} IN {${name}s:Array(String)}`;
+  }
+  queryParams[name] = projectId;
+  return `${column} = {${name}:String}`;
+}
+
 /** Project, window on `time` (the span start, partition key; with `hours` spanTotalsSql adds it) and optional service. */
 function entryScopeConditions(scope: EntryScope, queryParams: Record<string, unknown>, hours: WholeHours | null = null): string[] {
-  queryParams.p_pid = scope.projectId;
+  const project = projectSql(scope.projectId, queryParams, 'p_pid');
   queryParams.p_from = toDateTime64(scope.from);
   queryParams.p_to = toDateTime64(scope.to);
-  const conditions = ['project_id = {p_pid:String}'];
+  const conditions = [project];
   if (!hours) conditions.push('time >= {p_from:DateTime64(3)}', 'time <= {p_to:DateTime64(3)}');
   if (scope.service !== undefined) {
     conditions.push('service_name = {p_service:String}');
@@ -1022,10 +1036,11 @@ function optionalRangeSql(column: string, from: Date | undefined, to: Date | und
  * the range, with the approximate p95 of the stored spans (over the window,
  * not a maximum of per-bucket percentiles). `hours` as in spanAggregateSql.
  */
-export function serviceHealthSql(projectId: string, from?: Date, to?: Date, hours: WholeHours | null = null): NativeQuery {
-  const queryParams: Record<string, unknown> = { projectId };
+export function serviceHealthSql(projectId: string | string[], from?: Date, to?: Date, hours: WholeHours | null = null): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const project = projectSql(projectId, queryParams, 'projectId');
   if (hours) {
-    const source = spanTotalsSql({ from, to }, hours, { dims: ['service_name'], columns: ['quantum'], conditions: ['project_id = {projectId:String}'] }, queryParams);
+    const source = spanTotalsSql({ from, to }, hours, { dims: ['service_name'], columns: ['quantum'], conditions: [project] }, queryParams);
     return {
       query:
         `SELECT service_name, ${TOTALS_CH.count} AS total_calls, ${TOTALS_CH.errors} AS total_errors,` +
@@ -1039,7 +1054,7 @@ export function serviceHealthSql(projectId: string, from?: Date, to?: Date, hour
     query:
       `SELECT service_name, ${WEIGHTED_CH.count} AS total_calls, ${WEIGHTED_CH.errors} AS total_errors,` +
       ` ${WEIGHTED_CH.avgMs} AS avg_latency_ms, ${WEIGHTED_CH.estimated} AS estimated, quantile(0.95)(duration_ms) AS p95_latency_ms` +
-      ` FROM spans WHERE project_id = {projectId:String}${range} GROUP BY service_name`,
+      ` FROM spans WHERE ${project}${range} GROUP BY service_name`,
     parameters: [queryParams],
   };
 }
@@ -1047,12 +1062,14 @@ export function serviceHealthSql(projectId: string, from?: Date, to?: Date, hour
 /**
  * Calls between services: spans started in the range whose parent, in the same
  * trace and project, is of another service, by the weight of the called span.
+ * With a list of projects the parent may be in any project of the list.
  * Parents are read from PARENT_MARGIN_MS around the range, so the cost follows
  * the range: a call from a parent that started earlier is not drawn. Both sides
  * are filtered before the join, which keeps the right side in memory.
  */
-export function serviceDependenciesSql(projectId: string, from?: Date, to?: Date): NativeQuery {
-  const queryParams: Record<string, unknown> = { projectId };
+export function serviceDependenciesSql(projectId: string | string[], from?: Date, to?: Date): NativeQuery {
+  const queryParams: Record<string, unknown> = {};
+  const project = projectSql(projectId, queryParams, 'projectId');
   const range = optionalRangeSql('time', from, to, queryParams);
   const around = parentRange(from, to);
   const parents = optionalRangeSql('time', around.from, around.to, queryParams, 'p_parent');
@@ -1060,8 +1077,8 @@ export function serviceDependenciesSql(projectId: string, from?: Date, to?: Date
     query:
       'SELECT parent.service_name AS source_service, child.service_name AS target_service,' +
       ` sum(child.${SAMPLE_WEIGHT_CH}) AS call_count, max(child.${SAMPLE_WEIGHT_CH}) > 1 AS estimated` +
-      ` FROM (SELECT trace_id, parent_span_id, service_name, sample_weight FROM spans WHERE project_id = {projectId:String} AND parent_span_id IS NOT NULL${range}) AS child` +
-      ` INNER JOIN (SELECT trace_id, span_id, service_name FROM spans WHERE project_id = {projectId:String}${parents}) AS parent` +
+      ` FROM (SELECT trace_id, parent_span_id, service_name, sample_weight FROM spans WHERE ${project} AND parent_span_id IS NOT NULL${range}) AS child` +
+      ` INNER JOIN (SELECT trace_id, span_id, service_name FROM spans WHERE ${project}${parents}) AS parent` +
       ' ON child.parent_span_id = parent.span_id AND child.trace_id = parent.trace_id' +
       ' WHERE child.service_name != parent.service_name' +
       ' GROUP BY parent.service_name, child.service_name',
