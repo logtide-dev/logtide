@@ -24,7 +24,8 @@ const TRACE_READ_CONCURRENCY = 8;
 const PREVIEW_IDS_PER_READ = 50;
 
 export interface ConversationListQuery {
-  projectId: string;
+  /** One project, or several: one conversation per id across them. */
+  projectId: string | string[];
   from: Date;
   to: Date;
   service?: string | string[];
@@ -46,10 +47,15 @@ export interface ConversationListItem {
   lastAt: string;
   sampled: boolean;
   preview: string | null;
+  /** The projects holding a span of the conversation, in byte order. */
+  projectIds: string[];
+  /** The project of the first turn. */
+  firstProjectId: string;
 }
 
 export interface ConversationTurnsQuery {
-  projectId: string;
+  /** One project, or several: the turns of the id across them. */
+  projectId: string | string[];
   id: string;
   from: Date;
   to: Date;
@@ -71,6 +77,8 @@ export interface ConversationSummaryBody {
 
 export interface ConversationTurnBody {
   index: number;
+  /** The project of the turn's trace. */
+  projectId: string;
   traceId: string;
   startedAt: string;
   durationMs: number;
@@ -200,6 +208,7 @@ function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanCon
 
   return {
     index,
+    projectId: turn.projectId,
     traceId: turn.traceId,
     startedAt: turn.startedAt.toISOString(),
     durationMs: Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : 0,
@@ -242,7 +251,7 @@ export class ConversationsService {
     });
     const previews = await this.previews(
       query,
-      result.conversations.map((c) => ({ id: c.id, traceId: c.firstTraceId })),
+      result.conversations.map((c) => ({ id: c.id, traceId: c.firstTraceId, projectId: c.firstProjectId })),
     ).catch(() => new Map<string, string>());
     return {
       conversations: result.conversations.map((c) => ({
@@ -256,6 +265,8 @@ export class ConversationsService {
         lastAt: c.lastAt.toISOString(),
         sampled: c.sampled,
         preview: previews.get(c.id) ?? null,
+        projectIds: c.projectIds,
+        firstProjectId: c.firstProjectId,
       })),
       total: result.total,
     };
@@ -263,7 +274,7 @@ export class ConversationsService {
 
   private async previews(
     query: Pick<ConversationListQuery, 'projectId' | 'from' | 'to'>,
-    firsts: Array<{ id: string; traceId: string }>,
+    firsts: Array<{ id: string; traceId: string; projectId: string }>,
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const readable = firsts.filter((f) => f.id.length <= 1000);
@@ -282,10 +293,11 @@ export class ConversationsService {
         sortOrder: 'asc',
         limit: Math.min(500, group.length * 4),
       });
-      const first = new Map(group.map((f) => [f.id, f.traceId]));
+      // The first turn is a (project, trace): the same trace id in another project is not it.
+      const first = new Map(group.map((f) => [f.id, `${f.projectId}\n${f.traceId}`]));
       for (const span of spans) {
         const id = conversationIdOf(span.attributes);
-        if (id === null || out.has(id) || first.get(id) !== span.traceId) continue;
+        if (id === null || out.has(id) || first.get(id) !== `${span.projectId}\n${span.traceId}`) continue;
         const message = firstUserText({ attributes: span.attributes, events: span.events });
         if (message) out.set(id, cut(message, PREVIEW_MAX_CHARS).text);
       }
@@ -319,7 +331,8 @@ export class ConversationsService {
     const firstIndex = read.total - read.turns.length + 1;
     const page = read.turns.slice(query.offset, query.offset + query.limit);
     const turns = await mapPool(page, TRACE_READ_CONCURRENCY, async (turn, i) => {
-      const spans = await tracesService.getTraceSpans(turn.traceId, query.projectId, { limit: TURN_TRACE_SPAN_CAP });
+      // Each turn reads its own project's trace.
+      const spans = await tracesService.getTraceSpans(turn.traceId, turn.projectId, { limit: TURN_TRACE_SPAN_CAP });
       return describeTurn(query.id, spans, turn, firstIndex + query.offset + i);
     });
     return { id: query.id, total: read.total, summary, traceIds: read.turns.map((t) => t.traceId), turns };

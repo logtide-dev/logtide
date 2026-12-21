@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import request from 'supertest';
+import crypto from 'crypto';
 import { QueryTimeoutError } from '@logtide/reservoir';
 import { build } from '../../../server.js';
-import { createTestContext, createTestSpan } from '../../helpers/index.js';
+import { db } from '../../../database/index.js';
+import { createTestContext, createTestOrganization, createTestProject, createTestSpan } from '../../helpers/index.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { tracesService } from '../../../modules/traces/service.js';
 
@@ -90,6 +92,7 @@ describe('Conversation routes', () => {
         id: 'alpha', turns: 2, calls: 3, inputTokens: 30, outputTokens: 15, errors: 1,
         firstAt: new Date(now).toISOString(), lastAt: new Date(now + 10 * MINUTE).toISOString(),
         sampled: false, preview: 'what is the weather?',
+        projectIds: [ctx.project.id], firstProjectId: ctx.project.id,
       });
       expect(res.conversations[1].preview).toBeNull();
       expect(res.conversations[1]).not.toHaveProperty('firstTraceId');
@@ -243,6 +246,7 @@ describe('Conversation routes', () => {
         { name: 'search', durationMs: 90, error: true },
       ]);
       expect(second).toMatchObject({ index: 2, traceId: 'tt2', question: 'and 3 + 3?', answer: 'six', spanId: 'call-c', tools: [], calls: 1 });
+      expect(res.turns.map((t: any) => t.projectId)).toEqual([ctx.project.id, ctx.project.id]);
     });
 
     it('has no answer when the last call only calls tools, and no question without messages', async () => {
@@ -345,6 +349,73 @@ describe('Conversation routes', () => {
     it('answers 504 on a query timeout', async () => {
       vi.spyOn(reservoir, 'getSpanConversationTurns').mockRejectedValueOnce(new QueryTimeoutError(30_000));
       expect((await turns('c').expect(504)).body).toEqual({ error: TIMEOUT_MESSAGE });
+    });
+  });
+  describe('several projects', () => {
+    let token: string;
+    let mine2: { id: string };
+
+    const asUser = (path: string, query: Record<string, unknown>) =>
+      request(app.server).get(path).query(query as any).set('Authorization', `Bearer ${token}`);
+    const both = () => `${ctx.project.id},${mine2.id}`;
+
+    beforeEach(async () => {
+      token = crypto.randomBytes(32).toString('hex');
+      await db.insertInto('sessions').values({ user_id: ctx.user.id, token, expires_at: new Date(Date.now() + 24 * HOUR) }).execute();
+      mine2 = await createTestProject({ organizationId: ctx.organization.id, userId: ctx.user.id });
+    });
+
+    it('lists one conversation per id across the projects, with the projects it spans', async () => {
+      await call(0, 'shared', 'ts1', { 'gen_ai.input.messages': messages(['user', 'from project one']) });
+      await call(5, 'shared', 'ts2', {}, { projectId: mine2.id });
+      await call(6, 'solo', 'ts3', {}, { projectId: mine2.id });
+
+      const res = (await asUser('/api/v1/spans/conversations', win({ projectId: both() })).expect(200)).body;
+      expect(res.total).toBe(2);
+      const shared = res.conversations.find((c: any) => c.id === 'shared');
+      expect(shared).toMatchObject({
+        turns: 2, calls: 2, inputTokens: 20, preview: 'from project one',
+        projectIds: [ctx.project.id, mine2.id].sort(), firstProjectId: ctx.project.id,
+      });
+      expect(res.conversations.find((c: any) => c.id === 'solo')).toMatchObject({ projectIds: [mine2.id], firstProjectId: mine2.id });
+
+      // One id answers exactly as before.
+      const single = (await asUser('/api/v1/spans/conversations', win()).expect(200)).body;
+      expect(single.conversations.map((c: any) => [c.id, c.turns])).toEqual([['shared', 1]]);
+    });
+
+    it('gives each turn its project and reads each trace in its own project', async () => {
+      await call(0, 'shared', 'ts1');
+      await call(5, 'shared', 'ts2', {}, { projectId: mine2.id });
+      const s = vi.spyOn(tracesService, 'getTraceSpans');
+
+      const res = (await asUser('/api/v1/spans/conversations/turns', win({ projectId: both(), id: 'shared' })).expect(200)).body;
+      expect(res.total).toBe(2);
+      expect(res.turns.map((t: any) => [t.projectId, t.traceId])).toEqual([[ctx.project.id, 'ts1'], [mine2.id, 'ts2']]);
+      expect(s.mock.calls.map((c) => [c[1], c[0]])).toEqual(expect.arrayContaining([[ctx.project.id, 'ts1'], [mine2.id, 'ts2']]));
+    });
+
+    it('refuses with 403 and reads nothing when one id of two organizations is not the user\'s', async () => {
+      const secondOrg = await createTestOrganization({ ownerId: ctx.user.id });
+      const otherOrgProject = await createTestProject({ organizationId: secondOrg.id, userId: ctx.user.id });
+      const forbidden = await createTestContext();
+      await createTestSpan({
+        projectId: forbidden.project.id, organizationId: forbidden.organization.id, startTime: new Date(now),
+        attributes: { [CONV]: 'leak', 'gen_ai.operation.name': 'chat' },
+      });
+      const list = vi.spyOn(reservoir, 'getSpanConversations');
+      const read = vi.spyOn(reservoir, 'getSpanConversationTurns');
+      const ids = `${ctx.project.id},${otherOrgProject.id},${forbidden.project.id}`;
+
+      const a = await asUser('/api/v1/spans/conversations', win({ projectId: ids })).expect(403);
+      const b = await asUser('/api/v1/spans/conversations/turns', win({ projectId: ids, id: 'leak' })).expect(403);
+      expect(JSON.stringify(a.body) + JSON.stringify(b.body)).not.toContain('leak');
+      expect(list).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('an API key stays on its own project', async () => {
+      await request(app.server).get('/api/v1/spans/conversations').query(win({ projectId: both() }) as any).set('x-api-key', key).expect(403);
     });
   });
 });

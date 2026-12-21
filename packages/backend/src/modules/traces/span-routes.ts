@@ -11,6 +11,7 @@ import {
 } from './span-params.js';
 import { spansService } from './span-service.js';
 import { conversationsService } from './conversation-service.js';
+import { parseConversationScope } from './conversation-params.js';
 
 const SPAN_LIST_MAX_LIMIT = 200;
 const SPAN_LIST_MAX_OFFSET = 10_000;
@@ -132,7 +133,8 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
         offset?: number;
       };
 
-      const scope = await parseSpanScope(request, reply);
+      // One conversation per id across the projects read.
+      const scope = await parseConversationScope(request, reply);
       if (!scope) return;
 
       try {
@@ -174,7 +176,7 @@ const spanRoutes: FastifyPluginAsync = async (fastify) => {
       if (!await requireFullAccess(request, reply)) return;
       const { id, limit, offset } = request.query as { id: string; limit?: number; offset?: number };
 
-      const scope = await parseSpanScope(request, reply);
+      const scope = await parseConversationScope(request, reply);
       if (!scope) return;
 
       try {

@@ -158,7 +158,8 @@ describe('several project ids in the traces, spans and conversations routes', ()
   it('serves the projects of the user as a CSV (traces) or asks for one project (spans)', async () => {
     for (const path of paths) {
       const res = await request(app.server).get(path).query(q(`${ctx.project.id},${mine2.id}`, path) as any).set('Authorization', `Bearer ${token}`);
-      const traces = path.startsWith('/api/v1/traces');
+      // Conversations read every project of the list too (one conversation per id across them).
+      const traces = path.startsWith('/api/v1/traces') || path === '/api/v1/spans/conversations';
       expect(res.status, `${path} ${JSON.stringify(res.body)}`).toBe(traces ? 200 : 400);
       if (!traces) expect(res.body.error).toBe('Span queries take one project');
     }
