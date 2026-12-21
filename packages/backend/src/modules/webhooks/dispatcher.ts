@@ -80,7 +80,7 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
   }
 
   if (params.wire) {
-    const result = await sendWire(params.wire, headers, started);
+    const result = await sendWire(params.wire, headers, params.body, started);
     fireAfterDispatch(result);
     return result;
   }
@@ -165,6 +165,7 @@ function scrub(text: string, secrets: string[]): string {
 async function sendWire(
   wire: NonNullable<DeliverOnceParams['wire']>,
   hookHeaders: Record<string, string>,
+  hookBody: unknown,
   started: number
 ): Promise<DeliverOnceResult> {
   const elapsed = () => Date.now() - started;
@@ -174,13 +175,22 @@ async function sendWire(
     error,
     retryable,
   });
+
+  let request;
+  try {
+    request = wire.build(hookBody);
+  } catch {
+    // The error could quote the config, so it is not passed on.
+    return fail('Invalid destination configuration', false);
+  }
+
   try {
     const response = await safeFetch(
-      wire.url,
+      request.url,
       {
-        method: wire.method,
-        headers: { ...hookHeaders, ...wire.headers },
-        body: JSON.stringify(wire.body),
+        method: request.method,
+        headers: { ...hookHeaders, ...request.headers },
+        body: JSON.stringify(request.body),
         signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
       },
       { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, maxRedirects: 0 }
@@ -199,7 +209,7 @@ async function sendWire(
       retryDelayMs: wire.retryDelayMs?.(response.status, body),
     };
   } catch (e) {
-    const host = new URL(wire.url).host;
+    const host = new URL(request.url).host;
     if (e instanceof SsrfBlockedError) {
       if (e.message === 'Too many redirects') {
         return fail(`${host} answered with a redirect; check the server address`, false);

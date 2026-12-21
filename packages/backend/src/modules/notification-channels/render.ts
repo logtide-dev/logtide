@@ -28,9 +28,17 @@ export async function sendMessage(
   const provider = messagingProviders[kind];
   if (!provider) return failed(`Unsupported destination type: ${kind}`);
 
-  let request;
+  // The action and the key pair a trigger with its resolution: they stay as they were.
+  const build = (body: unknown) =>
+    provider.buildRequest(channelConfig, {
+      ...(body as ChannelMessage),
+      action: message.action,
+      dedupKey: message.dedupKey,
+    });
+
+  let origin: string;
   try {
-    request = provider.buildRequest(channelConfig, message);
+    origin = new URL(build(message).url).origin;
   } catch {
     // The error could quote the config, so it is not passed on.
     return failed('Invalid destination configuration');
@@ -38,14 +46,14 @@ export async function sendMessage(
 
   return deliverOnce({
     // What hooks and logs see: never the path, headers or body of the real request.
-    url: new URL(request.url).origin,
+    url: origin,
     body: { ...message },
     organizationId: context.organizationId,
     eventType: context.eventType,
     channelId: context.channelId,
     ruleId: context.ruleId,
     wire: {
-      ...request,
+      build,
       secrets: secretValues(kind, channelConfig),
       explainError: provider.explainError,
       retryDelayMs: provider.retryDelayMs,

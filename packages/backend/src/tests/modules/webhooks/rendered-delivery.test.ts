@@ -6,7 +6,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
 const { queueAdd } = vi.hoisted(() => ({ queueAdd: vi.fn(async () => undefined) }));
-vi.mock('../../../queue/connection.js', () => ({ createQueue: () => ({ add: queueAdd }) }));
+vi.mock('../../../queue/connection.js', () => ({
+  // The queue name is recorded as the first argument.
+  createQueue: (name: string) => ({ add: (...args: unknown[]) => (queueAdd as any)(name, ...args) }),
+}));
 vi.mock('dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }));
 
 import { config } from '../../../config/index.js';
@@ -18,6 +21,7 @@ import { webhookDeliveryService } from '../../../modules/webhooks/service.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { messagingProviders } from '../../../modules/notification-channels/providers/messaging.js';
 import { processWebhookDelivery } from '../../../queue/jobs/webhook-delivery.js';
+import { notifyMessagingTargets } from '../../../modules/notification-channels/dispatch.js';
 import type { ChannelMessage } from '../../../modules/webhooks/types.js';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -183,6 +187,16 @@ describe('rendered deliveries', () => {
     expect(requests).toHaveLength(1);
     expect(rows.get('delivery-1').status).toBe('dead');
     expect(rows.get('delivery-1').last_error).toMatch(/redirect/);
+  });
+
+  it('sends what a hook left of the message, so it can still redact it', async () => {
+    vi.spyOn(hooks, 'hasHandlers').mockImplementation((name) => name === 'beforeWebhookDispatch');
+    vi.spyOn(hooks, 'run').mockImplementation(async (_name, context: any) => {
+      context.body.title = '[redacted]';
+    });
+    await enqueue();
+    await run();
+    expect(JSON.parse(requests[0].body)).toEqual({ token: TOKEN, text: '[redacted]' });
   });
 
   it('gives the hooks nothing secret', async () => {
