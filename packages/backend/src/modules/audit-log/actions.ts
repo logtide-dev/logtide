@@ -71,6 +71,10 @@ export const AUDIT_ACTIONS = {
   'pipeline.imported': 'config_change',
   // error groups
   'errorgroup.updated': 'config_change',
+  'errorgroup.issue_created': 'config_change',
+  'errorgroup.issue_failed': 'config_change',
+  'errorgroup.issue_linked': 'config_change',
+  'errorgroup.issue_unlinked': 'config_change',
   // detection packs
   'detectionpack.enabled': 'config_change',
   // custom dashboards

@@ -41,3 +41,28 @@ CREATE TABLE IF NOT EXISTS project_issue_destinations (
 );
 CREATE INDEX IF NOT EXISTS idx_project_issue_destinations_org
   ON project_issue_destinations (organization_id);
+
+-- The one issue of an error group. The row is taken before the tracker is
+-- called, so the unique constraint lets only one request create it.
+CREATE TABLE IF NOT EXISTS error_group_issues (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  error_group_id UUID NOT NULL REFERENCES error_groups(id) ON DELETE CASCADE,
+  integration_id UUID REFERENCES issue_integrations(id) ON DELETE SET NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'linear', 'jira')),
+  state TEXT NOT NULL CHECK (state IN ('creating', 'linked', 'needs_check')),
+  -- Which attempt owns a 'creating' row: a late answer of an older one is dropped.
+  claim UUID NOT NULL DEFAULT gen_random_uuid(),
+  destination_name TEXT,
+  issue_key TEXT,
+  issue_url TEXT,
+  issue_scope TEXT,
+  issue_state TEXT CHECK (issue_state IN ('open', 'closed')),
+  state_checked_at TIMESTAMPTZ,
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (organization_id, error_group_id)
+);
+CREATE INDEX IF NOT EXISTS idx_error_group_issues_group ON error_group_issues (error_group_id);
+CREATE INDEX IF NOT EXISTS idx_error_group_issues_integration ON error_group_issues (integration_id);

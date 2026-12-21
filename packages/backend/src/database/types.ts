@@ -1481,6 +1481,7 @@ export interface Database {
   identifier_patterns: IdentifierPatternsTable;
   // Issue trackers
   issue_integrations: IssueIntegrationsTable;
+  error_group_issues: ErrorGroupIssuesTable;
   project_issue_destinations: ProjectIssueDestinationsTable;
   // Notification channels
   notification_channels: NotificationChannelsTable;
@@ -1621,6 +1622,25 @@ export interface AlertMetricInstancesTable {
 // ============================================================================
 // ISSUE TRACKERS
 // ============================================================================
+
+export interface ErrorGroupIssuesTable {
+  id: Generated<string>;
+  organization_id: string;
+  error_group_id: string;
+  integration_id: string | null;
+  provider: 'github' | 'linear' | 'jira';
+  state: 'creating' | 'linked' | 'needs_check';
+  claim: Generated<string>;
+  destination_name: string | null;
+  issue_key: string | null;
+  issue_url: string | null;
+  issue_scope: string | null;
+  issue_state: 'open' | 'closed' | null;
+  state_checked_at: Timestamp | null;
+  created_by: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp>;
+}
 
 export interface IssueIntegrationsTable {
   id: Generated<string>;
