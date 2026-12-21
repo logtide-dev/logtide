@@ -1,12 +1,10 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { adminAPI, type IngestionRange, type IngestionStats } from '$lib/api/admin';
   import { authStore } from '$lib/stores/auth';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { formatBytes, formatCompact, formatCount } from '$lib/utils/format-number';
-  import { formatTimestamp } from '$lib/utils/datetime';
   import { stateTone } from '$lib/utils/severity';
   import { createLatestGuard } from '$lib/components/admin/latest-request';
   import {
@@ -21,20 +19,18 @@
   import IngestionSourcesTable from '$lib/components/admin/IngestionSourcesTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
   import { Skeleton } from '$lib/components/ui/skeleton';
-
-  const REFRESH_MS = 30_000;
 
   const range = $derived(ingestionRange(page.url.searchParams.get('range')));
   let unit = $state<'bytes' | 'events'>('bytes');
   let stats = $state<IngestionStats | null>(null);
   let error = $state<string | null>(null);
   let loading = $state(false);
-  let lastRefreshed = $state<Date | null>(null);
   const guard = createLatestGuard();
 
   async function load(value: IngestionRange, background = false) {
@@ -45,7 +41,6 @@
       if (!guard.isCurrent(ticket)) return;
       stats = next;
       error = null;
-      lastRefreshed = new Date();
     } catch (e) {
       if (!guard.isCurrent(ticket)) return;
       error = e instanceof Error ? e.message : 'Failed to load ingestion';
@@ -54,23 +49,25 @@
     }
   }
 
-  $effect(() => {
-    const value = range.value;
-    if ($authStore.user?.is_admin !== true) return;
-    untrack(() => void load(value));
+  // Every 30s unless the user chose otherwise.
+  const autoRefresh = createAutoRefresh({
+    key: 'admin-ingestion',
+    defaultMs: 30_000,
+    onRefresh: (reason) => {
+      // The long ranges barely move in half a minute and read much more.
+      if (reason === 'auto' && range.seconds > 86_400) return;
+      return load(range.value, reason === 'auto');
+    },
+    disabled: () => $authStore.user?.is_admin !== true,
   });
 
-  let timer: ReturnType<typeof setInterval> | undefined;
-  onMount(() => {
-    timer = setInterval(() => {
-      // The long ranges barely move in half a minute and read much more.
-      if (range.seconds <= 86_400 && !loading) void load(range.value, true);
-    }, REFRESH_MS);
+  $effect(() => {
+    range.value;
+    if ($authStore.user?.is_admin !== true) return;
+    untrack(() => void autoRefresh.refreshNow());
   });
-  onDestroy(() => {
-    clearInterval(timer);
-    guard.cancel();
-  });
+
+  onDestroy(() => guard.cancel());
 
   function setRange(value: string) {
     const url = new URL(page.url);
@@ -120,19 +117,7 @@
 <div class="space-y-6">
   <PageHeader title="Ingestion" appliesTo="instance" description="Logs, spans and metrics received by the whole instance">
     {#snippet actions()}
-      {#if lastRefreshed}
-        <span class="text-xs text-muted-foreground">Updated {formatTimestamp(lastRefreshed, { precision: 'second' })}</span>
-      {/if}
-      <Button
-        {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')}
-        variant="outline"
-        size="sm"
-        onclick={() => load(range.value)}
-        disabled={loading}
-      >
-        <RefreshIcon class="mr-1.5 h-3.5 w-3.5" busy={loading} />
-        Refresh
-      </Button>
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={$authStore.user?.is_admin !== true} />
     {/snippet}
   </PageHeader>
 

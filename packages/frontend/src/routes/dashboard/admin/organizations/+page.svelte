@@ -7,6 +7,8 @@
     import { authStore } from "$lib/stores/auth";
     import { toastStore } from "$lib/stores/toast";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
+    import RefreshControl from "$lib/components/app/RefreshControl.svelte";
+    import { createAutoRefresh } from "$lib/utils/auto-refresh.svelte";
     import DataTable from "$lib/components/app/DataTable.svelte";
     import type { DataTableColumn, DataTableSort } from "$lib/components/app/data-table";
     import Pagination from "$lib/components/app/Pagination.svelte";
@@ -96,10 +98,13 @@
         untrack(() => void load(params));
     });
 
-    async function load(params: OrgListParams) {
+    // A background reload (the auto-refresh tick) keeps the table as it is and stays quiet on errors.
+    async function load(params: OrgListParams, background = false) {
         const ticket = guard.begin();
-        loading = true;
-        error = "";
+        if (!background) {
+            loading = true;
+            error = "";
+        }
         try {
             const res = await adminAPI.getOrganizations({
                 page: params.page,
@@ -112,13 +117,19 @@
             total = res.total;
             hasLoaded = true;
         } catch (err) {
-            if (!guard.isCurrent(ticket)) return;
+            if (!guard.isCurrent(ticket) || background) return;
             error = err instanceof Error ? err.message : "Failed to load organizations";
             toastStore.error(error);
         } finally {
             if (guard.isCurrent(ticket)) loading = false;
         }
     }
+
+    const autoRefresh = createAutoRefresh({
+        key: "admin-organizations",
+        onRefresh: (reason) => load(applied, reason === "auto"),
+        disabled: () => $authStore.user?.is_admin !== true,
+    });
 
     function retry() {
         void load(applied);
@@ -201,7 +212,11 @@
         title="All organizations"
         appliesTo="instance"
         description={hasLoaded ? `${formatCount(total)} ${total === 1 ? "organization" : "organizations"} on this instance` : "Every organization on this instance"}
-    />
+    >
+        {#snippet actions()}
+            <RefreshControl refresh={autoRefresh} busy={loading} disabled={$authStore.user?.is_admin !== true} />
+        {/snippet}
+    </PageHeader>
 
     <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
         <div class="relative w-full sm:max-w-md">

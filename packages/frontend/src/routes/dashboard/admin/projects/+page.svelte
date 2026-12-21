@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
     import { untrack } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -26,7 +25,9 @@
     import { Button } from "$lib/components/ui/button";
     import { SelectField } from "$lib/components/ui/select";
     import { Input } from "$lib/components/ui/input";
-    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+    import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+    import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
     import { FolderKanban, Database, Key, Bell, Search } from "@lucide/svelte";
     import { toastStore } from "$lib/stores/toast";
     import { formatCount } from "$lib/utils/format-number";
@@ -106,10 +107,13 @@
         });
     });
 
-    async function loadProjects() {
+    // A background reload (the auto-refresh tick) keeps the table on screen and stays quiet on errors.
+    async function loadProjects(background = false) {
         const id = ++requestId;
-        loading = true;
-        error = "";
+        if (!background) {
+            loading = true;
+            error = "";
+        }
         try {
             const response = await adminAPI.getProjects({
                 page: pageNum,
@@ -131,6 +135,7 @@
             loaded = true;
         } catch (err: any) {
             if (id !== requestId) return;
+            if (background) return;
             error = err?.message || "Failed to load projects";
             toastStore.error(error);
         } finally {
@@ -207,9 +212,10 @@
         }
     }
 
-    function refresh() {
-        void Promise.allSettled([loadProjects(), loadSummary()]);
-    }
+    const autoRefresh = createAutoRefresh({
+        key: "admin-projects",
+        onRefresh: (reason) => Promise.allSettled([loadProjects(reason === "auto"), loadSummary()]),
+    });
 
     function tile(value: number | undefined): string {
         return summary && value !== undefined ? formatCount(value) : "-";
@@ -229,10 +235,7 @@
         description="Every project across all organizations"
     >
         {#snippet actions()}
-            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={refresh} disabled={loading}>
-                <RefreshIcon class="mr-2 h-4 w-4" busy={loading} />
-                Refresh
-            </Button>
+            <RefreshControl refresh={autoRefresh} busy={loading} />
         {/snippet}
     </PageHeader>
 
@@ -310,7 +313,7 @@
     {#if error && !loaded}
         <EmptyState variant="error" title="Could not load projects" description={error}>
             {#snippet actions()}
-                <Button variant="outline" size="sm" onclick={loadProjects}>Retry</Button>
+                <Button variant="outline" size="sm" onclick={() => loadProjects()}>Retry</Button>
             {/snippet}
         </EmptyState>
     {:else}
@@ -338,7 +341,7 @@
             {#if error}
                 <p class="text-sm text-destructive-text" role="alert">
                     {error}
-                    <button type="button" class="underline underline-offset-4" onclick={loadProjects}>Retry</button>
+                    <button type="button" class="underline underline-offset-4" onclick={() => loadProjects()}>Retry</button>
                 </p>
             {/if}
             <Pagination

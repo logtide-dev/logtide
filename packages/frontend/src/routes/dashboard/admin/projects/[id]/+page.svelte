@@ -1,6 +1,6 @@
 <script lang="ts">
-    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+    import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+    import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
     import { untrack, type Snippet } from "svelte";
     import { goto } from "$app/navigation";
     import { page } from "$app/state";
@@ -68,6 +68,12 @@
             }
         }
     }
+
+    const autoRefresh = createAutoRefresh({
+        key: "admin-project-detail",
+        onRefresh: () => loadProject(),
+        disabled: () => !project,
+    });
 
     $effect(() => {
         void projectId;
@@ -208,10 +214,7 @@
         {/snippet}
         {#snippet actions()}
             {#if project}
-                <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={loadProject} disabled={refreshing}>
-                    <RefreshIcon class="mr-2 h-4 w-4" busy={refreshing} />
-                    Refresh
-                </Button>
+                <RefreshControl refresh={autoRefresh} busy={refreshing} />
             {/if}
         {/snippet}
     </PageHeader>

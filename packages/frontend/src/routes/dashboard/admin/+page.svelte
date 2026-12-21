@@ -1,8 +1,6 @@
 <script lang="ts">
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
-    import { onMount, onDestroy, untrack, type Snippet } from "svelte";
+    import { untrack, type Snippet } from "svelte";
     import { BrandIcon, engineBrand } from "$lib/components/brand";
-    import { formatTimestamp } from "$lib/utils/datetime";
     import { formatBytes, formatCount, formatCompact, formatPercent } from "$lib/utils/format-number";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
     import IngestionSourcesTable from "$lib/components/admin/IngestionSourcesTable.svelte";
@@ -35,14 +33,14 @@
     import Zap from "@lucide/svelte/icons/zap";
     import Bell from "@lucide/svelte/icons/bell";
     import Cpu from "@lucide/svelte/icons/cpu";
-    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+    import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+    import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
     import PlatformTimelineChart from "$lib/components/admin/PlatformTimelineChart.svelte";
     import OverviewHealthBanner from "$lib/components/admin/OverviewHealthBanner.svelte";
     import OverviewActiveIssues from "$lib/components/admin/OverviewActiveIssues.svelte";
     import OverviewIngestionHealth from "$lib/components/admin/OverviewIngestionHealth.svelte";
     import OverviewVersionBanner from "$lib/components/admin/OverviewVersionBanner.svelte";
 
-    const REFRESH_MS = 30_000;
 
     // Each widget owns its data and error, so one failing endpoint never blanks the rest.
     type Slot<T> = { data: T | null; error: string | null; loaded: boolean };
@@ -62,8 +60,6 @@
     let volume = $state<Slot<IngestionStats>>(emptySlot());
 
     let refreshing = $state(false);
-    let lastRefreshed = $state<Date | null>(null);
-    let timer: ReturnType<typeof setInterval> | undefined;
 
     const engine = $derived(health.data?.storageEngine);
     const engineLabel = $derived(
@@ -120,7 +116,6 @@
         ingestion = settle(ingestion, results[9] as PromiseSettledResult<IngestionHealthStats>);
         volume = settle(volume, results[10] as PromiseSettledResult<IngestionStats>);
 
-        if (results.some((r) => r.status === "fulfilled")) lastRefreshed = new Date();
         if (!background) {
             refreshing = false;
             const failed = results.filter((r) => r.status === "rejected").length;
@@ -128,20 +123,20 @@
         }
     }
 
-    // First load once the admin check passes; the interval then refreshes quietly.
+    // Every 30s unless the user chose otherwise; a tick refreshes quietly.
+    const autoRefresh = createAutoRefresh({
+        key: "admin-overview",
+        defaultMs: 30_000,
+        onRefresh: (reason) => loadData(reason === "auto"),
+        disabled: () => $authStore.user?.is_admin !== true,
+    });
+
+    // First load once the admin check passes.
     let started = false;
     $effect(() => {
         if ($authStore.user?.is_admin !== true || started) return;
         started = true;
-        untrack(() => void loadData());
-    });
-
-    onMount(() => {
-        timer = setInterval(() => void loadData(true), REFRESH_MS);
-    });
-
-    onDestroy(() => {
-        if (timer) clearInterval(timer);
+        untrack(() => void autoRefresh.refreshNow());
     });
 
     const asSnippet = (s: unknown) => s as Snippet;
@@ -188,15 +183,7 @@
             {/if}
         {/snippet}
         {#snippet actions()}
-            {#if lastRefreshed}
-                <span class="text-xs text-muted-foreground">
-                    Updated {formatTimestamp(lastRefreshed, { precision: "second" })}
-                </span>
-            {/if}
-            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => loadData()} disabled={refreshing}>
-                <RefreshIcon class="mr-1.5 h-3.5 w-3.5" busy={refreshing} />
-                Refresh
-            </Button>
+            <RefreshControl refresh={autoRefresh} busy={refreshing} disabled={$authStore.user?.is_admin !== true} />
         {/snippet}
     </PageHeader>
 

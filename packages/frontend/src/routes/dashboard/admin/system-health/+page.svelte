@@ -1,6 +1,6 @@
 <script lang="ts">
-    import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-    import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+    import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+    import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
     import { onMount, onDestroy } from "svelte";
     import { BrandIcon, engineBrand } from "$lib/components/brand";
     import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -15,7 +15,6 @@
         healthState,
         parseSizeToBytes,
         formatDurationMs,
-        formatUpdatedAgo,
         sortRows,
         aggregateStaleness,
     } from "$lib/components/admin/system-health";
@@ -49,10 +48,7 @@
     let slow = $state<Res<SlowQueriesStats>>(blank());
     let ingestion = $state<Res<IngestionHealthStats>>(blank());
 
-    let manualRefreshing = $state(false);
-    let updatedAt = $state<number | null>(null);
     let now = $state(Date.now());
-    let refreshTimer: ReturnType<typeof setInterval> | undefined;
     let tickTimer: ReturnType<typeof setInterval> | undefined;
 
     /** Runs one fetch. Keeps previous data on failure and never flips back to loading. */
@@ -78,27 +74,25 @@
         ingestion: () => run(ingestion, () => adminAPI.getIngestionHealth()),
     };
 
-    async function loadAll(manual = false) {
-        if (manual) manualRefreshing = true;
+    async function loadAll() {
         await Promise.allSettled(Object.values(loaders).map((l) => l()));
-        updatedAt = Date.now();
-        manualRefreshing = false;
     }
 
+    // Every minute unless the user chose otherwise. The control's Updated line replaces the old ticking text.
+    const autoRefresh = createAutoRefresh({
+        key: "admin-system-health",
+        defaultMs: 60_000,
+        onRefresh: () => loadAll(),
+    });
+
     onMount(() => {
-        loadAll();
-        refreshTimer = setInterval(() => loadAll(), 60000);
+        void autoRefresh.refreshNow();
         tickTimer = setInterval(() => (now = Date.now()), 1000);
     });
 
     onDestroy(() => {
-        if (refreshTimer) clearInterval(refreshTimer);
         if (tickTimer) clearInterval(tickTimer);
     });
-
-    const updatedLabel = $derived(
-        updatedAt === null ? null : formatUpdatedAgo((now - updatedAt) / 1000),
-    );
 
     const isClickHouse = $derived(health.data?.storageEngine === "clickhouse");
     const isMongoDB = $derived(health.data?.storageEngine === "mongodb");
@@ -287,13 +281,7 @@
             {/if}
         {/snippet}
         {#snippet actions()}
-            {#if updatedLabel}
-                <span class="text-xs text-muted-foreground">Updated {updatedLabel}</span>
-            {/if}
-            <Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" onclick={() => loadAll(true)} disabled={manualRefreshing}>
-                <RefreshIcon class="mr-1.5 h-3.5 w-3.5" busy={manualRefreshing} />
-                Refresh
-            </Button>
+            <RefreshControl refresh={autoRefresh} />
         {/snippet}
     </PageHeader>
 
