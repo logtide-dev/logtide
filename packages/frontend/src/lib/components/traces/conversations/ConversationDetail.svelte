@@ -9,6 +9,7 @@
   import { Button } from '$lib/components/ui/button';
   import { formatDuration } from '../format';
   import ConversationTurnCard from './ConversationTurnCard.svelte';
+  import { AI_PRICES_URL, costExplanation, costLabel } from '../cost';
   import { fromStart } from './conversation-start';
 
   interface Props {
@@ -136,11 +137,18 @@
       {@render fact('Model calls', fmt(s.calls))}
       {@render fact('Input tokens', fmt(s.inputTokens))}
       {@render fact('Output tokens', fmt(s.outputTokens))}
+      {@render fact('Cost', costLabel(s.cost), costExplanation(s.cost) || undefined)}
       {#if median !== null}
         {@render fact('Median turn', formatDuration(median), turns.length < data.total ? 'Of the turns loaded below' : undefined)}
       {/if}
       {@render fact('Errors', fmt(s.errors), undefined, s.errors > 0 ? 'text-destructive-text' : '')}
     </dl>
+    {#if s.cost && costExplanation(s.cost)}
+      <p class="mt-3 text-xs text-muted-foreground" data-testid="cost-reason">
+        {costExplanation(s.cost)}
+        {#if s.cost.missingModels.length > 0}<a href={AI_PRICES_URL} class="text-primary-text hover:underline">Set price</a>{/if}
+      </p>
+    {/if}
     {#if s.sampled}
       <p class="mt-3 text-xs text-muted-foreground">This project samples its traces, so some turns were not stored.</p>
     {/if}

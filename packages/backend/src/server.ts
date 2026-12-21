@@ -19,6 +19,7 @@ import { invitationsRoutes } from './modules/invitations/routes.js';
 import { notificationsRoutes } from './modules/notifications/routes.js';
 import { apiKeysRoutes } from './modules/api-keys/routes.js';
 import { accessTokensRoutes } from './modules/access-tokens/routes.js';
+import { aiPricesRoutes } from './modules/ai-prices/routes.js';
 import { mcpRoutes } from './modules/mcp/routes.js';
 import { receiversRoutes } from './modules/receivers/routes.js';
 import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
@@ -218,6 +219,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(authenticatedAuthRoutes, { prefix: '/api/v1/auth' });
   await fastify.register(adminAuthRoutes, { prefix: '/api/v1/admin/auth' });
   await fastify.register(organizationsRoutes, { prefix: '/api/v1/organizations' });
+  await fastify.register(aiPricesRoutes, { prefix: '/api/v1/ai-prices' });
   await fastify.register(invitationsRoutes, { prefix: '/api/v1/invitations' });
   await fastify.register(projectsRoutes, { prefix: '/api/v1/projects' });
   await fastify.register(notificationsRoutes, { prefix: '/api/v1/notifications' });

@@ -17,7 +17,7 @@ export const TENANT_TABLES = new Set<string>([
   'receivers',
   'saved_searches', 'sigma_rule_exceptions', 'status_page_config', 'status_page_subscribers',
   'project_health_issues', 'project_notification_settings', 'project_health_state',
-  'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens',
+  'hardware_hosts', 'metric_catalog', 'metric_sources', 'access_tokens', 'ai_price_overrides',
 ]);
 
 /**
@@ -36,7 +36,7 @@ export const GLOBAL_TABLES = new Set<string>([
   'organization_invitations', 'user_identities', 'oidc_states',
   'system_settings', 'auth_providers', 'user_onboarding',
   'email_verification_tokens', 'organization_creation_log', 'metric_sources_state', 'metric_source_holes',
-  'domain_expiry_lookups',
+  'domain_expiry_lookups', 'ai_prices',
 ]);
 
 export type TableCategory = 'tenant' | 'child' | 'global' | 'unknown';

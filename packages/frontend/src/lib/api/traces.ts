@@ -278,6 +278,17 @@ export interface SpanRankResponse {
   total: number;
 }
 
+/** The cost of model calls and embeddings. */
+export interface Cost {
+  /** Null when nothing could be priced. */
+  usd: number | null;
+  /** The real cost is higher than `usd`. */
+  partial: boolean;
+  missingModels: string[];
+  unpricedTokens: boolean;
+  missingUsage: boolean;
+}
+
 export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
 
 interface ConversationCounts {
@@ -300,6 +311,8 @@ export interface ConversationRow extends ConversationCounts {
   projectIds: string[];
   /** The project of the first turn. */
   firstProjectId: string;
+  /** Null when it could not be read. */
+  cost: Cost | null;
 }
 
 /** One trace of a conversation. */
@@ -326,12 +339,13 @@ export interface ConversationTurn {
   /** The model call that gave the answer. */
   spanId: string | null;
   sampled: boolean;
+  cost: Cost | null;
 }
 
 export interface ConversationTurnsResponse {
   id: string;
   total: number;
-  summary: ConversationCounts;
+  summary: ConversationCounts & { cost: Cost | null };
   /** Every turn in order, the last 1,000 when there are more. */
   traceIds: string[];
   turns: ConversationTurn[];
@@ -822,6 +836,12 @@ export class TracesAPI {
     if (p.limit != null) params.append('limit', String(p.limit));
     const data = await this.getSpanJson<{ keys?: SpanAttributeKey[] }>('/attribute-keys', params);
     return data.keys ?? [];
+  }
+
+  /** The cost of the model calls of one trace, by span id. */
+  async getSpanCosts(projectId: string, traceId: string): Promise<Record<string, Cost>> {
+    const params = new URLSearchParams({ projectId, traceId });
+    return (await this.getSpanJson<{ costs: Record<string, Cost> }>('/costs', params)).costs;
   }
 
   getSpanRank(p: {

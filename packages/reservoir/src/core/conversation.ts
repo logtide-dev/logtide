@@ -3,10 +3,15 @@
 // the conformance suite holds them together.
 
 import {
+  SPAN_CACHE_TOKEN_KEYS,
   SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_CONVERSATION_CALL_OPERATIONS,
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
+  SPAN_MODEL_KEYS,
+  SPAN_PROVIDER_KEYS,
+  SPAN_TOKEN_USAGE_OPERATIONS,
+  SPAN_UNPRICED_TOKEN_KEYS,
 } from './constants.js';
 
 type Attributes = Record<string, unknown> | null | undefined;
@@ -42,4 +47,54 @@ export function callTokens(attributes: Attributes, side: 'input' | 'output'): nu
     if (n !== null) return n;
   }
   return 0;
+}
+
+/** Whether the tokens of the span are billed: a model call or an embedding. */
+export function isBilledCall(attributes: Attributes): boolean {
+  const op = attributes?.['gen_ai.operation.name'];
+  return typeof op === 'string' && SPAN_TOKEN_USAGE_OPERATIONS.includes(op);
+}
+
+const firstName = (attributes: Attributes, keys: readonly string[]): string | null => {
+  for (const key of keys) {
+    const value = attributes?.[key];
+    if (typeof value === 'string' && value !== '') return value;
+  }
+  return null;
+};
+
+const firstToken = (attributes: Attributes, keys: readonly string[]): number | null => {
+  for (const key of keys) {
+    const n = tokenValue(attributes?.[key]);
+    if (n !== null) return n;
+  }
+  return null;
+};
+
+export const modelOf = (attributes: Attributes): string | null => firstName(attributes, SPAN_MODEL_KEYS);
+export const providerOf = (attributes: Attributes): string | null => firstName(attributes, SPAN_PROVIDER_KEYS);
+
+/** What one billed call contributes to getSpanTokenUsage, and the whole input that decides its context band. */
+export function billedTokens(attributes: Attributes): {
+  contextInput: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  hasUnpricedTokens: boolean;
+  missingUsage: boolean;
+} {
+  const input = firstToken(attributes, SPAN_CONVERSATION_TOKEN_KEYS.input);
+  const output = firstToken(attributes, SPAN_CONVERSATION_TOKEN_KEYS.output);
+  const cacheReadTokens = firstToken(attributes, SPAN_CACHE_TOKEN_KEYS.read) ?? 0;
+  const cacheWriteTokens = firstToken(attributes, SPAN_CACHE_TOKEN_KEYS.write) ?? 0;
+  return {
+    contextInput: input ?? 0,
+    inputTokens: Math.max(0, (input ?? 0) - cacheReadTokens - cacheWriteTokens),
+    outputTokens: output ?? 0,
+    cacheReadTokens,
+    cacheWriteTokens,
+    hasUnpricedTokens: SPAN_UNPRICED_TOKEN_KEYS.some((key) => (tokenValue(attributes?.[key]) ?? 0) > 0),
+    missingUsage: input === null || (output === null && attributes?.['gen_ai.operation.name'] !== 'embeddings'),
+  };
 }

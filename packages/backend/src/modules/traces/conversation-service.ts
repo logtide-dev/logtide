@@ -6,9 +6,12 @@ import {
   isModelCall,
   type SpanConversationSortBy,
   type SpanConversationTurn,
+  type SpanTokenUsage,
 } from '@logtide/reservoir';
 import { reservoir } from '../../database/reservoir.js';
 import { tracesService, type SpanRecord } from './service.js';
+import { costOf, type Cost, type PriceLookup } from '../ai-prices/cost.js';
+import { priceLookupFor } from '../ai-prices/service.js';
 
 /** Characters of the first user message a list row shows. */
 export const PREVIEW_MAX_CHARS = 200;
@@ -51,6 +54,8 @@ export interface ConversationListItem {
   projectIds: string[];
   /** The project of the first turn. */
   firstProjectId: string;
+  /** Null when the cost could not be read. */
+  cost: Cost | null;
 }
 
 export interface ConversationTurnsQuery {
@@ -73,6 +78,8 @@ export interface ConversationSummaryBody {
   firstAt: string | null;
   lastAt: string | null;
   sampled: boolean;
+  /** Null when the cost could not be read. */
+  cost: Cost | null;
 }
 
 export interface ConversationTurnBody {
@@ -96,6 +103,8 @@ export interface ConversationTurnBody {
   answerTruncated: boolean;
   spanId: string | null;
   sampled: boolean;
+  /** Null when the cost could not be read. */
+  cost: Cost | null;
 }
 
 export interface ConversationTurnsBody {
@@ -172,8 +181,42 @@ const startOrder = (a: SpanRecord, b: SpanRecord): number =>
 const toolName = (s: SpanRecord): string =>
   text(s.attributes?.['gen_ai.tool.name']) ?? (s.operation_name.replace(/^execute_tool\s+/, '') || s.operation_name);
 
+interface PricedUsage {
+  rows: SpanTokenUsage[];
+  prices: PriceLookup;
+}
+
+/**
+ * The tokens of the billed calls of the conversations and the prices to cost
+ * them, in one storage read; null when they cannot be read, which never fails
+ * the page.
+ */
+async function pricedUsage(query: {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  service?: string | string[];
+  conversationIds: string[];
+  groupByTrace: boolean;
+}): Promise<PricedUsage | null> {
+  try {
+    if (query.conversationIds.length === 0) return null;
+    const prices = await priceLookupFor(Array.isArray(query.projectId) ? query.projectId : [query.projectId]);
+    // Ids longer than the storage reads are not costed.
+    const conversationIds = query.conversationIds.filter((id) => id.length <= 500);
+    const rows = await reservoir.getSpanTokenUsage({ ...query, conversationIds, contextThresholds: prices.thresholds });
+    return { rows, prices };
+  } catch (error) {
+    console.warn('[Conversations] The cost could not be read:', (error as Error).message);
+    return null;
+  }
+}
+
+const costFor = (usage: PricedUsage | null, of: (row: SpanTokenUsage) => boolean): Cost | null =>
+  usage && costOf(usage.rows.filter(of), usage.prices);
+
 /** A turn as the page shows it, from the spans of its trace (at most TURN_TRACE_SPAN_CAP, in start order). */
-function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanConversationTurn, index: number): ConversationTurnBody {
+function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanConversationTurn, index: number, cost: Cost | null): ConversationTurnBody {
   const calls = spans.filter((s) => conversationIdOf(s.attributes) === conversationId && isModelCall(s.attributes)).sort(startOrder);
   const start = spans.reduce((min, s) => Math.min(min, new Date(s.start_time).getTime()), Infinity);
   const end = spans.reduce((max, s) => Math.max(max, new Date(s.end_time).getTime()), -Infinity);
@@ -226,6 +269,7 @@ function describeTurn(conversationId: string, spans: SpanRecord[], turn: SpanCon
     answerTruncated: answer?.truncated ?? false,
     spanId: answerSpan,
     sampled: turn.sampled,
+    cost,
   };
 }
 
@@ -253,6 +297,14 @@ export class ConversationsService {
       query,
       result.conversations.map((c) => ({ id: c.id, traceId: c.firstTraceId, projectId: c.firstProjectId })),
     ).catch(() => new Map<string, string>());
+    const usage = await pricedUsage({
+      projectId: query.projectId,
+      from: query.from,
+      to: query.to,
+      service: query.service,
+      conversationIds: result.conversations.map((c) => c.id),
+      groupByTrace: false,
+    });
     return {
       conversations: result.conversations.map((c) => ({
         id: c.id,
@@ -267,6 +319,7 @@ export class ConversationsService {
         preview: previews.get(c.id) ?? null,
         projectIds: c.projectIds,
         firstProjectId: c.firstProjectId,
+        cost: costFor(usage, (row) => row.conversationId === c.id),
       })),
       total: result.total,
     };
@@ -313,6 +366,13 @@ export class ConversationsService {
       from: query.from,
       to: query.to,
     });
+    const usage = await pricedUsage({
+      projectId: query.projectId,
+      from: query.from,
+      to: query.to,
+      conversationIds: read.total > 0 ? [query.id] : [],
+      groupByTrace: true,
+    });
     const s = read.summary;
     const summary: ConversationSummaryBody = s
       ? {
@@ -324,8 +384,9 @@ export class ConversationsService {
           firstAt: s.firstAt.toISOString(),
           lastAt: s.lastAt.toISOString(),
           sampled: s.sampled,
+          cost: costFor(usage, () => true),
         }
-      : { turns: 0, calls: 0, inputTokens: 0, outputTokens: 0, errors: 0, firstAt: null, lastAt: null, sampled: false };
+      : { turns: 0, calls: 0, inputTokens: 0, outputTokens: 0, errors: 0, firstAt: null, lastAt: null, sampled: false, cost: null };
 
     // The read holds the last turns when there are more than it returns: their index counts from the real first.
     const firstIndex = read.total - read.turns.length + 1;
@@ -333,7 +394,8 @@ export class ConversationsService {
     const turns = await mapPool(page, TRACE_READ_CONCURRENCY, async (turn, i) => {
       // Each turn reads its own project's trace.
       const spans = await tracesService.getTraceSpans(turn.traceId, turn.projectId, { limit: TURN_TRACE_SPAN_CAP });
-      return describeTurn(query.id, spans, turn, firstIndex + query.offset + i);
+      const cost = costFor(usage, (row) => row.projectId === turn.projectId && row.traceId === turn.traceId);
+      return describeTurn(query.id, spans, turn, firstIndex + query.offset + i, cost);
     });
     return { id: query.id, total: read.total, summary, traceIds: read.turns.map((t) => t.traceId), turns };
   }

@@ -10,7 +10,7 @@ import { generateDomainExpiryEmail, getFrontendUrl } from '../../lib/email-templ
 import { PHASE_RANK } from '../../modules/monitoring/domain-expiry/phase.js';
 import { storedReadNote } from '../../modules/monitoring/domain-expiry/stored-read.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
-import { hostOf, notifyPagerDutyTargets } from '../../modules/notification-channels/dispatch.js';
+import { hostOf, notifyMessagingTargets, notifyOnCallTargets } from '../../modules/notification-channels/dispatch.js';
 import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
@@ -89,10 +89,10 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
   const urgent = Math.max(PHASE_RANK[domainExpiry.phase], PHASE_RANK[domainExpiry.previousPhase]) >= PHASE_RANK.critical;
 
   // The on-call service is paged only while there is an incident to close later.
-  if (targets.pagerDuty.length > 0) {
+  if (targets.onCall.length > 0) {
     const trigger = PHASE_RANK[domainExpiry.phase] >= PHASE_RANK.critical;
     if (trigger || PHASE_RANK[domainExpiry.previousPhase] >= PHASE_RANK.critical) {
-      await notifyPagerDutyTargets(targets.pagerDuty, {
+      await notifyOnCallTargets(targets.onCall, {
         organizationId: job.organizationId,
         action: trigger ? 'trigger' : 'resolve',
         dedupKey: `monitor:${job.monitorId}`,
@@ -157,6 +157,22 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
   }
 
   if (needsDate) return;
+
+  // Telegram, Pushover, ntfy
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: job.organizationId,
+    eventType: 'monitor.domain_expiry',
+    eventKey: `${job.monitorId}:expiry:${domainExpiry.noticeId}`,
+    message: {
+      title,
+      body: message,
+      severity,
+      link: url,
+      action: domainExpiry.kind === 'renewed' ? 'resolve' : 'trigger',
+      dedupKey: `monitor:${job.monitorId}`,
+    },
+  });
+
   await Promise.all(
     targets.webhooks.map((target) =>
       webhookDispatcher

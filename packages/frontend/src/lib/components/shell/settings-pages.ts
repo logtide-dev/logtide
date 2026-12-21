@@ -23,6 +23,7 @@ const KEYWORDS: Record<string, string[]> = {
   'pii-masking': ['privacy', 'redact', 'sensitive'],
   pipelines: ['parsing', 'enrichment', 'geoip'],
   patterns: ['identifiers', 'correlation', 'extract'],
+  'ai-prices': ['cost', 'llm', 'tokens', 'models', 'spend'],
   'notification-destinations': ['email', 'slack', 'webhook', 'channels'],
   'notification-routing': ['rules', 'who gets notified'],
   'notification-digests': ['summary', 'report', 'email'],

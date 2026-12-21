@@ -145,6 +145,8 @@ export class ReservoirBuffered implements IReservoir {
   getLatencyHistogram(...args: Parameters<Reservoir['getLatencyHistogram']>): ReturnType<Reservoir['getLatencyHistogram']> { return this.inner.getLatencyHistogram(...args); }
   aggregateSpans(...args: Parameters<Reservoir['aggregateSpans']>): ReturnType<Reservoir['aggregateSpans']> { return this.inner.aggregateSpans(...args); }
   getSpanConversations(...args: Parameters<Reservoir['getSpanConversations']>): ReturnType<Reservoir['getSpanConversations']> { return this.inner.getSpanConversations(...args); }
+  getSpanTokenUsage(...args: Parameters<Reservoir['getSpanTokenUsage']>): ReturnType<Reservoir['getSpanTokenUsage']> { return this.inner.getSpanTokenUsage(...args); }
+  getSpanModels(...args: Parameters<Reservoir['getSpanModels']>): ReturnType<Reservoir['getSpanModels']> { return this.inner.getSpanModels(...args); }
   getSpanConversationTurns(...args: Parameters<Reservoir['getSpanConversationTurns']>): ReturnType<Reservoir['getSpanConversationTurns']> { return this.inner.getSpanConversationTurns(...args); }
   getSpanHeatmap(...args: Parameters<Reservoir['getSpanHeatmap']>): ReturnType<Reservoir['getSpanHeatmap']> { return this.inner.getSpanHeatmap(...args); }
   getSpanDurationRank(...args: Parameters<Reservoir['getSpanDurationRank']>): ReturnType<Reservoir['getSpanDurationRank']> { return this.inner.getSpanDurationRank(...args); }

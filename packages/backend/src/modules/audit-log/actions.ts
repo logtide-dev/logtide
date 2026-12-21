@@ -69,6 +69,9 @@ export const AUDIT_ACTIONS = {
   'pipeline.updated': 'config_change',
   'pipeline.deleted': 'config_change',
   'pipeline.imported': 'config_change',
+  // AI model prices set by an organization
+  'aiprice.updated': 'config_change',
+  'aiprice.removed': 'config_change',
   // error groups
   'errorgroup.updated': 'config_change',
   // detection packs

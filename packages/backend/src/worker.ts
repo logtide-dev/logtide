@@ -30,6 +30,7 @@ import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
 import { sigmaSyncService } from './modules/sigma/sync-service.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
+import { downloadPrices } from './modules/ai-prices/download.js';
 import { processDigestDispatch } from './queue/jobs/digest-dispatch.js';
 import { initializeWorkerLogging, shutdownInternalLogging, isInternalLoggingEnabled } from './utils/internal-logger.js';
 import { hub } from '@logtide/core';
@@ -543,6 +544,24 @@ setInterval(updateEnrichmentDatabases, 60 * 60 * 1000);
 
 // Check for updates on start (after 30 seconds delay)
 setTimeout(updateEnrichmentDatabases, 30000);
+
+// ============================================================================
+// AI model prices (daily)
+// ============================================================================
+
+async function updateAiPrices() {
+  await context.runAsSystem('cron:ai-prices', async () => {
+    const result = await downloadPrices();
+    if (result.status === 'failed') {
+      console.warn('[Worker] AI prices not updated, the previous ones stay:', result.reason);
+    } else if (result.status === 'ok' && result.changed > 0) {
+      console.log(`[Worker] AI prices updated: ${result.changed} changed`);
+    }
+  });
+}
+
+setInterval(updateAiPrices, 24 * 60 * 60 * 1000);
+setTimeout(updateAiPrices, 60000);
 
 // ============================================================================
 // Log Retention Cleanup (Daily at 2 AM)
