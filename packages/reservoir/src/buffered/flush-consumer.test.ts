@@ -4,7 +4,7 @@ import { InMemoryTransport } from './transports/in-memory.js';
 import { CircuitBreaker } from './circuit-breaker.js';
 import { BufferMetrics } from './metrics.js';
 import type { StorageEngine } from '../core/storage-engine.js';
-import type { BufferRecord, FlushLogger } from './types.js';
+import type { BufferRecord, FlushLogger, LostRecords } from './types.js';
 import { DEFAULT_BREAKER, DEFAULT_FLUSH, DEFAULT_RETRY } from './types.js';
 
 function mockEngine(): StorageEngine {
@@ -162,7 +162,7 @@ describe('FlushConsumer', () => {
     async function flush(
       records: BufferRecord[],
       ingest: (rows: unknown[]) => unknown,
-      opts: { maxAttempts?: number; waitMs?: number } = {},
+      opts: { maxAttempts?: number; waitMs?: number; onLost?: (lost: LostRecords) => void } = {},
     ) {
       const transport = new InMemoryTransport({ shards: 1, inflightTimeoutMs: 50 });
       await transport.start();
@@ -173,7 +173,7 @@ describe('FlushConsumer', () => {
       const failure = vi.spyOn(breaker, 'recordFailure');
       const logger = { warn: vi.fn(), error: vi.fn() };
       const retry = { ...DEFAULT_RETRY, maxAttempts: opts.maxAttempts ?? 3, baseDelayMs: 5 };
-      const consumer = new FlushConsumer(0, transport, engine, DEFAULT_FLUSH, retry, new BufferMetrics(), breaker, logger);
+      const consumer = new FlushConsumer(0, transport, engine, DEFAULT_FLUSH, retry, new BufferMetrics(), breaker, logger, opts.onLost);
       await transport.enqueueMany(records);
       const ac = new AbortController();
       const run = consumer.run(ac.signal);
@@ -211,6 +211,39 @@ describe('FlushConsumer', () => {
       expect(failure).not.toHaveBeenCalled();
       expect(nack.mock.calls[0][0].records).toEqual([records[1]]);
       expect(stats).toMatchObject({ pendingRecords: 0, inflightRecords: 0, dlqRecords: 1 });
+    });
+
+    it('before it gives up it writes each project alone, and says what is lost', async () => {
+      const lost: unknown[] = [];
+      const records = ['gone', 'fine', 'gone', 'other'].map((project) => record('log', project));
+      const { write, stats } = await flush(
+        records,
+        (rows) => (rows.some((row) => row === records[0].payload || row === records[2].payload) ? down(rows) : { ingested: rows.length, failed: 0, durationMs: 1 }),
+        { onLost: (l) => lost.push(l) },
+      );
+      // Three attempts with all of them, then one per project.
+      expect(write.mock.calls.map(([rows]) => (rows as unknown[]).length)).toEqual([4, 4, 4, 2, 1, 1]);
+      expect(stats).toMatchObject({ pendingRecords: 0, inflightRecords: 0, dlqRecords: 2 });
+      expect(lost).toEqual([{ kind: 'log', projectId: 'gone', reason: 'unavailable', count: 2 }]);
+    });
+
+    it('goes on looking, project by project, for the rows a search did not get to', async () => {
+      const lost: unknown[] = [];
+      const bad = Array.from({ length: 5 }, () => record('log', 'bad'));
+      const good = Array.from({ length: 3 }, () => record('log', 'good'));
+      const isBad = new Set<unknown>(bad.map((r) => r.payload));
+      // An engine that tells two refused rows apart per write, and leaves what comes after them.
+      const { write, stats } = await flush([...bad, ...good], (rows) => {
+        const unstored: any[] = [];
+        rows.forEach((row, index) => {
+          if (unstored.length >= 2) unstored.push({ index, refused: false, reason: 'unsearched' });
+          else if (isBad.has(row)) unstored.push({ index, refused: true });
+        });
+        return { ingested: rows.length - unstored.length, failed: unstored.length, durationMs: 1, unstored };
+      }, { onLost: (l) => lost.push(l) });
+      expect(write.mock.calls.map(([rows]) => (rows as unknown[]).length)).toEqual([8, 3, 1, 3]);
+      expect(stats).toMatchObject({ pendingRecords: 0, inflightRecords: 0, dlqRecords: 5 });
+      expect(lost).toEqual([{ kind: 'log', projectId: 'bad', reason: 'refused', count: 5 }]);
     });
 
     it('goes on after a batch the transport could not settle', async () => {

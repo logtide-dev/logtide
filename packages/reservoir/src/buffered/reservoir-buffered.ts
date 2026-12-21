@@ -38,6 +38,8 @@ export class ReservoirBuffered implements IReservoir {
       config.retry,
       this.metrics,
       this.breaker,
+      undefined,
+      config.onLost,
     );
   }
 

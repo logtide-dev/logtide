@@ -64,11 +64,25 @@ export interface RetryConfig {
   dlqStreamSuffix: string;
 }
 
+/** Records of a project that are not stored and are kept in the DLQ only. */
+export interface LostRecords {
+  kind: BufferRecordKind;
+  projectId: string;
+  count: number;
+  /**
+   * refused, id_taken, unsearched: see UnstoredRow. partial: the storage took
+   * the others of the write. unavailable: every attempt failed.
+   */
+  reason: 'refused' | 'id_taken' | 'unsearched' | 'partial' | 'unavailable';
+}
+
 export interface BufferedConfig {
   transport: BufferTransport;
   flush: FlushConfig;
   circuitBreaker: CircuitBreakerConfig;
   retry: RetryConfig;
+  /** Told about records that end in the DLQ: the caller got its answer long before. */
+  onLost?: (lost: LostRecords) => void;
 }
 
 export interface FlushLogger {
