@@ -15,9 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Members can no longer change what admins configure**: deleting, renaming or restoring a project, API keys, receivers, alert rules (including snooze), Sigma rules and their exceptions, detection packs and monitors now need the owner or admin role, on the API and in MCP with a personal token. Members still read everything and work on incidents, error groups, saved searches and dashboards; the buttons they cannot use are hidden, and the roles table in Members says what each role can do.
-- **Monitor header values are hidden**: members see every HTTP header value of a monitor as `********`, admins see secret-looking ones (authorization, token, key, secret, password, cookie, session) masked too. Saving the form with a masked value keeps the stored one; changing the target URL (host or path) or the body check asks to type the secret again.
-- **Changing the account email needs the current password**, and changing the password signs out your other sessions. Accounts that sign in with single sign-on take their email from the identity provider.
 - **Deleting your account is blocked while you own organizations with other members**: the security page lists the organizations you own with their members and links to the ownership transfer. Organizations with no other members are deleted with the account, as before. Accounts that sign in with single sign-on can now delete themselves by typing their email, within 15 minutes of signing in (otherwise the page asks to sign in again).
 - **Maintenance windows start and end on their own** whether or not they pause checks ("Pause monitor checks"), and a window for some components pauses only the monitors of those components instead of the whole project. When the last of those monitors is deleted, the window stops pausing checks instead of pausing the whole project.
 - **A monitor can be kept off the public status page** ("Show on page" in the components editor, migration 103) while it keeps being checked.
@@ -30,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A password-protected status page could be saved without a password**, locking everyone out. A password is now required (at least 8 characters), the page says whether one is set, and switching to Public asks first.
 - **Pausing a monitor that was down sent a "recovered" notification**: it now closes the incident without notifying, after a warning.
 - **Heartbeat monitors**: the page explains that the call needs a project API key in the `X-API-Key` header, with an example; an unknown or paused monitor answers 404 instead of 500 and a malformed id 400.
-- **Email links opened by mail scanners**: unsubscribe and email verification links no longer act when the page opens; they wait for a click. An expired verification link offers to send a new one.
 - **An invited person who signed in with single sign-on ended up in a new organization** instead of the one that invited them.
 - **Importing a pipeline from YAML could lose the existing pipeline**: the steps are validated first and the swap happens in one transaction; the project chosen in the form is now used, and a project of another organization is refused.
 - **MITRE heatmap showed the first 10 techniques alphabetically**: it now shows the 10 most frequent.
@@ -41,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Members can no longer change what admins configure**: deleting, renaming or restoring a project, API keys, receivers, alert rules (including snooze), Sigma rules and their exceptions, detection packs and monitors now need the owner or admin role, on the API and in MCP with a personal token. Members still read everything and work on incidents, error groups, saved searches and dashboards; the buttons they cannot use are hidden, and the roles table in Members says what each role can do.
+- **Monitor header values are hidden**: members see every HTTP header value of a monitor as `********`, admins see secret-looking ones (authorization, token, key, secret, password, cookie, session) masked too. Saving the form with a masked value keeps the stored one; changing the target URL (host or path) or the body check asks to type the secret again.
+- **Changing the account email needs the current password**, and changing the password signs out your other sessions. Accounts that sign in with single sign-on take their email from the identity provider.
+- **Email links opened by mail scanners**: unsubscribe and email verification links no longer act when the page opens; they wait for a click. An expired verification link offers to send a new one.
 - **Sigma rule changes went through after a refusal**: bulk actions, rule exceptions, rule validation and preview answered 403 to a user who was not a member of the organization but still carried out the request. They now stop at the refusal. A user had to be signed in and know the organization and rule ids.
 
 
