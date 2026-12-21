@@ -194,6 +194,7 @@
         { key: "detectionEnqueueFailed", label: "Detection enqueue failed", help: "Logs stored but not queued for Sigma detection." },
         { key: "exceptionEnqueueFailed", label: "Exception enqueue failed", help: "Logs stored but not queued for error grouping." },
         { key: "identifierFailed", label: "Identifier extraction failed", help: "Logs stored without extracted identifiers." },
+        { key: "pipelineFailed", label: "Pipeline step failed", help: "Logs stored without some of the fields of their pipeline." },
     ];
 </script>
 

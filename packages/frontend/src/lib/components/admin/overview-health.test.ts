@@ -62,11 +62,12 @@ describe('ingestionCounterItems', () => {
       detectionEnqueueFailed: 0,
       exceptionEnqueueFailed: 0,
       identifierFailed: 3,
+      pipelineFailed: 2,
       timestampSkew: 4,
       spanTimestampSkew: 0,
       metricTimestampSkew: 0,
     });
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(8);
     expect(items.find((i) => i.key === 'piiRejected')?.alarm).toBe(true);
     expect(items.find((i) => i.key === 'timestampSkew')?.alarm).toBe(false);
   });

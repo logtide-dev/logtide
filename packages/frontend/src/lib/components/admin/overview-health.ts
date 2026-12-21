@@ -89,6 +89,7 @@ export function ingestionCounterItems(c: IngestionHealthStats['counters24h']): I
     { key: 'detectionEnqueueFailed', label: 'Detection enqueue failures', count: c.detectionEnqueueFailed, alarm: true },
     { key: 'exceptionEnqueueFailed', label: 'Exception enqueue failures', count: c.exceptionEnqueueFailed, alarm: true },
     { key: 'identifierFailed', label: 'Identifier failures', count: c.identifierFailed, alarm: false },
+    { key: 'pipelineFailed', label: 'Pipeline step failures', count: c.pipelineFailed, alarm: false },
     { key: 'timestampSkew', label: 'Log timestamp skew', count: c.timestampSkew, alarm: false },
     { key: 'spanTimestampSkew', label: 'Span timestamp skew', count: c.spanTimestampSkew, alarm: false },
     { key: 'metricTimestampSkew', label: 'Metric timestamp skew', count: c.metricTimestampSkew, alarm: false },

@@ -41,6 +41,7 @@ const PROBLEM_TYPES = [
   'ingestion.detection_enqueue_failed',
   'ingestion.exception_enqueue_failed',
   'ingestion.identifier_failed',
+  'ingestion.pipeline_failed',
   'ingestion.timestamp_skew',
   'ingestion.span_timestamp_skew',
   'ingestion.metric_timestamp_skew',

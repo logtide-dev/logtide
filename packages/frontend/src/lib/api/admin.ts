@@ -473,6 +473,7 @@ export interface IngestionHealthStats {
         detectionEnqueueFailed: number;
         exceptionEnqueueFailed: number;
         identifierFailed: number;
+        pipelineFailed: number;
         timestampSkew: number;
         spanTimestampSkew: number;
         metricTimestampSkew: number;
