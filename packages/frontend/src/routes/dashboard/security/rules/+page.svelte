@@ -9,6 +9,8 @@
   import { detectionPacksAPI } from '$lib/api/detection-packs';
   import { toastStore } from '$lib/stores/toast';
   import { layoutStore } from '$lib/stores/layout';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
@@ -157,6 +159,12 @@
     }
   }
 
+  const autoRefresh = createAutoRefresh({
+    key: 'security-rules',
+    onRefresh: () => load(),
+    disabled: () => !$currentOrganization,
+  });
+
   // Reload when the organization or any URL filter changes.
   $effect(() => {
     if (!browser || !$currentOrganization) {
@@ -248,6 +256,7 @@
     appliesTo="organization"
   >
     {#snippet actions()}
+      <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
       {#if canManage}
         <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
           <FileUp aria-hidden="true" />
