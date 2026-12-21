@@ -77,7 +77,8 @@ function randomPartials(seed: number, traces: number): TraceRecord[] {
   return out.sort((a, b) => a.order - b.order).map((o) => o.row);
 }
 
-describe('ClickHouse traces by hour (integration)', () => {
+// Tests without a limit of their own take up to 15 s on a slow ClickHouse (CI), over the default 10 s.
+describe('ClickHouse traces by hour (integration)', { timeout: 30_000 }, () => {
   let client: ClickHouseClient;
   let available = false;
   const engines: ClickHouseEngine[] = [];

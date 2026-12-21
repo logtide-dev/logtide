@@ -281,7 +281,9 @@ jobs:
           RESERVOIR_CLICKHOUSE_URL: http://default:@localhost:18123/logtide_conformance
           RESERVOIR_MONGODB_URL: mongodb://localhost:27017/logtide_conformance
           RESERVOIR_CONFORMANCE_REQUIRED: '1'
-        run: npx vitest run --coverage --coverage.reporter=text --coverage.reporter=lcov --coverage.reporter=json --reporter=verbose
+        # The ClickHouse table move tests run in their own job (reservoir-move-test): on a shared
+        # ClickHouse they slow every other test of this job past its time limit.
+        run: npx vitest run --exclude src/engines/clickhouse/repartition.test.ts --coverage --coverage.reporter=text --coverage.reporter=lcov --coverage.reporter=json --reporter=verbose
 
       - name: Upload reservoir coverage to Codecov
         uses: codecov/codecov-action@v5
@@ -290,6 +292,62 @@ jobs:
           files: ./packages/reservoir/coverage/lcov.info,./packages/reservoir/coverage/coverage-final.json
           flags: reservoir
           name: reservoir-coverage
+          fail_ci_if_error: false
+          verbose: true
+
+  reservoir-move-test:
+    name: Reservoir ClickHouse Move Tests
+    runs-on: ubuntu-latest
+
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.1
+        env:
+          CLICKHOUSE_DB: logtide_test
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+        ports:
+          - 18123:8123
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared package
+        run: pnpm --filter '@logtide/shared' build
+
+      - name: Build reservoir package
+        run: pnpm --filter '@logtide/reservoir' build
+
+      - name: Run ClickHouse table move tests with coverage
+        working-directory: packages/reservoir
+        run: npx vitest run src/engines/clickhouse/repartition.test.ts --coverage --coverage.reporter=text-summary --coverage.reporter=lcov --coverage.reporter=json --reporter=verbose
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ./packages/reservoir/coverage/lcov.info,./packages/reservoir/coverage/coverage-final.json
+          flags: reservoir
+          name: reservoir-move-coverage
           fail_ci_if_error: false
           verbose: true
 
