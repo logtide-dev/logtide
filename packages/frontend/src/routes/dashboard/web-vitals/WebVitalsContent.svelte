@@ -87,6 +87,7 @@
         to: bounds.to.toISOString(),
       });
       if (token !== request) return;
+      loadError = null;
       summary = result;
     } catch (e) {
       if (token !== request || quiet) return;
@@ -102,7 +103,8 @@
   const autoRefresh = createAutoRefresh({
     key: 'web-vitals',
     onRefresh: async (reason) => {
-      if (scopeIds.length === 0) return;
+      // A tick never takes over a filter or page load in flight.
+      if (scopeIds.length === 0 || (reason === 'auto' && loading)) return;
       bounds = resolveRange($scopeStore.range);
       await load(reason === 'auto');
     },

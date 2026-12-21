@@ -130,6 +130,7 @@
                 navigate({ page: Math.min(pageNum - 1, response.totalPages || 1) });
                 return;
             }
+            error = "";
             projects = response.projects;
             total = response.total;
             loaded = true;
@@ -143,12 +144,12 @@
         }
     }
 
-    async function loadSummary() {
+    async function loadSummary(background = false) {
         try {
             summary = await adminAPI.getProjectsSummary();
             summaryFailed = false;
         } catch {
-            summaryFailed = true;
+            if (!background) summaryFailed = true;
         } finally {
             summaryLoading = false;
         }
@@ -214,7 +215,11 @@
 
     const autoRefresh = createAutoRefresh({
         key: "admin-projects",
-        onRefresh: (reason) => Promise.allSettled([loadProjects(reason === "auto"), loadSummary()]),
+        // A tick never takes over a filter or page load in flight.
+        onRefresh: (reason) =>
+            reason === "auto" && loading
+                ? undefined
+                : Promise.allSettled([loadProjects(reason === "auto"), loadSummary(reason === "auto")]),
     });
 
     function tile(value: number | undefined): string {

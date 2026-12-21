@@ -157,3 +157,63 @@ describe('custom dashboards store - panel pause', () => {
     expect(get(pausedPanelIds).size).toBe(0);
   });
 });
+
+describe('custom dashboards store - quiet reload', () => {
+  const both = (v: string) => ({ panels: { 'panel-a': { data: { v } }, 'panel-b': { data: { v } } } });
+  const quiet = () => customDashboardsStore.fetchAllPanelData({ quiet: true });
+  beforeEach(async () => {
+    fetchPanelData.mockResolvedValue(both('first'));
+    await customDashboardsStore.fetchAllPanelData();
+  });
+
+  it('shows no loading state and keeps the data when the request fails', async () => {
+    const before = get(panelDataMap);
+    let fail!: (e: Error) => void;
+    fetchPanelData.mockReturnValue(new Promise((_, reject) => (fail = reject)));
+    const done = quiet();
+    expect(get(panelDataMap)['panel-a'].loading).toBe(false);
+    fail(new Error('boom'));
+    await expect(done).rejects.toThrow('boom');
+    expect(get(panelDataMap)).toEqual(before);
+  });
+
+  it('keeps the data of the one panel that fails', async () => {
+    fetchPanelData.mockResolvedValue({ panels: { 'panel-a': { data: null, error: 'slow' }, 'panel-b': { data: { v: 'second' } } } });
+    await quiet();
+    expect(get(panelDataMap)['panel-a']).toMatchObject({ data: { v: 'first' }, error: null });
+    expect(get(panelDataMap)['panel-b'].data).toEqual({ v: 'second' });
+  });
+
+  it('clears an earlier error, and only when the answer is there', async () => {
+    fetchPanelData.mockRejectedValueOnce(new Error('boom'));
+    await customDashboardsStore.fetchAllPanelData();
+    fetchPanelData.mockResolvedValue(both('second'));
+    const done = quiet();
+    expect(get(panelDataMap)['panel-a'].error).toBe('boom');
+    await done;
+    expect(get(panelDataMap)['panel-a']).toMatchObject({ data: { v: 'second' }, error: null });
+  });
+
+  it('does not replace a load that shows the panels as loading', async () => {
+    let answer!: (v: unknown) => void;
+    fetchPanelData.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const loud = customDashboardsStore.fetchAllPanelData();
+    fetchPanelData.mockRejectedValue(new Error('boom'));
+    await quiet();
+    answer(both('second'));
+    await loud;
+    expect(get(panelDataMap)['panel-a']).toMatchObject({ data: { v: 'second' }, loading: false });
+  });
+
+  it('a panel refreshed on its own meanwhile keeps its newer answer', async () => {
+    let answer!: (v: unknown) => void;
+    fetchPanelData.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const tick = quiet();
+    fetchPanelData.mockResolvedValueOnce({ panels: { 'panel-a': { data: { v: 'own' } } } });
+    await customDashboardsStore.refreshPanel('panel-a');
+    answer(both('tick'));
+    await tick;
+    expect(get(panelDataMap)['panel-a'].data).toEqual({ v: 'own' });
+    expect(get(panelDataMap)['panel-b'].data).toEqual({ v: 'tick' });
+  });
+});

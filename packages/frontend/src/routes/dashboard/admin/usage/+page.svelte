@@ -77,10 +77,14 @@
         hasData = false;
     }
 
-    async function load(org: PickedOrg, days: number) {
+    // A tick (quiet) shows no loading state and keeps the data when the answer fails.
+    async function load(org: PickedOrg, days: number, quiet = false) {
+        if (quiet && loading) return;
         const ticket = guard.begin();
-        loading = true;
-        error = "";
+        if (!quiet) {
+            loading = true;
+            error = "";
+        }
         try {
             const to = new Date().toISOString();
             const from = new Date(Date.now() - days * 86_400_000).toISOString();
@@ -98,14 +102,17 @@
             // A newer request (another org or range) owns the page now.
             if (!guard.isCurrent(ticket)) return;
 
+            error = "";
             byDayEvents = dayEvt.usage;
             byDayBytes = dayByt.usage;
             breakdown = bd.breakdown;
-            storage = stor.value;
-            storageFailed = !stor.ok;
+            if (stor.ok || !quiet) {
+                storage = stor.value;
+                storageFailed = !stor.ok;
+            }
             hasData = true;
         } catch (e) {
-            if (!guard.isCurrent(ticket)) return;
+            if (!guard.isCurrent(ticket) || quiet) return;
             clearData();
             error = e instanceof Error ? e.message : "Failed to load usage data";
             toastStore.error(error);
@@ -164,8 +171,8 @@
 
     const autoRefresh = createAutoRefresh({
         key: "admin-usage",
-        onRefresh: async () => {
-            if (selectedOrg) await load(selectedOrg, selectedDays);
+        onRefresh: async (reason) => {
+            if (selectedOrg) await load(selectedOrg, selectedDays, reason === "auto");
         },
         disabled: () => !selectedOrg,
     });

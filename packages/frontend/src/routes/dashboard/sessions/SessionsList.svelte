@@ -130,6 +130,7 @@
         cursor: cursors[pageIndex],
       });
       if (token !== request) return;
+      loadError = null;
       sessions = result.sessions;
       nextCursor = result.nextCursor;
     } catch (e) {
@@ -172,7 +173,8 @@
     key: 'sessions',
     onRefresh: async (reason) => {
       if (scopeIds.length === 0) return;
-      if (reason === 'auto' && pageIndex > 0) return;
+      // A tick never takes over a filter or page load in flight.
+      if (reason === 'auto' && (pageIndex > 0 || loading)) return;
       bounds = resolveRange($scopeStore.range);
       cursors = [undefined];
       pageIndex = 0;

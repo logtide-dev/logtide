@@ -2124,3 +2124,174 @@ describe('TracesExplorer over several projects', () => {
     expect(dialog).toHaveTextContent('Two');
   });
 });
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('TracesExplorer auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:traces', '900000'));
+  const never = () => new Promise(() => {});
+  const boom = () => Promise.reject(new Error('boom'));
+  const busy = () => document.querySelectorAll('[aria-busy="true"], .opacity-60').length;
+
+  it('list: no loading state, and failures keep every area', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await waitFor(() => expect(screen.getByTestId('traces-stats')).toHaveTextContent('p95 476ms'));
+    await settle();
+    clearCalls();
+    const before = document.body.textContent;
+    const calm = busy();
+    const all = ['getTraces', 'getTraceFacets', 'getTraceVolume', 'getStats', 'getLatencyHistogram'];
+    const fail: Array<() => void> = [];
+    for (const k of all) api[k].mockImplementationOnce(() => new Promise((_, reject) => fail.push(() => reject(new Error('boom')))));
+    autoTick();
+    await settle();
+    expect(fail).toHaveLength(all.length);
+    expect(busy()).toBe(calm);
+    expect(document.body.textContent).toBe(before);
+    fail.forEach((f) => f());
+    await settle();
+    expect(document.body.textContent).toBe(before);
+  });
+
+  it('list: a tick that works replaces the rows and clears earlier errors', async () => {
+    for (const k of ['getTraces', 'getTraceFacets', 'getTraceVolume', 'getStats', 'getLatencyHistogram']) api[k].mockImplementationOnce(boom);
+    render(TracesExplorer);
+    await waitFor(() => expect(screen.getAllByText(/boom/).length).toBeGreaterThan(3));
+    autoTick();
+    await loaded();
+    await waitFor(() => expect(screen.queryByText(/boom/)).toBeNull());
+  });
+
+  it('list: the answer of a tick is dropped when the filters changed meanwhile', async () => {
+    render(TracesExplorer);
+    await loaded();
+    await settle();
+    const slow = deferred<unknown>();
+    api.getTraces.mockReturnValueOnce(slow.promise);
+    autoTick();
+    api.getTraces.mockResolvedValue({ traces: [trace('filtered')], total: 1 });
+    setPageUrl('?project=p1&range=24h&status=errors');
+    await loaded('filtered');
+    slow.resolve({ traces: [trace('late')], total: 1 });
+    await settle();
+    expect(row('late')).toBeNull();
+    expect(row('filtered')).not.toBeNull();
+  });
+
+  it('operations: quiet, and a failure keeps the rows', async () => {
+    setPageUrl('/operations?project=p1&range=24h');
+    render(TracesExplorer);
+    await screen.findByRole('button', { name: 'slow' });
+    await settle();
+    const calm = busy();
+    let fail!: (e: Error) => void;
+    api.getOperations.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    api.getStats.mockImplementationOnce(boom);
+    autoTick();
+    await settle();
+    expect(busy()).toBe(calm);
+    fail(new Error('boom'));
+    await settle();
+    expect(screen.getByRole('button', { name: 'slow' })).toBeInTheDocument();
+    expect(screen.queryByText(/boom/)).toBeNull();
+  });
+
+  it('map: quiet, and a failure keeps the map', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    setPageUrl('/service-map?project=p1&range=24h');
+    render(TracesExplorer);
+    await waitFor(() => expect(api.getServiceMap).toHaveBeenCalledTimes(1));
+    await settle();
+    const before = document.body.textContent;
+    let fail!: (e: Error) => void;
+    api.getServiceMap.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    autoTick();
+    await waitFor(() => expect(api.getServiceMap).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(document.body.textContent).toBe(before);
+    expect(document.querySelector('.animate-spin')).toBeNull();
+    fail(new Error('boom'));
+    await settle();
+    expect(screen.queryByText(/Failed to load service map/)).toBeNull();
+    expect(document.body.textContent).toBe(before);
+  });
+
+  it('analyze: quiet, and a failure keeps the groups and the spans', async () => {
+    setPageUrl('/analyze?project=p1&range=24h&viz=table&spans=1');
+    render(TracesExplorer);
+    await screen.findByText('GET /a');
+    await settle();
+    const calm = busy();
+    api.aggregateSpans.mockImplementationOnce(boom);
+    api.searchSpans.mockImplementationOnce(never);
+    autoTick();
+    await waitFor(() => expect(api.searchSpans).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(api.aggregateSpans).toHaveBeenCalledTimes(2);
+    expect(busy()).toBe(calm);
+    expect(screen.queryByText(/boom/)).toBeNull();
+    expect(screen.getByText('1 group')).toBeInTheDocument();
+  });
+
+  describe('peek with several projects in scope', () => {
+    const inP2 = (id: string) => ({ ...trace(id), project_id: 'p2' });
+    const several = (path: string, search: string) => {
+      scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+      setPageUrl(`${path}?range=24h${search}`);
+    };
+    const ID = 'ab'.repeat(16);
+
+    it('keeps the project when the row leaves the page', async () => {
+      api.getTraces.mockResolvedValue({ traces: [inP2('t1')], total: 1 });
+      several('', '&peek=t1');
+      render(TracesExplorer);
+      await waitFor(() => expect(api.getTrace).toHaveBeenCalledWith('t1', 'p2'));
+      await settle();
+      api.getTrace.mockClear();
+      api.getTraces.mockResolvedValue({ traces: [inP2('t9')], total: 1 });
+      autoTick();
+      await loaded('t9');
+      await settle();
+      expect(api.getTrace).not.toHaveBeenCalled();
+      expect(screen.getByTestId('trace-view-embedded').querySelector('[data-testid="trace-area"]')).not.toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Open full page' }));
+      await waitFor(() => expect(lastGotoUrl().pathname).toBe('/dashboard/traces/t1'));
+      expect(lastGotoUrl().searchParams.get('project')).toBe('p2');
+    });
+
+    it('analyze: keeps the project when the span leaves the list', async () => {
+      api.searchSpans.mockResolvedValue({ spans: [{ ...analyzeSpan('a'), project_id: 'p2' }], total: 1 });
+      several('/analyze', '&viz=table&spans=1&peek=trace-a&span=a');
+      render(TracesExplorer);
+      await waitFor(() => expect(api.getTrace).toHaveBeenCalledWith('trace-a', 'p2'));
+      await settle();
+      api.getTrace.mockClear();
+      api.searchSpans.mockResolvedValue({ spans: [{ ...analyzeSpan('z'), project_id: 'p1' }], total: 1 });
+      autoTick();
+      await screen.findByText('GET /z');
+      await settle();
+      expect(api.getTrace).not.toHaveBeenCalled();
+      expect(screen.getByTestId('trace-area')).toBeInTheDocument();
+    });
+
+    it('a link to a trace that is not on the page looks its project up', async () => {
+      api.getTrace.mockImplementation(async (id: string, project: string) => {
+        if (project !== 'p2') throw Object.assign(new Error('Not Found'), { status: 404 });
+        return trace(id);
+      });
+      several('', `&peek=${ID}`);
+      render(TracesExplorer);
+      expect(await screen.findByTestId('trace-area')).toBeInTheDocument();
+      expect(api.getTraceSpans).toHaveBeenCalledWith(ID, 'p2');
+    });
+
+    it('a link to a trace no project has says so', async () => {
+      api.getTrace.mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+      several('', `&peek=${ID}`);
+      render(TracesExplorer);
+      expect(await screen.findByText('This trace is no longer available')).toBeInTheDocument();
+    });
+  });
+});

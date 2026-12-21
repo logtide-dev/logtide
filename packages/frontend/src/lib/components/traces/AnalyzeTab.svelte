@@ -60,6 +60,8 @@
     paused?: boolean;
     /** Bumped by the page on a refresh; the signatures carry it, so an unchanged range is asked for again. */
     refreshKey?: number;
+    /** The last bump of `refreshKey` came from an auto-refresh tick: reload without a loading state. */
+    quietRefresh?: boolean;
     onPeek: (traceId: string, spanId: string) => void;
     /** Opens the span alert dialog with this view; without it the page offers no alerts. */
     onCreateAlert?: (seed: CreateAlertSeed) => void;
@@ -68,7 +70,7 @@
   }
 
   let { projectId, range, filters, list, serviceOrder, data: given, onApplyRange,
-    onUsePreset, paused = false, refreshKey = 0, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
+    onUsePreset, paused = false, refreshKey = 0, quietRefresh = false, onPeek, onCreateAlert, alertProjectId = null }: Props = $props();
 
   const data = untrack(() => given ?? createAnalyzeData());
   const analyze = createAnalyzeState({ filters: () => filters, patch: (p) => list.patch(p) });
@@ -99,39 +101,55 @@
   const asked = () => ({ projectId: scopeParam(scopeIds), from: range.from, to: range.to });
   const sigOf = (q: unknown) => `${JSON.stringify(q)}|${refreshKey}`;
 
-  function loadAggregate(force = false) {
+  function loadAggregate(force = false, quiet = false) {
     const q = aggregateQuery;
     if (!q) return;
     const run = () => tracesAPI.aggregateSpans(q);
     if (force) aggregateSlot.reload(sigOf(q), run, asked());
-    else aggregateSlot.ensure(sigOf(q), run, asked());
+    else aggregateSlot.ensure(sigOf(q), run, asked(), quiet);
   }
-  function loadHeatmap(force = false) {
+  function loadHeatmap(force = false, quiet = false) {
     const q = heatmapQuery;
     if (!q) return;
     const run = () => tracesAPI.getSpanHeatmap(q);
     if (force) data.heatmap.reload(sigOf(q), run, asked());
-    else data.heatmap.ensure(sigOf(q), run, asked());
+    else data.heatmap.ensure(sigOf(q), run, asked(), quiet);
   }
-  function loadList(force = false) {
+  function loadList(force = false, quiet = false) {
     const q = listQuery;
     if (!q) return;
     const run = () => tracesAPI.searchSpans(q);
     if (force) data.list.reload(sigOf(q), run, asked());
-    else data.list.ensure(sigOf(q), run, asked());
+    else data.list.ensure(sigOf(q), run, asked(), quiet);
   }
 
+  /** Tells an effect whether this run of it is an auto-refresh tick, not a filter or view change. */
+  function tickWatcher(): () => boolean {
+    let seen = untrack(() => refreshKey);
+    return () => {
+      const bumped = refreshKey !== seen;
+      seen = refreshKey;
+      return quietRefresh && bumped;
+    };
+  }
+  const aggregateTick = tickWatcher();
+  const heatmapTick = tickWatcher();
+  const listTick = tickWatcher();
+
   $effect(() => {
+    const quiet = aggregateTick();
     if (paused || viz === 'heatmap' || aggregateTooLong || !aggregateQuery) return;
-    untrack(() => loadAggregate());
+    untrack(() => loadAggregate(false, quiet));
   });
   $effect(() => {
+    const quiet = heatmapTick();
     if (paused || viz !== 'heatmap' || wideTooLong || !heatmapQuery) return;
-    untrack(() => loadHeatmap());
+    untrack(() => loadHeatmap(false, quiet));
   });
   $effect(() => {
+    const quiet = listTick();
     if (paused || !filters.spansOpen || wideTooLong || !listQuery) return;
-    untrack(() => loadList());
+    untrack(() => loadList(false, quiet));
   });
 
   // Attribute keys for the picker: the last 7 days at most, cached per project and window.
@@ -147,10 +165,10 @@
     });
   }
 
-  // The legend isolation belongs to the groups on screen.
+  // The legend isolation belongs to the groups on screen; a tick keeps it while its group is there.
   let isolated = $state<string | null>(null);
   $effect(() => {
-    void data.series.data;
+    void data.series.loads;
     isolated = null;
   });
 
@@ -317,7 +335,7 @@
           loading={aggregateSlot.loading}
           error={aggregateSlot.error}
           timedOut={aggregateSlot.timedOut}
-          {isolated}
+          isolated={groups.some((g) => groupKey(g.values) === isolated) ? isolated : null}
           from={aggregateSlot.meta?.from ?? range.from}
           to={aggregateSlot.meta?.to ?? range.to}
           onIsolate={(key) => (isolated = key)}

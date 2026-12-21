@@ -110,6 +110,7 @@
                 status: status || undefined,
             });
             if (id !== requestId) return;
+            error = "";
             users = response.users;
             total = response.total;
             loaded = true;
@@ -124,7 +125,8 @@
 
     const autoRefresh = createAutoRefresh({
         key: "admin-users",
-        onRefresh: (reason) => loadUsers(reason === "auto"),
+        // A tick never takes over a filter or page load in flight.
+        onRefresh: (reason) => (reason === "auto" && loading ? undefined : loadUsers(reason === "auto")),
     });
 
     // Reload whenever the URL-derived query changes.

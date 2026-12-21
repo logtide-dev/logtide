@@ -126,12 +126,15 @@
 
   let loadSequence = 0;
 
-  async function load() {
+  // A tick (quiet) shows no loading state and keeps the table when the answer fails.
+  async function load(quiet = false) {
     const org = $currentOrganization;
-    if (!org) return;
+    if (!org || (quiet && loading)) return;
     const current = ++loadSequence;
-    loading = true;
-    error = '';
+    if (!quiet) {
+      loading = true;
+      error = '';
+    }
     try {
       const res = await sigmaAPI.listRules({
         organizationId: org.id,
@@ -148,11 +151,12 @@
         sortOrder: sortKey ? sortDir : undefined,
       });
       if (current !== loadSequence) return;
+      error = '';
       rules = res.rules;
       total = res.total;
       selected = selected.filter((id) => res.rules.some((r) => r.id === id));
     } catch (e) {
-      if (current !== loadSequence) return;
+      if (current !== loadSequence || quiet) return;
       error = e instanceof Error ? e.message : 'Failed to load detection rules';
     } finally {
       if (current === loadSequence) loading = false;
@@ -161,7 +165,7 @@
 
   const autoRefresh = createAutoRefresh({
     key: 'security-rules',
-    onRefresh: () => load(),
+    onRefresh: (reason) => load(reason === 'auto'),
     disabled: () => !$currentOrganization,
   });
 
@@ -279,7 +283,7 @@
   {#if error}
     <EmptyState variant="error" title="Could not load detection rules" description={error}>
       {#snippet actions()}
-        <Button variant="outline" onclick={load}>Retry</Button>
+        <Button variant="outline" onclick={() => load()}>Retry</Button>
       {/snippet}
     </EmptyState>
   {:else if !loading && total === 0 && !filtersActive}

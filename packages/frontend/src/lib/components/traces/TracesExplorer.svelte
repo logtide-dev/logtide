@@ -179,6 +179,8 @@
 
   // Bumped by a refresh: a relative range is resolved again, and the Analyze signatures carry it.
   let refreshTick = $state(0);
+  // The last bump came from an auto-refresh tick.
+  let refreshQuiet = $state(false);
 
   let traces = $state<TraceRecord[]>([]);
   let totalTraces = $state(0);
@@ -330,7 +332,11 @@
   const operationsSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}`);
   const mapSignature = $derived(`${scopeSig}|${rangeKey}`);
 
-  async function loadTraces() {
+  // An auto-refresh tick is quiet: no loading state, an answer replaces the data and clears the error, a
+  // failure keeps both and is thrown on, so the refresh control does not record a refresh. A load already
+  // on its way brings the same answer, so the tick leaves it alone.
+  async function loadTraces(quiet = false) {
+    if (quiet && isLoading) return;
     const pid = scopeProjects;
     const signature = untrack(() => listSignature);
     const isCurrent = listGuard.begin();
@@ -352,17 +358,22 @@
       listLoadedSig = signature;
       return;
     }
-    isLoading = true;
-    listError = null;
+    if (!quiet) {
+      isLoading = true;
+      listError = null;
+    }
     try {
       const response = await tracesAPI.getTraces(toListQuery(filters, currentRange(), pid));
       if (!isCurrent()) return;
+      if (quiet && (liveTail || signature !== listSignature)) return;
+      listError = null;
       traces = response.traces;
       totalTraces = response.total;
       listLoadedSig = signature;
       noteServices(response.traces.map(rootServiceOf));
     } catch (e) {
       if (!isCurrent()) return;
+      if (quiet) throw e;
       listError = errorMessage(e, 'Failed to load traces');
       traces = [];
       totalTraces = 0;
@@ -375,7 +386,8 @@
     }
   }
 
-  async function loadFacets() {
+  async function loadFacets(quiet = false) {
+    if (quiet && facetsLoading) return;
     const pid = scopeProjects;
     const isCurrent = facetsGuard.begin();
     if (!pid || !attrCheck.ok) {
@@ -384,16 +396,20 @@
       facetsLoading = false;
       return;
     }
-    facetsLoading = true;
-    facetsError = null;
+    if (!quiet) {
+      facetsLoading = true;
+      facetsError = null;
+    }
     try {
       const result = await tracesAPI.getTraceFacets(toFacetsQuery(filters, currentRange(), pid, facetsLimit));
       if (isCurrent()) {
         facets = result;
+        facetsError = null;
         noteServices(result.services.map((v) => v.value));
       }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         facets = null;
         facetsError = errorMessage(e, 'Failed to load filters');
       }
@@ -402,7 +418,8 @@
     }
   }
 
-  async function loadVolume() {
+  async function loadVolume(quiet = false) {
+    if (quiet && volumeLoading) return;
     const pid = scopeProjects;
     const isCurrent = volumeGuard.begin();
     if (!pid || !attrCheck.ok) {
@@ -411,13 +428,19 @@
       volumeLoading = false;
       return;
     }
-    volumeLoading = true;
-    volumeError = null;
+    if (!quiet) {
+      volumeLoading = true;
+      volumeError = null;
+    }
     try {
       const result = await tracesAPI.getTraceVolume(toVolumeQuery(filters, currentRange(), pid));
-      if (isCurrent()) volume = result;
+      if (isCurrent()) {
+        volume = result;
+        volumeError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         volume = [];
         volumeError = errorMessage(e, 'Failed to load volume');
       }
@@ -426,7 +449,8 @@
     }
   }
 
-  async function loadStats() {
+  async function loadStats(quiet = false) {
+    if (quiet && statsLoading) return;
     const pid = scopeProjects;
     const isCurrent = statsGuard.begin();
     if (!pid) {
@@ -435,17 +459,23 @@
       statsLoading = false;
       return;
     }
-    statsLoading = true;
-    statsError = null;
+    if (!quiet) {
+      statsLoading = true;
+      statsError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
         service: scopeService,
         operation: filters.operation,
       });
-      if (isCurrent()) stats = result;
+      if (isCurrent()) {
+        stats = result;
+        statsError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         stats = null;
         statsError = errorMessage(e, 'Failed to load stats');
       }
@@ -457,7 +487,8 @@
   // The server returns the busiest operations first; the table sorts only what it got.
   const OPERATIONS_LIMIT = 200;
 
-  async function loadOperations() {
+  async function loadOperations(quiet = false) {
+    if (quiet && operationsLoading) return;
     const pid = scopeProjects;
     const isCurrent = operationsGuard.begin();
     if (!pid) {
@@ -466,8 +497,10 @@
       operationsLoading = false;
       return;
     }
-    operationsLoading = true;
-    operationsError = null;
+    if (!quiet) {
+      operationsLoading = true;
+      operationsError = null;
+    }
     try {
       const range = currentRange();
       const rows = await tracesAPI.getOperations({
@@ -479,11 +512,13 @@
       });
       if (isCurrent()) {
         operations = rows;
+        operationsError = null;
         operationsLoaded = true;
         noteServices(rows.map((o) => o.service));
       }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         operations = [];
         operationsError = errorMessage(e, 'Failed to load operations');
       }
@@ -492,7 +527,8 @@
     }
   }
 
-  async function loadHistogram() {
+  async function loadHistogram(quiet = false) {
+    if (quiet && histogramLoading) return;
     const pid = scopeProjects;
     const isCurrent = histogramGuard.begin();
     if (!pid) {
@@ -501,8 +537,10 @@
       histogramLoading = false;
       return;
     }
-    histogramLoading = true;
-    histogramError = null;
+    if (!quiet) {
+      histogramLoading = true;
+      histogramError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getLatencyHistogram({
@@ -512,9 +550,13 @@
         from: range.from.toISOString(),
         to: range.to.toISOString(),
       });
-      if (isCurrent()) histogram = result;
+      if (isCurrent()) {
+        histogram = result;
+        histogramError = null;
+      }
     } catch (e) {
       if (isCurrent()) {
+        if (quiet) throw e;
         histogram = null;
         histogramError = errorMessage(e, 'Failed to load latency histogram');
       }
@@ -523,22 +565,29 @@
     }
   }
 
-  async function loadMap() {
+  async function loadMap(quiet = false) {
+    if (quiet && isLoadingMap) return;
     const pid = scopeProjects;
     const isCurrent = mapGuard.begin();
     if (!pid) {
       mapData = null;
       return;
     }
-    isLoadingMap = true;
-    mapLoadError = null;
+    if (!quiet) {
+      isLoadingMap = true;
+      mapLoadError = null;
+    }
     try {
       const range = currentRange();
       const result = await tracesAPI.getServiceMap(pid, range.from.toISOString(), range.to.toISOString());
-      if (isCurrent()) mapData = result;
+      if (isCurrent()) {
+        mapData = result;
+        mapLoadError = null;
+      }
     } catch (e) {
       console.error('Failed to load service map:', e);
       if (isCurrent()) {
+        if (quiet) throw e;
         mapLoadError = 'Failed to load service map data';
         mapData = null;
       }
@@ -959,7 +1008,8 @@
   }
 
   function openTrace(traceId: string) {
-    const project = projectOfTrace(traceId);
+    // The peeked trace may have no row any more.
+    const project = traceId === peekId ? peekProject : projectOfTrace(traceId);
     if (!project) return;
     rememberTraceListState(page.url);
     goto(traceDetailUrl(traceId, project));
@@ -1107,29 +1157,32 @@
     list.patch({ attr: attr || undefined, peek: undefined });
   }
 
-  function refreshAll(): Promise<unknown> {
+  function refreshAll(quiet: boolean): Promise<unknown> {
+    // The navigation under way loads everything itself.
+    if (quiet && rangeNavigating) return Promise.resolve();
+    refreshQuiet = quiet;
     refreshTick += 1;
     const pending: Promise<unknown>[] = [];
     // What this view does not show is forgotten: it loads again when its view opens.
     for (const key of Object.keys(requested) as (keyof typeof requested)[]) requested[key] = null;
     if (isTracesTab || isOperationsTab) {
       requested.stats = statsSignature;
-      pending.push(loadStats());
+      pending.push(loadStats(quiet));
     }
     if (isOperationsTab) {
       requested.operations = operationsSignature;
-      pending.push(loadOperations());
+      pending.push(loadOperations(quiet));
     }
     if (isTracesTab) {
       requested.list = listSignature;
       requested.facets = facetsSignature;
       requested.volume = volumeSignature;
       requested.histogram = histogramSignature;
-      pending.push(loadTraces(), loadFacets(), loadVolume(), loadHistogram());
+      pending.push(loadTraces(quiet), loadFacets(quiet), loadVolume(quiet), loadHistogram(quiet));
     }
     if (filters.tab === 'map') {
       requested.map = mapSignature;
-      pending.push(loadMap());
+      pending.push(loadMap(quiet));
     }
     return Promise.all(pending);
   }
@@ -1137,7 +1190,7 @@
   // One control for every view; the view on screen reloads. Off while the live tail streams.
   const autoRefresh = createAutoRefresh({
     key: 'traces',
-    onRefresh: () => refreshAll(),
+    onRefresh: (reason) => refreshAll(reason === 'auto'),
     disabled: () => liveTail,
   });
 
@@ -1206,12 +1259,41 @@
   const peekSpanId = $derived(isAnalyzeTab ? (filters.spanId ?? null) : null);
   // The peeked trace opens under its own project. The last one stays while the sheet slides out.
   let lastPeekProject = '';
+  // Known once per peek: a refresh may take the row it came from off the page.
+  let peeked: { key: string; project: string } | null = null;
+  // A link can open a peek whose row is not on the page: its project is looked up (null: not found).
+  let peekLookup = $state.raw<{ id: string; project: string | null } | null>(null);
+  const peekLookedUp = $derived(peekId !== null && peekLookup?.id === peekId);
   const peekProject = $derived.by(() => {
-    const found = peekId ? (isAnalyzeTab ? spanProject(peekId, peekSpanId) : projectOfTrace(peekId)) : null;
-    return found ?? (peekId ? (projectId ?? '') : lastPeekProject);
+    if (!peekId) {
+      peeked = null;
+      return lastPeekProject;
+    }
+    const key = `${peekId}|${peekSpanId ?? ''}`;
+    if (peeked?.key === key) return peeked.project;
+    const own = isAnalyzeTab ? spanProject(peekId, peekSpanId) : projectOfTrace(peekId);
+    const found = own ?? projectId ?? (peekLookedUp ? peekLookup?.project : null) ?? '';
+    if (found) peeked = { key, project: found };
+    return found;
   });
   $effect(() => {
     if (peekProject) lastPeekProject = peekProject;
+  });
+  let lookingUp: string | null = null;
+  $effect(() => {
+    const id = peekId;
+    if (!id) {
+      lookingUp = null;
+      peekLookup = null;
+      return;
+    }
+    // The list on its way may bring the row.
+    if (peekProject || !scopeReady || (isTracesTab && (!hasLoadedOnce || isLoading))) return;
+    if (lookingUp === id) return;
+    lookingUp = id;
+    void resolveTraceProject(id, scopeIds).then((project) => {
+      if (lookingUp === id) peekLookup = { id, project };
+    });
   });
   let railCollapsed = $state(readRailCollapsed());
   let filtersSheetOpen = $state(false);
@@ -1545,7 +1627,7 @@
     onToggleStatus={list.toggleStatus}
     {onDuration}
     {onExpand}
-    onRetry={loadFacets}
+    onRetry={() => loadFacets()}
   />
 {/snippet}
 
@@ -1650,7 +1732,7 @@
     {#if statsError && statsSameSet}
       <p class="flex items-center gap-2 text-xs text-muted-foreground" role="alert">
         <span>Could not load stats: {statsError}</span>
-        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={loadStats}>Retry</Button>
+        <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry stats" onclick={() => loadStats()}>Retry</Button>
       </p>
     {/if}
   </div>
@@ -1734,13 +1816,13 @@
             {#if volumeError}
               <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
                 <span class="text-muted-foreground">Could not load the volume chart: {volumeError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={loadVolume}>Retry</Button>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry volume" onclick={() => loadVolume()}>Retry</Button>
               </div>
             {/if}
             {#if histogramError}
               <div class="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-xs" role="alert">
                 <span class="text-muted-foreground">Could not load the latency histogram: {histogramError}</span>
-                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={loadHistogram}>Retry</Button>
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs" aria-label="Retry histogram" onclick={() => loadHistogram()}>Retry</Button>
               </div>
             {/if}
             {#if $isMobile}
@@ -1811,7 +1893,7 @@
               onOpen={onTableOpen}
               onCopyId={copyTraceId}
               onClearFilters={list.clearFilters}
-              onRetry={loadTraces}
+              onRetry={() => loadTraces()}
             />
             </div>
             <!-- Floating, so it takes no room in the list: the rows never move when the first one is picked. The region is always there so a screen reader announces the count politely. -->
@@ -1871,7 +1953,7 @@
           error={operationsError}
           {serviceOrder}
           onOpen={onOpenOperation}
-          onRetry={loadOperations}
+          onRetry={() => loadOperations()}
           onCreateAlert={$currentOrganization ? openAlert : undefined}
           {alertProjectId}
         />
@@ -1890,6 +1972,7 @@
         data={analyzeData}
         paused={rangeNavigating}
         refreshKey={refreshTick}
+        quietRefresh={refreshQuiet}
         onUsePreset={(preset) => applyRange({ kind: 'preset', preset }, {})}
         onApplyRange={(from, to, patch) =>
           applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}
@@ -1904,7 +1987,7 @@
         loading={isLoadingMap}
         error={mapLoadError}
         range={mapRange}
-        onRetry={loadMap}
+        onRetry={() => loadMap()}
         onViewTraces={viewOperationsForService}
       >
         {#snippet actions()}{@render viewsMenu()}{/snippet}
@@ -1915,7 +1998,7 @@
 
     {#if !$isMobile}
       <TracePeekSheet
-        traceId={peekId}
+        traceId={peekProject || peekLookedUp ? peekId : null}
         projectId={peekProject}
         spanId={peekSpanId}
         onClose={() => list.peek(null)}

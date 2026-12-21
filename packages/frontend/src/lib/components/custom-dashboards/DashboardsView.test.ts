@@ -246,6 +246,18 @@ describe('DashboardsView refresh', () => {
     expect(screen.getByTestId('refresh-interval')).toHaveTextContent('30s');
   });
 
+  it('a tick reloads quietly, a press shows the loading state', async () => {
+    localStorage.setItem('logtide:auto-refresh:dashboards', '900000');
+    const button = await open();
+    const { customDashboardsStore } = await import('$lib/stores/custom-dashboards');
+    const spy = vi.spyOn(customDashboardsStore, 'fetchAllPanelData').mockResolvedValue();
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(spy).toHaveBeenLastCalledWith({ quiet: true });
+    await fireEvent.click(button);
+    expect(spy).toHaveBeenLastCalledWith({ quiet: false });
+    spy.mockRestore();
+  });
+
   it('refreshes on its interval and pauses while editing', async () => {
     localStorage.setItem('logtide:auto-refresh:dashboards', '10000');
     vi.useFakeTimers({ shouldAdvanceTime: true });

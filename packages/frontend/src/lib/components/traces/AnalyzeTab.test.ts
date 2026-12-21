@@ -103,12 +103,14 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
   let projectId: string | string[] = 'p1';
   let paused = false;
   let refreshKey = 0;
+  let quietRefresh = false;
   const onPeek = vi.fn();
   const list = { patch: vi.fn() };
   const props = () => ({
     projectId,
     paused,
     refreshKey,
+    quietRefresh,
     range: currentRange,
     filters,
     list,
@@ -139,7 +141,8 @@ function mount(search = '', days = 1, over: Record<string, unknown> = {}) {
       paused = on;
       await view.rerender(props() as never);
     },
-    refresh: async () => {
+    refresh: async (quiet = false) => {
+      quietRefresh = quiet;
       refreshKey += 1;
       await view.rerender(props() as never);
     },
@@ -569,5 +572,59 @@ describe('AnalyzeTab estimated responses', () => {
     mount('&viz=table&gb=service');
     await screen.findByText('120');
     expect(screen.queryByTestId('estimated-hint')).toBeNull();
+  });
+});
+
+describe('AnalyzeTab auto-refresh ticks', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api) as any[]) fn.mockReset();
+    api.aggregateSpans.mockResolvedValue(aggregate());
+    api.getSpanHeatmap.mockResolvedValue(heatmap);
+    api.searchSpans.mockResolvedValue({ spans: [span('a')], total: 1 });
+    api.getSpanAttributeKeys.mockResolvedValue([]);
+  });
+
+  it('keep the heatmap when they fail, and clear an earlier error when they work', async () => {
+    const m = mount('&viz=heatmap');
+    await waitFor(() => expect(m.data.heatmap.data).not.toBeNull());
+    const slow = deferred<any>();
+    api.getSpanHeatmap.mockReturnValueOnce(slow.promise);
+    await m.refresh(true);
+    expect(calls().heatmap).toBe(2);
+    expect(m.data.heatmap.loading).toBe(false);
+    slow.reject(new Error('boom'));
+    await settle();
+    expect(m.data.heatmap.error).toBeNull();
+    expect(m.data.heatmap.data).not.toBeNull();
+
+    api.getSpanHeatmap.mockRejectedValueOnce(new Error('boom'));
+    await m.refresh();
+    await waitFor(() => expect(m.data.heatmap.error).toBe('boom'));
+    await m.refresh(true);
+    await waitFor(() => expect(m.data.heatmap.error).toBeNull());
+  });
+
+  it('a filter change after a tick still shows its loading state', async () => {
+    const m = mount('&viz=table&gb=service');
+    await waitFor(() => expect(m.data.table.data).not.toBeNull());
+    await m.refresh(true);
+    await settle();
+    api.aggregateSpans.mockReturnValueOnce(new Promise(() => {}));
+    await m.change({ minDuration: 5 });
+    expect(m.data.table.loading).toBe(true);
+  });
+
+  it('keep the isolated series', async () => {
+    const group = { ...aggregate().groups[0], series: [{ time: '2026-12-14T12:00:00.000Z', count: 1, errorCount: 0 }] };
+    api.aggregateSpans.mockImplementation(async () => aggregate({ groups: [{ ...group }] as never }));
+    const m = mount('&gb=service');
+    const legend = () => within(screen.getByRole('list', { name: 'Series' })).getAllByRole('button')[0];
+    await screen.findByRole('list', { name: 'Series' });
+    await fireEvent.click(legend());
+    expect(legend()).toHaveAttribute('aria-pressed', 'true');
+    await m.refresh(true);
+    await settle();
+    expect(calls().aggregate).toBe(2);
+    expect(legend()).toHaveAttribute('aria-pressed', 'true');
   });
 });

@@ -136,8 +136,11 @@
 	});
 
 	// A background reload (the auto-refresh tick) keeps the rows on screen and stays quiet on errors.
+	let loadSequence = 0;
+
 	async function loadEntries(background = false) {
-		if (!currentOrg) return;
+		if (!currentOrg || (background && loading)) return;
+		const current = ++loadSequence;
 		if (!background) {
 			loading = true;
 			error = '';
@@ -154,12 +157,15 @@
 				limit: pageSize,
 				offset: (currentPage - 1) * pageSize,
 			});
+			if (current !== loadSequence) return;
+			error = '';
 			entries = result.entries;
 			total = result.total;
 		} catch (e) {
+			if (current !== loadSequence) return;
 			if (!background) error = e instanceof Error ? e.message : 'Could not load audit log';
 		} finally {
-			loading = false;
+			if (current === loadSequence) loading = false;
 		}
 	}
 

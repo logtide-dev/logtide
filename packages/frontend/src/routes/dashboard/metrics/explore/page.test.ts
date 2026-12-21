@@ -256,3 +256,47 @@ describe('explore page', () => {
     expect(config.query.projectIds).toBeNull();
   });
 });
+
+/** An auto-refresh tick: a tab that comes back into view refreshes at once. */
+const autoTick = () => document.dispatchEvent(new Event('visibilitychange'));
+
+describe('explore page auto-refresh ticks', () => {
+  beforeEach(() => localStorage.setItem('logtide:auto-refresh:metrics-explore', '900000'));
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it('shows no loading state and keeps the data when the request or a query fails', async () => {
+    render(ExplorePage);
+    await screen.findByText('vps-app');
+    let fail!: (e: Error) => void;
+    h.query.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    autoTick();
+    await settle();
+    expect(h.query).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Updating')).toBeNull();
+    fail(new Error('backend down'));
+    await settle();
+    expect(screen.queryByText('backend down')).toBeNull();
+    expect(screen.getByText('vps-app')).toBeInTheDocument();
+
+    h.query.mockResolvedValueOnce({ ...response, series: [], queries: [{ ...response.queries[0], error: 'timed out' }] });
+    autoTick();
+    await settle();
+    expect(h.query).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText(/timed out/)).toBeNull();
+    expect(screen.getByText('vps-app')).toBeInTheDocument();
+  });
+
+  it('a tick that works clears an earlier error', async () => {
+    h.query.mockRejectedValueOnce(new Error('backend down'));
+    render(ExplorePage);
+    await screen.findByText('backend down');
+    let answer!: (v: unknown) => void;
+    h.query.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    autoTick();
+    await settle();
+    expect(screen.getByText('backend down')).toBeInTheDocument();
+    answer(response);
+    expect(await screen.findByText('vps-app')).toBeInTheDocument();
+    expect(screen.queryByText('backend down')).toBeNull();
+  });
+});

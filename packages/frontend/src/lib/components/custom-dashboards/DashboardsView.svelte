@@ -386,7 +386,7 @@
   const autoRefresh = createAutoRefresh({
     key: 'dashboards',
     legacyKey: 'logtide_dashboard_autorefresh',
-    onRefresh: () => customDashboardsStore.fetchAllPanelData(),
+    onRefresh: (reason) => customDashboardsStore.fetchAllPanelData({ quiet: reason === 'auto' }),
     disabled: () => $editMode,
   });
 

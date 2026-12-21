@@ -178,6 +178,10 @@
 
 	/** A tick: the group, its duplicates and the trend change under the viewer; the event and the logs they are reading stay put. */
 	async function loadQuiet(id: string, org: string) {
+		// Taking a token now would discard the full load in flight.
+		if (loading) return;
+		// Nothing on screen to keep: load everything.
+		if (error) return loadAll(id, org);
 		const token = guard.next();
 		try {
 			const [data, dupes] = await Promise.all([
@@ -200,13 +204,13 @@
 			const org = organizationId;
 			if (!id || !org) return;
 			const range = $scopeStore.range;
-			if (reason === 'auto') return Promise.all([loadQuiet(id, org), loadTrend(id, org, range)]);
+			if (reason === 'auto') return Promise.all([loadQuiet(id, org), loadTrend(id, org, range, true)]);
 			return Promise.all([loadAll(id, org), loadTrend(id, org, range)]);
 		},
 		disabled: () => !groupId || !organizationId,
 	});
 
-	async function loadTrend(id: string, org: string, range: typeof $scopeStore.range) {
+	async function loadTrend(id: string, org: string, range: typeof $scopeStore.range, quiet = false) {
 		const token = trendGuard.next();
 		const { from, to } = resolveRange(range);
 		const start = to.getTime() - from.getTime() > MAX_TREND_RANGE_MS ? new Date(to.getTime() - MAX_TREND_RANGE_MS) : from;
@@ -220,7 +224,7 @@
 			});
 			if (trendGuard.isLatest(token)) trend = result;
 		} catch {
-			if (trendGuard.isLatest(token)) trend = null;
+			if (!quiet && trendGuard.isLatest(token)) trend = null;
 		}
 	}
 

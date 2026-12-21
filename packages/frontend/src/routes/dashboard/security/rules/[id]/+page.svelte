@@ -64,11 +64,15 @@
 
   let loadSequence = 0;
 
-  async function loadRule(id: string, orgId: string, keepCurrent = false) {
+  // A tick (quiet) shows no loading state and keeps the page when the answer fails.
+  async function loadRule(id: string, orgId: string, keepCurrent = false, quiet = false) {
+    if (quiet && loading) return;
     const current = ++loadSequence;
-    loading = true;
-    error = '';
-    notFound = false;
+    if (!quiet) {
+      loading = true;
+      error = '';
+      notFound = false;
+    }
     if (!keepCurrent) {
       // Navigating between rules must never show the previous rule's data.
       rule = null;
@@ -80,8 +84,10 @@
       const res = await sigmaAPI.getRuleDetail(id, orgId);
       if (current !== loadSequence) return;
       rule = res.rule;
+      error = '';
+      notFound = false;
     } catch (e) {
-      if (current !== loadSequence) return;
+      if (current !== loadSequence || quiet) return;
       if (e instanceof SigmaApiError && e.status === 404) notFound = true;
       else error = e instanceof Error ? e.message : 'Failed to load rule';
     } finally {
@@ -91,16 +97,21 @@
 
   let matchSequence = 0;
 
-  async function loadMatches(id: string, orgId: string, offset = 0) {
+  // Offset of the matches page on screen: a reload asks for that page again.
+  let matchOffset = 0;
+
+  async function loadMatches(id: string, orgId: string, offset = 0, quiet = false) {
+    if (quiet && matchesLoading) return;
     const current = ++matchSequence;
-    matchesLoading = true;
+    matchOffset = offset;
+    if (!quiet) matchesLoading = true;
     try {
       const res = await sigmaAPI.getMatches(id, orgId, { limit: MATCH_PAGE_SIZE, offset, days: 7 });
       if (current !== matchSequence) return;
       matches = res.matches;
       matchesTotal = res.total;
     } catch {
-      if (current !== matchSequence) return;
+      if (current !== matchSequence || quiet) return;
       matches = [];
       matchesTotal = 0;
     } finally {
@@ -117,7 +128,9 @@
     }
   }
 
+  // Primitives: a reload replaces the rule object, and the panels must not start over for that.
   const loadedRuleId = $derived(rule?.id);
+  const loadedRuleOrgId = $derived(rule?.organizationId);
 
   $effect(() => {
     const rid = loadedRuleId;
@@ -137,10 +150,14 @@
   // Reloads the rule in place and its recent matches.
   const autoRefresh = createAutoRefresh({
     key: 'security-rule-detail',
-    onRefresh: async () => {
+    onRefresh: async (reason) => {
       const org = $currentOrganization;
       if (!org || !rule) return;
-      await Promise.all([loadRule(rule.id, org.id, true), loadMatches(rule.id, org.id)]);
+      const quiet = reason === 'auto';
+      await Promise.all([
+        loadRule(rule.id, org.id, true, quiet),
+        loadMatches(rule.id, org.id, matchOffset, quiet),
+      ]);
     },
     disabled: () => !rule || yamlEditing,
   });
@@ -316,8 +333,8 @@
           yaml={rule.yaml}
           reconstructed={rule.yamlReconstructed}
           editable={rule.editable && canManage}
-          organizationId={rule.organizationId}
-          ruleId={rule.id}
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
           bind:editing={yamlEditing}
           bind:draft={draftYaml}
           onSaved={reloadAfterSave}
@@ -341,15 +358,15 @@
           {#if draftYaml}Unsaved YAML edits are used for the preview.{/if}
         </p>
         <RulePreviewPanel
-          organizationId={rule.organizationId}
-          ruleId={rule.id}
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
           getDraftYaml={() => draftYaml}
         />
       </section>
 
       <section aria-labelledby="rule-exceptions" class="space-y-3">
         <h2 id="rule-exceptions" class="text-lg font-semibold">Exceptions</h2>
-        <RuleExceptionsPanel organizationId={rule.organizationId} ruleId={rule.id} ruleTitle={rule.title} {canManage} />
+        <RuleExceptionsPanel organizationId={loadedRuleOrgId!} ruleId={loadedRuleId!} ruleTitle={rule.title} {canManage} />
       </section>
 
       <section aria-labelledby="rule-destinations" class="space-y-3">

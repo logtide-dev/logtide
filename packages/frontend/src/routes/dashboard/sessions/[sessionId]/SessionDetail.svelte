@@ -52,6 +52,7 @@
     try {
       const result = await sessionsAPI.getSessionEvents({ projectId, sessionId, limit: EVENT_LIMIT });
       if (token !== request) return;
+      error = null;
       events = result.events ?? [];
       windowRange = result.window ?? null;
       truncated = Boolean(result.truncated);

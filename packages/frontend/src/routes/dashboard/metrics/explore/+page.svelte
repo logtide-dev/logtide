@@ -117,7 +117,10 @@
     JSON.stringify([$currentOrganization?.id ?? null, { ...effective, display: null }, rangeKey]),
   );
 
-  async function run() {
+  /** A tick (quiet) shows no loading state and leaves the last answer in place when it fails. */
+  async function run(quiet = false) {
+    // The load already on its way brings the same answer.
+    if (quiet && loading) return;
     controller?.abort();
     const orgId = $currentOrganization?.id;
     const q = effective;
@@ -130,8 +133,10 @@
     }
     const ctl = new AbortController();
     controller = ctl;
-    loading = true;
-    error = null;
+    if (!quiet) {
+      loading = true;
+      error = null;
+    }
     const { from, to } = resolveRange($scopeStore.range);
     try {
       const res = await metricsV2API.query(
@@ -145,18 +150,28 @@
         ctl.signal,
       );
       if (ctl.signal.aborted) return;
+      if (quiet && newlyFailed(res)) throw new Error('A query failed');
       response = res;
+      error = null;
     } catch (e) {
       if (ctl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+      // Thrown on, so the refresh control does not record a refresh.
+      if (quiet) throw e;
       error = e instanceof Error ? e.message : 'Could not run the query';
     } finally {
       if (controller === ctl) loading = false;
     }
   }
 
+  /** A query of this answer failed that works in the answer on screen. */
+  function newlyFailed(res: MetricQueryResponse): boolean {
+    const working = new Set(response?.queries.filter((s) => !s.error).map((s) => s.id));
+    return res.queries.some((s) => s.error && working.has(s.id));
+  }
+
   $effect(() => {
     void runKey;
-    untrack(run);
+    untrack(() => void run());
     return () => controller?.abort();
   });
 
@@ -172,7 +187,7 @@
   // Off unless the user picks an interval; nothing to reload until a metric is chosen.
   const autoRefresh = createAutoRefresh({
     key: 'metrics-explore',
-    onRefresh: () => run(),
+    onRefresh: (reason) => run(reason === 'auto'),
     disabled: () => !hasMetric,
   });
 

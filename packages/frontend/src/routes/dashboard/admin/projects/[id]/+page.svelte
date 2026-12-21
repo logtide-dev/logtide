@@ -41,19 +41,22 @@
     let requestId = 0;
 
     /** First load shows skeletons; a refresh keeps the page and swaps data in place. */
-    async function loadProject() {
-        if (!projectId) return;
+    async function loadProject(quiet = false) {
+        if (!projectId || (quiet && (loading || refreshing))) return;
         const id = ++requestId;
-        if (project) refreshing = true;
-        else loading = true;
-        error = null;
-        notFound = false;
+        if (!quiet) {
+            if (project) refreshing = true;
+            else loading = true;
+            error = null;
+            notFound = false;
+        }
         try {
             const result = await adminAPI.getProjectDetails(projectId);
             if (id !== requestId) return;
+            error = null;
             project = result;
         } catch (e: any) {
-            if (id !== requestId) return;
+            if (id !== requestId || quiet) return;
             const message: string = e?.message || "Failed to load project details";
             if (!project && /not found|404/i.test(message)) {
                 notFound = true;
@@ -71,7 +74,7 @@
 
     const autoRefresh = createAutoRefresh({
         key: "admin-project-detail",
-        onRefresh: () => loadProject(),
+        onRefresh: (reason) => loadProject(reason === "auto"),
         disabled: () => !project,
     });
 
@@ -235,7 +238,7 @@
     {:else if error && !project}
         <EmptyState variant="error" title="Could not load this project" description={error}>
             {#snippet actions()}
-                <Button variant="outline" size="sm" onclick={loadProject}>Retry</Button>
+                <Button variant="outline" size="sm" onclick={() => loadProject()}>Retry</Button>
                 <a href="/dashboard/admin/projects" class={buttonVariants({ variant: "outline", size: "sm" })}>
                     Back to projects
                 </a>

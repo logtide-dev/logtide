@@ -289,6 +289,8 @@
   // A refresh (quiet) keeps the trace, the selection and the scroll where they are, and keeps the old
   // trace when the answer fails; a press says so, a tick stays silent.
   async function load(id: string, pid: string, quiet = false, announceFailure = false) {
+    // The load already on its way brings the same answer.
+    if (quiet && loading) return;
     const isCurrent = guard.begin();
     if (!quiet) {
       loading = true;
@@ -303,7 +305,10 @@
       lastEmitted = null;
       viewState?.reset();
     }
-    if (!pid) return;
+    if (!pid) {
+      loading = false;
+      return;
+    }
     try {
       const [traceData, spanData] = await Promise.all([
         tracesAPI.getTrace(id, pid),
@@ -312,17 +317,22 @@
       if (!isCurrent()) return;
       if (quiet && !traceData) {
         if (announceFailure) toastStore.error('This trace is no longer available');
+        else throw new Error('This trace is no longer available');
         return;
       }
-      if (!traceData) notFound = true;
+      loadError = null;
+      notFound = !traceData;
       trace = traceData;
       spans = spanData?.spans ?? [];
       total = spanData?.total ?? spans.length;
-      if (!quiet) applyUrl();
+      // Also after a refresh that brings the trace a first load could not.
+      if (!urlReady) applyUrl();
     } catch (e) {
       if (!isCurrent()) return;
       if (quiet) {
         if (announceFailure) toastStore.error('Could not refresh the trace');
+        // Thrown on, so the refresh control does not record a refresh.
+        else throw e;
         return;
       }
       notFound = (e as { status?: number } | null)?.status === 404;
@@ -330,7 +340,7 @@
     } finally {
       if (isCurrent()) loading = false;
     }
-    if (isCurrent() && trace) loadErrorGroups(id, pid);
+    if (isCurrent() && trace) loadErrorGroups(id, pid, quiet && !announceFailure);
   }
 
   // The page has a refresh control; the peek sheet does not, so nothing ticks there.
@@ -340,7 +350,7 @@
     disabled: () => embedded || !projectId,
   });
 
-  async function loadErrorGroups(id: string, pid: string) {
+  async function loadErrorGroups(id: string, pid: string, keepOnFailure = false) {
     const org = $currentOrganization;
     if (!org) return;
     const isCurrent = groupsGuard.begin();
@@ -349,7 +359,7 @@
       if (isCurrent() && id === traceId && pid === projectId) errorGroups = groups ?? [];
     } catch {
       // Optional enhancement: never break the page.
-      if (isCurrent()) errorGroups = [];
+      if (isCurrent() && !keepOnFailure) errorGroups = [];
     }
   }
 

@@ -113,6 +113,7 @@
                 ...sortToApi(params.sort),
             });
             if (!guard.isCurrent(ticket)) return;
+            error = "";
             organizations = res.organizations;
             total = res.total;
             hasLoaded = true;
@@ -127,7 +128,8 @@
 
     const autoRefresh = createAutoRefresh({
         key: "admin-organizations",
-        onRefresh: (reason) => load(applied, reason === "auto"),
+        // A tick never takes over a filter or page load in flight.
+        onRefresh: (reason) => (reason === "auto" && loading ? undefined : load(applied, reason === "auto")),
         disabled: () => $authStore.user?.is_admin !== true,
     });
 

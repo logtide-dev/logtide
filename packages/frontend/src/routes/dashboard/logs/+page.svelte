@@ -224,6 +224,8 @@
   let runSeq = 0;
   let tail: LiveTail | null = null;
   let liveTried = false;
+  /** The results are scrolled to their newest row. */
+  let listAtTop = true;
   const identifierRequests = new Set<string>();
   const builtinStores = new Map<string, Writable<BuiltinColumnLayout>>();
   const columnStores = new Map<string, ColumnConfigStore>();
@@ -370,6 +372,13 @@
   $effect(() => layoutStore.maxWidthClass.subscribe((v) => (maxWidthClass = v)));
   $effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
+  // A list that mounts again starts at its top.
+  $effect(() => {
+    void resultsTable;
+    void terminalView;
+    listAtTop = true;
+  });
+
   function currentState(): ExplorerState {
     return {
       q,
@@ -401,6 +410,78 @@
     return e instanceof Error && e.message ? e.message : "The request failed";
   }
 
+  /** The committed query and scope over a window frozen now. */
+  function newRun(query: LogSearchQuery): Run {
+    const asOf = new Date();
+    const { from, to } = resolveRange(scope.range, asOf);
+    return {
+      q,
+      query,
+      projectIds: resolveIds(scope.projectIds, projects),
+      range: scope.range,
+      from,
+      to,
+      asOf,
+      preset: scope.range.kind === "preset" ? scope.range.preset : null,
+    };
+  }
+
+  /**
+   * The newest page ahead of the rows already loaded, or null when the two do not
+   * overlap (there may be logs between them) or cannot be compared.
+   */
+  function mergeNewest(fresh: LogEntry[], loaded: LogEntry[]): LogEntry[] | null {
+    if ([...fresh, ...loaded].some((log) => !log.id)) return null;
+    const ids = new Set(fresh.map((log) => log.id));
+    const older = loaded.filter((log) => !ids.has(log.id));
+    if (older.length === loaded.length) return null;
+    const merged = [...fresh, ...older];
+    return merged.length > MAX_LOADED_ROWS ? null : merged;
+  }
+
+  /**
+   * An auto-refresh tick: no loading state, and a failure keeps what is on screen (it is
+   * thrown on, so the refresh control does not record a refresh). Chart and facets always
+   * follow; the rows, and "Results as of" with them, only when nobody loses their place.
+   */
+  async function refreshQuietly(): Promise<void> {
+    const before = run;
+    const parsed = parseLogQuery(q);
+    if (!before || !parsed.ok || loading || loadingMore || projectsFailed) return;
+    const token = logsGuard.current();
+    const r = newRun(parsed.query);
+    if (!logsGuard.isCurrent(token) || r.projectIds.length === 0) return;
+    if (!get(isMobile)) void loadHistogram(r, true);
+    void loadFacets(r, true);
+    const res = await logsAPI.getLogs({
+      projectId: r.projectIds,
+      q: r.q || undefined,
+      from: r.from.toISOString(),
+      to: r.to.toISOString(),
+      limit: PAGE_SIZE,
+    });
+    // Another run or a next page started meanwhile: that one wins.
+    if (!logsGuard.isCurrent(token) || run !== before || loadingMore) return;
+    const fresh = Array.isArray(res.logs) ? res.logs : [];
+    total = typeof res.total === "number" ? res.total : null;
+    // After a failure the rows on screen, if any, are not this query's.
+    const failed = error !== null || queryError !== null;
+    if (!failed && !listAtTop) return;
+    if (!failed && rows.length > PAGE_SIZE) {
+      const merged = mergeNewest(fresh, rows);
+      if (!merged) return;
+      // The cursor still points past the last loaded row.
+      rows = merged;
+    } else {
+      rows = fresh;
+      nextCursor = cursorOf(res);
+      capped = false;
+    }
+    run = r;
+    error = null;
+    queryError = null;
+  }
+
   /**
    * Runs the committed query over a window frozen now; resolves true when page 1
    * was applied. Histogram and facets of the same window load alongside.
@@ -418,19 +499,8 @@
     capped = false;
     nextCursor = null;
     loadingMore = false;
-    const asOf = new Date();
-    const { from, to } = resolveRange(scope.range, asOf);
-    const ids = resolveIds(scope.projectIds, projects);
-    const r: Run = {
-      q,
-      query: parsed.query,
-      projectIds: ids,
-      range: scope.range,
-      from,
-      to,
-      asOf,
-      preset: scope.range.kind === "preset" ? scope.range.preset : null,
-    };
+    const r = newRun(parsed.query);
+    const { from, to, projectIds: ids } = r;
     run = r;
     const token = logsGuard.begin();
 
@@ -493,12 +563,15 @@
     facetsSampleSize = null;
   }
 
-  async function loadHistogram(r: Run) {
+  async function loadHistogram(r: Run, quiet = false) {
+    if (quiet && histogramLoading) return;
     const token = histogramGuard.begin();
     const bucketSeconds = pickBucketSeconds(r.to.getTime() - r.from.getTime());
-    histogramLoading = true;
-    histogramError = null;
-    histogramTotal = null;
+    if (!quiet) {
+      histogramLoading = true;
+      histogramError = null;
+      histogramTotal = null;
+    }
     try {
       const res = await logsAPI.getHistogram({
         projectId: r.projectIds,
@@ -508,11 +581,12 @@
         bucketSeconds,
       });
       if (!histogramGuard.isCurrent(token)) return;
+      histogramError = null;
       histogramBuckets = Array.isArray(res.buckets) ? res.buckets : [];
       histogramBucketSeconds = typeof res.bucketSeconds === "number" ? res.bucketSeconds : bucketSeconds;
       histogramTotal = typeof res.total === "number" ? res.total : null;
     } catch (e) {
-      if (!histogramGuard.isCurrent(token)) return;
+      if (!histogramGuard.isCurrent(token) || quiet) return;
       histogramBuckets = [];
       histogramError = errorText(e);
     } finally {
@@ -521,12 +595,15 @@
   }
 
   /** Facet counts for the run; discovered fields are re-read only when projects or range change. */
-  async function loadFacets(r: Run) {
+  async function loadFacets(r: Run, quiet = false) {
+    if (quiet && facetsLoading) return;
     const token = facetsGuard.begin();
     const key = JSON.stringify([r.projectIds, r.range]);
-    facetsLoading = true;
-    facetsError = null;
-    facetsSampleSize = null;
+    if (!quiet) {
+      facetsLoading = true;
+      facetsError = null;
+      facetsSampleSize = null;
+    }
     try {
       if (key !== fieldsKey) {
         let fields: LogFieldInfo[] = [];
@@ -553,10 +630,11 @@
         limit: FACET_VALUE_LIMIT,
       });
       if (!facetsGuard.isCurrent(token)) return;
+      facetsError = null;
       facets = Array.isArray(res?.facets) ? res.facets : [];
       facetsSampleSize = res?.sampleSize ?? null;
     } catch (e) {
-      if (!facetsGuard.isCurrent(token)) return;
+      if (!facetsGuard.isCurrent(token) || quiet) return;
       facetsError = errorText(e);
     } finally {
       if (facetsGuard.isCurrent(token)) facetsLoading = false;
@@ -687,6 +765,7 @@
 
   /** Auto-pause while the user reads older rows; resume when back at the newest ones. */
   function handleScrollTop(atTop: boolean) {
+    listAtTop = atTop;
     if (!live || !tail || !liveSnap) return;
     if (!atTop) {
       if (!liveSnap.pausedBy) tail.pause("scroll");
@@ -708,10 +787,10 @@
     else void startRun();
   }
 
-  // The control is disabled while the live tail runs, so a reload here is always a new search.
+  // The control is disabled while the live tail runs. A press is a new search, a tick a quiet reload.
   const autoRefresh = createAutoRefresh({
     key: 'logs',
-    onRefresh: () => startRun(),
+    onRefresh: (reason) => (reason === 'auto' ? refreshQuietly() : startRun()),
     disabled: () => live,
   });
 

@@ -68,6 +68,8 @@
 
   // A tick (quiet) keeps what is on screen until the answer is there, and keeps it when the answer fails.
   async function load(a: string, b: string, projectId: string, quiet = false) {
+    // The load already on its way brings the same answer.
+    if (quiet && loading) return;
     const current = guard.begin();
     if (!quiet) {
       loading = true;
@@ -81,7 +83,12 @@
     const second = a === b ? first : loadSide(b, projectId);
     const [ra, rb] = await Promise.allSettled([first, second]);
     if (!current()) return;
-    if (quiet && (ra.status === 'rejected' || rb.status === 'rejected')) return;
+    if (quiet) {
+      // Thrown on, so the refresh control does not record a refresh.
+      if (ra.status === 'rejected') throw ra.reason;
+      if (rb.status === 'rejected') throw rb.reason;
+      loadError = null;
+    }
     const notFound = (r: PromiseSettledResult<Loaded>) =>
       r.status === 'rejected' && (r.reason as { status?: number } | null)?.status === 404;
     missing = { a: notFound(ra), b: notFound(rb) };
