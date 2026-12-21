@@ -77,3 +77,37 @@ export interface ExecutorResult {
   steps: StepResult[];
   merged: ExtractedFields; // union of all extracted fields
 }
+
+/** Where the step that produced a field read its input. */
+export interface FieldOrigin {
+  /** 'message', or the metadata key that was read. */
+  source: 'message' | string;
+  /**
+   * What `source` names: the text of the log, a key of the received metadata
+   * (which can itself be called "message") or a field of an earlier step.
+   */
+  from: 'message' | 'metadata' | 'extracted';
+  stepIndex: number;
+}
+
+export interface StepFailure {
+  stepIndex: number;
+  reason: 'error' | 'timeout' | 'overload';
+  /** Logs of the batch the step could not process. */
+  count: number;
+  /** Text of the first failure. For the preview only: do not store it. */
+  message?: string;
+}
+
+export interface BatchLogResult {
+  merged: ExtractedFields;
+  /** One entry per key of `merged`. */
+  origins: Record<string, FieldOrigin>;
+  steps: Array<{ extracted: ExtractedFields; error?: string }>;
+}
+
+export interface BatchResult {
+  /** Same length and order as the logs of the batch. */
+  logs: BatchLogResult[];
+  failures: StepFailure[];
+}

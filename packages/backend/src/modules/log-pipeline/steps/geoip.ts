@@ -1,4 +1,4 @@
-import type { GeoIpStep, LogForPipeline } from '../types.js';
+import type { GeoIpHitOptions, GeoIpStep, LogForPipeline } from '../types.js';
 import { buildGeoHit, buildGeoLabel, buildGeoPlace, normalizeHitHost } from '../geo-place.js';
 
 // Lazy import to avoid crashing when GeoLite2 DB is not present
@@ -10,6 +10,24 @@ async function tryGeoLookup(ip: string): Promise<Record<string, unknown> | null>
   } catch {
     return null;
   }
+}
+
+export function hitHostField(hit: GeoIpHitOptions): string {
+  return hit.hostField || 'http_host';
+}
+
+/**
+ * Value of `<target>_hit`, or null without a host. Exported because it is
+ * built again from the masked host and role once PII masking has run.
+ */
+export function buildHitField(
+  hit: GeoIpHitOptions,
+  label: string,
+  meta: Record<string, unknown>
+): string | null {
+  const host = normalizeHitHost(meta[hitHostField(hit)]);
+  if (!host) return null;
+  return buildGeoHit(label, host, hit.roleField ? meta[hit.roleField] : undefined);
 }
 
 export async function runGeoIpStep(
@@ -60,11 +78,8 @@ export async function runGeoIpStep(
       if (label) {
         out[`${step.target}_label`] = label;
         if (step.hit) {
-          const host = normalizeHitHost(meta[step.hit.hostField || 'http_host']);
-          if (host) {
-            const role = step.hit.roleField ? meta[step.hit.roleField] : undefined;
-            out[`${step.target}_hit`] = buildGeoHit(label, host, role);
-          }
+          const hit = buildHitField(step.hit, label, meta);
+          if (hit) out[`${step.target}_hit`] = hit;
         }
       }
     }

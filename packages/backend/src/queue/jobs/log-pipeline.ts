@@ -30,7 +30,8 @@ export async function processLogPipeline(job: IJob<LogPipelineJobData>): Promise
     try {
       const result = await PipelineExecutor.execute(
         { id: log.id, time: new Date(log.time), message: log.message, metadata: log.metadata },
-        pipeline.steps
+        pipeline.steps,
+        { organizationId }
       );
       if (Object.keys(result.merged).length > 0) {
         updates.push({ id: log.id, time: new Date(log.time), fields: result.merged });

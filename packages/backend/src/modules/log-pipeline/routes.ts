@@ -83,7 +83,7 @@ export async function pipelineRoutes(fastify: FastifyInstance) {
       const body = previewSchema.parse({ organizationId: orgIdFromQuery, ...request.body });
       if (!await checkMembership(request.user.id, body.organizationId)) return reply.status(403).send({ error: 'Forbidden' });
       const logEntry = { id: '', time: new Date(), message: body.message, metadata: body.metadata ?? null };
-      const result = await PipelineExecutor.execute(logEntry, body.steps as any);
+      const result = await PipelineExecutor.execute(logEntry, body.steps as any, { organizationId: body.organizationId });
       return reply.send(result);
     } catch (e) {
       if (e instanceof z.ZodError) return reply.status(400).send({ error: 'Validation error', details: e.issues });
