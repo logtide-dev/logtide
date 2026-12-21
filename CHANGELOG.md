@@ -6,12 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased] - 1.9.3
+## [1.9.3] - 2026-12-21
 
 ### Added
 
 - **Several projects at once on every page**: Traces (list, Operations, service map, Analyze, live tail), AI conversations, Sessions, Web Vitals and Uptime now take the same multi-project selection as Logs and Metrics; no selection means every project. Services with the same name in different projects are shown as one, and the service map draws calls between the selected projects. A conversation is one across projects, with the project of each turn; sessions show their project. Uptime lists monitors, status updates and maintenance windows of all the selected projects; a new one is created in one project, and the status page settings stay per project. The API routes behind these pages accept a comma-separated `projectId` list (up to 500); a single id works as before.
-- **One refresh control on every page**: every page that shows data has the same split button next to the project and time pickers. Clicking it (or pressing R) refreshes, and its menu turns on automatic refresh every 10 seconds to 15 minutes, shows when the page was last updated, and remembers the choice per page in the browser. Pages that refreshed on their own (metrics, hardware, host pages, admin pages) keep their interval as the default and can now be turned off; automatic refresh pauses while the tab is hidden, during live tail and while editing a dashboard. Pages that had no refresh button (dashboards, service map, metric catalog, alerts, trace, session, error, incident and rule details) now have one.
+- **One refresh control on every page**: every page that shows data has the same split button next to the project and time pickers. Clicking it (or pressing R) refreshes, and its menu turns on automatic refresh every 10 seconds to 15 minutes, shows the time of the last refresh, and remembers the choice per page in the browser. Pages that refreshed on their own (metrics, hardware, host pages, admin pages) keep their interval as the default and can now be turned off; automatic refresh pauses while the tab is hidden, during live tail and while editing a dashboard. Pages that had no refresh button (dashboards, service map, metric catalog, alerts, trace, session, error, incident and rule details) now have one.
 - **Host and service pages read the selected projects**: their Logs and Traces tabs follow the project selection instead of the projects that report metrics.
 
 ### Changed
@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Trace live tail stopped for good after a network drop**: it now reconnects with a new ticket and shows "Disconnected, retrying" meanwhile.
 - **Creating or importing a dashboard failed silently**: the error is shown in the dialog, which stays open.
 - **Unsaved dashboard edits and project name changes were lost without warning** when leaving the page.
+- **Menu and select options showed the arrow cursor** instead of the pointer.
 
 ### Security
 
