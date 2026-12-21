@@ -99,9 +99,9 @@ describe('ReceiversService', () => {
     expect(events).toHaveLength(1);
     expect((events[0].rawPayload as any).hello).toBe('world');
 
-    // prune: insert 5 more, keep 3
+    // prune: 5 more finished ones, keep 3
     for (let i = 0; i < 5; i++) {
-      await receiversService.recordEvent(id, { n: i });
+      await receiversService.completeEvent(await receiversService.recordEvent(id, { n: i }), { status: 'processed' });
     }
     await receiversService.pruneEvents(id, 3);
     expect(await receiversService.listEvents(id)).toHaveLength(3);

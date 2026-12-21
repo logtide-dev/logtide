@@ -255,15 +255,15 @@ describe('writes the storage does not confirm', () => {
   });
 
   describe('a record nested over 100 levels is refused alone', () => {
-    const otlpDeep = (levels: number) => {
-      let value: any = { stringValue: 'x' };
-      for (let i = 0; i < levels; i++) value = { kvlistValue: { values: [{ key: 'a', value }] } };
-      return value;
-    };
+    // As text: JSON.stringify overflows the stack on these itself.
+    const withDeep = (body: unknown, text: string) => JSON.stringify(body).replace('"@deep"', () => text);
+    const deepText = (levels: number) => '{"a":'.repeat(levels) + '1' + '}'.repeat(levels);
+    const otlpDeep = (levels: number) =>
+      '{"kvlistValue":{"values":[{"key":"a","value":'.repeat(levels) + '{"stringValue":"x"}' + '}]}}'.repeat(levels);
 
     it.each([101, 1_000, 5_000])('logs, %i levels', async (levels) => {
       const [good, bad] = native(2);
-      const res = await post('/api/v1/ingest', { logs: [{ ...bad, metadata: deep(levels) }, good] });
+      const res = await post('/api/v1/ingest', withDeep({ logs: [{ ...bad, metadata: '@deep' }, good] }, deepText(levels)));
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ received: 1, rejected: [{ index: 0, reason: 'nested_too_deep' }] });
       expect(await rows('logs')).toHaveLength(1);
@@ -277,11 +277,11 @@ describe('writes the storage does not confirm', () => {
     });
 
     it.each([
-      ['/v1/otlp/logs', () => { const b = otlpLogs(2); b.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[0].value = otlpDeep(3_000); return b; }, 'logs', { rejectedLogRecords: 1, errorMessage: 'nested_too_deep' }],
-      ['/v1/otlp/traces', () => { const b = otlpTraces(2); b.resourceSpans[0].scopeSpans[0].spans[0].attributes[0].value = otlpDeep(3_000); return b; }, 'spans', { rejectedSpans: 1, errorMessage: '1 span not stored' }],
-      ['/v1/otlp/metrics', () => { const b = otlpMetrics(2); b.resourceMetrics[0].scopeMetrics[0].metrics[0].gauge.dataPoints[0].attributes[0].value = otlpDeep(3_000); return b; }, 'metrics', { rejectedDataPoints: 1, errorMessage: '1 data point not stored' }],
+      ['/v1/otlp/logs', () => { const b = otlpLogs(2); b.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[0].value = '@deep' as never; return b; }, 'logs', { rejectedLogRecords: 1, errorMessage: 'nested_too_deep' }],
+      ['/v1/otlp/traces', () => { const b = otlpTraces(2); b.resourceSpans[0].scopeSpans[0].spans[0].attributes[0].value = '@deep' as never; return b; }, 'spans', { rejectedSpans: 1, errorMessage: '1 span not stored' }],
+      ['/v1/otlp/metrics', () => { const b = otlpMetrics(2); b.resourceMetrics[0].scopeMetrics[0].metrics[0].gauge.dataPoints[0].attributes[0].value = '@deep' as never; return b; }, 'metrics', { rejectedDataPoints: 1, errorMessage: '1 data point not stored' }],
     ] as const)('%s', async (url, body, table, partialSuccess) => {
-      const res = await post(url, body());
+      const res = await post(url, withDeep(body(), otlpDeep(3_000)));
       expect(res.statusCode).toBe(200);
       expect(res.json()).toEqual({ partialSuccess });
       expect(await rows(table)).toHaveLength(1);
