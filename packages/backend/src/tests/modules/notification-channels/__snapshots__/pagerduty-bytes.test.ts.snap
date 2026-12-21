@@ -1,0 +1,208 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`PagerDuty wire format > alert triggered, still firing, resolved and on a metric > metric 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"alert:rule-1:host=web-1","payload":{"summary":"Alert triggered: Too many errors (host=web-1) (host.cpu 95%, above 90%)","source":"LogTide","severity":"error","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"alert_name":"Too many errors","alert_type":"metric","log_count":1200,"threshold":100,"time_window":5,"incident_id":null,"metric":{"source":"host.cpu","group_key":"host=web-1","labels":{"host":"web-1"},"value":95,"threshold":90,"condition":"above","unit":"%","window_minutes":5}}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/alerts","links":[{"href":"https://logs.example.test/dashboard/alerts","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > alert triggered, still firing, resolved and on a metric > renotify 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"alert:rule-1","payload":{"summary":"Alert still firing: Too many errors (1,200 logs, threshold 100)","source":"LogTide","severity":"error","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"alert_name":"Too many errors","log_count":1200,"threshold":100,"time_window":5,"incident_id":null}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/alerts","links":[{"href":"https://logs.example.test/dashboard/alerts","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > alert triggered, still firing, resolved and on a metric > resolved 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"resolve","dedup_key":"alert:rule-1"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > alert triggered, still firing, resolved and on a metric > triggered 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"alert:rule-1","payload":{"summary":"Alert triggered: Too many errors (1,200 logs, threshold 100)","source":"LogTide","severity":"error","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"alert_name":"Too many errors","log_count":1200,"threshold":100,"time_window":5,"incident_id":null}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/alerts","links":[{"href":"https://logs.example.test/dashboard/alerts","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > hardware degraded and recovered > degraded 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"hardware:incident-3","payload":{"summary":"Hardware critical: web-1","source":"LogTide","severity":"critical","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"web-1 is critical.","host":"web-1","project":"Shop","organization":"Acme","previous_status":"ok"}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/hardware/host-1","links":[{"href":"https://logs.example.test/dashboard/hardware/host-1","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > hardware degraded and recovered > forgotten 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"resolve","dedup_key":"hardware:incident-3"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > incident, with and without services 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"incident:incident-2","payload":{"summary":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...","source":"LogTide","severity":"warning","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"description":null,"affected_services":["api"],"organization":"Acme"}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/incidents/incident-2","links":[{"href":"https://logs.example.test/dashboard/incidents/incident-2","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > monitor down and recovered > down 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"monitor:monitor-1","payload":{"summary":"Monitor down: API","source":"LogTide","severity":"critical","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"API is not responding (timeout)","target":"https://api.example.test","error_code":"timeout","consecutive_failures":3,"incident_id":"incident-1","organization":"Acme"}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/incidents/incident-1","links":[{"href":"https://logs.example.test/dashboard/incidents/incident-1","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > monitor down and recovered > up 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"resolve","dedup_key":"monitor:monitor-1"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > new error 1`] = `[]`;
+
+exports[`PagerDuty wire format > project health opened and resolved > opened 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"project-health:issue-1","payload":{"summary":"Data sent with a revoked API key: Shop","source":"LogTide","severity":"warning","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"In the last 60 minutes, ingest requests for Shop used a revoked API key and were rejected. Update the sender with an active key.","project":"Shop","check_key":"revoked_key","organization":"Acme"}},"client":"LogTide","client_url":"https://logs.example.test/dashboard/projects/project-1","links":[{"href":"https://logs.example.test/dashboard/projects/project-1","text":"Open in LogTide"}]}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > project health opened and resolved > resolved 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"resolve","dedup_key":"project-health:issue-1"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > the Test button and a direct send > send 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"logtide:alert:3639efcd08abb273","payload":{"summary":"Hi","source":"LogTide","severity":"info","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"there","organization":"Acme"}},"client":"LogTide"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
+
+exports[`PagerDuty wire format > the Test button and a direct send > test 1`] = `
+[
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"trigger","dedup_key":"logtide-test-ID","payload":{"summary":"LogTide test notification","source":"LogTide","severity":"info","timestamp":"2026-12-01T10:00:00.000Z","custom_details":{"message":"This is a test notification from LogTide to verify your PagerDuty integration.","organization":"Test Organization"}},"client":"LogTide"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+  {
+    "body": "{"routing_key":"R0UTINGKEY1234567890abcdefghijkl","event_action":"resolve","dedup_key":"logtide-test-ID"}",
+    "headers": {
+      "Content-Type": "application/json",
+      "User-Agent": "LogTide/1.0",
+      "X-Logtide-Event-Version": "1",
+    },
+    "method": "POST",
+    "url": "https://events.pagerduty.com/v2/enqueue",
+  },
+]
+`;
