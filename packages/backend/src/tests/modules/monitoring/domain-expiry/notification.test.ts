@@ -6,10 +6,10 @@ import {
   type MonitorNotificationJob,
 } from '../../../../queue/jobs/monitor-notification.js';
 
-const { createNotification, enqueue, pagerDuty, getMonitorChannels } = vi.hoisted(() => ({
+const { createNotification, enqueue, onCall, getMonitorChannels } = vi.hoisted(() => ({
   createNotification: vi.fn(),
   enqueue: vi.fn(),
-  pagerDuty: vi.fn(),
+  onCall: vi.fn(),
   getMonitorChannels: vi.fn(),
 }));
 
@@ -21,7 +21,7 @@ vi.mock('../../../../modules/notification-channels/index.js', () => ({
 }));
 vi.mock('../../../../modules/notification-channels/dispatch.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  notifyPagerDutyTargets: pagerDuty,
+  notifyOnCallTargets: onCall,
 }));
 vi.mock('../../../../modules/webhooks/index.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -34,7 +34,7 @@ beforeEach(async () => {
   ctx = await createTestContext();
   createNotification.mockReset().mockResolvedValue({ id: 'n' });
   enqueue.mockReset().mockResolvedValue({ deliveryId: 'd' });
-  pagerDuty.mockReset().mockResolvedValue(undefined);
+  onCall.mockReset().mockResolvedValue(undefined);
   const channel = { organizationId: ctx.organization.id, enabled: true };
   getMonitorChannels.mockReset().mockResolvedValue([
     { ...channel, id: '00000000-0000-0000-0000-000000000041', type: 'webhook', config: { url: 'https://hooks.example.com/d' } },
@@ -72,7 +72,7 @@ describe('domain expiry notification', () => {
   it('warns by webhook and in app, without paging anybody at 30 days', async () => {
     await run({});
 
-    expect(pagerDuty).not.toHaveBeenCalled();
+    expect(onCall).not.toHaveBeenCalled();
     expect(createNotification.mock.calls[0][0]).toMatchObject({
       title: 'Domain expiring: Main domain',
       message: 'google.com expires on 2027-01-10, in 20 days',
@@ -85,17 +85,17 @@ describe('domain expiry notification', () => {
 
   it('pages at the critical phase and resolves on renewal', async () => {
     await run({ phase: 'critical', daysRemaining: 6 });
-    expect(pagerDuty.mock.calls[0][1]).toMatchObject({ action: 'trigger', dedupKey: 'monitor:mon-1', severity: 'high' });
+    expect(onCall.mock.calls[0][1]).toMatchObject({ action: 'trigger', dedupKey: 'monitor:mon-1', severity: 'high' });
 
     await run({ kind: 'renewed', phase: 'ok', previousPhase: 'critical', daysRemaining: 370 });
-    expect(pagerDuty.mock.calls[1][1]).toMatchObject({ action: 'resolve', dedupKey: 'monitor:mon-1' });
+    expect(onCall.mock.calls[1][1]).toMatchObject({ action: 'resolve', dedupKey: 'monitor:mon-1' });
     expect(parseWebhookEvent(enqueue.mock.calls[1][0].payload).data).toMatchObject({ change: 'renewed' });
   });
 
   it('only resolves the page for a silent change', async () => {
     await run({ kind: 'silent', phase: 'ok', previousPhase: 'critical', expiresAt: null, daysRemaining: null });
 
-    expect(pagerDuty.mock.calls[0][1]).toMatchObject({ action: 'resolve' });
+    expect(onCall.mock.calls[0][1]).toMatchObject({ action: 'resolve' });
     expect(enqueue).not.toHaveBeenCalled();
     expect(createNotification).not.toHaveBeenCalled();
   });
@@ -111,7 +111,7 @@ describe('domain expiry notification', () => {
 
     await run({ kind: 'expired', phase: 'expired', lastReadAt: '2026-12-19T10:30:00.000Z', registry: 'not_found' });
     expect(createNotification.mock.calls.at(-1)![0].message).toContain('no longer lists the domain');
-    expect(pagerDuty.mock.calls.at(-1)![1].details.message).toContain('last read on 2026-12-19');
+    expect(onCall.mock.calls.at(-1)![1].details.message).toContain('last read on 2026-12-19');
   });
 
   it('asks owners for the date without paging or webhooks', async () => {
@@ -121,6 +121,26 @@ describe('domain expiry notification', () => {
       message: 'The registry publishes no expiry date for google.com. Edit the monitor and enter it to get notices.',
     });
     expect(enqueue).not.toHaveBeenCalled();
-    expect(pagerDuty).not.toHaveBeenCalled();
+    expect(onCall).not.toHaveBeenCalled();
+  });
+
+  it('reaches Telegram and Jira Service Management too', async () => {
+    const channel = { organizationId: ctx.organization.id, enabled: true };
+    getMonitorChannels.mockResolvedValue([
+      { ...channel, id: '00000000-0000-0000-0000-000000000043', type: 'telegram', name: 'Chat', config: { botToken: '1:x', chatId: '5' } },
+      { ...channel, id: '00000000-0000-0000-0000-000000000044', type: 'jsm', name: 'On call', config: { apiKey: 'k'.repeat(20) } },
+    ]);
+
+    await run({ phase: 'critical', daysRemaining: 6 });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue.mock.calls[0][0]).toMatchObject({
+      eventType: 'monitor.domain_expiry',
+      channelId: '00000000-0000-0000-0000-000000000043',
+      render: { kind: 'telegram', message: { title: 'Domain expiring: Main domain', action: 'trigger', dedupKey: 'monitor:mon-1' } },
+    });
+    expect(onCall.mock.calls[0][0]).toMatchObject([{ channelId: '00000000-0000-0000-0000-000000000044', service: 'jsm' }]);
+
+    await run({ kind: 'renewed', phase: 'ok', previousPhase: 'critical', daysRemaining: 370, noticeId: 'n2' });
+    expect(enqueue.mock.calls[1][0].render.message.action).toBe('resolve');
   });
 });
