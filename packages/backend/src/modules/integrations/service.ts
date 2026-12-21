@@ -8,6 +8,7 @@ import { encryptionAvailable, openSecret, sealSecret } from '../../utils/secret-
 import { auditLogService } from '../audit-log/service.js';
 import { notificationsService } from '../notifications/service.js';
 import { PROVIDER_NAMES, TRACKERS } from './trackers/index.js';
+import { jiraSiteOf } from './trackers/jira.js';
 import { TrackerError, type Credentials, type IssueTracker, type Provider, type VerifyResult } from './types.js';
 
 export const NO_KEY_MESSAGE =
@@ -76,11 +77,7 @@ export interface Connection {
 
 const RECONNECT = (provider: Provider) => `Reconnect ${PROVIDER_NAMES[provider]} in Settings, Integrations.`;
 
-function trackerFor(provider: Provider): IssueTracker<any> {
-  const tracker = TRACKERS[provider];
-  if (!tracker) throw new IntegrationError(400, 'This tracker is not supported');
-  return tracker;
-}
+const trackerFor = (provider: Provider): IssueTracker<any> => TRACKERS[provider];
 
 /** A token or address as typed: printable ASCII only, it ends up in a header. */
 function clean(value: unknown, label: string): string {
@@ -95,8 +92,16 @@ function toCredentials(input: CredentialsInput): Credentials {
       return { provider: 'github', token: clean(input.token, 'The token') };
     case 'linear':
       return { provider: 'linear', apiKey: clean(input.apiKey, 'The API key') };
-    default:
-      throw new IntegrationError(400, 'This tracker is not supported');
+    case 'jira': {
+      const site = jiraSiteOf(input.site ?? '');
+      if (!site) throw new IntegrationError(400, 'Enter your Jira Cloud site, like https://yourcompany.atlassian.net');
+      return {
+        provider: 'jira',
+        site,
+        email: clean(input.email, 'The email'),
+        token: clean(input.token, 'The API token'),
+      };
+    }
   }
 }
 
@@ -339,6 +344,13 @@ export class IntegrationsService {
     return this.read(connection, () => connection.tracker.listDestinations(connection.credentials, search));
   }
 
+  async listIssueTypes(organizationId: string, id: string, destinationId: string) {
+    const connection = await this.connect(organizationId, id);
+    const { tracker, credentials } = connection;
+    if (!tracker.listIssueTypes) return [];
+    return this.read(connection, () => tracker.listIssueTypes!(credentials, destinationId));
+  }
+
   async listProjectDestinations(organizationId: string): Promise<ProjectDestinationView[]> {
     const rows = await db
       .selectFrom('project_issue_destinations')
@@ -379,13 +391,23 @@ export class IntegrationsService {
     );
     if (!destination) throw new IntegrationError(400, 'This destination cannot be found, or the token cannot see it');
 
+    let issueType: { id: string; name: string } | undefined;
+    if (connection.row.provider === 'jira') {
+      const types = await this.listIssueTypes(organizationId, input.integrationId, destination.id);
+      issueType = types.find((t) => t.id === input.issueTypeId);
+      if (!issueType) throw new IntegrationError(400, 'Choose an issue type of this Jira project');
+      if (input.labels.some((label) => /\s/.test(label))) {
+        throw new IntegrationError(400, 'Jira labels cannot contain spaces');
+      }
+    }
+
     const values = {
       organization_id: organizationId,
       integration_id: input.integrationId,
       destination_id: destination.id,
       destination_name: destination.name,
-      issue_type_id: null as string | null,
-      issue_type_name: null as string | null,
+      issue_type_id: issueType?.id ?? null,
+      issue_type_name: issueType?.name ?? null,
       labels: input.labels,
       updated_at: new Date(),
     };

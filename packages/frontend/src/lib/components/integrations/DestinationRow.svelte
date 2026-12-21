@@ -28,11 +28,14 @@
   let options = $state<TrackerDestination[]>([]);
   let destinationId = $state('');
   let labels = $state('');
+  let issueTypes = $state<{ id: string; name: string }[]>([]);
+  let issueTypeId = $state('');
   let busy = $state(false);
   let error = $state('');
 
   const selected = $derived(integrations.find((i) => i.id === integrationId));
   const info = $derived(selected ? PROVIDERS[selected.provider] : undefined);
+  const needsIssueType = $derived(selected?.provider === 'jira');
   const current = $derived(integrations.find((i) => i.id === destination?.integrationId));
 
   function startEditing() {
@@ -41,6 +44,8 @@
     search = '';
     options = [];
     destinationId = '';
+    issueTypes = [];
+    issueTypeId = '';
     error = '';
     editing = true;
     if (integrationId) void find();
@@ -62,13 +67,23 @@
     run(async () => {
       options = (await integrationsAPI.searchDestinations(organizationId, integrationId, search.trim())).destinations;
       destinationId = options.some((o) => o.id === destination?.destinationId) ? destination!.destinationId : '';
+      await loadIssueTypes();
     });
+
+  async function loadIssueTypes() {
+    issueTypes = [];
+    issueTypeId = '';
+    if (!needsIssueType || !destinationId) return;
+    issueTypes = (await integrationsAPI.issueTypes(organizationId, integrationId, destinationId)).issueTypes;
+    issueTypeId = issueTypes.some((t) => t.id === destination?.issueTypeId) ? destination!.issueTypeId! : '';
+  }
 
   const save = () =>
     run(async () => {
       await integrationsAPI.setDestination(organizationId, project.id, {
         integrationId,
         destinationId,
+        ...(needsIssueType ? { issueTypeId } : {}),
         labels: labels.split(',').map((l) => l.trim()).filter(Boolean),
       });
       toastStore.success('Destination saved');
@@ -139,8 +154,20 @@
               label: o.isPublic ? `${o.name} (public)` : o.name,
             }))}
             placeholder={busy ? 'Loading...' : options.length ? 'Choose' : 'Nothing found'}
+            onValueChange={() => run(loadIssueTypes)}
           />
         </div>
+        {#if needsIssueType && destinationId}
+          <div class="space-y-2">
+            <Label for="destination-type-{project.id}">Issue type</Label>
+            <SelectField
+              id="destination-type-{project.id}"
+              bind:value={issueTypeId}
+              options={issueTypes.map((t) => ({ value: t.id, label: t.name }))}
+              placeholder="Choose"
+            />
+          </div>
+        {/if}
         <div class="space-y-2">
           <Label for="destination-labels-{project.id}">Labels (optional, comma separated)</Label>
           <Input id="destination-labels-{project.id}" bind:value={labels} />
@@ -155,7 +182,7 @@
         {#if destination}
           <Button type="button" variant="ghost" onclick={remove} disabled={busy}>Remove</Button>
         {/if}
-        <Button type="button" onclick={save} disabled={busy || !destinationId}>Save</Button>
+        <Button type="button" onclick={save} disabled={busy || !destinationId || (needsIssueType && !issueTypeId)}>Save</Button>
       </div>
     </div>
   {/if}

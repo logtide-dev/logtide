@@ -99,6 +99,14 @@ export class IntegrationsAPI {
     );
   }
 
+  issueTypes(organizationId: string, id: string, destinationId: string) {
+    const params = new URLSearchParams({ organizationId, destinationId });
+    return this.request<{ issueTypes: { id: string; name: string }[] }>(
+      `/${id}/issue-types?${params}`,
+      'Could not list issue types'
+    );
+  }
+
   setDestination(organizationId: string, projectId: string, input: SetDestinationInput) {
     return this.request<{ destination: ProjectDestination }>(
       `/project-destinations/${projectId}`,

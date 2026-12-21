@@ -20,6 +20,7 @@ const createSchema = z.object({
   credentials: z.discriminatedUnion('provider', [
     z.object({ provider: z.literal('github'), token }),
     z.object({ provider: z.literal('linear'), apiKey: token }),
+    z.object({ provider: z.literal('jira'), site: z.string().max(300), email: z.string().max(320), token }),
   ]),
 });
 
@@ -121,6 +122,16 @@ export async function integrationsRoutes(fastify: FastifyInstance) {
       const { id } = idParams.parse(request.params);
       const { search } = z.object({ search: z.string().max(100).default('') }).parse(request.query);
       return { destinations: await integrationsService.searchDestinations(organizationId, id, search) };
+    })
+  );
+
+  fastify.get(
+    '/:id/issue-types',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    admin(async (request, _reply, organizationId) => {
+      const { id } = idParams.parse(request.params);
+      const { destinationId } = z.object({ destinationId: z.string().min(1).max(40) }).parse(request.query);
+      return { issueTypes: await integrationsService.listIssueTypes(organizationId, id, destinationId) };
     })
   );
 

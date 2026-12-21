@@ -66,6 +66,8 @@ export interface IssueTracker<C extends Credentials = Credentials> {
   listDestinations(c: C, search: string): Promise<DestinationOption[]>;
   /** One destination as it is now, or null when it cannot be seen. */
   getDestination(c: C, id: string): Promise<DestinationOption | null>;
+  /** Jira only: the kinds of issue a project accepts. */
+  listIssueTypes?(c: C, destinationId: string): Promise<{ id: string; name: string }[]>;
   createIssue(c: C, d: Destination, i: { title: string; body: string; labels: string[] }): Promise<CreateResult>;
   /** null when the issue does not exist or cannot be seen. */
   getIssue(c: C, ref: IssueRef): Promise<{ state: 'open' | 'closed'; title: string } | null>;

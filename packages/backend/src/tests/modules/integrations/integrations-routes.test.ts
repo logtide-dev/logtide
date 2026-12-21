@@ -139,6 +139,48 @@ describe('integrations API', () => {
     expect(res.body + (await api('GET', '')).body + (await databaseDump()) + logged.join()).not.toContain('SEGRETO');
   });
 
+  it('connects Jira with a scoped token through api.atlassian.com and keeps the way it works', async () => {
+    const secret = 'SEGRETOjira-token-000000';
+    const requests = fakeNetwork((r) => {
+      if (r.url.endsWith('/_edge/tenant_info')) return json(200, { cloudId: 'cloud-1' });
+      if (!r.url.startsWith('https://api.atlassian.com/ex/jira/cloud-1/')) return json(401, {});
+      if (r.url.endsWith('/myself')) return json(200, { displayName: 'Jo' });
+      if (r.url.includes('/mypermissions')) return json(200, { permissions: { CREATE_ISSUES: { havePermission: true } } });
+      if (r.url.includes('/createmeta/OPS/')) return json(200, { issueTypes: [{ id: '10001', name: 'Bug' }] });
+      if (r.url.endsWith('/project/OPS')) return json(200, { key: 'OPS', name: 'Operations' });
+      return json(404, {});
+    });
+    const res = await api('POST', '', {
+      name: 'Jira',
+      credentials: { provider: 'jira', site: 'https://acme.atlassian.net/', email: 'jo@example.com', token: secret },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    const id = res.json().integration.id;
+    const stored = await db.selectFrom('issue_integrations').select('config').where('id', '=', id).executeTakeFirstOrThrow();
+    expect(stored.config).toMatchObject({ site: 'acme.atlassian.net', auth: 'gateway', cloudId: 'cloud-1' });
+
+    requests.length = 0;
+    const wrong = await api('PUT', `/project-destinations/${ctx.project.id}`, { integrationId: id, destinationId: 'OPS' });
+    expect(wrong.statusCode).toBe(400);
+    const set = await api('PUT', `/project-destinations/${ctx.project.id}`, {
+      integrationId: id,
+      destinationId: 'OPS',
+      issueTypeId: '10001',
+    });
+    expect(set.json().destination).toMatchObject({ destinationName: 'OPS (Operations)', issueTypeName: 'Bug' });
+    expect(requests.every((r) => r.url.startsWith('https://api.atlassian.com/'))).toBe(true);
+    expect(res.body + (await databaseDump()) + logged.join()).not.toContain('SEGRETO');
+  });
+
+  it('refuses a Jira site that is not on atlassian.net without calling anything', async () => {
+    const res = await api('POST', '', {
+      name: 'Jira',
+      credentials: { provider: 'jira', site: 'https://jira.evil.test', email: 'jo@example.com', token: 'x' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+
   it('says what a token is missing and stores nothing', async () => {
     __setSafeFetchImpl(async () => json(401, {}));
     const res = await connect();
