@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LogInput } from '@logtide/shared';
 import { PipelineExecutor } from '../../../modules/log-pipeline/pipeline-executor.js';
-import { maskExtracted } from '../../../modules/log-pipeline/mask-extracted.js';
+import { maskExtracted, maskExtractedBatch } from '../../../modules/log-pipeline/mask-extracted.js';
+import { grokPool } from '../../../modules/log-pipeline/grok-pool.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 import type { LogForPipeline, PipelineStep } from '../../../modules/log-pipeline/types.js';
 
@@ -93,13 +94,18 @@ describe('maskExtracted, fields from the message', () => {
     }
   });
 
-  it('redacts in doubt a value that was computed', async () => {
+  it('redacts a computed value unless the masked text gives it too', async () => {
     useRules(builtin('email', 'mask'));
     const line = '2026-01-01 10:00:00,123 42 INFO db werkzeug: 10.0.0.1 - - [01/Jan/2026 10:00:00] "GET /a@b.com HTTP/1.1" 200 - 5 0.100 0.200';
     const { fields } = await run(line, null, [{ type: 'parser', parser: 'odoo' }]);
-    expect(fields.duration_ms).toBe('[REDACTED]');
+    expect(fields.duration_ms).toBe(300);
+    expect(fields.level).toBe('info');
     expect(fields.http_path).toBe('/a***@b.com');
     expect(fields.http_status).toBe(200);
+    // Now the times are hidden, and 300 is shown somewhere else.
+    useRules(content('times', '5 0\\.100 0\\.200'));
+    const hidden = await run(line.replace('42 INFO', '300 INFO'), null, [{ type: 'parser', parser: 'odoo' }]);
+    expect(hidden.fields).toMatchObject({ pid: 300, duration_ms: '[REDACTED]' });
   });
 
   it('keeps a masked value that the message shows too, and a label', async () => {
@@ -280,5 +286,229 @@ describe('masking service helpers', () => {
     expect(await piiMaskingService.hashToken('bob', ORG, PROJECT)).toBe(user);
     useRules();
     expect(await piiMaskingService.hasActiveRules(ORG, PROJECT)).toBe(false);
+  });
+});
+
+describe('maskExtracted, harmless values next to a hidden one', () => {
+  const IP = builtin('ip_address', 'mask');
+  const syslog: PipelineStep = { type: 'parser', parser: 'syslog' };
+  const nginx: PipelineStep = { type: 'parser', parser: 'nginx' };
+  const odoo: PipelineStep = { type: 'parser', parser: 'odoo' };
+  const lineGrok = grok('%{IPV4:ip} %{WORD:m} %{NOTSPACE:p} %{INT:status:int} %{INT:ms:int}');
+
+  /** Name of the changed fields and what they became. */
+  const lost = ({ fields, merged }: Awaited<ReturnType<typeof run>>) =>
+    Object.fromEntries(Object.keys(merged).filter((k) => JSON.stringify(merged[k]) !== JSON.stringify(fields[k])).map((k) => [k, fields[k]]));
+
+  it.each<[string, PipelineStep, Record<string, unknown>]>([
+    ['192.168.1.10 - - [21/Dec/2026:10:00:00 +0000] "GET /api/users HTTP/1.1" 200 512 "-" "curl/8.0"', nginx, { client_ip: '192.168.***.***' }],
+    ['10.0.0.200 - - [21/Dec/2026:10:00:00 +0000] "GET /api HTTP/2.0" 200 0 "-" "curl/8.0"', nginx, { client_ip: '10.0.***.***' }],
+    ['192.168.1.10 GET /x 200 10', lineGrok, { ip: '192.168.***.***' }],
+    ['{"client_ip":"192.168.1.10","http":"1.1","status":200,"user_id":1,"retries":0}', json, { client_ip: '192.168.***.***' }],
+    ['{"ip":"203.0.113.7","city":"Forl\\u00ec","msg":"ok"}', json, { ip: '203.0.***.***' }],
+    ['{"ip":"203.0.113.7","path":"\\/api\\/users","msg":"ok"}', json, { ip: '203.0.***.***' }],
+    ['level=info ip=192.168.1.10 user_id=1 attempt=1 took=10', logfmt, { ip: '192.168.***.***' }],
+    ['Dec 21 10:00:00 web1 sshd[22]: Failed password for root from 203.0.113.22 port 22', syslog, { syslog_message: 'Failed password for root from 203.0.***.*** port 22' }],
+    ['<165>1 2026-12-21T10:00:00Z web1 app 22 - - login from 203.0.113.22', syslog, { syslog_message: 'login from 203.0.***.***' }],
+    [
+      '2026-12-21 10:00:00,123 42 INFO db werkzeug: 203.0.113.7 - - [21/Dec/2026 10:00:00] "GET /web HTTP/1.1" 200 - 5 0.100 0.200',
+      odoo,
+      { client_ip: '203.0.***.***', message: '203.0.***.*** - - [21/Dec/2026 10:00:00] "GET /web HTTP/1.1" 200 - 5 0.100 0.200' },
+    ],
+  ])('%s', async (message, step, expected) => {
+    useRules(IP);
+    expect(lost(await run(message, null, [step]))).toEqual(expected);
+  });
+
+  it('logfmt with an email, a key or a password', async () => {
+    useRules(builtin('email', 'mask'));
+    expect(lost(await run('level=info user=bob email=bob@acme.com status=200', null, [logfmt]))).toEqual({ email: 'b***@acme.com' });
+    useRules(builtin('api_key', 'redact'));
+    expect(lost(await run('level=info key=home api_key=ABCDEFGHIJKLMNOPQRSTUVWX status=200', null, [logfmt]))).toEqual({ api_key: undefined });
+    useRules(PASSWORD);
+    expect(lost(await run('d=5 level=info password=hunter2 status=200', null, [logfmt]))).toEqual({ password: undefined });
+  });
+
+  it('never loses one on generated nginx and JSON lines, parser or grok', async () => {
+    useRules(IP);
+    let seed = 7;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    const nginxGrok = grok(
+      '%{IPV4:client_ip} - - \\[%{HTTPDATE:timestamp}\\] "%{METHOD:http_method} %{NOTSPACE:http_path} HTTP/%{NUMBER:http_version}" %{INT:http_status:int} %{INT:response_bytes:int}'
+    );
+    const kinds: Array<[boolean, PipelineStep]> = [[true, nginx], [true, nginxGrok], [false, json]];
+    for (const [isNginx, step] of kinds) {
+      const raws: LogForPipeline[] = Array.from({ length: 1000 }, (_, i) => {
+        const ip = [`${1 + rnd(222)}.${rnd(256)}.${rnd(256)}.${rnd(256)}`, `192.168.1.${1 + rnd(254)}`, `10.0.0.${1 + rnd(254)}`][i % 3];
+        const status = [200, 200, 200, 304, 404, 500][rnd(6)];
+        const message = isNginx
+          ? `${ip} - - [21/Dec/2026:${10 + rnd(12)}:${10 + rnd(49)}:${10 + rnd(49)} +0000] "GET /api/users/${rnd(500)} HTTP/1.1" ${status} ${rnd(20000)} "-" "Mozilla/5.0"`
+          : JSON.stringify({ level: 'info', client_ip: ip, status, bytes: rnd(20000), user_id: 1 + rnd(500), duration_ms: rnd(300), retries: rnd(3) });
+        return { id: String(i), time: new Date(0), message, metadata: null };
+      });
+      const { batch, fields, failures } = await runBatch(raws, [step]);
+      expect(failures).toEqual([]);
+      const losing = batch.logs.filter(({ merged }, i) => {
+        expect(fields[i].client_ip).toMatch(/\*\*\*$/);
+        expect(Object.keys(merged).length).toBeGreaterThan(6);
+        return Object.keys(merged).some((k) => k !== 'client_ip' && merged[k] !== fields[i][k]);
+      });
+      expect(losing.length).toBe(0);
+    }
+  }, 30_000);
+});
+
+/** A whole batch, as ingestion will call it. */
+async function runBatch(raws: LogForPipeline[], steps: PipelineStep[], pipelineId?: string) {
+  const batch = await PipelineExecutor.executeBatch(raws, steps, { organizationId: ORG, pipelineId });
+  const ruleSet = await piiMaskingService.getRuleSet(ORG, PROJECT);
+  const masked = raws.map(({ message, metadata }) => structuredClone({ message, metadata }));
+  expect(await piiMaskingService.maskLogBatch(masked as unknown as LogInput[], ORG, PROJECT, ruleSet)).toEqual([]);
+  const logs = raws.map((raw, i) => ({ raw, masked: masked[i] }));
+  return { batch, logs, ruleSet, ...(await maskExtractedBatch({ batch, logs, ruleSet })) };
+}
+const entry = (message: string, metadata: Record<string, unknown> | null = null): LogForPipeline => ({ id: '', time: new Date(0), message, metadata });
+
+describe('maskExtracted, the same value written in another way', () => {
+  it('hides a number whose notation is hidden, wherever its value is shown', async () => {
+    useRules(content('pin', 'pin=\\S+'));
+    expect((await run('pin=1e3 total 1000', null, [grok('pin=%{NUMBER:pin:float}')])).fields).toEqual({ pin: '[REDACTED]' });
+    useRules(content('pin', '(?:1e3|\\\\u0031234)'));
+    const { fields } = await run('{"pin":"\\u0031234","build":"1234","n":"1e3","list":["\\u0031234"]}', null, [json]);
+    expect(fields).toEqual({ pin: '[REDACTED_PIN]', build: '1234', n: '[REDACTED_PIN]', list: ['[REDACTED_PIN]'] });
+  });
+
+  it('checks JSON that masking broke next to the names', async () => {
+    useRules(content('pin', '"pin":\\S+?,'));
+    const { fields } = await run('{"pin":1e3,"total":1000,"s":"a\\nb","l":[1000]}', null, [json]);
+    expect(fields).toEqual({ total: 1000, s: 'a\nb', l: ['[REDACTED]'] });
+  });
+
+  it('copes with brackets in the name of a rule', async () => {
+    useRules(content('a]b[c', 'pw=\\S+'));
+    const { fields, masked } = await run('pw=X] a=1', null, [grok('pw=%{NOTSPACE:p}')]);
+    expect(masked.message).toBe('[REDACTED_ABC] a=1');
+    expect(fields.p).toBe('[REDACTED]');
+  });
+
+  it('keeps the visible part of a hidden name when its value is a label', async () => {
+    useRules(content('who', 'bob_'), builtin('email', 'redact'));
+    const { fields } = await run('bob_mail=bob@acme.com bob_n=1 a=1', null, [logfmt]);
+    expect(fields).toEqual({ mail: '[REDACTED_EMAIL]', a: '1' });
+  });
+});
+
+describe('maskExtractedBatch', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const words = grok('^%{IPV4:ip} %{INT:n:int}');
+
+  it('gives fields in the order of the batch and skips logs that were rejected', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const { batch, logs, ruleSet } = await runBatch([entry('10.0.0.1 1'), entry('x'), entry('10.0.0.2 2')], [words]);
+    const { fields } = await maskExtractedBatch({ batch, ruleSet, logs: [{ ...logs[0], masked: null }, logs[1], logs[2]] });
+    expect(fields).toEqual([{}, {}, { ip: '10.0.***.***', n: 2 }]);
+  });
+
+  it('uses the given rules even when they change in between', async () => {
+    useRules(PASSWORD);
+    const { batch, logs, ruleSet } = await runBatch([entry('password=hunter2 x')], [grok('password=%{WORD:pwd}')]);
+    useRules();
+    expect((await maskExtractedBatch({ batch, logs, ruleSet })).fields).toEqual([{ pwd: '[REDACTED]' }]);
+  });
+
+  it('stays in the budget of the batch and falls back to the check on occurrences', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const run = vi.spyOn(grokPool, 'run');
+    const { batch, logs, ruleSet } = await runBatch([entry('10.0.0.1 1'), entry('10.0.0.2 77')], [words], 'p1');
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][0].budgetMs).toBeLessThan(run.mock.calls[0][0].budgetMs);
+
+    batch.run.usedMs = 1000;
+    const { fields, failures } = await maskExtractedBatch({ batch, logs, ruleSet });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(fields).toEqual([{ ip: '10.0.***.***', n: '[REDACTED]' }, { ip: '10.0.***.***', n: 77 }]);
+    expect(failures).toEqual([{ stepIndex: 0, reason: 'timeout', count: 1, message: expect.any(String) }]);
+  });
+
+  it('drops only the fields of the step whose masking fails', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const { batch, logs, ruleSet } = await runBatch([entry('a=1 b=2 10.0.0.1'), entry('a=3 b=4 10.0.0.1')], [grok('a=%{INT:x}'), logfmt]);
+    const real = piiMaskingService.applyRules.bind(piiMaskingService);
+    vi.spyOn(piiMaskingService, 'applyRules').mockImplementation((rules, f) => {
+      if (f.x === '1') throw new Error('no');
+      return real(rules, f);
+    });
+    const { fields, failures } = await maskExtractedBatch({ batch, logs, ruleSet });
+    expect(fields).toEqual([{ a: '1', b: '2' }, { x: '3', a: '3', b: '4' }]);
+    expect(failures).toMatchObject([{ stepIndex: 0, reason: 'error', count: 1 }]);
+  });
+
+  it('reports a log with more fields than it can check, and loses none it can parse again', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const many = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`field_name_${i}`, `value-${i}`]));
+    const good = await runBatch([entry(JSON.stringify({ ip: '203.0.113.77', ...many, stack: 'x'.repeat(20_000) }))], [json]);
+    expect(good.failures).toEqual([]);
+    expect(good.fields[0]).toEqual({ ip: '203.0.***.***', ...many, stack: 'x'.repeat(20_000) });
+
+    useRules(content('open', '^\\{')); // no longer JSON
+    const broken = await runBatch([entry(JSON.stringify({ ...many, stack: 'x'.repeat(200_000) }))], [json]);
+    expect(broken.failures).toMatchObject([{ stepIndex: 0, reason: 'error', count: 1 }]);
+  });
+
+  it('gives the event loop back', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const raws = Array.from({ length: 1000 }, (_, i) => entry(JSON.stringify({ ip: '10.0.0.1', i, s: 'x'.repeat(500) })));
+    const { batch, logs, ruleSet } = await runBatch(raws, [json]);
+    let last = performance.now();
+    let worst = 0;
+    const timer = setInterval(() => {
+      worst = Math.max(worst, performance.now() - last);
+      last = performance.now();
+    }, 1);
+    await maskExtractedBatch({ batch, logs, ruleSet });
+    clearInterval(timer);
+    expect(worst).toBeGreaterThan(0);
+    expect(worst).toBeLessThan(50);
+  });
+
+  it('is linear on a text full of unclosed labels', async () => {
+    useRules(builtin('ip_address', 'mask'));
+    const evil = '[REDACTED_'.repeat(20_000);
+    const { batch, logs, ruleSet } = await runBatch([entry(`a=1 ip=1.2.3.4 b=${evil}`)], [logfmt, grok('ip=%{IPV4:x} b=%{NOTSPACE:y}')]);
+    const started = performance.now();
+    const { fields } = await maskExtractedBatch({ batch, logs, ruleSet });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(fields[0]).toMatchObject({ a: '1', b: evil, x: '1.2.***.***', y: evil });
+  });
+});
+
+describe('untouchedRanges', () => {
+  it('agrees with a character by character count', async () => {
+    const steps = ['a+', 'b?c', 'ED', '\\[R', 'x*', 'd|e'];
+    let seed = 3;
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    for (let round = 0; round < 300; round++) {
+      const picked = [0, 1, 2].map(() => steps[rnd(steps.length)]);
+      useRules(...picked.map((regex, i) => content(`r${i}`, regex, 'redact')));
+      const text = Array.from({ length: 6 + rnd(30) }, () => 'abcdex .'[rnd(8)]).join('');
+      let chars = [...text].map((c, i) => ({ c, i }));
+      picked.forEach((regex, n) => {
+        const now = chars.map((x) => x.c).join('');
+        const next: typeof chars = [];
+        let at = 0;
+        for (const m of now.matchAll(new RegExp(regex, 'gi'))) {
+          next.push(...chars.slice(at, m.index), ...[...`[REDACTED_R${n}]`].map((c) => ({ c, i: -1 })));
+          at = m.index + m[0].length;
+        }
+        chars = [...next, ...chars.slice(at)];
+      });
+      const ruleSet = await piiMaskingService.getRuleSet(ORG, PROJECT);
+      const ranges = piiMaskingService.untouchedRanges(ruleSet, text, chars.map((x) => x.c).join(''));
+      const kept = (ranges ?? []).flatMap(([from, to]) => Array.from({ length: to - from }, (_, k) => from + k));
+      expect(ranges).not.toBeNull();
+      expect(kept).toEqual(chars.filter((x) => x.i >= 0).map((x) => x.i));
+    }
+    const ruleSet = await piiMaskingService.getRuleSet(ORG, PROJECT);
+    expect(piiMaskingService.untouchedRanges(ruleSet, 'something', '[REDACTED]')).toBeNull();
   });
 });

@@ -28,7 +28,11 @@ export interface GrokBatchResult {
   elapsedMs: number;
   /** Time spent waiting for a thread. */
   waitedMs: number;
+  /** With `positions`: where each named group was found, [start, end) in the value. */
+  ranges?: Array<GroupRanges | undefined>;
 }
+
+export type GroupRanges = Record<string, [number, number] | undefined>;
 
 export interface GrokBatchRequest {
   organizationId: string;
@@ -40,6 +44,8 @@ export interface GrokBatchRequest {
   waitMs?: number;
   /** A pattern is suspended only for the scope it was slow in. Default 'live'. */
   scope?: string;
+  /** Also returns `ranges`. Slower: V8 matches twice. */
+  positions?: boolean;
 }
 
 export interface GrokPoolOptions {
@@ -52,6 +58,7 @@ export interface GrokPoolOptions {
 interface Job {
   req: GrokBatchRequest;
   groups: Groups[];
+  ranges?: Array<GroupRanges | undefined>;
   queuedAt: number;
   waitedMs: number;
   waitTimer?: NodeJS.Timeout;
@@ -71,7 +78,7 @@ interface Slot {
 
 type WorkerMessage =
   | { type: 'ready' }
-  | { type: 'value'; index: number; groups: Groups }
+  | { type: 'value'; index: number; groups: Groups; ranges?: GroupRanges }
   | { type: 'done'; invalid: boolean; elapsedMs: number };
 
 const MAX_SUSPENDED = 1_000;
@@ -83,16 +90,18 @@ const { port, shared } = workerData;
 const clock = new BigInt64Array(shared);
 const cache = new Map();
 const now = () => process.hrtime.bigint();
-port.on('message', ({ source, values }) => {
+port.on('message', ({ source, values, positions }) => {
   const began = now();
   Atomics.store(clock, 0, began);
   let invalid = false;
-  let re = cache.get(source);
+  const flags = positions ? 'd' : '';
+  const key = flags + '/' + source;
+  let re = cache.get(key);
   if (re === undefined) {
     try {
-      re = new RegExp(source);
+      re = new RegExp(source, flags);
       if (cache.size >= 500) cache.clear();
-      cache.set(source, re);
+      cache.set(key, re);
     } catch {
       invalid = true;
     }
@@ -101,13 +110,15 @@ port.on('message', ({ source, values }) => {
     for (let index = 0; index < values.length; index++) {
       Atomics.store(clock, 0, now());
       let groups;
+      let ranges;
       try {
         const match = re.exec(values[index]);
         groups = match ? { ...match.groups } : null;
+        if (match && positions) ranges = { ...match.indices.groups };
       } catch {
         groups = undefined;
       }
-      port.postMessage({ type: 'value', index, groups });
+      port.postMessage({ type: 'value', index, groups, ranges });
     }
   }
   Atomics.store(clock, 0, 0n);
@@ -143,6 +154,7 @@ export class GrokPool {
       const job: Job = {
         req,
         groups: new Array<Groups>(req.values.length).fill(undefined),
+        ranges: req.positions ? new Array<undefined>(req.values.length).fill(undefined) : undefined,
         queuedAt: performance.now(),
         waitedMs: 0,
         resolve,
@@ -272,7 +284,11 @@ export class GrokPool {
   private start(slot: Slot, job: Job): void {
     slot.job = job;
     slot.startedAt = performance.now();
-    slot.port.postMessage({ source: job.req.source, values: job.req.values });
+    slot.port.postMessage({
+      source: job.req.source,
+      values: job.req.values,
+      positions: job.req.positions === true,
+    });
     this.watch(slot);
   }
 
@@ -324,6 +340,7 @@ export class GrokPool {
     if (!job) return;
     if (message.type === 'value') {
       job.groups[message.index] = message.groups;
+      if (job.ranges) job.ranges[message.index] = message.ranges;
       return;
     }
     clearTimeout(slot.timer);
@@ -337,7 +354,7 @@ export class GrokPool {
     if (!this.queues.has(organizationId) && this.runningFor(organizationId) === 0) {
       this.lastTurn.delete(organizationId);
     }
-    job.resolve({ outcome, groups: job.groups, elapsedMs, waitedMs: job.waitedMs });
+    job.resolve({ outcome, groups: job.groups, elapsedMs, waitedMs: job.waitedMs, ranges: job.ranges });
   }
 
   // -------------------------------------------------------------------------

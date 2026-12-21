@@ -290,7 +290,7 @@ export function grokFailure(outcome: GrokBatchResult['outcome']): [StepFailure['
   return ['error', 'The pattern could not be run on this value'];
 }
 
-function errorText(err: unknown): string {
+export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
