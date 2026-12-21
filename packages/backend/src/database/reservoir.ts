@@ -5,17 +5,15 @@ import {
   ReservoirBuffered,
   RedisStreamTransport,
   InMemoryTransport,
-  PassthroughTransport,
   loadBufferFlushConfig,
   loadBreakerConfig,
   loadRetryConfig,
   selectTransportKind,
-  isWriteFailed,
   loadShardCount,
   loadStreamPrefix,
   type BufferTransport,
   type IReservoir,
-  type IngestResult,
+  type LostRecords,
 } from '@logtide/reservoir';
 import { pool } from './connection.js';
 import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage-config.js';
@@ -88,13 +86,31 @@ export function createBaseReservoir(): Reservoir {
 
 let redisClient: Redis | null = null;
 
-/** The passthrough transport can only answer for a batch as a whole: rows left out of it are just logged. */
-function assertWritten(result: IngestResult): void {
-  if (isWriteFailed(result)) throw new Error(`Write failed: ${result.errors?.[0]?.code ?? 'storage error'}`);
-  if (result.failed > 0) console.error(`[Reservoir] ${result.failed} records not stored`);
+const SIGNALS = { log: 'logs', span: 'spans', metric: 'metrics' } as const;
+
+/**
+ * Counts the records the buffer could not store: their senders were told long
+ * ago that they were accepted. Never fails. Metering is loaded when it is
+ * needed, because it reads the storage too.
+ */
+async function recordLost({ kind, projectId, count, reason }: LostRecords): Promise<void> {
+  try {
+    const [{ db }, { recordNotStored }] = await Promise.all([
+      import('./connection.js'),
+      import('../modules/ingestion/storage-write.js'),
+    ]);
+    const project = await db.selectFrom('projects').select(['organization_id']).where('id', '=', projectId).executeTakeFirst();
+    recordNotStored(
+      { signal: SIGNALS[kind], organizationId: project?.organization_id, projectId },
+      count,
+      reason === 'unsearched' ? 'partial' : reason,
+    );
+  } catch (err) {
+    console.error(`[Reservoir] ${count} ${SIGNALS[kind]} of project ${projectId} lost, and not counted:`, err instanceof Error ? err.name : err);
+  }
 }
 
-function createBufferTransport(baseReservoir: Reservoir): BufferTransport {
+function createBufferTransport(): BufferTransport {
   const kind = selectTransportKind(process.env);
   const shards = loadShardCount(process.env);
 
@@ -113,24 +129,16 @@ function createBufferTransport(baseReservoir: Reservoir): BufferTransport {
     });
   }
 
-  if (kind === 'passthrough') {
-    return new PassthroughTransport(async (records) => {
-      const logs = records.filter((r) => r.kind === 'log').map((r) => r.payload as never);
-      const spans = records.filter((r) => r.kind === 'span').map((r) => r.payload as never);
-      const metrics = records.filter((r) => r.kind === 'metric').map((r) => r.payload as never);
-      if (logs.length > 0) assertWritten(await baseReservoir.ingest(logs));
-      if (spans.length > 0) assertWritten(await baseReservoir.ingestSpans(spans));
-      if (metrics.length > 0) assertWritten(await baseReservoir.ingestMetrics(metrics));
-    });
-  }
-
   console.warn('[Reservoir] Using in-memory buffer transport (single-instance only, not crash-safe)');
   return new InMemoryTransport({ shards });
 }
 
 const baseReservoir = createBaseReservoir();
 
-const bufferEnabled = process.env.RESERVOIR_BUFFER_ENABLED === 'true';
+// The passthrough transport is no buffer at all: writing directly is the same,
+// and tells the caller which records are not stored.
+const bufferEnabled =
+  process.env.RESERVOIR_BUFFER_ENABLED === 'true' && selectTransportKind(process.env) !== 'passthrough';
 
 if (bufferEnabled && STORAGE_ENGINE !== 'timescale') {
   console.warn(
@@ -143,10 +151,11 @@ if (bufferEnabled && STORAGE_ENGINE !== 'timescale') {
 
 export const reservoir: IReservoir = bufferEnabled
   ? new ReservoirBuffered(baseReservoir, {
-      transport: createBufferTransport(baseReservoir),
+      transport: createBufferTransport(),
       flush: loadBufferFlushConfig(process.env),
       circuitBreaker: loadBreakerConfig(process.env),
       retry: loadRetryConfig(process.env),
+      onLost: (lost) => void recordLost(lost),
     })
   : baseReservoir;
 

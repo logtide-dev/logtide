@@ -5,13 +5,13 @@ const state = vi.hoisted(() => ({
     initError: null as Error | null,
     startError: null as Error | null,
     quitError: null as Error | null,
+    recorded: [] as any[],
     instances: {
         reservoirs: [] as any[],
         buffered: [] as any[],
         redis: [] as any[],
         redisTransports: [] as any[],
         memoryTransports: [] as any[],
-        passthroughTransports: [] as any[],
     },
 }));
 
@@ -26,8 +26,7 @@ vi.mock('ioredis', () => ({
     }),
 }));
 
-vi.mock('@logtide/reservoir', async (importOriginal) => ({
-    isWriteFailed: (await importOriginal<typeof import('@logtide/reservoir')>()).isWriteFailed,
+vi.mock('@logtide/reservoir', () => ({
     Reservoir: vi.fn(function (this: any, engine: string, config: unknown, options: unknown) {
         this.engine = engine;
         this.config = config;
@@ -60,10 +59,6 @@ vi.mock('@logtide/reservoir', async (importOriginal) => ({
         this.opts = opts;
         state.instances.memoryTransports.push(this);
     }),
-    PassthroughTransport: vi.fn(function (this: any, sink: (records: any[]) => Promise<void>) {
-        this.sink = sink;
-        state.instances.passthroughTransports.push(this);
-    }),
     loadBufferFlushConfig: vi.fn(() => ({ flush: true })),
     loadBreakerConfig: vi.fn(() => ({ breaker: true })),
     loadRetryConfig: vi.fn(() => ({ retry: true })),
@@ -76,7 +71,21 @@ vi.mock('@logtide/reservoir', async (importOriginal) => ({
     loadStreamPrefix: vi.fn(() => 'test:buffer'),
 }));
 
-vi.mock('../../database/connection.js', () => ({ pool: { fake: 'pool' } }));
+vi.mock('../../database/connection.js', () => {
+    const query = (projectId = ''): any => ({
+        select: () => query(projectId),
+        where: (_column: string, _op: string, id: string) => query(id),
+        executeTakeFirst: async () => {
+            if (projectId === 'down') throw new Error('connect ECONNREFUSED');
+            return { organization_id: `org-of-${projectId}` };
+        },
+    });
+    return { pool: { fake: 'pool' }, db: { selectFrom: () => query() } };
+});
+
+vi.mock('../../modules/metering/index.js', () => ({
+    metering: { record: (event: unknown) => void state.recorded.push(event) },
+}));
 
 vi.mock('../../database/storage-config.js', () => ({
     get STORAGE_ENGINE() {
@@ -101,6 +110,7 @@ describe('database/reservoir (unit)', () => {
         state.initError = null;
         state.startError = null;
         state.quitError = null;
+        state.recorded.length = 0;
         for (const list of Object.values(state.instances)) list.length = 0;
         vi.stubEnv('RESERVOIR_BUFFER_ENABLED', '');
         vi.stubEnv('RESERVOIR_BUFFER_TRANSPORT', '');
@@ -252,39 +262,28 @@ describe('database/reservoir (unit)', () => {
             );
         });
 
-        it('passthrough transport rejects a write that the engine reports as failed', async () => {
+        it('the passthrough transport writes directly: the caller gets the result of the engine', async () => {
             vi.stubEnv('RESERVOIR_BUFFER_TRANSPORT', 'passthrough');
             const mod = await load();
             await mod.reservoirReady;
-            state.instances.reservoirs[0].ingest.mockResolvedValue({ ingested: 0, failed: 1, errors: [{ index: 0, error: 'secret', code: '57P01' }] });
-            await expect(state.instances.passthroughTransports[0].sink([{ kind: 'log', payload: {} }])).rejects.toThrow('Write failed: 57P01');
+            expect(mod.reservoir).toBe(state.instances.reservoirs[0]);
+            expect(state.instances.buffered).toHaveLength(0);
         });
 
-        it('passthrough transport routes records by kind to the base reservoir', async () => {
-            vi.stubEnv('RESERVOIR_BUFFER_TRANSPORT', 'passthrough');
+        it('counts the records that end in the DLQ, with the organization of their project', async () => {
             const mod = await load();
             await mod.reservoirReady;
-
-            const base = state.instances.reservoirs[0];
-            const sink = state.instances.passthroughTransports[0].sink;
-
-            await sink([
-                { kind: 'log', payload: { id: 'l1' } },
-                { kind: 'span', payload: { id: 's1' } },
-                { kind: 'metric', payload: { id: 'm1' } },
-                { kind: 'log', payload: { id: 'l2' } },
+            const { onLost } = state.instances.buffered[0].options;
+            onLost({ kind: 'span', projectId: 'p1', count: 3, reason: 'refused' });
+            await vi.waitFor(() => expect(state.recorded).toHaveLength(1));
+            onLost({ kind: 'log', projectId: 'p1', count: 2, reason: 'unsearched' });
+            await vi.waitFor(() => expect(state.recorded).toHaveLength(2));
+            onLost({ kind: 'metric', projectId: 'down', count: 1, reason: 'unavailable' });
+            expect(state.recorded).toEqual([
+                { type: 'ingestion.storage_failed', quantity: 3, organizationId: 'org-of-p1', projectId: 'p1', metadata: { signal: 'spans', reason: 'refused' } },
+                { type: 'ingestion.storage_failed', quantity: 2, organizationId: 'org-of-p1', projectId: 'p1', metadata: { signal: 'logs', reason: 'partial' } },
             ]);
-            expect(base.ingest).toHaveBeenCalledWith([{ id: 'l1' }, { id: 'l2' }]);
-            expect(base.ingestSpans).toHaveBeenCalledWith([{ id: 's1' }]);
-            expect(base.ingestMetrics).toHaveBeenCalledWith([{ id: 'm1' }]);
-
-            base.ingest.mockClear();
-            base.ingestSpans.mockClear();
-            base.ingestMetrics.mockClear();
-            await sink([]);
-            expect(base.ingest).not.toHaveBeenCalled();
-            expect(base.ingestSpans).not.toHaveBeenCalled();
-            expect(base.ingestMetrics).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining('1 metrics of project down lost'), 'Error'));
         });
 
         it('exits the process when the buffered consumer fails to start', async () => {
