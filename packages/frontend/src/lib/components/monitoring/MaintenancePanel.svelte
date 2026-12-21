@@ -32,11 +32,13 @@
     orgId: string;
     /** The projects in view; scheduling asks for one of them. */
     projectIds: string[];
+    /** Nothing is selected in the scope bar: list every project of the organization (no projectId sent). */
+    scopeAll?: boolean;
     projects?: { id: string; name: string }[];
     monitors: Monitor[];
   }
 
-  let { orgId, projectIds, projects = [], monitors: allMonitors }: Props = $props();
+  let { orgId, projectIds, scopeAll = false, projects = [], monitors: allMonitors }: Props = $props();
 
   // A maintenance belongs to one project, the first in view unless the form says otherwise.
   let createProjectId = $state(untrack(() => projectIds[0] ?? ''));
@@ -88,7 +90,7 @@
     loading = true;
     loadError = null;
     try {
-      const res = await listMaintenances(orgId, projectIds.length === 1 ? projectIds[0] : projectIds);
+      const res = await listMaintenances(orgId, scopeAll ? undefined : projectIds.length === 1 ? projectIds[0] : projectIds);
       items = res.maintenances;
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load maintenance windows';
@@ -99,6 +101,7 @@
 
   $effect(() => {
     orgId;
+    scopeAll;
     projectIds.join(',');
     untrack(load);
   });

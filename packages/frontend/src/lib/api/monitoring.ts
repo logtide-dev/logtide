@@ -1,6 +1,7 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 
 export type MonitorType = 'http' | 'tcp' | 'heartbeat' | 'log_heartbeat' | 'ssl' | 'dns';
 export type MonitorStatus = 'up' | 'down' | 'unknown';
@@ -199,7 +200,7 @@ export async function listMonitors(
 ): Promise<{ monitors: Monitor[] }> {
   const params = new URLSearchParams({ organizationId });
   // One id or a comma list; none means every project of the organization.
-  const ids = Array.isArray(projectId) ? projectId.join(',') : projectId;
+  const ids = projectId === undefined ? '' : projectIdsParam(projectId);
   if (ids) params.append('projectId', ids);
   return request(`/api/v1/monitors?${params}`);
 }

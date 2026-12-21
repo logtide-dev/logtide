@@ -1,6 +1,7 @@
 import { getApiBaseUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { errorTextOf } from '$lib/api/metrics';
+import { projectIdsParam } from '$lib/utils/scope-ids';
 import type { WebVitalName, WebVitalRating } from '@logtide/shared';
 
 export type { WebVitalName, WebVitalRating } from '@logtide/shared';
@@ -44,7 +45,7 @@ export class WebVitalsAPI {
 
   async getSummary(params: { projectId: string | string[]; from: string; to: string }): Promise<WebVitalsSummary> {
     const qs = new URLSearchParams({
-      projectId: Array.isArray(params.projectId) ? params.projectId.join(',') : params.projectId,
+      projectId: projectIdsParam(params.projectId),
       from: params.from,
       to: params.to,
     });

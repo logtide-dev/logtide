@@ -40,12 +40,14 @@
     orgId: string;
     /** The projects in view; creating asks for one of them. */
     projectIds: string[];
+    /** Nothing is selected in the scope bar: list every project of the organization (no projectId sent). */
+    scopeAll?: boolean;
     projects?: { id: string; name: string }[];
     monitors: Monitor[];
     prefill?: StatusUpdatePrefill | null;
   }
 
-  let { orgId, projectIds, projects = [], monitors, prefill = null }: Props = $props();
+  let { orgId, projectIds, scopeAll = false, projects = [], monitors, prefill = null }: Props = $props();
 
   // New updates go to one project, the first in view unless the form says otherwise.
   let createProjectId = $state(untrack(() => projectIds[0] ?? ''));
@@ -80,7 +82,7 @@
     loading = true;
     loadError = null;
     try {
-      const res = await listStatusUpdates(orgId, projectIds.length === 1 ? projectIds[0] : projectIds);
+      const res = await listStatusUpdates(orgId, scopeAll ? undefined : projectIds.length === 1 ? projectIds[0] : projectIds);
       items = res.incidents;
     } catch (err) {
       loadError = err instanceof Error ? err.message : 'Could not load status updates';
@@ -92,14 +94,19 @@
   $effect(() => {
     // Reload when the organization or project changes.
     orgId;
+    scopeAll;
     projectIds.join(',');
     untrack(load);
   });
 
   $effect(() => {
+    // Email subscribers belong to the project the update is created in.
     const o = orgId;
-    const p = projectIds[0];
-    if (!p) return;
+    const p = createProjectId;
+    if (!p) {
+      subscriptionsAvailable = false;
+      return;
+    }
     let cancelled = false;
     getStatusPageConfig(o, p)
       .then((res) => {
@@ -111,6 +118,30 @@
     return () => {
       cancelled = true;
     };
+  });
+
+  // A prefill whose components all sit in one project creates the update in that project; components of
+  // several projects leave the choice to the form, which says so.
+  let prefillProjectKey = '';
+  $effect(() => {
+    const pre = prefill;
+    const list = monitors;
+    const ids = projectIds;
+    if (!pre || pre.monitorIds.length === 0) {
+      prefillProjectKey = '';
+      return;
+    }
+    if (list.length === 0) return;
+    const key = pre.monitorIds.join(',');
+    if (key === prefillProjectKey) return;
+    prefillProjectKey = key;
+    const owners = new Set(list.filter((m) => pre.monitorIds.includes(m.id)).map((m) => m.projectId));
+    untrack(() => {
+      if (owners.size === 1) {
+        const only = [...owners][0];
+        if (ids.includes(only)) createProjectId = only;
+      }
+    });
   });
 
   // The dialog opens when the URL asks for it (create=1) or a prefill arrives, once per request.

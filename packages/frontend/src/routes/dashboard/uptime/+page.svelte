@@ -20,7 +20,7 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { getAuthToken } from '$lib/utils/auth';
   import type { Project } from '@logtide/shared';
-  import { resolveScopeProjectIds } from '$lib/utils/scope-projects';
+  import { explicitScopeIds, resolveScopeIds } from '$lib/utils/scope-ids';
   import { SelectField } from '$lib/components/ui/select';
   import Button from '$lib/components/ui/button/button.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -92,8 +92,13 @@
 
   // The projects come from the shared scope, empty = every project. Until the
   // projects of this organization are loaded a stale id from another one is ignored.
-  const scopeIds = $derived(projectsLoaded ? resolveScopeProjectIds($scopeStore.projectIds, projects) : []);
+  const scopeIds = $derived(projectsLoaded ? resolveScopeIds($scopeStore.projectIds, projects) : []);
+  // Nothing selected = every project: the lists then send no projectId and the API covers the whole
+  // organization (a list of every id would hit the API cap on a large one).
+  const listIds = $derived(projectsLoaded ? explicitScopeIds($scopeStore.projectIds, projects) : []);
+  const scopeAll = $derived(projectsLoaded && listIds.length === 0);
   const scopeKey = $derived(scopeIds.join(','));
+  const listKey = $derived(scopeAll ? '' : listIds.join(','));
   const scopeProjects = $derived(projects.filter((p) => scopeIds.includes(p.id)));
   const hasScope = $derived(scopeIds.length > 0);
 
@@ -176,9 +181,10 @@
   $effect(() => {
     const organization = org;
     const key = scopeKey;
+    const list = listKey;
     if (!organization || !key) return;
     untrack(() => {
-      monitoringStore.load(organization.id, key.split(','));
+      monitoringStore.load(organization.id, list ? list.split(',') : undefined);
     });
   });
 
@@ -191,7 +197,7 @@
   });
 
   function reloadMonitors() {
-    if (org && hasScope) monitoringStore.load(org.id, scopeIds);
+    if (org && hasScope) monitoringStore.load(org.id, scopeAll ? undefined : listIds);
     if (org && usagePlan.loadUsage) void loadMonitorUsage(org.id);
   }
 
@@ -337,6 +343,7 @@
         <StatusUpdatesPanel
           orgId={org.id}
           projectIds={scopeIds}
+          {scopeAll}
           projects={scopeProjects}
           monitors={monitorList}
           prefill={urlState.prefill}
@@ -348,7 +355,7 @@
       {#if !hasScope || !org}
         {@render noProject()}
       {:else}
-        <MaintenancePanel orgId={org.id} projectIds={scopeIds} projects={scopeProjects} monitors={monitorList} />
+        <MaintenancePanel orgId={org.id} projectIds={scopeIds} {scopeAll} projects={scopeProjects} monitors={monitorList} />
       {/if}
     </Tabs.Content>
 
