@@ -21,6 +21,8 @@ export interface WebVitalRouteRow {
 
 export interface WebVitalsSummary {
   projectId: string;
+  /** Every project of the request (absent from older servers: then just projectId). */
+  projectIds?: string[];
   from: string;
   to: string;
   sampleCount: number;
@@ -40,9 +42,9 @@ export class WebVitalsAPI {
     return headers;
   }
 
-  async getSummary(params: { projectId: string; from: string; to: string }): Promise<WebVitalsSummary> {
+  async getSummary(params: { projectId: string | string[]; from: string; to: string }): Promise<WebVitalsSummary> {
     const qs = new URLSearchParams({
-      projectId: params.projectId,
+      projectId: Array.isArray(params.projectId) ? params.projectId.join(',') : params.projectId,
       from: params.from,
       to: params.to,
     });

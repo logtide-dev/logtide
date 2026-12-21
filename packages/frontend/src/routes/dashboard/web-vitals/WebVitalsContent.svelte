@@ -16,6 +16,7 @@
   import RouteTable from '$lib/components/web-vitals/RouteTable.svelte';
   import Button from '$lib/components/ui/button/button.svelte';
   import { MAX_VITAL_SAMPLES } from '$lib/components/web-vitals/format';
+  import { resolveScopeProjectIds } from '$lib/utils/scope-projects';
 
 
   let maxWidthClass = $state('max-w-7xl');
@@ -61,17 +62,25 @@
   let bounds: { from: Date; to: Date } | null = null;
   let request = 0;
 
-  let projectId = $derived($scopeStore.projectIds[0] ?? null);
+  // Empty selection = every project of the organization.
+  let scopeIds = $derived(resolveScopeProjectIds($scopeStore.projectIds, projects));
+  let projectId = $derived(scopeIds.length > 0 ? scopeIds.join(',') : null);
+
+  // The server reads each project on its own with an equal share of the sample cap.
+  let projectCount = $derived(summary?.projectIds?.length ?? 1);
+  let perProject = $derived(Math.floor(MAX_VITAL_SAMPLES / projectCount));
+
+  let truncatedHint = $derived(`most recent ${perProject.toLocaleString('en-US')}${projectCount > 1 ? ' per project' : ''}`);
 
   async function load() {
-    const id = projectId;
-    if (!id || !bounds) return;
+    const ids = scopeIds;
+    if (ids.length === 0 || !bounds) return;
     const token = ++request;
     loading = true;
     loadError = null;
     try {
       const result = await webVitalsAPI.getSummary({
-        projectId: id,
+        projectId: ids.length === 1 ? ids[0] : ids,
         from: bounds.from.toISOString(),
         to: bounds.to.toISOString(),
       });
@@ -91,10 +100,10 @@
   let lastKey = '';
   $effect(() => {
     const scope = $scopeStore;
-    const key = JSON.stringify([scope.projectIds[0] ?? null, scope.range, refreshTick]);
+    const key = JSON.stringify([scopeIds, scope.range, refreshTick]);
     if (key === lastKey) return;
     lastKey = key;
-    if (!scope.projectIds[0]) {
+    if (scopeIds.length === 0) {
       untrack(() => {
         summary = null;
       });
@@ -138,14 +147,14 @@
     />
   {:else}
     <div class="mb-4">
-      <ScopeBar mode="single" {projects} />
+      <ScopeBar mode="multi" {projects} />
     </div>
 
     {#if !projectId}
       <EmptyState
         variant="no-data"
         title="No project selected"
-        description="Select a project to see its web vitals."
+        description="Create a project to see its web vitals."
       />
     {:else if loadError}
       <EmptyState variant="error" title="Could not load web vitals" description={loadError}>
@@ -164,7 +173,7 @@
     {:else if summary}
       <p class="mb-4 text-sm text-muted-foreground" data-testid="sample-line">
         Based on {summary.sampleCount.toLocaleString('en-US')} samples{#if summary.truncated}
-          (most recent {MAX_VITAL_SAMPLES.toLocaleString('en-US')}){/if}{#if summary.skipped > 0}
+          ({truncatedHint}){/if}{#if summary.skipped > 0}
           . {summary.skipped.toLocaleString('en-US')} invalid records ignored{/if}
       </p>
 
