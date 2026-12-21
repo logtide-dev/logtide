@@ -58,6 +58,8 @@ export interface AutoRefresh {
   refreshNow(): Promise<void>;
   /** A reload is running. */
   readonly busy: boolean;
+  /** Records a load the page ran itself (the first one, a filter change). */
+  markLoaded(): void;
   /** When the last reload finished without throwing. */
   readonly lastUpdated: Date | null;
 }
@@ -122,6 +124,9 @@ export function createAutoRefresh(opts: AutoRefreshOptions): AutoRefresh {
       }
     },
     refreshNow: () => run('manual'),
+    markLoaded() {
+      lastUpdated = new Date();
+    },
     get busy() {
       return busy;
     },

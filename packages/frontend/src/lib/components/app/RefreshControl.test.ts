@@ -12,13 +12,13 @@ import { displayPreferences } from '$lib/stores/display-preferences';
 function mount(options: Partial<AutoRefreshOptions> = {}, props: Record<string, unknown> = {}) {
   let refresh!: AutoRefresh;
   const onRefresh = options.onRefresh ?? vi.fn();
-  render(Harness, {
+  const { rerender } = render(Harness, {
     options: { key: 'ctl', onRefresh, ...options },
     onReady: (r: AutoRefresh) => (refresh = r),
     control: true,
     ...props,
   });
-  return { refresh, onRefresh: onRefresh as ReturnType<typeof vi.fn> };
+  return { refresh, rerender, onRefresh: onRefresh as ReturnType<typeof vi.fn> };
 }
 
 async function openMenu() {
@@ -78,8 +78,8 @@ describe('RefreshControl', () => {
   it('shows when it was last updated, in the display clock, and the note', async () => {
     const { refresh } = mount({}, { note: 'This page updates live' });
     await openMenu();
-    expect(await screen.findByTestId('refresh-updated')).toHaveTextContent('Not updated yet');
-    expect(screen.getByTestId('refresh-note')).toHaveTextContent('This page updates live');
+    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+    expect(screen.queryByTestId('refresh-updated')).toBeNull();
     cleanup();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-03-05T21:07:09Z'));
@@ -87,8 +87,27 @@ describe('RefreshControl', () => {
     await again.refresh.refreshNow();
     vi.useRealTimers();
     await openMenu();
-    expect(await screen.findByTestId('refresh-updated')).toHaveTextContent('Updated 21:07:09');
+    expect(await screen.findByTestId('refresh-updated')).toHaveTextContent('Last refresh 21:07:09');
     expect(refresh).toBeDefined();
+  });
+
+  it('records the first load the page runs itself', async () => {
+    const { refresh, rerender } = mount({}, { busy: true });
+    expect(refresh.lastUpdated).toBeNull();
+    await rerender({ busy: false });
+    expect(refresh.lastUpdated).toBeInstanceOf(Date);
+  });
+
+  it('does not record a refresh that failed', async () => {
+    let fail!: (e: Error) => void;
+    const onRefresh = vi.fn(() => new Promise<void>((_, reject) => (fail = reject)));
+    const { refresh, rerender } = mount({ onRefresh });
+    const done = refresh.refreshNow();
+    await rerender({ busy: true });
+    fail(new Error('boom'));
+    await done;
+    await rerender({ busy: false });
+    expect(refresh.lastUpdated).toBeNull();
   });
 
   it('disables both parts and explains why', async () => {

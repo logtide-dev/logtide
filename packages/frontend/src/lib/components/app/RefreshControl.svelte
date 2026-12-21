@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Button from '$lib/components/ui/button/button.svelte';
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu';
@@ -26,8 +27,23 @@
   const spinning = $derived(busy || refresh.busy);
   const intervalText = $derived(refresh.intervalMs > 0 ? autoRefreshLabel(refresh.intervalMs) : '');
   const updated = $derived(
-    refresh.lastUpdated ? `Updated ${formatTimestamp(refresh.lastUpdated, { withDate: false })}` : 'Not updated yet',
+    refresh.lastUpdated ? `Last refresh ${formatTimestamp(refresh.lastUpdated, { withDate: false })}` : '',
   );
+
+  // A load the page ran itself ends when `busy` drops. One that `refresh` ran records its own time,
+  // or none when it failed.
+  let pageLoading = false;
+  let ownReload = false;
+  $effect(() => {
+    if (busy) {
+      pageLoading = true;
+      if (refresh.busy) ownReload = true;
+      return;
+    }
+    if (pageLoading && !ownReload) untrack(() => refresh.markLoaded());
+    pageLoading = false;
+    ownReload = false;
+  });
 </script>
 
 <!-- The wrapper carries the tooltip: a disabled button gets no pointer events. -->
@@ -78,10 +94,14 @@
           <DropdownMenu.RadioItem value={String(opt.ms)}>{opt.label}</DropdownMenu.RadioItem>
         {/each}
       </DropdownMenu.RadioGroup>
-      <DropdownMenu.Separator />
-      <p class="px-2 py-1.5 text-xs text-muted-foreground" data-testid="refresh-updated">{updated}</p>
+      {#if updated || note}
+        <DropdownMenu.Separator />
+      {/if}
+      {#if updated}
+        <p class="px-2 py-1.5 text-xs text-muted-foreground" data-testid="refresh-updated">{updated}</p>
+      {/if}
       {#if note}
-        <p class="px-2 pb-1.5 text-xs text-muted-foreground" data-testid="refresh-note">{note}</p>
+        <p class="px-2 py-1.5 text-xs text-muted-foreground" data-testid="refresh-note">{note}</p>
       {/if}
     </DropdownMenu.Content>
   </DropdownMenu.Root>

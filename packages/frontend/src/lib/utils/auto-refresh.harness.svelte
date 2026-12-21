@@ -10,8 +10,9 @@
     note?: string;
     disabled?: boolean;
     disabledReason?: string;
+    busy?: boolean;
   }
-  let { options, onReady, control = false, note, disabled = false, disabledReason }: Props = $props();
+  let { options, onReady, control = false, note, disabled = false, disabledReason, busy = false }: Props = $props();
 
   // Tests flip this to make the page "disabled" reactively.
   let off = $state(false);
@@ -26,5 +27,5 @@
 </script>
 
 {#if control}
-  <RefreshControl {refresh} {note} {disabled} {disabledReason} />
+  <RefreshControl {refresh} {note} {disabled} {disabledReason} {busy} />
 {/if}

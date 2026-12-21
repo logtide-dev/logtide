@@ -541,7 +541,7 @@
     {/if}
 
     <p class="text-xs text-muted-foreground">
-      Refreshes every minute. Hosts need a host.name resource attribute to appear here.
+      Hosts need a host.name resource attribute to appear here.
       <a class="text-primary-text hover:underline" href={SETUP_DOCS.hardware} target="_blank" rel="noopener noreferrer">Hardware agent</a>
     </p>
   {/if}
