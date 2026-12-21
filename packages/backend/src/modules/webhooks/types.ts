@@ -12,16 +12,13 @@ export interface DeliverOnceParams {
   channelId?: string;
   ruleId?: string;
   /**
-   * The request that really goes out when it carries secrets. `url`, `headers`
-   * and `body` above are then only what the hooks see; headers a hook adds are
-   * kept, the wire ones win. The response body is never stored and redirects
-   * are not followed.
+   * For a request that carries secrets. `url`, `headers` and `body` above are
+   * then only what the hooks see: the request is built afterwards from the body
+   * as they left it. Headers a hook adds are kept, the wire ones win. The
+   * response body is never stored and redirects are not followed.
    */
   wire?: {
-    url: string;
-    method: string;
-    headers: Record<string, string>;
-    body: unknown;
+    build: (body: unknown) => { url: string; method: string; headers: Record<string, string>; body: unknown };
     secrets: string[];
     explainError: (status: number, body: string) => string;
     retryDelayMs?: (status: number, body: string) => number | undefined;
@@ -51,6 +48,8 @@ export interface ChannelMessage {
   link?: string;
   action: 'trigger' | 'resolve';
   dedupKey: string;
+  /** ISO time of the event, shown in the text: a retried message can arrive late. */
+  occurredAt?: string;
 }
 
 interface EnqueueCommon {

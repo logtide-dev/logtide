@@ -137,21 +137,43 @@ export interface ChannelNotify {
   message: ChannelMessage;
 }
 
+async function notifyMessaging(target: MessagingTarget, event: ChannelNotify): Promise<void> {
+  // As for on-call above: a message still being retried must not arrive after
+  // the one that reverses it ("down" after "recovered"). Best effort.
+  const opposite = event.message.action === 'resolve' ? 'trigger' : 'resolve';
+  try {
+    await webhookDeliveryService.supersedeRendered(
+      event.organizationId,
+      target.channelId,
+      event.message.dedupKey,
+      opposite,
+      `superseded by ${event.message.action}`
+    );
+  } catch (error) {
+    console.error(
+      '[Channels] could not supersede in-flight deliveries:',
+      error instanceof Error ? error.message : error
+    );
+  }
+
+  await webhookDispatcher.enqueue({
+    organizationId: event.organizationId,
+    eventType: event.eventType,
+    eventId: `${event.eventKey}:${target.channelId}`,
+    channelId: target.channelId,
+    ruleId: event.ruleId,
+    metadata: event.metadata,
+    render: {
+      kind: target.kind,
+      message: { ...event.message, occurredAt: event.message.occurredAt ?? new Date().toISOString() },
+      destination: target.destination,
+    },
+  });
+}
+
 /** Queue one message per channel; a failing one never blocks the others and nothing throws. */
 export async function notifyMessagingTargets(targets: MessagingTarget[], event: ChannelNotify): Promise<void> {
-  const results = await Promise.allSettled(
-    targets.map((target) =>
-      webhookDispatcher.enqueue({
-        organizationId: event.organizationId,
-        eventType: event.eventType,
-        eventId: `${event.eventKey}:${target.channelId}`,
-        channelId: target.channelId,
-        ruleId: event.ruleId,
-        metadata: event.metadata,
-        render: { kind: target.kind, message: event.message, destination: target.destination },
-      })
-    )
-  );
+  const results = await Promise.allSettled(targets.map((target) => notifyMessaging(target, event)));
   results.forEach((result, i) => {
     if (result.status === 'rejected') {
       console.error(

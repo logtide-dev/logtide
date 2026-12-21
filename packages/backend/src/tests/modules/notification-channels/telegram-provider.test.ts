@@ -15,6 +15,7 @@ describe('telegramProvider', () => {
       chat_id: '-100123',
       message_thread_id: 7,
       text: `Monitor down: API\n\nAPI is not responding\nSeverity: High\n\n${link}`,
+      link_preview_options: { is_disabled: true },
     });
     expect(telegramProvider.buildRequest({ ...config, topicId: undefined }, message).body).not.toHaveProperty('message_thread_id');
   });
@@ -24,6 +25,28 @@ describe('telegramProvider', () => {
     expect(text.length).toBeLessThanOrEqual(4096);
     expect(text.endsWith(`...\n\n${link}`)).toBe(true);
     expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
+
+  it('marks log text that could turn into mentions or links as code, leaving the text and our link alone', () => {
+    const body = 'ping @someone at http://evil.example.test #tag /start';
+    const request = telegramProvider.buildRequest(config, { ...message, title: 'Error', body }).body as any;
+    expect(request.text).toBe(`Error\n\n${body}\nSeverity: High\n\n${link}`);
+    expect(request.entities).toEqual([{ type: 'code', offset: 0, length: `Error\n\n${body}`.length }]);
+    for (const text of ['mail a@b.example.test', 'see evil.example.test', 'host 10.1.2.3']) {
+      expect(telegramProvider.buildRequest(config, { ...message, body: text }).body).toHaveProperty('entities');
+    }
+    expect(telegramProvider.buildRequest(config, message).body).not.toHaveProperty('entities');
+    const long = telegramProvider.buildRequest(config, { ...message, body: '@x '.repeat(3000) }).body as any;
+    expect(long.entities[0].length).toBeLessThanOrEqual(long.text.length - link.length - 2);
+  });
+
+  it('gives the time of the event and no severity on a recovery', () => {
+    const at = '2026-12-21T09:05:07.123Z';
+    const down = telegramProvider.buildRequest(config, { ...message, occurredAt: at }).body as { text: string };
+    expect(down.text).toContain('Severity: High\nTime: 2026-12-21 09:05:07 UTC\n\n');
+    const up = telegramProvider.buildRequest(config, { ...message, action: 'resolve', occurredAt: at }).body as { text: string };
+    expect(up.text).not.toContain('Severity');
+    expect(up.text).toContain('Time: 2026-12-21 09:05:07 UTC');
   });
 
   it('accepts only a well formed token, chat and topic', () => {

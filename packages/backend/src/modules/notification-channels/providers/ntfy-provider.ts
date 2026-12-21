@@ -7,6 +7,8 @@ import { JSON_HEADERS, messageText, parseJson, truncateBytes } from './message-t
 const TITLE_MAX_BYTES = 1024;
 /** Above this the server turns the message into an attachment. */
 const MESSAGE_MAX_BYTES = 4096;
+/** A JSON request above twice the message limit is refused: escapes count. */
+const REQUEST_MAX_BYTES = 2 * MESSAGE_MAX_BYTES;
 
 function priorityOf(message: ChannelMessage): number {
   if (message.action === 'resolve') return 3;
@@ -49,18 +51,26 @@ export const ntfyProvider: RegisteredProvider = {
   },
 
   buildRequest(config: NtfyChannelConfig, message) {
+    const body = {
+      topic: config.topic,
+      title: truncateBytes(message.title, TITLE_MAX_BYTES),
+      message: truncateBytes(messageText(message), MESSAGE_MAX_BYTES),
+      priority: priorityOf(message),
+      ...(message.link ? { click: message.link } : {}),
+    };
+    // Cut the longer text until the escaped request fits too.
+    while (Buffer.byteLength(JSON.stringify(body)) > REQUEST_MAX_BYTES) {
+      const field = Buffer.byteLength(body.message) >= Buffer.byteLength(body.title) ? 'message' : 'title';
+      const size = Buffer.byteLength(body[field]);
+      if (size <= 16) break;
+      body[field] = truncateBytes(body[field], Math.floor(size * 0.8));
+    }
     return {
       // JSON goes to the root of the server, the topic is in the body.
       url: new URL(`${config.serverUrl.replace(/\/+$/, '')}/`).toString(),
       method: 'POST',
       headers: { ...JSON_HEADERS, ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}) },
-      body: {
-        topic: config.topic,
-        title: truncateBytes(message.title, TITLE_MAX_BYTES),
-        message: truncateBytes(messageText(message), MESSAGE_MAX_BYTES),
-        priority: priorityOf(message),
-        ...(message.link ? { click: message.link } : {}),
-      },
+      body,
     };
   },
 

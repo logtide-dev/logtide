@@ -6,7 +6,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
 
 const { queueAdd } = vi.hoisted(() => ({ queueAdd: vi.fn(async () => undefined) }));
-vi.mock('../../../queue/connection.js', () => ({ createQueue: () => ({ add: queueAdd }) }));
+vi.mock('../../../queue/connection.js', () => ({
+  // The queue name is recorded as the first argument.
+  createQueue: (name: string) => ({ add: (...args: unknown[]) => (queueAdd as any)(name, ...args) }),
+}));
 vi.mock('dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }));
 
 import { config } from '../../../config/index.js';
@@ -18,6 +21,7 @@ import { webhookDeliveryService } from '../../../modules/webhooks/service.js';
 import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
 import { messagingProviders } from '../../../modules/notification-channels/providers/messaging.js';
 import { processWebhookDelivery } from '../../../queue/jobs/webhook-delivery.js';
+import { notifyMessagingTargets } from '../../../modules/notification-channels/dispatch.js';
 import type { ChannelMessage } from '../../../modules/webhooks/types.js';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
@@ -183,6 +187,60 @@ describe('rendered deliveries', () => {
     expect(requests).toHaveLength(1);
     expect(rows.get('delivery-1').status).toBe('dead');
     expect(rows.get('delivery-1').last_error).toMatch(/redirect/);
+  });
+
+  it('sends what a hook left of the message, so it can still redact it', async () => {
+    vi.spyOn(hooks, 'hasHandlers').mockImplementation((name) => name === 'beforeWebhookDispatch');
+    vi.spyOn(hooks, 'run').mockImplementation(async (_name, context: any) => {
+      context.body.title = '[redacted]';
+    });
+    await enqueue();
+    await run();
+    expect(JSON.parse(requests[0].body)).toEqual({ token: TOKEN, text: '[redacted]' });
+  });
+
+  it('retries when the channel cannot be read, without keeping the database error', async () => {
+    await enqueue();
+    vi.mocked(notificationChannelsService.getChannel).mockRejectedValueOnce(new Error('Connection terminated: host=db'));
+    await run();
+    const row = rows.get('delivery-1');
+    expect(row).toMatchObject({ status: 'failed', attempt_count: 1, last_error: 'Could not read the destination' });
+    expect(queueAdd).toHaveBeenCalledTimes(2);
+    expect(everythingStored()).not.toContain('host=db');
+    await run();
+    expect(row.status).toBe('delivered');
+  });
+
+  it('uses its own queue, which a worker of the previous version does not read', async () => {
+    respond = () => new Response('x', { status: 500 });
+    await enqueue();
+    await run();
+    await webhookDispatcher.enqueueExisting('delivery-1');
+    expect(queueAdd.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+      'webhook-delivery-rendered',
+      'webhook-delivery-rendered',
+      'webhook-delivery-rendered',
+    ]);
+  });
+
+  it('keeps finished requests on the old queue', async () => {
+    await webhookDispatcher.enqueue({ organizationId: ORG, eventType: 'x', url: 'https://example.test/h', payload: {} });
+    expect((queueAdd.mock.calls as unknown[][])[0][0]).toBe('webhook-delivery');
+  });
+
+  it.each([
+    ['resolve', 'trigger'],
+    ['trigger', 'resolve'],
+  ] as const)('queuing a %s retires a %s still waiting for its channel', async (action, opposite) => {
+    const supersede = vi.spyOn(webhookDeliveryService, 'supersedeRendered').mockResolvedValue(1);
+    await notifyMessagingTargets([{ channelId: CHANNEL, name: 'n', kind: 'ntfy' }], {
+      organizationId: ORG,
+      eventType: 'monitor.status_changed',
+      eventKey: 'k',
+      message: { ...message, action },
+    });
+    expect(supersede).toHaveBeenCalledWith(ORG, CHANNEL, 'monitor:1', opposite, `superseded by ${action}`);
+    expect(rows.get('delivery-1').metadata.render.message.occurredAt).toMatch(/^\d{4}-\d\d-\d\dT/);
   });
 
   it('gives the hooks nothing secret', async () => {

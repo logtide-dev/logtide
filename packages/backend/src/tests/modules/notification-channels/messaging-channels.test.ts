@@ -352,6 +352,67 @@ describe('channels with encrypted secrets', () => {
     expect(requests).toHaveLength(0);
   });
 
+  it('a rename that overlaps a token change does not bring the old token back', async () => {
+    const channel = await create('telegram');
+    const rotated = '222222:SEGRETOrotated_abcdefgh';
+    let release!: () => void;
+    let locked!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const taken = new Promise<void>((resolve) => (locked = resolve));
+
+    // Another request changing the token, not yet committed.
+    const rotation = db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('notification_channels')
+        .set({ config: { botToken: rotated, chatId: '-1001' } })
+        .where('id', '=', channel.id)
+        .execute();
+      locked();
+      await held;
+    });
+    await taken;
+    const rename = notificationChannelsService.updateChannel(channel.id, ctx.organization.id, { name: 'renamed' });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    release();
+    await Promise.all([rotation, rename]);
+
+    await api('POST', `/${channel.id}/test`, { organizationId: ctx.organization.id });
+    expect(requests.at(-1)!.url).toContain(rotated);
+  });
+
+  it('a recovery retires the down message still waiting to be retried', async () => {
+    const channel = await create('telegram');
+    const other = await create('ntfy');
+    const targets = toDeliveryTargets(
+      await notificationChannelsService.getEnabledChannelsByIds([channel.id, other.id], ctx.organization.id)
+    ).messaging;
+    const event = (action: 'trigger' | 'resolve', dedupKey: string) => ({
+      organizationId: ctx.organization.id,
+      eventType: 'monitor.status_changed' as const,
+      eventKey: `${dedupKey}:${action}`,
+      message: { title: action, body: '', action, dedupKey },
+    });
+    respond = () => new Response('{}', { status: 500 });
+    await notifyMessagingTargets(targets, event('trigger', 'monitor:1'));
+    await notifyMessagingTargets(targets, event('trigger', 'monitor:2'));
+    const pending = await deliveries();
+    for (const row of pending) await processWebhookDelivery({ data: { deliveryId: row.id } } as never);
+
+    await notifyMessagingTargets([targets.find((t) => t.kind === 'telegram')!], event('resolve', 'monitor:1'));
+
+    const state = (await deliveries()).map((d) => {
+      const meta = d.metadata as any;
+      return `${meta.render.kind} ${meta.render.message.dedupKey} ${meta.render.message.action} ${d.status}`;
+    });
+    expect(state.sort()).toEqual([
+      'ntfy monitor:1 trigger failed',
+      'ntfy monitor:2 trigger failed',
+      'telegram monitor:1 resolve pending',
+      'telegram monitor:1 trigger dead',
+      'telegram monitor:2 trigger failed',
+    ]);
+  });
+
   it('counts in notifications.max_channels', async () => {
     for (const type of TYPES) await create(type);
     expect(await notificationChannelsService.countChannels(ctx.organization.id)).toBe(4);

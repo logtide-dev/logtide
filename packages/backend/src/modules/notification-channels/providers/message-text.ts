@@ -25,10 +25,17 @@ export function severityLabel(severity: Severity | undefined): string {
   return severity ? severity[0].toUpperCase() + severity.slice(1) : '';
 }
 
-/** Body and severity line. */
+/** "2026-12-21 09:05:07 UTC", or nothing for a missing or unreadable time. */
+function timeLine(occurredAt: string | undefined): string {
+  const time = new Date(occurredAt ?? '');
+  return Number.isNaN(time.getTime()) ? '' : `Time: ${time.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+/** Body, severity (not on a recovery: it is the severity of what ended) and time. */
 export function messageText(message: ChannelMessage): string {
-  const severity = message.severity ? `Severity: ${severityLabel(message.severity)}` : '';
-  return [message.body, severity].filter(Boolean).join('\n');
+  const severity =
+    message.severity && message.action === 'trigger' ? `Severity: ${severityLabel(message.severity)}` : '';
+  return [message.body, severity, timeLine(message.occurredAt)].filter(Boolean).join('\n');
 }
 
 /** `text` followed by the whole link, within `max`. */

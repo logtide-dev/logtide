@@ -287,6 +287,7 @@ export async function notifyProjectHealth(
       link: data.link,
       action: kind === 'opened' ? 'trigger' : 'resolve',
       dedupKey: `project-health:${issue.id}`,
+      occurredAt: (kind === 'opened' ? issue.openedAt : issue.resolvedAt)?.toISOString(),
     },
   });
 

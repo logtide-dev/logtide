@@ -30,6 +30,17 @@ describe('ntfyProvider', () => {
     expect(body.click).toBe(link);
   });
 
+  it.each([
+    ['quotes', '"'.repeat(5000)],
+    ['control characters', '\u0001'.repeat(5000)],
+    ['backslashes and newlines', '\\\n'.repeat(5000)],
+  ])('keeps the JSON request under twice the message limit with %s', (_label, text) => {
+    const body = ntfyProvider.buildRequest(config, { ...message, title: text, body: text }).body as Record<string, string>;
+    expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThanOrEqual(8192);
+    expect(body.message.length).toBeGreaterThan(500);
+    expect(body.click).toBe(link);
+  });
+
   it('refuses addresses that would carry secrets in clear, and bad topics', () => {
     expect(ntfyProvider.isValid(config)).toBe(true);
     expect(ntfyProvider.isValid({ serverUrl: 'http://10.0.0.2:8080', topic: 'a' })).toBe(true);

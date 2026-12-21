@@ -297,27 +297,64 @@ export class NotificationChannelsService {
   }
 
   /**
-   * Update a channel
+   * Update a channel. The row is locked from the read to the write: the config
+   * is built from the stored one (kept secrets, late encryption), so a change
+   * saved in between would otherwise be undone.
    */
   async updateChannel(
     id: string,
     organizationId: string,
     input: UpdateNotificationChannelInput
   ): Promise<NotificationChannel> {
-    // If config is being updated, keep stored secrets the caller did not
-    // retype, then validate the merged result.
-    let mergedConfig: ChannelConfig | undefined;
-    const existing = await this.getChannel(id, organizationId);
-    if (!existing) {
-      throw new Error('Channel not found');
-    }
-    const context = { organizationId, rowId: id };
-    if (input.config) {
-      mergedConfig = this.mergeConfig(existing, input.config);
+    return db.transaction().execute(async (trx) => {
+      const row = await trx
+        .selectFrom('notification_channels')
+        .selectAll()
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!row) {
+        throw new Error('Channel not found');
+      }
 
-      let plain: ChannelConfig = mergedConfig;
+      const updateData: Record<string, unknown> = {
+        updated_at: new Date(),
+      };
+
+      const config = this.updatedConfig(this.mapChannel(row), input.config);
+      // Written only when it changes: a rename must not rewrite the secrets.
+      if (config !== undefined) updateData.config = config;
+      if (input.name !== undefined) updateData.name = input.name;
+      if (input.description !== undefined) updateData.description = input.description;
+      if (input.enabled !== undefined) updateData.enabled = input.enabled;
+
+      const channel = await trx
+        .updateTable('notification_channels')
+        .set(updateData)
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+
+      return this.mapChannel(channel);
+    });
+  }
+
+  /** The config an update has to store, or undefined to leave the stored one. */
+  private updatedConfig(
+    existing: NotificationChannel,
+    incoming: ChannelConfig | undefined
+  ): ChannelConfig | undefined {
+    const context = { organizationId: existing.organizationId, rowId: existing.id };
+    let config: ChannelConfig | undefined;
+    // Keep stored secrets the caller did not retype, then validate the merged result.
+    if (incoming) {
+      config = this.mergeConfig(existing, incoming);
+
+      let plain: ChannelConfig = config;
       if (isMessagingType(existing.type)) {
-        const opened = openConfig(existing.type, mergedConfig, context);
+        const opened = openConfig(existing.type, config, context);
         if (!opened.ok) {
           throw new Error(`Invalid configuration: ${RECONNECT_MESSAGE}`);
         }
@@ -329,29 +366,11 @@ export class NotificationChannelsService {
         throw new Error(`Invalid configuration for ${existing.type} channel`);
       }
     }
+    if (!isMessagingType(existing.type)) return config;
+
     // Secrets saved without a key are encrypted by the first save that has one.
-    if (isMessagingType(existing.type)) {
-      mergedConfig = sealConfig(existing.type, mergedConfig ?? existing.config, context);
-    }
-
-    const updateData: Record<string, unknown> = {
-      updated_at: new Date(),
-    };
-
-    if (input.name !== undefined) updateData.name = input.name;
-    if (mergedConfig !== undefined) updateData.config = mergedConfig;
-    if (input.description !== undefined) updateData.description = input.description;
-    if (input.enabled !== undefined) updateData.enabled = input.enabled;
-
-    const channel = await db
-      .updateTable('notification_channels')
-      .set(updateData)
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
-
-    return this.mapChannel(channel);
+    const sealed = sealConfig(existing.type, config ?? existing.config, context);
+    return config || JSON.stringify(sealed) !== JSON.stringify(existing.config) ? sealed : undefined;
   }
 
   /**

@@ -34,6 +34,13 @@ describe('jsmProvider', () => {
     expect(body.description.endsWith(link)).toBe(true);
   });
 
+  it('puts the whole title on top of the description when the message cuts it', () => {
+    const title = `Alert triggered: ${'very long name '.repeat(20)}END-OF-TITLE`;
+    const body = jsmProvider.buildRequest(config, { ...message, title }).body as Record<string, string>;
+    expect(body.message).toHaveLength(130);
+    expect(body.description).toBe(`${title}\n\nAPI is not responding\nSeverity: High\n\n${link}`);
+  });
+
   it('validates the key and explains refusals', () => {
     expect(jsmProvider.isValid(config)).toBe(true);
     expect(jsmProvider.isValid({ apiKey: 'a b' })).toBe(false);

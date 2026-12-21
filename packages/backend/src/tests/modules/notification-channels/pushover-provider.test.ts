@@ -29,6 +29,11 @@ describe('pushoverProvider', () => {
     expect(priority('critical', 'trigger')).toBe(1);
   });
 
+  it('has no severity line on a recovery', () => {
+    const body = pushoverProvider.buildRequest(config, { ...message, action: 'resolve' }).body as { message: string };
+    expect(body.message).toBe('API is not responding');
+  });
+
   it('keeps the limits of title and message and the link whole', () => {
     const body = pushoverProvider.buildRequest(config, { ...message, title: 't'.repeat(900), body: 'b'.repeat(9000) }).body as Record<string, string>;
     expect(body.title).toHaveLength(250);

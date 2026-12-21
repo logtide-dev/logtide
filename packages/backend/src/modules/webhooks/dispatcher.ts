@@ -14,6 +14,7 @@ import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
 import type {
   DeliverOnceParams,
   DeliverOnceResult,
@@ -80,7 +81,7 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
   }
 
   if (params.wire) {
-    const result = await sendWire(params.wire, headers, started);
+    const result = await sendWire(params.wire, headers, params.body, started);
     fireAfterDispatch(result);
     return result;
   }
@@ -165,6 +166,7 @@ function scrub(text: string, secrets: string[]): string {
 async function sendWire(
   wire: NonNullable<DeliverOnceParams['wire']>,
   hookHeaders: Record<string, string>,
+  hookBody: unknown,
   started: number
 ): Promise<DeliverOnceResult> {
   const elapsed = () => Date.now() - started;
@@ -174,13 +176,22 @@ async function sendWire(
     error,
     retryable,
   });
+
+  let request;
+  try {
+    request = wire.build(hookBody);
+  } catch {
+    // The error could quote the config, so it is not passed on.
+    return fail('Invalid destination configuration', false);
+  }
+
   try {
     const response = await safeFetch(
-      wire.url,
+      request.url,
       {
-        method: wire.method,
-        headers: { ...hookHeaders, ...wire.headers },
-        body: JSON.stringify(wire.body),
+        method: request.method,
+        headers: { ...hookHeaders, ...request.headers },
+        body: JSON.stringify(request.body),
         signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
       },
       { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, maxRedirects: 0 }
@@ -199,7 +210,7 @@ async function sendWire(
       retryDelayMs: wire.retryDelayMs?.(response.status, body),
     };
   } catch (e) {
-    const host = new URL(wire.url).host;
+    const host = new URL(request.url).host;
     if (e instanceof SsrfBlockedError) {
       if (e.message === 'Too many redirects') {
         return fail(`${host} answered with a redirect; check the server address`, false);
@@ -212,8 +223,9 @@ async function sendWire(
   }
 }
 
-export const WEBHOOK_DELIVERY_QUEUE = 'webhook-delivery';
+export { WEBHOOK_DELIVERY_QUEUE };
 const webhookQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE);
+const renderedQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE);
 
 /** Delivery log address of a rendered message when the caller gives none. */
 const RENDERED_DESTINATIONS: Record<MessagingKind, string> = {
@@ -301,7 +313,7 @@ export const webhookDispatcher = {
         ...(params.metadata ?? {}),
       },
     });
-    await webhookQueue.add('deliver', { deliveryId: delivery.id }, {
+    await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
       jobKey: `webhook-${delivery.id}`,
       maxAttempts: 1,
       removeOnComplete: true,
@@ -317,7 +329,9 @@ export const webhookDispatcher = {
    * delivery can be replayed again later.
    */
   async enqueueExisting(deliveryId: string): Promise<void> {
-    await webhookQueue.add('deliver', { deliveryId }, {
+    const delivery = await webhookDeliveryService.getDelivery(deliveryId);
+    const rendered = !!(delivery?.metadata as { render?: unknown } | null | undefined)?.render;
+    await (rendered ? renderedQueue : webhookQueue).add('deliver', { deliveryId }, {
       jobKey: `webhook-replay-${deliveryId}`,
       maxAttempts: 1,
       removeOnComplete: true,
