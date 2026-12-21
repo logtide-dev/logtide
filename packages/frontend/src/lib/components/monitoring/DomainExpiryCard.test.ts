@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/svelte';
 import DomainExpiryCard from './DomainExpiryCard.svelte';
 
 const read = { source: 'rdap' as const, readAt: '2026-12-21T10:00:00Z', expiresAt: '2027-01-10T23:59:59Z', daysRemaining: 20 };
@@ -24,5 +24,14 @@ describe('DomainExpiryCard', () => {
       props: { detail: { lookup: 'not_published', expiresAt: undefined, source: null } },
     });
     expect(screen.getByRole('status').textContent).toContain('Edit the monitor to enter the date');
+  });
+
+  it('asks for the date with a button for whoever can edit', async () => {
+    const onEnterDate = vi.fn();
+    render(DomainExpiryCard, {
+      props: { detail: { lookup: 'not_published', source: null }, onEnterDate },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Enter the date' }));
+    expect(onEnterDate).toHaveBeenCalled();
   });
 });

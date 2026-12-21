@@ -4,6 +4,7 @@ import {
   buildPayload,
   defaultValues,
   formatInterval,
+  hasProbeFields,
   HIDDEN_HEADER_VALUE,
   intervalOptions,
   valuesFromMonitor,
@@ -255,6 +256,12 @@ describe('domain monitors', () => {
     expect(validateMonitorForm(filled(), false, null, null, true).manualExpiresAt).toBeTruthy();
     const dated = { ...filled(), manualExpiresAt: '2027-05-01' };
     expect(validateMonitorForm(dated, false, null, null, true)).toEqual({});
+  });
+
+  it('has no timeout to set or send', () => {
+    expect(hasProbeFields('domain')).toBe(false);
+    expect(validateMonitorForm({ ...filled(), timeoutSeconds: '' }, false)).toEqual({});
+    expect(buildPayload(filled(), { organizationId: 'o', projectId: 'p' }).timeoutSeconds).toBeUndefined();
   });
 
   it('sends the thresholds, and the date only when typed', () => {

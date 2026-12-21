@@ -197,7 +197,7 @@ export function isHostnameNotIp(name: string): boolean {
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
 
 export function hasProbeFields(type: MonitorType): boolean {
-  return type !== 'heartbeat' && type !== 'log_heartbeat';
+  return type !== 'heartbeat' && type !== 'log_heartbeat' && type !== 'domain';
 }
 
 /** Returns an error message per invalid field, keyed by field name. Empty means valid. */

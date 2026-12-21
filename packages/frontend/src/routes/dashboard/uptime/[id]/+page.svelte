@@ -248,7 +248,7 @@
       </div>
 
       {#if isDomain}
-        <DomainExpiryCard {detail} />
+        <DomainExpiryCard {detail} onEnterDate={canManage ? () => (editOpen = true) : undefined} />
       {:else if monitor.type === 'ssl' && detail}
         <div class="rounded-lg border bg-card p-4 text-sm" data-testid="ssl-detail">
           <p class="font-medium">
@@ -347,7 +347,7 @@
               <dt class="text-muted-foreground">Interval</dt>
               <dd class="font-medium">{monitor.intervalSeconds.toLocaleString('en-US')} s</dd>
             </div>
-            {#if monitor.type !== 'heartbeat' && monitor.type !== 'log_heartbeat'}
+            {#if monitor.type !== 'heartbeat' && monitor.type !== 'log_heartbeat' && !isDomain}
               <div class="flex justify-between gap-2">
                 <dt class="text-muted-foreground">Timeout</dt>
                 <dd class="font-medium">{monitor.timeoutSeconds.toLocaleString('en-US')} s</dd>

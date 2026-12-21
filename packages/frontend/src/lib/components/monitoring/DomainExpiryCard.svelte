@@ -1,9 +1,16 @@
 <script lang="ts">
+  import Button from '$lib/components/ui/button/button.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { MonitorDetail } from '$lib/api/monitoring';
   import { daysLeftLabel } from './monitor-meta';
 
-  let { detail }: { detail: MonitorDetail | null } = $props();
+  interface Props {
+    detail: MonitorDetail | null;
+    /** Set for whoever can edit the monitor. */
+    onEnterDate?: () => void;
+  }
+
+  let { detail, onEnterDate }: Props = $props();
 
   const SOURCES = { rdap: 'Registry (RDAP)', whois: 'Registry (WHOIS)', manual: 'Entered by hand' } as const;
 
@@ -45,7 +52,14 @@
         {/if}
       </dl>
     {/if}
-    {#if problem && detail.source !== 'manual'}
+    {#if problem === 'not_published' && detail.source !== 'manual'}
+      <div class="mt-3 rounded-md border border-warning/30 bg-warning/15 px-3 py-2 text-xs text-warning-text" role="status">
+        <p>{PROBLEMS.not_published} Edit the monitor to enter the date, or no notice will be sent.</p>
+        {#if onEnterDate}
+          <Button variant="outline" size="sm" class="mt-2" onclick={onEnterDate}>Enter the date</Button>
+        {/if}
+      </div>
+    {:else if problem && detail.source !== 'manual'}
       <p class="mt-2 text-xs text-muted-foreground" role="status">
         {PROBLEMS[problem]}
         {#if day && problem === 'unavailable'}
