@@ -19,6 +19,7 @@ import { processLogPipeline, type LogPipelineJobData } from './queue/jobs/log-pi
 import { processDigestGeneration } from './queue/jobs/digest-generation.js';
 import type { DigestJobPayload } from './modules/digests/scheduler.js';
 import { processWebhookDelivery } from './queue/jobs/webhook-delivery.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhooks/queues.js';
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
 import { processReceiverEvent, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
@@ -115,7 +116,10 @@ const digestDispatchWorker = createWorker<Record<string, never>>('digest-dispatc
 await digestScheduler.registerDispatchCron();
 
 // Create worker for outbound webhook delivery (#218)
-const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>('webhook-delivery', async (job) => {
+const webhookDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE, async (job) => {
+  await processWebhookDelivery(job);
+});
+const renderedDeliveryWorker = createWorker<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE, async (job) => {
   await processWebhookDelivery(job);
 });
 
@@ -385,6 +389,17 @@ digestDispatchWorker.on('failed', (job, err) => {
 });
 
 webhookDeliveryWorker.on('failed', (job, err) => {
+  console.error(`Webhook delivery job ${job?.id} failed:`, err);
+  if (isInternalLoggingEnabled()) {
+    hub.captureLog('error', `Webhook delivery job failed: ${err.message}`, {
+      error: { name: err.name, message: err.message, stack: err.stack },
+      jobId: job?.id,
+      deliveryId: job?.data?.deliveryId,
+    });
+  }
+});
+
+renderedDeliveryWorker.on('failed', (job, err) => {
   console.error(`Webhook delivery job ${job?.id} failed:`, err);
   if (isInternalLoggingEnabled()) {
     hub.captureLog('error', `Webhook delivery job failed: ${err.message}`, {
@@ -1140,6 +1155,7 @@ async function gracefulShutdown(signal: string) {
     await digestWorker.close();
     await digestDispatchWorker.close();
     await webhookDeliveryWorker.close();
+    await renderedDeliveryWorker.close();
     await receiverEventsWorker.close();
     console.log('[Worker] Workers closed');
 

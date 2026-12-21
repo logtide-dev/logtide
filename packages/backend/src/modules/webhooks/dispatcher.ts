@@ -14,6 +14,7 @@ import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './queues.js';
 import type {
   DeliverOnceParams,
   DeliverOnceResult,
@@ -222,8 +223,9 @@ async function sendWire(
   }
 }
 
-export const WEBHOOK_DELIVERY_QUEUE = 'webhook-delivery';
+export { WEBHOOK_DELIVERY_QUEUE };
 const webhookQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE);
+const renderedQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE);
 
 /** Delivery log address of a rendered message when the caller gives none. */
 const RENDERED_DESTINATIONS: Record<MessagingKind, string> = {
@@ -311,7 +313,7 @@ export const webhookDispatcher = {
         ...(params.metadata ?? {}),
       },
     });
-    await webhookQueue.add('deliver', { deliveryId: delivery.id }, {
+    await (params.render ? renderedQueue : webhookQueue).add('deliver', { deliveryId: delivery.id }, {
       jobKey: `webhook-${delivery.id}`,
       maxAttempts: 1,
       removeOnComplete: true,
@@ -327,7 +329,9 @@ export const webhookDispatcher = {
    * delivery can be replayed again later.
    */
   async enqueueExisting(deliveryId: string): Promise<void> {
-    await webhookQueue.add('deliver', { deliveryId }, {
+    const delivery = await webhookDeliveryService.getDelivery(deliveryId);
+    const rendered = !!(delivery?.metadata as { render?: unknown } | null | undefined)?.render;
+    await (rendered ? renderedQueue : webhookQueue).add('deliver', { deliveryId }, {
       jobKey: `webhook-replay-${deliveryId}`,
       maxAttempts: 1,
       removeOnComplete: true,

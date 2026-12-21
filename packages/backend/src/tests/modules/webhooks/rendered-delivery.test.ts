@@ -211,6 +211,23 @@ describe('rendered deliveries', () => {
     expect(row.status).toBe('delivered');
   });
 
+  it('uses its own queue, which a worker of the previous version does not read', async () => {
+    respond = () => new Response('x', { status: 500 });
+    await enqueue();
+    await run();
+    await webhookDispatcher.enqueueExisting('delivery-1');
+    expect(queueAdd.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+      'webhook-delivery-rendered',
+      'webhook-delivery-rendered',
+      'webhook-delivery-rendered',
+    ]);
+  });
+
+  it('keeps finished requests on the old queue', async () => {
+    await webhookDispatcher.enqueue({ organizationId: ORG, eventType: 'x', url: 'https://example.test/h', payload: {} });
+    expect((queueAdd.mock.calls as unknown[][])[0][0]).toBe('webhook-delivery');
+  });
+
   it('gives the hooks nothing secret', async () => {
     const seen: unknown[] = [];
     vi.spyOn(hooks, 'hasHandlers').mockReturnValue(true);

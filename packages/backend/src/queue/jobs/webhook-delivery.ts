@@ -7,7 +7,8 @@
 import type { IJob } from '../abstractions/types.js';
 import { config } from '../../config/index.js';
 import { createQueue } from '../connection.js';
-import { deliverOnce, WEBHOOK_DELIVERY_QUEUE } from '../../modules/webhooks/dispatcher.js';
+import { deliverOnce } from '../../modules/webhooks/dispatcher.js';
+import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from '../../modules/webhooks/queues.js';
 import { webhookDeliveryService } from '../../modules/webhooks/service.js';
 import { OrgConcurrencyLimiter } from '../../modules/webhooks/concurrency.js';
 import type {
@@ -26,6 +27,7 @@ const limiter = new OrgConcurrencyLimiter({
 });
 
 const queue = createQueue<WebhookDeliveryJobData>(WEBHOOK_DELIVERY_QUEUE);
+const renderedQueue = createQueue<WebhookDeliveryJobData>(WEBHOOK_RENDERED_QUEUE);
 
 export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>): Promise<void> {
   const delivery = await webhookDeliveryService.getDelivery(job.data.deliveryId);
@@ -99,7 +101,7 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
   const nextAttemptAt = new Date(Date.now() + delay);
   await webhookDeliveryService.markRetrying(delivery.id, attemptNumber, nextAttemptAt, result.error ?? 'delivery failed');
   // Per-attempt jobKey dedupes a retry if two workers race the same job.
-  await queue.add('deliver', { deliveryId: delivery.id }, {
+  await (render ? renderedQueue : queue).add('deliver', { deliveryId: delivery.id }, {
     delay,
     maxAttempts: 1,
     jobKey: `webhook-retry-${delivery.id}-${attemptNumber}`,
