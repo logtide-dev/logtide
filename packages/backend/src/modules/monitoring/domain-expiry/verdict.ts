@@ -25,12 +25,15 @@ export function parseRegistryDate(raw: string): Date | null {
 
   const iso = /^(\d{4})([-./])(\d{2})\2(\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)? ?(Z|UTC|[+-]\d{2}:?\d{2})?)?(?=$|[\s(])/i.exec(text);
   const named = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})(?=$|\s)/.exec(text);
+  const yearFirst = /^(\d{4})-([A-Za-z]{3})-(\d{2})\.?(?=$|\s)/.exec(text);
   if (iso) {
     [year, month, day] = [Number(iso[1]), Number(iso[3]), Number(iso[4])];
     if (iso[5]) time = iso[5].length === 5 ? `${iso[5]}:00` : iso[5];
     if (iso[6] && !/^(z|utc)$/i.test(iso[6])) zone = `${iso[6].slice(0, 3)}:${iso[6].slice(-2)}`;
   } else if (named) {
     [year, month, day] = [Number(named[3]), MONTHS.indexOf(named[2].toLowerCase()) + 1, Number(named[1])];
+  } else if (yearFirst) {
+    [year, month, day] = [Number(yearFirst[1]), MONTHS.indexOf(yearFirst[2].toLowerCase()) + 1, Number(yearFirst[3])];
   } else {
     return null;
   }

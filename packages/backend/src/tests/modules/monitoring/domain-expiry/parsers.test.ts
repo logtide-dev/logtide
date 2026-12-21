@@ -24,6 +24,34 @@ describe('parseWhois on recorded answers', () => {
     expect(iso(verdict)).toBe(expected);
   });
 
+  it.each([
+    ['jp', 'google.jp', '2027-05-31T23:59:59.000Z'],
+    ['cojp', 'google.co.jp', '2027-03-31T23:59:59.000Z'],
+    ['tr', 'google.com.tr', '2027-08-22T23:59:59.000Z'],
+  ])('.%s prints its own format', (file, domain, expected) => {
+    expect(iso(parseWhois(fixture(`whois-${file}.txt`), domain))).toBe(expected);
+  });
+
+  it.each(['nl', 'be'])('.%s answers without an expiry', (tld) => {
+    expect(parseWhois(fixture(`whois-${tld}.txt`), `google.${tld}`)).toEqual({ kind: 'not_published' });
+  });
+
+  it('.au answers without an expiry', () => {
+    expect(parseWhois(fixture('whois-au.txt'), 'google.com.au')).toEqual({ kind: 'not_published' });
+  });
+
+  it.each([
+    ['newlines', '\n'.repeat(65_000)],
+    ['spaces', ' '.repeat(65_000)],
+    ['blank indented lines', ' \n'.repeat(32_000)],
+    ['a label then newlines', `Domain: google.com\nstatus:${'\n'.repeat(65_000)}x`],
+  ])('reads 64 KB of %s quickly', (_name, text) => {
+    const started = performance.now();
+    parseWhois(text, 'google.com');
+    parseIanaWhois(text);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it.each(['de', 'eu', 'at'])('.%s answers without an expiry', (tld) => {
     expect(parseWhois(fixture(`whois-${tld}.txt`), `google.${tld}`)).toEqual({ kind: 'not_published' });
   });

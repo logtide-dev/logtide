@@ -31,7 +31,7 @@ describe('normalizeDomain', () => {
 
 describe('requiresManualDate', () => {
   it('is true for the registries that publish no expiry', () => {
-    for (const d of ['google.de', 'google.eu', 'google.at', 'google.ch', 'google.es']) {
+    for (const d of ['google.de', 'google.eu', 'google.at', 'google.ch', 'google.es', 'google.nl', 'google.be', 'google.com.au']) {
       expect(requiresManualDate(d)).toBe(true);
     }
     expect(requiresManualDate('google.it')).toBe(false);

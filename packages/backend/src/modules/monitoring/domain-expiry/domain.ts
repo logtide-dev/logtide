@@ -2,7 +2,7 @@ import { domainToASCII, domainToUnicode } from 'node:url';
 import { parse } from 'tldts';
 
 /** Registries that publish no expiry (or refuse to answer): the date is typed by hand. */
-const NO_EXPIRY_TLDS = new Set(['at', 'ch', 'de', 'es', 'eu']);
+const NO_EXPIRY_TLDS = new Set(['at', 'au', 'be', 'ch', 'de', 'es', 'eu', 'nl']);
 
 const LABEL = /^(?!-)[a-z0-9_-]{1,63}(?<!-)$/;
 /** The registrable part goes to registries, so it is plain letters, digits and hyphens. */
