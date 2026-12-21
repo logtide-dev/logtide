@@ -1,5 +1,6 @@
 <script lang="ts">
-  import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
+  import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+  import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import KeyLegend from '$lib/components/app/KeyLegend.svelte';
   import { SelectField } from '$lib/components/ui/select';
   import { onMount, onDestroy, untrack, tick } from 'svelte';
@@ -98,11 +99,10 @@
     'traces:open',
     'traces:facets',
     'traces:errors',
-    'traces:refresh',
     'traces:select',
   ];
   // The embedded trace view of the peek sheet sits over this page; these keys stay off while it is open.
-  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh', 'traces:select'];
+  const PEEK_COLLISION_IDS = ['traces:focus', 'traces:facets', 'traces:errors', 'traces:select'];
   // Live tail: the highlight of a new row plays for 300 ms; the id is dropped a little after, and at most this many are kept.
   const FRESH_MS = 400;
   const FRESH_CAP = 100;
@@ -1107,33 +1107,39 @@
     list.patch({ attr: attr || undefined, peek: undefined });
   }
 
-  function refreshAll() {
+  function refreshAll(): Promise<unknown> {
     refreshTick += 1;
+    const pending: Promise<unknown>[] = [];
     // What this view does not show is forgotten: it loads again when its view opens.
     for (const key of Object.keys(requested) as (keyof typeof requested)[]) requested[key] = null;
     if (isTracesTab || isOperationsTab) {
       requested.stats = statsSignature;
-      loadStats();
+      pending.push(loadStats());
     }
     if (isOperationsTab) {
       requested.operations = operationsSignature;
-      loadOperations();
+      pending.push(loadOperations());
     }
     if (isTracesTab) {
       requested.list = listSignature;
       requested.facets = facetsSignature;
       requested.volume = volumeSignature;
       requested.histogram = histogramSignature;
-      loadTraces();
-      loadFacets();
-      loadVolume();
-      loadHistogram();
+      pending.push(loadTraces(), loadFacets(), loadVolume(), loadHistogram());
     }
     if (filters.tab === 'map') {
       requested.map = mapSignature;
-      loadMap();
+      pending.push(loadMap());
     }
+    return Promise.all(pending);
   }
+
+  // One control for every view; the view on screen reloads. Off while the live tail streams.
+  const autoRefresh = createAutoRefresh({
+    key: 'traces',
+    onRefresh: () => refreshAll(),
+    disabled: () => liveTail,
+  });
 
   let moreOpen = $state(false);
 
@@ -1436,17 +1442,6 @@
         if (isTracesTab && id && !$isMobile) toggleSelect(id);
       },
     },
-    {
-      id: 'traces:refresh',
-      combo: 'r',
-      label: 'Refresh results',
-      scope: SHORTCUT_SCOPE,
-      category: 'actions',
-      action: () => {
-        if (isAnalyzeTab) refreshTick += 1;
-        else refreshAll();
-      },
-    },
   ];
 
   // Registering is idempotent (same id replaces), so one effect covers mount and every peek change.
@@ -1638,11 +1633,7 @@
 {#snippet resultsHead(count: string | null)}
   <div class="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1 text-sm" data-testid="traces-stats">
     {#if count}<span class="font-medium tabular-nums">{count}</span>{/if}
-    {#if !liveTail}
-      <Button variant="ghost" size="sm" class="h-7 px-1.5" data-key="R" aria-label="Refresh results" title="Refresh results (R)" onclick={refreshAll}>
-        <RefreshIcon class="size-3.5" busy={isTracesTab ? isLoading || facetsLoading : operationsLoading} />
-      </Button>
-    {:else}
+    {#if liveTail}
       {#if liveStatus === 'retrying'}
         <span class="text-muted-foreground" role="status" data-testid="live-tail-retrying">Disconnected, retrying</span>
       {:else}
@@ -1669,6 +1660,18 @@
   <PageHeader title={viewTitle} description={VIEW_DESCRIPTIONS[filters.tab]}>
     {#snippet actions()}
       <ScopeBar mode="multi" {projects} timeDisabled={liveTail} hideZoneOnMobile />
+      <RefreshControl
+        refresh={autoRefresh}
+        busy={isTracesTab
+          ? isLoading || facetsLoading
+          : isOperationsTab
+            ? operationsLoading
+            : isAnalyzeTab
+              ? analyzeData.heatmap.loading || analyzeData.list.loading
+              : false}
+        disabled={liveTail}
+        disabledReason="Refresh is paused while the live tail runs"
+      />
     {/snippet}
   </PageHeader>
 
@@ -1887,7 +1890,6 @@
         data={analyzeData}
         paused={rangeNavigating}
         refreshKey={refreshTick}
-        onRefresh={() => (refreshTick += 1)}
         onUsePreset={(preset) => applyRange({ kind: 'preset', preset }, {})}
         onApplyRange={(from, to, patch) =>
           applyRange({ kind: 'custom', from: from.toISOString(), to: to.toISOString() }, patch)}

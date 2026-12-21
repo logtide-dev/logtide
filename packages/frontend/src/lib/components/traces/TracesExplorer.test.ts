@@ -127,7 +127,6 @@ const ALL_IDS = [
   'traces:open',
   'traces:facets',
   'traces:errors',
-  'traces:refresh',
   'traces:select',
 ];
 
@@ -380,7 +379,7 @@ describe('TracesExplorer requests', () => {
     setPageUrl(`?project=p1&range=24h&tab=${tab}`);
     render(TracesExplorer);
     await waitFor(() => expect(wanted()).toHaveBeenCalledTimes(1));
-    action('traces:refresh');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(wanted()).toHaveBeenCalledTimes(2));
     await settle();
     for (const call of unwanted()) expect(call).not.toHaveBeenCalled();
@@ -896,6 +895,16 @@ describe('TracesExplorer live tail', () => {
     expect(document.querySelector('[data-trace-row]')!.getAttribute('data-trace-id')).toBe('live1');
   });
 
+  it('turns the refresh control off while live', async () => {
+    api.createTracesEventSource.mockResolvedValue(fakeSource());
+    render(TracesExplorer);
+    await loaded();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    await fireEvent.click(screen.getByRole('switch', { name: /Live tail/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Auto-refresh options' })).toBeDisabled();
+  });
+
   it.each([
     ['an operation', '&operation=slow'],
     ['an attribute filter', '&attr=a%3Ab'],
@@ -997,7 +1006,7 @@ describe('TracesExplorer shortcuts', () => {
     await loaded();
     await fireEvent.click(row('t1')!.querySelector('a[data-trace-link]')!);
     await screen.findByTestId('trace-peek-sheet');
-    for (const id of ['traces:focus', 'traces:facets', 'traces:errors', 'traces:refresh', 'traces:select']) {
+    for (const id of ['traces:focus', 'traces:facets', 'traces:errors', 'traces:select']) {
       expect(registeredIds()).not.toContain(id);
     }
     for (const id of ['traces:next', 'traces:prev', 'traces:peek', 'traces:open']) {
@@ -1008,25 +1017,25 @@ describe('TracesExplorer shortcuts', () => {
     for (const id of ALL_IDS) expect(registeredIds()).toContain(id);
   });
 
-  it('r refreshes every area', async () => {
+  it('the Refresh button reloads every area', async () => {
     render(TracesExplorer);
     await loaded();
     await settle();
     clearCalls();
-    action('traces:refresh');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(api.getTraces).toHaveBeenCalledTimes(1));
     expect(api.getTraceFacets).toHaveBeenCalledTimes(1);
     expect(api.getTraceVolume).toHaveBeenCalledTimes(1);
     expect(api.getStats).toHaveBeenCalledTimes(1);
   });
 
-  it('r refreshes the Operations and Map tabs too', async () => {
+  it('the Refresh button reloads the Operations tab too', async () => {
     setPageUrl('/operations?project=p1&range=24h');
     render(TracesExplorer);
     await waitFor(() => expect(api.getOperations).toHaveBeenCalled());
     await settle();
     clearCalls();
-    action('traces:refresh');
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(api.getOperations).toHaveBeenCalledTimes(1));
   });
 });
@@ -1663,7 +1672,6 @@ describe('TracesExplorer analyze tab', () => {
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalled());
     await settle();
     clearCalls();
-    // (Refresh is the exception: it works on Analyze too.)
     for (const id of ['traces:next', 'traces:errors', 'traces:facets', 'traces:open', 'traces:peek']) {
       action(id);
     }
@@ -1900,7 +1908,7 @@ describe('TracesExplorer analyze: final fix wave', () => {
     });
   });
 
-  it('I10: Refresh and r recompute a relative range and reload the analysis', async () => {
+  it('I10: Refresh recomputes a relative range and reload the analysis', async () => {
     setPageUrl('/analyze?project=p1&range=1h&viz=table');
     render(TracesExplorer);
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(1));
@@ -1909,9 +1917,6 @@ describe('TracesExplorer analyze: final fix wave', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(2));
     expect(Date.parse(api.aggregateSpans.mock.calls[1][0].to)).toBeGreaterThan(Date.parse(first.to));
-    await new Promise((r) => setTimeout(r, 15));
-    action('traces:refresh');
-    await waitFor(() => expect(api.aggregateSpans).toHaveBeenCalledTimes(3));
     expect(traceCalls()).toEqual({ list: 0, stats: 0, ops: 0 });
   });
 
