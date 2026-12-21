@@ -110,6 +110,17 @@ const configSchema = z.object({
   // API
   API_KEY_SECRET: z.string().min(32),
 
+  // Key for the secrets LogTide stores (32 bytes in base64, `openssl rand -base64 32`).
+  // Unset or empty = new channels store their secrets like the older ones do
+  // and integrations cannot be connected. Any other value = boot failure.
+  LOGTIDE_ENCRYPTION_KEY: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z
+      .string()
+      .regex(/^[A-Za-z0-9+/]{43}=?$/, 'LOGTIDE_ENCRYPTION_KEY must be 32 bytes in base64 (openssl rand -base64 32)')
+      .optional()
+  ),
+
   // SMTP
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.string().default('587').transform(Number),
