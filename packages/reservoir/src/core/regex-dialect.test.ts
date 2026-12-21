@@ -83,7 +83,7 @@ describe('MongoDB form', () => {
 
   it.each([
     'user [0-9]+ failed', '^/api/v[0-9]+/', '[0-9]+ms', 'took [0-9]{4,}ms', 'timeout.*retry', 'a.*b.+c$', '^GET .*/health',
-    '(a+)+$', 'a{0,255}a{0,255}b', 'timeout.{0,200}retry', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}', '(?:GET|POST) /', 'a+$', 'status=\\d{3}', 'failed: .*', '\\bERROR\\b',
+    '(a+)+$', 'a{0,255}a{0,255}b', 'timeout.{0,100}retry', '\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}', '(?:GET|POST) /', 'a+$', 'status=\\d{3}', 'failed: .*', '\\bERROR\\b',
     '(foo|bar) baz', 'id=[0-9a-f]+ ok',
   ])('runs %j', (source) => {
     expect(mongoRegexProblem(regex(source))).toBeNull();
@@ -91,7 +91,7 @@ describe('MongoDB form', () => {
 
   it.each([
     'x(a+)+$', 'x(?:ab)+c', '!(?:a|b)*!', 'x[^z]*x[^z]*z', '^a*a*a*a*b', 'a.*b[0-9]+x', '(?:a|a){30}', 'xa{0,255}a{0,255}a{0,9}b',
-    'id=[^ ]+ ok', 'a[ab]*c', '!.{0,100}x.{0,100}y',
+    'id=[^ ]+ ok', 'a[ab]*c', '!.{0,100}x.{0,100}y', 'timeout.{0,200}retry', '(?:a|b){250}[ab]{250}c',
   ])('refuses %j', (source) => {
     expect(mongoRegexProblem(regex(source))).toMatch(/MongoDB/);
     expect(() => toPcre(regex(source))).toThrow(RangeError);

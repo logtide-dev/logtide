@@ -182,14 +182,14 @@ const PATHOLOGICAL = [
   '(a+)+$', 'x(a+)+$', '^(a|a)*b', '(a|aa)+c', 'a*a*a*a*b', 'a+$', '[a-z]*[a-z]*[a-z]*[0-9]', 'a.*a.*a.*b',
   '(?:a{255}){3}c', 'a[ab]{255}c', '[ab]*a[ab]{200}c', '(?:a|b)*a(?:a|b){250}[ab]{250}[ab]{250}c',
   'a.{0,255}c', '!.{0,200}c', '\\b(a|b)+\\b!',
-  'a.{0,9}c', '(?:a|b){250}[ab]{250}c', '(?:[ab]{250}){4}c',
+  'a.{0,9}c', 'a.{0,100}c', '(?:a|b){250}[ab]{250}c', '(?:[ab]{250}){4}c',
 ];
 
 /** Against many long values, a pattern each engine accepts and needs longest for. */
 const SLOW: Record<string, string> = {
   timescale: '(?:a|b)*a(?:a|b){250}[ab]{250}c',
   clickhouse: '[ab]*a.*a.*bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc',
-  mongodb: 'a.{0,255}c',
+  mongodb: 'a.{0,100}c',
 };
 
 function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', seedInto: () => ConformanceContext): void {

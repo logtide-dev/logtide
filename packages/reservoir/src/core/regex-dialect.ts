@@ -229,8 +229,13 @@ export const toJs = (r: LogRegex): string => write(r.ast, 'js', r.ignoreCase);
 // MongoDB: only what a backtracking engine runs in linear time
 // ----------------------------------------------------------------------------
 
+// MongoDB checks maxTimeMS between documents, so these two bound the steps per
+// character of a value: what one value can cost is its length times that.
+
 /** Most ways one start position may be tried. */
-const MAX_WAYS = 300;
+const MAX_WAYS = 101;
+/** Longest stretch one try may walk, open repeats aside (they are linear by the loop rules). */
+const MAX_WIDTH = 300;
 
 const MONGO_REFUSED =
   'This regex could run without a time limit on MongoDB, which cannot stop it inside a long value. ';
@@ -287,6 +292,19 @@ function first(node: RegexNode, ic: boolean): { set: Ranges; empty: boolean } {
       return { set: [], empty: true };
     default:
       return { set: atomSet(node, ic), empty: false };
+  }
+}
+
+function width(node: RegexNode): number {
+  switch (node.type) {
+    case 'seq':
+      return node.nodes.reduce((sum, n) => sum + width(n), 0);
+    case 'alt':
+      return Math.max(...node.options.map(width));
+    case 'repeat':
+      return node.max === null ? 0 : node.max * width(node.node);
+    default:
+      return isAtom(node) ? 1 : 0;
   }
 }
 
@@ -370,7 +388,10 @@ function writeGaps(nodes: RegexNode[], ic: boolean): string | null {
   const last = parts.pop()!;
   const anchored = parts[0][0]?.type === 'start';
   const lastFits =
-    !unbounded({ type: 'seq', nodes: last }) && last.every((n) => n.type !== 'start') && ways(last, ic, []) <= MAX_WAYS;
+    !unbounded({ type: 'seq', nodes: last }) &&
+    last.every((n) => n.type !== 'start') &&
+    ways(last, ic, []) <= MAX_WAYS &&
+    width({ type: 'seq', nodes }) <= MAX_WIDTH;
   if (!lastFits || !parts.every((part, i) => part.every((n) => fixed(n, ic, true) && (n.type !== 'start' || i === 0)))) {
     return null;
   }
@@ -422,7 +443,9 @@ function writeAlternative(node: RegexNode, ic: boolean): string {
     if (gaps !== null) return gaps;
     checkLoops(nodes, ic);
   }
-  if (ways(nodes, ic, []) > MAX_WAYS) refuse('It has too many ways to match; use smaller bounds.');
+  if (ways(nodes, ic, []) > MAX_WAYS || width({ type: 'seq', nodes }) > MAX_WIDTH) {
+    refuse('It has too many ways to match; use smaller bounds, like {0,100}.');
+  }
   return write({ type: 'seq', nodes }, 'pcre', ic);
 }
 
