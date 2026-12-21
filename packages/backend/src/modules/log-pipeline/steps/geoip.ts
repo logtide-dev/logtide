@@ -1,5 +1,6 @@
 import type { GeoIpHitOptions, GeoIpStep, LogForPipeline } from '../types.js';
 import { buildGeoHit, buildGeoLabel, buildGeoPlace, normalizeHitHost } from '../geo-place.js';
+import { isMaskingLabel } from '../../pii-masking/masked-text.js';
 
 // Lazy import to avoid crashing when GeoLite2 DB is not present
 async function tryGeoLookup(ip: string): Promise<Record<string, unknown> | null> {
@@ -25,7 +26,8 @@ export function buildHitField(
   label: string,
   meta: Record<string, unknown>
 ): string | null {
-  const host = normalizeHitHost(meta[hitHostField(hit)]);
+  const value = meta[hitHostField(hit)];
+  const host = isMaskingLabel(value) ? value : normalizeHitHost(value);
   if (!host) return null;
   return buildGeoHit(label, host, hit.roleField ? meta[hit.roleField] : undefined);
 }

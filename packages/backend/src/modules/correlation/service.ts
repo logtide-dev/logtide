@@ -9,6 +9,7 @@ import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { LogInput } from '@logtide/shared';
 import { patternRegistry, type PatternDefinition } from './pattern-registry.js';
+import { MaskedText, containsMaskingLabel } from '../pii-masking/masked-text.js';
 
 export interface IdentifierMatch {
   type: string;
@@ -38,6 +39,21 @@ export interface CorrelationResult {
     from: Date;
     to: Date;
   };
+}
+
+/**
+ * The text of a log for filterMaskedIdentifiers: the message and every value
+ * of the metadata as they are. Not JSON, which would escape some values.
+ */
+export function identifierText(log: { message: string; metadata?: Record<string, unknown> | null }): string {
+  const parts: string[] = [log.message];
+  const add = (value: unknown): void => {
+    if (value === null || value === undefined) return;
+    if (typeof value === 'object') Object.values(value).forEach(add);
+    else parts.push(String(value));
+  };
+  add(log.metadata);
+  return parts.join('\n');
 }
 
 export class CorrelationService {
@@ -161,6 +177,41 @@ export class CorrelationService {
     }
 
     return matches;
+  }
+
+  /**
+   * Identifiers are extracted from the log in clear; this keeps the ones that
+   * can be stored. A value still in sight stays, one replaced by its hash is
+   * stored as the hash token (so logs with the same value stay linked), any
+   * other is dropped. A masking label never becomes an identifier.
+   *
+   * @param raw identifierText of the complete log before masking
+   * @param masked identifierText of the same log after masking
+   * @param hashOf the hash token of a value, null when no rule hashes
+   */
+  async filterMaskedIdentifiers(
+    ids: IdentifierMatch[],
+    raw: string,
+    masked: string,
+    hashOf: (value: string) => Promise<string | null>
+  ): Promise<IdentifierMatch[]> {
+    const text = new MaskedText(raw, masked);
+    const kept: IdentifierMatch[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (containsMaskingLabel(id.value)) continue;
+      let value = id.value;
+      if (!text.shows(value)) {
+        const token = await hashOf(value);
+        if (token === null || !text.includes(token)) continue;
+        value = token;
+      }
+      const key = `${id.type}:${value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      kept.push({ ...id, value });
+    }
+    return kept;
   }
 
   /**

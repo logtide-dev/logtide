@@ -594,6 +594,34 @@ export class PiiMaskingService {
     return { handled: false, value };
   }
 
+  /** Whether any rule applies to the project. Throws when the rules cannot be read. */
+  async hasActiveRules(organizationId: string, projectId: string): Promise<boolean> {
+    const ruleSet = await this.getCompiledRules(organizationId, projectId);
+    return ruleSet.contentRules.length > 0 || ruleSet.fieldRules.length > 0;
+  }
+
+  /**
+   * Masks a set of fields like the metadata of a log and returns a new copy.
+   * Throws when masking fails: the fields must not be stored then.
+   */
+  async maskFields(
+    fields: Record<string, unknown>,
+    organizationId: string,
+    projectId: string
+  ): Promise<Record<string, unknown>> {
+    const ruleSet = await this.getCompiledRules(organizationId, projectId);
+    const copy = structuredClone(fields);
+    this.maskObject(copy, ruleSet, '', false);
+    return copy;
+  }
+
+  /** The token the hash action writes for a value, null when no rule uses that action. */
+  async hashToken(value: string, organizationId: string, projectId: string): Promise<string | null> {
+    const { contentRules, fieldRules, orgSalt } = await this.getCompiledRules(organizationId, projectId);
+    if (![...contentRules, ...fieldRules].some((rule) => rule.action === 'hash')) return null;
+    return this.applyAction(value, 'hash', BODY_REDACTION_LABEL, () => BODY_REDACTION_LABEL, orgSalt);
+  }
+
   /**
    * Test masking on sample data (for the UI test panel).
    */
