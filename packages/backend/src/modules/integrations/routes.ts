@@ -17,7 +17,10 @@ const token = z.string().max(1000);
 const createSchema = z.object({
   organizationId: uuid,
   name,
-  credentials: z.discriminatedUnion('provider', [z.object({ provider: z.literal('github'), token })]),
+  credentials: z.discriminatedUnion('provider', [
+    z.object({ provider: z.literal('github'), token }),
+    z.object({ provider: z.literal('linear'), apiKey: token }),
+  ]),
 });
 
 const updateSchema = z.object({

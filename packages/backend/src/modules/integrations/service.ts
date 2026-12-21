@@ -93,6 +93,8 @@ function toCredentials(input: CredentialsInput): Credentials {
   switch (input.provider) {
     case 'github':
       return { provider: 'github', token: clean(input.token, 'The token') };
+    case 'linear':
+      return { provider: 'linear', apiKey: clean(input.apiKey, 'The API key') };
     default:
       throw new IntegrationError(400, 'This tracker is not supported');
   }
@@ -104,8 +106,13 @@ function storedConfig(c: Credentials): Record<string, unknown> {
   return c.provider === 'jira' ? { site: c.site, email: c.email, auth: c.auth, cloudId: c.cloudId } : {};
 }
 
+/** What the sealed token is bound to: it does not open anywhere else. */
+function tokenContext(organizationId: string, rowId: string) {
+  return { organizationId, rowId, field: 'token' };
+}
+
 function openRow(row: IntegrationRow): Credentials | null {
-  const opened = openSecret(row.secret, { organizationId: row.organization_id, rowId: row.id });
+  const opened = openSecret(row.secret, tokenContext(row.organization_id, row.id));
   if (!opened.ok) return null;
   if (row.provider === 'linear') return { provider: 'linear', apiKey: opened.value };
   if (row.provider === 'github') return { provider: 'github', token: opened.value };
@@ -186,7 +193,7 @@ export class IntegrationsService {
           name: input.name,
           account: result.account,
           config: storedConfig(full),
-          secret: sealSecret(secretOf(full), { organizationId, rowId: id }),
+          secret: sealSecret(secretOf(full), tokenContext(organizationId, id)),
           created_by: userId,
         })
         .returningAll()
@@ -227,7 +234,7 @@ export class IntegrationsService {
       const full = credentials.provider === 'jira' ? { ...credentials, auth: result.auth, cloudId: result.cloudId } : credentials;
       changes.account = result.account;
       changes.config = storedConfig(full);
-      changes.secret = sealSecret(secretOf(full), { organizationId, rowId: id });
+      changes.secret = sealSecret(secretOf(full), tokenContext(organizationId, id));
       changes.status = 'ok';
     }
 
@@ -272,14 +279,19 @@ export class IntegrationsService {
     return { row, tracker: trackerFor(row.provider), credentials };
   }
 
-  /** The tracker refused the token. Admins hear about it once. */
-  async markReconnect(organizationId: string, id: string): Promise<void> {
+  /**
+   * The tracker refused the token. Admins hear about it once. A refusal of a
+   * token that has been replaced since says nothing about the new one.
+   */
+  async markReconnect(connection: Connection): Promise<void> {
+    const { id, organization_id: organizationId, secret } = connection.row;
     const row = await db
       .updateTable('issue_integrations')
       .set({ status: 'reconnect', updated_at: new Date() })
       .where('id', '=', id)
       .where('organization_id', '=', organizationId)
       .where('status', '=', 'ok')
+      .where('secret', '=', secret)
       .returning(['name', 'provider'])
       .executeTakeFirst();
     if (!row) return;
@@ -315,7 +327,7 @@ export class IntegrationsService {
     } catch (error) {
       if (!(error instanceof TrackerError)) throw error;
       if (error.kind === 'unauthorized') {
-        await this.markReconnect(connection.row.organization_id, connection.row.id);
+        await this.markReconnect(connection);
         throw new IntegrationError(409, RECONNECT(connection.row.provider), { reconnect: true });
       }
       throw new IntegrationError(502, error.message);

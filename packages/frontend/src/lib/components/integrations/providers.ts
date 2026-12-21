@@ -25,4 +25,10 @@ export const PROVIDERS: Partial<Record<TrackerProvider, ProviderInfo>> = {
     destination: 'Repository',
     fields: [{ key: 'token', label: 'Personal access token', secret: true, placeholder: 'github_pat_...' }],
   },
+  linear: {
+    label: 'Linear',
+    help: 'Create a personal API key with the Read and Create issues permissions on the teams you want to use.',
+    destination: 'Team',
+    fields: [{ key: 'apiKey', label: 'API key', secret: true, placeholder: 'lin_api_...' }],
+  },
 };

@@ -128,6 +128,17 @@ describe('integrations API', () => {
     expect(stored.secret).toMatch(/^v1:/);
   });
 
+  it('connects Linear without leaking its API key', async () => {
+    const key = 'lin_api_SEGRETOlinear000000000';
+    fakeNetwork(() =>
+      json(200, { data: { viewer: { name: 'Jo' }, organization: { name: 'Acme' }, teams: { nodes: [{ id: 't' }] } } })
+    );
+    const res = await api('POST', '', { name: 'Linear', credentials: { provider: 'linear', apiKey: key } });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json().integration).toMatchObject({ provider: 'linear', account: 'Acme (Jo)', status: 'ok' });
+    expect(res.body + (await api('GET', '')).body + (await databaseDump()) + logged.join()).not.toContain('SEGRETO');
+  });
+
   it('says what a token is missing and stores nothing', async () => {
     __setSafeFetchImpl(async () => json(401, {}));
     const res = await connect();
