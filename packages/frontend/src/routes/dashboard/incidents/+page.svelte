@@ -1,6 +1,6 @@
 <script lang="ts">
-	import RefreshIcon from '$lib/components/app/RefreshIcon.svelte';
-	import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
+	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -151,10 +151,17 @@
 		update({ ...clearedState(inbox) });
 	}
 
-	function reload(silent = false) {
-		if (!orgId || !filters) return;
-		void siemStore.loadIncidents(orgId, withoutOrg(filters), { silent });
+	function reload(silent = false): Promise<void> {
+		if (!orgId || !filters) return Promise.resolve();
+		return siemStore.loadIncidents(orgId, withoutOrg(filters), { silent });
 	}
+
+	// The stream keeps the list live; the control adds a manual reload and an optional interval (off).
+	const autoRefresh = createAutoRefresh({
+		key: 'incidents',
+		onRefresh: () => reload(true),
+		disabled: () => !orgId || !filters,
+	});
 
 	async function bulk(action: BulkAction, assigneeId?: string | null) {
 		if (!orgId || selected.length === 0 || bulkBusy) return;
@@ -224,10 +231,7 @@
 			{#if lookupsReady}
 				<ScopeBar mode="multi" {projects} showTime={false} />
 			{/if}
-			<Button {@attach shortcutKey(PAGE_KEYS.refresh, 'Refresh')} variant="outline" size="sm" class="gap-2 max-md:h-11 max-md:w-full" onclick={() => reload(true)}>
-				<RefreshIcon class="w-4 h-4" busy={$incidentsLoading} />
-				Refresh
-			</Button>
+			<RefreshControl refresh={autoRefresh} busy={$incidentsLoading} note="This page updates live" />
 		{/snippet}
 	</PageHeader>
 

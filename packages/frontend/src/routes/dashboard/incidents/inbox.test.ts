@@ -304,3 +304,20 @@ describe('inbox page', () => {
     expect(screen.getByRole('button', { name: 'Reconnect' })).toBeTruthy();
   });
 });
+
+describe('inbox refresh control', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('the button reloads the list silently and the menu says the page is live', async () => {
+    await renderPage();
+    await screen.findByText('Incident a');
+    h.list.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(h.list).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('refresh-interval')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Auto-refresh options' }), { key: 'Enter' });
+    expect(await screen.findByTestId('refresh-note')).toHaveTextContent('This page updates live');
+    await fireEvent.click(await screen.findByRole('menuitemradio', { name: '30s' }));
+    expect(localStorage.getItem('logtide:auto-refresh:incidents')).toBe('30000');
+  });
+});
