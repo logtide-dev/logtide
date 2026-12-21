@@ -142,9 +142,9 @@ describe('ClickHouseEngine metric operations (unit)', () => {
       expect(row.resource_attributes).toBe(JSON.stringify({ 'service.version': '2.0' }));
     });
 
-    it('should insert exemplars in a second insert when present', async () => {
-      mockInsert.mockResolvedValueOnce(undefined); // metrics insert
+    it('should insert exemplars before the metrics, so that a failure leaves no point behind', async () => {
       mockInsert.mockResolvedValueOnce(undefined); // exemplars insert
+      mockInsert.mockResolvedValueOnce(undefined); // metrics insert
 
       const metric = makeMetric({
         exemplars: [makeExemplar()],
@@ -154,13 +154,13 @@ describe('ClickHouseEngine metric operations (unit)', () => {
 
       expect(mockInsert).toHaveBeenCalledTimes(2);
 
-      // First call: metrics table
-      expect(mockInsert.mock.calls[0][0].table).toBe('metrics');
-      expect(mockInsert.mock.calls[0][0].values[0].has_exemplars).toBe(1);
+      // Second call: metrics table
+      expect(mockInsert.mock.calls[1][0].table).toBe('metrics');
+      expect(mockInsert.mock.calls[1][0].values[0].has_exemplars).toBe(1);
 
-      // Second call: metric_exemplars table
-      expect(mockInsert.mock.calls[1][0].table).toBe('metric_exemplars');
-      const exemplarRow = mockInsert.mock.calls[1][0].values[0];
+      // First call: metric_exemplars table
+      expect(mockInsert.mock.calls[0][0].table).toBe('metric_exemplars');
+      const exemplarRow = mockInsert.mock.calls[0][0].values[0];
       expect(exemplarRow.exemplar_value).toBe(0.95);
       expect(exemplarRow.trace_id).toBe('trace-ex-1');
       expect(exemplarRow.span_id).toBe('span-ex-1');

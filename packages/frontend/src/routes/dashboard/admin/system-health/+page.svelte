@@ -191,6 +191,7 @@
         { key: "spanTimestampSkew", label: "Span timestamp skew", help: "Same as above, for trace spans." },
         { key: "metricTimestampSkew", label: "Metric timestamp skew", help: "Same as above, for metric points." },
         { key: "piiRejected", label: "PII rejected", help: "Entries rejected because they matched a PII rule configured to reject." },
+        { key: "storageFailed", label: "Not stored", help: "Records the storage did not take. Senders were asked to send again, except for records it can never hold." },
         { key: "detectionEnqueueFailed", label: "Detection enqueue failed", help: "Logs stored but not queued for Sigma detection." },
         { key: "exceptionEnqueueFailed", label: "Exception enqueue failed", help: "Logs stored but not queued for error grouping." },
         { key: "identifierFailed", label: "Identifier extraction failed", help: "Logs stored without extracted identifiers." },

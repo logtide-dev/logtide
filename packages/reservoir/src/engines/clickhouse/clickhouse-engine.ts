@@ -2,6 +2,7 @@
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
+import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
 
 const CH_SAFE_RE = /[^a-zA-Z0-9_:-]/g;
 function chSafe(v: string | null | undefined): string {
@@ -335,6 +336,39 @@ export const DEFAULT_TRACE_SUMMARY_FLUSH_MS = 10_000;
  */
 const BEFORE_1970_PARTITION =
   "(match(partition_id, '^[0-9]{8}$') AND toUInt32(partition_id) < 19700101 OR match(partition_id, '^[0-9]{6}$') AND toUInt32(partition_id) < 197001)";
+
+/**
+ * ClickHouse errors about the text of a row, by code: it cannot be parsed or
+ * does not fit the column. Anything else is a failure of the service.
+ */
+const UNREADABLE_ROW = new Set([
+  '6', // CANNOT_PARSE_TEXT
+  '25', // CANNOT_PARSE_ESCAPE_SEQUENCE
+  '26', // CANNOT_PARSE_QUOTED_STRING
+  '27', // CANNOT_PARSE_INPUT_ASSERTION_FAILED
+  '38', // CANNOT_PARSE_DATE
+  '41', // CANNOT_PARSE_DATETIME
+  '69', // ARGUMENT_OUT_OF_BOUND
+  '72', // CANNOT_PARSE_NUMBER
+  '117', // INCORRECT_DATA
+  '321', // VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
+  '349', // CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+  '376', // CANNOT_PARSE_UUID
+  '467', // CANNOT_PARSE_BOOL
+]);
+
+function isUnreadableRow(err: unknown): boolean {
+  return UNREADABLE_ROW.has(String((err as { code?: unknown } | null)?.code));
+}
+
+/**
+ * ClickHouse writes an insert in blocks of about a million rows or 256 MB. In
+ * a batch well under that a parse error comes before the first write; in a
+ * larger one a part could be stored already.
+ */
+function isOneBlock(rows: Record<string, unknown>[]): boolean {
+  return rows.length <= 100_000 && JSON.stringify(rows).length <= 64 * 1024 * 1024;
+}
 
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
@@ -816,15 +850,10 @@ export class ClickHouseEngine extends StorageEngine {
 
     try {
       const values = logs.map((log) => this.toClickHouseRow(log));
-      await this.runInsert({ table: this.tableName, values, format: 'JSONEachRow' }, 'ingest-logs');
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start };
+      const refused = await this.insertRows(this.tableName, values, 'ingest-logs');
+      return storedExcept(logs.length, refused, start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(logs.length, err, start);
     }
   }
 
@@ -842,9 +871,9 @@ export class ClickHouseEngine extends StorageEngine {
     }));
 
     try {
-      await this.runInsert({ table: this.tableName, values: logsWithIds, format: 'JSONEachRow' }, 'ingest-logs-returning');
+      const refused = await this.insertRows(this.tableName, logsWithIds, 'ingest-logs-returning');
 
-      const rows: StoredLogRecord[] = logsWithIds.map((row, i) => ({
+      const all: StoredLogRecord[] = logsWithIds.map((row, i) => ({
         id: row.id,
         time: logs[i].time,
         projectId: logs[i].projectId,
@@ -857,15 +886,11 @@ export class ClickHouseEngine extends StorageEngine {
         hostname: logs[i].hostname,
       }));
 
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start, rows };
+      const left = new Set(refused);
+      const rows = left.size === 0 ? all : all.filter((_, i) => !left.has(i));
+      return { ...storedExcept(logs.length, refused, start), rows };
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        rows: [],
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return { ...notStored(logs.length, err, start), rows: [] };
     }
   }
 
@@ -1492,6 +1517,64 @@ export class ClickHouseEngine extends StorageEngine {
     return client.insert(final);
   }
 
+  /**
+   * Inserts rows and returns the positions of the ones ClickHouse cannot read,
+   * which are left out. Rejects when nothing is known to be stored.
+   *
+   * There is no transaction to undo a part, so the rows are never inserted in
+   * pieces: the ones to leave out are found by parsing only, into the null
+   * table function, and the rest goes in with one insert.
+   */
+  private async insertRows(table: string, rows: Record<string, unknown>[], op: string): Promise<number[]> {
+    if (rows.length === 0) return [];
+    try {
+      await this.runInsert({ table, values: rows, format: 'JSONEachRow' }, op);
+      return [];
+    } catch (err) {
+      if (!isUnreadableRow(err) || !isOneBlock(rows)) throw err;
+      let parses: (start: number, end: number) => Promise<boolean>;
+      try {
+        const into = await this.nullTableLike(table);
+        parses = async (start, end) => {
+          try {
+            await this.runInsert(
+              { table: into, values: rows.slice(start, end), format: 'JSONEachRow', clickhouse_settings: { async_insert: 0 } },
+              'check-rows',
+            );
+            return true;
+          } catch (checkErr) {
+            if (isUnreadableRow(checkErr)) return false;
+            throw checkErr;
+          }
+        };
+        // The rows are fine: whatever the error was about may be stored or not.
+        if (await parses(0, rows.length)) throw err;
+      } catch {
+        throw err;
+      }
+      const refused = await findRefused(rows.length, parses);
+      const out = new Set(refused);
+      const rest = rows.filter((_, i) => !out.has(i));
+      if (rest.length > 0) await this.runInsert({ table, values: rest, format: 'JSONEachRow' }, op);
+      return refused;
+    }
+  }
+
+  /** The null table function with the columns of a table: an insert into it parses the rows and stores nothing. */
+  private async nullTableLike(table: string): Promise<string> {
+    const result = await this.runQuery({
+      query: `SELECT name, type FROM system.columns
+              WHERE database = currentDatabase() AND table = {t:String} AND default_kind NOT IN ('MATERIALIZED', 'ALIAS')
+              ORDER BY position`,
+      query_params: { t: table },
+      format: 'JSONEachRow',
+    });
+    const columns = (await result.json()) as Array<{ name: string; type: string }>;
+    if (columns.length === 0) throw new Error(`No columns found for ${table}`);
+    const structure = columns.map(({ name, type }) => `\`${name}\` ${type}`).join(', ');
+    return `FUNCTION null('${structure.replace(/[\\']/g, '\\$&')}')`;
+  }
+
   private toClickHouseRow(log: LogRecord): Record<string, unknown> {
     const row: Record<string, unknown> = {
       time: log.time.getTime(),
@@ -1548,15 +1631,10 @@ export class ClickHouseEngine extends StorageEngine {
         ingested_at: ingestedAt,
       }));
 
-      await this.runInsert({ table: 'spans', values, format: 'JSONEachRow' }, 'ingest-spans');
-      return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
+      const refused = await this.insertRows('spans', values, 'ingest-spans');
+      return storedExcept(spans.length, refused, start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: spans.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(spans.length, err, start);
     }
   }
 
@@ -2218,8 +2296,10 @@ export class ClickHouseEngine extends StorageEngine {
     try {
       const metricRows: Record<string, unknown>[] = [];
       const exemplarRows: Record<string, unknown>[] = [];
+      /** The metric of each exemplar row. */
+      const exemplarOf: number[] = [];
 
-      for (const metric of metrics) {
+      for (const [index, metric] of metrics.entries()) {
         const metricId = randomUUID();
         const hasExemplars = (metric.exemplars?.length ?? 0) > 0;
 
@@ -2241,6 +2321,7 @@ export class ClickHouseEngine extends StorageEngine {
 
         if (hasExemplars && metric.exemplars) {
           for (const ex of metric.exemplars) {
+            exemplarOf.push(index);
             exemplarRows.push({
               time: metric.time.getTime(),
               metric_id: metricId,
@@ -2256,20 +2337,19 @@ export class ClickHouseEngine extends StorageEngine {
         }
       }
 
-      await this.runInsert({ table: 'metrics', values: metricRows, format: 'JSONEachRow' }, 'ingest-metrics');
+      // Exemplars first: when they fail no point is stored yet, and a second
+      // try stores each point once. Exemplars without a point are never read.
+      const refused = new Set(
+        exemplarRows.length > 0
+          ? (await this.insertRows('metric_exemplars', exemplarRows, 'ingest-metric-exemplars')).map((i) => exemplarOf[i])
+          : [],
+      );
+      const kept = metricRows.map((_, i) => i).filter((i) => !refused.has(i));
+      for (const i of await this.insertRows('metrics', kept.map((i) => metricRows[i]), 'ingest-metrics')) refused.add(kept[i]);
 
-      if (exemplarRows.length > 0) {
-        await this.runInsert({ table: 'metric_exemplars', values: exemplarRows, format: 'JSONEachRow' }, 'ingest-metric-exemplars');
-      }
-
-      return { ingested: metrics.length, failed: 0, durationMs: Date.now() - start };
+      return storedExcept(metrics.length, [...refused].sort((x, y) => x - y), start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: metrics.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(metrics.length, err, start);
     }
   }
 

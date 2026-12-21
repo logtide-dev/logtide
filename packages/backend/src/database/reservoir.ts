@@ -10,10 +10,12 @@ import {
   loadBreakerConfig,
   loadRetryConfig,
   selectTransportKind,
+  isWriteFailed,
   loadShardCount,
   loadStreamPrefix,
   type BufferTransport,
   type IReservoir,
+  type IngestResult,
 } from '@logtide/reservoir';
 import { pool } from './connection.js';
 import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage-config.js';
@@ -86,6 +88,12 @@ export function createBaseReservoir(): Reservoir {
 
 let redisClient: Redis | null = null;
 
+/** The passthrough transport can only answer for a batch as a whole: rows left out of it are just logged. */
+function assertWritten(result: IngestResult): void {
+  if (isWriteFailed(result)) throw new Error(`Write failed: ${result.errors?.[0]?.code ?? 'storage error'}`);
+  if (result.failed > 0) console.error(`[Reservoir] ${result.failed} records not stored`);
+}
+
 function createBufferTransport(baseReservoir: Reservoir): BufferTransport {
   const kind = selectTransportKind(process.env);
   const shards = loadShardCount(process.env);
@@ -110,9 +118,9 @@ function createBufferTransport(baseReservoir: Reservoir): BufferTransport {
       const logs = records.filter((r) => r.kind === 'log').map((r) => r.payload as never);
       const spans = records.filter((r) => r.kind === 'span').map((r) => r.payload as never);
       const metrics = records.filter((r) => r.kind === 'metric').map((r) => r.payload as never);
-      if (logs.length > 0) await baseReservoir.ingest(logs);
-      if (spans.length > 0) await baseReservoir.ingestSpans(spans);
-      if (metrics.length > 0) await baseReservoir.ingestMetrics(metrics);
+      if (logs.length > 0) assertWritten(await baseReservoir.ingest(logs));
+      if (spans.length > 0) assertWritten(await baseReservoir.ingestSpans(spans));
+      if (metrics.length > 0) assertWritten(await baseReservoir.ingestMetrics(metrics));
     });
   }
 

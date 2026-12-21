@@ -86,6 +86,7 @@ export interface IngestionCounterItem {
 export function ingestionCounterItems(c: IngestionHealthStats['counters24h']): IngestionCounterItem[] {
   return [
     { key: 'piiRejected', label: 'Records rejected by PII masking', count: c.piiRejected, alarm: true },
+    { key: 'storageFailed', label: 'Records not stored', count: c.storageFailed, alarm: true },
     { key: 'detectionEnqueueFailed', label: 'Detection enqueue failures', count: c.detectionEnqueueFailed, alarm: true },
     { key: 'exceptionEnqueueFailed', label: 'Exception enqueue failures', count: c.exceptionEnqueueFailed, alarm: true },
     { key: 'identifierFailed', label: 'Identifier failures', count: c.identifierFailed, alarm: false },

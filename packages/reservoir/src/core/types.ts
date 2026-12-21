@@ -159,12 +159,28 @@ export interface AggregateResult {
 /** Result of a batch ingestion */
 export interface IngestResult {
   ingested: number;
+  /** Rows not stored. Read it with isWriteFailed, which tells a failed write from a row nobody can store. */
   failed: number;
   durationMs: number;
+  /** What the database said. The text can quote a row: do not log it or answer with it. */
   errors?: Array<{
     index: number;
     error: string;
+    /** The error code of the engine, when there is one. */
+    code?: string;
   }>;
+  /**
+   * The rows that are not stored, by position, when every other row is known
+   * to be. Without it a write with `failed` rows confirms nothing.
+   */
+  unstored?: UnstoredRow[];
+}
+
+export interface UnstoredRow {
+  /** Position in the batch. */
+  index: number;
+  /** The database refuses the row for what it contains: sending it again cannot help. */
+  refused: boolean;
 }
 
 /** Result of a batch ingestion with returned records */
@@ -837,12 +853,7 @@ export interface TraceQueryResult {
 export type TraceQueryResultWithoutTotal = Omit<TraceQueryResult, 'total'> & { total?: undefined };
 
 /** Result of a batch span ingestion */
-export interface IngestSpansResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
-}
+export type IngestSpansResult = IngestResult;
 
 /** A service dependency edge */
 export interface ServiceDependency {
@@ -1262,12 +1273,7 @@ export interface MetricLabelResult {
 }
 
 /** Result of batch metric ingestion */
-export interface IngestMetricsResult {
-  ingested: number;
-  failed: number;
-  durationMs: number;
-  errors?: Array<{ index: number; error: string }>;
-}
+export type IngestMetricsResult = IngestResult;
 
 /** Parameters for deleting metrics by time range */
 export interface DeleteMetricsByTimeRangeParams {

@@ -4,6 +4,7 @@ import { projectsService } from '../projects/service.js';
 import { recordSpanIngestion, recordSpansSampledOut, metering } from '../metering/index.js';
 import { piiMaskingService } from '../pii-masking/service.js';
 import { createSkewTracker } from '../ingestion/skew.js';
+import { asIngestError, writeToStorage } from '../ingestion/storage-write.js';
 import { aggregateTraces, type TransformedSpan, type AggregatedTrace } from '../otlp/trace-transformer.js';
 import { decideSpan } from './trace-sampling.js';
 import { estimatedFlag, isEstimated } from './estimated.js';
@@ -108,6 +109,8 @@ export interface IngestSpansOutcome {
   stored: number;
   /** Spans dropped before storage because PII masking failed (fail-closed). */
   maskingDropped: number;
+  /** Spans the storage did not take while it stored the others: rejected. */
+  storageRejected: number;
   /** Spans left out by the trace sampling rate: accepted, not rejected. */
   sampledOut: number;
 }
@@ -235,6 +238,7 @@ interface LogCoOccurrenceRow {
 }
 
 export class TracesService {
+  /** Throws StorageUnavailableError when the whole batch has to be sent again. */
   async ingestSpans(
     spans: TransformedSpan[],
     traces: Map<string, AggregatedTrace>,
@@ -242,7 +246,21 @@ export class TracesService {
     organizationId: string,
     options: IngestSpansOptions = {}
   ): Promise<IngestSpansOutcome> {
-    if (spans.length === 0) return { stored: 0, maskingDropped: 0, sampledOut: 0 };
+    try {
+      return await this.ingestBatch(spans, traces, projectId, organizationId, options);
+    } catch (err) {
+      throw asIngestError(err);
+    }
+  }
+
+  private async ingestBatch(
+    spans: TransformedSpan[],
+    traces: Map<string, AggregatedTrace>,
+    projectId: string,
+    organizationId: string,
+    options: IngestSpansOptions
+  ): Promise<IngestSpansOutcome> {
+    if (spans.length === 0) return { stored: 0, maskingDropped: 0, storageRejected: 0, sampledOut: 0 };
 
     // Sampling comes first: a span it drops costs no masking, quota or
     // metering and is in no trace summary, which are rebuilt without it.
@@ -253,9 +271,9 @@ export class TracesService {
       // The project sends: the health check must not call it silent. Without a
       // stored trace it still has none to show.
       projectsService.markHasData(projectId, 'traces', { onlyIfSet: true }).catch(() => {});
-      return { stored: 0, maskingDropped: 0, sampledOut };
+      return { stored: 0, maskingDropped: 0, storageRejected: 0, sampledOut };
     }
-    const keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
+    let keptTraces = sampledOut > 0 ? aggregateTraces(kept) : traces;
 
     await options.beforeStore?.();
 
@@ -297,9 +315,11 @@ export class TracesService {
       projectId
     );
     let spansToStore = reservoirSpans;
+    let sourceSpans = kept;
     if (failedIdx.length > 0) {
       const failedSet = new Set(failedIdx);
       spansToStore = reservoirSpans.filter((_, i) => !failedSet.has(i));
+      sourceSpans = kept.filter((_, i) => !failedSet.has(i));
       console.warn(
         `[Traces] PII masking failed for ${failedIdx.length} span(s); dropped pre-storage`
       );
@@ -329,7 +349,40 @@ export class TracesService {
     }
     const spanSkew = spanSkewTracker.summary();
 
-    const result = await reservoir.ingestSpans(spansToStore);
+    const result = await writeToStorage(
+      spansToStore.length,
+      { signal: 'spans', organizationId, projectId },
+      () => reservoir.ingestSpans(spansToStore)
+    );
+    if (result.unstored.length > 0) {
+      // The summaries and the bill are about the spans that are there.
+      const missing = new Set(result.unstored.map((row) => row.index));
+      spansToStore = spansToStore.filter((_, i) => !missing.has(i));
+      sourceSpans = sourceSpans.filter((_, i) => !missing.has(i));
+      keptTraces = aggregateTraces(sourceSpans);
+    }
+
+    // One write for every trace summary of the request (issue #309): the
+    // engines merge partial summaries, so this is correct whichever request
+    // carries the root span and whether or not the spans above are still in
+    // the async buffer. A failure asks for the batch again: without a summary
+    // the trace is in no list, while a span stored twice reads once. Before
+    // the metering, so that the spans are not billed twice for it.
+    await reservoir.upsertTraces(
+      [...keptTraces.values()].map((trace) => ({
+        traceId: trace.trace_id,
+        organizationId,
+        projectId,
+        serviceName: trace.service_name,
+        rootServiceName: trace.root_service_name || undefined,
+        rootOperationName: trace.root_operation_name || undefined,
+        startTime: new Date(trace.start_time),
+        endTime: new Date(trace.end_time),
+        durationMs: trace.duration_ms,
+        spanCount: trace.span_count,
+        error: trace.error,
+      })),
+    );
 
     if (spanSkew && organizationId) {
       metering.record({
@@ -348,30 +401,15 @@ export class TracesService {
     }
     recordSpansSampledOut({ spanCount: sampledOut, organizationId, projectId });
 
-    // One write for every trace summary of the request (issue #309): the
-    // engines merge partial summaries, so this is correct whichever request
-    // carries the root span and whether or not the spans above are still in
-    // the async buffer.
-    await reservoir.upsertTraces(
-      [...keptTraces.values()].map((trace) => ({
-        traceId: trace.trace_id,
-        organizationId,
-        projectId,
-        serviceName: trace.service_name,
-        rootServiceName: trace.root_service_name || undefined,
-        rootOperationName: trace.root_operation_name || undefined,
-        startTime: new Date(trace.start_time),
-        endTime: new Date(trace.end_time),
-        durationMs: trace.duration_ms,
-        spanCount: trace.span_count,
-        error: trace.error,
-      })),
-    );
-
     // Mark the project as having traces (debounced, fire-and-forget)
     projectsService.markHasData(projectId, 'traces').catch(() => {});
 
-    return { stored: result.ingested, maskingDropped: failedIdx.length, sampledOut };
+    return {
+      stored: result.ingested,
+      maskingDropped: failedIdx.length,
+      storageRejected: result.unstored.length,
+      sampledOut,
+    };
   }
 
   listTraces(query: TraceListQuery & { skipTotal: true }): Promise<TraceListResultWithoutTotal>;

@@ -26,7 +26,8 @@ vi.mock('ioredis', () => ({
     }),
 }));
 
-vi.mock('@logtide/reservoir', () => ({
+vi.mock('@logtide/reservoir', async (importOriginal) => ({
+    isWriteFailed: (await importOriginal<typeof import('@logtide/reservoir')>()).isWriteFailed,
     Reservoir: vi.fn(function (this: any, engine: string, config: unknown, options: unknown) {
         this.engine = engine;
         this.config = config;
@@ -34,9 +35,9 @@ vi.mock('@logtide/reservoir', () => ({
         this.initialize = vi.fn(async () => {
             if (state.initError) throw state.initError;
         });
-        this.ingest = vi.fn(async () => {});
-        this.ingestSpans = vi.fn(async () => {});
-        this.ingestMetrics = vi.fn(async () => {});
+        this.ingest = vi.fn(async () => ({ ingested: 1, failed: 0 }));
+        this.ingestSpans = vi.fn(async () => ({ ingested: 1, failed: 0 }));
+        this.ingestMetrics = vi.fn(async () => ({ ingested: 1, failed: 0 }));
         state.instances.reservoirs.push(this);
     }),
     ReservoirBuffered: vi.fn(function (this: any, base: unknown, options: any) {
@@ -249,6 +250,14 @@ describe('database/reservoir (unit)', () => {
                 '[Reservoir] Error quitting Redis client during shutdown:',
                 state.quitError,
             );
+        });
+
+        it('passthrough transport rejects a write that the engine reports as failed', async () => {
+            vi.stubEnv('RESERVOIR_BUFFER_TRANSPORT', 'passthrough');
+            const mod = await load();
+            await mod.reservoirReady;
+            state.instances.reservoirs[0].ingest.mockResolvedValue({ ingested: 0, failed: 1, errors: [{ index: 0, error: 'secret', code: '57P01' }] });
+            await expect(state.instances.passthroughTransports[0].sink([{ kind: 'log', payload: {} }])).rejects.toThrow('Write failed: 57P01');
         });
 
         it('passthrough transport routes records by kind to the base reservoir', async () => {

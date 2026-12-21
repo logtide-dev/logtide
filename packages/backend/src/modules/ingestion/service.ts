@@ -18,13 +18,18 @@ import type { BeforeIngestContext } from '../../hooks/index.js';
 import { hub } from '@logtide/core';
 import { isInternalLoggingEnabled } from '../../utils/internal-logger.js';
 import { createSkewTracker } from './skew.js';
+import { asIngestError, writeToStorage } from './storage-write.js';
 import { runPipeline, maskPipelineFields } from '../log-pipeline/ingest-stage.js';
 import type { ExtractedFields } from '../log-pipeline/types.js';
 
 export interface IngestRejection {
   /** Index of the record in the submitted batch. */
   index: number;
-  reason: 'pii_masking_failed';
+  /**
+   * storage_refused: the database cannot hold the log, whatever its state.
+   * storage_failed: it stored the others but not this one.
+   */
+  reason: 'pii_masking_failed' | 'storage_refused' | 'storage_failed';
 }
 
 export interface IngestResult {
@@ -72,9 +77,19 @@ function sanitizeForPostgres<T>(value: T): T {
 
 export class IngestionService {
   /**
-   * Ingest logs in batch
+   * Ingest logs in batch. A log is either stored or listed in `rejected`;
+   * when neither can be said it throws StorageUnavailableError and the whole
+   * batch can be sent again. Any other error is a refusal with its own status.
    */
   async ingestLogs(logs: LogInput[], projectId: string): Promise<IngestResult> {
+    try {
+      return await this.ingestBatch(logs, projectId);
+    } catch (err) {
+      throw asIngestError(err);
+    }
+  }
+
+  private async ingestBatch(logs: LogInput[], projectId: string): Promise<IngestResult> {
     if (logs.length === 0) {
       return { received: 0, rejected: [] };
     }
@@ -205,7 +220,25 @@ export class IngestionService {
     }
 
     // Insert via reservoir (raw parametrized SQL with RETURNING *)
-    const ingestResult = await reservoir.ingestReturning(records);
+    const ingestResult = await writeToStorage(
+      records.length,
+      { signal: 'logs', organizationId, projectId },
+      () => reservoir.ingestReturning(records)
+    );
+    if (ingestResult.unstored.length > 0) {
+      const missing = new Map(ingestResult.unstored.map((row) => [row.index, row]));
+      for (const [i, { refused }] of missing) {
+        const { index } = entries[i];
+        // A record made by a hook is not one the sender can recognize.
+        if (index !== null) rejected.push({ index, reason: refused ? 'storage_refused' : 'storage_failed' });
+      }
+      // The rows returned are the stored ones: keep the entries paired with them.
+      entries = entries.filter((_, i) => !missing.has(i));
+      if (entries.length === 0) {
+        this.runAfterIngest(organizationId, projectId, 0, rejected);
+        return { received: 0, rejected };
+      }
+    }
     const insertedLogs = ingestResult.rows.map((row: { id: string; time: Date; projectId: string; service: string; level: string; message: string; metadata?: Record<string, unknown>; traceId?: string; spanId?: string; sessionId?: string }) => ({
       id: row.id,
       time: row.time,

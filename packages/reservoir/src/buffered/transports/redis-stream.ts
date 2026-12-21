@@ -20,6 +20,23 @@ export interface RedisStreamTransportOptions {
   dlqStreamSuffix?: string;
 }
 
+const DATE_FIELDS = ['time', 'startTime', 'endTime'];
+
+/** JSON keeps dates as text, and the engines read them as dates. */
+function parseRecord(json: string): BufferRecord {
+  const record = JSON.parse(json) as BufferRecord;
+  const payload = record.payload as unknown as Record<string, unknown>;
+  for (const field of DATE_FIELDS) {
+    if (typeof payload[field] === 'string') payload[field] = new Date(payload[field] as string);
+  }
+  if (Array.isArray(payload.exemplars)) {
+    for (const exemplar of payload.exemplars as Array<Record<string, unknown>>) {
+      if (typeof exemplar.exemplarTime === 'string') exemplar.exemplarTime = new Date(exemplar.exemplarTime);
+    }
+  }
+  return record;
+}
+
 export class RedisStreamTransport implements BufferTransport {
   readonly shardCount: number;
   private readonly streamPrefix: string;
@@ -143,7 +160,7 @@ export class RedisStreamTransport implements BufferTransport {
     for (const [id, fields] of entries) {
       const idx = fields.indexOf('payload');
       if (idx < 0) continue;
-      records.push(JSON.parse(fields[idx + 1]) as BufferRecord);
+      records.push(parseRecord(fields[idx + 1]));
       ids.push(id);
     }
     // attempt=1 is correct for fresh reads: redeliveries come through claimStale,
@@ -312,7 +329,7 @@ export class RedisStreamTransport implements BufferTransport {
     for (const [id, fields] of entries) {
       const idx = fields.indexOf('payload');
       if (idx < 0) continue;
-      records.push(JSON.parse(fields[idx + 1]) as BufferRecord);
+      records.push(parseRecord(fields[idx + 1]));
       ids.push(id);
       const attempt = deliveryByEntryId.get(id) ?? 2;
       if (attempt > maxAttempt) maxAttempt = attempt;

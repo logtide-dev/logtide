@@ -1,7 +1,9 @@
 import type { StorageEngine } from '../core/storage-engine.js';
+import { isWriteFailed } from '../core/ingest-outcome.js';
 import type { LogRecord, SpanRecord, MetricRecord } from '../core/types.js';
 import type {
   BufferRecord,
+  BufferRecordKind,
   BufferTransport,
   BufferBatch,
   FlushConfig,
@@ -12,20 +14,16 @@ import { defaultFlushLogger } from './types.js';
 import type { CircuitBreaker } from './circuit-breaker.js';
 import type { BufferMetrics } from './metrics.js';
 
-function groupByKind(records: BufferRecord[]): {
-  log: LogRecord[];
-  span: SpanRecord[];
-  metric: MetricRecord[];
-} {
-  const log: LogRecord[] = [];
-  const span: SpanRecord[] = [];
-  const metric: MetricRecord[] = [];
-  for (const r of records) {
-    if (r.kind === 'log') log.push(r.payload as LogRecord);
-    else if (r.kind === 'span') span.push(r.payload as SpanRecord);
-    else metric.push(r.payload as MetricRecord);
-  }
-  return { log, span, metric };
+const KINDS: readonly BufferRecordKind[] = ['log', 'span', 'metric'];
+
+/** What became of the records of one kind. */
+interface KindOutcome {
+  kind: BufferRecordKind;
+  records: BufferRecord[];
+  /** Set when the write has to be made again as a whole. */
+  error?: Error;
+  /** Records left out of a write that stored the others: again, they would only store those twice. */
+  left: BufferRecord[];
 }
 
 function jitteredBackoff(baseMs: number, attempt: number): number {
@@ -65,90 +63,89 @@ export class FlushConsumer {
       }
       if (signal.aborted) return;
       if (!batch || batch.records.length === 0) continue;
-      await this.flushBatch(batch);
+      try {
+        await this.flushBatch(batch);
+      } catch (err) {
+        // the transport did not take the ack or nack: it redelivers the batch.
+        this.logger.warn(`[FlushConsumer shard=${this.shardId}] could not settle a batch`, { err });
+        await sleep(100);
+      }
     }
   }
 
   private async flushBatch(batch: BufferBatch): Promise<void> {
     const started = Date.now();
-    const { log, span, metric } = groupByKind(batch.records);
 
     // run the three ingest calls independently so one kind's failure does not
     // force the others to be retried (and re-inserted). storage engines
     // tolerate occasional duplicates, but avoiding preventable ones is nicer.
-    const results = await Promise.allSettled([
-      log.length > 0 ? this.engine.ingest(log) : Promise.resolve(),
-      span.length > 0 ? this.engine.ingestSpans(span) : Promise.resolve(),
-      metric.length > 0 ? this.engine.ingestMetrics(metric) : Promise.resolve(),
-    ]);
-    const [logRes, spanRes, metricRes] = results;
-    const logFailed = logRes.status === 'rejected';
-    const spanFailed = spanRes.status === 'rejected';
-    const metricFailed = metricRes.status === 'rejected';
-    const anyFailed = logFailed || spanFailed || metricFailed;
+    const outcomes = await Promise.all(
+      KINDS.map((kind) => this.write(kind, batch.records.filter((r) => r.kind === kind))),
+    );
+    const duration = Date.now() - started;
 
-    if (!anyFailed) {
-      await this.transport.ack(batch);
-      const duration = Date.now() - started;
-      if (log.length > 0) this.metrics.observeFlushSuccess('log', this.shardId, log.length, duration);
-      if (span.length > 0) this.metrics.observeFlushSuccess('span', this.shardId, span.length, duration);
-      if (metric.length > 0)
-        this.metrics.observeFlushSuccess('metric', this.shardId, metric.length, duration);
+    const failed = outcomes.filter((o) => o.error);
+    for (const { kind, records, left, error } of outcomes) {
+      if (error) this.metrics.observeFlushFailure(kind, this.shardId, error);
+      else if (records.length > left.length)
+        this.metrics.observeFlushSuccess(kind, this.shardId, records.length - left.length, duration);
+    }
+
+    if (failed.length === 0) {
       this.breaker.recordSuccess();
+      const left = outcomes.flatMap((o) => o.left);
+      if (left.length === 0) await this.transport.ack(batch);
+      else await this.toDlq(batch, left, 'not accepted by the storage');
       return;
     }
 
-    // partial or full failure: record failure only for the kinds that failed,
-    // and success for the kinds that landed in storage (so metrics reflect
-    // reality). we still nack the whole batch because BufferTransport does not
-    // support partial acks. on redelivery, the succeeded kinds will be
-    // re-ingested; storage engines tolerate the rare duplicate for
-    // observability workloads.
-    const firstErr = (results.find((r) => r.status === 'rejected') as
-      | PromiseRejectedResult
-      | undefined)?.reason;
-    const duration = Date.now() - started;
-
-    if (log.length > 0) {
-      if (logFailed) {
-        this.metrics.observeFlushFailure('log', this.shardId, (logRes as PromiseRejectedResult).reason);
-      } else {
-        this.metrics.observeFlushSuccess('log', this.shardId, log.length, duration);
-      }
-    }
-    if (span.length > 0) {
-      if (spanFailed) {
-        this.metrics.observeFlushFailure('span', this.shardId, (spanRes as PromiseRejectedResult).reason);
-      } else {
-        this.metrics.observeFlushSuccess('span', this.shardId, span.length, duration);
-      }
-    }
-    if (metric.length > 0) {
-      if (metricFailed) {
-        this.metrics.observeFlushFailure(
-          'metric',
-          this.shardId,
-          (metricRes as PromiseRejectedResult).reason,
-        );
-      } else {
-        this.metrics.observeFlushSuccess('metric', this.shardId, metric.length, duration);
-      }
-    }
     this.breaker.recordFailure();
+    const firstErr = failed[0].error;
     this.logger.warn(
       `[FlushConsumer shard=${this.shardId}] flush failed (attempt ${batch.attempt})`,
-      { err: firstErr, logFailed, spanFailed, metricFailed },
+      { err: firstErr, failedKinds: failed.map((o) => o.kind) },
     );
 
     if (batch.attempt >= this.retryConfig.maxAttempts) {
-      await this.transport.nack(batch, String(firstErr), batch.attempt);
-      // DLQ counts reflect only the kinds that never made it to storage.
-      if (logFailed && log.length > 0) this.metrics.recordDlq('log', this.shardId, log.length);
-      if (spanFailed && span.length > 0) this.metrics.recordDlq('span', this.shardId, span.length);
-      if (metricFailed && metric.length > 0)
-        this.metrics.recordDlq('metric', this.shardId, metric.length);
+      // only what never made it to storage.
+      const lost = outcomes.flatMap((o) => (o.error ? o.records : o.left));
+      await this.toDlq(batch, lost, String(firstErr));
     } else {
+      // no ack: the whole batch is redelivered because BufferTransport does not
+      // support partial acks. the succeeded kinds are re-ingested then; storage
+      // engines tolerate the rare duplicate for observability workloads.
       await sleep(jitteredBackoff(this.retryConfig.baseDelayMs, batch.attempt));
+    }
+  }
+
+  /** Engines report a failed write in the result as well as by rejecting. */
+  private async write(kind: BufferRecordKind, records: BufferRecord[]): Promise<KindOutcome> {
+    if (records.length === 0) return { kind, records, left: [] };
+    const payloads = records.map((r) => r.payload);
+    try {
+      const result =
+        kind === 'log'
+          ? await this.engine.ingest(payloads as LogRecord[])
+          : kind === 'span'
+            ? await this.engine.ingestSpans(payloads as SpanRecord[])
+            : await this.engine.ingestMetrics(payloads as MetricRecord[]);
+      if (isWriteFailed(result)) {
+        const { code, error } = result.errors?.[0] ?? {};
+        // the text of a database error can quote a record.
+        return { kind, records, left: [], error: new Error(code ? `storage error ${code}` : error ?? 'not stored') };
+      }
+      return { kind, records, left: (result.unstored ?? []).map((row) => records[row.index]) };
+    } catch (err) {
+      return { kind, records, left: [], error: err instanceof Error ? err : new Error(String(err)) };
+    }
+  }
+
+  /** Ends the batch, keeping `records` of it in the DLQ. */
+  private async toDlq(batch: BufferBatch, records: BufferRecord[], reason: string): Promise<void> {
+    await this.transport.nack({ ...batch, records }, reason, batch.attempt);
+    for (const kind of KINDS) {
+      const n = records.filter((r) => r.kind === kind).length;
+      if (n > 0) this.metrics.recordDlq(kind, this.shardId, n);
     }
   }
 }

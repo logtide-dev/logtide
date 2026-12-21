@@ -2,6 +2,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { projectsService } from '../projects/service.js';
 import { metering, recordMetricIngestion } from '../metering/index.js';
 import { createSkewTracker } from '../ingestion/skew.js';
+import { asIngestError, writeToStorage } from '../ingestion/storage-write.js';
 import { registerHardwareHosts } from '../hardware/registry.js';
 import { registerMetricCatalog } from './catalog/registry.js';
 import { noteMetricSources } from './sources/registry.js';
@@ -22,13 +23,34 @@ import type {
 /** Cap on attribute keys used to split a counter into series for `rate`. */
 const MAX_RATE_SERIES_KEYS = 10;
 
+/** Result of MetricsService.ingestMetrics. */
+export interface IngestMetricsOutcome {
+  /** Data points written by the storage engine. */
+  stored: number;
+  /** Data points the storage did not take while it stored the others. */
+  rejected: number;
+}
+
 export class MetricsService {
+  /** Throws StorageUnavailableError when the whole batch has to be sent again. */
   async ingestMetrics(
     records: MetricRecord[],
     projectId: string,
     organizationId: string,
-  ): Promise<number> {
-    if (records.length === 0) return 0;
+  ): Promise<IngestMetricsOutcome> {
+    try {
+      return await this.ingestBatch(records, projectId, organizationId);
+    } catch (err) {
+      throw asIngestError(err);
+    }
+  }
+
+  private async ingestBatch(
+    records: MetricRecord[],
+    projectId: string,
+    organizationId: string,
+  ): Promise<IngestMetricsOutcome> {
+    if (records.length === 0) return { stored: 0, rejected: 0 };
 
     // Clock skew (span-metric-skew): observed on the data point timestamp
     // (r.time), inside the same map as the enrichment above. No PII masking
@@ -36,7 +58,7 @@ export class MetricsService {
     // judgement call (see traces/service.ts ingestSpans for the full rationale),
     // not a derivation: the harm here is a metric invisible in dashboard windows.
     const metricSkewTracker = createSkewTracker(Date.now());
-    const enriched = records.map((r) => {
+    let enriched = records.map((r) => {
       metricSkewTracker.observe(r.time);
       return {
         ...r,
@@ -45,7 +67,18 @@ export class MetricsService {
       };
     });
 
-    const result = await reservoir.ingestMetrics(enriched);
+    const result = await writeToStorage(
+      enriched.length,
+      { signal: 'metrics', organizationId, projectId },
+      () => reservoir.ingestMetrics(enriched)
+    );
+    const outcome = { stored: result.ingested, rejected: result.unstored.length };
+    if (outcome.rejected > 0) {
+      const missing = new Set(result.unstored.map((row) => row.index));
+      records = records.filter((_, i) => !missing.has(i));
+      enriched = enriched.filter((_, i) => !missing.has(i));
+      if (records.length === 0) return outcome;
+    }
 
     const metricSkew = metricSkewTracker.summary();
     if (metricSkew && organizationId) {
@@ -82,7 +115,7 @@ export class MetricsService {
     // Sources pages (in memory here, written in the background).
     noteMetricSources(records, projectId);
 
-    return result.ingested;
+    return outcome;
   }
 
   async listMetricNames(projectId: string | string[], from?: Date, to?: Date) {

@@ -2,6 +2,7 @@ import pg from 'pg';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
+import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
@@ -340,8 +341,23 @@ const SPAN_LIST_COLUMNS =
   'start_time, end_time, duration_ms, kind, status_code, status_message, attributes, resource_attributes, ' +
   'scope_name, scope_version, sample_weight';
 
+type Run = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
 /** A statement on the client of withTimedClient. */
-type TimedRun = (sql: string, params?: unknown[]) => Promise<pg.QueryResult>;
+type TimedRun = Run;
+
+/**
+ * The SQLSTATEs of a value the tables cannot hold, whatever the state of the
+ * database: too long, out of range, not a time, not valid jsonb or text, null
+ * where it cannot be, over a size limit. Anything else counts as a failure of
+ * the service, a missing project (23503) and a full disk included.
+ */
+const REFUSED_ROW = new Set([
+  '22001', '22003', '22007', '22008', '22021', '22P02', '22P05', '22030', '22032', '23502', '54000',
+]);
+
+function isRefusedRow(err: unknown): boolean {
+  return REFUSED_ROW.has(String(sqlState(err))) && !isSpanTotalsError(err);
+}
 
 export class TimescaleEngine extends StorageEngine {
   private pool: pg.Pool | null = null;
@@ -631,18 +647,14 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
-    const { query, values } = this.buildInsertQuery(logs);
-
     try {
-      await this.runQuery(query, values);
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start };
+      const { refused } = await this.writeRows(logs, async (run, part) => {
+        const { query, values } = this.buildInsertQuery(part);
+        return (await run(query, values)).rows;
+      });
+      return storedExcept(logs.length, refused, start);
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return notStored(logs.length, err, start);
     }
   }
 
@@ -652,20 +664,14 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
-    const { query, values } = this.buildInsertQuery(logs, true);
-
     try {
-      const result = await this.runQuery(query, values);
-      const rows = result.rows.map(mapRowToStoredLogRecord);
-      return { ingested: logs.length, failed: 0, durationMs: Date.now() - start, rows };
+      const { rows, refused } = await this.writeRows(logs, async (run, part) => {
+        const { query, values } = this.buildInsertQuery(part, true);
+        return (await run(query, values)).rows;
+      });
+      return { ...storedExcept(logs.length, refused, start), rows: rows.map(mapRowToStoredLogRecord) };
     } catch (err) {
-      return {
-        ingested: 0,
-        failed: logs.length,
-        durationMs: Date.now() - start,
-        rows: [],
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
+      return { ...notStored(logs.length, err, start), rows: [] };
     }
   }
 
@@ -1112,6 +1118,45 @@ export class TimescaleEngine extends StorageEngine {
   }
 
   /**
+   * Writes a batch, all of it or none: rejects when nothing was stored. When
+   * the database refuses the batch for what a row contains, the others are
+   * written in one transaction and `refused` lists the ones left out, so an
+   * error halfway leaves nothing behind that a second try would store twice.
+   */
+  private async writeRows<T>(
+    records: T[],
+    write: (run: Run, records: T[]) => Promise<any[]>,
+    /** The write is more than one statement. */
+    inTransaction = false,
+  ): Promise<{ rows: any[]; refused: number[] }> {
+    try {
+      const rows = inTransaction
+        ? await this.inTransaction((run) => write(run, records))
+        : await write((sql, params) => this.runQuery(sql, params), records);
+      return { rows, refused: [] };
+    } catch (err) {
+      if (!isRefusedRow(err)) throw err;
+      if (records.length === 1) return { rows: [], refused: [0] };
+    }
+    return this.inTransaction(async (run) => {
+      let rows: any[] = [];
+      const refused = await findRefused(records.length, async (from, to) => {
+        await run('SAVEPOINT part');
+        try {
+          rows = rows.concat(await write(run, records.slice(from, to)));
+        } catch (err) {
+          if (!isRefusedRow(err)) throw err;
+          await run('ROLLBACK TO SAVEPOINT part');
+          return false;
+        }
+        await run('RELEASE SAVEPOINT part');
+        return true;
+      });
+      return { rows, refused };
+    });
+  }
+
+  /**
    * Runs the reads of one call under the analytics time limit, one after the
    * other on one pooled client: a call never holds more than one connection
    * of a pool it shares with everything else. The limit is a transaction
@@ -1208,6 +1253,29 @@ export class TimescaleEngine extends StorageEngine {
     if (spans.length === 0) return { ingested: 0, failed: 0, durationMs: 0 };
 
     const start = Date.now();
+    const write = (mark: boolean) =>
+      this.writeRows(spans, async (run, part) => {
+        const { query, values } = this.buildSpanInsert(part, mark);
+        return (await run(query, values)).rows;
+      });
+    try {
+      const mark = !(await this.writesUnmarked());
+      let written: { refused: number[] };
+      try {
+        written = await write(mark);
+      } catch (err) {
+        // Spans are worth more than their totals: the hours stored without a change are found by the check of refreshSpanTotals.
+        if (!mark || !isSpanTotalsError(err)) throw err;
+        written = await write(false);
+      }
+      return storedExcept(spans.length, written.refused, start);
+    } catch (err) {
+      return notStored(spans.length, err, start);
+    }
+  }
+
+  /** `mark` notes the hours of late spans in the statement of the spans: no moment in which the totals of an hour look complete without them. */
+  private buildSpanInsert(spans: SpanRecord[], mark: boolean): { query: string; values: unknown[] } {
     const s = this.schema;
 
     const times: Date[] = [];
@@ -1258,46 +1326,27 @@ export class TimescaleEngine extends StorageEngine {
       durationsUs.push(spanDurationUs(span) ?? null);
     }
 
-    try {
-      const projectIdArray = `${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[]`;
-      const insert = `INSERT INTO ${s}.spans (
-          time, span_id, trace_id, parent_span_id, organization_id, project_id,
-          service_name, operation_name, start_time, end_time, duration_ms,
-          kind, status_code, status_message, attributes, events, links, resource_attributes,
-          scope_name, scope_version, sample_weight, duration_us
-        )
-        SELECT * FROM UNNEST(
-          $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
-          $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
-          $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
-          $19::text[], $20::text[], $21::float8[], $22::bigint[]
-        )`;
-      const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
-         serviceNames, operationNames, startTimes, endTimes, durations,
-         kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
-         scopeNames, scopeVersions, sampleWeights, durationsUs];
-      const unmarked = await this.writesUnmarked();
-      try {
-        if (unmarked) {
-          await this.runQuery(insert, values);
-          return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
-        }
-        // In the statement of the spans: no moment in which the totals of an hour look complete without them.
-        await this.runQuery(`WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}`, values);
-      } catch (err) {
-        // Spans are worth more than their totals: the hours stored without a change are found by the check of refreshSpanTotals.
-        if (!isSpanTotalsError(err)) throw err;
-        await this.runQuery(insert, values);
-      }
-      return { ingested: spans.length, failed: 0, durationMs: Date.now() - start };
-    } catch (err) {
-      return {
-        ingested: 0,
-        failed: spans.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
-    }
+    const projectIdArray = `${this.options.projectIdType === 'uuid' ? 'uuid' : 'text'}[]`;
+    const insert = `INSERT INTO ${s}.spans (
+        time, span_id, trace_id, parent_span_id, organization_id, project_id,
+        service_name, operation_name, start_time, end_time, duration_ms,
+        kind, status_code, status_message, attributes, events, links, resource_attributes,
+        scope_name, scope_version, sample_weight, duration_us
+      )
+      SELECT * FROM UNNEST(
+        $1::timestamptz[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::${projectIdArray},
+        $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], $11::integer[],
+        $12::text[], $13::text[], $14::text[], $15::jsonb[], $16::jsonb[], $17::jsonb[], $18::jsonb[],
+        $19::text[], $20::text[], $21::float8[], $22::bigint[]
+      )`;
+    const values = [times, spanIds, traceIds, parentSpanIds, orgIds, projectIds,
+       serviceNames, operationNames, startTimes, endTimes, durations,
+       kinds, statusCodes, statusMessages, attributesJsons, eventsJsons, linksJsons, resourceAttrsJsons,
+       scopeNames, scopeVersions, sampleWeights, durationsUs];
+    return {
+      query: mark ? `WITH ${markLateSpansSql(s, `$6::${projectIdArray}`, '$1::timestamptz[]')} ${insert}` : insert,
+      values,
+    };
   }
 
   async upsertTraces(traces: TraceRecord[]): Promise<void> {
@@ -2035,6 +2084,17 @@ export class TimescaleEngine extends StorageEngine {
     }
 
     const start = Date.now();
+    try {
+      // Together with their exemplars: points alone would be stored again by a second try.
+      const hasExemplars = metrics.some((m) => (m.exemplars?.length ?? 0) > 0);
+      const { refused } = await this.writeRows(metrics, (run, part) => this.insertMetrics(run, part), hasExemplars);
+      return storedExcept(metrics.length, refused, start);
+    } catch (err) {
+      return notStored(metrics.length, err, start);
+    }
+  }
+
+  private async insertMetrics(run: Run, metrics: MetricRecord[]): Promise<any[]> {
     const s = this.schema;
 
     const times: Date[] = [];
@@ -2066,77 +2126,67 @@ export class TimescaleEngine extends StorageEngine {
     // Compute has_exemplars flags
     const hasExemplarsFlags: boolean[] = metrics.map(m => (m.exemplars?.length ?? 0) > 0);
 
-    try {
-      const insertResult = await this.runQuery(
-        `INSERT INTO ${s}.metrics (
-          time, organization_id, project_id, metric_name, metric_type,
-          value, is_monotonic, service_name, attributes, resource_attributes, histogram_data, has_exemplars
-        )
-        SELECT * FROM UNNEST(
-          $1::timestamptz[], $2::uuid[], $3::uuid[], $4::text[], $5::text[],
-          $6::double precision[], $7::boolean[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[], $12::boolean[]
-        )
-        RETURNING id, time`,
-        [times, orgIds, projectIds, metricNames, metricTypes,
-         values, isMonotonics, serviceNames, attributesJsons, resourceAttrsJsons, histogramDataJsons, hasExemplarsFlags],
-      );
+    const insertResult = await run(
+      `INSERT INTO ${s}.metrics (
+        time, organization_id, project_id, metric_name, metric_type,
+        value, is_monotonic, service_name, attributes, resource_attributes, histogram_data, has_exemplars
+      )
+      SELECT * FROM UNNEST(
+        $1::timestamptz[], $2::uuid[], $3::uuid[], $4::text[], $5::text[],
+        $6::double precision[], $7::boolean[], $8::text[], $9::jsonb[], $10::jsonb[], $11::jsonb[], $12::boolean[]
+      )
+      RETURNING id, time`,
+      [times, orgIds, projectIds, metricNames, metricTypes,
+       values, isMonotonics, serviceNames, attributesJsons, resourceAttrsJsons, histogramDataJsons, hasExemplarsFlags],
+    );
 
-      // Insert exemplars if any metrics have them
-      const exemplarTimes: Date[] = [];
-      const exemplarMetricIds: string[] = [];
-      const exemplarOrgIds: string[] = [];
-      const exemplarProjectIds: string[] = [];
-      const exemplarValues: number[] = [];
-      const exemplarTimesReal: (Date | null)[] = [];
-      const exemplarTraceIds: (string | null)[] = [];
-      const exemplarSpanIds: (string | null)[] = [];
-      const exemplarAttrsJsons: (string | null)[] = [];
+    // Insert exemplars if any metrics have them
+    const exemplarTimes: Date[] = [];
+    const exemplarMetricIds: string[] = [];
+    const exemplarOrgIds: string[] = [];
+    const exemplarProjectIds: string[] = [];
+    const exemplarValues: number[] = [];
+    const exemplarTimesReal: (Date | null)[] = [];
+    const exemplarTraceIds: (string | null)[] = [];
+    const exemplarSpanIds: (string | null)[] = [];
+    const exemplarAttrsJsons: (string | null)[] = [];
 
-      for (let i = 0; i < metrics.length; i++) {
-        const m = metrics[i];
-        if (m.exemplars && m.exemplars.length > 0) {
-          const row = insertResult.rows[i];
-          const metricId = row.id as string;
-          const metricTime = row.time as Date;
+    for (let i = 0; i < metrics.length; i++) {
+      const m = metrics[i];
+      if (m.exemplars && m.exemplars.length > 0) {
+        const row = insertResult.rows[i];
+        const metricId = row.id as string;
+        const metricTime = row.time as Date;
 
-          for (const ex of m.exemplars) {
-            exemplarTimes.push(metricTime);
-            exemplarMetricIds.push(metricId);
-            exemplarOrgIds.push(sanitizeNull(m.organizationId));
-            exemplarProjectIds.push(sanitizeNull(m.projectId));
-            exemplarValues.push(ex.exemplarValue);
-            exemplarTimesReal.push(ex.exemplarTime ?? null);
-            exemplarTraceIds.push(ex.traceId ?? null);
-            exemplarSpanIds.push(ex.spanId ?? null);
-            exemplarAttrsJsons.push(ex.attributes ? JSON.stringify(ex.attributes) : null);
-          }
+        for (const ex of m.exemplars) {
+          exemplarTimes.push(metricTime);
+          exemplarMetricIds.push(metricId);
+          exemplarOrgIds.push(sanitizeNull(m.organizationId));
+          exemplarProjectIds.push(sanitizeNull(m.projectId));
+          exemplarValues.push(ex.exemplarValue);
+          exemplarTimesReal.push(ex.exemplarTime ?? null);
+          exemplarTraceIds.push(ex.traceId ?? null);
+          exemplarSpanIds.push(ex.spanId ?? null);
+          exemplarAttrsJsons.push(ex.attributes ? JSON.stringify(ex.attributes) : null);
         }
       }
-
-      if (exemplarTimes.length > 0) {
-        await this.runQuery(
-          `INSERT INTO ${s}.metric_exemplars (
-            time, metric_id, organization_id, project_id,
-            exemplar_value, exemplar_time, trace_id, span_id, attributes
-          )
-          SELECT * FROM UNNEST(
-            $1::timestamptz[], $2::uuid[], $3::uuid[], $4::uuid[],
-            $5::double precision[], $6::timestamptz[], $7::text[], $8::text[], $9::jsonb[]
-          )`,
-          [exemplarTimes, exemplarMetricIds, exemplarOrgIds, exemplarProjectIds,
-           exemplarValues, exemplarTimesReal, exemplarTraceIds, exemplarSpanIds, exemplarAttrsJsons],
-        );
-      }
-
-      return { ingested: metrics.length, failed: 0, durationMs: Date.now() - start };
-    } catch (err) {
-      return {
-        ingested: 0,
-        failed: metrics.length,
-        durationMs: Date.now() - start,
-        errors: [{ index: 0, error: err instanceof Error ? err.message : String(err) }],
-      };
     }
+
+    if (exemplarTimes.length > 0) {
+      await run(
+        `INSERT INTO ${s}.metric_exemplars (
+          time, metric_id, organization_id, project_id,
+          exemplar_value, exemplar_time, trace_id, span_id, attributes
+        )
+        SELECT * FROM UNNEST(
+          $1::timestamptz[], $2::uuid[], $3::uuid[], $4::uuid[],
+          $5::double precision[], $6::timestamptz[], $7::text[], $8::text[], $9::jsonb[]
+        )`,
+        [exemplarTimes, exemplarMetricIds, exemplarOrgIds, exemplarProjectIds,
+         exemplarValues, exemplarTimesReal, exemplarTraceIds, exemplarSpanIds, exemplarAttrsJsons],
+      );
+    }
+    return insertResult.rows;
   }
 
   async queryMetrics(params: MetricQueryParams): Promise<MetricQueryResult> {

@@ -470,6 +470,7 @@ export interface EnrichmentSourceStatus {
 export interface IngestionHealthStats {
     counters24h: {
         piiRejected: number;
+        storageFailed: number;
         detectionEnqueueFailed: number;
         exceptionEnqueueFailed: number;
         identifierFailed: number;

@@ -38,6 +38,7 @@ const SKEW_HELP = 'The time sent was far from the server time.';
 
 const PROBLEMS: Record<string, ProblemMeta> = {
   'ingestion.pii_rejected': { label: 'Rejected by PII masking', help: 'Records refused at the masking step, not stored.', alarm: true },
+  'ingestion.storage_failed': { label: 'Not stored', help: 'Writes the storage did not take. Senders were asked to send again, except for records it can never hold.', alarm: true },
   'ingestion.detection_enqueue_failed': { label: 'Not queued for detection', help: 'Logs stored but not checked against Sigma rules.', alarm: true },
   'ingestion.exception_enqueue_failed': { label: 'Not queued for error grouping', help: 'Logs stored but missing from Errors.', alarm: true },
   'ingestion.identifier_failed': { label: 'Identifier extraction failed', help: 'Logs stored without extracted identifiers.', alarm: false },

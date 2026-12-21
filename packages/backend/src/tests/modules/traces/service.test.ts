@@ -29,7 +29,7 @@ describe('TracesService', () => {
         context.organization.id
       );
 
-      expect(result).toEqual({ stored: 0, maskingDropped: 0, sampledOut: 0 });
+      expect(result).toEqual({ stored: 0, maskingDropped: 0, storageRejected: 0, sampledOut: 0 });
     });
 
     it('should ingest a single span', async () => {
@@ -461,7 +461,7 @@ describe('TracesService', () => {
 
       // The masked-out span is dropped pre-storage, so nothing is ingested
       // and it must not be counted as skew either.
-      expect(result).toEqual({ stored: 0, maskingDropped: 1, sampledOut: 0 });
+      expect(result).toEqual({ stored: 0, maskingDropped: 1, storageRejected: 0, sampledOut: 0 });
       expect(
         recordSpy.mock.calls.find(([e]) => e.type === 'ingestion.span_timestamp_skew'),
       ).toBeUndefined();

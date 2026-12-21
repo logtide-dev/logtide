@@ -23,6 +23,9 @@ export type MeteringEventType =
   // Logs stored without the fields of a pipeline step that failed: one event per
   // batch, step and reason, metadata { pipelineId, stepIndex, reason }.
   | 'ingestion.pipeline_failed'
+  // Logs, spans or data points the storage did not take: metadata { signal, reason }.
+  // `unavailable` was answered with 503 and can arrive again; the others are lost.
+  | 'ingestion.storage_failed'
   // Clock skew at ingestion (#279): not billed, surfaced in admin stats and per project.
   | 'ingestion.timestamp_skew'
   // Clock skew for spans/metrics (span-metric-skew): same rationale as above,

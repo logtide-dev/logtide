@@ -2,7 +2,8 @@
  * Inbound receiver event processing (#155). The public endpoint stores the raw
  * payload and enqueues this job; here the adapter normalizes it and the result
  * goes through the normal ingestion pipeline (PII masking, quotas, Sigma).
- * Failures are recorded on the event row for the UI; no automatic retry.
+ * Failures are recorded on the event row for the UI. Only a storage that is not
+ * available is tried again, later: the sender got its 202 already.
  */
 import { logSchema, type LogInput } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
@@ -10,11 +11,18 @@ import type { IJob } from '../abstractions/types.js';
 import { receiversService, ReceiversService } from '../../modules/receivers/service.js';
 import { getAdapter, type AdapterResult } from '../../modules/receivers/adapters/index.js';
 import { ingestionService } from '../../modules/ingestion/service.js';
+import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
+import { createQueue } from '../connection.js';
 
 export const RECEIVER_EVENTS_QUEUE = 'receiver-events';
 
+/** Waits before attempts 2 to 6. */
+const RETRY_DELAYS_MS = [5_000, 30_000, 120_000, 600_000, 3_600_000];
+
 export interface ReceiverEventJobData {
   eventId: string;
+  /** Left out for the first one. */
+  attempt?: number;
 }
 
 export async function processReceiverEvent(job: IJob<ReceiverEventJobData>): Promise<void> {
@@ -99,6 +107,16 @@ export async function processReceiverEvent(job: IJob<ReceiverEventJobData>): Pro
       });
     }
   } catch (err) {
+    const attempt = job.data.attempt ?? 1;
+    if (err instanceof StorageUnavailableError && attempt <= RETRY_DELAYS_MS.length) {
+      // Nothing was stored and the event stays pending.
+      await createQueue<ReceiverEventJobData>(RECEIVER_EVENTS_QUEUE).add(
+        'process',
+        { eventId: event.eventId, attempt: attempt + 1 },
+        { delay: RETRY_DELAYS_MS[attempt - 1], maxAttempts: 1 }
+      );
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     await receiversService.completeEvent(event.eventId, {
       status: 'failed',

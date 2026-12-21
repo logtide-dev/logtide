@@ -38,6 +38,7 @@ const SIGNAL_TYPES: Record<string, [Signal, keyof IngestionVolume]> = {
 
 const PROBLEM_TYPES = [
   'ingestion.pii_rejected',
+  'ingestion.storage_failed',
   'ingestion.detection_enqueue_failed',
   'ingestion.exception_enqueue_failed',
   'ingestion.identifier_failed',

@@ -37,6 +37,10 @@ export interface BufferTransport {
   enqueueMany(records: BufferRecord[]): Promise<void>;
   dequeue(shardId: number, maxBatchSize: number, maxWaitMs: number): Promise<BufferBatch | null>;
   ack(batch: BufferBatch): Promise<void>;
+  /**
+   * Ends the batch and keeps `batch.records` in the DLQ. That can be only some
+   * of the records dequeued: the others are stored and are just done.
+   */
   nack(batch: BufferBatch, reason: string, attempt: number): Promise<void>;
   getStats(): Promise<BufferTransportStats>;
 }

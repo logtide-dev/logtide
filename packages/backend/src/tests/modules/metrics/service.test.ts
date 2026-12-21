@@ -44,7 +44,7 @@ describe('MetricsService', () => {
     it('should return 0 for empty records array without calling reservoir', async () => {
       const result = await service.ingestMetrics([], 'proj-1', 'org-1');
 
-      expect(result).toBe(0);
+      expect(result).toEqual({ stored: 0, rejected: 0 });
       expect(mockIngestMetrics).not.toHaveBeenCalled();
     });
 
@@ -108,7 +108,7 @@ describe('MetricsService', () => {
 
       const result = await service.ingestMetrics(records, 'proj-1', 'org-1');
 
-      expect(result).toBe(5);
+      expect(result).toEqual({ stored: 5, rejected: 0 });
     });
 
     describe('datapoint metering', () => {
@@ -126,16 +126,19 @@ describe('MetricsService', () => {
       });
 
       it('counts only accepted datapoints, not the submitted batch', async () => {
-        mockIngestMetrics.mockResolvedValueOnce({ ingested: 2, failed: 3 });
+        mockIngestMetrics.mockResolvedValueOnce({ ingested: 2, failed: 3, unstored: [0, 1, 4].map((index) => ({ index, refused: true })) });
         await service.ingestMetrics(rec(5), 'proj-1', 'org-1');
-        expect(mockRecordMetric.mock.calls[0][0].datapointCount).toBe(2);
+        expect(mockRecordMetric.mock.calls[0][0]).toMatchObject({ datapointCount: 2, records: [{ metricName: 'm2' }, { metricName: 'm3' }] });
       });
 
       it('records nothing when no datapoint was accepted', async () => {
+        mockIngestMetrics.mockResolvedValueOnce({ ingested: 0, failed: 2, unstored: [0, 1].map((index) => ({ index, refused: true })) });
+        expect(await service.ingestMetrics(rec(2), 'proj-1', 'org-1')).toEqual({ stored: 0, rejected: 2 });
+        expect(mockRecordMetric).not.toHaveBeenCalled();
+
         mockIngestMetrics.mockResolvedValueOnce({ ingested: 0, failed: 2 });
-        await service.ingestMetrics(rec(2), 'proj-1', 'org-1');
-        // The service passes the accepted count (0); the helper's <= 0 guard drops it.
-        expect(mockRecordMetric.mock.calls[0][0].datapointCount).toBe(0);
+        await expect(service.ingestMetrics(rec(2), 'proj-1', 'org-1')).rejects.toMatchObject({ statusCode: 503 });
+        expect(mockRecordMetric).not.toHaveBeenCalled();
       });
     });
 
@@ -159,7 +162,7 @@ describe('MetricsService', () => {
         const result = await service.ingestMetrics(records, 'proj-1', 'org-1');
 
         // The skewed metric is still written, not rejected.
-        expect(result).toBe(1);
+        expect(result).toEqual({ stored: 1, rejected: 0 });
         expect(mockIngestMetrics).toHaveBeenCalledOnce();
 
         const skewCall = mockMeteringRecord.mock.calls.find(

@@ -20,6 +20,7 @@ export type {
   TimeBucket,
   IngestResult,
   IngestReturningResult,
+  UnstoredRow,
   HealthStatus,
   EngineCapabilities,
   StorageSegment,
@@ -142,6 +143,7 @@ export type {
 export { StorageEngine } from './core/storage-engine.js';
 export { QueryTranslator } from './core/query-translator.js';
 export type { NativeQuery } from './core/query-translator.js';
+export { isWriteFailed } from './core/ingest-outcome.js';
 export { NotImplementedError, QueryTimeoutError, asQueryTimeout } from './core/errors.js';
 export {
   MAX_HISTOGRAM_BUCKETS,
