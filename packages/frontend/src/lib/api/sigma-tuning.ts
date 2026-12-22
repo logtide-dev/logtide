@@ -40,6 +40,8 @@ export interface MappingImpact {
   byRule: Array<{ ruleId: string; title: string; level: string; count: number }>;
   services: string[];
   truncated: boolean;
+  notEvaluated?: number;
+  evaluationError?: string | null;
 }
 
 export interface FieldAlias {

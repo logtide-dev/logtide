@@ -229,6 +229,14 @@
             {n(impact.sampleLogs, 'log', 'logs')} from {n(impact.services.length, 'service', 'services')} over the
             last 7 days.
           </p>
+          {#if impact.notEvaluated}
+            <p role="alert" class="text-warning-text">
+              Some rules are too expensive to run on every log: they were fully tried on
+              {(impact.sampleLogs - impact.notEvaluated).toLocaleString('en-US')} of
+              {impact.sampleLogs.toLocaleString('en-US')} logs, so these numbers are not complete.
+              {impact.evaluationError}
+            </p>
+          {/if}
           {#if impact.services.length === 0}
             <p class="text-muted-foreground">No service with logs in the last 7 days has this name.</p>
           {/if}

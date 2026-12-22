@@ -48,6 +48,19 @@ beforeEach(() => {
 });
 
 describe('log source suggestions', () => {
+  it('says when rules were too expensive to try on every log', async () => {
+    h.previewImpact.mockResolvedValue({
+      rulesWoken: 1, detections: 0, sampleLogs: 500, services: ['nginx-prod'], truncated: false, byRule: [],
+      notEvaluated: 20, evaluationError: 'Scanner: too many comparisons.',
+    });
+    render(ServiceMappings, props);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Review and confirm nginx-prod' }));
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent?.replace(/\s+/g, ' ')).toContain(
+      'fully tried on 480 of 500 logs, so these numbers are not complete. Scanner: too many comparisons.',
+    );
+  });
+
   it('shows what confirming would do before anything is saved', async () => {
     render(ServiceMappings, props);
     await fireEvent.click(await screen.findByRole('button', { name: 'Review and confirm nginx-prod' }));

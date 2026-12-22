@@ -68,6 +68,18 @@ describe('RulePreviewPanel', () => {
     );
   });
 
+  it('says when the rule was too expensive to try on every log', async () => {
+    previewRule.mockResolvedValue(
+      result({ matches: 0, samples: [], notEvaluated: 345, evaluationError: 'Too many comparisons.' }),
+    );
+    render(RulePreviewPanel, props);
+    await fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
+    const warning = await screen.findByRole('alert');
+    expect(warning.textContent?.replace(/\s+/g, ' ')).toContain(
+      'too expensive to run on every log: it was fully tried on 12,000 of 12,345 logs, so the match count is not complete. Too many comparisons.',
+    );
+  });
+
   it('partial scan badge shows the max_logs reason', async () => {
     previewRule.mockResolvedValue(result({ truncated: true, truncatedReason: 'max_logs' }));
     render(RulePreviewPanel, props);

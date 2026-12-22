@@ -329,6 +329,9 @@ export interface SigmaRulePreviewResult {
   /** All the matches found; `samples` holds the newest 20. */
   matches: number;
   suppressed: number;
+  /** Logs the rule could not be run on in full: the count is then not complete. */
+  notEvaluated?: number;
+  evaluationError?: string | null;
   truncated: boolean;
   truncatedReason: 'max_logs' | 'timeout' | null;
   /** How far back the scan got; equal to `from` when it covered the range. */
