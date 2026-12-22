@@ -550,7 +550,7 @@ describe('one user from many addresses', () => {
       const f = d.matched_fields as Record<string, unknown>;
       return `${f.pair} ${f.about_ip} ${f.travel_many ? 'many' : 'own'} ${d.incident_id === many.id}`;
     });
-    expect({ n: after.detection_count, seen: seen.filter((x) => !x.endsWith('own false')) }).toEqual({ n: 2, seen: [] });
+    expect({ n: after.detection_count, seen }).toEqual({ n: 2, seen: [] });
     expect(after.description).toBe('Looked at it');
     expect(after.pending_notice).toBeNull();
     expect(new Date(after.notified_at!).getTime()).toBe(told.getTime());
