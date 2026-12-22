@@ -171,7 +171,8 @@ async function withIncident(rule: NoticeRule, notices: AlertNotice[]): Promise<A
   if (!incident) return notices;
   return notices.map((notice) => {
     const since = Date.parse(notice.kind === 'resolved' ? notice.resolved_at : notice.firing_since);
-    const same = incident.status !== 'resolved' || (incident.resolved_at !== null && new Date(incident.resolved_at).getTime() >= since);
+    const active = incident.status === 'open' || incident.status === 'investigating';
+    const same = active || (incident.resolved_at !== null && new Date(incident.resolved_at).getTime() >= since);
     return notice.incident_id === null && same ? { ...notice, incident_id: incident.id } : notice;
   });
 }
