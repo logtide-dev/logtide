@@ -94,7 +94,7 @@ describe('delivery log page', () => {
 		]);
 		organizationStore.setCurrentOrganization({ ...baseOrg });
 		render(Page);
-		await screen.findByText('Dead letter');
+		await screen.findByText('Gave up');
 
 		expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
 	});
@@ -103,7 +103,7 @@ describe('delivery log page', () => {
 		deliveriesApi.listWebhookDeliveries.mockResolvedValue([delivery('d2', 'dead')]);
 		organizationStore.setCurrentOrganization({ ...baseOrg, role: 'member' });
 		render(Page);
-		await screen.findByText('Dead letter');
+		await screen.findByText('Gave up');
 
 		expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
 	});
@@ -119,7 +119,7 @@ describe('delivery log page', () => {
 		expect(container.textContent).not.toContain('secretpart');
 	});
 
-	it('labels statuses Delivered, Retrying, Dead letter and Pending', async () => {
+	it('labels statuses Delivered, Retrying, Gave up and Pending', async () => {
 		deliveriesApi.listWebhookDeliveries.mockResolvedValue([
 			delivery('d1', 'delivered'),
 			delivery('d2', 'failed'),
@@ -128,12 +128,12 @@ describe('delivery log page', () => {
 		]);
 		organizationStore.setCurrentOrganization({ ...baseOrg });
 		const { container } = render(Page);
-		await screen.findByText('Dead letter');
+		await screen.findByText('Gave up');
 
 		const cells = Array.from(container.querySelectorAll('tbody span.rounded-full')).map((e) =>
 			e.textContent?.trim()
 		);
-		expect(cells).toEqual(['Delivered', 'Retrying', 'Dead letter', 'Pending']);
+		expect(cells).toEqual(['Delivered', 'Retrying', 'Gave up', 'Pending']);
 	});
 
 	it('asks for offset 50 on the next page', async () => {
@@ -258,5 +258,30 @@ describe('delivery log refresh control', () => {
 		expect(screen.queryByTestId('refresh-interval')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
 		await waitFor(() => expect(deliveriesApi.listWebhookDeliveries).toHaveBeenCalledTimes(2));
+	});
+});
+
+describe('delivery log on a phone', () => {
+	it('shows event, attempts and every action on a card, without a table', async () => {
+		const real = window.matchMedia;
+		window.matchMedia = ((query: string) => ({
+			matches: query.includes('max-width'),
+			media: query,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		})) as unknown as typeof window.matchMedia;
+		try {
+			deliveriesApi.listWebhookDeliveries.mockResolvedValue([delivery('d2', 'dead')]);
+			organizationStore.setCurrentOrganization({ ...baseOrg });
+			render(Page);
+			await screen.findByText('Gave up');
+			expect(screen.queryByRole('table')).toBeNull();
+			expect(screen.getByText('monitor.status_changed')).toBeTruthy();
+			expect(screen.getByText('2/5 attempts')).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Details' })).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+		} finally {
+			window.matchMedia = real;
+		}
 	});
 });

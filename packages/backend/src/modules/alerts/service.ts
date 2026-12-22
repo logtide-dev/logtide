@@ -44,7 +44,7 @@ import {
 } from './metric-evaluator.js';
 import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
-import { checksStopped, WITHOUT_CHECKS } from './rule-health.js';
+import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE, WITHOUT_SUSTAINED } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
@@ -253,9 +253,6 @@ export interface StoppedAlertRule {
 }
 
 export class AlertsService {
-  // In-memory state for sustained check tracking (resets on worker restart - acceptable)
-  private sustainedState = new Map<string, { count: number; lastCheck: number }>();
-
   /**
    * Create a new alert rule
    */
@@ -466,13 +463,15 @@ export class AlertsService {
 
     const redefined = [
       input.service, input.level, input.timeWindow, input.alertType, input.baselineType, input.metadataFilters,
-      input.query, input.metricConfig, input.spanConfig, input.enabled,
+      input.query, input.metricConfig, input.spanConfig, input.enabled, input.deviationMultiplier, input.minBaselineValue,
+      input.sustainedMinutes,
     ].some((value) => value !== undefined);
     if (redefined) {
       // The recorded error and its pause belong to the earlier definition.
       updateData.last_error = null;
       updateData.last_error_at = null;
       updateData.consecutive_timeouts = 0;
+      updateData.metadata = WITHOUT_SUSTAINED;
     }
 
     if (input.enabled === false) {
@@ -609,8 +608,8 @@ export class AlertsService {
       const message = await checksStopped(rule, new Date());
       if (!message) return;
       const { createQueue } = await import('../../queue/connection.js');
-      const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
-      await enqueueAlertNotifications([message], createQueue<AlertNotificationJobData>('alert-notifications'));
+      const { enqueueAlertResults } = await import('../../queue/jobs/alert-evaluation.js');
+      await enqueueAlertResults([message], (name) => createQueue<AlertNotificationJobData>(name));
     } catch (error) {
       console.error(`[Alerts] Failed to close the failing checks of rule ${rule.id}:`, error);
     }
@@ -742,7 +741,7 @@ export class AlertsService {
 
       const row = await trx
         .updateTable('alert_rules')
-        .set({ ...set, enabled: false, state: 'ok', metadata: WITHOUT_CHECKS })
+        .set({ ...set, enabled: false, state: 'ok', metadata: WITHOUT_EVALUATION_STATE })
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .returningAll()
@@ -799,9 +798,9 @@ export class AlertsService {
   async checkAlertRules(options: { now?: Date; deliver?: DeliverAlertResults } = {}): Promise<AlertEvaluationResult[]> {
     return runLogAlertPass({
       ...options,
-      evaluate: async (rule, projectIds, now) => {
-        if (rule.alert_type === 'metric') return evaluateMetricRule(rule, now);
-        const result = await this.checkRule(rule, projectIds, now);
+      evaluate: async (rule, projectIds, now, worked) => {
+        if (rule.alert_type === 'metric') return evaluateMetricRule(rule, now, worked);
+        const result = await this.checkRule(rule, projectIds, now, worked);
         return result ? [result] : [];
       },
     });
@@ -819,16 +818,17 @@ export class AlertsService {
 
   /**
    * Evaluate a single log rule and apply its lifecycle decision. `orgProjectIds` are the
-   * projects an organization-wide rule covers.
+   * projects an organization-wide rule covers; `worked` is called when the storage answered.
    */
   private async checkRule(
     rule: Selectable<AlertRulesTable>,
     orgProjectIds: string[],
-    now: Date
+    now: Date,
+    worked: () => void = () => {}
   ): Promise<AlertEvaluationResult | null> {
     // Dispatch to rate-of-change logic if applicable
     if (rule.alert_type === 'rate_of_change') {
-      return this.checkRateOfChangeRule(rule, orgProjectIds, now);
+      return this.checkRateOfChangeRule(rule, orgProjectIds, now, worked);
     }
 
     const compiled = compileAlertQuery({
@@ -857,6 +857,7 @@ export class AlertsService {
         to: now,
         ...filterToReservoirParams(compiled.filter),
       }));
+      worked();
       count = countResult.count;
     }
 
@@ -997,11 +998,12 @@ export class AlertsService {
   private async checkRateOfChangeRule(
     rule: Selectable<AlertRulesTable>,
     orgProjectIds: string[],
-    now: Date
+    now: Date,
+    worked: () => void
   ): Promise<AlertEvaluationResult | null> {
     const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
     const { signal, currentValue, baselineMetadata } = await withinReadLimit((signal) =>
-      this.rateOfChangeSignal(rule, projectIds, now, signal)
+      this.rateOfChangeSignal(rule, projectIds, now, signal, worked)
     );
     const decision = decideRateOfChange(lifecycleSnapshot(rule), signal, now);
     return this.applyDecision(rule, decision, {
@@ -1025,7 +1027,8 @@ export class AlertsService {
     rule: Selectable<AlertRulesTable>,
     projectIds: string[],
     now: Date,
-    abort: AbortSignal
+    abort: AbortSignal,
+    worked: () => void
   ): Promise<{ signal: RateOfChangeSignal; currentValue: number; baselineMetadata: BaselineMetadata | null }> {
     const recovered = (currentValue = 0, baselineMetadata: BaselineMetadata | null = null) => ({
       signal: 'recovered' as const,
@@ -1069,10 +1072,11 @@ export class AlertsService {
     );
     // Given up meanwhile: a late answer must not touch the sustained counters.
     abort.throwIfAborted();
+    worked();
 
     if (!baseline || baseline.value < minBaseline) {
       // Reset sustained state - baseline too low or no data
-      if (!inCooldown) this.sustainedState.delete(rule.id);
+      if (!inCooldown) await keepSustainedChecks(rule, null);
       return recovered();
     }
 
@@ -1097,7 +1101,7 @@ export class AlertsService {
     // Check if deviation exceeds multiplier
     if (deviationRatio < deviationMultiplier) {
       // Reset sustained state - not exceeding threshold
-      if (!inCooldown) this.sustainedState.delete(rule.id);
+      if (!inCooldown) await keepSustainedChecks(rule, null);
       return recovered(currentValue, baselineMetadata);
     }
 
@@ -1107,27 +1111,26 @@ export class AlertsService {
     // Sustained check: anomaly must persist for sustained_minutes
     // We track consecutive checks (each ~60s apart)
     const requiredChecks = Math.max(1, Math.ceil(sustainedMin / 1)); // 1 check per minute
-    const state = this.sustainedState.get(rule.id);
+    const state = sustainedChecks(rule);
     const nowMs = now.getTime();
 
     if (state && (nowMs - state.lastCheck) < 3 * 60 * 1000) {
       // Within 3 minutes of last check - increment counter
       const newCount = state.count + 1;
-      this.sustainedState.set(rule.id, { count: newCount, lastCheck: nowMs });
-
       if (newCount < requiredChecks) {
+        await keepSustainedChecks(rule, { count: newCount, lastCheck: nowMs });
         return { signal: 'pending', currentValue, baselineMetadata }; // Not yet sustained enough
       }
     } else {
       // First check or gap too large - start counting
-      this.sustainedState.set(rule.id, { count: 1, lastCheck: nowMs });
       if (requiredChecks > 1) {
+        await keepSustainedChecks(rule, { count: 1, lastCheck: nowMs });
         return { signal: 'pending', currentValue, baselineMetadata }; // Need more checks
       }
     }
 
     // Reset sustained state after an anomaly
-    this.sustainedState.delete(rule.id);
+    await keepSustainedChecks(rule, null);
 
     return { signal: 'anomaly', currentValue, baselineMetadata };
   }

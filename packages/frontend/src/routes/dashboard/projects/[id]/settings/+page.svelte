@@ -29,6 +29,7 @@
   import McpConfigSnippet from '$lib/components/access-tokens/McpConfigSnippet.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import { ConnectSnippets } from '$lib/components/connect';
   import { buildDsn, resolveEndpoints } from '$lib/components/connect/endpoints';
   import {
@@ -75,6 +76,8 @@
 
   let receivers = $state<Receiver[]>([]);
   let loadingReceivers = $state(false);
+  let apiKeysError = $state<string | null>(null);
+  let receiversError = $state<string | null>(null);
   let showCreateReceiverDialog = $state(false);
   let receiverToDelete = $state<Receiver | null>(null);
   let eventsReceiver = $state<Receiver | null>(null);
@@ -237,8 +240,11 @@
       const response = await apiKeysAPI.list(projectId);
       apiKeys = response.apiKeys;
       lastLoadedApiKeysKey = projectId;
+      apiKeysError = null;
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not load API keys');
+      // Rows of another project must not stay under this one.
+      if (lastLoadedApiKeysKey !== projectId) apiKeys = [];
+      apiKeysError = e instanceof Error ? e.message : 'Could not load API keys';
     } finally {
       loadingApiKeys = false;
     }
@@ -305,8 +311,11 @@
       const response = await receiversAPI.list(projectId);
       receivers = response.receivers;
       lastLoadedReceiversKey = projectId;
+      receiversError = null;
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not load receivers');
+      // Rows of another project must not stay under this one.
+      if (lastLoadedReceiversKey !== projectId) receivers = [];
+      receiversError = e instanceof Error ? e.message : 'Could not load receivers';
     } finally {
       loadingReceivers = false;
     }
@@ -677,14 +686,19 @@
               </Button>
             </div>
           {/if}
-          <DataTable columns={keyColumns} rows={apiKeys} rowKey={(k: ApiKey) => k.id} loading={loadingApiKeys}>
-            {#snippet empty()}
-              <div class="space-y-1 py-4">
-                <p>No API keys yet</p>
-                <p class="text-sm">Create your first API key to start sending data</p>
-              </div>
-            {/snippet}
-          </DataTable>
+          {#if apiKeysError}
+            <LoadError message="Could not load API keys" onRetry={loadApiKeys} />
+          {/if}
+          {#if !apiKeysError || apiKeys.length > 0}
+            <DataTable columns={keyColumns} rows={apiKeys} rowKey={(k: ApiKey) => k.id} loading={loadingApiKeys}>
+              {#snippet empty()}
+                <div class="space-y-1 py-4">
+                  <p>No API keys yet</p>
+                  <p class="text-sm">Create your first API key to start sending data</p>
+                </div>
+              {/snippet}
+            </DataTable>
+          {/if}
         </div>
       </SettingsSection>
     </div>
@@ -703,19 +717,24 @@
               </Button>
             </div>
           {/if}
-          <DataTable
-            columns={receiverColumns}
-            rows={receivers}
-            rowKey={(r: Receiver) => r.id}
-            loading={loadingReceivers}
-          >
-            {#snippet empty()}
-              <div class="space-y-1 py-4">
-                <p>No receivers yet</p>
-                <p class="text-sm">Create a receiver to ingest events from external tools</p>
-              </div>
-            {/snippet}
-          </DataTable>
+          {#if receiversError}
+            <LoadError message="Could not load receivers" onRetry={loadReceivers} />
+          {/if}
+          {#if !receiversError || receivers.length > 0}
+            <DataTable
+              columns={receiverColumns}
+              rows={receivers}
+              rowKey={(r: Receiver) => r.id}
+              loading={loadingReceivers}
+            >
+              {#snippet empty()}
+                <div class="space-y-1 py-4">
+                  <p>No receivers yet</p>
+                  <p class="text-sm">Create a receiver to ingest events from external tools</p>
+                </div>
+              {/snippet}
+            </DataTable>
+          {/if}
         </div>
       </SettingsSection>
     </div>

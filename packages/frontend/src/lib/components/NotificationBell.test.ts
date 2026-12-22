@@ -127,3 +127,20 @@ describe('notification bell', () => {
 		await screen.findByRole('button', { name: 'Notifications' });
 	});
 });
+
+describe('notification bell when the list cannot be loaded', () => {
+	beforeEach(() => {
+		for (const fn of Object.values(api)) fn.mockReset();
+		api.getNotifications.mockRejectedValue(new Error('boom'));
+		authStore.setAuth({ id: 'u1', email: 'a@b.c', name: 'Ann' }, 'tok');
+	});
+	afterEach(() => authStore.clearAuth());
+
+	it('says so in the menu instead of "No notifications"', async () => {
+		render(Bell);
+		await fireEvent.keyDown(screen.getByRole('button', { name: 'Notifications' }), { key: 'Enter' });
+		expect(await screen.findByText('Could not load notifications')).toBeInTheDocument();
+		expect(screen.queryByText('No notifications')).toBeNull();
+		expect(screen.getByRole('menuitem', { name: 'Try again' })).toBeInTheDocument();
+	});
+});

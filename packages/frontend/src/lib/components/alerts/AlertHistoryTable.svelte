@@ -216,29 +216,29 @@
 			<!-- Alerts stored before 1.9.2 still name the view in the query. -->
 			{@const query = r.data.metricMetadata?.span?.analyze_query?.replace(/^tab=analyze&?/, '')}
 			{#if query}
-				<a class="text-primary hover:underline" href="/dashboard/traces/analyze?{query}">Open in Analyze</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/traces/analyze?{query}">Open in Analyze</a>
 			{/if}
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else if r.kind === 'alert' && r.data.alertType === 'metric'}
 			{@const href = exploreHref(r.data)}
 			{#if href}
-				<a class="text-primary hover:underline" href={href}>Open in Explore</a>
+				<a class="text-primary-text hover:underline" href={href}>Open in Explore</a>
 			{/if}
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else if r.kind === 'alert'}
-			<a class="text-primary hover:underline" href={matchedLogsHref(r.data)}>Show matched logs</a>
+			<a class="text-primary-text hover:underline" href={matchedLogsHref(r.data)}>Show matched logs</a>
 			{#if ruleById.has(r.data.ruleId)}
-				<a class="text-primary hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
+				<a class="text-primary-text hover:underline" href="/dashboard/alerts?edit={encodeURIComponent(r.data.ruleId)}">View rule</a>
 			{/if}
 		{:else}
-			<a class="text-primary hover:underline" href={logHref(r.data)}>Open log</a>
-			<a class="text-primary hover:underline" href="/dashboard/security/rules/{encodeURIComponent(r.data.sigmaRuleId)}">View rule</a>
+			<a class="text-primary-text hover:underline" href={logHref(r.data)}>Open log</a>
+			<a class="text-primary-text hover:underline" href="/dashboard/security/rules/{encodeURIComponent(r.data.sigmaRuleId)}">View rule</a>
 			{#if r.data.traceId}
-				<a class="font-mono text-xs text-primary hover:underline" href={buildTraceUrl(r.data.traceId, r.data.projectId)}>
+				<a class="font-mono text-xs text-primary-text hover:underline" href={buildTraceUrl(r.data.traceId, r.data.projectId)}>
 					{r.data.traceId.slice(0, 8)}
 				</a>
 			{/if}

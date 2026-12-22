@@ -90,7 +90,7 @@
       {#each severities as s}
         <button
           type="button"
-          class="px-2.5 py-1 rounded border text-xs capitalize transition-colors {config.severities.includes(s) ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:bg-accent'}"
+          class="px-2.5 py-1 rounded border text-xs capitalize transition-colors {config.severities.includes(s) ? 'border-primary bg-primary/10 text-primary-text' : 'border-border text-muted-foreground hover:bg-accent'}"
           onclick={() => toggleSeverity(s)}
         >
           {s}

@@ -277,3 +277,19 @@ describe('LogResultsTable', () => {
     expect(rows(container)[0].querySelectorAll('td')[3].textContent?.trim()).toBe('-');
   });
 });
+
+describe('LogResultsTable in a narrow box', () => {
+  it('merges project, service and host so the message keeps its room', () => {
+    const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 800 });
+    try {
+      render(LogResultsTable, props());
+      expect(screen.getByRole('columnheader', { name: 'Source' })).toBeInTheDocument();
+      expect(screen.queryByRole('columnheader', { name: 'Project' })).toBeNull();
+      expect(screen.getByRole('button', { name: /^Filter by service .*Project: Shop/s })).toBeInTheDocument();
+    } finally {
+      if (width) Object.defineProperty(HTMLElement.prototype, 'clientWidth', width);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
+  });
+});

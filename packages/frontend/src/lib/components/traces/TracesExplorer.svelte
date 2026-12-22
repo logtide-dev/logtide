@@ -196,6 +196,7 @@
   const filters = $derived(list.filters);
   let projects = $state<{ id: string; name: string }[]>([]);
   let projectsLoaded = $state(false);
+  let projectsError = $state<string | null>(null);
 
   // The projects the page reads: the scope bar's selection, or every project of the organization when none is
   // picked. Empty until the projects have loaded.
@@ -322,9 +323,11 @@
           ? res.projects.filter((p) => withTraces.includes(p.id))
           : res.projects;
       projects = list.map((p) => ({ id: p.id, name: p.name }));
+      projectsError = null;
     } catch (e) {
       console.error('Failed to load projects:', e);
       projects = [];
+      projectsError = errorMessage(e, 'Could not load projects');
     } finally {
       projectsLoaded = true;
     }
@@ -1856,7 +1859,23 @@
     {/snippet}
   </PageHeader>
 
-  {#if traceNotFound}
+  {#if projectsError}
+    <EmptyState variant="error" title="Could not load projects" description={projectsError}>
+      {#snippet actions()}
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => {
+            projectsError = null;
+            projectsLoaded = false;
+            void loadProjects();
+          }}
+        >
+          Retry
+        </Button>
+      {/snippet}
+    </EmptyState>
+  {:else if traceNotFound}
     <EmptyState
       variant="no-results"
       title="No trace with id {traceNotFound} in your projects"

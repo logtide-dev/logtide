@@ -29,12 +29,12 @@ export async function ruleTextBytes(organizationId: string, except: string[] = [
   return Number(row?.bytes ?? 0);
 }
 
-/** False when the rules of the organization, except for these, would take too much with this much more. */
-export async function hasRoomFor(
+/** Bytes over the limits the rules of the organization, except for these, would be with this much more. 0 when they fit. */
+export async function missingRoom(
   organizationId: string, adding: { loaded: number; text: number }, except: string[] = []
-): Promise<boolean> {
+): Promise<number> {
   const [loaded, text] = await Promise.all([loadedRuleBytes(organizationId, except), ruleTextBytes(organizationId, except)]);
-  return loaded + adding.loaded <= MAX_ORGANIZATION_BYTES && text + adding.text <= MAX_ORGANIZATION_TEXT_BYTES;
+  return Math.max(0, loaded + adding.loaded - MAX_ORGANIZATION_BYTES, text + adding.text - MAX_ORGANIZATION_TEXT_BYTES);
 }
 
 export class RulesTooLargeError extends Error {
@@ -48,5 +48,5 @@ export class RulesTooLargeError extends Error {
 
 /** Throws when the rules of the organization would take too much with these bytes more, loaded and of text. */
 export async function assertRoomForRuleBytes(organizationId: string, loaded: number, text = 0): Promise<void> {
-  if (!(await hasRoomFor(organizationId, { loaded, text }))) throw new RulesTooLargeError();
+  if ((await missingRoom(organizationId, { loaded, text })) > 0) throw new RulesTooLargeError();
 }

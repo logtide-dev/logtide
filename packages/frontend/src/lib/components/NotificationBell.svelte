@@ -31,6 +31,7 @@
   let notifications = $state<Notification[]>([]);
   let unreadCount = $state(0);
   let loading = $state(false);
+  let loadFailed = $state(false);
   let menuOpen = $state(false);
   let confirmOpen = $state(false);
   let announcement = $state("");
@@ -61,6 +62,7 @@
       request++;
       notifications = [];
       unreadCount = 0;
+      loadFailed = false;
       latestUnreadId = null;
       newest = null;
       checking = false;
@@ -84,11 +86,13 @@
       if (mine !== request) return false;
       notifications = response.notifications;
       unreadCount = response.unreadCount;
+      loadFailed = false;
       newest = response.newest;
       latestUnreadId = response.notifications.find((n) => !n.read)?.id ?? latestUnreadId;
     } catch (e) {
       console.error("Failed to load notifications:", e);
       stopIfSignedOut(e);
+      if (mine === request) loadFailed = true;
       return false;
     } finally {
       if (mine === request) loading = false;
@@ -185,6 +189,13 @@
         <div class="py-8 text-center">
           <p class="text-sm text-muted-foreground">Loading notifications...</p>
         </div>
+      {:else if loadFailed && notifications.length === 0}
+        <div class="px-4 pt-6 pb-2 text-center">
+          <p class="text-sm text-destructive-text" role="alert">Could not load notifications</p>
+        </div>
+        <DropdownMenuItem class="cursor-pointer justify-center" closeOnSelect={false} onSelect={() => void load()}>
+          Try again
+        </DropdownMenuItem>
       {:else if notifications.length === 0}
         <div class="py-8 text-center">
           <Bell class="w-12 h-12 mx-auto mb-2 text-muted-foreground opacity-50" />

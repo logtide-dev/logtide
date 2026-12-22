@@ -4,12 +4,13 @@
  * be read, filtered and downloaded later. Every query carries the organization id.
  */
 
+import { sql } from 'kysely';
 import type { SigmaSyncChange, SigmaSyncChangeDetail, SigmaSyncRun, SigmaSyncRunState } from '@logtide/shared';
 import { db } from '../../database/index.js';
 import { escapeLike } from './rule-management-service.js';
 import type { SourceChange, SourceChangeKind } from './sources/diff.js';
 
-/** Runs kept per source; older ones are removed with what they hold, unless they wait for a decision. */
+/** Runs kept per source; older ones are removed with what they hold, unless they wait for a decision or hold one that still counts. */
 export const KEPT_SYNC_RUNS = 30;
 /** Text of the changes sent to the database at once. */
 const INSERT_BYTES = 4 * 2 ** 20;
@@ -92,6 +93,7 @@ export async function saveSyncRun(input: SyncRunInput): Promise<string> {
     .where('organization_id', '=', input.organizationId)
     .where('repository_id', repositoryId ? '=' : 'is', repositoryId)
     .where('state', '!=', 'waiting')
+    .where(sql<boolean>`NOT (${stillCounts(input.organizationId)})`)
     .orderBy('started_at', 'desc')
     .offset(KEPT_SYNC_RUNS)
     .execute();
@@ -103,6 +105,27 @@ export async function saveSyncRun(input: SyncRunInput): Promise<string> {
       .execute();
   }
   return run.id;
+}
+
+/**
+ * A dismissed run is the answer to a question that would be asked again without
+ * it, as long as the source has not given one of its rules anew and nobody has
+ * dismissed something more recent about that rule.
+ */
+function stillCounts(organizationId: string) {
+  return sql`state = 'dismissed' AND EXISTS (
+    SELECT 1 FROM sigma_sync_changes c
+    JOIN sigma_rules r ON r.id = c.sigma_rule_id AND r.organization_id = ${organizationId}
+    WHERE c.run_id = sigma_sync_runs.id AND c.organization_id = ${organizationId}
+      AND r.source_removed_at IS NULL
+      AND (r.last_synced_at IS NULL OR r.last_synced_at < sigma_sync_runs.decided_at)
+      AND NOT EXISTS (
+        SELECT 1 FROM sigma_sync_changes later
+        JOIN sigma_sync_runs run ON run.id = later.run_id AND run.organization_id = ${organizationId}
+        WHERE later.sigma_rule_id = c.sigma_rule_id AND later.organization_id = ${organizationId}
+          AND run.state = 'dismissed' AND run.decided_at > sigma_sync_runs.decided_at
+      )
+  )`;
 }
 
 export async function saveEntries(organizationId: string, runId: string, all: SyncEntry[]): Promise<void> {

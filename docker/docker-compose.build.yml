@@ -215,7 +215,11 @@ services:
     container_name: logtide-worker
     command: ["worker"]
     healthcheck:
-      disable: true
+      test: ["CMD", "node", "-e", "const f = require('fs').statSync(require('os').tmpdir() + '/logtide-worker-alive', { throwIfNoEntry: false }); process.exit(!f || Date.now() - f.mtimeMs < 120000 ? 0 : 1)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
     environment:
       <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-worker

@@ -50,6 +50,8 @@
     DropdownMenuTrigger,
   } from '$lib/components/ui/dropdown-menu';
   import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import InviteMemberDialog from '$lib/components/InviteMemberDialog.svelte';
   import { SkeletonTable } from '$lib/components/ui/skeleton';
 
@@ -61,6 +63,8 @@
   let pendingInvitations = $state<PendingInvitation[]>([]);
   let loadingMembers = $state(false);
   let loadingInvitations = $state(false);
+  let membersError = $state<string | null>(null);
+  let invitationsError = $state<string | null>(null);
   let inviteDialogOpen = $state(false);
 
   let removeOpen = $state(false);
@@ -81,6 +85,10 @@
     currentOrg = state.currentOrganization;
     if (currentOrg && currentOrg.id !== lastLoadedOrgId) {
       lastLoadedOrgId = currentOrg.id;
+      members = [];
+      pendingInvitations = [];
+      membersError = null;
+      invitationsError = null;
       loadMembers();
       loadInvitations();
     }
@@ -106,9 +114,10 @@
       const api = new OrganizationsAPI(() => token);
       const response = await api.getOrganizationMembers(currentOrg.id);
       members = response.members;
+      membersError = null;
     } catch (e) {
       console.error('Failed to load members:', e);
-      toastStore.error('Failed to load organization members');
+      membersError = e instanceof Error ? e.message : 'Could not load members';
     } finally {
       loadingMembers = false;
     }
@@ -123,8 +132,10 @@
       const api = new InvitationsAPI(() => token);
       const response = await api.getPendingInvitations(currentOrg.id);
       pendingInvitations = response.invitations;
+      invitationsError = null;
     } catch (e) {
       console.error('Failed to load invitations:', e);
+      invitationsError = e instanceof Error ? e.message : 'Could not load invitations';
     } finally {
       loadingInvitations = false;
     }
@@ -315,11 +326,11 @@
   <Tabs value="members" class="w-full">
     <TabsList class="grid w-full grid-cols-2 mb-4">
       <TabsTrigger value="members">
-        Members ({members.length})
+        Members{membersError && members.length === 0 ? '' : ` (${members.length})`}
       </TabsTrigger>
       {#if canManage}
         <TabsTrigger value="invitations">
-          Pending invitations ({pendingInvitations.length})
+          Pending invitations{invitationsError && pendingInvitations.length === 0 ? '' : ` (${pendingInvitations.length})`}
         </TabsTrigger>
       {:else}
         <TabsTrigger value="invitations" disabled>
@@ -329,8 +340,21 @@
     </TabsList>
 
     <TabsContent value="members">
+      {#if membersError && !loadingMembers}
+        {#if members.length > 0}
+          <div class="mb-3"><LoadError message="Could not load members" onRetry={loadMembers} /></div>
+        {:else}
+          <EmptyState variant="error" title="Could not load members" description={membersError}>
+            {#snippet actions()}
+              <Button variant="outline" size="sm" onclick={loadMembers}>Retry</Button>
+            {/snippet}
+          </EmptyState>
+        {/if}
+      {/if}
       {#if loadingMembers}
         <SkeletonTable rows={5} columns={4} />
+      {:else if membersError && members.length === 0}
+        <!-- the error above stands in for the list -->
       {:else if members.length === 0}
         <div class="text-center py-8">
           <Users class="w-12 h-12 mx-auto mb-4 text-muted-foreground" aria-hidden="true" />
@@ -448,8 +472,21 @@
     </TabsContent>
 
     <TabsContent value="invitations">
+      {#if invitationsError && !loadingInvitations}
+        {#if pendingInvitations.length > 0}
+          <div class="mb-3"><LoadError message="Could not load invitations" onRetry={loadInvitations} /></div>
+        {:else}
+          <EmptyState variant="error" title="Could not load invitations" description={invitationsError}>
+            {#snippet actions()}
+              <Button variant="outline" size="sm" onclick={loadInvitations}>Retry</Button>
+            {/snippet}
+          </EmptyState>
+        {/if}
+      {/if}
       {#if loadingInvitations}
         <SkeletonTable rows={3} columns={5} />
+      {:else if invitationsError && pendingInvitations.length === 0}
+        <!-- the error above stands in for the list -->
       {:else if pendingInvitations.length === 0}
         <div class="text-center py-8">
           <Mail class="w-12 h-12 mx-auto mb-4 text-muted-foreground" aria-hidden="true" />

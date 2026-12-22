@@ -592,3 +592,16 @@ describe('AlertsWorkspace, search, filters and bulk actions', () => {
     expect(h.update.mock.calls[5][2]).toEqual({ enabled: true });
   });
 });
+
+describe('AlertsWorkspace when the history cannot be loaded', () => {
+  it('shows the error with a retry, not an empty history or a zero count', async () => {
+    h.getHistory.mockRejectedValue(new Error('Internal Server Error'));
+    setUrl('?tab=history');
+    mount();
+    expect(await screen.findByText('Could not load alert history')).toBeTruthy();
+    expect(screen.queryByRole('table')).toBeNull();
+    h.getHistory.mockResolvedValue({ history: [historyRow('h1')], total: 1 });
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText('Could not load alert history')).toBeNull());
+  });
+});

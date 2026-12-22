@@ -1,0 +1,46 @@
+{
+  "source": "https://github.com/anomalyco/models.dev",
+  "note": "Models models.dev stopped listing that are still in past traces and in use elsewhere. Prices are those of the last revision before the commit that removed them (MIT, see bundled-prices.json). The models.dev list wins when it has one.",
+  "removedBy": {"331dec8c5 2026-11-30": ["anthropic/claude-sonnet-4-5", "anthropic/claude-sonnet-4-5-20250929"], "9e0daa58d 2026-12-12": ["openai/gpt-5", "openai/gpt-5-mini", "openai/gpt-5-nano", "openai/gpt-5-pro", "openai/o3", "openai/o3-pro"], "1574669a5 2026-11-23": ["openai/o3-mini", "openai/o4-mini", "openai/o1", "openai/o1-pro", "openai/gpt-4", "openai/gpt-4-turbo", "openai/gpt-3.5-turbo", "openai/gpt-4.1-nano", "openai/gpt-4o-2024-05-13"], "c4001fee6 2026-10-19": ["openai/gpt-5.2-chat-latest", "openai/gpt-5.3-chat-latest"], "48586eb49 2026-11-23": ["google/gemini-3.1-flash-lite-preview"], "a6dee4f19 2026-11-23": ["mistral/mistral-medium-2505", "mistral/mistral-medium-2508", "mistral/mistral-small-2506", "mistral/devstral-2512", "mistral/devstral-latest", "mistral/devstral-medium-latest", "mistral/open-mistral-nemo", "mistral/pixtral-12b"], "09ec6adde 2026-10-22": ["mistral/mistral-large-2411", "mistral/mistral-nemo", "mistral/pixtral-large-latest"]},
+  "providers": {
+    "anthropic": {
+      "claude-sonnet-4-5": [[0, 3, 15, 0.3, 3.75]],
+      "claude-sonnet-4-5-20250929": [[0, 3, 15, 0.3, 3.75]]
+    },
+    "openai": {
+      "gpt-5": [[0, 1.25, 10, 0.125, null]],
+      "gpt-5-mini": [[0, 0.25, 2, 0.025, null]],
+      "gpt-5-nano": [[0, 0.05, 0.4, 0.005, null]],
+      "gpt-5-pro": [[0, 15, 120, null, null]],
+      "o3": [[0, 2, 8, 0.5, null]],
+      "o3-pro": [[0, 20, 80, null, null]],
+      "o3-mini": [[0, 1.1, 4.4, 0.55, null]],
+      "o4-mini": [[0, 1.1, 4.4, 0.275, null]],
+      "o1": [[0, 15, 60, 7.5, null]],
+      "o1-pro": [[0, 150, 600, null, null]],
+      "gpt-4": [[0, 30, 60, null, null]],
+      "gpt-4-turbo": [[0, 10, 30, null, null]],
+      "gpt-3.5-turbo": [[0, 0.5, 1.5, 0, null]],
+      "gpt-4.1-nano": [[0, 0.1, 0.4, 0.025, null]],
+      "gpt-4o-2024-05-13": [[0, 5, 15, null, null]],
+      "gpt-5.2-chat-latest": [[0, 1.75, 14, 0.175, null]],
+      "gpt-5.3-chat-latest": [[0, 1.75, 14, 0.175, null]]
+    },
+    "google": {
+      "gemini-3.1-flash-lite-preview": [[0, 0.25, 1.5, 0.025, null]]
+    },
+    "mistral": {
+      "mistral-medium-2505": [[0, 0.4, 2, null, null]],
+      "mistral-medium-2508": [[0, 0.4, 2, null, null]],
+      "mistral-small-2506": [[0, 0.1, 0.3, null, null]],
+      "devstral-2512": [[0, 0.4, 2, null, null]],
+      "devstral-latest": [[0, 0.4, 2, null, null]],
+      "devstral-medium-latest": [[0, 0.4, 2, null, null]],
+      "open-mistral-nemo": [[0, 0.15, 0.15, null, null]],
+      "mistral-large-2411": [[0, 2, 6, null, null]],
+      "mistral-nemo": [[0, 0.15, 0.15, null, null]],
+      "pixtral-large-latest": [[0, 2, 6, null, null]],
+      "pixtral-12b": [[0, 0.15, 0.15, null, null]]
+    }
+  }
+}

@@ -19,7 +19,7 @@
     <span>{estimatedText(stored)}</span>
     <button
       type="button"
-      class="inline-flex h-6 items-center rounded px-1 text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9"
+      class="inline-flex h-6 items-center rounded px-1 text-primary-text underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-9"
       aria-expanded={open}
       aria-controls={explanationId}
       onclick={() => (open = !open)}

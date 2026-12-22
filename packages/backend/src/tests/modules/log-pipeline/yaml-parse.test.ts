@@ -19,7 +19,8 @@ describe('parsePipelineYaml', () => {
     ['steps:\n  - type: parser\n    parser: nginx\n  - type: grok', 'Step 2: pattern is required'],
     ['steps:\n  - type: grok\n    pattern:', 'Step 1: pattern is required'],
     ['steps:\n  - type: geoip\n    field: ip\n    target: ""', 'Step 1: target is required'],
-    ['steps:\n  - type: parser\n    parser: nope', 'Step 1: parser'],
+    ['steps:\n  - type: parser\n    parser: nope', 'Step 1: parser "nope" is not known. Use one of: nginx,'],
+    ['steps:\n  - type: nonsense', 'Step 1: type "nonsense" is not known. Use one of: parser, grok, geoip.'],
   ])('names the step that is wrong: %s', (text, message) => {
     expect(() => parsePipelineYaml(text)).toThrow(message);
   });

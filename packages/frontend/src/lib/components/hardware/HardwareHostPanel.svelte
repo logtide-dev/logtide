@@ -274,8 +274,8 @@
         >
           <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning-text" aria-hidden="true" />
           <p>
-            This host stopped reporting{#if host.lastSeenAt}
-              (last data <Timestamp value={host.lastSeenAt} relative />){/if}.
+            <!-- The space is written out: Svelte drops the one at the start of a block. -->
+            This host stopped reporting{#if host.lastSeenAt}{' '}(last data <Timestamp value={host.lastSeenAt} relative />){/if}.
             The agent may be stopped or the host may be down. The values below are the last known ones.
           </p>
         </div>

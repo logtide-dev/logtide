@@ -208,7 +208,7 @@
           <p class="font-medium">No data yet</p>
           <p class="text-muted-foreground">
             Health checks start once the project receives its first event.
-            <a href="/dashboard/projects/{encodeURIComponent(projectId)}/settings#connect" class="text-primary hover:underline">Connect a source</a>
+            <a href="/dashboard/projects/{encodeURIComponent(projectId)}/settings#connect" class="text-primary-text hover:underline">Connect a source</a>
           </p>
         </div>
       {:else}
@@ -329,6 +329,6 @@
 
   <p class="text-sm text-muted-foreground" data-testid="health-notify-footer">
     Health notifications go to: <span class="text-foreground">{recipients}</span>.
-    <a href={notificationsHref} class="text-primary hover:underline">Change</a>
+    <a href={notificationsHref} class="text-primary-text hover:underline">Change</a>
   </p>
 </div>

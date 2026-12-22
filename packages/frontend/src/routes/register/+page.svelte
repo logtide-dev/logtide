@@ -258,7 +258,7 @@
         <CardFooter class="flex flex-col gap-4">
           <p class="text-sm text-muted-foreground text-center">
             Already have an account?
-            <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign in</a>
+            <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign in</a>
           </p>
         </CardFooter>
       </Card>
@@ -349,9 +349,9 @@
                   />
                   <label for="acceptTerms" class="text-sm text-muted-foreground">
                     I agree to the
-                    <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Terms of Service</a>
+                    <a href={termsUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Terms of Service</a>
                     and the
-                    <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary hover:underline">Privacy Policy</a>
+                    <a href={privacyUrl} target="_blank" rel="noopener noreferrer" class="text-primary-text hover:underline">Privacy Policy</a>
                   </label>
                 </div>
               {/if}
@@ -381,7 +381,7 @@
       <CardFooter class="flex flex-col gap-4">
         <p class="text-sm text-muted-foreground text-center">
           Already have an account?
-          <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign in</a>
+          <a href="/login{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign in</a>
         </p>
       </CardFooter>
     </Card>

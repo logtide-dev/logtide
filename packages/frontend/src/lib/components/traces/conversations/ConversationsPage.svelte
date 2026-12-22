@@ -8,6 +8,7 @@
   import { scopeStore, resolveRange } from '$lib/stores/scope';
   import { ProjectsAPI } from '$lib/api/projects';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
@@ -104,7 +105,9 @@
     <EmptyState variant="error" title="Could not load projects" description={projectsError} />
   {:else if projectsLoaded && projects.length === 0}
     <EmptyState variant="setup" title="No projects yet" description="Create a project and send it the traces of your assistant." />
-  {:else if projectsLoaded && projectIds.length > 0}
+  {:else if !projectsLoaded}
+    <PageSkeleton label="Loading conversations" rows={6} rowClass="h-24" />
+  {:else if projectIds.length > 0}
     {#if conversationId}
       {#key `${idsKey} ${conversationId}`}
         <ConversationDetail bind:this={detail} {projectIds} {projects} {conversationId} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />

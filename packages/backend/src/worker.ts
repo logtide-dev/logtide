@@ -2,10 +2,13 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { context } from '@logtide/shared/context';
-import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend } from './queue/connection.js';
+import { createWorker, startQueueWorkers, shutdownQueueSystem, getQueueBackend, queueWorks } from './queue/connection.js';
+import { startSignOfLife } from './queue/sign-of-life.js';
 import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
-import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
+import { processAlertChecks } from './queue/jobs/alert-checks.js';
+import { ALERT_CHECKS_QUEUE } from './queue/jobs/alert-evaluation.js';
+import { processAlertNotification, sendAlertMail } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
@@ -33,6 +36,12 @@ import { WEBHOOK_DELIVERY_QUEUE, WEBHOOK_RENDERED_QUEUE } from './modules/webhoo
 import type { WebhookDeliveryJobData } from './modules/webhooks/types.js';
 import { processReceiverEvent, sweepReceiverEvents, type ReceiverEventJobData } from './queue/jobs/receiver-event.js';
 import { alertsService } from './modules/alerts/index.js';
+import { stopEvaluations } from './modules/alerts/query-limit.js';
+import type {
+  AlertChecksNotificationData,
+  AlertNotificationData,
+  AlertResolvedNotificationData,
+} from './modules/alerts/types.js';
 import { monitorService } from './modules/monitoring/index.js';
 import { maintenanceService } from './modules/maintenances/service.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
@@ -70,9 +79,15 @@ const extensions = await initExtensions(await loadExtensionModules(), 'worker');
 await enrichmentService.initialize();
 
 // Create worker for alert notifications
-const alertWorker = createWorker<AlertNotificationJobData>('alert-notifications', async (job) => {
+const alertWorker = createWorker<AlertNotificationData | AlertResolvedNotificationData>('alert-notifications', async (job) => {
   await processAlertNotification(job);
 });
+
+// Create worker for messages about alert rules that cannot be checked
+const alertChecksWorker = createWorker<AlertChecksNotificationData>(ALERT_CHECKS_QUEUE, async (job) => {
+  await processAlertChecks(job.data, sendAlertMail);
+});
+alertChecksWorker.on('failed', (job, err) => console.error(`Alert checks job ${job?.id} failed:`, err));
 
 // Create worker for Sigma detection
 const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (job) => {
@@ -165,6 +180,7 @@ const extensionWorkers = await startExtensionJobs(extensions);
 
 // Start workers (required for graphile-worker backend, no-op for BullMQ)
 console.log(`[Worker] Using queue backend: ${getQueueBackend()}`);
+startSignOfLife(queueWorks);
 await startQueueWorkers();
 
 // Print startup banner
@@ -183,7 +199,7 @@ alertWorker.on('completed', (job) => {
     hub.captureLog('info', `Alert notification job completed`, {
       jobId: job.id,
       alertRuleId: job.data?.rule_id,
-      logCount: 'log_count' in job.data ? job.data.log_count : undefined,
+      logCount: job.data?.log_count,
     });
   }
 });
@@ -1197,9 +1213,12 @@ async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);
 
   try {
+    // First: what the alert passes already decided must reach the queue.
+    await stopEvaluations();
     await letGoOfSources();
     // Stop accepting new jobs
     await alertWorker.close();
+    await alertChecksWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
     await signInWorker.close();

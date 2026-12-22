@@ -14,7 +14,7 @@
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import PipelineNotes from '$lib/components/pipelines/PipelineNotes.svelte';
   import PipelineFailures from '$lib/components/pipelines/PipelineFailures.svelte';
@@ -97,7 +97,7 @@
 <PageHeader
   title="Pipelines"
   appliesTo="organization"
-  description="Define steps to parse and enrich log messages. Extracted fields are added before a log is stored."
+  description="Parse and enrich log messages with steps you define."
 />
 
 <div class="space-y-6">
@@ -120,10 +120,10 @@
 
   <Card>
     <CardHeader>
-      <div class="flex items-center justify-between">
+      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <CardTitle class="flex items-center gap-2">
-            <GitBranch class="w-4 h-4" />
+            <GitBranch class="w-4 h-4 shrink-0" />
             Log parsing pipelines
           </CardTitle>
           <CardDescription>
@@ -140,10 +140,7 @@
     </CardHeader>
     <CardContent>
       {#if $pipelineStore.loading}
-        <div class="flex items-center justify-center py-12">
-          <Spinner size="md" />
-          <span class="ml-2 text-sm text-muted-foreground">Loading pipelines...</span>
-        </div>
+        <PageSkeleton label="Loading pipelines..." rows={3} rowClass="h-44 sm:h-28" />
       {:else if $pipelineStore.error}
         <div class="py-4">
           <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(organizationId!)} />
@@ -169,10 +166,10 @@
       {:else}
         <div class="space-y-3">
           {#each $pipelineStore.pipelines as pipeline (pipeline.id)}
-            <div class="flex items-center justify-between p-4 border rounded-lg gap-4">
+            <div class="flex flex-col gap-3 p-4 border rounded-lg sm:flex-row sm:items-center sm:justify-between sm:gap-4">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="font-medium truncate">{pipeline.name}</span>
+                  <span class="min-w-0 break-words font-medium sm:truncate">{pipeline.name}</span>
                   {#if pipeline.projectId}
                     <Badge variant="secondary" class="text-xs" data-testid="pipeline-scope">
                       {projectNames[pipeline.projectId] ?? 'Project'}
@@ -185,14 +182,14 @@
                   </Badge>
                 </div>
                 {#if pipeline.description}
-                  <p class="text-sm text-muted-foreground mt-1 truncate">{pipeline.description}</p>
+                  <p class="text-sm text-muted-foreground mt-1 break-words max-sm:line-clamp-3 sm:truncate">{pipeline.description}</p>
                 {/if}
                 <p class="text-xs text-muted-foreground mt-1">
                   {pipeline.steps.length} step{pipeline.steps.length !== 1 ? 's' : ''}
                 </p>
                 <PipelineFailures failures={pipeline.failures24h} />
               </div>
-              <div class="flex items-center gap-3 flex-shrink-0">
+              <div class="flex items-center justify-end gap-3 flex-shrink-0">
                 <Switch
                   checked={pipeline.enabled}
                   disabled={!canEdit}

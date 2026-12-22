@@ -25,15 +25,17 @@
 
 <DropdownMenu>
   <DropdownMenuTrigger>
-    <Button variant="ghost" size="icon" aria-label="Change theme" title="Change theme">
-      {#if current === 'system'}
-        <Monitor class="w-5 h-5" />
-      {:else if resolved === 'dark'}
-        <Moon class="w-5 h-5" />
-      {:else}
-        <Sun class="w-5 h-5" />
-      {/if}
-    </Button>
+    {#snippet child({ props })}
+      <Button {...props} variant="ghost" size="icon" aria-label="Change theme" title="Change theme">
+        {#if current === 'system'}
+          <Monitor class="w-5 h-5" />
+        {:else if resolved === 'dark'}
+          <Moon class="w-5 h-5" />
+        {:else}
+          <Sun class="w-5 h-5" />
+        {/if}
+      </Button>
+    {/snippet}
   </DropdownMenuTrigger>
   <DropdownMenuContent align="end">
     {#each options as opt}

@@ -223,7 +223,7 @@
         bind:this={overlayEl}
         data-testid="log-query-overlay"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre rounded-md border border-transparent px-3 font-mono text-sm max-md:pr-[5.5rem]"
+        class="pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre rounded-md border border-transparent px-3 font-mono text-sm max-md:right-[5.5rem] max-md:pr-0"
       >
         <span
           >{#each segments as seg}<span

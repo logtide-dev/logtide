@@ -161,7 +161,7 @@
 {#snippet orgCell(o: Membership)}
     <a
         href="/dashboard/admin/organizations/{o.id}"
-        class="font-medium underline-offset-4 hover:text-primary hover:underline"
+        class="font-medium underline-offset-4 hover:text-primary-text hover:underline"
     >
         {o.name}
     </a>

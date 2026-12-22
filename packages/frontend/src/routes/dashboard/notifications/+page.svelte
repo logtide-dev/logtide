@@ -206,7 +206,7 @@
 					<Icon class="mt-1 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
 					<button type="button" class="min-w-0 flex-1 text-left" onclick={() => open(n)}>
 						<span class="block break-words text-sm font-medium">
-							{#if !n.read}<span class="mr-1 text-xs font-semibold text-primary">Unread</span>{/if}
+							{#if !n.read}<span class="mr-1 text-xs font-semibold text-primary-text">Unread</span>{/if}
 							{n.title}
 						</span>
 						<span class="block break-words text-sm text-muted-foreground">{n.message}</span>

@@ -19,7 +19,7 @@
 		pending: 'Pending: waiting to be sent',
 		delivered: 'Delivered',
 		failed: 'Retrying',
-		dead: 'Dead letter: no more attempts',
+		dead: 'Gave up: no more attempts',
 	};
 
 	let data = $state<{ delivery: WebhookDelivery; attempts: WebhookDeliveryAttempt[] } | null>(null);

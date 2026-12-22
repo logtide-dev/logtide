@@ -45,13 +45,13 @@
   <table class="w-full text-sm">
     <thead>
       <tr class="border-b text-left text-xs text-muted-foreground">
-        <th scope="col" class="w-16 py-1.5 pr-3 text-right font-medium">Share</th>
-        <th scope="col" class="w-20 py-1.5 pr-3 text-right font-medium">Logs</th>
+        <th scope="col" class="py-1.5 sm:w-16 pr-3 text-right font-medium">Share</th>
+        <th scope="col" class="py-1.5 pr-3 text-right font-medium sm:w-20">Logs</th>
         {#if compared}
-          <th scope="col" class="w-20 py-1.5 pr-3 text-right font-medium">Change</th>
+          <th scope="col" class="w-20 py-1.5 pr-3 text-right font-medium max-sm:hidden">Change</th>
         {/if}
         <th scope="col" class="py-1.5 pr-3 font-medium">Pattern</th>
-        <th scope="col" class="py-1.5 font-medium">Service</th>
+        <th scope="col" class="py-1.5 font-medium max-sm:hidden">Service</th>
       </tr>
     </thead>
     <tbody>
@@ -61,7 +61,7 @@
           <td class="py-1.5 pr-3 text-right tabular-nums">{shareText(pattern.share)}</td>
           <td class="py-1.5 pr-3 text-right tabular-nums">{countText(pattern.count, result.exact)}</td>
           {#if compared}
-            <td class="whitespace-nowrap py-1.5 pr-3 text-right font-medium tabular-nums">
+            <td class="whitespace-nowrap py-1.5 pr-3 text-right font-medium tabular-nums max-sm:hidden">
               {#if change}
                 {change}
               {:else}
@@ -81,8 +81,12 @@
               <ChevronRight class="mt-0.5 size-4 shrink-0 {open === pattern.id ? 'rotate-90' : ''}" aria-hidden="true" />
               <span class="line-clamp-2 break-all" dir="auto">{pattern.template}</span>
             </button>
+            <!-- A phone has no room for the last columns: they go under the pattern. -->
+            <p class="break-all pl-5 text-xs leading-5 text-muted-foreground sm:hidden" data-testid="pattern-under">
+              {pattern.service}{#if compared && change}{', '}change {change}{/if}
+            </p>
           </td>
-          <td class="py-1.5 text-xs leading-5">{pattern.service}</td>
+          <td class="py-1.5 text-xs leading-5 max-sm:hidden">{pattern.service}</td>
         </tr>
         {#if open === pattern.id}
           <tr id="pattern-{i}" class="border-b bg-muted/40">
@@ -145,7 +149,7 @@
         <tr class="border-b text-muted-foreground">
           <td class="py-1.5 pr-3 text-right tabular-nums">{shareText(result.other.share)}</td>
           <td class="py-1.5 pr-3 text-right tabular-nums">{countText(result.other.count, result.exact)}</td>
-          {#if compared}<td></td>{/if}
+          {#if compared}<td class="max-sm:hidden"></td>{/if}
           <td class="py-1.5 pr-3" colspan="2">Other</td>
         </tr>
       {/if}

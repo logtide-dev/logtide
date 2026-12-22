@@ -6,6 +6,7 @@
 	import { organizationStore } from '$lib/stores/organization';
 	import { notificationChannelsStore } from '$lib/stores/notification-channels';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import Button from '$lib/components/ui/button/button.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import type { DataTableColumn } from '$lib/components/app/data-table';
@@ -40,6 +41,7 @@
 		}
 	});
 
+	let overridesError = $derived($notificationChannelsStore.overridesError);
 	let canManage = $derived(currentOrg ? canManageMembers(currentOrg.role) : false);
 	let overrides = $derived($notificationChannelsStore.overrides);
 	let overridesLoading = $derived($notificationChannelsStore.overridesLoading);
@@ -103,7 +105,7 @@
 		appliesTo="organization"
 	/>
 
-	{#if !canManage}
+	{#if currentOrg && !canManage}
 		<p class="text-sm text-muted-foreground">
 			Only organization admins and owners can change routing.
 		</p>
@@ -113,7 +115,19 @@
 
 	<section class="space-y-3" aria-labelledby="overrides-heading">
 		<h2 id="overrides-heading" class="text-lg font-semibold">Rules with their own destinations</h2>
-		{#if !overridesLoading && overrides.length === 0}
+		{#if !overridesLoading && overridesError}
+			<EmptyState variant="error" title="Could not load rules" description={overridesError}>
+				{#snippet actions()}
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => currentOrg && notificationChannelsStore.loadOverrides(currentOrg.id)}
+					>
+						Retry
+					</Button>
+				{/snippet}
+			</EmptyState>
+		{:else if !overridesLoading && overrides.length === 0}
 			<EmptyState
 				variant="no-data"
 				title="No rules override the defaults"
