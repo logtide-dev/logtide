@@ -54,7 +54,7 @@ describe('score settings', () => {
   it('creates a group with its own line', async () => {
     render(Page);
     await fireEvent.click(await screen.findByRole('button', { name: 'New group' }));
-    const form = screen.getByRole('form', { name: 'New group' });
+    const form = await screen.findByRole('form', { name: 'New group' });
     await fireEvent.input(within(form).getByLabelText('Name'), { target: { value: 'Admins' } });
     await fireEvent.input(within(form).getByLabelText(/Members/), { target: { value: '10.0.0.1\n10.0.1.0/24' } });
     await fireEvent.click(within(form).getByRole('button', { name: 'Save group' }));
@@ -67,5 +67,18 @@ describe('score settings', () => {
         excluded: false,
       }),
     );
+  });
+
+  it('says what a group changes and deletes it from its menu', async () => {
+    h.groups.mockResolvedValue([{ id: 'g1', name: 'Scanners', entityType: 'ip', members: ['10.0.0.1'], threshold: null, excluded: true }]);
+    h.deleteGroup.mockResolvedValue(null);
+    render(Page);
+    expect(await screen.findByText('Left out of the score')).toBeInTheDocument();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Actions for group Scanners' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('scored again');
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(h.deleteGroup).toHaveBeenCalledWith('org-1', 'g1'));
   });
 });

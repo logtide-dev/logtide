@@ -5,11 +5,14 @@ export const TYPE_LABELS: Record<EntityType, string> = { ip: 'IP address', host:
 
 export const n = (value: number) => value.toLocaleString('en-US');
 
-export function changeText(score: number, previous: number): string {
+/** `period` false: the column or the sentence around it names the 24 hours. */
+export function changeText(score: number, previous: number, period = true): string {
   const change = score - previous;
-  if (change === 0) return 'No change in 24 hours';
-  return `${change > 0 ? 'Up' : 'Down'} ${n(Math.abs(change))} in 24 hours`;
+  const text = change === 0 ? 'No change' : `${change > 0 ? 'Up' : 'Down'} ${n(Math.abs(change))}`;
+  return period ? `${text} in 24 hours` : text;
 }
+
+export const pointsText = (score: number) => `${n(score)} ${score === 1 ? 'point' : 'points'}`;
 
 const ordinal = (value: number) => {
   const tens = value % 100;
@@ -23,7 +26,7 @@ export function repeatText(repeat: number): string {
 }
 
 export const tacticName = (tactic: string) =>
-  tactic.replace(/_/g, ' ').replace(/^\p{L}/u, (letter) => letter.toUpperCase());
+  tactic.replace(/[_-]/g, ' ').replace(/^\p{L}/u, (letter) => letter.toUpperCase());
 
 export function entityHref(e: { type: EntityType; value: string; projectId: string | null }): string {
   const params = new URLSearchParams({ type: e.type, value: e.value });
