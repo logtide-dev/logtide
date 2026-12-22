@@ -28,6 +28,7 @@
 	import IncidentStatusBadge from '$lib/components/siem/incidents/IncidentStatusBadge.svelte';
 	import IncidentSourceBadge from '$lib/components/siem/incidents/IncidentSourceBadge.svelte';
 	import IncidentTimeline from '$lib/components/siem/incidents/IncidentTimeline.svelte';
+	import TravelDecisionLinks from '$lib/components/detectors/TravelDecisionLinks.svelte';
 	import IncidentSourcePanel from '$lib/components/siem/incidents/IncidentSourcePanel.svelte';
 	import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
 	import { exceptionPrefillFromDetection } from '$lib/components/siem/shared/exception-prefill';
@@ -339,6 +340,7 @@
 
 		<div class="grid gap-6 lg:grid-cols-3">
 			<div class="lg:col-span-2">
+				<TravelDecisionLinks {detections} />
 				<IncidentTimeline
 					{entries}
 					{members}
