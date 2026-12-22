@@ -23,7 +23,7 @@ const ALL_TABLES = [
   'status_page_subscribers', 'project_health_issues', 'project_notification_settings', 'project_health_state',
   'hardware_hosts', 'metric_catalog', 'metric_sources', 'metric_sources_state', 'metric_source_holes', 'alert_metric_instances', 'access_tokens', 'access_token_projects',
   'incident_grouping_keys', 'sigma_logsource_mappings', 'sigma_field_aliases',
-  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness',
+  'sigma_rule_overrides', 'sigma_sync_runs', 'sigma_sync_entries', 'sigma_rule_readiness', 'sigma_readiness_state',
 ];
 
 describe('tenant-tables manifest', () => {
