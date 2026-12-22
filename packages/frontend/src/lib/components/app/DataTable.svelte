@@ -265,7 +265,7 @@
   <Table.Header class={framed ? 'bg-muted' : undefined}>
     <Table.Row class="hover:bg-transparent">
       {#if selectable}
-        <Table.Head class="w-10">
+        <Table.Head class="w-10 {dense ? 'h-9 px-3' : ''}">
           <Checkbox
             aria-label="Select all rows"
             checked={allSelected}
