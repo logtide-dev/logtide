@@ -28,6 +28,8 @@ export interface DetectionEvent {
   entities?: DetectionEntity[] | null;
   /** The entity the detection is grouped by (the service when there is no other). */
   primaryEntity?: DetectionEntityRef | null;
+  /** Made by a rule in test: it opened nothing, notified nobody and counts nowhere. */
+  isTest?: boolean;
 }
 
 export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';

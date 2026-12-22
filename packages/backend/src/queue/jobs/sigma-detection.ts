@@ -41,6 +41,7 @@ export interface SigmaDetectionMatch {
   matchedFields?: Record<string, any>;
   /** Recorded, but opens nothing and notifies nobody: see MatchedRule. */
   quiet?: boolean;
+  test?: boolean;
   aliased?: Record<string, any>;
 }
 
@@ -154,6 +155,7 @@ export async function processSigmaDetection(job: any) {
             mitreTechniques,
             matchedFields: matchedRule.matchedFields,
             quiet: matchedRule.quiet,
+            test: matchedRule.test,
             aliased: matchedRule.aliased,
           });
         });

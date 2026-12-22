@@ -199,9 +199,9 @@ describe('unsupported rules', () => {
     expect(result).toMatchObject({ imported: 2, unsupported: 1 });
 
     const rules = await db.selectFrom('sigma_rules').selectAll().where('organization_id', '=', orgId).orderBy('title').execute();
-    expect(rules.map((r) => [r.title, r.enabled, r.alert_rule_id !== null])).toEqual([
-      ['Aggregating rule', false, false],
-      ['Plain rule', true, true],
+    expect(rules.map((r) => [r.title, r.state, r.alert_rule_id !== null])).toEqual([
+      ['Aggregating rule', 'off', false],
+      ['Plain rule', 'test', true],
     ]);
 
     const [run] = await listSyncRuns(orgId);

@@ -13,6 +13,7 @@ import { notificationChannelsService } from '../notification-channels/service.js
 import { requestReadiness } from './logsource/readiness-queue.js';
 import { SigmaParser } from './parser.js';
 import { classifySource, reconstructYaml } from './yaml.js';
+import { recordVersion } from './rule-versions.js';
 import { storedRuleSupport, supportColumns, unsupportedNotes } from './support-state.js';
 import { checkRuleSupport } from './support-check.js';
 import { ignoresCount, isStale, planRuleUpgrade } from './rule-upgrade.js';
@@ -188,10 +189,14 @@ function copyYaml(row: Parameters<typeof reconstructYaml>[0] & { raw_yaml: strin
 
 /**
  * Copy a rule into a custom one that can be edited in full, with what the
- * override changed and the exceptions. The copy starts disabled, so that
- * nothing is detected twice until someone turns it on.
+ * override changed and the exceptions. The copy is a draft, so that nothing is
+ * detected twice until someone turns it on.
  */
-export async function duplicateAsCustom(ruleId: string, organizationId: string): Promise<string> {
+export async function duplicateAsCustom(
+  ruleId: string,
+  organizationId: string,
+  userId: string | null = null
+): Promise<string> {
   const rule = await ownRule(ruleId, organizationId);
   const override = (await loadOverrides(organizationId, [ruleId])).get(ruleId);
   // A rule from before the upgrade is copied as the upgrade would leave it.
@@ -211,6 +216,7 @@ export async function duplicateAsCustom(ruleId: string, organizationId: string):
   };
   const scope = override?.project_ids;
 
+  const text = copyYaml(copy);
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')
@@ -231,16 +237,19 @@ export async function duplicateAsCustom(ruleId: string, organizationId: string):
         webhook_url: rule.webhook_url,
         alert_rule_id: null,
         ...supportColumns(support),
-        enabled: false,
+        state: 'draft',
+        state_changed_at: new Date(),
+        state_changed_by: userId,
         conversion_notes: support.supported ? `Copy of ${rule.title}` : unsupportedNotes(support),
         tags: rule.tags,
         mitre_tactics: rule.mitre_tactics,
         mitre_techniques: rule.mitre_techniques,
         category: rule.category,
-        raw_yaml: copyYaml(copy),
+        raw_yaml: text,
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    await recordVersion(trx, { organizationId, ruleId: inserted.id, yaml: text, origin: 'created', userId });
 
     const channelIds =
       override?.channel_ids ??

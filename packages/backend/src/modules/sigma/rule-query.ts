@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PACK_CATEGORIES, SIGMA_LEVELS } from '@logtide/shared';
+import { PACK_CATEGORIES, SIGMA_LEVELS, SIGMA_RULE_STATES } from '@logtide/shared';
 
 /**
  * Query arrays arrive as repeated keys (`severity=a&severity=b`) or as comma
@@ -33,6 +33,7 @@ export const ruleListQuerySchema = z.object({
   source: listParam(z.enum(['custom', 'sigmahq', 'pack'])),
   category: listParam(z.enum(PACK_CATEGORIES)),
   enabled: boolParam,
+  state: listParam(z.enum(SIGMA_RULE_STATES)),
   supported: boolParam,
   readiness: listParam(z.enum(['can_match', 'missing_fields', 'no_logs', 'not_supported'])),
   projectId: z.string().guid().optional(),

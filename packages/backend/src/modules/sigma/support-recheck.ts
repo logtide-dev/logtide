@@ -4,7 +4,7 @@
  * batches, one transaction each, so it can stop anywhere and go on later, and
  * several workers can run it at once.
  *
- * Enabled rules that are not supported are switched off; enabled rules whose
+ * Running rules that are not supported are switched off; running rules whose
  * result may change are kept quiet for 24 hours. The owners and admins of the
  * organization get one notification listing both.
  */
@@ -12,7 +12,9 @@
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import { SUPPORT_VERSION } from './support-check.js';
+import { recordVersion } from './rule-versions.js';
 import { canRun, supportColumns, unsupportedNotes } from './support-state.js';
+import { isRunning } from './types.js';
 import { mayAlertLess, planRuleUpgrade, UPGRADE_QUIET_MS, type RuleUpgradePlan, type StoredRuleRow } from './rule-upgrade.js';
 import { DETECTION_PACKS } from '../detection-packs/pack-definitions.js';
 import { config, isSmtpConfigured } from '../../config/index.js';
@@ -84,11 +86,12 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
 
     for (const row of rows) {
       const plan = planOrRefuse(row);
-      const disable = row.enabled && !canRun(plan.support);
-      const quiet = row.enabled && canRun(plan.support) && plan.quiet;
-      const counting = row.enabled && plan.ignoresCount;
+      const running = isRunning(row.state);
+      const disable = running && !canRun(plan.support);
+      const quiet = running && canRun(plan.support) && plan.quiet;
+      const counting = running && plan.ignoresCount;
       const less =
-        row.enabled &&
+        running &&
         canRun(plan.support) &&
         row.support_version === null &&
         (row.conversion_status === 'success' || row.conversion_status === 'partial') &&
@@ -118,7 +121,7 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
           ...(plan.detection !== row.detection ? { detection: JSON.parse(JSON.stringify(plan.detection)) } : {}),
           ...(plan.rawYaml ? { raw_yaml: plan.rawYaml } : {}),
           ...(level ? { level } : {}),
-          ...(disable ? { enabled: false, support_notice: 'disabled' as const } : {}),
+          ...(disable ? { state: 'off' as const, state_changed_at: now, support_notice: 'disabled' as const } : {}),
           ...(quiet
             ? { quiet_until: new Date(now.getTime() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
             : {}),
@@ -128,6 +131,17 @@ export async function recheckRuleBatch(limit: number = RECHECK_BATCH_SIZE, now: 
         .where('organization_id', '=', row.organization_id)
         .where('id', '=', row.id)
         .execute();
+      // The rule now says what it did under the old engine: keep what people wrote.
+      if (plan.rawYaml && row.raw_yaml) {
+        await recordVersion(trx, {
+          organizationId: row.organization_id,
+          ruleId: row.id,
+          yaml: plan.rawYaml,
+          origin: 'upgrade',
+          userId: null,
+          previous: { yaml: row.raw_yaml, updatedAt: row.updated_at },
+        });
+      }
     }
     return rows.length;
   });

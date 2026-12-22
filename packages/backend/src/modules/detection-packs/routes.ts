@@ -22,6 +22,8 @@ const enablePackSchema = z.object({
   /** @deprecated Use channelIds instead */
   webhookUrl: z.string().url().optional().nullable(),
   channelIds: z.array(z.string().guid()).optional(),
+  /** Start in test: the rules record detections apart and notify nobody. */
+  startInTest: z.boolean().optional(),
 });
 
 const updateThresholdsSchema = z.object({
@@ -146,7 +148,8 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         body.customThresholds,
         body.emailRecipients,
         body.webhookUrl,
-        body.channelIds
+        body.channelIds,
+        { startInTest: body.startInTest, userId: request.user.id }
       );
 
       const updatedPack = await detectionPacksService.getPackWithStatus(
@@ -207,7 +210,7 @@ export async function detectionPacksRoutes(fastify: FastifyInstance) {
         });
       }
 
-      await detectionPacksService.disablePack(organizationId, packId);
+      await detectionPacksService.disablePack(organizationId, packId, request.user.id);
 
       return reply.status(204).send();
     } catch (error) {
