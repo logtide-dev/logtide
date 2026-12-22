@@ -1,4 +1,10 @@
 /**
+ * What a place is given for: to who worked most recently, or to who has waited longest. Whoever
+ * gets it takes its own next rule in the same way.
+ */
+export type Turn = 'recent' | 'oldest';
+
+/**
  * The line for the few places of slow rules. The rules that worked most recently go first, for
  * half of the time: after an outage, also one of a part of the storage, healthy rules are marked
  * as slow too. They are quick again and all pass in moments, without waiting for the rules that
@@ -6,7 +12,7 @@
  */
 export class SlowLine {
   private free: number;
-  private readonly waiting: Array<{ workedAt: number; start: () => void }> = [];
+  private readonly waiting: Array<{ rank: () => number; start: (turn: Turn) => void }> = [];
   /** Time given to the most recent ones since somebody was served in the order of the line. */
   private recentMs = 0;
 
@@ -17,31 +23,31 @@ export class SlowLine {
     this.free = Math.max(1, places);
   }
 
-  /** `turn` in a place; `workedAt` is when its next rule worked last, 0 for never. */
-  async run<T>(workedAt: number, turn: () => Promise<T>): Promise<T> {
+  /** `work` in a place. `rank` is asked when a place is free, so what joins meanwhile counts; higher is more recent. */
+  async run<T>(rank: () => number, work: (turn: Turn) => Promise<T>): Promise<T> {
+    let turn: Turn = 'recent';
     if (this.free > 0) this.free--;
-    else await new Promise<void>((start) => this.waiting.push({ workedAt, start }));
+    else turn = await new Promise<Turn>((start) => this.waiting.push({ rank, start }));
     const startedAt = performance.now();
     try {
-      return await turn();
+      return await work(turn);
     } finally {
-      if (workedAt > 0) this.recentMs += performance.now() - startedAt;
-      const next = this.next();
-      if (next) next.start();
-      else this.free++;
+      if (turn === 'recent') this.recentMs += performance.now() - startedAt;
+      this.giveOn();
     }
   }
 
-  private next() {
-    if (this.waiting.length === 0) return undefined;
-    let index = 0;
+  private giveOn(): void {
+    if (this.waiting.length === 0) {
+      this.free++;
+      return;
+    }
     if (this.recentMs >= this.shareMs) {
       this.recentMs = 0;
-    } else {
-      this.waiting.forEach((one, i) => {
-        if (one.workedAt > this.waiting[index].workedAt) index = i;
-      });
+      this.waiting.shift()!.start('oldest');
+      return;
     }
-    return this.waiting.splice(index, 1)[0];
+    const ranks = this.waiting.map((one) => one.rank());
+    this.waiting.splice(ranks.indexOf(Math.max(...ranks)), 1)[0].start('recent');
   }
 }

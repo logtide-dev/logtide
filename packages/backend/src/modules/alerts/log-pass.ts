@@ -21,7 +21,7 @@ import {
   recordRuleSuccess,
   tellAboutChecks,
 } from './rule-health.js';
-import { SlowLine } from './slow-line.js';
+import { SlowLine, type Turn } from './slow-line.js';
 import { deliverInTime, mayStartInPass, offerMessage, type DeliverAlertResults } from './span-pass.js';
 import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
 
@@ -157,6 +157,27 @@ const isDue = (rule: Rule, now: Date) =>
   (pauseIsOver(rule, now, longestPause(rule)) &&
     (readsMinutes(rule) ? dueWindows(rule, now).length > 0 : minuteIsOver(rule, now)));
 
+/** A rule waiting for its try, with the clock of the pass that listed it last. */
+interface Listed {
+  rule: Rule;
+  clock: () => Date;
+}
+/** The slow rules of each organization that wait for their turn. A pass adds to them while the turn is going. */
+const slowWaiting = new Map<string, Map<string, Listed>>();
+
+/** How recently a rule was fine: it worked then, or it only began to fail. */
+const rankOf = ({ rule }: Listed) => Math.max(timeOf(rule.last_evaluated_at), failingSince(rule));
+
+/** Takes the next rule out of `waiting`: the one that worked most recently, or the one not tried for longest. */
+function takeNext(waiting: Map<string, Listed>, turn: Turn): Listed | undefined {
+  let next: Listed | undefined;
+  for (const one of waiting.values()) {
+    if (!next || (turn === 'recent' ? rankOf(one) > rankOf(next) : lastAttempt(one.rule) < lastAttempt(next.rule))) next = one;
+  }
+  if (next) waiting.delete(next.rule.id);
+  return next;
+}
+
 const oldestFirst = (rules: Rule[]) => [...rules].sort((a, b) => lastAttempt(a) - lastAttempt(b));
 
 export async function runLogAlertPass(options: PassOptions): Promise<AlertEvaluationResult[]> {
@@ -254,9 +275,9 @@ async function runOrganization(
   };
 
   /** One rule of the list. The caller has a place. */
-  const attempt = (listed: Rule, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
+  const attempt = ({ rule: listed, clock: time }: Listed, slow: boolean) => untilHandedOver(async (): Promise<Outcome> => {
     if (evaluationsStopped() || !(await hookAllowsEvaluation(listed))) return { kind: 'skipped' };
-    const at = clock();
+    const at = time();
     let rule = await current(listed);
     // What turned slow, or fast again, is for the other of the two: never both at a time.
     if (!rule || isSlow(rule, at) !== slow || !isDue(rule, at)) return { kind: 'skipped' };
@@ -264,10 +285,10 @@ async function runOrganization(
     const marked = readsMinutes(rule) || hasFailure(rule);
     const id = rule.id;
     try {
-      for (const time of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
+      for (const minute of readsMinutes(rule) ? dueWindows(rule, at) : [at]) {
         rule ??= await current(listed);
         if (!rule) break;
-        await evaluateAt(rule, time);
+        await evaluateAt(rule, minute);
         // The next window goes on from what this one wrote.
         rule = undefined;
       }
@@ -282,17 +303,16 @@ async function runOrganization(
     return { kind: 'worked', id, at, marked };
   });
 
-  /** Rules of `waiting` one after the other in the same place, for as long as they are quick and work. */
-  const several = async (waiting: Rule[], slow: boolean, holdMs: number, onWorked: (done: Worked) => void = () => {}) => {
+  /** Rules one after the other in the same place, for as long as they are quick and work. */
+  const several = async (next: () => Listed | undefined, slow: boolean, holdMs: number, onWorked: (done: Worked) => void = () => {}) => {
     const heldSince = performance.now();
-    while (waiting.length > 0) {
-      const rule = waiting.shift()!;
+    for (let listed = next(); listed; listed = next()) {
       try {
-        const outcome = await attempt(rule, slow);
+        const outcome = await attempt(listed, slow);
         if (outcome.kind === 'worked') onWorked(outcome);
         if (outcome.kind === 'failed') return;
       } catch (err) {
-        console.error(`[Alerts] Rule ${rule.id} skipped:`, err);
+        console.error(`[Alerts] Rule ${listed.rule.id} skipped:`, err);
         return;
       }
       if (performance.now() - heldSince >= holdMs) return;
@@ -302,27 +322,40 @@ async function runOrganization(
   const now = clock();
   const due = rules.filter((rule) => isDue(rule, now));
   const fast = oldestFirst(due.filter((rule) => !isSlow(rule, now)));
-  const slow = due.filter((rule) => isSlow(rule, now)).sort((a, b) => timeOf(b.last_evaluated_at) - timeOf(a.last_evaluated_at));
+  const nextFast = () => {
+    const rule = fast.shift();
+    return rule && { rule, clock };
+  };
   const work: Promise<void>[] = [];
   if (fast.length > 0 && !lanes.has(organizationId)) {
     work.push(
       alone(lanes, organizationId, async () => {
         const evaluated: Worked[] = [];
         while (fast.length > 0 && mayStartInPass(FAST, performance.now() - startedAt)) {
-          await places.run(() => several(fast, false, LANE_HOLD_MS, (done) => !done.marked && evaluated.push(done)));
+          await places.run(() => several(nextFast, false, LANE_HOLD_MS, (done) => !done.marked && evaluated.push(done)));
         }
         await places.run(() => markEvaluated(organizationId, evaluated));
       })
     );
   }
-  if (slow.length > 0 && !slowTurns.has(organizationId)) {
+
+  // Also while a turn is going: a rule marked by an outage must not wait for the end of a long one.
+  const waiting = slowWaiting.get(organizationId) ?? new Map<string, Listed>();
+  for (const rule of due) if (isSlow(rule, now)) waiting.set(rule.id, { rule, clock });
+  if (waiting.size > 0 && !slowTurns.has(organizationId)) {
+    slowWaiting.set(organizationId, waiting);
     work.push(
       alone(slowTurns, organizationId, async () => {
-        // Back in line after a rule that failed: those of other organizations come in between.
-        while (slow.length > 0) {
-          await slowPlaces.run(timeOf(slow[0].last_evaluated_at), () =>
-            places.run(() => several(slow, true, SLOW_HOLD_MS))
-          );
+        try {
+          // Back in line after a rule that failed: those of other organizations come in between.
+          while (waiting.size > 0) {
+            await slowPlaces.run(
+              () => Math.max(...[...waiting.values()].map(rankOf)),
+              (turn) => places.run(() => several(() => takeNext(waiting, turn), true, SLOW_HOLD_MS))
+            );
+          }
+        } finally {
+          slowWaiting.delete(organizationId);
         }
       })
     );

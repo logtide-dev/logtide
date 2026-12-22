@@ -58,3 +58,52 @@ it('healthy rules are back soon after an outage of a part of the storage too', a
   expect(minute).toBeLessThanOrEqual(4);
   await Promise.all(passes);
 }, 40_000);
+
+it('a rule marked while the slow turn of its own organization is going does not wait for the end of it', async () => {
+  // Its own day: the pass remembers the outages of the test before.
+  const DAY = 24 * 60;
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const SLOW_MS = 100;
+  const always = await logRule({ name: 'elsewhere, never failed', service: 'fine' });
+  const others: Array<Awaited<ReturnType<typeof logRule>>> = [];
+  for (let i = 0; i < 3; i++) others.push(await logRule({ name: 'never works' }));
+  const mine = await logRule({ name: 'never works' });
+  for (const { rule } of [...others, mine]) {
+    for (let i = 1; i < 10; i++) {
+      await createTestAlertRule({ organizationId: rule.organization_id, projectId: rule.project_id, name: `never works ${i}`, threshold: 1, timeWindow: 5, level: ['error'] });
+    }
+  }
+  await db.updateTable('alert_rules')
+    .set({ consecutive_timeouts: 3, last_error: 'x', last_error_at: at(DAY - 5), metadata: { checks: { failingSince: at(DAY - 600).toISOString() } } })
+    .where('organization_id', 'in', [...others, mine].map((s) => s.organization.id))
+    .execute();
+  await db.updateTable('alert_rules').set({ last_evaluated_at: at(DAY - 1) }).where('id', '=', always.rule.id)
+    .where('organization_id', '=', always.organization.id).execute();
+  const healthy = await createTestAlertRule({
+    organizationId: mine.organization.id, projectId: mine.project.id, name: 'healthy', threshold: 1, timeWindow: 5, level: ['error'], service: 'healthy',
+  });
+  let end = false;
+  let first = true;
+  vi.spyOn(reservoir, 'count').mockImplementation(async ({ projectId, service }) => {
+    if (end || projectId === always.project.id) return { count: 0 };
+    if (JSON.stringify(service ?? '').includes('healthy')) {
+      if (!first) return { count: 0 };
+      first = false;
+      throw new QueryTimeoutError(30_000);
+    }
+    await new Promise((r) => setTimeout(r, SLOW_MS));
+    throw new QueryTimeoutError(30_000);
+  });
+  const failing = async () =>
+    (await db.selectFrom('alert_rules').select('last_error').where('id', '=', healthy.id).where('organization_id', '=', mine.organization.id).executeTakeFirstOrThrow()).last_error !== null;
+  const passes: Array<Promise<unknown>> = [];
+  let minute = 0;
+  do {
+    passes.push(alertsService.checkAlertRules({ now: at(DAY + minute++) }));
+    await new Promise((r) => setTimeout(r, 2 * SLOW_MS));
+  } while (minute < 30 && (first || (await failing())));
+  end = true;
+  await Promise.all(passes);
+  // 37 slow rules in one place: waiting for the end of the turn would take 18 minutes.
+  expect(minute).toBeLessThanOrEqual(6);
+}, 40_000);
