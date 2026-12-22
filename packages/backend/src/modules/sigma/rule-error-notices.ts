@@ -12,7 +12,9 @@ export async function noticeRuleErrors(
   organizationId: string,
   ruleId: string,
   logs: number,
-  reason: string
+  reason: string,
+  /** Set when the rule was already being held back before these logs. */
+  heldSince?: Date
 ): Promise<void> {
   await db.transaction().execute(async (trx) => {
     // Two jobs reporting the same rule at once must not both write it.
@@ -42,8 +44,12 @@ export async function noticeRuleErrors(
     if (!rule || admins.length === 0) return;
 
     const total = Number(rule.eval_error_count);
+    const some = `${logs} ${logs === 1 ? 'log' : 'logs'} just now`;
     const message =
-      `"${rule.title}" could not be evaluated on ${logs} ${logs === 1 ? 'log' : 'logs'} just now` +
+      (heldSince
+        ? `"${rule.title}" is still being held back, since ${heldSince.toISOString().slice(0, 16).replace('T', ' ')} UTC. ` +
+          `It was not evaluated on ${some}`
+        : `"${rule.title}" could not be evaluated on ${some}`) +
       `${total > logs ? ` (${total} since it was last changed)` : ''}. ` +
       `It may have missed detections there. ${reason}`;
     await trx

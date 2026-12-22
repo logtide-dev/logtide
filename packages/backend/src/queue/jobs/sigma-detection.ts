@@ -42,7 +42,7 @@ export interface SigmaDetectionMatch {
 
 /** A rule that fails is counted on the rule, where its owner can see it. */
 async function recordRuleErrors(organizationId: string, errors: Map<string, RuleErrorSummary>): Promise<void> {
-  for (const [ruleId, { count, message }] of errors) {
+  for (const [ruleId, { count, message, heldSince }] of errors) {
     console.warn('[SigmaDetection] Rule %s could not be evaluated %d time(s): %s', ruleId, count, message);
     try {
       await db
@@ -55,7 +55,7 @@ async function recordRuleErrors(organizationId: string, errors: Map<string, Rule
         .where('organization_id', '=', organizationId)
         .where('id', '=', ruleId)
         .execute();
-      await noticeRuleErrors(organizationId, ruleId, count, message.slice(0, 300));
+      await noticeRuleErrors(organizationId, ruleId, count, message.slice(0, 300), heldSince);
     } catch (error) {
       console.error('[SigmaDetection] Error recording rule errors:', error);
     }

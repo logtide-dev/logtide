@@ -11,6 +11,7 @@ import { detectionPacksService } from '../../../modules/detection-packs/service.
 import { setSigmaRuleEnabledChecked } from '../../../modules/sigma/rule-commands.js';
 import { recheckRuleBatch, runSupportRecheck, sendSupportNotices } from '../../../modules/sigma/support-recheck.js';
 import { listSyncEntries, listSyncRuns, syncEntriesCsv } from '../../../modules/sigma/sync-results.js';
+import { noticeRuleErrors } from '../../../modules/sigma/rule-error-notices.js';
 import { processSigmaDetection } from '../../../queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from '../../../queue/jobs/incident-autogrouping.js';
 
@@ -302,6 +303,16 @@ describe('unsupported rules', () => {
     expect(notices[0].metadata).toMatchObject({ ruleId: rule.id, link: `/dashboard/security/rules/${rule.id}` });
     const other = await createTestContext();
     expect(await db.selectFrom('notifications').select('id').where('organization_id', '=', other.organization.id).execute()).toEqual([]);
+  });
+
+  it('says since when a rule is still being held back', async () => {
+    const rule = await createTestSigmaRule({ organizationId: orgId, projectId, title: 'Heavy' });
+    await noticeRuleErrors(orgId, rule.id, 3, 'Not run.', new Date('2026-12-20T10:30:00Z'));
+    const { message } = await db.selectFrom('notifications').select('message').where('organization_id', '=', orgId).executeTakeFirstOrThrow();
+    expect(message).toBe(
+      '"Heavy" is still being held back, since 2026-12-20 10:30 UTC. It was not evaluated on 3 logs just now. ' +
+        'It may have missed detections there. Not run.'
+    );
   });
 
   it('keeps every detection pack rule on and lowers the noisy ones', async () => {

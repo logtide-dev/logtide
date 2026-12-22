@@ -421,4 +421,56 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     await SigmaDetectionEngine.evaluateBatch(logs, 'turning');
     expect(performance.now() - started).toBeLessThan(2000);
   }, 60_000);
+
+  /** One flood log takes the medium rules 20 ms each; the critical one takes 3 ms on any log. */
+  function floodAndHeavy(ran: { heavy: number }) {
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, log, ...rest) => {
+      if (rule.id === 'heavy') ran.heavy++;
+      const wait = rule.id === 'heavy' ? 3 : log.message === 'flood' ? 20 : 0;
+      for (const until = performance.now() + wait; performance.now() < until; );
+      return real(rule, log, ...rest);
+    });
+    rows.rules = [...slow, stored('heavy', 'm', 'critical')];
+  }
+  const floodLogs = Array(50).fill({ message: 'flood' });
+
+  it('gives a heavier critical rule back in full some minutes after a flood, whatever traffic goes on', async () => {
+    organizationLimit.jobMs = 300;
+    const ran = { heavy: 0 };
+    floodAndHeavy(ran);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      await SigmaDetectionEngine.evaluateBatch(floodLogs, 'recovering');
+      const found: number[] = [];
+      const errors: Array<Map<string, RuleErrorSummary>> = [];
+      for (let at = 30_000; at <= COSTLY_MARK_MS + 60_000; at += 30_000) {
+        vi.setSystemTime(start + at);
+        const told = new Map<string, RuleErrorSummary>();
+        const results = await SigmaDetectionEngine.evaluateBatch(logs.slice(0, 20), 'recovering', undefined, told);
+        found.push([...results.values()].filter((r) => r.matched).length);
+        errors.push(told);
+      }
+      expect(Math.max(...found.slice(0, 9))).toBeLessThan(20);
+      expect(found.slice(-2)).toEqual([20, 20]);
+      expect(errors.at(-1)!.size).toBe(0);
+      // since the flood, when it was first held back
+      const since = errors[4].get('heavy')!.heldSince!.getTime();
+      expect(since - start).toBeLessThan(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 60_000);
+
+  it('tries a held back rule again once in a while, also when batches are small', async () => {
+    organizationLimit.jobMs = 300;
+    const ran = { heavy: 0 };
+    floodAndHeavy(ran);
+    await SigmaDetectionEngine.evaluateBatch(floodLogs, 'small');
+    ran.heavy = 0;
+    for (let batch = 0; batch < 41; batch++) await SigmaDetectionEngine.evaluateBatch(logs.slice(0, 5), 'small');
+    expect(ran.heavy).toBeGreaterThanOrEqual(1);
+    expect(ran.heavy).toBeLessThanOrEqual(3);
+  }, 60_000);
 });

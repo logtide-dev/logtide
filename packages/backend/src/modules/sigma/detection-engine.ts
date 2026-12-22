@@ -57,8 +57,12 @@ const JUDGED_RUNS = 10;
 const JUDGED_MS = 100;
 /** A run this slow is remembered, to tell whether it comes back. */
 const SPIKE_MS = 5;
-/** A held back rule still runs on one log in this many, so that a wrong judgement heals. */
-const PROBE_EVERY = 100;
+/**
+ * A held back rule still runs on one log in this many, over all jobs, so that a
+ * wrong judgement heals. Not a round number: batches are, and it would fall on
+ * the same place of every one.
+ */
+const PROBE_EVERY = 101;
 /** A log holding more text than this is a long one, with shares and allowances of its own. */
 const LONG_LOG = 16 * 1024;
 /** Part of an organization's share that short logs keep whatever long ones used. */
@@ -87,6 +91,10 @@ interface Usage {
   cheap: Set<string>;
   /** Rules over the limit of one short try, by log size: kept until a second one. */
   struck: Set<string>;
+  /** Logs an expensive rule was held back from since it last ran, by log size. */
+  skipped: Map<string, number>;
+  /** Since when each rule is held back, and when it last was. */
+  held: Map<string, { since: number; last: number }>;
   /** When a job last reached its ceiling, and what the samples since took. */
   overAt: number;
   sampled: number;
@@ -115,7 +123,7 @@ function usageOf(organizationId: string): Usage {
   let known = usageByOrganization.get(organizationId);
   if (!known) {
     if (usageByOrganization.size >= 10_000) usageByOrganization.clear();
-    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), struck: new Set(), overAt: 0, sampled: 0 }));
+    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), struck: new Set(), skipped: new Map(), held: new Map(), overAt: 0, sampled: 0 }));
   } else if (now - known.since >= organizationLimit.windowMs) {
     // A new share of time; which rules are expensive is still known.
     known.since = now;
@@ -136,7 +144,6 @@ class BatchCost {
   private readonly runs: Float64Array;
   private readonly slowest: Float64Array;
   private readonly before: Array<Cost | undefined>;
-  private readonly skipped: Uint32Array;
   /**
    * The order to run the rules in: critical first, then those known to be cheap,
    * then the unjudged, smallest first, then the expensive. What waits past the
@@ -174,7 +181,6 @@ class BatchCost {
     this.ms = new Float64Array(rules.length * 2);
     this.runs = new Float64Array(rules.length * 2);
     this.slowest = new Float64Array(rules.length * 2);
-    this.skipped = new Uint32Array(rules.length * 2);
     const { rules: known } = usageOf(organizationId);
     const oldest = Date.now() - COSTLY_MARK_MS;
     this.before = new Array(rules.length * 2);
@@ -193,7 +199,7 @@ class BatchCost {
     if (this.ms[at] > RULE_BATCH_ALLOWANCE_MS) return TOOK_TOO_LONG;
     this.sampling = false;
     this.trying = false;
-    this.over ||= this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs;
+    this.over ||= this.spent() > organizationLimit.jobMs;
     if (this.over) return this.heldPastCeiling(rule, size, usage);
     const share = organizationLimit.costlyMs * (size === 0 ? SHORT_PART : 1 - SHORT_PART);
     const used = usage.ms[SIZES[size]];
@@ -203,7 +209,7 @@ class BatchCost {
     const runs = ran + (this.before[at]?.runs ?? 0);
     if (runs === 0 || ms / runs <= Math.max(CHEAP_MS, (HOLD_OVER_MS * share) / used)) return null;
     if (runs < JUDGED_RUNS && ms < JUDGED_MS) return null;
-    return ++this.skipped[at] % PROBE_EVERY !== 0 ? ORG_HELD_BACK : null;
+    return this.skip(at, usage) ? ORG_HELD_BACK : null;
   }
 
   /**
@@ -239,7 +245,7 @@ class BatchCost {
     const spent =
       this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
       usage.sampled >= organizationLimit.jobMs * WINDOW_SAMPLE_PART;
-    if (spent || this.sampledRules[rule] || (expensive && ++this.skipped[at] % PROBE_EVERY !== 0)) {
+    if (spent || this.sampledRules[rule] || (expensive && this.skip(at, usage))) {
       return ORG_HELD_BACK;
     }
     this.sampledRules[rule] = 1;
@@ -247,9 +253,23 @@ class BatchCost {
     return null;
   }
 
+  /** What counts towards the ceiling so far. */
+  spent(): number {
+    return this.excess + Math.max(0, this.logMs - LOG_FREE_MS);
+  }
+
+  /** Counts a log an expensive rule is held back from; false when it is the rule's turn to run. */
+  private skip(at: number, usage: Usage): boolean {
+    const key = `${SIZES[at % 2]} ${this.rules[at >> 1].id}`;
+    const count = (usage.skipped.get(key) ?? 0) + 1;
+    if (count < PROBE_EVERY) usage.skipped.set(key, count);
+    else usage.skipped.delete(key);
+    return count < PROBE_EVERY;
+  }
+
   /** The next log starts. */
   nextLog(): void {
-    this.excess += Math.max(0, this.logMs - LOG_FREE_MS);
+    this.excess = this.spent();
     this.logMs = 0;
     this.leaveLog = false;
   }
@@ -257,7 +277,6 @@ class BatchCost {
   add(rule: number, size: number, took: number, usage: Usage, gaveUp = false): void {
     this.logMs += took;
     if (this.trying) {
-      usage.overAt = Date.now();
       this.trials[size] += took;
       // The first try over the limit counts for nothing yet, in this job or a later one.
       const key = `${SIZES[size]} ${this.rules[rule].id}`;
@@ -269,7 +288,6 @@ class BatchCost {
       usage.struck.delete(key);
     }
     if (this.over) {
-      usage.overAt = Date.now();
       if (this.sampling) {
         this.sample += took;
         usage.sampled += took;
@@ -290,8 +308,9 @@ class BatchCost {
     const usage = usageOf(this.organizationId);
     const { rules: known } = usage;
     const now = Date.now();
-    // A job that reached its ceiling only at the very end counts too.
-    if (this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs) usage.overAt = now;
+    // Only a job that reached the ceiling itself, not one that ran under it since:
+    // or the rules would be held back for as long as logs keep coming.
+    if (this.spent() > organizationLimit.jobMs) usage.overAt = now;
     this.runs.forEach((ran, at) => {
       if (ran === 0) return;
       const { ms, runs } = this.usual(at);
@@ -345,6 +364,20 @@ export type OnRuleError = (ruleId: string, message: string) => void;
 export interface RuleErrorSummary {
   count: number;
   message: string;
+  /** Held back since then, when that was already so before this batch. */
+  heldSince?: Date;
+}
+
+/** Since when a rule is held back; a rule that was not for a while starts anew. */
+function heldSince(usage: Usage, ruleId: string): number {
+  const now = Date.now();
+  const known = usage.held.get(ruleId);
+  if (known && now - known.last < COSTLY_MARK_MS) {
+    known.last = now;
+    return known.since;
+  }
+  usage.held.set(ruleId, { since: now, last: now });
+  return now;
 }
 
 /**
@@ -671,7 +704,7 @@ export class SigmaDetectionEngine {
   }
 
   /**
-   * Batch evaluate multiple logs
+   * Batch evaluate multiple logs.
    */
   static async evaluateBatch(
     logs: LogEntry[],
@@ -703,7 +736,15 @@ export class SigmaDetectionEngine {
         else errors.set(ruleId, { count: 1, message });
       });
 
+    const onHeld = (ruleId: string, message: string, usage: Usage) => {
+      const since = heldSince(usage, ruleId);
+      onError?.(ruleId, message);
+      const seen = errors?.get(ruleId);
+      if (seen && since < startedAt) seen.heldSince ??= new Date(since);
+    };
+
     const cost = new BatchCost(organizationId, rules);
+    const startedAt = Date.now();
     let yielded = performance.now();
 
     // Evaluate each log
@@ -723,7 +764,8 @@ export class SigmaDetectionEngine {
           const usage = usageOf(organizationId);
           const held = cost.held(r, size, usage);
           if (held) {
-            onError?.(rule.id, held);
+            if (held === ORG_HELD_BACK) onHeld(rule.id, held, usage);
+            else onError?.(rule.id, held);
             continue;
           }
           const started = performance.now();
@@ -733,7 +775,7 @@ export class SigmaDetectionEngine {
           const tell: OnRuleError | undefined = cost.trying ? (_id, message) => (said = message) : onError;
           const matched = this.matchRule(rule, logEntry, flattenedLog, tell, mapped, budget);
           const gaveUp = cost.trying && budget.exhausted;
-          if (gaveUp) onError?.(rule.id, ORG_HELD_BACK);
+          if (gaveUp) onHeld(rule.id, ORG_HELD_BACK, usage);
           else if (said) onError?.(rule.id, said);
           if (matched && !gaveUp) {
             matchedRules.push(matched);
