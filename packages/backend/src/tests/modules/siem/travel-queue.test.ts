@@ -64,7 +64,7 @@ describe('judging sign-ins and the worker slots', () => {
       await sql`
         INSERT INTO detector_logins (organization_id, project_id, detector_id, user_key, ip, place, country, latitude, longitude, accuracy_km, log_id, log_time, created_at)
         SELECT ${s.orgId}, ${s.projectId}, ${d.id}, ${user}, NULL, 'town ' || i, 'XX', (i * 37) % 160 - 80, (i * 101) % 360 - 180, 5,
-          gen_random_uuid(), now() - make_interval(secs => i), now() - interval '1 day'
+          gen_random_uuid(), now() - make_interval(secs => i), now() - make_interval(secs => i)
         FROM generate_series(1, ${places}::int) i`.execute(m.db);
     }
     return s;
