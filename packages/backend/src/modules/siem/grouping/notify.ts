@@ -7,6 +7,7 @@
 import { sql } from 'kysely';
 
 import { db } from '../../../database/connection.js';
+import type { PendingNoticeRow } from '../../../database/types.js';
 import { incidentNotificationQueue, type IncidentNotificationJob } from '../../../queue/jobs/incident-notification.js';
 import { notificationChannelsService } from '../../notification-channels/service.js';
 import { resolveChannelsForEvent } from '../../notification-channels/resolver.js';

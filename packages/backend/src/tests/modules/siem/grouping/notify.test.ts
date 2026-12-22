@@ -283,7 +283,7 @@ describe('notices', () => {
       add.mockClear();
       await run(s, [{ rule, ip: '93.184.216.34' }]);
       expect(incidentNotices()).toEqual([expect.objectContaining({ job: 'new-incident' })]);
-      expect(log).toHaveBeenCalledWith(expect.stringContaining(id), expect.anything());
+      expect(log.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining(id)]);
       const left = await sql<{ n: number }>`SELECT count(*)::int AS n FROM incidents WHERE organization_id = ${s.orgId} AND pending_notice IS NOT NULL`.execute(db);
       expect(left.rows[0].n).toBe(0);
     }
