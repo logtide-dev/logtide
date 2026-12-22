@@ -43,7 +43,7 @@ export interface IngestResult {
 
 /** Smaller batches are not worth counting. */
 const LARGE_BATCH = 1000;
-const BACKGROUND_WAIT_MS = 30_000;
+const BACKGROUND_WAIT_MS = 10_000;
 
 /** A log on its way to the storage. */
 interface IngestEntry {
@@ -286,7 +286,7 @@ export class IngestionService {
       session_id: row.sessionId,
     }));
 
-    // What is left to do holds the whole batch after the sender has its answer.
+    // The work that keeps the logs themselves after the sender has its answer.
     const after: Promise<unknown>[] = [];
 
     // Store extracted identifiers (async, non-blocking)
@@ -322,20 +322,16 @@ export class IngestionService {
     projectsService.markHasData(projectId, 'logs').catch(() => {});
 
     // Invalidate query caches for this project (async, non-blocking)
-    after.push(
-      CacheManager.invalidateProjectQueries(projectId).catch((err) => {
-        console.error('[Ingestion] Failed to invalidate cache:', err);
-      })
-    );
+    CacheManager.invalidateProjectQueries(projectId).catch((err) => {
+      console.error('[Ingestion] Failed to invalidate cache:', err);
+    });
 
     // Publish notification for live tail (uses PostgreSQL LISTEN/NOTIFY)
     // Extract log IDs for the notification payload
     const logIds = insertedLogs.map((log) => log.id);
-    after.push(
-      notificationPublisher.publishLogIngestion(projectId, logIds).catch((err) => {
-        console.error('[Ingestion] Failed to publish notification:', err);
-      })
-    );
+    notificationPublisher.publishLogIngestion(projectId, logIds).catch((err) => {
+      console.error('[Ingestion] Failed to publish notification:', err);
+    });
 
     this.holdUntil(after, entries);
   }
@@ -344,7 +340,8 @@ export class IngestionService {
   private holdUntil(after: Promise<unknown>[], entries: IngestEntry[]): void {
     if (entries.length < LARGE_BATCH) return;
     const bytes = entries.reduce((sum, { received }) => sum + received.message.length, 0);
-    const free = ingestMemory.hold(exportCost(bytes, { records: entries.length, messages: 0 }));
+    // The logs as they are, without the copies it took to store them.
+    const free = ingestMemory.hold(exportCost(bytes, { records: entries.length, messages: 0 }) / 3);
     // A queue that never answers must not keep the room for ever.
     const giveUp = setTimeout(free, BACKGROUND_WAIT_MS);
     giveUp.unref();
