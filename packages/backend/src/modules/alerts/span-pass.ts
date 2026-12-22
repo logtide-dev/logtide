@@ -6,10 +6,10 @@ import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
+import { dueWindows } from './minute-windows.js';
 import { takeLock } from './process-lock.js';
 import { evaluationsStopped, StoppedError, untilHandedOver } from './query-limit.js';
 import {
-  evaluatedThisMinute,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
@@ -28,8 +28,8 @@ export { timeoutPauseMinutes } from './rule-health.js';
  * The evaluation pass of span alert rules. Apart from the log and metric pass,
  * because one span query can take up to its time limit (30 s by default):
  *
- * - one pass at a time over all workers (advisory lock), and one evaluation per
- *   rule and minute, so several workers never count a breach twice;
+ * - one pass at a time over all workers (advisory lock), and every window of a rule
+ *   once (minute-windows.ts), so no breach is counted twice or skipped;
  * - a few rules at a time, bounded by the size of the database pool, shared
  *   fairly between the organizations, the longest since the last attempt first;
  * - a rule that keeps timing out is tried less often, and paused organizations
@@ -140,12 +140,9 @@ export function mayStartInPass(rule: Pick<SpanRule, 'consecutive_timeouts'>, ela
   return elapsedMs < (rule.consecutive_timeouts > 0 ? SLOW_RULE_START_LIMIT_MS : PASS_START_LIMIT_MS);
 }
 
-/**
- * Not yet tried in this minute (by another worker or an earlier pass) and not
- * in the pause after a timeout. Whole minutes, so timer jitter skips no run.
- */
+/** Has windows left to evaluate (minute-windows.ts) and is not in the pause after a timeout. */
 function isDue(rule: SpanRule, now: Date): boolean {
-  return !evaluatedThisMinute(rule, now) && pauseIsOver(rule, now);
+  return pauseIsOver(rule, now) && dueWindows(rule, now).length > 0;
 }
 
 /**
@@ -302,25 +299,35 @@ export async function runSpanAlertPass(options: {
     const evaluate = (rule: SpanRule) => untilHandedOver(async (): Promise<AlertEvaluationResult[]> => {
       if (!(await hookAllowsEvaluation(rule))) return [];
       const now = clock();
-      let evaluated: AlertEvaluationResult[];
+      const results: AlertEvaluationResult[] = [];
+      let current: SpanRule | undefined;
       try {
-        evaluated = await evaluateSpanRule(rule, now);
-      } catch (err) {
-        if (err instanceof StoppedError) return [];
-        console.error(`[Alerts] Span rule ${rule.id} skipped, evaluation failed:`, err);
-        await recordRuleFailure(rule, err, now, SPAN_FAILURE_TEXTS);
-        toTell.add(rule.organization_id);
-        return [];
-      }
-      if (hasFailure(rule)) await recordRuleSuccess(rule, now);
-      if (deliver) {
-        try {
-          await deliverSpanResults(rule, evaluated, deliver);
-        } catch (err) {
-          console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err);
+        for (const time of dueWindows(rule, now)) {
+          // Each window goes on from what the one before wrote.
+          current = await db
+            .selectFrom('alert_rules')
+            .selectAll()
+            .where('id', '=', rule.id)
+            .where('organization_id', '=', rule.organization_id)
+            .where('enabled', '=', true)
+            .executeTakeFirst();
+          if (!current) break;
+          if (windowReachesPause(current, time.getTime())) continue;
+          const found = await evaluateSpanRule(current, time);
+          if (hasFailure(current)) await recordRuleSuccess(current, time);
+          results.push(...found);
+          if (!deliver) continue;
+          await deliverSpanResults(current, found, deliver).catch((err) =>
+            console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
+          );
         }
+      } catch (err) {
+        if (err instanceof StoppedError) return results;
+        console.error(`[Alerts] Span rule ${rule.id} skipped, evaluation failed:`, err);
+        await recordRuleFailure(current ?? rule, err, now, SPAN_FAILURE_TEXTS);
+        toTell.add(rule.organization_id);
       }
-      return evaluated;
+      return results;
     });
     const evaluated = await runFairly(
       rules,
