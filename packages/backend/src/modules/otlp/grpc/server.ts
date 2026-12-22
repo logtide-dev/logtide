@@ -5,23 +5,28 @@
  * bytes are passed in (see services.ts).
  *
  * What bounds a hostile client:
+ * - a connection without a valid key is closed early (connections.ts);
  * - the key is checked before a byte of the message is read;
- * - calls at once are limited, per process and per project, and the ones over
- *   the limit are asked to send again (UNAVAILABLE), never queued;
+ * - calls at once are limited, per process and per organization; over the
+ *   limit a client is asked to send again (UNAVAILABLE);
+ * - messages being uploaded are limited apart, and the ones over the limit are
+ *   not read until there is room (HTTP/2 flow control holds the client);
  * - a message has to arrive in receiveTimeoutMs and be at most 16 MB once
  *   decompressed (grpc-js stops inflating there) and 100 000 records;
- * - large exports are processed one after the other, or their decoded form
- *   does not fit in memory;
+ * - two messages are inflated at a time, and the inflated ones waiting to be
+ *   stored are bounded in bytes;
+ * - large exports are stored one after the other, or their decoded form does
+ *   not fit in memory;
  * - a stream the server has answered is closed, or grpc-js would keep the part
- *   of a message it received for as long as the client holds the stream open;
- * - connections, streams per connection and idle connections are limited.
+ *   of a message it received for as long as the client holds the stream open.
  */
 import * as grpc from '@grpc/grpc-js';
 import net from 'node:net';
 import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
 import { measureExport } from './shape.js';
-import { Turns } from './turns.js';
+import { Turns, KeyedTurns } from './turns.js';
+import { Connections } from './connections.js';
 import type { OtlpSignal } from '../wire.js';
 
 export type { OtlpSignal };
@@ -58,12 +63,15 @@ export interface OtlpGrpcOptions {
   maxConcurrentRequests?: number;
   receiveTimeoutMs?: number;
   idleTimeoutMs?: number;
+  authTimeoutMs?: number;
   shutdownGraceMs?: number;
 }
 
 export interface OtlpGrpcServer {
   port: number;
   stats(): { connections: number; requests: number };
+  /** The certificate for the connections opened from now on. */
+  reloadTls(tls: { cert: Buffer; key: Buffer }): void;
   /** Takes no more calls, waits for the ones in progress, then closes. */
   close(): Promise<void>;
 }
@@ -74,7 +82,14 @@ export const DEFAULT_MAX_CONCURRENT_REQUESTS = 16;
 const MAX_STREAMS_PER_CONNECTION = 16;
 const RECEIVE_TIMEOUT_MS = 30_000;
 const IDLE_TIMEOUT_MS = 5 * 60_000;
-const SHUTDOWN_GRACE_MS = 10_000;
+const AUTH_TIMEOUT_MS = 10_000;
+const MAX_UNKNOWN_PER_ADDRESS = 50;
+/** Within the 10 seconds Docker gives by default, with the flushes after it. */
+const SHUTDOWN_GRACE_MS = 5000;
+/** For the last answers to leave before the connections are closed. */
+const SHUTDOWN_FLUSH_MS = 100;
+/** Messages inflated at once: each can reach 16 MB from a few kB. */
+const MAX_INFLATING = 2;
 /** What one export may hold: 12 times the batch of a default collector. */
 export const MAX_RECORDS = 100_000;
 const MAX_MESSAGES = 1_000_000;
@@ -97,6 +112,11 @@ interface CallState {
   processing: boolean;
   ended: boolean;
   timer?: NodeJS.Timeout;
+  /** Bytes of its inflated messages. */
+  held: number;
+  /** The message is here: no longer one of the uploads. */
+  uploaded(): void;
+  /** Gives back everything the call holds. */
   release(): void;
 }
 
@@ -111,40 +131,105 @@ export async function startOtlpGrpcServer(
     maxConcurrentRequests = DEFAULT_MAX_CONCURRENT_REQUESTS,
     receiveTimeoutMs = RECEIVE_TIMEOUT_MS,
     idleTimeoutMs = IDLE_TIMEOUT_MS,
+    authTimeoutMs = AUTH_TIMEOUT_MS,
     shutdownGraceMs = SHUTDOWN_GRACE_MS,
   } = options;
-  // One project cannot take every slot from the others.
-  const maxPerProject = Math.max(1, Math.floor((maxConcurrentRequests * 3) / 4));
+  // One organization cannot take every slot from the others, whatever the number of its projects.
+  const maxPerOrganization = Math.max(1, Math.floor((maxConcurrentRequests * 3) / 4));
   const maxAuthenticating = maxConcurrentRequests * 4;
+  const uploads = new Turns(Math.max(1, Math.ceil(maxConcurrentRequests / 2)));
+  const uploadsOf = new KeyedTurns(Math.max(1, Math.ceil(maxConcurrentRequests / 4)));
+  const inflating = new Turns(MAX_INFLATING);
+  const connections = new Connections({
+    maxConnections,
+    authTimeoutMs,
+    maxUnknownPerAddress: MAX_UNKNOWN_PER_ADDRESS,
+  });
 
   const calls = new WeakMap<grpc.Metadata, CallState>();
-  const perProject = new Map<string, number>();
+  const perOrganization = new Map<string, number>();
   let requests = 0;
   let authenticating = 0;
   let held = 0;
   const turns = new Turns(PROCESSING_BUDGET);
   let closing = false;
 
-  function takeSlot(state: CallState, projectId: string): void {
-    const held = perProject.get(projectId) ?? 0;
-    if (requests >= maxConcurrentRequests || held >= maxPerProject) throw busy();
+  function takeSlot(state: CallState, organizationId: string): void {
+    const count = perOrganization.get(organizationId) ?? 0;
+    if (requests >= maxConcurrentRequests || count >= maxPerOrganization) throw busy();
     requests++;
-    perProject.set(projectId, held + 1);
+    perOrganization.set(organizationId, count + 1);
     let taken = true;
     state.release = () => {
       if (!taken) return;
       taken = false;
+      state.uploaded();
+      held -= state.held;
       requests--;
-      const left = perProject.get(projectId)! - 1;
-      if (left === 0) perProject.delete(projectId);
-      else perProject.set(projectId, left);
+      const left = perOrganization.get(organizationId)! - 1;
+      if (left === 0) perOrganization.delete(organizationId);
+      else perOrganization.set(organizationId, left);
+    };
+  }
+
+  /** Waits for a place among the uploads, first of its organization. */
+  async function takeUpload(state: CallState, organizationId: string): Promise<void> {
+    const own = await uploadsOf.take(organizationId, TURN_WAIT_MS);
+    if (!own) throw busy();
+    const free = state.ended ? null : await uploads.take(1, TURN_WAIT_MS);
+    if (!free || state.ended) {
+      free?.();
+      own();
+      throw busy();
+    }
+    let taken = true;
+    state.uploaded = () => {
+      if (!taken) return;
+      taken = false;
+      free();
+      own();
     };
   }
 
   const signalOf = new Map(Object.entries(OTLP_METHODS).map(([signal, path]) => [path, signal as OtlpSignal]));
 
+  /**
+   * Puts inflating under the limits. decompressMessage is private to grpc-js,
+   * and runs when a whole message has arrived (a test holds it).
+   */
+  function boundInflating(call: unknown, state: CallState): void {
+    const base = call as { decompressMessage(message: Buffer, encoding: string): Buffer | Promise<Buffer> };
+    const inflate = base.decompressMessage.bind(base);
+    base.decompressMessage = async (message, encoding) => {
+      state.uploaded();
+      const free = encoding === 'identity' ? undefined : await inflating.take(1, TURN_WAIT_MS);
+      // Thrown as a status: grpc-js answers the call with it.
+      if (free === null || state.ended) {
+        free?.();
+        throw toGrpcStatus(busy());
+      }
+      try {
+        const bytes = await inflate(message, encoding);
+        if (state.ended || (held > 0 && held + bytes.length > MAX_HELD_BYTES)) throw toGrpcStatus(busy());
+        held += bytes.length;
+        state.held += bytes.length;
+        return bytes;
+      } finally {
+        free?.();
+      }
+    };
+  }
+
   const admission: grpc.ServerInterceptor = (method, call) => {
-    const state: CallState = { received: false, processing: false, ended: false, release: () => {} };
+    const state: CallState = {
+      received: false,
+      processing: false,
+      ended: false,
+      held: 0,
+      uploaded: () => {},
+      release: () => {},
+    };
+    boundInflating(call, state);
     // Private to grpc-js, and the only way to close a stream (a test holds it).
     const stream = (call as unknown as { stream?: http2.ServerHttp2Stream }).stream;
 
@@ -162,15 +247,18 @@ export async function startOtlpGrpcServer(
 
     async function admit(metadata: grpc.Metadata): Promise<boolean> {
       if (closing || authenticating >= maxAuthenticating) throw busy();
+      const { remoteAddress, remotePort } = call.getConnectionInfo();
       authenticating++;
       try {
-        const origin = { signal: signalOf.get(method.path)!, peer: call.getConnectionInfo().remoteAddress ?? '' };
+        const origin = { signal: signalOf.get(method.path)!, peer: remoteAddress ?? '' };
         state.identity = await deps.authenticate(metadata, origin);
       } finally {
         authenticating--;
       }
+      connections.authenticated(`${remoteAddress}:${remotePort}`);
       if (state.ended) return false;
-      takeSlot(state, state.identity.projectId);
+      takeSlot(state, state.identity.organizationId);
+      await takeUpload(state, state.identity.organizationId);
       state.timer = setTimeout(
         () => refuse(new GrpcStatusError(grpc.status.UNAVAILABLE, 'Message not received in time, send again', BUSY_RETRY_SECONDS)),
         receiveTimeoutMs
@@ -189,6 +277,7 @@ export async function startOtlpGrpcServer(
           onReceiveHalfClose: (forward) => {
             state.received = true;
             clearTimeout(state.timer);
+            state.uploaded();
             forward();
           },
           onCancel: end,
@@ -207,22 +296,16 @@ export async function startOtlpGrpcServer(
         `Too much in one export, the limit is ${MAX_RECORDS} records: send smaller batches`
       );
     }
-    if (held > 0 && held + message.length > MAX_HELD_BYTES) throw busy();
-    held += message.length;
+    const free = await turns.take(message.length + shape.messages * MESSAGE_COST, TURN_WAIT_MS);
+    if (!free) throw busy();
     try {
-      const free = await turns.take(message.length + shape.messages * MESSAGE_COST, TURN_WAIT_MS);
-      if (!free) throw busy();
-      try {
-        // The client stopped waiting and will send again: storing now would
-        // keep the records twice.
-        if (state.ended) throw busy();
-        state.processing = true;
-        return await deps.handlers[signal](message, state.identity!);
-      } finally {
-        free();
-      }
+      // The client stopped waiting and will send again: storing now would
+      // keep the records twice.
+      if (state.ended) throw busy();
+      state.processing = true;
+      return await deps.handlers[signal](message, state.identity!);
     } finally {
-      held -= message.length;
+      free();
     }
   }
 
@@ -272,20 +355,21 @@ export async function startOtlpGrpcServer(
     );
   }
 
-  const credentials = options.tls
-    ? grpc.ServerCredentials.createSsl(null, [{ cert_chain: options.tls.cert, private_key: options.tls.key }])
-    : grpc.ServerCredentials.createInsecure();
-  const injector = server.createConnectionInjector(credentials);
+  const injectorFor = (tls: OtlpGrpcOptions['tls']) =>
+    server.createConnectionInjector(
+      tls
+        ? grpc.ServerCredentials.createSsl(null, [{ cert_chain: tls.cert, private_key: tls.key }])
+        : grpc.ServerCredentials.createInsecure()
+    );
+  let injector = injectorFor(options.tls);
+  // The ones of earlier certificates keep their open connections.
+  const injectors = [injector];
 
   // The listener is ours: grpc-js has no limit on connections.
-  const sockets = new Set<net.Socket>();
   const listener = net.createServer({ noDelay: true }, (socket) => {
-    sockets.add(socket);
     socket.on('error', () => {});
-    socket.once('close', () => sockets.delete(socket));
-    injector.injectConnection(socket);
+    if (connections.accept(socket)) injector.injectConnection(socket);
   });
-  listener.maxConnections = maxConnections;
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -306,18 +390,25 @@ export async function startOtlpGrpcServer(
     closing = true;
     listener.close();
     // GOAWAY: the client opens no more calls here, the open ones go on.
-    injector.drain(shutdownGraceMs);
+    for (const each of injectors) each.drain(shutdownGraceMs);
+    // Calls are waited for, connections are not: a silent one would hold the
+    // process until it is killed, before it has written what it buffers.
     const deadline = Date.now() + shutdownGraceMs;
-    while ((requests > 0 || sockets.size > 0) && Date.now() < deadline) {
+    while ((requests > 0 || authenticating > 0) && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => setTimeout(resolve, SHUTDOWN_FLUSH_MS));
+    connections.destroyAll();
     server.forceShutdown();
   }
 
   return {
     port: (listener.address() as net.AddressInfo).port,
-    stats: () => ({ connections: sockets.size, requests }),
+    stats: () => ({ connections: connections.size, requests }),
+    reloadTls: (tls) => {
+      injector = injectorFor(tls);
+      injectors.push(injector);
+    },
     close: () => (closed ??= shutdown()),
   };
 }

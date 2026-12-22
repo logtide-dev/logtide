@@ -142,6 +142,8 @@ services:
       - logtide-network
 
   backend:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     image: ${LOGTIDE_BACKEND_IMAGE:-logtide/backend:latest}
     container_name: logtide-simple-backend
     ports:
@@ -167,6 +169,8 @@ services:
       - logtide-network
 
   worker:
+    # Time to finish the requests in progress and write what is buffered.
+    stop_grace_period: 30s
     image: ${LOGTIDE_BACKEND_IMAGE:-logtide/backend:latest}
     container_name: logtide-simple-worker
     command: ["worker"]

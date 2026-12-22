@@ -86,6 +86,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { fastifyTrustProxy } from './config/trust-proxy.js';
+import { shutdownInOrder } from './utils/shutdown.js';
 import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
 import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
 import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
@@ -356,19 +357,37 @@ async function start() {
 
   let stopOtlpGrpc = async () => {};
 
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log('[Server] Shutting down gracefully...');
-    // First: its calls in progress still record usage and write to the storage.
-    await stopOtlpGrpc();
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
-    await meteringRecorder.stop();
-    await auditLogService.shutdown();
-    await notificationManager.shutdown();
-    await shutdownInternalLogging();
-    await Promise.all([app.close(), shutdownReservoir()]);
-    // After the last request: what they stored is written too.
-    await stopMetricSources();
+    await shutdownInOrder([
+      // No more requests. The ones in progress still record usage and write to
+      // the storage, so nothing is closed under them.
+      [
+        { name: 'OTLP gRPC', run: () => stopOtlpGrpc(), timeoutMs: 7000 },
+        {
+          name: 'HTTP',
+          run: () => app.close(),
+          timeoutMs: 5000,
+          // Live streams and silent connections never end by themselves.
+          onTimeout: () => app.server.closeAllConnections(),
+        },
+      ],
+      // What they left in memory.
+      [
+        { name: 'metering', run: () => meteringRecorder.stop(), timeoutMs: 5000 },
+        { name: 'audit log', run: () => auditLogService.shutdown(), timeoutMs: 5000 },
+        { name: 'internal logging', run: () => shutdownInternalLogging(), timeoutMs: 3000 },
+      ],
+      [{ name: 'notifications', run: () => notificationManager.shutdown(), timeoutMs: 3000 }],
+      [{ name: 'storage', run: () => shutdownReservoir(), timeoutMs: 8000 }],
+      // After the last request: what they stored is written too.
+      [{ name: 'metric sources', run: () => stopMetricSources(), timeoutMs: 3000 }],
+    ]);
     process.exit(0);
   };
 

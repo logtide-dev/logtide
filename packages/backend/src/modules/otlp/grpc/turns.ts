@@ -8,6 +8,10 @@ export class Turns {
 
   constructor(private readonly budget: number) {}
 
+  get idle(): boolean {
+    return this.used === 0 && this.waiting.length === 0;
+  }
+
   /** Resolves with what gives the turn back, or null if none came within `waitMs`. */
   take(cost: number, waitMs: number): Promise<(() => void) | null> {
     return new Promise((resolve) => {
@@ -40,5 +44,29 @@ export class Turns {
         this.next();
       });
     }
+  }
+}
+
+/** A Turns for each key, dropped when nothing of the key holds or waits. */
+export class KeyedTurns {
+  private readonly turns = new Map<string, Turns>();
+
+  constructor(private readonly budget: number) {}
+
+  async take(key: string, waitMs: number): Promise<(() => void) | null> {
+    let turns = this.turns.get(key);
+    if (!turns) this.turns.set(key, (turns = new Turns(this.budget)));
+    const free = await turns.take(1, waitMs);
+    const tidy = () => {
+      if (turns.idle) this.turns.delete(key);
+    };
+    if (!free) {
+      tidy();
+      return null;
+    }
+    return () => {
+      free();
+      tidy();
+    };
   }
 }
