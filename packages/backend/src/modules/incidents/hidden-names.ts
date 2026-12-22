@@ -5,6 +5,7 @@
  * tool can spell it. Inside LogTide nothing changes.
  */
 import { sql } from 'kysely';
+import { cutBeginnings } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 
 /** RED incidents looked at, the latest first, and detections and keys of each. */
@@ -19,6 +20,13 @@ const DETECTIONS_EACH = 1_000;
 export async function hiddenNames(organizationId: string, texts: (string | null | undefined)[]): Promise<string[]> {
   const text = texts.filter(Boolean).join('\n').toLowerCase();
   if (!text) return [];
+  // A title is cut at its full length, and a long rule name before it decides where.
+  const beginnings = [...new Set(texts.flatMap((t) => (t ? cutBeginnings(t) : [])))];
+  const cutHere = beginnings.length === 0
+    ? sql``
+    : sql`OR EXISTS (
+        SELECT 1 FROM generate_series(1, length(a.value) - 1) AS kept
+        WHERE left(lower(a.value), kept) IN (SELECT b FROM unnest(${beginnings}::text[]) AS b))`;
   const { rows } = await sql<{ value: string }>`
     WITH red AS (
       SELECT id, created_at FROM incidents
@@ -44,13 +52,14 @@ export async function hiddenNames(organizationId: string, texts: (string | null 
         ORDER BY g.created_at DESC LIMIT ${DETECTIONS_EACH}
       ) k
       WHERE k.part IS NOT NULL
+    ), each AS (
+      SELECT type, value, max(created_at) AS at FROM about
+      WHERE type IN ('ip', 'user', 'host') AND length(value) > 1
+      GROUP BY type, value
     ), named AS (
-      SELECT a.type, a.value, max(a.created_at) AS at
-      FROM about a
-      WHERE a.type IN ('ip', 'user', 'host') AND length(a.value) > 1
-        -- Only what the message says: nearly always nothing.
-        AND strpos(${text}, lower(a.value)) > 0
-      GROUP BY a.type, a.value
+      SELECT a.type, a.value, a.at FROM each a
+      -- Only what the message says: nearly always nothing.
+      WHERE strpos(${text}, lower(a.value)) > 0 ${cutHere}
     )
     SELECT DISTINCT n.value FROM named n
     WHERE NOT EXISTS (

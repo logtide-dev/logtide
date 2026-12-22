@@ -204,7 +204,9 @@ export const wazuhAdapter = (
     text(record(payload.manager).name);
 
   const severity = wazuhSeverity(level);
-  const title = text(rule.description, MAX_TITLE) ?? `Wazuh rule ${ruleId}`;
+  const described = text(rule.description, MAX_TITLE + 1) ?? `Wazuh rule ${ruleId}`;
+  // The mark says that something is missing, also to what hides names on the way out.
+  const title = described.length > MAX_TITLE ? `${clean(described, MAX_TITLE - 3)}...` : described;
   const time = alertTime(payload.timestamp) ?? receivedTime(receiver);
   const mitreTactics = names(mitre.tactic, (name) => name.toLowerCase().replace(/\s+/g, '-'));
   const mitreTechniques = names(mitre.id, (name) => name.toUpperCase());

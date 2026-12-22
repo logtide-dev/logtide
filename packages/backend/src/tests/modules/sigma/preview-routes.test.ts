@@ -2,13 +2,13 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../../../database/index.js';
 
-// Wrap previewRule so one test can hold a preview open; everything else runs
-// the real implementation against the real reservoir.
-const hoisted = vi.hoisted(() => ({ previewRule: vi.fn() }));
-vi.mock('../../../modules/sigma/preview-service.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../modules/sigma/preview-service.js')>();
-  hoisted.previewRule.mockImplementation(actual.previewRule);
-  return { ...actual, previewRule: hoisted.previewRule };
+// Wrap the thread so one test can hold a preview open; everything else runs
+// the real one against the real reservoir.
+const hoisted = vi.hoisted(() => ({ run: vi.fn() }));
+vi.mock('../../../modules/sigma/rule-thread.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../modules/sigma/rule-thread.js')>();
+  hoisted.run.mockImplementation(actual.runInRuleThread);
+  return { ...actual, runInRuleThread: hoisted.run };
 });
 
 import { build } from '../../../server.js';
@@ -119,15 +119,15 @@ describe('sigma rule history preview', () => {
       range: '24h', from: '', to: '', scanned: 0, matches: 0, suppressed: 0,
       truncated: false, truncatedReason: null, samples: [],
     };
-    hoisted.previewRule.mockImplementationOnce(async () => {
+    hoisted.run.mockImplementationOnce(async () => {
       await gate;
       return emptyResult;
     });
 
-    const callsBefore = hoisted.previewRule.mock.calls.length;
+    const callsBefore = hoisted.run.mock.calls.length;
     const first = preview(s, rule.id, { range: '24h' });
     // wait until the first request holds the slot
-    for (let i = 0; i < 100 && hoisted.previewRule.mock.calls.length === callsBefore; i++) {
+    for (let i = 0; i < 100 && hoisted.run.mock.calls.length === callsBefore; i++) {
       await new Promise((r) => setTimeout(r, 20));
     }
     const second = await preview(s, rule.id, { range: '24h' });
@@ -147,7 +147,7 @@ describe('sigma rule history preview', () => {
   it('releases the slot when the preview throws', async () => {
     const s = await setup();
     const rule = await createTestSigmaRule({ organizationId: s.orgId, ...NEEDLE_RULE });
-    hoisted.previewRule.mockImplementationOnce(async () => {
+    hoisted.run.mockImplementationOnce(async () => {
       throw new Error('boom');
     });
     expect((await preview(s, rule.id, { range: '24h' })).statusCode).toBe(500);

@@ -5,7 +5,7 @@
  * next notice. Notices of incidents have their own pace (notify.ts).
  */
 import { sql } from 'kysely';
-import { DEFAULT_NOTICE_COOLDOWN_SECONDS } from '@logtide/shared';
+import { DEFAULT_NOTICE_COOLDOWN_SECONDS, SEVERITIES } from '@logtide/shared';
 import { db } from '../../../database/connection.js';
 
 export interface RuleNoticeTurn {
@@ -43,7 +43,8 @@ export async function claimRuleNotice(
 
     const cooldownMs = (rule.cooldown ?? DEFAULT_NOTICE_COOLDOWN_SECONDS) * 1000;
     const last = rule.last_notified_at ? new Date(rule.last_notified_at).getTime() : null;
-    const granted = options.always === true || last === null || now.getTime() - last >= cooldownMs;
+    // 0 holds nothing, whatever the clock of another worker wrote.
+    const granted = options.always === true || cooldownMs === 0 || last === null || now.getTime() - last >= cooldownMs;
     await trx
       .updateTable('sigma_rules')
       .set(
@@ -75,24 +76,39 @@ export async function releaseRuleNotice(
 }
 
 /**
- * Detections that opened one of these incidents, or joined it at once, when it
- * is critical: what a rule says about them never waits for its cooldown.
+ * Detections whose notice never waits for the cooldown of their rule: the
+ * first critical ones of a rule in an incident, the first ones as severe as
+ * their incident (they opened it or raised it), and all those of a critical
+ * incident that just opened. What follows can wait: it is counted, and the
+ * channels of the rule have heard of that incident. Without an incident the
+ * cooldown holds, critical or not.
  */
-export async function inNewCriticalIncident(
+export async function urgentDetections(
   organizationId: string,
   detectionIds: string[],
   openedIncidentIds: string[]
 ): Promise<Set<string>> {
-  if (detectionIds.length === 0 || openedIncidentIds.length === 0) return new Set();
-  const rows = await db
-    .selectFrom('detection_events as d')
-    .innerJoin('incidents as i', 'i.id', 'd.incident_id')
-    .select('d.id')
-    .where('d.organization_id', '=', organizationId)
-    .where('i.organization_id', '=', organizationId)
-    .where('d.id', '=', sql<string>`ANY(${detectionIds}::uuid[])`)
-    .where('i.id', '=', sql<string>`ANY(${openedIncidentIds}::uuid[])`)
-    .where('i.severity', '=', 'critical')
-    .execute();
+  if (detectionIds.length === 0) return new Set();
+  const { rows } = await sql<{ id: string }>`
+    SELECT d.id
+    FROM detection_events d
+    JOIN incidents i ON i.id = d.incident_id AND i.organization_id = ${organizationId}
+    WHERE d.organization_id = ${organizationId}
+      AND d.id = ANY(${detectionIds}::uuid[])
+      AND CASE
+        WHEN i.id = ANY(${openedIncidentIds}::uuid[]) THEN i.severity = 'critical' OR d.severity = 'critical'
+        WHEN d.severity <> 'critical' AND d.severity <> i.severity THEN false
+        ELSE NOT EXISTS (
+          SELECT 1 FROM detection_events o
+          WHERE o.incident_id = i.id
+            AND o.organization_id = ${organizationId}
+            AND o.time < d.time
+            AND NOT o.id = ANY(${detectionIds}::uuid[])
+            AND CASE
+              WHEN d.severity = 'critical' THEN o.severity = 'critical' AND o.sigma_rule_id = d.sigma_rule_id
+              ELSE array_position(${[...SEVERITIES]}::text[], o.severity::text) <= array_position(${[...SEVERITIES]}::text[], d.severity::text)
+            END
+        )
+      END`.execute(db);
   return new Set(rows.map((r) => r.id));
 }

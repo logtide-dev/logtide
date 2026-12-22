@@ -15,9 +15,9 @@ import { sql } from 'kysely';
 import { CapabilityError } from '../../capabilities/errors.js';
 import type { SigmaRuleState } from '@logtide/shared';
 import { startingState } from './service.js';
-import { assertRoomForRules, setRuleState } from './rule-state.js';
+import { assertRoomForRules, closeStoppedAlerts, switchOffWithin } from './rule-state.js';
 import { assertRoomForRuleBytes } from './organization-size.js';
-import { trySamples } from './rule-samples.js';
+import { trySamples, type SampleRun } from './rule-samples.js';
 import { recordVersion, yamlOf } from './rule-versions.js';
 import { isRunning } from './types.js';
 import { checkRuleSupport } from './support-check.js';
@@ -260,6 +260,7 @@ export class SigmaSyncService {
       const release = (await storedReleases()).find((r) => r.tag === result.commitHash);
 
       // Process each rule
+      const samples: SampleRun = { full: false };
       for (let i = 0; i < ruleFiles.length; i++) {
         const ruleFile = ruleFiles[i];
 
@@ -375,7 +376,7 @@ export class SigmaSyncService {
           // Update existing or insert new sigma_rule
           if (existing) {
             sigmaRuleId = existing.id;
-            await db.transaction().execute(async (trx) => {
+            const stopped = await db.transaction().execute(async (trx) => {
               await trx
                 .updateTable('sigma_rules')
                 .set({
@@ -425,10 +426,11 @@ export class SigmaSyncService {
                 userId,
                 previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
               });
+              // Its linked alert rule is paused with it.
+              return plan?.switchOff ? switchOffWithin(trx, existing.id, { organizationId, userId: null }) : [];
             });
-            // Its linked alert rule is paused with it.
-            if (plan?.switchOff) await setRuleState([existing.id], 'off', { organizationId, userId: null });
-            const { failing, total } = await trySamples(existing.id, organizationId);
+            await closeStoppedAlerts(stopped);
+            const { failing, total } = await trySamples(existing.id, organizationId, { run: samples });
             if (failing > 0) {
               entries.push({
                 status: 'warning',

@@ -109,13 +109,12 @@ describe('RulePreviewPanel', () => {
     expect(screen.queryByText(/suppressed by exceptions/)).toBeNull();
   });
 
-  it('429 shows the already running message', async () => {
-    previewRule.mockRejectedValue(new SigmaApiError('busy', 429));
+  it('429 shows what the server says: one is running, or the time is used', async () => {
+    const message = 'This organization used its time for previews and sample logs. Try again in 12 seconds';
+    previewRule.mockRejectedValue(new SigmaApiError(message, 429));
     render(RulePreviewPanel, props);
     await fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
-    expect(
-      await screen.findByText('A preview is already running, try again in a moment'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
   it('includes yaml when a draft getter returns text', async () => {
