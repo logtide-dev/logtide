@@ -234,6 +234,7 @@ export function viewSigmaRuleDetail(r: SigmaRuleDetail) {
     supportProblems: r.supportProblems.slice(0, 10).map((p) => ({ code: p.code, message: cut(p.message, 300) })),
     evaluationErrors: r.evaluationErrors,
     lastEvaluationError: cut(r.lastEvaluationError, 300),
+    notices: r.notices,
   };
 }
 

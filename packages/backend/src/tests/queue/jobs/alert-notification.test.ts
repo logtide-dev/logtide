@@ -1464,6 +1464,28 @@ describe('Alert Notification Job', () => {
             expect(inApp).toEqual([]);
         });
 
+        it('says everywhere how many notices the cooldown held back, and nothing when none', async () => {
+            const { organization, project, user: owner } = await createTestContext();
+            mockGetSigmaRuleChannels.mockResolvedValue([
+                emailChannel('c-sigma', 'soc@example.com'),
+                { id: 'c-hook', type: 'webhook', enabled: true, config: { url: 'https://hooks.example.com/sigma' } },
+            ]);
+            const text = '12 more notices were held back since the last one.';
+            await runSigma(organization.id, project.id, { held_notices: 12 });
+            const mail = sendMailMock.mock.calls[0][0];
+            expect(mail.text).toContain(text);
+            expect(mail.html).toContain(text);
+            expect((enqueueMock.mock.calls[0][0].payload as { data: Record<string, unknown> }).data.held_notices).toBe(12);
+            const inApp = await db.selectFrom('notifications').select('message').where('user_id', '=', owner.id).executeTakeFirstOrThrow();
+            expect(inApp.message).toContain(text);
+
+            sendMailMock.mockClear();
+            enqueueMock.mockClear();
+            await runSigma(organization.id, project.id);
+            expect(sendMailMock.mock.calls[0][0].text).not.toContain('held back');
+            expect((enqueueMock.mock.calls[0][0].payload as { data: object }).data).not.toHaveProperty('held_notices');
+        });
+
         it('sends the detection email and links the webhook to the sigma rule', async () => {
             const { organization, project } = await createTestContext();
             const ruleId = '00000000-0000-0000-0000-0000000000aa';

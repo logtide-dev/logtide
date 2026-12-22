@@ -204,13 +204,24 @@ function alertMessage(
       : sigma
         ? `Detection: ${String(data.alert_name).replace(/^\[Sigma\]\s*/, '')}`
         : pagerDutySummary(data, false),
-    body: resolved ? String(data.message) : data.rule_author ? `Rule by ${String(data.rule_author)}` : '',
+    body: resolved
+      ? String(data.message)
+      : [heldText(data.held_notices), data.rule_author ? `Rule by ${String(data.rule_author)}` : null]
+          .filter(Boolean)
+          .join('\n'),
     severity: sigma ? (ids.sigmaLevel ?? 'medium') : 'high',
     link: typeof data.link === 'string' ? data.link : undefined,
     action: resolved ? 'resolve' : 'trigger',
     dedupKey: alertDedupKey(data, ids.ruleId),
     occurredAt: typeof data.resolved_at === 'string' ? data.resolved_at : undefined,
   };
+}
+
+/** "12 more notices were held back since the last one.", null when there were none. */
+function heldText(held: unknown): string | null {
+  const count = Number(held ?? 0);
+  if (!(count > 0)) return null;
+  return `${formatNumber(count)} more ${count === 1 ? 'notice was' : 'notices were'} held back since the last one.`;
 }
 
 /** One key per rule, and per group of a metric rule, so groups resolve independently. */
@@ -557,6 +568,7 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
       link: alertLink(data.incident_id, data.metric, data.event_type === 'sigma' ? data.rule_id : undefined),
       ...lifecycle,
       ...(author && { rule_author: author }),
+      ...(data.event_type === 'sigma' && data.held_notices ? { held_notices: data.held_notices } : {}),
       ...(data.metric ? { alert_type: data.alert_type ?? 'metric', metric: data.metric } : {}),
     },
   });
@@ -596,6 +608,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       incidentId: data.incident_id ?? null,
       ruleId: data.rule_id,
       ruleAuthor: ruleAuthor(data.rule_author),
+      heldNotices: heldText(data.held_notices),
     });
     await transporter.sendMail({
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
@@ -702,11 +715,13 @@ function inAppCopy(data: AlertNotificationData, projectName: string | null): { t
     };
   }
 
+  const held = data.event_type === 'sigma' ? heldText(data.held_notices) : null;
   return {
     title: renotify ? `Alert still firing: ${data.rule_name}` : `Alert triggered: ${data.rule_name}`,
     message:
       `${formatNumber(data.log_count)} logs exceeded threshold of ${formatNumber(data.threshold)} ` +
-      `in ${formatNumber(data.time_window)} minutes${projectSuffix}${firingFor}.`,
+      `in ${formatNumber(data.time_window)} minutes${projectSuffix}${firingFor}.` +
+      (held ? ` ${held}` : ''),
   };
 }
 

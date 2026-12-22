@@ -362,6 +362,12 @@ export class RuleManagementService {
       yamlReconstructed: row.raw_yaml == null,
       editable: item.source === 'custom',
       linkedAlert,
+      notices: {
+        cooldownSeconds: overrides.get(id)?.notice_cooldown_seconds ?? row.notice_cooldown_seconds,
+        held: Number(row.notices_held),
+        lastHeldAt: toIso(row.last_notice_held_at),
+        lastSentAt: toIso(row.last_notified_at),
+      },
       samples,
     };
   }

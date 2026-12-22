@@ -22,7 +22,6 @@ export const CRITICAL_SUMMARY_EVERY_MS = 10 * 60_000;
 export const RULE_NOTICE_EVERY_MS = 5 * 60_000;
 const MAX_WAITING = 1_000;
 const LISTED_IN_SUMMARY = 10;
-export const SIGMA_NOTIFICATION_COOLDOWN_MS = 5 * 60_000;
 
 function jobFor(incident: IncidentDbRow): IncidentNotificationJob {
   const notice = incident.pending_notice!;
@@ -185,33 +184,3 @@ export async function toldByIncident(organizationId: string, detectionIds: strin
   }
   return new Set(rows.filter((r) => reached.has(r.incident_id)).map((r) => r.id));
 }
-
-/** Takes the turn to notify about a rule; false while its cooldown runs, in whatever worker. */
-export async function claimRuleNotice(organizationId: string, ruleId: string, now: Date): Promise<boolean> {
-  const claimed = await db
-    .updateTable('sigma_rules')
-    .set({ last_notified_at: now })
-    .where('id', '=', ruleId)
-    .where('organization_id', '=', organizationId)
-    .where((eb) =>
-      eb.or([
-        eb('last_notified_at', 'is', null),
-        eb('last_notified_at', '<=', new Date(now.getTime() - SIGMA_NOTIFICATION_COOLDOWN_MS)),
-      ])
-    )
-    .returning('id')
-    .executeTakeFirst();
-  return claimed !== undefined;
-}
-
-/** Gives the turn back when the notice could not be queued. */
-export async function releaseRuleNotice(organizationId: string, ruleId: string, now: Date): Promise<void> {
-  await db
-    .updateTable('sigma_rules')
-    .set({ last_notified_at: null })
-    .where('id', '=', ruleId)
-    .where('organization_id', '=', organizationId)
-    .where('last_notified_at', '=', now)
-    .execute();
-}
-

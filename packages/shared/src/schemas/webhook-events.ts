@@ -76,6 +76,8 @@ export const alertTriggeredDataSchema = z
     link: z.string(),
     /** Sigma detections only: author of the rule, when it has one. */
     rule_author: z.string().optional(),
+    // Sigma detections: notices of the rule its cooldown held back since the last one.
+    held_notices: z.number().int().positive().optional(),
     // 1.6 alert lifecycle fields. Optional so pre-1.6 payloads, Sigma
     // detections and replays of old deliveries stay valid.
     alert_rule_id: z.string().guid().optional(),

@@ -600,6 +600,8 @@ export interface SigmaRuleOverridesTable {
   notes: Generated<string | null>;
   email_recipients: Generated<string[] | null>;
   channel_ids: Generated<string[] | null>;
+  /** Migration 108. */
+  notice_cooldown_seconds: Generated<number | null>;
   updated_by: Generated<string | null>;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
