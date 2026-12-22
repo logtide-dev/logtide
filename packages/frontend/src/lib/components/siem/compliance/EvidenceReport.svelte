@@ -84,7 +84,7 @@
   {#if problem}
     <div class="border-t p-4">{@render problem()}</div>
   {:else if report}
-    <div class="divide-y divide-border border-t">{@render children()}</div>
+    <div class="divide-y divide-border border-t print:divide-y-0">{@render children()}</div>
   {:else}
     <div class="space-y-6 border-t px-4 py-6 md:px-6">
       {#each [1, 2, 3] as row (row)}<Skeleton class="w-full" height="16rem" />{/each}
@@ -119,11 +119,6 @@
       border: 0;
       border-radius: 0;
       background: none;
-    }
-    /* An article a page, the first one under the title. */
-    #compliance-report > div > :global(section + section) {
-      break-before: page;
-      border-top: 0;
     }
   }
 </style>

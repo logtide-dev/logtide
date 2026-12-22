@@ -1,4 +1,4 @@
-<!-- One article of the report, read from top to bottom: what it asks, how LogTide helps, what was found, what is missing. -->
+<!-- One article of the report, read from top to bottom: what it asks, how LogTide helps, its rules, what they found, what is missing. -->
 <script lang="ts">
   import type { ComplianceControl, ComplianceFrameworkId } from '@logtide/shared';
   import StateBadge from '$lib/components/app/StateBadge.svelte';
@@ -28,7 +28,7 @@
   let { framework, control, obstacles, projectId, canManage, onEditRules }: Props = $props();
 
   // An article may hold thousands of rules: the screen shows a few, paper many, the CSV file all.
-  const SHOWN = 10;
+  const SHOWN = 5;
   const PRINTED = 200;
   const NAMED = 3;
   let showAll = $state(false);
@@ -54,7 +54,7 @@
   const LINK = 'text-primary-text hover:underline print:text-foreground';
 </script>
 
-<section aria-labelledby={id} class="space-y-4 px-4 py-6 md:px-6 print:px-0">
+<section aria-labelledby={id} class="space-y-4 px-4 py-6 md:px-6 print:px-0 print:[&:not(:first-child)]:break-before-page">
   <header class="space-y-2">
     <div class="flex flex-wrap items-start gap-x-3 gap-y-2">
       <h3 {id} tabindex="-1" class="min-w-0 scroll-mt-6 rounded-sm text-lg font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -71,50 +71,6 @@
       <p><span class="text-muted-foreground">How LogTide helps:</span> {words.helps}</p>
     </div>
   </header>
-
-  <div>
-    <h4 class={LABEL}>What was found</h4>
-    <dl class="mt-2 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 print:grid-cols-4">
-      {#each figures as figure (figure.label)}
-        <div class="flex flex-col-reverse justify-end">
-          <dt class="text-xs text-muted-foreground">{figure.label}</dt>
-          <dd class="text-base font-semibold tabular-nums">{figure.value}</dd>
-        </div>
-      {/each}
-    </dl>
-    {#if control.incidentsFalsePositive > 0}
-      <p class="mt-2 text-xs text-muted-foreground">
-        {plural(control.incidentsFalsePositive, 'more incident was marked a false positive and is', 'more incidents were marked false positives and are')} not counted.
-      </p>
-    {/if}
-  </div>
-
-  <div>
-    <h4 class={LABEL}>What is missing</h4>
-    {#if gaps.length === 0}
-      <p class="mt-1 text-sm text-muted-foreground">Nothing that LogTide can see.</p>
-    {:else}
-      <ul class="mt-1 list-disc space-y-2 pl-5 text-sm marker:text-warning-text">
-        {#each gaps as gap (gap.kind)}
-          <li class="print:break-inside-avoid">
-            {gap.text}
-            {#if gap.kind === 'no_rule' && canManage}
-              <button type="button" class="{LINK} max-md:min-h-11 print:hidden" onclick={onEditRules}>
-                {suggested.length ? 'Review the suggestions' : 'Add a rule'}{' '}<span class="sr-only">for {control.id}</span>
-              </button>
-            {:else if gap.link}
-              <a class="{LINK} print:hidden max-md:inline-flex max-md:min-h-11 max-md:items-center" href={gap.link.href}>{gap.link.label}</a>
-            {/if}
-            {#if gap.rules.length > 0}
-              <span class="block break-words text-muted-foreground">
-                {#each gap.rules.slice(0, NAMED) as rule, i (rule.ruleId)}{i > 0 ? ', ' : ''}<a class="hover:underline" href="/dashboard/security/rules/{rule.ruleId}">{rule.title}</a>{/each}{gap.rules.length > NAMED ? ` and ${n(gap.rules.length - NAMED)} more` : ''}
-              </span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </div>
 
   {#if rules.length > 0 || suggested.length > 0}
     <div>
@@ -150,4 +106,48 @@
       {/if}
     </div>
   {/if}
+
+  <div>
+    <h4 class={LABEL}>What was found</h4>
+    <dl class="mt-2 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4 print:grid-cols-4">
+      {#each figures as figure (figure.label)}
+        <div class="flex flex-col-reverse justify-end">
+          <dt class="text-xs text-muted-foreground">{figure.label}</dt>
+          <dd class="text-base font-semibold tabular-nums">{figure.value}</dd>
+        </div>
+      {/each}
+    </dl>
+    {#if control.incidentsFalsePositive > 0}
+      <p class="mt-2 text-xs text-muted-foreground">
+        {plural(control.incidentsFalsePositive, 'more incident was marked a false positive and is', 'more incidents were marked false positives and are')} not counted.
+      </p>
+    {/if}
+  </div>
+
+  <div>
+    <h4 class={LABEL}>What is missing</h4>
+    {#if gaps.length === 0}
+      <p class="mt-1 text-sm text-muted-foreground">Nothing that LogTide can see.</p>
+    {:else}
+      <ul class="mt-1 list-disc space-y-2 pl-5 text-sm marker:text-warning-text">
+        {#each gaps as gap (gap.kind)}
+          <li class="print:break-inside-avoid">
+            {gap.text}
+            {#if gap.kind === 'no_rule' && canManage}
+              <button type="button" class="{LINK} max-md:block max-md:min-h-11 print:hidden" onclick={onEditRules}>
+                {suggested.length ? 'Review the suggestions' : 'Add a rule'}{' '}<span class="sr-only">for {control.id}</span>
+              </button>
+            {:else if gap.link}
+              <a class="{LINK} print:hidden max-md:flex max-md:min-h-11 max-md:items-center" href={gap.link.href}>{gap.link.label}</a>
+            {/if}
+            {#if gap.rules.length > 0}
+              <span class="block break-words text-muted-foreground">
+                {#each gap.rules.slice(0, NAMED) as rule, i (rule.ruleId)}{i > 0 ? ', ' : ''}<a class="hover:underline" href="/dashboard/security/rules/{rule.ruleId}">{rule.title}</a>{/each}{gap.rules.length > NAMED ? ` and ${n(gap.rules.length - NAMED)} more` : ''}
+              </span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
 </section>
