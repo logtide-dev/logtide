@@ -281,6 +281,14 @@ class QueueSystemManager {
   }
 
   /**
+   * Whether jobs can be worked on now. Redis has to answer: a connection can look open when nobody is there.
+   */
+  async works(): Promise<boolean> {
+    if (this.config?.backend === 'graphile') return GraphileWorkerManager.getInstance().isActive();
+    return (await this.redisConnection?.ping()) === 'PONG';
+  }
+
+  /**
    * Shutdown the queue system
    *
    * Closes all cached queues and workers, then closes connections.
@@ -378,6 +386,13 @@ export async function startQueueWorkers(): Promise<void> {
  */
 export function getQueueSystemStatus(): QueueSystemStatus {
   return queueSystem.getStatus();
+}
+
+/**
+ * Whether jobs can be worked on now
+ */
+export function queueWorks(): Promise<boolean> {
+  return queueSystem.works();
 }
 
 /**
