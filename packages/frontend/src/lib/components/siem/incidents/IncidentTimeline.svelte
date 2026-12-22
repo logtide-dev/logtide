@@ -60,7 +60,7 @@
 	const visibleRows = $derived($isMobile && !showAll ? rows.slice(0, PHONE_LIMIT) : rows);
 	const hiddenCount = $derived(rows.length - visibleRows.length);
 	/** What is not loaded is older than the last detection here. */
-	const olderAfter = $derived(older && older.count > 0 ? rows.findLastIndex((r) => r.kind === 'detections') : -1);
+	const olderAfter = $derived(older && older.count > 0 ? rows.map((r) => r.kind).lastIndexOf('detections') : -1);
 
 	function authorOf(c: IncidentComment): { name: string; email?: string } {
 		const member = members.find((m) => m.user.id === c.userId);

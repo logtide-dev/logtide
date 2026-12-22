@@ -461,20 +461,6 @@
 			</p>
 		{/if}
 
-		{#snippet notes()}
-			{#if scorePath}
-				<p class="text-sm">
-					Opened by the risk score. <a class="text-primary-text underline" href={scorePath}>See what made the score</a>
-				</p>
-			{/if}
-			{#if incident!.previousIncidentId}
-				<p class="text-sm text-muted-foreground">
-					The same attacker had an earlier incident.
-					<a class="text-primary-text underline" href="/dashboard/incidents/{incident!.previousIncidentId}">Open the previous incident</a>
-				</p>
-			{/if}
-		{/snippet}
-
 		{#if orgId}
 			{#key incident.id}
 				<IncidentStream
@@ -489,8 +475,20 @@
 					{members}
 					onCommentAdded={commentAdded}
 					onChanged={() => loadIncident({ silent: true })}
-					{notes}
 				>
+					{#snippet notes()}
+						{#if scorePath}
+							<p class="text-sm">
+								Opened by the risk score. <a class="text-primary-text underline" href={scorePath}>See what made the score</a>
+							</p>
+						{/if}
+						{#if incident!.previousIncidentId}
+							<p class="text-sm text-muted-foreground">
+								The same attacker had an earlier incident.
+								<a class="text-primary-text underline" href="/dashboard/incidents/{incident!.previousIncidentId}">Open the previous incident</a>
+							</p>
+						{/if}
+					{/snippet}
 					{#snippet side()}
 						<IncidentCaseCard
 							incident={incident!}
