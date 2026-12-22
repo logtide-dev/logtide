@@ -46,7 +46,18 @@ async function logs(projectId: string, service: string, from: number, to: number
     FROM generate_series(0, ${sql.lit(count - 1)}) i`.execute(db);
 }
 
-const settle = () => sql`CALL refresh_continuous_aggregate('logs_minute_stats', NULL, NULL)`.execute(db);
+/** The aggregate has its own refresh job: two at once are refused, so wait and ask again. */
+async function settle(): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await sql`CALL refresh_continuous_aggregate('logs_minute_stats', NULL, NULL)`.execute(db);
+      return;
+    } catch (error) {
+      if (attempt >= 20 || !String(error).includes('concurrent refresh')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+}
 
 async function detector(s: Setup, services: string[], overrides: Record<string, unknown> = {}) {
   return db
@@ -337,10 +348,13 @@ describe('volume detector job', () => {
     const services = Array.from({ length: 200 }, (_, i) => `svc-${i}`);
     const d = await detector(s, services);
     const first = window(-35 * 96);
-    await sql`
-      INSERT INTO service_volume_windows (organization_id, project_id, detector_id, service, window_start, total, errors, first_total)
-      SELECT ${s.orgId}::uuid, ${s.projectId}::uuid, ${d.id}::uuid, 'svc-' || n, ${new Date(first)}::timestamptz + i * interval '15 minutes', 1, 0, 1
-      FROM generate_series(0, 199) n, generate_series(0, ${sql.lit(35 * 96 - 1)}) i`.execute(db);
+    // twenty services at a time, within the statement timeout
+    for (let from = 0; from < 200; from += 20) {
+      await sql`
+        INSERT INTO service_volume_windows (organization_id, project_id, detector_id, service, window_start, total, errors, first_total)
+        SELECT ${s.orgId}::uuid, ${s.projectId}::uuid, ${d.id}::uuid, 'svc-' || n, ${new Date(first)}::timestamptz + i * interval '15 minutes', 1, 0, 1
+        FROM generate_series(${sql.lit(from)}, ${sql.lit(from + 19)}) n, generate_series(0, ${sql.lit(35 * 96 - 1)}) i`.execute(db);
+    }
     // the newest hours of logs, one per window and service
     await sql`
       INSERT INTO logs (time, project_id, service, level, message)
@@ -372,10 +386,17 @@ describe('volume detector job', () => {
     const result = await runVolumePass({ now: at(1), notify: recorder().notify, organizationIds: [s.orgId] });
 
     // Before, a pass read everything kept: 200 services times 3,360 windows.
-    expect(kept.rows[0].n).toBeGreaterThanOrEqual(672_000);
-    // Now the same one or two hours of each of 36 days, and the last windows.
-    expect(result.windowsRead).toBeGreaterThan(200 * 36 * 3);
-    expect(result.windowsRead).toBeLessThanOrEqual(200 * (36 * 8 + 12));
+    expect(kept.rows[0].n).toBe(672_000);
+    // Now, per service: the nine last windows, and of the five weeks only the local
+    // hours of the windows being judged (one hour, or two across the turn of one).
+    const hourOf = (t: number) => Math.floor(localSlot(new Date(t), 'Europe/Rome').slot / 4);
+    const hours = new Set([-2, -1, 0].map((n) => hourOf(window(n))));
+    let perService = 0;
+    for (let t = first; t < window(0); t += WINDOW_MS) {
+      if (t >= window(-9) || hours.has(hourOf(t))) perService++;
+    }
+    expect(perService).toBeLessThan(35 * 8 + 10);
+    expect(result.windowsRead).toBe(200 * perService);
     const [state] = await statesOf(s.orgId);
     expect(state.episodes).toMatchObject({ ready: true, open: {} });
   }, 240_000);
