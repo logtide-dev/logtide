@@ -2026,6 +2026,7 @@ export interface EntityRiskResetsTable {
   entity_value: string;
   reset_at: Generated<Timestamp>;
   reset_by: string | null;
+  reason: Generated<string | null>;
 }
 
 export interface OrganizationDetectionSettingsTable {
