@@ -35,6 +35,7 @@
 	import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '$lib/components/ui/card';
 	import * as Tabs from '$lib/components/ui/tabs';
 	import Spinner from '$lib/components/Spinner.svelte';
+	import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
 	import {
 		ErrorGroupHeader,
 		LatestEventPanel,
@@ -340,10 +341,7 @@
 	</PageHeader>
 
 	{#if loading}
-		<div class="flex items-center justify-center py-24">
-			<Spinner />
-			<span class="ml-3 text-muted-foreground">Loading error</span>
-		</div>
+		<PageSkeleton label="Loading error" rows={5} rowClass="h-44" />
 	{:else if error}
 		<EmptyState variant="error" title="Could not load this error" description={error}>
 			{#snippet actions()}
