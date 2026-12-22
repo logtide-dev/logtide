@@ -1,78 +1,33 @@
 /**
  * Sources of rules: git repositories and SigmaHQ, and what their
- * synchronizations change. The shapes are those of
- * `@logtide/shared/types/sigma-sources`, which arrives with the API.
+ * synchronizations change.
  */
+import type {
+  SigmaHQSource,
+  SigmaRepository,
+  SigmaRuleState,
+  SigmaSyncChange,
+  SigmaSyncChangeDetail,
+  SigmaSyncChangeKind,
+  SigmaSyncRun,
+  SourceStatus,
+  SourceUpdateMode,
+} from '@logtide/shared';
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import { apiErrorWithCode } from '$lib/utils/capability-error';
 
-export type SourceUpdateMode = 'auto' | 'review';
-export type SourceRuleState = 'draft' | 'test' | 'production' | 'off';
-
-export interface SourceStatus {
-  updateMode: SourceUpdateMode;
-  initialState: SourceRuleState;
-  lastCheckedAt: string | null;
-  lastSuccessAt: string | null;
-  nextCheckAt: string | null;
-  syncing: boolean;
-  problem: { code: string; message: string } | null;
-  failingSince: string | null;
-  waitingRunId: string | null;
-  rules: { total: number; running: number; removed: number };
-}
-
-export interface SigmaRepository extends SourceStatus {
-  id: string;
-  name: string;
-  url: string;
-  branch: string | null;
-  folder: string;
-  projectId: string | null;
-  enabled: boolean;
-  credentials: { username: string | null; readable: boolean } | null;
-  currentCommit: string | null;
-  pinnedCommit: string | null;
-}
-
-export interface SigmaHQSource extends SourceStatus {
-  currentRelease: string | null;
-  pinnedRelease: string | null;
-  releases: Array<{ tag: string; publishedAt: string | null }>;
-}
-
-export type SyncRunState = 'applied' | 'waiting' | 'dismissed' | 'replaced';
-export type SyncChangeKind = 'added' | 'changed' | 'moved' | 'removed' | 'invalid';
-
-export interface SyncRun {
-  id: string;
-  repositoryId: string | null;
-  commitHash: string | null;
-  state: SyncRunState;
-  applying: boolean;
-  success: boolean;
-  added: number;
-  changed: number;
-  removed: number;
-  invalid: number;
-  startedAt: string;
-}
-
-export interface SyncChange {
-  id: string;
-  kind: SyncChangeKind;
-  path: string;
-  previousPath: string | null;
-  title: string | null;
-  ruleId: string | null;
-  message: string | null;
-}
-
-export interface SyncChangeDetail extends SyncChange {
-  beforeYaml: string | null;
-  afterYaml: string | null;
-}
+export type {
+  SigmaHQSource,
+  SigmaRepository,
+  SigmaRuleState as SourceRuleState,
+  SigmaSyncChange as SyncChange,
+  SigmaSyncChangeDetail as SyncChangeDetail,
+  SigmaSyncChangeKind as SyncChangeKind,
+  SigmaSyncRun as SyncRun,
+  SourceStatus,
+  SourceUpdateMode,
+};
 
 export interface RepositoryInput {
   name: string;
@@ -81,7 +36,7 @@ export interface RepositoryInput {
   folder: string;
   projectId: string | null;
   updateMode: SourceUpdateMode;
-  initialState: SourceRuleState;
+  initialState: SigmaRuleState;
   /** Left out keeps the saved token, null takes it away. */
   token?: string | null;
   username?: string | null;
@@ -132,20 +87,20 @@ export const sourcesAPI = {
 
   updateSigmaHQ: (
     organizationId: string,
-    changes: { updateMode?: SourceUpdateMode; initialState?: SourceRuleState; pinnedRelease?: string | null },
+    changes: { enabled?: boolean; updateMode?: SourceUpdateMode; initialState?: SigmaRuleState; pinnedRelease?: string | null },
   ) => request<{ sigmahq: SigmaHQSource }>('/sigmahq', 'PATCH', { organizationId, ...changes }),
 
   syncSigmaHQ: (organizationId: string) =>
     request<{ sigmahq: SigmaHQSource }>('/sigmahq/sync', 'POST', { organizationId }),
 
   runs: (organizationId: string, source: string) =>
-    request<{ runs: SyncRun[] }>(`/sync/runs?${q({ organizationId, source })}`),
+    request<{ runs: SigmaSyncRun[] }>(`/sync/runs?${q({ organizationId, source })}`),
 
-  changes: (runId: string, query: { organizationId: string; kind?: SyncChangeKind; limit: number; offset: number }) =>
-    request<{ changes: SyncChange[]; total: number }>(`/sync/runs/${runId}/changes?${q(query)}`),
+  changes: (runId: string, query: { organizationId: string; kind?: SigmaSyncChangeKind; limit: number; offset: number }) =>
+    request<{ changes: SigmaSyncChange[]; total: number }>(`/sync/runs/${runId}/changes?${q(query)}`),
 
   change: (runId: string, changeId: string, organizationId: string) =>
-    request<{ change: SyncChangeDetail }>(`/sync/runs/${runId}/changes/${changeId}?${q({ organizationId })}`),
+    request<{ change: SigmaSyncChangeDetail }>(`/sync/runs/${runId}/changes/${changeId}?${q({ organizationId })}`),
 
   decide: (runId: string, organizationId: string, decision: 'accept' | 'dismiss') =>
     request<{ success: boolean }>(`/sync/runs/${runId}/${decision}`, 'POST', { organizationId }),
