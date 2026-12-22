@@ -22,6 +22,51 @@ export interface DetectionEvent {
   matchedFields: Record<string, unknown> | null;
   incidentId: string | null;
   category: PackCategory;
+  /** Time of the log; `time` is when the detection was stored. Null before 1.10. */
+  logTime?: Date | string | null;
+  /** Addresses, users and hosts found in the log. Null before 1.10. */
+  entities?: DetectionEntity[] | null;
+  /** The entity the detection is grouped by (the service when there is no other). */
+  primaryEntity?: DetectionEntityRef | null;
+}
+
+export type DetectionEntityType = 'ip' | 'user' | 'host' | 'service';
+
+export interface DetectionEntityRef {
+  type: DetectionEntityType;
+  value: string;
+}
+
+export interface DetectionEntity extends DetectionEntityRef {
+  isPublicIp: boolean;
+}
+
+/** Identifies one row of the grouped list; send it back to act on all its detections. */
+export interface DetectionGroupRef {
+  sigmaRuleId: string;
+  projectId: string | null;
+  service: string;
+  severity: Severity;
+  entity: DetectionEntityRef | null;
+  incidentId: string | null;
+  from: string;
+  to: string;
+}
+
+export interface DetectionGroup extends DetectionGroupRef {
+  ruleTitle: string;
+  category: PackCategory;
+  count: number;
+  /** Id of the newest detection. */
+  latestDetectionId: string;
+}
+
+/** What an incident holds, counted over all its detections. */
+export interface IncidentDetectionSummary {
+  total: number;
+  rules: { ruleId: string; title: string; severity: Severity; count: number; lastTime: string; deleted: boolean }[];
+  services: { name: string; count: number }[];
+  entities: (DetectionEntityRef & { count: number })[];
 }
 
 export interface CreateDetectionEventInput {
@@ -66,6 +111,12 @@ export interface Incident {
   alertRuleId: string | null;
   /** Host behind a `hardware` incident; null for every other source or after the host was deleted. Optional for pre-1.7 payloads. */
   hardwareHostId?: string | null;
+  /** Incident of the same attacker that was closed or too old when this one opened. */
+  previousIncidentId?: string | null;
+  /** Where this incident went when it was merged. */
+  mergedIntoIncidentId?: string | null;
+  /** New detections no longer raise the severity. */
+  severitySetByHand?: boolean;
   acknowledgedAt: Date | string | null;
   acknowledgedBy: string | null;
   resolvedBy: string | null;

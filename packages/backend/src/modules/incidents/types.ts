@@ -89,20 +89,44 @@ export interface IncidentCommentInput {
   comment: string;
 }
 
-export type IncidentErrorCode ='invalid_transition' | 'invalid_assignee' | 'source_not_found';
+export type IncidentErrorCode =
+  | 'invalid_transition'
+  | 'invalid_assignee'
+  | 'source_not_found'
+  /** The incident was merged; `details.mergedIntoIncidentId` is where it went. */
+  | 'merged'
+  /** A newer active incident has the same key; `details.conflictingIncident` is the one to merge with. */
+  | 'key_in_use'
+  | 'merge_not_allowed'
+  | 'invalid_source'
+  /** `details.incidents` are the open ones the detections are in. */
+  | 'already_in_incident'
+  | 'detections_not_found'
+  | 'too_many_detections';
 
 const STATUS_BY_CODE: Record<IncidentErrorCode, 400 | 404 | 409> = {
   invalid_assignee: 400,
   source_not_found: 404,
   invalid_transition: 409,
+  merged: 409,
+  key_in_use: 409,
+  merge_not_allowed: 409,
+  invalid_source: 409,
+  already_in_incident: 409,
+  detections_not_found: 404,
+  too_many_detections: 400,
 };
 
-/** Typed error of the incidents service; routes answer `statusCode` with `{ error: message, code }`. */
+/** Typed error of the incidents service; routes answer `statusCode` with `{ error: message, code, ...details }`. */
 export class IncidentError extends Error {
   readonly statusCode: 400 | 404 | 409;
   readonly code: IncidentErrorCode;
 
-  constructor(code: IncidentErrorCode, message: string) {
+  constructor(
+    code: IncidentErrorCode,
+    message: string,
+    readonly details: Record<string, unknown> = {}
+  ) {
     super(message);
     this.name = 'IncidentError';
     this.code = code;
