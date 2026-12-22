@@ -16,7 +16,7 @@ import {
   type LostRecords,
 } from '@logtide/reservoir';
 import { pool } from './connection.js';
-import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig } from './storage-config.js';
+import { STORAGE_ENGINE, getClickHouseConfig, getMongoDBConfig, validateStorageConfig } from './storage-config.js';
 
 /**
  * Optional ANALYTICS_TIMEOUT_MS override of the time limit on the analytics
@@ -63,6 +63,8 @@ export function createBaseReservoir(): Reservoir {
     });
   }
   if (STORAGE_ENGINE === 'mongodb') {
+    // Here too and not only in the server: the worker, and before anything connects.
+    validateStorageConfig();
     return new Reservoir('mongodb', getMongoDBConfig(), {
       tableName: 'logs',
       skipInitialize: false,
@@ -149,9 +151,16 @@ if (bufferEnabled && STORAGE_ENGINE !== 'timescale') {
   );
 }
 
-export const reservoir: IReservoir = bufferEnabled
+const bufferTransport: BufferTransport | null = bufferEnabled ? createBufferTransport() : null;
+
+/** How long the oldest buffered record has been waiting, 0 without a buffer. */
+export async function bufferBacklogMs(): Promise<number> {
+  return bufferTransport ? (await bufferTransport.getStats()).oldestPendingAgeMs : 0;
+}
+
+export const reservoir: IReservoir = bufferTransport
   ? new ReservoirBuffered(baseReservoir, {
-      transport: createBufferTransport(),
+      transport: bufferTransport,
       flush: loadBufferFlushConfig(process.env),
       circuitBreaker: loadBreakerConfig(process.env),
       retry: loadRetryConfig(process.env),

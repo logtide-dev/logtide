@@ -49,6 +49,19 @@ function rpcCode(status: number): number {
   return 3; // INVALID_ARGUMENT
 }
 
+/**
+ * The body of an error that was not serialized from an object: Fastify's own
+ * error handler, the last resort, writes its JSON directly.
+ */
+function writtenError(status: number, payload: unknown): JsonReply | undefined {
+  if (status < 400 || typeof payload !== 'string') return undefined;
+  try {
+    return JSON.parse(payload) as JsonReply;
+  } catch {
+    return {};
+  }
+}
+
 /** For the routes registered in the plugin that calls it. */
 export function answerProtobufClients(fastify: FastifyInstance, signal: OtlpSignal): void {
   // Kept as an object: what reaches onSend can be serialized and already gzipped.
@@ -60,8 +73,9 @@ export function answerProtobufClients(fastify: FastifyInstance, signal: OtlpSign
   });
 
   fastify.addHook('onSend', async (request, reply, payload) => {
-    const json = replies.get(request);
-    if (!json || !wantsProtobuf(request)) return payload;
+    if (!wantsProtobuf(request)) return payload;
+    const json = replies.get(request) ?? writtenError(reply.statusCode, payload);
+    if (!json) return payload;
     reply.removeHeader('content-encoding');
     reply.removeHeader('content-length');
     reply.header('content-type', 'application/x-protobuf');

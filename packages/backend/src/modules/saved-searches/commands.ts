@@ -9,6 +9,7 @@ import { context } from '@logtide/shared/context';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { buildLogFilter, LogQueryError } from '../query/build-log-filter.js';
+import { storedRegexProblem } from '../query/regex-probe.js';
 import { savedSearchesService } from './service.js';
 
 // Shared by the REST routes and the MCP write tools. Callers authorize the
@@ -30,6 +31,8 @@ export async function assertSavedSearchState(organizationId: string, state: Save
     if (err instanceof LogQueryError) throw new SavedSearchStateError(err.message, err.position);
     throw err;
   }
+  const refused = await storedRegexProblem(state.q);
+  if (refused) throw new SavedSearchStateError(refused.message, refused.position);
   if (!(await savedSearchesService.projectsBelongToOrg(organizationId, state.projectIds))) {
     throw new SavedSearchStateError('Some projects do not belong to this organization');
   }

@@ -112,6 +112,14 @@ const configSchema = z.object({
   // Address clients use when it is not the API host with OTLP_GRPC_PORT.
   OTLP_GRPC_PUBLIC_URL: z.string().optional(),
 
+  // Largest OTLP/HTTP export, on the wire and once decompressed. The default is
+  // the limit the routes always declared, 2.5 times the one the OpenTelemetry
+  // Collector's own HTTP receiver applies by default (20 MiB).
+  OTLP_MAX_BODY_BYTES: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.coerce.number().int().positive().default(50 * 1024 * 1024)
+  ),
+
   // Database
   DATABASE_URL: z.string().url(),
 
@@ -271,6 +279,10 @@ const configSchema = z.object({
   // reject loopback/private/link-local/reserved targets. Self-hosted
   // deployments that legitimately monitor internal services can opt in.
   MONITOR_ALLOW_PRIVATE_TARGETS: z.string().default('false').transform((val) => val === 'true'),
+
+  // Git repositories of detection rules on private networks. Off by default: whoever
+  // administers an organization chooses the address the server connects to.
+  SIGMA_REPOSITORIES_ALLOW_PRIVATE: z.string().default('false').transform((val) => val === 'true'),
 
   // Span alert rules evaluated at the same time by the worker. Never more than a
   // quarter of the database pool (see span-pass.ts).

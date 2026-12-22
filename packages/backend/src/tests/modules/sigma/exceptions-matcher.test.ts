@@ -19,6 +19,25 @@ const cond = (
 ): ExceptionCondition => ({ field, operator, values });
 
 describe('matchesException', () => {
+  it('compares addresses and ranges, and only whole addresses', () => {
+    const inside = (value: unknown, ...values: string[]) =>
+      matchesException({ client_ip: value }, { conditions: [{ field: 'client_ip', operator: 'cidr', values }] });
+    expect(inside('10.1.2.3', '10.0.0.0/8')).toBe(true);
+    expect(inside('::ffff:10.1.2.3', '10.0.0.0/8')).toBe(true);
+    expect(inside('10.1.2.3:443', '10.1.2.3')).toBe(true);
+    expect(inside('2001:DB8::5', '2001:db8::/32')).toBe(true);
+    expect(inside('11.1.2.3', '10.0.0.0/8', '2001:db8::/32')).toBe(false);
+    expect(inside('10.1.2.3, 81.2.69.160', '10.0.0.0/8')).toBe(false);
+    expect(inside('10.1.***.***', '0.0.0.0/0')).toBe(false);
+    expect(inside(undefined, '0.0.0.0/0')).toBe(false);
+  });
+
+  it('looks at the entities, given or found in the log', () => {
+    const byIp = { conditions: [{ field: 'entity.ip', operator: 'equals' as const, values: ['81.2.69.160'] }] };
+    expect(matchesException({ remote_addr: '81.2.69.160' }, byIp)).toBe(true);
+    expect(matchesException({ remote_addr: '81.2.69.160' }, byIp, { entities: [] })).toBe(false);
+  });
+
   it('equals is case-insensitive', () => {
     expect(matchesException(flat({ service: 'API' }), { conditions: [cond('service', 'equals', 'api')] })).toBe(true);
     expect(matchesException(flat({ service: 'api2' }), { conditions: [cond('service', 'equals', 'api')] })).toBe(false);

@@ -2,7 +2,7 @@
 // long and says when it is not exact. A user regex always has a time limit.
 
 import { describe, expect, it, vi } from 'vitest';
-import { parseLogQuery } from '@logtide/shared';
+import { logQueryRegexes, parseLogQuery } from '@logtide/shared';
 import { compileLogSearch } from '../core/log-search.js';
 import { ClickHouseEngine } from './clickhouse/clickhouse-engine.js';
 import { TimescaleEngine } from './timescale/timescale-engine.js';
@@ -129,5 +129,33 @@ describe('ClickHouse without Hyperscan', () => {
     await engine.count(search('~("boom")'));
     expect(settings[0]).toEqual({ max_execution_time: 30, reject_expensive_hyperscan_regexps: 0 });
     expect(settings[1]).toEqual({ max_execution_time: 30 });
+  });
+});
+
+describe('asking ClickHouse before a save', () => {
+  const regexes = (q: string) => {
+    const parsed = parseLogQuery(q);
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    return logQueryRegexes(parsed.query).map((c) => c.regex);
+  };
+  const ask = async (q: string, error?: Error) => {
+    const { engine, settings } = clickhouse(error);
+    await engine.connect();
+    return { problem: await engine.regexProblem(regexes(q)), asked: settings.length };
+  };
+
+  it('asks only about a pattern that goes to Hyperscan', async () => {
+    expect(await ask('~("boom") ~("error.*timeout")')).toEqual({ problem: null, asked: 0 });
+    expect(await ask('~("error.{0,50}timeout")')).toEqual({ problem: null, asked: 1 });
+  });
+
+  it.each(['36', '427', '446', '48'])('refuses what the server refuses (code %s)', async (code) => {
+    const result = await ask('~("error.{0,50}timeout")', Object.assign(new Error('no'), { code }));
+    expect(result.problem).toMatch(/ClickHouse/);
+  });
+
+  it('cannot say when the server cannot be asked', async () => {
+    const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    await expect(ask('~("error.{0,50}timeout")', unreachable)).rejects.toThrow('ECONNREFUSED');
   });
 });

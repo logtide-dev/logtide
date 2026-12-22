@@ -11,7 +11,7 @@ import * as shared from '../index.js';
 
 describe('incident types', () => {
   it('lists alert as an incident source', () => {
-    expect(INCIDENT_SOURCES).toEqual(['sigma', 'alert', 'monitor', 'manual', 'hardware']);
+    expect(INCIDENT_SOURCES).toEqual(['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external']);
   });
 
   it('treats open and investigating as active', () => {
@@ -27,15 +27,15 @@ describe('incident types', () => {
 
   it('labels sources', () => {
     expect(
-      ['sigma', 'alert', 'monitor', 'manual', 'hardware'].map((s) => getIncidentSourceLabel(s as IncidentSource))
-    ).toEqual(['Security', 'Alert', 'Uptime', 'Manual', 'Hardware']);
+      ['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external'].map((s) => getIncidentSourceLabel(s as IncidentSource))
+    ).toEqual(['Security', 'Alert', 'Uptime', 'Manual', 'Hardware', 'External']);
   });
 
   it('caps bulk at 100 ids', () => expect(INCIDENT_BULK_MAX_IDS).toBe(100));
 
   it('exposes sort keys and bulk actions', () => {
-    expect(INCIDENT_SORT_KEYS).toEqual(['last_event_at', 'created_at', 'severity']);
-    expect(INCIDENT_BULK_ACTIONS).toEqual(['acknowledge', 'resolve', 'assign']);
+    expect(INCIDENT_SORT_KEYS).toEqual(['last_event_at', 'created_at', 'severity', 'priority', 'tlp', 'title']);
+    expect(INCIDENT_BULK_ACTIONS).toEqual(['acknowledge', 'resolve', 'assign', 'reopen', 'false_positive', 'severity']);
   });
 
   it('is re-exported from the package root', () => {

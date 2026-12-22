@@ -1,4 +1,5 @@
-﻿import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type InsertParams } from '@clickhouse/client';
+﻿import type { LogRegex } from '@logtide/shared';
+import { createClient, type ClickHouseClient, type ClickHouseSettings, type DataFormat, type InsertParams } from '@clickhouse/client';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
@@ -11,6 +12,9 @@ function chSafe(v: string | null | undefined): string {
   const c = v.replace(CH_SAFE_RE, '');
   return c.length > 0 ? c : '-';
 }
+/** How long asking about a regex before a save may take. */
+const PROBE_SECONDS = 5;
+
 function chCtxComment(): string {
   if (process.env.LOGTIDE_CONTEXT_SQL_COMMENT === 'false') return '';
   const ctx = currentOrNull();
@@ -137,8 +141,14 @@ SpanConversationTurnsResult,
 } from '../../core/types.js';
 import { ANALYTICS_TIMEOUT_MS, FACETS_DEFAULT_LIMIT, LATENCY_HISTOGRAM_BOUNDS_MS, TRACE_FACETS_DEFAULT_LIMIT } from '../../core/constants.js';
 import { asQueryTimeout } from '../../core/errors.js';
-import { expressionRegexes, guardRegexRead, readLimitMs } from '../../core/log-expression.js';
-import { usesHyperscan } from '../../core/regex-dialect.js';
+import {
+  expressionRegexes,
+  guardRegexRead,
+  isHyperscanUnavailable,
+  isRegexCompileError,
+  readLimitMs,
+} from '../../core/log-expression.js';
+import { CLICKHOUSE_REFUSED, toRe2, usesHyperscan } from '../../core/regex-dialect.js';
 import { runLogSample, sampleScope, sampleTimeLimit, type SampleWindow } from '../../core/log-sample.js';
 import {
   assertTimeRange,
@@ -1274,6 +1284,32 @@ export class ClickHouseEngine extends StorageEngine {
       deleted: 0,
       executionTimeMs: Date.now() - start,
     };
+  }
+
+  /**
+   * Hyperscan says what it will not run only when asked to compile it: an empty
+   * value is enough, and costs nothing but the compilation.
+   */
+  override async regexProblem(regexes: readonly LogRegex[]): Promise<string | null> {
+    for (const regex of regexes.filter(usesHyperscan)) {
+      try {
+        const answer = await this.runQuery(
+          {
+            query: "SELECT multiMatchAny(materialize(''), [{p_probe:String}])",
+            query_params: { p_probe: toRe2(regex) },
+            format: 'JSONEachRow',
+            clickhouse_settings: { reject_expensive_hyperscan_regexps: 0, max_execution_time: PROBE_SECONDS },
+            abort_signal: AbortSignal.timeout(PROBE_SECONDS * 1000),
+          },
+          'regex-probe',
+        );
+        await answer.json();
+      } catch (err) {
+        if (isHyperscanUnavailable(err) || isRegexCompileError(err)) return CLICKHOUSE_REFUSED;
+        throw err;
+      }
+    }
+    return null;
   }
 
   getCapabilities(): EngineCapabilities {

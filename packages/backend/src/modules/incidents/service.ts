@@ -17,17 +17,24 @@ import type {
   IncidentComment,
   IncidentHistoryEntry,
   IncidentListItem,
+  IncidentPriority,
   IncidentSource,
   IncidentSourceEvent,
   IncidentSourceEventMetadata,
   IncidentStatus,
   Severity,
+  Tlp,
 } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import type { Database, IncidentsTable } from '../../database/types.js';
 import { withIncidentActor } from './actor.js';
+import { inheritedLabel, latestIncidentOfSource, noteInheritedLabel } from './inherited-label.js';
+import { techniqueFilter } from '../siem/attack/read.js';
 import { mapIncidentListRow, mapIncidentRow } from './mappers.js';
 import { planStatusChange } from './status.js';
+import { keyLocksOf, muteKeys, takeKeysBack } from '../siem/grouping/analyst-keys.js';
+import { isActive, lockNames, withRetries } from '../siem/grouping/store.js';
+import { fromSources } from '../siem/detection-source.js';
 import {
   IncidentError,
   type IncidentBulkInput,
@@ -49,6 +56,10 @@ export interface IncidentPatch {
   severity?: Severity;
   title?: string;
   description?: string | null;
+  /** null goes back to the priority proposed from the severity. */
+  priority?: IncidentPriority | null;
+  tlp?: Tlp | null;
+  caseReference?: string | null;
 }
 
 /** Link column of each source-driven incident source (partial unique index per column). */
@@ -59,12 +70,14 @@ const SOURCE_COLUMN = {
 } as const satisfies Record<IncidentSourceKind, keyof IncidentsTable>;
 
 const SOURCE_EVENT_KIND = {
+  external: 'external_message',
   alert: 'alert_trigger',
   monitor: 'monitor_check',
   hardware: 'hardware_check',
-} as const satisfies Record<IncidentSourceKind, IncidentSourceEvent['kind']>;
+} as const satisfies Record<IncidentSourceKind | 'external', IncidentSourceEvent['kind']>;
 
-const SOURCE_EVENT_SUMMARY: Record<IncidentSourceKind, string> = {
+const SOURCE_EVENT_SUMMARY: Record<IncidentSourceKind | 'external', string> = {
+  external: 'Message from the source',
   alert: 'Alert triggered',
   monitor: 'Monitor check failed',
   hardware: 'Hardware health changed',
@@ -82,13 +95,20 @@ const DEFAULT_UPDATED_SINCE_LIMIT = 100;
 /** Escalate-only severity for the ON CONFLICT path (same order as `higherSeverity`). */
 const ESCALATED_SEVERITY = sql<Severity>`case when array_position(array['informational','low','medium','high','critical'], excluded.severity) > array_position(array['informational','low','medium','high','critical'], incidents.severity) then excluded.severity else incidents.severity end`;
 
+/** The priority that applies: the chosen one, else the one proposed from the severity. */
+const EFFECTIVE_PRIORITY = sql<IncidentPriority>`coalesce(incidents.priority, case incidents.severity when 'critical' then 'P1' when 'high' then 'P2' when 'medium' then 'P3' else 'P4' end)`;
+/** Larger is more urgent. */
+const PRIORITY_RANK = sql<number>`array_position(array['P4','P3','P2','P1'], ${EFFECTIVE_PRIORITY})`;
+/** Larger is stricter; no label is the least strict. */
+const TLP_RANK = sql<number>`coalesce(array_position(array['CLEAR','GREEN','AMBER','AMBER+STRICT','RED'], incidents.tlp), 0)`;
+
 const SEVERITY_RANK = sql<number>`case incidents.severity when 'critical' then 5 when 'high' then 4 when 'medium' then 3 when 'low' then 2 else 1 end`;
 
 function isSourceEventMetadata(value: unknown): value is IncidentSourceEventMetadata {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const m = value as Record<string, unknown>;
   return (
-    isSourceKind(m.source) &&
+    (isSourceKind(m.source) || m.source === 'external') &&
     typeof m.sourceId === 'string' &&
     typeof m.occurredAt === 'string' &&
     (m.data === null || m.data === undefined || (typeof m.data === 'object' && !Array.isArray(m.data)))
@@ -169,6 +189,12 @@ export class IncidentsService {
           .onRef('hardware_hosts.id', '=', 'incidents.hardware_host_id')
           .onRef('hardware_hosts.organization_id', '=', 'incidents.organization_id')
       )
+      // A receiver belongs to a project, and the project to the organization.
+      .leftJoin('receivers', (join) =>
+        join
+          .onRef('receivers.id', '=', 'incidents.receiver_id')
+          .onRef('receivers.project_id', '=', 'projects.id')
+      )
       .where('incidents.organization_id', '=', organizationId)
       .selectAll('incidents')
       .select([
@@ -178,6 +204,7 @@ export class IncidentsService {
         'alert_rules.name as alert_rule_name',
         'monitors.name as monitor_name',
         'hardware_hosts.host_name as hardware_host_name',
+        'receivers.name as receiver_name',
       ]);
   }
 
@@ -198,6 +225,22 @@ export class IncidentsService {
     if (filters.severity && filters.severity.length > 0) {
       conditions.push(eb('incidents.severity', 'in', filters.severity));
     }
+    if (filters.priority && filters.priority.length > 0) {
+      conditions.push(sql<SqlBool>`${EFFECTIVE_PRIORITY} = ANY(${filters.priority}::text[])`);
+    }
+    if (filters.tlp && filters.tlp.length > 0) {
+      const labels = filters.tlp.filter((t): t is Tlp => t !== 'none');
+      const anyOf: Expression<SqlBool>[] = [];
+      if (labels.length > 0) anyOf.push(eb('incidents.tlp', 'in', labels));
+      if (filters.tlp.includes('none')) anyOf.push(eb('incidents.tlp', 'is', null));
+      conditions.push(eb.or(anyOf));
+    }
+    if (filters.search) {
+      const term = filters.search.replace(/[\\%_]/g, (c) => '\\' + c);
+      conditions.push(sql<SqlBool>`incidents.title ILIKE ${`%${term}%`} ESCAPE '\\'`);
+    }
+    if (filters.createdFrom) conditions.push(eb('incidents.created_at', '>=', filters.createdFrom));
+    if (filters.createdTo) conditions.push(eb('incidents.created_at', '<=', filters.createdTo));
     if (filters.assigneeId === null) {
       conditions.push(eb('incidents.assignee_id', 'is', null));
     } else if (filters.assigneeId !== undefined) {
@@ -207,7 +250,7 @@ export class IncidentsService {
       conditions.push(sql<SqlBool>`${filters.service} = ANY(incidents.affected_services)`);
     }
     if (filters.technique) {
-      conditions.push(sql<SqlBool>`${filters.technique} = ANY(incidents.mitre_techniques)`);
+      conditions.push(sql<SqlBool>`incidents.mitre_techniques && ${techniqueFilter(filters.technique)}::text[]`);
     }
     if (filters.ruleId) {
       conditions.push(
@@ -217,7 +260,7 @@ export class IncidentsService {
             .select(sql.lit(1).as('one'))
             .whereRef('de.incident_id', '=', 'incidents.id')
             .whereRef('de.organization_id', '=', 'incidents.organization_id')
-            .where('de.sigma_rule_id', '=', filters.ruleId)
+            .where(fromSources([filters.ruleId], 'de'))
         )
       );
     }
@@ -241,6 +284,12 @@ export class IncidentsService {
 
     if (sort === 'severity') {
       items = items.orderBy(SEVERITY_RANK, order).orderBy('incidents.last_event_at', 'desc');
+    } else if (sort === 'priority') {
+      items = items.orderBy(PRIORITY_RANK, order).orderBy('incidents.last_event_at', 'desc');
+    } else if (sort === 'tlp') {
+      items = items.orderBy(TLP_RANK, order).orderBy('incidents.last_event_at', 'desc');
+    } else if (sort === 'title') {
+      items = items.orderBy(sql`lower(incidents.title)`, order);
     } else if (sort === 'created_at') {
       items = items.orderBy('incidents.created_at', order);
     } else {
@@ -437,7 +486,7 @@ export class IncidentsService {
   async listSourceEvents(id: string, organizationId: string): Promise<IncidentSourceEvent[] | null> {
     const incident = await this.findScoped(id, organizationId);
     if (!incident) return null;
-    if (!isSourceKind(incident.source)) return [];
+    if (!isSourceKind(incident.source) && incident.source !== 'external') return [];
 
     const rows = await this.db
       .selectFrom('incident_history')
@@ -491,23 +540,31 @@ export class IncidentsService {
    * Applies a user patch. History rows name `actorId` (null = no user).
    * Returns null when the incident is not in the organization. Throws
    * IncidentError `invalid_transition` for false positive on a non-security
-   * incident and `invalid_assignee` for an assignee outside the organization;
-   * nothing is written in either case.
+   * incident, `invalid_assignee` for an assignee outside the organization,
+   * `merged` for the status of an incident merged into another one and
+   * `key_in_use` when a security incident is reopened while a newer one
+   * follows the same attacker; nothing is written in these cases.
+   *
+   * A security incident marked as false positive silences its keys for a day,
+   * unless `mute` is false (exceptions were created instead).
    */
   async update(
     id: string,
     organizationId: string,
     patch: IncidentPatch,
-    actorId: string | null
+    actorId: string | null,
+    opts: { mute?: boolean } = {}
   ): Promise<IncidentListItem | null> {
     if (patch.assigneeId) {
       await this.assertAssignableUser(organizationId, patch.assigneeId);
     }
 
-    const found = await withIncidentActor(this.db, { userId: actorId }, async (trx) => {
+    const activates = patch.status !== undefined && isActive(patch.status);
+    const found = await withRetries(() => withIncidentActor(this.db, { userId: actorId }, async (trx) => {
+      if (activates) await lockNames(trx, await keyLocksOf(trx, organizationId, [id]));
       const current = await trx
         .selectFrom('incidents')
-        .select(['id', 'status', 'source'])
+        .select(['id', 'status', 'source', 'title', 'description', 'merged_into_incident_id', 'priority', 'tlp', 'case_reference'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .forUpdate()
@@ -515,7 +572,12 @@ export class IncidentsService {
       if (!current) return false;
 
       const set: Updateable<IncidentsTable> = {};
-      if (patch.status !== undefined) {
+      if (patch.status !== undefined && patch.status !== current.status) {
+        if (current.merged_into_incident_id) {
+          throw new IncidentError('merged', 'This incident was merged into another one', {
+            mergedIntoIncidentId: current.merged_into_incident_id,
+          });
+        }
         const plan = planStatusChange(
           { status: current.status, source: current.source as IncidentSource },
           patch.status,
@@ -526,11 +588,24 @@ export class IncidentsService {
           throw new IncidentError('invalid_transition', 'False positive applies to security incidents only');
         }
         Object.assign(set, plan.set);
+        if (activates && !isActive(current.status)) await takeKeysBack(trx, organizationId, id);
+        if (patch.status === 'false_positive' && opts.mute !== false) await muteKeys(trx, organizationId, id);
       }
       if (patch.title !== undefined) set.title = patch.title;
       if (patch.description !== undefined) set.description = patch.description;
-      if (patch.severity !== undefined) set.severity = patch.severity;
+      if (patch.severity !== undefined) {
+        set.severity = patch.severity;
+        // From now on detections do not raise it. The other sources set their own.
+        if (['sigma', 'manual', 'external'].includes(current.source)) set.manual_severity = patch.severity;
+      }
       if (patch.assigneeId !== undefined) set.assignee_id = patch.assigneeId;
+      // The history rows of these three come from the trigger (migration 108).
+      if (patch.priority !== undefined && patch.priority !== current.priority) set.priority = patch.priority;
+      if (patch.tlp !== undefined && patch.tlp !== current.tlp) set.tlp = patch.tlp;
+      if (patch.caseReference !== undefined) {
+        const reference = patch.caseReference?.trim() || null;
+        if (reference !== current.case_reference) set.case_reference = reference;
+      }
 
       if (Object.keys(set).length > 0) {
         try {
@@ -552,8 +627,23 @@ export class IncidentsService {
           throw error;
         }
       }
+      for (const field of ['title', 'description'] as const) {
+        if (patch[field] === undefined || patch[field] === current[field]) continue;
+        await trx
+          .insertInto('incident_history')
+          .values({
+            incident_id: id,
+            user_id: actorId,
+            action: `${field}_change`,
+            field_name: field,
+            old_value: current[field],
+            new_value: patch[field],
+            metadata: null,
+          })
+          .execute();
+      }
       return true;
-    });
+    }));
 
     return found ? this.getItem(id, organizationId) : null;
   }
@@ -616,6 +706,9 @@ export class IncidentsService {
    * (`invalid_transition`); `changedIds` the rows actually modified (audit).
    */
   async bulk(input: IncidentBulkInput): Promise<IncidentBulkResult & { changedIds: string[] }> {
+    if (input.action === 'reopen' || input.action === 'false_positive' || input.action === 'severity') {
+      return this.bulkOneByOne(input);
+    }
     if (input.action === 'assign') {
       if (input.assigneeId === undefined) {
         throw new TypeError('assigneeId is required for the assign action');
@@ -682,6 +775,65 @@ export class IncidentsService {
 
     const updated = await this.listByIds(input.organizationId, outcome.updatedIds);
     return { updated, skipped: outcome.skipped, changedIds: outcome.changedIds };
+  }
+
+  /**
+   * Reopen, false positive and severity, one incident at a time through
+   * `update`: they take back or silence grouping keys, each under its own
+   * locks, and one that cannot change does not hold back the others.
+   * - reopen: resolved and false positive become open; an active one is left as is.
+   * - false_positive: security incidents only; silences their keys like the
+   *   single action without exceptions.
+   * - severity: set by hand, so detections no longer raise it.
+   */
+  private async bulkOneByOne(input: IncidentBulkInput): Promise<IncidentBulkResult & { changedIds: string[] }> {
+    if (input.action === 'severity' && !input.severity) {
+      throw new TypeError('severity is required for the severity action');
+    }
+    const ids = [...new Set(input.ids)];
+    const rows = await this.listByIds(input.organizationId, ids.filter((id) => UUID_RE.test(id)));
+    const byId = new Map(rows.map((r) => [r.id, r]));
+
+    const updatedIds: string[] = [];
+    const changedIds: string[] = [];
+    const skipped: IncidentBulkResult['skipped'] = [];
+    for (const id of ids) {
+      const incident = byId.get(id);
+      if (!incident) {
+        skipped.push({ id, reason: 'not_found' });
+        continue;
+      }
+      const patch: IncidentPatch | null =
+        input.action === 'reopen'
+          ? isActive(incident.status)
+            ? null
+            : { status: 'open' }
+          : input.action === 'false_positive'
+            ? incident.status === 'false_positive'
+              ? null
+              : { status: 'false_positive' }
+            : incident.severity === input.severity
+              ? null
+              : { severity: input.severity };
+      if (!patch) {
+        updatedIds.push(id);
+        continue;
+      }
+      try {
+        if (!(await this.update(id, input.organizationId, patch, input.actorId))) {
+          skipped.push({ id, reason: 'not_found' });
+          continue;
+        }
+        updatedIds.push(id);
+        changedIds.push(id);
+      } catch (error) {
+        if (!(error instanceof IncidentError)) throw error;
+        const reason = error.code === 'key_in_use' || error.code === 'merged' ? error.code : 'invalid_transition';
+        skipped.push({ id, reason });
+      }
+    }
+    const updated = await this.listByIds(input.organizationId, updatedIds);
+    return { updated, skipped, changedIds };
   }
 
   /**
@@ -799,6 +951,9 @@ export class IncidentsService {
       }
 
       const target = SOURCE_COLUMN[input.source];
+      const label = await inheritedLabel(trx, input.organizationId, [
+        { from: 'previous', ids: [await latestIncidentOfSource(trx, input.organizationId, target, input.sourceId)] },
+      ]);
       const row = await trx
         .insertInto('incidents')
         .values({
@@ -815,6 +970,8 @@ export class IncidentsService {
           time_window_start: input.occurredAt,
           time_window_end: input.occurredAt,
           last_event_at: input.occurredAt,
+          // Only a new one: an active incident keeps the label it has.
+          tlp: label?.tlp ?? null,
         })
         .onConflict((oc) =>
           oc
@@ -855,6 +1012,7 @@ export class IncidentsService {
           metadata: { ...metadata },
         })
         .execute();
+      if (inserted) await noteInheritedLabel(trx, incidentRow.id, label);
 
       return { incident: mapIncidentRow(incidentRow), created: inserted === true };
     });

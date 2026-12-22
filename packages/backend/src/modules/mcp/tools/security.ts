@@ -1,13 +1,16 @@
 import { z } from 'zod';
-import type { DetectionEvent, IncidentListItem, SigmaRuleDetail } from '@logtide/shared';
+import { SIGMA_RULE_STATES, type DetectionEvent, type IncidentListItem, type SigmaRuleDetail, type SigmaRuleState } from '@logtide/shared';
 import type { RequestContext } from '@logtide/shared/context';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { incidentsService } from '../../incidents/service.js';
 import { db } from '../../../database/connection.js';
 import { SiemService } from '../../siem/service.js';
+import { listDetections } from '../../siem/detections-query.js';
 import { SiemDashboardService } from '../../siem/dashboard-service.js';
 import { IncidentError } from '../../incidents/types.js';
-import { setSigmaRuleEnabledChecked } from '../../sigma/rule-commands.js';
+import { setSigmaRuleStateChecked } from '../../sigma/rule-commands.js';
+import { auditActionFor, stateForEnabled } from '../../sigma/rule-state.js';
+import { SigmaRuleUnsupportedError } from '../../sigma/support-state.js';
 import { getPackById } from '../../detection-packs/pack-definitions.js';
 import { CapabilityError } from '../../../capabilities/errors.js';
 import { ruleManagementService } from '../../sigma/rule-management-service.js';
@@ -115,7 +118,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
     'list_incidents',
     {
       description:
-        'List incidents (security, alert, uptime, hardware and manual), newest activity first. With projectId: that project. ' +
+        'List incidents (security, alert, uptime, hardware and manual), newest activity first. Each carries its TLP label (tlp): respect it. With projectId: that project. ' +
         'Without it: every reachable project of the organization, and project-less incidents too when the credential reaches every project.' +
         ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
@@ -123,7 +126,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         organizationId: organizationIdArg,
         status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('Only this status.'),
         severity: severityArg.optional().describe('Only this severity.'),
-        source: z.enum(['sigma', 'alert', 'monitor', 'manual', 'hardware']).optional().describe('Only this source.'),
+        source: z.enum(['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external']).optional().describe('Only this source.'),
         limit: limitArg,
         offset: offsetArg,
       },
@@ -188,18 +191,25 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
           Promise.all([
             args.comments > 0 ? incidentsService.listComments(incident.id, organizationId) : Promise.resolve([]),
             args.history > 0 ? incidentsService.listHistory(incident.id, organizationId) : Promise.resolve([]),
-            siemService.getIncidentDetections(incident.id, organizationId),
+            listDetections(
+              {
+                organizationId,
+                incidentId: incident.id,
+                projectIds: ctx.fullOrganizations.has(organizationId)
+                  ? undefined
+                  : [...reachableProjectIds(ctx, organizationId)],
+              },
+              { limit: 20, offset: 0 },
+            ),
           ]),
         );
         const crossProject = (await crossProjectIncidents(ctx, base, organizationId, [incident.id])).has(incident.id);
-        const reachable = detections.filter((d) => isRowReachable(ctx, d));
-        const shown = reachable.slice(0, 20);
         return {
           incident: viewIncidentDetail(incident, crossProject),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
           history: (history ?? []).slice(0, args.history).map(viewIncidentHistory),
-          detections: shown.map(viewDetection),
-          detectionsTotal: reachable.length,
+          detections: detections.detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection),
+          detectionsTotal: detections.total,
         };
       }),
   );
@@ -275,7 +285,8 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         "List a project's own Sigma rules with hit counts of the last 7 days. Organization-wide rules are included only when the credential reaches every project of the organization.",
       inputSchema: {
         projectId: projectIdArg,
-        enabled: z.boolean().optional().describe('Only enabled or only disabled rules.'),
+        enabled: z.boolean().optional().describe('true: only rules in production, the ones that notify. false: all the others.'),
+        state: z.enum(SIGMA_RULE_STATES).optional().describe('Only rules in this state.'),
         search: z.string().max(100).optional().describe('Text in the title or description.'),
         severity: severityArg.optional().describe('Only this level.'),
         limit: limitArg,
@@ -294,6 +305,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
             projectId: project.id,
             excludeOrgWide: !withOrgWide,
             enabled: args.enabled,
+            state: args.state ? [args.state] : undefined,
             search: args.search,
             severity: args.severity ? [args.severity] : undefined,
             pageSize: args.limit,
@@ -376,7 +388,7 @@ const updateIncidentInput = z
   .object({
     incidentId: incidentIdArg,
     organizationId: organizationIdArg,
-    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only.'),
+    status: z.enum(['open', 'investigating', 'resolved', 'false_positive']).optional().describe('New status. false_positive applies to security incidents only and keeps their rules silent for the same attacker for 24 hours.'),
     severity: severityArg.optional(),
     assigneeId: z.string().uuid({ message: 'assigneeId must be a UUID' }).nullable().optional().describe('User id from list_members, or null to unassign.'),
     title: z.string().min(1).max(500).optional().describe('Needs a credential that reaches every project when the incident links detections of other projects.'),
@@ -402,11 +414,20 @@ const setSigmaRuleEnabledInput = z
   })
   .strict();
 
+const setSigmaRuleStateInput = z
+  .object({
+    ruleId: z.string().uuid({ message: 'ruleId must be a UUID' }).describe('Rule id from list_sigma_rules.'),
+    organizationId: organizationIdArg,
+    state: z.enum(SIGMA_RULE_STATES),
+  })
+  .strict();
+
 const enableDetectionPackInput = z
   .object({
     organizationId: organizationIdArg,
     packId: z.string().min(1).max(100).describe('Pack id from list_detection_packs.'),
     channelIds: z.array(z.string().uuid()).max(50).optional().describe('Notification channel ids from list_notification_channels, linked to every generated rule.'),
+    startInTest: z.boolean().optional().describe('Start the rules in test: they record detections apart and notify nobody.'),
   })
   .strict();
 
@@ -421,7 +442,7 @@ async function asSecurityToolError<T>(body: () => Promise<T>): Promise<T> {
   try {
     return await body();
   } catch (err) {
-    if (err instanceof IncidentError || err instanceof CapabilityError) throw new McpToolError(err.message);
+    if (err instanceof IncidentError || err instanceof CapabilityError || err instanceof SigmaRuleUnsupportedError) throw new McpToolError(err.message);
     throw err;
   }
 }
@@ -540,39 +561,71 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
       }),
   );
 
+  async function changeRuleState(
+    args: { ruleId: string; organizationId?: string; state: SigmaRuleState },
+    what: string,
+  ) {
+    requireWrite(ctx, 'security');
+    const rule = await loadReachableSigmaRule(ctx, args.ruleId, args.organizationId);
+    const organizationId = rule.organizationId;
+    const actor = await resolveActor(ctx, organizationId);
+    requireAdmin(actor, what);
+    // An override can make a rule run in projects this credential does not reach.
+    const reachable = reachableProjectIds(ctx, organizationId);
+    // For a credential of the whole organization the others are deleted projects.
+    const everywhere = ctx.fullOrganizations.has(organizationId);
+    if (!everywhere && rule.override?.projectIds?.some((id) => !reachable.has(id))) {
+      throw new McpToolError('This rule also runs in projects this credential does not reach');
+    }
+    checkWriteRate(ctx);
+
+    const moved = await asSecurityToolError(() =>
+      inOrganization(base, organizationId, () =>
+        setSigmaRuleStateChecked(rule.id, organizationId, args.state, actor.userId),
+      ),
+    );
+    if (!moved) throw new McpToolError('Sigma rule not found or not accessible');
+    await recordMcpWrite(ctx, actor, {
+      organizationId,
+      action: auditActionFor(moved.from, args.state),
+      resourceType: 'sigma_rule',
+      resourceId: rule.id,
+      metadata: { enabled: args.state === 'production', state: args.state, from: moved.from },
+    });
+    const fresh = await inOrganization(base, organizationId, () => ruleManagementService.getDetail(rule.id, organizationId));
+    if (!fresh) throw new McpToolError('Sigma rule not found or not accessible');
+    return { rule: viewSigmaRuleDetail(fresh) };
+  }
+
   server.registerTool(
     'set_sigma_rule_enabled',
     {
       description:
-        'Enable or disable a Sigma rule. Enabling counts against the active rule limit of the plan. ' +
+        'Enable or disable a Sigma rule: enabled puts it in production, where it opens incidents and notifies, disabled turns it off. ' +
+        'A rule in test or draft reads as not enabled; use set_sigma_rule_state for those. ' +
+        'Enabling counts against the active rule limit of the plan. ' +
         'An organization-wide rule needs a credential that reaches every project.',
       inputSchema: setSigmaRuleEnabledInput,
       annotations,
     },
     (args) =>
-      runTool('set_sigma_rule_enabled', async () => {
-        requireWrite(ctx, 'security');
-        const rule = await loadReachableSigmaRule(ctx, args.ruleId, args.organizationId);
-        const organizationId = rule.organizationId;
-        const actor = await resolveActor(ctx, organizationId);
-        requireAdmin(actor, 'Enabling or disabling a Sigma rule');
-        checkWriteRate(ctx);
+      runTool('set_sigma_rule_enabled', () =>
+        changeRuleState({ ...args, state: stateForEnabled(args.enabled) }, 'Enabling or disabling a Sigma rule'),
+      ),
+  );
 
-        const toggled = await asSecurityToolError(() =>
-          inOrganization(base, organizationId, () => setSigmaRuleEnabledChecked(rule.id, organizationId, args.enabled)),
-        );
-        if (!toggled) throw new McpToolError('Sigma rule not found or not accessible');
-        await recordMcpWrite(ctx, actor, {
-          organizationId,
-          action: args.enabled ? 'rule.enabled' : 'rule.disabled',
-          resourceType: 'sigma_rule',
-          resourceId: rule.id,
-          metadata: { enabled: args.enabled },
-        });
-        const fresh = await inOrganization(base, organizationId, () => ruleManagementService.getDetail(rule.id, organizationId));
-        if (!fresh) throw new McpToolError('Sigma rule not found or not accessible');
-        return { rule: viewSigmaRuleDetail(fresh) };
-      }),
+  server.registerTool(
+    'set_sigma_rule_state',
+    {
+      description:
+        'Change the state of a Sigma rule. draft: being written, does not run. test: runs and records detections apart, opens no incident and notifies nobody. ' +
+        'production: runs, opens incidents and notifies. off: does not run. ' +
+        'Rules in test and in production count against the active rule limit of the plan. ' +
+        'An organization-wide rule needs a credential that reaches every project.',
+      inputSchema: setSigmaRuleStateInput,
+      annotations,
+    },
+    (args) => runTool('set_sigma_rule_state', () => changeRuleState(args, 'Changing the state of a Sigma rule')),
   );
 
   server.registerTool(
@@ -608,6 +661,7 @@ function registerSecurityWriteTools(server: McpServer, ctx: McpAccessContext, ba
                 undefined,
                 undefined,
                 channelIds,
+                { startInTest: args.startInTest, userId: actor.userId },
               );
             } catch (err) {
               // The service reports "already enabled" as a plain error.

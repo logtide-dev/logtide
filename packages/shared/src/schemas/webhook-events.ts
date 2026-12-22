@@ -4,6 +4,8 @@ export const webhookEventTypeSchema = z.enum([
   'alert.triggered',
   'alert.resolved',
   'incident.created',
+  // Severity rose or a new critical or high rule joined (1.10).
+  'incident.updated',
   'error.detected',
   'monitor.status_changed',
   'monitor.domain_expiry',
@@ -72,6 +74,8 @@ export const alertTriggeredDataSchema = z
       })
       .nullable(),
     link: z.string(),
+    /** Sigma detections only: author of the rule, when it has one. */
+    rule_author: z.string().optional(),
     // 1.6 alert lifecycle fields. Optional so pre-1.6 payloads, Sigma
     // detections and replays of old deliveries stay valid.
     alert_rule_id: z.string().guid().optional(),
@@ -173,6 +177,8 @@ export const incidentCreatedDataSchema = z
     organization: organizationRefSchema,
     incident_id: z.string(),
     affected_services: z.array(z.string()).optional(),
+    /** Security incidents: authors of the rules that matched, when they have one. */
+    rule_authors: z.array(z.string()).optional(),
     link: z.string(),
   })
   .passthrough();
@@ -254,6 +260,7 @@ export const WEBHOOK_EVENT_DATA_SCHEMAS = {
   'alert.triggered': alertTriggeredDataSchema,
   'alert.resolved': alertResolvedDataSchema,
   'incident.created': incidentCreatedDataSchema,
+  'incident.updated': incidentCreatedDataSchema,
   'error.detected': errorDetectedDataSchema,
   'monitor.status_changed': monitorStatusChangedDataSchema,
   'monitor.domain_expiry': monitorDomainExpiryDataSchema,

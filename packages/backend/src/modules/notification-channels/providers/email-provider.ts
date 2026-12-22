@@ -9,6 +9,7 @@ import { config } from '../../../config/index.js';
 import type { NotificationProvider, NotificationContext, DeliveryResult } from './interface.js';
 import type { EmailChannelConfig, ChannelConfig } from '@logtide/shared';
 import { getFrontendUrl } from '../../../lib/email/util.js';
+import { generateRestrictedIncidentEmail } from '../../../lib/email-templates.js';
 import { renderEmail } from '../../../lib/email/layout.js';
 import * as ui from '../../../lib/email/components.js';
 import { severityTone, type Severity } from '../../../lib/email/tokens.js';
@@ -49,9 +50,13 @@ export class EmailProvider implements NotificationProvider {
     const emailConfig = channelConfig as EmailChannelConfig;
 
     try {
-      const html = this.generateHtml(context);
-      const text = this.generateText(context);
-      const subject = this.getSubject(context);
+      const { subject, html, text } = context.restricted
+        ? generateRestrictedIncidentEmail({
+            organizationName: context.organizationName,
+            message: context.message,
+            url: context.link ?? getFrontendUrl(),
+          })
+        : { subject: this.getSubject(context), html: this.generateHtml(context), text: this.generateText(context) };
 
       await this.transporter.sendMail({
         from: `"LogTide Notifications" <${config.SMTP_FROM}>`,

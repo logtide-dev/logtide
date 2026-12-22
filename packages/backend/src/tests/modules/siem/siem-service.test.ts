@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { db } from '../../../database/index.js';
 import { SiemService } from '../../../modules/siem/service.js';
+import { addDetections, deleteIncident } from '../../../modules/siem/incident-actions.js';
 import { createTestContext, createTestLog } from '../../helpers/factories.js';
 
 const siemService = new SiemService(db);
@@ -358,7 +359,7 @@ describe('SIEM Service - Incidents', () => {
             severity: 'low',
         });
 
-        await siemService.deleteIncident(incident.id, organization.id);
+        await deleteIncident(organization.id, incident.id, { userId: null });
 
         const retrieved = await siemService.getIncident(incident.id, organization.id);
         expect(retrieved).toBeNull();
@@ -429,7 +430,7 @@ describe('SIEM Service - Incidents', () => {
         });
 
         // Link events to incident
-        await siemService.linkDetectionEventsToIncident(incident.id, [event1.id, event2.id], organization.id);
+        await addDetections(incident.id, { organizationId: organization.id, detectionIds: [event1.id, event2.id] }, { userId: null });
 
         // Verify link
         const linkedEvents = await siemService.getIncidentDetections(incident.id, organization.id);
@@ -483,7 +484,7 @@ describe('SIEM Service - Incidents', () => {
             matchedFields: { source_ip: '1.1.1.1' },
         });
 
-        await siemService.linkDetectionEventsToIncident(incident.id, [event.id], organization.id);
+        await addDetections(incident.id, { organizationId: organization.id, detectionIds: [event.id] }, { userId: null });
 
         // Mock enrichment service
         const mockEnrichmentService = {

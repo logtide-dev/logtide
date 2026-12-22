@@ -1,60 +1,17 @@
 /**
- * GitHub API Client for SigmaHQ Repository
- *
- * Fetches Sigma rules from https://github.com/SigmaHQ/sigma
+ * The SigmaHQ catalog: what the import dialog browses and imports. It reads the
+ * release package this server holds (sources/sigmahq-releases.ts); without one,
+ * on a server that cannot reach GitHub, the index shipped with LogTide still
+ * lists the rules.
  */
 
-import { getConnection, isRedisAvailable } from '../../queue/connection.js';
+import { SourceError } from './sources/errors.js';
+import { sigmahqIndex } from './sources/sigmahq-index.js';
+import { currentRelease, openPackage, releaseToBrowse } from './sources/sigmahq-releases.js';
 
-// Cache TTLs (in seconds)
-const CACHE_TTL = {
-  COMMIT: 3600,        // 1 hour
-  CATEGORIES: 86400,   // 24 hours
-  RULES: 21600,        // 6 hours
-} as const;
-
-// Cache helper functions (handle Redis unavailability)
-async function cacheGet(key: string): Promise<string | null> {
-  const redis = getConnection();
-  if (!isRedisAvailable() || !redis) return null;
-  return redis.get(key);
-}
-
-async function cacheSet(key: string, ttl: number, value: string): Promise<void> {
-  const redis = getConnection();
-  if (!isRedisAvailable() || !redis) return;
-  await redis.setex(key, ttl, value);
-}
-
-interface GitHubTreeItem {
-  path: string;
-  mode: string;
-  type: 'blob' | 'tree';
-  sha: string;
-  size?: number;
-  url: string;
-}
-
-interface GitHubTreeResponse {
-  sha: string;
-  url: string;
-  tree: GitHubTreeItem[];
-  truncated: boolean;
-}
-
-interface GitHubContentResponse {
-  name: string;
-  path: string;
-  sha: string;
-  size: number;
-  url: string;
-  html_url: string;
-  git_url: string;
-  download_url: string;
-  type: 'file' | 'dir';
-  content?: string; // Base64 encoded
-  encoding?: string;
-}
+const RULES_ROOT = 'rules';
+const RAW_PREFIX = /^https:\/\/raw\.githubusercontent\.com\/SigmaHQ\/sigma\/[^/]+\//;
+const MAX_RESULTS = 100;
 
 export interface SigmaRuleFile {
   path: string;
@@ -71,16 +28,11 @@ export interface SigmaCategory {
   subcategories?: string[];
 }
 
-export interface SigmaRuleMetadata {
-  path: string;
-  name: string;
+export interface SigmaRuleMetadata extends SigmaRuleFile {
   title?: string;
   level?: string;
   description?: string;
   tags?: string[];
-  category: string;
-  downloadUrl: string;
-  sha: string;
 }
 
 export interface CategoryTreeNode {
@@ -91,571 +43,137 @@ export interface CategoryTreeNode {
   children?: CategoryTreeNode[];
 }
 
+interface Catalog {
+  release: string;
+  rules: (SigmaRuleMetadata & { yaml: string | null })[];
+}
+
+const describe = (path: string, release: string, sha: string): SigmaRuleFile => {
+  const parts = path.split('/');
+  const folder = parts.slice(0, -1).join('/');
+  return {
+    path,
+    name: parts[parts.length - 1],
+    category: folder.startsWith(`${RULES_ROOT}/`) ? folder.slice(RULES_ROOT.length + 1) : folder,
+    downloadUrl: `https://raw.githubusercontent.com/SigmaHQ/sigma/${release}/${path}`,
+    sha,
+  };
+};
+
+const fileOnly = ({ path, name, category, downloadUrl, sha }: SigmaRuleFile): SigmaRuleFile => ({
+  path, name, category, downloadUrl, sha,
+});
+
 export class SigmaHQClient {
-  private readonly baseUrl = 'https://api.github.com';
-  private readonly repo = 'SigmaHQ/sigma';
-  private readonly rulesPath = 'rules';
-  private readonly headers: HeadersInit;
+  private last: Catalog | null = null;
 
-  constructor(githubToken?: string) {
-    this.headers = {
-      Accept: 'application/vnd.github.v3+json',
-      'User-Agent': 'LogTide-SigmaHQ-Client',
-    };
-
-    if (githubToken) {
-      this.headers['Authorization'] = `Bearer ${githubToken}`;
-    }
-  }
-
-  /**
-   * Get the latest commit SHA for the main branch
-   */
-  async getLatestCommit(): Promise<string> {
-    const cacheKey = 'sigma:cache:commit';
-
-    // Try cache first
+  private async catalog(): Promise<Catalog> {
     try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log('[SigmaHQ] Using cached commit hash');
-        return cached;
+      const pack = await openPackage(await releaseToBrowse());
+      if (this.last?.release !== pack.tag || this.last.rules[0]?.yaml === null) {
+        this.last = {
+          release: pack.tag,
+          rules: pack.content.rules.map((rule) => ({
+            ...describe(rule.path, pack.tag, rule.hash),
+            title: rule.title,
+            level: rule.level ?? undefined,
+            description: rule.description ?? undefined,
+            tags: rule.tags,
+            yaml: rule.yaml,
+          })),
+        };
       }
+      return this.last;
     } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
-    }
-
-    const url = `${this.baseUrl}/repos/${this.repo}/commits/master`;
-
-    const response = await fetch(url, { headers: this.headers });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
-
-    const data = await response.json();
-    const commit = data.sha;
-
-    // Cache the result
-    try {
-      await cacheSet(cacheKey, CACHE_TTL.COMMIT, commit);
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache commit hash:', error);
-    }
-
-    return commit;
-  }
-
-  /**
-   * Get all available categories from the rules directory
-   */
-  async getCategories(): Promise<SigmaCategory[]> {
-    const cacheKey = 'sigma:cache:categories';
-
-    // Try cache first
-    try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log('[SigmaHQ] Using cached categories');
-        return JSON.parse(cached);
-      }
-    } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
-    }
-
-    const url = `${this.baseUrl}/repos/${this.repo}/contents/${this.rulesPath}`;
-
-    const response = await fetch(url, { headers: this.headers });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
-
-    const contents: GitHubContentResponse[] = await response.json();
-
-    const categories: SigmaCategory[] = [];
-
-    for (const item of contents) {
-      if (item.type === 'dir') {
-        // Count rules in this category
-        const ruleCount = await this.countRulesInCategory(item.path);
-
-        // Get subcategories
-        const subcategories = await this.getSubcategories(item.path);
-
-        categories.push({
-          name: item.name,
-          path: item.path,
-          ruleCount,
-          subcategories,
-        });
-      }
-    }
-
-    // Cache the result
-    try {
-      await cacheSet(cacheKey, CACHE_TTL.CATEGORIES, JSON.stringify(categories));
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache categories:', error);
-    }
-
-    return categories;
-  }
-
-  /**
-   * Get subcategories for a given category
-   */
-  private async getSubcategories(categoryPath: string): Promise<string[]> {
-    const url = `${this.baseUrl}/repos/${this.repo}/contents/${categoryPath}`;
-
-    try {
-      const response = await fetch(url, { headers: this.headers });
-
-      if (!response.ok) {
-        return [];
-      }
-
-      const contents: GitHubContentResponse[] = await response.json();
-
-      return contents
-        .filter(item => item.type === 'dir')
-        .map(item => item.name);
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * Count rules in a category (recursively)
-   */
-  private async countRulesInCategory(categoryPath: string): Promise<number> {
-    try {
-      const rules = await this.fetchRulesByCategory(categoryPath);
-      return rules.length;
-    } catch {
-      return 0;
-    }
-  }
-
-  /**
-   * Fetch all rule files from a specific category (recursive)
-   */
-  async fetchRulesByCategory(category: string): Promise<SigmaRuleFile[]> {
-    const categoryPath = category.startsWith(this.rulesPath)
-      ? category
-      : `${this.rulesPath}/${category}`;
-
-    const cacheKey = `sigma:cache:rules:${category}`;
-
-    // Try cache first
-    try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log(`[SigmaHQ] Using cached rules for category: ${category}`);
-        return JSON.parse(cached);
-      }
-    } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
-    }
-
-    // Use Git Tree API for recursive fetching (more efficient)
-    const commit = await this.getLatestCommit();
-    const url = `${this.baseUrl}/repos/${this.repo}/git/trees/${commit}?recursive=1`;
-
-    const response = await fetch(url, { headers: this.headers });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
-
-    const treeData: GitHubTreeResponse = await response.json();
-
-    const rules: SigmaRuleFile[] = [];
-
-    for (const item of treeData.tree) {
-      // Filter for .yml/.yaml files in the category
-      if (
-        item.type === 'blob' &&
-        // Require a path boundary so e.g. "rules/windows" does not also match the
-        // sibling "rules/windows_extra/...". Match the dir itself or its descendants.
-        (item.path === categoryPath || item.path.startsWith(`${categoryPath}/`)) &&
-        (item.path.endsWith('.yml') || item.path.endsWith('.yaml'))
-      ) {
-        const fileName = item.path.split('/').pop() || item.path;
-        const relativePath = item.path.replace(`${this.rulesPath}/`, '');
-        const categoryName = relativePath.split('/').slice(0, -1).join('/');
-
-        rules.push({
-          path: item.path,
-          name: fileName,
-          category: categoryName,
-          downloadUrl: `https://raw.githubusercontent.com/${this.repo}/master/${item.path}`,
-          sha: item.sha,
-        });
-      }
-    }
-
-    // Cache the result
-    try {
-      await cacheSet(cacheKey, CACHE_TTL.RULES, JSON.stringify(rules));
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache rules:', error);
-    }
-
-    return rules;
-  }
-
-  /**
-   * Turn a rule path (or a download URL built by this client) into the URL to
-   * fetch. The path can come from a request, so only a plain relative path
-   * under the rules folder is accepted and it is appended to a fixed prefix:
-   * the host, scheme and repository never come from the caller, and dot
-   * segments, encoded characters and anything that is not a YAML file are
-   * refused.
-   */
-  private resolveRuleUrl(path: string): string {
-    const prefix = `https://raw.githubusercontent.com/${this.repo}/master/`;
-    const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path;
-    const segments = relative.split('/');
-    const valid =
-      relative.length <= 512 &&
-      segments.length >= 2 &&
-      segments[0] === this.rulesPath &&
-      segments.every((s) => /^[A-Za-z0-9._-]+$/.test(s) && s !== '.' && s !== '..') &&
-      /\.ya?ml$/i.test(segments[segments.length - 1]);
-    if (!valid) {
-      throw new Error('Invalid rule path');
-    }
-    return `${prefix}${segments.join('/')}`;
-  }
-
-  /**
-   * Fetch a single rule's YAML content
-   */
-  async fetchRule(path: string): Promise<string> {
-    const downloadUrl = this.resolveRuleUrl(path);
-
-    const response = await fetch(downloadUrl, { redirect: 'error' });
-
-    if (!response.ok) {
-      throw new Error(`Failed to fetch rule: ${response.status} ${response.statusText}`);
-    }
-
-    return await response.text();
-  }
-
-  /**
-   * Search rules by tag (using GitHub Code Search API)
-   */
-  async searchRulesByTag(tag: string): Promise<SigmaRuleFile[]> {
-    const query = `repo:${this.repo} path:rules/ "${tag}" extension:yml`;
-    const url = `${this.baseUrl}/search/code?q=${encodeURIComponent(query)}&per_page=100`;
-
-    const response = await fetch(url, { headers: this.headers });
-
-    if (!response.ok) {
-      throw new Error(`GitHub Search API error: ${response.status} ${response.statusText}`);
-    }
-
-    const data = await response.json();
-
-    const rules: SigmaRuleFile[] = data.items.map((item: any) => {
-      const categoryName = item.path.replace(`${this.rulesPath}/`, '').split('/').slice(0, -1).join('/');
-
+      if (!(error instanceof SourceError)) throw error;
+      const { release, rules } = sigmahqIndex();
       return {
-        path: item.path,
-        name: item.name,
-        category: categoryName,
-        downloadUrl: `https://raw.githubusercontent.com/${this.repo}/master/${item.path}`,
-        sha: item.sha,
+        release,
+        rules: rules.map((rule) => ({
+          ...describe(rule.path, release, ''),
+          title: rule.title,
+          level: rule.level ?? undefined,
+          tags: rule.techniques.map((technique) => `attack.${technique.toLowerCase()}`),
+          yaml: null,
+        })),
       };
-    });
-
-    return rules;
+    }
   }
 
-  /**
-   * Fetch all rules (all categories) - WARNING: This can take a while!
-   */
-  async fetchAllRules(): Promise<SigmaRuleFile[]> {
-    const cacheKey = 'sigma:cache:rules:all';
-
-    // Try cache first
-    try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log('[SigmaHQ] Using cached all rules');
-        return JSON.parse(cached);
-      }
-    } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
-    }
-
-    console.log('[SigmaHQ] Fetching all rules from SigmaHQ repository...');
-
-    const commit = await this.getLatestCommit();
-    console.log(`[SigmaHQ] Latest commit: ${commit}`);
-
-    const url = `${this.baseUrl}/repos/${this.repo}/git/trees/${commit}?recursive=1`;
-
-    const response = await fetch(url, { headers: this.headers });
-
-    if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
-    }
-
-    const treeData: GitHubTreeResponse = await response.json();
-
-    const rules: SigmaRuleFile[] = [];
-
-    for (const item of treeData.tree) {
-      // Filter for .yml/.yaml files in rules directory
-      if (
-        item.type === 'blob' &&
-        item.path.startsWith(this.rulesPath + '/') &&
-        (item.path.endsWith('.yml') || item.path.endsWith('.yaml'))
-      ) {
-        const fileName = item.path.split('/').pop() || item.path;
-        const relativePath = item.path.replace(`${this.rulesPath}/`, '');
-        const categoryName = relativePath.split('/').slice(0, -1).join('/');
-
-        rules.push({
-          path: item.path,
-          name: fileName,
-          category: categoryName,
-          downloadUrl: `https://raw.githubusercontent.com/${this.repo}/master/${item.path}`,
-          sha: item.sha,
-        });
-      }
-    }
-
-    console.log(`[SigmaHQ] Found ${rules.length} rules`);
-
-    // Cache the result
-    try {
-      await cacheSet(cacheKey, CACHE_TTL.RULES, JSON.stringify(rules));
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache all rules:', error);
-    }
-
-    return rules;
+  /** The release the rules come from. */
+  async getLatestCommit(): Promise<string> {
+    return (await currentRelease()).tag;
   }
 
-  /**
-   * Build hierarchical category tree from flat category list
-   */
+  /** The first level of folders, with how many rules each holds. */
+  async getCategories(): Promise<SigmaCategory[]> {
+    const { rules } = await this.catalog();
+    const categories = new Map<string, SigmaCategory & { subcategories: string[] }>();
+    for (const { path } of rules) {
+      const [root, first, second, ...rest] = path.split('/');
+      // The rules on emerging threats are a folder of their own, by year.
+      const main = root === RULES_ROOT;
+      const key = main ? `${root}/${first}` : root;
+      let category = categories.get(key);
+      if (!category) {
+        category = { name: main ? first : root.replace(/^rules-/, ''), path: key, ruleCount: 0, subcategories: [] };
+        categories.set(key, category);
+      }
+      category.ruleCount++;
+      const inside = main ? (rest.length > 0 ? second : null) : first;
+      if (inside && !category.subcategories.includes(inside)) category.subcategories.push(inside);
+    }
+    return [...categories.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+  }
+
   async buildCategoryTree(): Promise<CategoryTreeNode[]> {
-    const cacheKey = 'sigma:cache:tree';
-
-    // Try cache first
-    try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log('[SigmaHQ] Using cached category tree');
-        return JSON.parse(cached);
-      }
-    } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
-    }
-
     const categories = await this.getCategories();
-    const tree: CategoryTreeNode[] = [];
-
-    // Build tree structure
-    for (const category of categories) {
-      const parts = category.path.replace(this.rulesPath + '/', '').split('/');
-
-      let currentLevel = tree;
-      let currentPath = this.rulesPath;
-
-      for (let i = 0; i < parts.length; i++) {
-        const part = parts[i];
-        currentPath += '/' + part;
-
-        let existingNode = currentLevel.find((node) => node.name === part);
-
-        if (!existingNode) {
-          existingNode = {
-            name: part,
-            path: currentPath,
-            type: 'category',
-            ruleCount: i === parts.length - 1 ? category.ruleCount : 0,
-            children: [],
-          };
-          currentLevel.push(existingNode);
-        }
-
-        currentLevel = existingNode.children!;
-      }
-    }
-
-    // Cache the result
-    try {
-      await cacheSet(cacheKey, CACHE_TTL.CATEGORIES, JSON.stringify(tree));
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache category tree:', error);
-    }
-
-    return tree;
+    return categories.map(({ name, path, ruleCount }) => ({ name, path, type: 'category', ruleCount, children: [] }));
   }
 
-  /**
-   * Get rules for a specific category with optional metadata
-   */
-  async getRulesForCategory(
-    categoryPath: string,
-    includeMetadata: boolean = false
-  ): Promise<SigmaRuleMetadata[]> {
-    const rules = await this.fetchRulesByCategory(categoryPath);
-
-    if (!includeMetadata) {
-      return rules.map((rule) => ({
-        path: rule.path,
-        name: rule.name,
-        category: rule.category,
-        downloadUrl: rule.downloadUrl,
-        sha: rule.sha,
-      }));
-    }
-
-    // Fetch metadata for each rule (YAML parsing)
-    const rulesWithMetadata: SigmaRuleMetadata[] = [];
-
-    // Limit concurrent fetches to avoid rate limits
-    const batchSize = 10;
-    for (let i = 0; i < rules.length; i += batchSize) {
-      const batch = rules.slice(i, i + batchSize);
-
-      const batchResults = await Promise.all(
-        batch.map(async (rule) => {
-          try {
-            const yaml = await this.fetchRule(rule.downloadUrl);
-            const metadata = this.parseRuleMetadata(yaml);
-
-            return {
-              ...rule,
-              title: metadata.title,
-              level: metadata.level,
-              description: metadata.description,
-              tags: metadata.tags,
-            };
-          } catch (error) {
-            console.warn(`[SigmaHQ] Failed to fetch metadata for ${rule.path}:`, error);
-            return rule;
-          }
-        })
-      );
-
-      rulesWithMetadata.push(...batchResults);
-    }
-
-    return rulesWithMetadata;
+  private async inCategory(category: string): Promise<Catalog['rules']> {
+    const { rules } = await this.catalog();
+    const folder = category.startsWith(RULES_ROOT) ? category : `${RULES_ROOT}/${category}`;
+    return rules.filter((rule) => rule.path === folder || rule.path.startsWith(`${folder}/`));
   }
 
-  /**
-   * Parse minimal metadata from YAML (without full parsing)
-   */
-  private parseRuleMetadata(yaml: string): {
-    title?: string;
-    level?: string;
-    description?: string;
-    tags?: string[];
-  } {
-    const lines = yaml.split('\n');
-    const metadata: any = {};
-
-    for (const line of lines) {
-      if (line.startsWith('title:')) {
-        metadata.title = line.replace('title:', '').trim();
-      } else if (line.startsWith('level:')) {
-        metadata.level = line.replace('level:', '').trim();
-      } else if (line.startsWith('description:')) {
-        metadata.description = line.replace('description:', '').trim();
-      } else if (line.startsWith('tags:')) {
-        // Parse tags array (simplified)
-        const tagsMatch = yaml.match(/tags:\s*\n((?:\s*-\s*.+\n?)+)/);
-        if (tagsMatch) {
-          metadata.tags = tagsMatch[1]
-            .split('\n')
-            .map((t) => t.trim().replace(/^-\s*/, ''))
-            .filter((t) => t.length > 0);
-        }
-      }
-    }
-
-    return metadata;
+  /** Every rule of a folder and of the folders in it. */
+  async fetchRulesByCategory(category: string): Promise<SigmaRuleFile[]> {
+    return (await this.inCategory(category)).map(fileOnly);
   }
 
-  /**
-   * Search rules by query (title, description, tags)
-   */
+  async fetchAllRules(): Promise<SigmaRuleFile[]> {
+    return (await this.catalog()).rules.map(fileOnly);
+  }
+
+  async getRulesForCategory(category: string, includeMetadata: boolean = false): Promise<SigmaRuleMetadata[]> {
+    const rules = await this.inCategory(category);
+    return rules.map(({ yaml: _yaml, ...rule }) => (includeMetadata ? rule : fileOnly(rule)));
+  }
+
+  /** The text of a rule, by its path or by the download URL this client gave. */
+  async fetchRule(path: string): Promise<string> {
+    const relative = path.replace(RAW_PREFIX, '');
+    // Asked first: with no package the reason is that, not a wrong path.
+    const pack = await openPackage(await currentRelease());
+    const rule = pack.byPath.get(relative);
+    if (!rule) throw new Error('The rule is not in this SigmaHQ release');
+    return rule.yaml;
+  }
+
+  /** Rules whose title, file name or tags hold every word. */
   async searchRules(query: string, categoryFilter?: string): Promise<SigmaRuleMetadata[]> {
-    const cacheKey = `sigma:cache:search:${query}:${categoryFilter || 'all'}`;
-
-    // Try cache first
-    try {
-      const cached = await cacheGet(cacheKey);
-      if (cached) {
-        console.log(`[SigmaHQ] Using cached search results for: ${query}`);
-        return JSON.parse(cached);
-      }
-    } catch (error) {
-      console.warn('[SigmaHQ] Redis cache error, fetching from GitHub:', error);
+    const rules = categoryFilter ? await this.inCategory(categoryFilter) : (await this.catalog()).rules;
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const found: SigmaRuleMetadata[] = [];
+    for (const { yaml: _yaml, ...rule } of rules) {
+      const text = `${rule.title} ${rule.name} ${(rule.tags ?? []).join(' ')}`.toLowerCase();
+      if (words.every((word) => text.includes(word))) found.push(rule);
+      if (found.length >= MAX_RESULTS) break;
     }
-
-    // Get all rules (or filtered by category)
-    const allRules = categoryFilter
-      ? await this.fetchRulesByCategory(categoryFilter)
-      : await this.fetchAllRules();
-
-    const searchTerms = query.toLowerCase().split(/\s+/);
-
-    // Filter rules by query (search in name only for now - fast)
-    const matchingRules = allRules.filter((rule) => {
-      const ruleName = rule.name.toLowerCase();
-      return searchTerms.some((term) => ruleName.includes(term));
-    });
-
-    // Fetch metadata for matching rules
-    const results: SigmaRuleMetadata[] = [];
-
-    const batchSize = 20;
-    for (let i = 0; i < matchingRules.length && i < 100; i += batchSize) {
-      const batch = matchingRules.slice(i, i + batchSize);
-
-      const batchResults = await Promise.all(
-        batch.map(async (rule) => {
-          try {
-            const yaml = await this.fetchRule(rule.downloadUrl);
-            const metadata = this.parseRuleMetadata(yaml);
-
-            return {
-              ...rule,
-              title: metadata.title,
-              level: metadata.level,
-              description: metadata.description,
-              tags: metadata.tags,
-            };
-          } catch (error) {
-            console.warn(`[SigmaHQ] Failed to fetch metadata for ${rule.path}:`, error);
-            return rule;
-          }
-        })
-      );
-
-      results.push(...batchResults);
-    }
-
-    // Cache the result (shorter TTL for search results)
-    try {
-      await cacheSet(cacheKey, 1800, JSON.stringify(results)); // 30 minutes
-    } catch (error) {
-      console.warn('[SigmaHQ] Failed to cache search results:', error);
-    }
-
-    return results;
+    return found;
   }
 }
 
 // Export singleton instance
-export const sigmahqClient = new SigmaHQClient(process.env.GITHUB_TOKEN);
+export const sigmahqClient = new SigmaHQClient();

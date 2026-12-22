@@ -307,10 +307,11 @@ export async function ensureAggregatingTracesTable(
  * and two processes that both do it do no harm.
  */
 export async function ensureWideTraceDuration(run: TracesMigrationRunner): Promise<void> {
-  const [column] = await run.rows<{ type: string }>(
-    "SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'traces' AND name = 'duration_ms'",
+  const [column] = await run.rows<{ type: string; default_kind: string }>(
+    "SELECT type, default_kind FROM system.columns WHERE database = currentDatabase() AND table = 'traces' AND name = 'duration_ms'",
   );
-  if (column?.type !== 'UInt32') return;
+  // Before 1.6.1 the column is stored: the copy above replaces that table, nothing alters it.
+  if (column?.type !== 'UInt32' || column.default_kind !== 'ALIAS') return;
   if ((await tableEngine(run, HOURLY_TOUCHED)) !== null) await run.command(TOUCH_LONG_SQL);
   await run.command(`ALTER TABLE traces MODIFY COLUMN duration_ms UInt64 ALIAS ${traceDurationSql('start_time', 'end_time')}`);
 }

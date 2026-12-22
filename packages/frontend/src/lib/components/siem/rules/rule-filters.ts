@@ -3,7 +3,16 @@ export interface RuleFilterValue {
   severity: string[];
   tactic: string[];
   source: string[];
-  enabled: 'all' | 'true' | 'false';
+  /** Draft, test, production, off. */
+  state: string[];
+  /** "Can it match" states. */
+  readiness: string[];
+  /** Project id, or '' for all. */
+  project: string;
+  /** Only rules in a quiet period. */
+  quiet: boolean;
+  /** Only rules that never found anything. */
+  neverFired: boolean;
 }
 
 export const EMPTY_RULE_FILTERS: RuleFilterValue = {
@@ -11,5 +20,9 @@ export const EMPTY_RULE_FILTERS: RuleFilterValue = {
   severity: [],
   tactic: [],
   source: [],
-  enabled: 'all',
+  state: [],
+  readiness: [],
+  project: '',
+  quiet: false,
+  neverFired: false,
 };

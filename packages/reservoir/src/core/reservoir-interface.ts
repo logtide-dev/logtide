@@ -1,3 +1,4 @@
+import type { LogRegex } from '@logtide/shared';
 import type {
   EngineType,
   LogRecord,
@@ -110,6 +111,13 @@ export interface IReservoir {
 
   healthCheck(): Promise<HealthStatus>;
   getCapabilities(): EngineCapabilities;
+
+  /**
+   * Asks the server, before something is saved, whether it will run these
+   * regexes: what engineRegexProblem cannot know. The message for the user, or
+   * null. Rejects when the server cannot be asked.
+   */
+  regexProblem(regexes: readonly LogRegex[]): Promise<string | null>;
 
   getById(params: GetByIdParams): Promise<StoredLogRecord | null>;
   getByIds(params: GetByIdsParams): Promise<StoredLogRecord[]>;

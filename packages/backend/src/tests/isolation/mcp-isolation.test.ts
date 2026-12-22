@@ -418,6 +418,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       await run('search_logs', selector, null, { from: FROM });
       await run('list_services', selector, null, {});
       await run('top_errors', selector, null, {});
+      await run('log_patterns', selector, null, { from: FROM });
       await run('search_traces', selector, null, { from: FROM });
       await run('search_spans', selector, null, { from: FROM });
       await run('aggregate_spans', selector, null, { from: FROM, groupBy: ['service'] });
@@ -455,6 +456,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
         search_logs: `ZZLOG${key}`,
         list_services: `ZZSVC${key}`,
         top_errors: `ZZLOG${key}`,
+        log_patterns: `ZZLOG${key}`,
         search_traces: `ZZOP${key}`,
         search_spans: `ZZTRCSVC${key}`,
         aggregate_spans: `ZZTRCSVC${key}`,
@@ -502,6 +504,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       ['search_logs', () => ({})],
       ['list_services', () => ({})],
       ['top_errors', () => ({})],
+      ['log_patterns', () => ({ from: FROM })],
       ['search_traces', () => ({ from: FROM })],
       ['search_spans', () => ({ from: FROM })],
       ['aggregate_spans', () => ({ from: FROM, groupBy: ['service'] })],
@@ -874,6 +877,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
     get_log_context: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), logId: t.p.logId }) },
     list_services: { scope: 'logs', write: false, args: proj },
     top_errors: { scope: 'logs', write: false, args: proj },
+    log_patterns: { scope: 'logs', write: false, args: proj },
     wait_for_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), timeoutSeconds: 1 }) },
     find_correlated_logs: { scope: 'logs', write: false, args: (t) => ({ ...proj(t), identifier: t.p.traceId }) },
     search_traces: { scope: 'traces', write: false, args: proj },
@@ -975,6 +979,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       scope: 'security',
       write: true,
       args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), enabled: false }),
+    },
+    set_sigma_rule_state: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), state: 'off' }),
     },
     enable_detection_pack: {
       scope: 'security',
@@ -1122,6 +1131,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       { tool: 'add_incident_comment', args: (i) => ({ incidentId: i.incidentId, comment: 'ZZCOMMENT' }) },
       { tool: 'get_sigma_rule', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id }) },
       { tool: 'set_sigma_rule_enabled', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, enabled: false }) },
+      { tool: 'set_sigma_rule_state', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, state: 'test' }) },
       { tool: 'get_monitor', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId }) },
       { tool: 'set_monitor_enabled', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId, enabled: false }) },
       { tool: 'get_status_incident', args: (i, p) => ({ projectId: p.id, incidentId: i.statusIncidentId }) },

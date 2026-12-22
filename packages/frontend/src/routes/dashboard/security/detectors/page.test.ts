@@ -1,0 +1,60 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({ list: vi.fn(), getProjects: vi.fn() }));
+vi.mock('$lib/api/detectors', () => ({ detectorsAPI: h }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: h.getProjects } }));
+
+import Page from './+page.svelte';
+import { organizationStore } from '$lib/stores/organization';
+
+const as = (role: string) => {
+  organizationStore.clear();
+  organizationStore.setCurrentOrganization({ id: 'org-1', name: 'Acme', slug: 'acme', role } as never);
+};
+
+const travel = {
+  id: 'd1',
+  type: 'impossible_travel',
+  name: 'SSH travel',
+  projectId: null,
+  state: 'test',
+  lastFiredAt: null,
+  summary: { proposedAddresses: 2, proposedPlaces: 0 },
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  h.list.mockReset().mockResolvedValue([travel]);
+  h.getProjects.mockReset().mockResolvedValue({ projects: [] });
+  as('owner');
+});
+
+describe('detectors list', () => {
+  it('shows what waits for a decision, the state in words and a way to answer', async () => {
+    render(Page);
+    await waitFor(() => expect(screen.getByText(/2 addresses of "SSH travel"/)).toBeInTheDocument());
+    expect(screen.getByRole('link', { name: 'Decide' })).toHaveAttribute(
+      'href',
+      '/dashboard/security/detectors/d1#decisions',
+    );
+    expect(screen.getByText('Test')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing is sent and no incident is opened/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /New detector/ })).toBeInTheDocument();
+  });
+
+  it('gives members no way to create', async () => {
+    as('member');
+    h.list.mockResolvedValue([]);
+    render(Page);
+    await waitFor(() => expect(screen.getByText('No detectors yet')).toBeInTheDocument());
+    expect(screen.queryByRole('link', { name: /detector/i })).not.toBeInTheDocument();
+  });
+
+  it('offers to retry when loading fails', async () => {
+    h.list.mockRejectedValue(new Error('boom'));
+    render(Page);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('boom'));
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+});

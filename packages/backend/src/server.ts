@@ -27,6 +27,7 @@ import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
 import dashboardRoutes from './modules/dashboard/routes.js';
 import { sigmaRoutes } from './modules/sigma/routes.js';
 import { siemRoutes } from './modules/siem/routes.js';
+import { complianceRoutes } from './modules/compliance/routes.js';
 import { registerSiemSseRoutes } from './modules/siem/sse-events.js';
 import { incidentsRoutes } from './modules/incidents/routes.js';
 import { adminRoutes } from './modules/admin/index.js';
@@ -87,6 +88,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { fastifyTrustProxy } from './config/trust-proxy.js';
+import { shutdownInOrder } from './utils/shutdown.js';
 import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
 import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
 import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
@@ -246,6 +248,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(detectionPacksRoutes, { prefix: '/api/v1/detection-packs' });
   await fastify.register(sigmaRoutes);
   await fastify.register(siemRoutes);
+  await fastify.register(complianceRoutes);
   await fastify.register(registerSiemSseRoutes);
   await fastify.register(incidentsRoutes);
   await fastify.register(exceptionsRoutes);
@@ -359,19 +362,38 @@ async function start() {
 
   let stopOtlpGrpc = async () => {};
 
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     console.log('[Server] Shutting down gracefully...');
-    // First: its calls in progress still record usage and write to the storage.
-    await stopOtlpGrpc();
     quotaEvaluator.stop();
     storageSnapshotJob.stop();
-    await meteringRecorder.stop();
-    await auditLogService.shutdown();
-    await notificationManager.shutdown();
-    await shutdownInternalLogging();
-    await Promise.all([app.close(), shutdownReservoir()]);
-    // After the last request: what they stored is written too.
-    await stopMetricSources();
+    await shutdownInOrder([
+      // Sends what it holds to this server, so while it still listens.
+      [{ name: 'internal logging', run: () => shutdownInternalLogging(), timeoutMs: 3000 }],
+      // No more requests. The ones in progress still record usage and write to
+      // the storage, so nothing is closed under them.
+      [
+        { name: 'OTLP gRPC', run: () => stopOtlpGrpc(), timeoutMs: 7000 },
+        {
+          name: 'HTTP',
+          run: () => app.close(),
+          timeoutMs: 5000,
+          // Live streams and silent connections never end by themselves.
+          onTimeout: () => app.server.closeAllConnections(),
+        },
+      ],
+      // What they left in memory.
+      [
+        { name: 'metering', run: () => meteringRecorder.stop(), timeoutMs: 5000 },
+        { name: 'audit log', run: () => auditLogService.shutdown(), timeoutMs: 5000 },
+      ],
+      [{ name: 'notifications', run: () => notificationManager.shutdown(), timeoutMs: 3000 }],
+      [{ name: 'storage', run: () => shutdownReservoir(), timeoutMs: 8000 }],
+      // After the last request: what they stored is written too.
+      [{ name: 'metric sources', run: () => stopMetricSources(), timeoutMs: 3000 }],
+    ]);
     process.exit(0);
   };
 

@@ -36,6 +36,9 @@
 		empty?: Snippet;
 		/** Owners and admins change rules; members only read them. */
 		canManage?: boolean;
+		/** With it, rows can be chosen for bulk actions. */
+		selected?: string[];
+		selectable?: boolean;
 	}
 
 	let {
@@ -54,6 +57,8 @@
 		highlightRuleId = null,
 		empty,
 		canManage = true,
+		selected = $bindable([]),
+		selectable = false,
 	}: Props = $props();
 
 	const isBusy = (r: AlertRule) => busyIds.includes(r.id);
@@ -213,7 +218,9 @@
 	{columns}
 	rows={rules}
 	rowKey={(r: AlertRule) => r.id}
-	selected={highlightRuleId ? [highlightRuleId] : []}
+	{selectable}
+	bind:selected
+	rowActive={(r: AlertRule) => r.id === highlightRuleId}
 	{loading}
 	{empty}
 />

@@ -176,6 +176,9 @@ describe('engineRegexProblem', () => {
 
   it('leaves to RE2 what RE2 runs well', () => {
     expect(usesHyperscan(regex('error.*timeout'))).toBe(false);
+    // Anchored, there is one start position to follow.
+    expect(usesHyperscan(regex('^q[^z]{0,100}qz'))).toBe(false);
+    expect(engineRegexProblem('clickhouse', [regex('^q[^z]{0,100}qz')])).toBeNull();
   });
 
   it('leaves the other engines to their own rules', () => {

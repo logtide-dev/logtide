@@ -12,6 +12,22 @@ export function isReservedPackSigmaId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.toLowerCase().startsWith(RESERVED_PACK_SIGMA_ID_PREFIX);
 }
 
+/** Nodes a rule may have once its YAML aliases are written out, and how deep. */
+const MAX_RULE_NODES = 50_000;
+const MAX_RULE_DEPTH = 32;
+
+/** Aliases let a few lines stand for millions of values: count them all. */
+function expandsTooFar(value: unknown): boolean {
+  let nodes = 0;
+  const walk = (node: unknown, depth: number): boolean => {
+    if (++nodes > MAX_RULE_NODES || depth > MAX_RULE_DEPTH) return true;
+    if (node === null || typeof node !== 'object' || node instanceof Date) return false;
+    for (const child of Object.values(node)) if (walk(child, depth + 1)) return true;
+    return false;
+  };
+  return walk(value, 0);
+}
+
 export class SigmaParser {
   /**
    * Parse YAML string into Sigma rule
@@ -22,6 +38,9 @@ export class SigmaParser {
 
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid YAML: expected object');
+      }
+      if (expandsTooFar(parsed)) {
+        throw new Error('The rule is too large once its YAML aliases are written out');
       }
 
       return parsed;
@@ -38,6 +57,13 @@ export class SigmaParser {
    */
   static validate(rule: SigmaRule): { valid: boolean; errors: string[] } {
     const errors: string[] = [];
+
+    if ('correlation' in rule) {
+      return { valid: false, errors: ['Sigma correlation rules are not supported yet'] };
+    }
+    if ('filter' in rule) {
+      return { valid: false, errors: ['Sigma filter rules are not supported yet'] };
+    }
 
     // Required: title
     if (!rule.title || typeof rule.title !== 'string') {

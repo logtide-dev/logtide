@@ -112,7 +112,7 @@ describe('sigma rules bulk', () => {
     const s = await setup();
     expect((await bulk(s, { organizationId: s.orgId, ids: [], action: 'enable' })).statusCode).toBe(400);
     expect((await bulk(s, { organizationId: s.orgId, ids: ['nope'], action: 'enable' })).statusCode).toBe(400);
-    const tooMany = Array.from({ length: 201 }, () => crypto.randomUUID());
+    const tooMany = Array.from({ length: 5001 }, () => crypto.randomUUID());
     expect((await bulk(s, { organizationId: s.orgId, ids: tooMany, action: 'enable' })).statusCode).toBe(400);
   });
 

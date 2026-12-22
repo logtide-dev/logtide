@@ -109,6 +109,7 @@ export async function hardDeleteProject(projectId: string, deps: PurgeDeps = {})
     await LIFT_DECOMPRESSION_LIMIT.execute(trx);
     await sql`DELETE FROM log_identifiers WHERE project_id = ${projectId}`.execute(trx);
     await sql`DELETE FROM detection_events WHERE project_id = ${projectId}`.execute(trx);
+    await sql`DELETE FROM test_detections WHERE project_id = ${projectId}`.execute(trx);
     if (rules.length > 0) await sql`DELETE FROM alert_history WHERE rule_id = ANY(${rules}::uuid[])`.execute(trx);
     if (monitors.length > 0) {
       await sql`DELETE FROM monitor_results WHERE monitor_id = ANY(${monitors}::uuid[])`.execute(trx);
@@ -158,6 +159,7 @@ export async function purgeOrganization(
   await writeCompressed(db, async (trx) => {
     await LIFT_DECOMPRESSION_LIMIT.execute(trx);
     await sql`DELETE FROM detection_events WHERE organization_id = ${organizationId}`.execute(trx);
+    await sql`DELETE FROM test_detections WHERE organization_id = ${organizationId}`.execute(trx);
     // Up to the deletion as a value, so whole compressed batches go; after
     // it, only the recent rows are read to keep the record of the deletion.
     await sql`DELETE FROM audit_log WHERE organization_id = ${organizationId} AND time < ${deletedAt}`.execute(trx);

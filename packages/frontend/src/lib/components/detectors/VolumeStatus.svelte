@@ -1,0 +1,108 @@
+<!-- What a log volume detector is doing, service by service. -->
+<script lang="ts">
+  import { detectorsAPI, type VolumeStatus } from '$lib/api/detectors';
+  import Pagination from '$lib/components/app/Pagination.svelte';
+  import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { Button } from '$lib/components/ui/button';
+  import { Input } from '$lib/components/ui/input';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import Hourglass from '@lucide/svelte/icons/hourglass';
+  import { ANOMALY_LABELS } from './detector-text';
+
+  let { organizationId, detectorId }: { organizationId: string; detectorId: string } = $props();
+
+  const PAGE_SIZE = 50;
+  let status = $state<VolumeStatus | null>(null);
+  let error = $state('');
+  let search = $state('');
+  let pageNumber = $state(1);
+
+  async function load() {
+    error = '';
+    try {
+      status = await detectorsAPI.volumeStatus(organizationId, detectorId);
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Could not load the services';
+    }
+  }
+  $effect(() => {
+    detectorId;
+    load();
+  });
+
+  const filtered = $derived.by(() => {
+    const q = search.trim().toLowerCase();
+    const order = { anomalous: 0, project_removed: 1, starting: 2, learning: 2, watching: 3 };
+    return (status?.services ?? [])
+      .filter((s) => !q || `${s.service} ${s.projectName ?? ''}`.toLowerCase().includes(q))
+      .sort((a, b) => order[a.status] - order[b.status] || a.service.localeCompare(b.service));
+  });
+</script>
+
+<section class="space-y-3" aria-label="Watched services">
+  <h2 class="text-lg font-semibold">Services</h2>
+  {#if error}
+    <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
+  {:else if !status}
+    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+  {:else}
+    {#if status.hold}
+      <p role="status" class="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
+        Alerts are held back since <Timestamp value={status.hold.since} precision="minute" />:
+        {status.hold.reason === 'ingestion'
+          ? 'LogTide itself seems to have stopped receiving logs, so the silence of your services cannot be judged.'
+          : `many services went silent together (${status.hold.services.join(', ')}), which points to one cause.`}
+      </p>
+    {/if}
+    {#if status.unreadableSince}
+      <p role="alert" class="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+        Log counts could not be read since <Timestamp value={status.unreadableSince} precision="minute" />. Nothing is judged meanwhile.
+      </p>
+    {/if}
+    {#if status.retention.shorterThanHistory}
+      <p class="text-sm text-muted-foreground">
+        Logs are kept {status.retention.days} days. Only the counts per 15 minutes are kept longer, to know what is usual.
+      </p>
+    {/if}
+    {#if status.services.length > PAGE_SIZE}
+      <Input class="md:w-64" aria-label="Search watched services" placeholder="Search services" bind:value={search} oninput={() => (pageNumber = 1)} />
+    {/if}
+    <ul class="divide-y divide-border rounded-md border border-border">
+      {#each filtered.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE) as s (`${s.projectId} ${s.service}`)}
+        <li class="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+          <span class="min-w-0 basis-48">
+            <span class="break-all font-medium">{s.service}</span>
+            <span class="block text-muted-foreground">{s.projectName ?? 'Project removed'}</span>
+          </span>
+          <span class="flex flex-1 basis-60 items-start gap-2">
+            {#if s.status === 'anomalous'}
+              <TriangleAlert class="mt-0.5 size-4 shrink-0 text-destructive-text" aria-hidden="true" />
+              <span>
+                {#each s.open as open (open.kind)}
+                  <span class="block">{ANOMALY_LABELS[open.kind]} since <Timestamp value={open.since} precision="minute" /></span>
+                {/each}
+              </span>
+            {:else if s.status === 'watching'}
+              <CircleCheck class="mt-0.5 size-4 shrink-0 text-success-text" aria-hidden="true" />
+              <span>Watching, nothing unusual</span>
+            {:else if s.status === 'project_removed'}
+              <span>Not watched: its project was removed</span>
+            {:else}
+              <Hourglass class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span>
+                {s.status === 'starting' ? 'Starting' : 'Learning what is usual'}
+                {#if s.readyAt}, ready <Timestamp value={s.readyAt} precision="minute" />{/if}
+              </span>
+            {/if}
+          </span>
+          <span class="text-muted-foreground">
+            {s.silence === 'told' ? 'A silence would be noticed now' : 'A silence would not be noticed now'}
+            {#if s.delayMinutes}. Judged {s.delayMinutes} minutes late, because its logs arrive late{/if}
+          </span>
+        </li>
+      {/each}
+    </ul>
+    <Pagination page={pageNumber} pageSize={PAGE_SIZE} total={filtered.length} onPageChange={(p) => (pageNumber = p)} />
+  {/if}
+</section>

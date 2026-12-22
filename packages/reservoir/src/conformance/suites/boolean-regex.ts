@@ -17,6 +17,7 @@ import { QueryTimeoutError, RegexNotSupportedError } from '../../core/errors.js'
 import { compileLogSearch, mergeCompiledSearch } from '../../core/log-search.js';
 import { engineRegexProblem, toJs } from '../../core/regex-dialect.js';
 import { openConformanceReservoir } from '../targets.js';
+import type { IReservoir } from '../../core/reservoir-interface.js';
 import type { CountParams, LogRecord, QueryParams } from '../../core/types.js';
 
 const PROJECT = '00000000-0000-4000-8000-00000000fe01';
@@ -162,7 +163,10 @@ const CASES: Case[] = [
   { q: '~("o[^z]*o[^z]*z")', expected: [], refusedOn: ['mongodb'] },
   { q: '~("[ab]{200}[cd]{100}")', expected: [] },
   { q: '~("q[^z]{0,100}qz")', expected: [] },
-  { q: '~("^q[^z]{0,100}qz")', expected: [], refusedOn: ['clickhouse'] },
+  // Anchored: one start position, so a small automaton and RE2 takes it.
+  { q: '~("^q[^z]{0,100}qz")', expected: [] },
+  // Anchored and still exploding, and Hyperscan takes no anchor.
+  { q: '~("^.*q[^z]{0,100}qz")', expected: [], refusedOn: ['clickhouse'] },
 ];
 
 // ----------------------------------------------------------------------------
@@ -193,6 +197,8 @@ const PATHOLOGICAL = [
   'a.{0,9}c', 'a.{0,100}c', '(?:a|b){250}[ab]{250}c', '(?:[ab]{250}){4}c',
   'x.{0,99}[^q]{199}y', 'x.{0,49}[^q]{49}y', 'timeout.{0,100}retry', 'error.{0,50}timeout',
   '(?:a?b?c?d?){249}z', '(?:a?b?c?d?){70}z', '(?:a?){255}(?:a?){255}z',
+  // Anchored counted repeats, and what Hyperscan takes longest to compile.
+  '^a.{0,255}c', '^x.{0,100}y', '^[ab]{0,255}a[ab]{0,200}c', 'a.{0,255}b.{0,255}c', '(?:a.{0,200}){4}c',
 ];
 
 /** Against many long values, a pattern each engine accepts and needs longest for. */
@@ -253,6 +259,15 @@ function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', see
       const { outcome, ms } = await timed(LONG_PROJECT, source);
       if (outcome !== 'refused') expect(ms).toBeLessThan(LIMIT_MS + SLACK_MS);
     });
+
+    if (engine === 'clickhouse') {
+      // Hyperscan is not interrupted inside a block either: it has to be fast on many long values.
+      it.each(['a[ab]{255}c', 'a.{0,255}c', '^a.{0,255}c'])('%s ends within the limit on many long values', { timeout: 120_000 }, async (source) => {
+        const { outcome, ms } = await timed(MANY_PROJECT, source);
+        expect(outcome).not.toBe('refused');
+        expect(ms).toBeLessThan(LIMIT_MS + SLACK_MS);
+      });
+    }
 
     it('a slow read is stopped at the limit while others go on', { timeout: 120_000 }, async () => {
       const reservoir = await open();
@@ -321,6 +336,7 @@ const GAP_PATTERNS = [
   { source: 'error[^\\n]{0,50}timeout', ignoreCase: false },
   { source: 'error.{0,100}timeout', ignoreCase: false },
   { source: 'error.{20,60}timeout', ignoreCase: false },
+  { source: '^error.{0,100}timeout', ignoreCase: false },
   { source: 'ERROR.{0,30}(?:Time|fail)', ignoreCase: true },
   { source: 'é[^a]{0,40}東', ignoreCase: false },
   { source: '😀.{5,45}timeout', ignoreCase: false },
@@ -457,6 +473,21 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
       await seed();
       expect(inMemory(q, EDGE_RECORDS), 'in memory').toEqual(expected);
       expect(await search(ctx, EDGE_PROJECT, q), ctx.engine).toEqual(expected);
+    });
+
+    // What passes the save-time check and ClickHouse refuses only when asked to run it.
+    it('says before a save what the server will not run', async () => {
+      await seed();
+      const subject = ctx.subject() as unknown as Pick<IReservoir, 'regexProblem'>;
+      const ask = (source: string) => subject.regexProblem([regexOf(source, false)]);
+      for (const source of ['x.{0,99}[^q]{199}y', 'x.{0,49}[^q]{49}y', 'a.{0,255}b.{0,255}c']) {
+        const problem = await ask(source);
+        if (ctx.engine === 'clickhouse') expect(problem, source).toMatch(/ClickHouse/);
+        else expect(problem, source).toBeNull();
+      }
+      for (const source of ['error.{0,50}timeout', 'a[ab]{255}c', 'a.{0,255}c', 'error.*timeout']) {
+        expect(await ask(source), source).toBeNull();
+      }
     });
 
     it('counted gaps read alike, on whichever engine ClickHouse gives them to', { timeout: 120_000 }, async () => {

@@ -1,0 +1,137 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+
+const h = vi.hoisted(() => ({
+  repositories: vi.fn(),
+  sigmahq: vi.fn(),
+  addRepository: vi.fn(),
+  removeRepository: vi.fn(),
+  runs: vi.fn(),
+  changes: vi.fn(),
+  change: vi.fn(),
+  decide: vi.fn(),
+}));
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$lib/api/sigma-sources', () => ({ sourcesAPI: h }));
+vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: async () => ({ projects: [] }) } }));
+vi.mock('$lib/stores/toast', () => ({ toastStore: { success: vi.fn(), error: vi.fn() } }));
+
+import Sources from './+page.svelte';
+import Changes from './changes/+page.svelte';
+import { page } from '$app/state';
+import { organizationStore } from '$lib/stores/organization';
+
+const status = {
+  updateMode: 'review', initialState: 'test', lastCheckedAt: null, lastSuccessAt: null, nextCheckAt: null,
+  syncing: false, problem: null, failingSince: null, waitingRunId: null,
+  rules: { total: 12, running: 8, removed: 0 },
+};
+const repo = {
+  ...status, id: 'repo-1', name: 'Our rules', url: 'https://git.example.com/soc/rules.git', branch: null,
+  folder: '', projectId: null, enabled: true, credentials: null, currentCommit: null, pinnedCommit: null,
+  waitingRunId: 'run-1',
+};
+
+function signIn(role: 'owner' | 'member') {
+  organizationStore.setCurrentOrganization({
+    id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role, retentionDays: 90,
+    createdAt: new Date(), updatedAt: new Date(),
+  });
+}
+const at = (path: string) => ((page as { url: URL }).url = new URL(`http://localhost${path}`));
+
+beforeEach(() => {
+  localStorage.clear();
+  Object.values(h).forEach((m) => m.mockReset());
+  signIn('owner');
+  h.repositories.mockResolvedValue({ repositories: [repo], encryptionAvailable: false });
+  h.sigmahq.mockResolvedValue({ sigmahq: { ...status, currentRelease: null, pinnedRelease: null, releases: [] } });
+  h.runs.mockResolvedValue({
+    runs: [{
+      id: 'run-1', repositoryId: 'repo-1', commitHash: 'abc', state: 'waiting', applying: false, success: true,
+      added: 0, changed: 1, removed: 0, invalid: 0, startedAt: '2026-12-20T10:00:00.000Z',
+    }],
+  });
+  h.changes.mockResolvedValue({
+    changes: [{ id: '7', kind: 'changed', path: 'web/a.yml', previousPath: null, title: 'Scanner', ruleId: 'r1', message: null }],
+    total: 1,
+  });
+  h.change.mockResolvedValue({ change: { beforeYaml: 'level: low\n', afterYaml: 'level: high\n' } });
+  h.addRepository.mockResolvedValue({ repository: repo });
+  h.decide.mockResolvedValue({ success: true });
+});
+
+describe('rule sources page', () => {
+  it('shows what waits and how to make a key, and offers no token without one', async () => {
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    expect(await screen.findByRole('link', { name: 'Review changes' })).toHaveAttribute(
+      'href', '/dashboard/security/rules/sources/changes?source=repo-1&run=run-1'
+    );
+    expect(screen.getByRole('note')).toHaveTextContent('openssl rand -base64 32');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add repository' }));
+    await screen.findByLabelText('Address');
+    expect(screen.queryByLabelText('Access token (read only is enough)')).toBeNull();
+  });
+
+  it('sends the token once and never shows a saved one', async () => {
+    h.repositories.mockResolvedValue({
+      repositories: [{ ...repo, credentials: { username: null, readable: true } }],
+      encryptionAvailable: true,
+    });
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Our rules' }));
+    const field = (await screen.findByLabelText('New token')) as HTMLInputElement;
+    expect(field.value).toBe('');
+    expect(field.type).toBe('password');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Add repository' }));
+    await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'Two' } });
+    await fireEvent.input(screen.getByLabelText('Address'), { target: { value: 'https://git.example.com/two.git' } });
+    await fireEvent.input(screen.getByLabelText('Access token (read only is enough)'), { target: { value: 's3cret' } });
+    await fireEvent.submit(screen.getByLabelText('Name').closest('form')!);
+    await waitFor(() => expect(h.addRepository).toHaveBeenCalled());
+    expect(h.addRepository.mock.calls[0][1]).toMatchObject({ token: 's3cret', updateMode: 'review', initialState: 'test' });
+    expect(document.body.innerHTML).not.toContain('s3cret');
+  });
+
+  it('gives members nothing to change', async () => {
+    signIn('member');
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    expect(await screen.findByRole('link', { name: 'See changes' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add repository' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sync Our rules now' })).toBeNull();
+  });
+});
+
+describe('changes of a sync', () => {
+  beforeEach(() => at('/dashboard/security/rules/sources/changes?source=repo-1&run=run-1'));
+
+  it('shows the difference before anything is decided', async () => {
+    render(Changes);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Show the difference for Scanner' }));
+    expect(await screen.findByText(/severity from low to high/)).toBeInTheDocument();
+    expect(screen.getByText('This rule will be updated. Your own changes to it stay.')).toBeInTheDocument();
+    expect(h.decide).not.toHaveBeenCalled();
+  });
+
+  it('asks before accepting', async () => {
+    render(Changes);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Accept changes' }));
+    expect(h.decide).not.toHaveBeenCalled();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(h.decide).toHaveBeenCalledWith('run-1', 'org-1', 'accept'));
+  });
+
+  it('lets members read but not decide', async () => {
+    signIn('member');
+    render(Changes);
+    expect(await screen.findByText('An owner or admin accepts or dismisses them.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Accept changes' })).toBeNull();
+  });
+});

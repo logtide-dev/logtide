@@ -18,6 +18,8 @@ import { receiversService, ReceiversService, type EventWithReceiver, type Pendin
 import { getAdapter, type AdapterResult } from '../../modules/receivers/adapters/index.js';
 import { ingestionService, type IngestResult } from '../../modules/ingestion/service.js';
 import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
+import { deliverIncidents } from '../../modules/receivers/event-incidents.js';
+import { deliverDetections } from '../../modules/receivers/event-detections.js';
 
 export const RECEIVER_EVENTS_QUEUE = 'receiver-events';
 
@@ -148,6 +150,31 @@ interface Attempt {
   invalid: number;
   /** Known before anything is written. */
   outcome?: Outcome;
+  /** What the adapter made besides logs. */
+  extra?: Pick<Extract<AdapterResult, { kind: 'logs' }>, 'incidents' | 'detections'>;
+}
+
+/**
+ * Incidents and detections of an event, after its logs. Both can be applied
+ * twice. An event they could not be applied to stays pending.
+ */
+async function deliver(attempt: Attempt): Promise<void> {
+  const { event, extra } = attempt;
+  if (!extra) return;
+  const settle = (delivered: 'again' | { error: string } | undefined) => {
+    if (delivered === 'again') attempt.outcome = undefined;
+    // An event whose logs still wait stays pending: it gets its error once they are stored.
+    else if (delivered && attempt.outcome) {
+      attempt.outcome = { status: 'failed', normalized: attempt.outcome.normalized, error: delivered.error };
+    }
+  };
+  // Also when the logs wait: an alert about a storage that is down still opens its incident.
+  if (extra.incidents) settle(await deliverIncidents(event, extra.incidents));
+  // Detections take the logs as they are stored, masked.
+  if (extra.detections?.length && attempt.outcome?.status === 'processed') {
+    const stored = (attempt.outcome.normalized ?? []) as LogInput[];
+    settle(await deliverDetections(event, extra.detections, stored.map((log, i) => ({ ...log, id: attempt.ids[i] }))));
+  }
 }
 
 /** Events of one receiver, written together in this order. */
@@ -167,6 +194,7 @@ async function processEvents(eventIds: string[]): Promise<{ done: number; waitin
   }
 
   await write(attempts.filter((attempt) => !attempt.outcome));
+  for (const attempt of attempts) await deliver(attempt);
 
   const done = attempts.filter((attempt) => attempt.outcome);
   const waiting = attempts.filter((attempt) => !attempt.outcome);
@@ -191,6 +219,8 @@ function prepare(event: EventWithReceiver, note: AttemptNote): Attempt {
       name: event.name,
       adapterType: event.adapterType,
       fieldMapping: event.fieldMapping,
+      incidentSettings: event.incidentSettings,
+      minLevel: event.minLevel,
       receivedAt: event.receivedAt,
     });
   } catch (err) {
@@ -199,6 +229,8 @@ function prepare(event: EventWithReceiver, note: AttemptNote): Attempt {
   }
 
   if (result.kind === 'skipped') return { ...attempt, outcome: { status: 'skipped', error: result.reason } };
+  attempt.extra = { incidents: result.incidents, detections: result.detections };
+  if (result.logs.length === 0 && result.incidents) return { ...attempt, outcome: { status: 'processed' } };
 
   const logs: LogInput[] = [];
   const invalid: string[] = [];

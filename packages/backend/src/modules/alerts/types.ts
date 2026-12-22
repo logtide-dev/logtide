@@ -19,7 +19,7 @@ export interface AlertNotificationData {
   log_count: number;
   threshold: number;
   time_window: number;
-  // Legacy fields (deprecated, use notification_channels instead)
+  /** Sigma jobs: the addresses set on the rule, or on its override. Not read for alert rules (use channels). */
   email_recipients: string[];
   webhook_url?: string | null;
   // Rate-of-change metadata (present only for rate_of_change alerts)
@@ -34,10 +34,16 @@ export interface AlertNotificationData {
   kind?: AlertNotificationKind;
   /** Which routing applies: Sigma detections carry 'sigma'; absent means 'alert'. */
   event_type?: 'alert' | 'sigma';
+  /** Sigma jobs only: the detections of this notice, to find their incidents. */
+  detection_ids?: string[];
   /** Sigma jobs only: rule level, used by the detection email. */
   rule_level?: string;
+  /** Sigma jobs only: everybody else already heard of it from the incident. */
+  own_recipients_only?: boolean;
   /** Sigma jobs only: service of the first matching log. */
   service?: string;
+  /** Sigma jobs only: author of the rule, when it has one. */
+  rule_author?: string;
   /** ISO start of the firing episode (the rule's last_triggered_at). */
   firing_since?: string;
   incident_id?: string | null;
@@ -60,6 +66,8 @@ export interface AlertResolvedNotificationData {
   firing_since: string;
   resolved_at: string;
   incident_id: string | null;
+  /** The rule's newest incident when it was disabled or deleted, for its TLP label. */
+  about_incident_id?: string;
   /**
    * Channels the rule had when the resolve was queued. Set when a rule is
    * disabled or deleted while firing: the rule's channel links may be gone by

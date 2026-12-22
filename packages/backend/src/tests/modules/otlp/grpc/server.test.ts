@@ -36,7 +36,8 @@ async function setup(options: Partial<OtlpGrpcOptions> = {}, store?: (body: Buff
       authenticate: async (metadata) => {
         const key = String(metadata.get('x-api-key')[0] ?? '');
         if (!key.startsWith('good')) throw new GrpcStatusError(grpc.status.UNAUTHENTICATED, 'Invalid API key');
-        return { projectId: key, organizationId: 'org' };
+        // good-a and good-b are two organizations.
+        return { projectId: key, organizationId: key };
       },
       handlers: { logs: handle, traces: handle, metrics: handle },
     },
@@ -205,7 +206,7 @@ describe('OTLP gRPC server', () => {
     const gate = new Promise<void>((resolve) => (open = resolve));
     const { server, received } = await setup({ maxConcurrentRequests: 4 }, () => gate);
     const c = client(server.port);
-    // Three of one project (its share of four), one of another.
+    // Three of one organization (its share of four), one of another.
     const first = ['good-a', 'good-a', 'good-a', 'good-b'].map((key) => call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': key }));
     await until(() => server.stats().requests === 4);
     const over = await call(c, PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-c' });
@@ -217,7 +218,7 @@ describe('OTLP gRPC server', () => {
     await until(() => server.stats().requests === 0);
   });
 
-  it('leaves room to other projects', async () => {
+  it('leaves room to other organizations', async () => {
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
     const { server } = await setup({ maxConcurrentRequests: 4 }, () => gate);
@@ -338,6 +339,108 @@ describe('OTLP gRPC server', () => {
     sockets.push(socket);
     await wait(100);
     expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.OK);
+  });
+
+  const silent = (port: number) =>
+    new Promise<net.Socket>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1', () => resolve(socket));
+      socket.on('error', () => resolve(socket));
+      socket.resume();
+      sockets.push(socket);
+    });
+
+  it('serves a client with a key while 500 silent connections are open', async () => {
+    const { server, received } = await setup({ maxConnections: 500 });
+    await Promise.all(Array.from({ length: 500 }, () => silent(server.port)));
+    expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.OK);
+    expect(received).toHaveLength(1);
+  });
+
+  it('closes a connection that shows no key in time, and keeps one that did', async () => {
+    const { server } = await setup({ authTimeoutMs: 300 });
+    await silent(server.port);
+    const c = client(server.port);
+    expect((await call(c, PATHS.logs, Buffer.from('a'), KEY)).code).toBe(grpc.status.OK);
+    await wait(600);
+    expect(server.stats().connections).toBe(1);
+    const wrong = rawCall(server.port, { 'x-api-key': 'bad' });
+    expect(await wrong.status).toBe(grpc.status.UNAUTHENTICATED);
+    await wait(600);
+    expect(server.stats().connections).toBe(1);
+  });
+
+  it('keeps few connections without a key for each address', async () => {
+    const { server } = await setup();
+    await Promise.all(Array.from({ length: 120 }, () => silent(server.port)));
+    await until(() => server.stats().connections <= 50);
+  });
+
+  it('inflates few messages at once and holds few of them', async () => {
+    // 16 messages of 16 kB, each almost 16 MB once inflated.
+    // Slow to store, so the inflated messages would pile up.
+    const { server, received } = await setup({}, () => wait(1000));
+    const frameOf = frame(gzipSync(Buffer.alloc(16 * 1024 * 1024 - 1024)), true);
+    const sessions = [0, 1].map(() => {
+      const session = http2.connect(`http://127.0.0.1:${server.port}`);
+      session.on('error', () => {});
+      sockets.push(session);
+      return session;
+    });
+    const statuses: number[] = [];
+    const done = Array.from({ length: 16 }, (_, i) => {
+      const stream = sessions[i % 2].request({
+        ':method': 'POST',
+        ':path': PATHS.logs,
+        'content-type': 'application/grpc+proto',
+        te: 'trailers',
+        'grpc-encoding': 'gzip',
+        'x-api-key': i % 2 ? 'good-a' : 'good-b',
+      });
+      stream.on('error', () => {});
+      stream.resume();
+      const read = (h: http2.IncomingHttpHeaders) => {
+        if (h['grpc-status'] !== undefined) statuses.push(Number(h['grpc-status']));
+      };
+      stream.on('response', read);
+      stream.on('trailers', read);
+      stream.end(frameOf);
+      return new Promise((resolve) => stream.on('close', resolve));
+    });
+    await Promise.all(done);
+    // Two of 16 MB fit in what may be held: the others are asked to send again.
+    expect(received.length).toBeGreaterThan(0);
+    expect(received.length).toBeLessThan(16);
+    expect(statuses.filter((c) => c !== grpc.status.OK)).toEqual(
+      Array(16 - received.length).fill(grpc.status.UNAVAILABLE)
+    );
+    await until(() => server.stats().requests === 0);
+  });
+
+  it('reads a few messages at once, and the others after them', async () => {
+    const { server, received } = await setup({ maxConcurrentRequests: 4 });
+    const c = client(server.port);
+    const results = await Promise.all([1, 2, 3].map(() => call(c, PATHS.logs, Buffer.alloc(300_000, 1), KEY)));
+    expect(results.map((r) => r.code)).toEqual([0, 0, 0]);
+    expect(received).toHaveLength(3);
+  });
+
+  it('leaves room to another organization when unfinished uploads pile up', async () => {
+    const { server } = await setup();
+    const unfinished = (key: string, count: number) => {
+      for (let i = 0; i < count; i++) rawCall(server.port, { 'x-api-key': key }).stream.write(frame(Buffer.alloc(0), false, 100));
+    };
+    unfinished('good-a', 12);
+    await until(() => server.stats().requests === 12);
+    expect((await call(client(server.port), PATHS.logs, Buffer.from('a'), { 'x-api-key': 'good-b' })).code).toBe(grpc.status.OK);
+  });
+
+  it('does not wait for a connection without calls when it stops', async () => {
+    const { server } = await setup();
+    await silent(server.port);
+    await call(client(server.port), PATHS.logs, Buffer.from('a'), KEY);
+    const started = Date.now();
+    await server.close();
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('allows few streams at once on a connection', async () => {

@@ -20,7 +20,7 @@ import type {
 import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, compileJsonFilters, scalarTextExpr } from './json-path.js';
-import { DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
+import { DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
 
 
 const INTERVAL_MAP: Record<AggregationInterval, string> = {
@@ -377,11 +377,41 @@ export class TimescaleQueryTranslator extends QueryTranslator {
   translateDiscoverKeys(params: DiscoverMetadataKeysParams): NativeQuery {
     const projects = [...new Set(Array.isArray(params.projectId) ? params.projectId : [params.projectId])];
     this.validateArrayFilter('project_id', projects);
-    const query =
-      `WITH recent AS (SELECT metadata, row_number() OVER () AS rid FROM (` +
+    const parameters: unknown[] = [projects, params.from, params.to, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE];
+    let service = '';
+    if (params.service !== undefined) {
+      parameters.push([params.service].flat());
+      service = `AND l.service = ANY($${parameters.length}) `;
+    }
+    const recent =
+      `recent AS (SELECT metadata, row_number() OVER () AS rid FROM (` +
       `SELECT x.metadata FROM unnest($1::${this.projectIdType}[]) AS p(pid) CROSS JOIN LATERAL (` +
       `SELECT l.metadata, l.time, l.id FROM ${this.table} l WHERE l.project_id = p.pid AND l.time >= $2 AND l.time <= $3 ` +
-      `ORDER BY l.time DESC, l.id DESC LIMIT $4) x ORDER BY x.time DESC, x.id DESC LIMIT $4) sample) ` +
+      service +
+      `ORDER BY l.time DESC, l.id DESC LIMIT $4) x ORDER BY x.time DESC, x.id DESC LIMIT $4) sample) `;
+    const ordered = `GROUP BY key ORDER BY occurrences DESC, key COLLATE "C" ASC LIMIT ${DISCOVER_MAX_KEYS}`;
+
+    const depth = params.depth ?? DISCOVER_DEFAULT_DEPTH;
+    if (depth !== DISCOVER_DEFAULT_DEPTH) {
+      parameters.push(depth);
+      const max = `$${parameters.length}::int`;
+      const object = (expr: string) => `CASE WHEN jsonb_typeof(${expr}) = 'object' THEN ${expr} ELSE '{}'::jsonb END`;
+      return {
+        query:
+          `WITH RECURSIVE ${recent}, walk(rid, key, value, level) AS (` +
+          `SELECT r.rid, t.key, t.value, 1 FROM recent r CROSS JOIN LATERAL jsonb_each(${object('r.metadata')}) t ` +
+          `UNION ALL ` +
+          `SELECT w.rid, w.key || '.' || n.key, n.value, w.level + 1 FROM walk w ` +
+          `CROSS JOIN LATERAL jsonb_each(${object('w.value')}) n WHERE w.level < ${max}) ` +
+          `SELECT key, COUNT(DISTINCT rid)::bigint AS occurrences FROM walk ` +
+          `WHERE jsonb_typeof(value) <> 'object' OR level >= ${max} ` +
+          ordered,
+        parameters,
+      };
+    }
+
+    const query =
+      `WITH ${recent}` +
       `SELECT k.key, COUNT(DISTINCT r.rid)::bigint AS occurrences FROM recent r ` +
       `CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(r.metadata) = 'object' THEN r.metadata ELSE '{}'::jsonb END) t ` +
       `CROSS JOIN LATERAL (` +
@@ -390,10 +420,7 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       `SELECT t.key || '.' || n.key FROM jsonb_each(CASE WHEN jsonb_typeof(t.value) = 'object' THEN t.value ELSE '{}'::jsonb END) n` +
       `) k ` +
       `GROUP BY k.key ORDER BY occurrences DESC, k.key COLLATE "C" ASC LIMIT ${DISCOVER_MAX_KEYS}`;
-    return {
-      query,
-      parameters: [projects, params.from, params.to, params.sampleSize ?? DISCOVER_DEFAULT_SAMPLE_SIZE],
-    };
+    return { query, parameters };
   }
 
   /**

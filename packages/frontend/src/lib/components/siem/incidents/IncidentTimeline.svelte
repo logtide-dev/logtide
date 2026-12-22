@@ -176,7 +176,7 @@
 								</div>
 							{/if}
 						</div>
-					{:else if entry.kind === 'alert_trigger' || entry.kind === 'monitor_check' || entry.kind === 'hardware_check'}
+					{:else if entry.kind === 'alert_trigger' || entry.kind === 'monitor_check' || entry.kind === 'hardware_check' || entry.kind === 'external_message'}
 						{@const body = describeSourceEvent(entry.event)}
 						<div class="rounded-lg border border-border bg-card p-3">
 							<div class="flex flex-wrap items-center gap-2">
@@ -185,7 +185,9 @@
 										? 'Alert triggered'
 										: entry.kind === 'hardware_check'
 											? 'Hardware health changed'
-											: 'Monitor check failed'}
+											: entry.kind === 'external_message'
+												? 'Message from the source'
+												: 'Monitor check failed'}
 								</span>
 								<span class="ml-auto text-xs text-muted-foreground">
 									<Timestamp value={entry.event.time} showZone />
