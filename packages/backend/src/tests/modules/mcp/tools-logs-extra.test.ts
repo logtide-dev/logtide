@@ -87,4 +87,28 @@ describe('MCP wait_for_logs and find_correlated_logs', () => {
     const none = await call(ctx.apiKey.plainKey, 'find_correlated_logs', { identifier: 'nope' });
     expect(none.data.logs).toEqual([]);
   });
+
+  it('log_patterns returns counts, one example per pattern and the query that finds it', async () => {
+    const ctx = await createTestContext();
+    for (let i = 0; i < 4; i++) {
+      await createTestLog({ projectId: ctx.project.id, message: `user ${i} logged in`, time: new Date(Date.now() - 60_000 + i) });
+    }
+    const res = await call(ctx.apiKey.plainKey, 'log_patterns', { compare: 'previous' });
+    expect(res.data).toMatchObject({ total: 4, sampled: 4, countsAreEstimates: false, comparison: 'not_enough_data' });
+    expect(res.data.patterns).toEqual([
+      {
+        template: 'user <num> logged in',
+        service: expect.any(String),
+        count: 4,
+        share: 1,
+        levels: { info: 4 },
+        example: expect.stringMatching(/^user \d logged in$/),
+        query: expect.stringContaining('~("^user .* logged in$")'),
+        queryIsApproximate: false,
+      },
+    ]);
+    const bad = await call(ctx.apiKey.plainKey, 'log_patterns', { query: '(level:error' });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain('Invalid query');
+  });
 });

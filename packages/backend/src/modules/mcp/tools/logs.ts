@@ -6,7 +6,12 @@ import { LogQueryError } from '../../query/build-log-filter.js';
 import { McpToolError, pickProject, requireScope, type McpAccessContext } from '../access-context.js';
 import { inProject, isoDate, MAX_RANGE_MS, runTool, truncateLog } from '../output.js';
 import { correlationService } from '../../correlation/service.js';
+import { QueryTimeoutError, RegexNotSupportedError } from '@logtide/reservoir';
+import { QUERY_TIMEOUT_MESSAGE } from '../../traces/query-errors.js';
 import { acquireWaitSlot, waitForLogs } from '../wait-for-logs.js';
+import { ExplorerParamError } from '../../query/explorer-params.js';
+import { logPatternsService } from '../../log-patterns/service.js';
+import { PatternsBusyError } from '../../log-patterns/run.js';
 
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -190,6 +195,76 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
         const range = resolveTimeRange(args.from, args.to);
         return {
           errors: await inProject(base, project, () => queryService.getTopErrors(project.id, args.limit, range.from, range.to)),
+        };
+      }),
+  );
+
+  server.registerTool(
+    'log_patterns',
+    {
+      description:
+        'The recurring patterns of the log messages of a project (variable parts replaced by <num>, <ip>, <id>, ...), largest first, ' +
+        'with a count, one example and a query for search_logs per pattern. Computed over a random sample of 20,000 logs: ' +
+        'when countsAreEstimates is true the counts are estimates. With compare, each pattern says whether it is new, gone, up, down ' +
+        'or steady against that period (changeRatio is now over then); no change is given when there is too little data. ' +
+        'Without from/to the last 1 hour is used.',
+      inputSchema: {
+        projectId: projectIdArg,
+        query: z.string().optional().describe('LogTide query language expression limiting the logs, like in search_logs.'),
+        service: z.string().optional().describe('Only logs of this service name.'),
+        level: z.array(z.enum(LEVELS)).optional().describe('Only these levels.'),
+        from: fromArg,
+        to: toArg,
+        compare: z
+          .enum(['previous', 'day', 'week'])
+          .optional()
+          .describe('Compare with the period just before, the same period a day earlier (ranges up to 24 hours) or a week earlier.'),
+        limit: z.number().int().min(1).max(100).default(30).describe('Maximum patterns returned, 1 to 100. Default 30.'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    (args) =>
+      runTool('log_patterns', async () => {
+        requireScope(ctx, 'logs');
+        const project = pickProject(ctx, args.projectId);
+        const range = resolveTimeRange(args.from, args.to);
+        let result;
+        try {
+          result = await inProject(base, project, () => logPatternsService.getPatterns({
+            projectId: project.id,
+            q: args.query,
+            service: args.service,
+            level: args.level,
+            from: range.from,
+            to: range.to,
+            compare: args.compare,
+          }));
+        } catch (err) {
+          if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
+          if (err instanceof QueryTimeoutError) throw new McpToolError(QUERY_TIMEOUT_MESSAGE);
+          if (err instanceof PatternsBusyError || err instanceof ExplorerParamError || err instanceof RegexNotSupportedError) {
+            throw new McpToolError(err.message);
+          }
+          throw err;
+        }
+        return {
+          sampled: result.sampled,
+          total: result.total,
+          countsAreEstimates: !result.exact,
+          ...(result.comparison ? { comparison: result.comparison.status } : {}),
+          patterns: result.patterns.slice(0, args.limit).map((pattern) => ({
+            template: pattern.template,
+            service: pattern.service,
+            count: pattern.count,
+            share: Math.round(pattern.share * 1000) / 1000,
+            levels: pattern.levels,
+            example: truncateLog({ message: pattern.examples[0] ?? '' }).message,
+            query: pattern.query,
+            queryIsApproximate: pattern.approximate,
+            ...(pattern.change ? { change: pattern.change.kind, changeRatio: pattern.change.ratio } : {}),
+          })),
+          morePatterns: Math.max(0, result.patterns.length - args.limit) || undefined,
+          otherCount: result.other?.count,
         };
       }),
   );
