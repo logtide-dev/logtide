@@ -13,7 +13,8 @@
 import { sql, type ExpressionBuilder, type Kysely, type Selectable, type SqlBool, type Transaction } from 'kysely';
 import type { IncidentStatus } from '@logtide/shared';
 import type { Database, DetectionEventsTable, IncidentGroupingKeysTable, IncidentsTable } from '../../../database/types.js';
-import { SOURCE_COLUMNS } from '../detection-source.js';
+import { fromSources, SOURCE_COLUMNS } from '../detection-source.js';
+import { ruleOfCampaign } from './key.js';
 import { JOIN_WITHIN_MS, MAX_AGE_MS } from './thresholds.js';
 
 export type Trx = Transaction<Database>;
@@ -80,6 +81,24 @@ export function inProject<T extends 'detection_events' | 'incident_grouping_keys
     (projectId === null
       ? eb('project_id' as never, 'is', null as never)
       : eb('project_id' as never, '=', projectId as never)) as ReturnType<typeof eb.val<SqlBool>>;
+}
+
+/**
+ * Detections of a key without an incident, newest first. For the key of a
+ * campaign: the ones of its rule, from any address, that opened nothing.
+ */
+export function unplacedRows(trx: Kysely<Database>, scope: Scope, key: string) {
+  const ruleId = ruleOfCampaign(key);
+  const query = trx
+    .selectFrom('detection_events')
+    .select(DETECTION_COLUMNS)
+    .where('organization_id', '=', scope.organizationId)
+    .where('project_id', scope.projectId === null ? 'is' : '=', scope.projectId)
+    .where('incident_id', 'is', null)
+    .orderBy('time', 'desc');
+  return ruleId === null
+    ? query.where('grouping_key', '=', key).where('grouping_state', 'in', ['apart', 'pending'])
+    : query.where(fromSources([ruleId])).where('grouping_key', 'like', 'ip:%').where('grouping_state', '=', 'apart');
 }
 
 export function isActive(status: IncidentStatus): boolean {

@@ -4,10 +4,14 @@ import { groupDetections } from './group.js';
 import { afterGrouping } from './after.js';
 import { flushNotices } from './notify.js';
 import { sweepRisk } from '../risk/open.js';
+import { leftBacklogs, linkBacklog } from './backlog.js';
+import { DAY_MS } from './thresholds.js';
 
 /** Younger ones still belong to the job that stored them. */
 const LEFT_BEHIND_AFTER_MS = 60_000;
 const PAGE = 500;
+/** Time one run spends linking old detections: the next one is five minutes away. */
+const BACKLOG_MS = 120_000;
 
 /**
  * Groups the detections a crash left `pending` and sends the notices left
@@ -28,6 +32,15 @@ export async function recoverPending(now = new Date()): Promise<number> {
       recovered += await recoverOrganization(organizationId, before);
     } catch (error) {
       console.error(`[SiemGrouping] Detections of organization ${organizationId} left for the next run:`, error);
+    }
+  }
+
+  const until = Date.now() + BACKLOG_MS;
+  for (const backlog of await leftBacklogs(new Date(now.getTime() - 7 * DAY_MS))) {
+    try {
+      await linkBacklog(backlog, until);
+    } catch (error) {
+      console.error('[SiemGrouping] Older detections left for the next run:', error);
     }
   }
 
