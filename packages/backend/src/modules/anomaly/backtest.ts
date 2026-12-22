@@ -12,13 +12,15 @@ const DAYS_PER_ALLOWED_ALERT = 28;
  * often that happens shows in the single ones long before 35 days hold enough
  * pairs to tell. Above this many expected pairs in 28 days it is too irregular.
  */
-const MAX_EXPECTED_ALERTS = 1;
+const MAX_EXPECTED_ALERTS = 0.5;
 
 export interface Backtest {
   /** At least 14 days of history. Under that nothing else means anything. */
   enough: boolean;
   alerts: number;
   episodes: Episode[];
+  /** Start of the windows found anomalous, to be kept out of the reference. */
+  anomalous: Date[];
   evaluatedDays: number;
   /** More alerts than one in 28 days: "too irregular". */
   irregular: boolean;
@@ -35,7 +37,7 @@ export function backtest(history: Window[], sensitivity: Sensitivity, tz: string
   const windows = [...history]
     .sort((a, b) => a.start.getTime() - b.start.getTime())
     .map((w) => ({ ...w, anomalous: false }));
-  const empty: Backtest = { enough: false, alerts: 0, episodes: [], evaluatedDays: 0, irregular: false, silenceCoverage: 0 };
+  const empty: Backtest = { enough: false, alerts: 0, episodes: [], anomalous: [], evaluatedDays: 0, irregular: false, silenceCoverage: 0 };
   if (!windows.length) return empty;
   const first = windows[0].start.getTime();
   const last = windows[windows.length - 1].start.getTime() + WINDOW_MS;
@@ -77,6 +79,7 @@ export function backtest(history: Window[], sensitivity: Sensitivity, tz: string
     enough: true,
     alerts: episodes.length,
     episodes,
+    anomalous: windows.filter((w) => w.anomalous).map((w) => w.start),
     evaluatedDays,
     irregular: episodes.length > Math.floor(evaluatedDays / DAYS_PER_ALLOWED_ALERT) || expected > MAX_EXPECTED_ALERTS,
     silenceCoverage: judged ? silence / judged : 0,
