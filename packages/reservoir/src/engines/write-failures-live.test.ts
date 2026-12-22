@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@clickhouse/client';
+import { MongoClient } from 'mongodb';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget } from '../conformance/index.js';
@@ -279,21 +280,31 @@ describe.skipIf(!engines.includes('mongodb'))('MongoDB', () => {
     60_000,
   );
 
-  it('waits for the journal before it confirms, and keeps the w of the server', async () => {
-    const p = randomUUID();
-    const db = (engine as any).getDb();
-    await db.command({ profile: 2 });
+  it('asks for the journal on every write it confirms, and leaves w to the server', async () => {
+    const { host, port, database } = await configOf('mongodb');
+    const client = new MongoClient(`mongodb://${host}:${port}/${database}`, { monitorCommands: true });
+    const sent: Record<string, unknown[]> = {};
+    client.on('commandStarted', ({ commandName, command }) => {
+      if (commandName === 'insert' || commandName === 'update') (sent[command[commandName]] ??= []).push(command.writeConcern);
+    });
+    await client.connect();
+    const own = new MongoDBEngine(await configOf('mongodb'), { client });
     try {
-      await engine.ingestReturning([log(p, 'journaled')]);
-      await engine.ingestSpans([span(p, 's1')]);
-      await engine.ingestMetrics([{ time: new Date(), projectId: p, organizationId: ORG, metricName: 'm', metricType: 'gauge', value: 1, serviceName: 's', exemplars: [{ exemplarValue: 1 }] }]);
-      await engine.upsertTraces([summary(p)]);
+      await own.initialize();
+      for (const name of Object.keys(sent)) delete sent[name];
+      const p = randomUUID();
+      await own.ingest([log(p, 'a')]);
+      await own.ingestReturning([log(p, 'b')]);
+      await own.ingestSpans([span(p, 's1')]);
+      await own.ingestMetrics([{ time: new Date(), projectId: p, organizationId: ORG, metricName: 'm', metricType: 'gauge', value: 1, serviceName: 's', exemplars: [{ exemplarValue: 1 }] }]);
+      await own.upsertTraces([summary(p)]);
+      const { logs, spans, metrics, metric_exemplars: exemplars, traces } = sent;
+      expect({ logs, spans, metrics, exemplars, traces }).toEqual({
+        logs: [{ j: true }, { j: true }], spans: [{ j: true }], metrics: [{ j: true }], exemplars: [{ j: true }], traces: [{ j: true }],
+      });
     } finally {
-      await db.command({ profile: 0 });
+      await client.close();
     }
-    const writes = (await db.collection('system.profile').find({ op: { $in: ['insert', 'update'] } }).toArray()) as any[];
-    const journaled = new Set(writes.filter((d) => d.writeConcern?.j === true).map((d) => d.ns.split('.')[1]));
-    expect([...journaled]).toEqual(expect.arrayContaining(['logs', 'spans', 'metrics', 'metric_exemplars', 'traces']));
   });
 
   it('a NUL in a key is removed and the log stored', async () => {
