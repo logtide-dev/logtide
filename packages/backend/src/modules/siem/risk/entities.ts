@@ -19,6 +19,7 @@ import {
   MAX_HISTORY,
   ownKeys,
   scoredEntities,
+  statusVersion,
   type EntityRef,
   type KeyFacts,
   type ProjectHistoryRow,
@@ -87,9 +88,32 @@ let queue: Promise<unknown> = Promise.resolve();
 
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Call when a reset, a group or a switch changes what the list of an organization says. */
+type Noisy = Awaited<ReturnType<typeof noisyDetail>>;
+/** Pages of very noisy entities, kept as long as the list, by organization. */
+const noisyPages = new Map<string, Map<string, { version: string; result: Promise<Noisy> }>>();
+
+/** Call when a reset, a group or a switch changes what the pages of an organization say. */
 export function forgetEntities(organizationId: string): void {
   computed.delete(organizationId);
+  noisyPages.delete(organizationId);
+}
+
+/** Computed once a minute, and again as soon as somebody resolves, reopens or marks an incident. */
+async function noisyPage(opts: Parameters<typeof noisyDetail>[0]): Promise<Noisy> {
+  const version = await statusVersion(db, opts.organizationId);
+  const pages = noisyPages.get(opts.organizationId) ?? new Map<string, { version: string; result: Promise<Noisy> }>();
+  noisyPages.set(opts.organizationId, pages);
+  const key = JSON.stringify([opts.projectId, opts.entity.type, opts.entity.value, opts.since.getTime(), opts.limit]);
+  const known = pages.get(key);
+  if (known && known.version === version) return known.result;
+  const entry = { version, result: noisyDetail(opts) };
+  pages.set(key, entry);
+  const drop = () => {
+    if (pages.get(key) === entry) pages.delete(key);
+  };
+  // A sum that did not come in time is asked again.
+  entry.result.then((found) => (found ? void setTimeout(drop, LIST_TTL_MS).unref() : drop()), drop);
+  return entry.result;
 }
 
 /**
@@ -297,7 +321,7 @@ export async function entityDetail(opts: {
   const standing = standings(groups)(entity.type, entity.value);
   const cut = rows.length >= MAX_HISTORY && rows[rows.length - 1].detection.recordedAt.getTime() > now.getTime() - HISTORY_HOURS * HOUR_MS;
   if (cut) {
-    const noisy = await noisyDetail({ organizationId, projectId, entity, since, at: now, limit: opts.limit });
+    const noisy = await noisyPage({ organizationId, projectId, entity, since, at: now, limit: opts.limit });
     if (noisy) {
       return {
         ...noisy,
