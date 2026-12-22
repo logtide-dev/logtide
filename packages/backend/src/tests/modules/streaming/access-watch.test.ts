@@ -59,6 +59,16 @@ describe('live streams and lost access', () => {
     return state;
   }
 
+  /** A minute at a time: the timer starts only once the server has looked the reader up. */
+  const minutePasses = (state: { code: number }) =>
+    vi.waitFor(
+      async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(state.code).toBe(1008);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+
   /** Reads an event stream in the background. */
   async function events(path: string, token: string) {
     const controller = new AbortController();
@@ -109,9 +119,7 @@ describe('live streams and lost access', () => {
     const ownerSocket = await socket(ownerToken);
 
     await db.deleteFrom('organization_members').where('id', '=', member.id).execute();
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    await vi.waitFor(() => expect(removedSocket.code).toBe(1008), { timeout: 5000 });
+    await minutePasses(removedSocket);
     expect(ownerSocket.code).toBe(0);
   });
 
@@ -120,9 +128,7 @@ describe('live streams and lost access', () => {
     const removedSocket = await socket(member.token);
 
     await db.updateTable('users').set({ disabled: true }).where('id', '=', member.userId).execute();
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    await vi.waitFor(() => expect(removedSocket.code).toBe(1008), { timeout: 5000 });
+    await minutePasses(removedSocket);
   });
 
   it('ends the stream of a revoked API key', async () => {
