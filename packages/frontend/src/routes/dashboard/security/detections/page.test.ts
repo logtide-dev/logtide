@@ -33,7 +33,10 @@ vi.mock('$lib/api/sigma', () => ({
   sigmaAPI: { getRuleDetail: vi.fn().mockResolvedValue({ rule: { title: 'Nine' } }), listRules: vi.fn().mockResolvedValue({ rules: [], total: 0 }), createException: h.createException },
 }));
 vi.mock('$lib/api/stream-tickets', () => ({ requestStreamTicket: vi.fn().mockResolvedValue('t') }));
-vi.mock('$lib/api/siem', () => ({ getDashboardStats: vi.fn() }));
+vi.mock('$lib/api/siem', () => ({
+  getDashboardStats: vi.fn(),
+  getIncident: vi.fn().mockResolvedValue({ incident: { title: 'Break-in on web-03' } }),
+}));
 vi.mock('$lib/stores/toast', () => ({
   toastStore: { success: h.success, warning: vi.fn(), error: h.error, info: vi.fn() },
 }));
@@ -368,6 +371,15 @@ describe('detections page, the side panel', () => {
     // Similar: the other row of the rule, not this one.
     const similar = await within(panel).findByRole('list', { name: 'Similar detections' });
     expect(within(similar).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/dashboard/security/detections?ruleId=r1&detection=d2']);
+  });
+
+  it('spaces its place in the list, gives one time when first and last are one, and names the incident', async () => {
+    const one = '2026-12-22T10:00:00.000Z';
+    h.groups.mockResolvedValue({ groups: [row({ ruleTitle: 'First', count: 4, incidentId: 'i7', from: one, to: one })], total: 1 });
+    const panel = await openFirst();
+    expect(panel.textContent?.replace(/\s+/g, ' ')).toContain('1 of 1 on this page');
+    expect(panel.textContent).not.toContain(', first');
+    expect(await within(panel).findByRole('link', { name: 'Break-in on web-03' })).toHaveAttribute('href', '/dashboard/incidents/i7');
   });
 
   it('moves with J and K without closing or loading the list again, and Escape goes back to the row', async () => {
