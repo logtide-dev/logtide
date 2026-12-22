@@ -22,6 +22,17 @@ export interface GetNotificationsResponse {
   unreadCount: number;
 }
 
+export interface NotificationFilters {
+  organizationId?: string;
+  type?: Notification['type'];
+}
+
+export interface NotificationSummary {
+  /** Capped at 100 by the server. */
+  unreadCount: number;
+  latestUnreadId: string | null;
+}
+
 export class NotificationsAPI {
   constructor(private getToken: () => string | null) { }
 
@@ -52,12 +63,18 @@ export class NotificationsAPI {
     return response.json();
   }
 
-  async getNotifications(options?: {
+  getSummary(): Promise<NotificationSummary> {
+    return this.request('/notifications/summary');
+  }
+
+  async getNotifications(options?: NotificationFilters & {
     unreadOnly?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<GetNotificationsResponse> {
     const params = new URLSearchParams();
+    if (options?.organizationId) params.set('organizationId', options.organizationId);
+    if (options?.type) params.set('type', options.type);
     if (options?.unreadOnly) params.set('unreadOnly', 'true');
     if (options?.limit) params.set('limit', options.limit.toString());
     if (options?.offset) params.set('offset', options.offset.toString());
@@ -86,8 +103,12 @@ export class NotificationsAPI {
     });
   }
 
-  async deleteAllNotifications(): Promise<void> {
-    await this.request('/notifications/all', {
+  async deleteAllNotifications(filters: NotificationFilters = {}): Promise<void> {
+    const params = new URLSearchParams();
+    if (filters.organizationId) params.set('organizationId', filters.organizationId);
+    if (filters.type) params.set('type', filters.type);
+    const queryString = params.toString();
+    await this.request(`/notifications/all${queryString ? `?${queryString}` : ''}`, {
       method: 'DELETE',
     });
   }
