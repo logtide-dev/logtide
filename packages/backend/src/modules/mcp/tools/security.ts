@@ -207,7 +207,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
         return {
           incident: viewIncidentDetail(incident, crossProject),
           comments: (comments ?? []).slice(-args.comments).map(viewIncidentComment),
-          history: (history ?? []).slice(0, args.history).map(viewIncidentHistory),
+          history: (history ?? []).slice(0, args.history).map((h) => viewIncidentHistory(h, crossProject)),
           detections: detections.detections.filter((d) => isRowReachable(ctx, d)).map(viewDetection),
           detectionsTotal: detections.total,
         };

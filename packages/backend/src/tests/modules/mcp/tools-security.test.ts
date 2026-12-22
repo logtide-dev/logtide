@@ -333,6 +333,34 @@ describe('MCP security tools', () => {
       expect(cleanGet.data.incident.mitreTechniques).toEqual(['T9999.9']);
     });
 
+    it('keeps the text of an edited description out of the history when another project is in it', async () => {
+      const w = await world();
+      await seedCross(w);
+      const clean = await addIncident(w, 'clean one', { project_id: w.p1.id });
+      for (const id of [w.ids.incP1, clean]) {
+        await db
+          .insertInto('incident_history')
+          .values({
+            incident_id: id,
+            action: 'description_change',
+            field_name: 'description',
+            old_value: 'EDITEDBEFORE',
+            new_value: 'EDITEDAFTER',
+          })
+          .execute();
+      }
+      const h = await token(w, [w.p1.id]);
+
+      const cross = await call(h, 'get_incident', { incidentId: w.ids.incP1 });
+      expect(cross.data.incident.crossProject).toBe(true);
+      expect(cross.data.history.map((x: { action: string }) => x.action)).toContain('description_change');
+      expect(cross.text).not.toContain('EDITED');
+
+      const whole = await call(h, 'get_incident', { incidentId: clean });
+      expect(whole.text).toContain('EDITEDBEFORE');
+      expect(whole.text).toContain('EDITEDAFTER');
+    });
+
     it('full reach: nothing is hidden', async () => {
       const w = await world();
       await seedCross(w);
