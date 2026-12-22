@@ -19,11 +19,11 @@ export async function afterGrouping(
       console.error(`[SiemGrouping] Addresses of incident ${incidentId} not enriched:`, error);
     }
   }
-  try {
-    await flushNotices(organizationId);
-  } catch (error) {
-    console.error('[SiemGrouping] Notices left for the recovery job:', error);
-  }
+  const tell = () =>
+    flushNotices(organizationId).catch((error) => {
+      console.error('[SiemGrouping] Notices left for the recovery job:', error);
+    });
+  await tell();
   const until = Date.now() + BACKLOG_MS;
   for (const backlog of outcome.backlog ?? []) {
     try {
@@ -32,4 +32,6 @@ export async function afterGrouping(
       console.error('[SiemGrouping] Older detections left for the recovery job:', error);
     }
   }
+  // They may have raised the severity people were just told.
+  if (outcome.backlog?.length) await tell();
 }

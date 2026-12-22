@@ -57,6 +57,17 @@ describe('groupDetections', () => {
       expect(await invariants(s.orgId, 3)).toEqual([]);
     });
 
+    it('with two workers, whoever decides last counts what the other stored after', async () => {
+      const s = await setup();
+      const rule = await s.rule('high');
+      const early = await record(s, times(2, () => ({ rule, ip: IP })), { ago: 200 });
+      const late = await record(s, [{ rule, ip: IP }]);
+      await groupDetections(late, s.orgId);
+      await groupDetections(early, s.orgId);
+      expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([3]);
+      expect(await invariants(s.orgId, 3)).toEqual([]);
+    });
+
     it('two high rules of one attacker are one incident', async () => {
       const s = await setup();
       await hit(s, [{ rule: await s.rule('high'), ip: IP }]);
@@ -172,6 +183,22 @@ describe('groupDetections', () => {
       expect(await incidentsOf(s.orgId)).toEqual([]);
       for (let i = 5; i <= 9; i++) await hit(s, [{ rule, ip: `81.2.69.${i}` }]);
       expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([9]);
+    });
+
+    it('counts what another worker stored a moment later', async () => {
+      const s = await setup();
+      const rule = await s.rule('medium');
+      const early = await record(s, times(3, (i) => ({ rule, ip: `93.184.216.${i}` })), { ago: 200 });
+      const late = await record(s, times(2, (i) => ({ rule, ip: `93.184.217.${i}` })));
+      await db.updateTable('detection_events').set({ grouping_key: null }).where('id', 'in', early).execute();
+      await groupDetections(late, s.orgId);
+      for (const id of early) {
+        const row = await db.selectFrom('detection_events').select('primary_entity_value').where('id', '=', id).executeTakeFirstOrThrow();
+        await db.updateTable('detection_events').set({ grouping_key: `ip:${row.primary_entity_value}` }).where('id', '=', id).execute();
+      }
+      await groupDetections(early, s.orgId);
+      expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([5]);
+      expect(await invariants(s.orgId, 5)).toEqual([]);
     });
 
     it('an address with its own incident keeps it', async () => {
@@ -340,6 +367,17 @@ describe('groupDetections', () => {
       await hit(quiet, [{ rule, ip: IP }]);
       expect(await incidentsOf(quiet.orgId)).toHaveLength(2);
       expect(await invariants(s.orgId, 23)).toEqual([]);
+    });
+
+    it('one attacker against a host silences none of the others, whatever ingestion adds', async () => {
+      const s = await setup();
+      const rule = await s.rule('critical');
+      const line = (ip: string): Hit => ({ rule, message: `Failed password for root from ${ip} port 22 ssh2`, metadata: { hostname: 'web-1' } });
+      await hit(s, [line(IP)]);
+      const [{ id }] = await incidentsOf(s.orgId);
+      await incidentsService.update(id, s.orgId, { status: 'false_positive' }, s.user.id);
+      const outcome = await hit(s, times(30, (i) => line(`93.184.216.${i + 1}`)));
+      expect([outcome.opened.length, outcome.muted.length]).toEqual([1, 0]);
     });
 
     it('a campaign marked so silences its addresses, and never a new attacker', async () => {
