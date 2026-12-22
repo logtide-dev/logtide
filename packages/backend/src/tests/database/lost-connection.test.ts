@@ -2,7 +2,7 @@
 import { EventEmitter } from 'node:events';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-const { clients } = vi.hoisted(() => ({ clients: [] as EventEmitter[] }));
+const { clients, pools } = vi.hoisted(() => ({ clients: [] as EventEmitter[], pools: [] as EventEmitter[] }));
 vi.mock('pg', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   class Client extends Emitter {
@@ -12,8 +12,15 @@ vi.mock('pg', async () => {
   class Pool extends Emitter {
     private readonly client = new Client();
     query = vi.fn(async () => ({ rows: [] }));
+    constructor() {
+      super();
+      pools.push(this);
+    }
     async connect() {
-      if (!clients.includes(this.client)) clients.push(this.client);
+      if (!clients.includes(this.client)) {
+        clients.push(this.client);
+        this.emit('connect', this.client);
+      }
       return this.client;
     }
     async end() {}
@@ -21,13 +28,14 @@ vi.mock('pg', async () => {
   return { default: { Pool, Client }, Pool, Client };
 });
 
-// The setup of the suite has loaded the real pool already: a copy with the fake one is needed.
+// Fresh copies on the fake: the setup of the whole suite has loaded the real ones already.
 let db: typeof import('../../database/connection.js').db;
 let pool: typeof import('../../database/connection.js').pool;
-
+let queue: typeof import('../../queue/queue-factory.js');
 beforeAll(async () => {
   vi.resetModules();
   ({ db, pool } = await import('../../database/connection.js'));
+  queue = await import('../../queue/queue-factory.js');
 });
 
 describe('a connection lost while it is in use', () => {
@@ -49,5 +57,14 @@ describe('a connection lost while it is in use', () => {
     const listeners = client.listenerCount('error');
     for (let i = 0; i < 20; i++) await pool.connect();
     expect(client.listenerCount('error')).toBe(listeners);
+  });
+
+  it('nor when the queue on postgres loses one of its own', async () => {
+    queue.initializeQueueSystem({ backend: 'graphile', databaseUrl: 'postgresql://none' });
+    const own = pools.at(-1) as unknown as typeof pool;
+    expect(own).not.toBe(pool);
+    const client = (await own.connect()) as unknown as EventEmitter;
+    expect(() => client.emit('error', lost)).not.toThrow();
+    await queue.shutdownQueueSystem();
   });
 });

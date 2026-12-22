@@ -1410,6 +1410,8 @@ export class TimescaleEngine extends StorageEngine {
   ): Promise<T> {
     const client = await this.getPool().connect();
     let broken: Error | undefined;
+    const ended = (err: Error) => { broken = err; }; // as in inTransaction
+    client.on?.('error', ended);
     try {
       await client.query(begin);
       await client.query("SELECT set_config('statement_timeout', $1, true)", [String(ms > 0 ? Math.ceil(ms) : 0)]);
@@ -1426,6 +1428,7 @@ export class TimescaleEngine extends StorageEngine {
       }
       throw asQueryTimeout(err, ms, 'timescale') ?? err;
     } finally {
+      client.off?.('error', ended);
       client.release(broken);
     }
   }
