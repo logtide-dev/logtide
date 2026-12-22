@@ -234,7 +234,8 @@ describe.skipIf(!engines.includes('clickhouse'))('ClickHouse', () => {
     const p = randomUUID();
     const now = Date.now();
     await engine.ingestSpans([span(p, 'long', { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })]);
-    expect((await engine.getSpansByTraceId('t1', p))[0].durationMs).toBe(4_294_967_295);
+    // Stored as the most the column holds, read from start and end.
+    expect((await engine.getSpansByTraceId('t1', p))[0].durationMs).toBe(60 * DAY);
     expect(await engine.upsertTraces([summary(p, { startTime: new Date(now - 60 * DAY), endTime: new Date(now), durationMs: 60 * DAY })])).toEqual({ refused: 0 });
     const trace = await engine.getTraceById('t1', p);
     expect(trace!.endTime.getTime() - trace!.startTime.getTime()).toBe(60 * DAY);
