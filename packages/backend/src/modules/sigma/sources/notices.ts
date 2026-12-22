@@ -1,6 +1,7 @@
 /** What the owners and admins of an organization are told about its sources of rules. */
 
 import { db } from '../../../database/connection.js';
+import { MAX_ORGANIZATION_BYTES } from '../rule-size.js';
 import { SOURCE_ERRORS, type SourceErrorCode } from './errors.js';
 
 const LISTED_TITLES = 10;
@@ -74,6 +75,20 @@ export function tellWaiting(source: NoticeSource, runId: string): Promise<void> 
     `Rule changes from ${source.name} wait for you`,
     'Nothing has changed yet: review the changes, then accept or dismiss them.',
     { event: 'waiting', runId }
+  );
+}
+
+export function noRoomMessage(missing: number): string {
+  const mb = (Math.ceil((missing / 2 ** 20) * 10) / 10).toFixed(1);
+  return `The accepted changes were not applied: with them, all the rules of the organization would take ${mb} MB more than the ${MAX_ORGANIZATION_BYTES / 2 ** 20} MB they can take. Delete some of the largest rules and accept the changes again, or dismiss them.`;
+}
+
+export function tellNoRoom(source: NoticeSource, missing: number, runId: string): Promise<void> {
+  return tellAdmins(
+    source,
+    `Rule changes from ${source.name} do not fit`,
+    `${noRoomMessage(missing)} Until then its rules stay as they are, and newer versions are still read.`,
+    { event: 'no_room', runId, missingBytes: missing }
   );
 }
 
