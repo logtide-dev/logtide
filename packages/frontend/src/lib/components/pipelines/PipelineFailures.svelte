@@ -25,7 +25,7 @@
   <div class="flex items-start gap-1.5 text-xs text-warning-text" data-testid="pipeline-failures">
     <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
     <p>
-      Step failures in the last 24 hours: {parts.join(', ')}
+      Failed steps in the last 24 hours: {parts.join(', ')}
       {#if explain}
         <span class="block text-muted-foreground">
           A log counts once for each step that failed on it. It is stored anyway, without the missing fields.

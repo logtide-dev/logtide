@@ -51,6 +51,7 @@ import { describeSpanWeightConformance } from './suites/span-weight.js';
 import { describeSpanTotalsConformance } from './suites/span-totals.js';
 import { describeNumericComparisonConformance } from './suites/numeric-comparisons.js';
 import { describeMultiProjectConformance } from './suites/multi-project.js';
+import { describePipelineRecordsConformance } from './suites/pipeline-records.js';
 
 export type ConformanceEngine = EngineType | 'reference';
 
@@ -334,5 +335,6 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeSpanTotalsConformance(ctx);
     describeNumericComparisonConformance(ctx);
     describeMultiProjectConformance(ctx);
+    describePipelineRecordsConformance(ctx);
   });
 }

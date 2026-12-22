@@ -402,6 +402,10 @@ export class IntegrationsService {
       connection.tracker.getDestination(connection.credentials, input.destinationId)
     );
     if (!destination) throw new IntegrationError(400, 'This destination cannot be found, or the token cannot see it');
+    const { tracker, credentials } = connection;
+    if (tracker.canCreate && !(await this.read(connection, () => tracker.canCreate!(credentials, destination.id)))) {
+      throw new IntegrationError(400, `The token can see ${destination.name} but cannot create issues in it`);
+    }
 
     let issueType: { id: string; name: string } | undefined;
     if (connection.row.provider === 'jira') {

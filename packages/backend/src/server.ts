@@ -1,3 +1,4 @@
+import { noteIgnoredForwardedFor } from './utils/ignored-proxy.js';
 import Fastify, { type FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -129,6 +130,9 @@ export async function build(opts: BuildOptions = {}) {
     trustProxy: fastifyTrustProxy(config.TRUST_PROXY),
     ...fastifyOpts,
   });
+  if (config.TRUST_PROXY === false) {
+    fastify.addHook('onRequest', async (request) => noteIgnoredForwardedFor(request.ip, request.headers['x-forwarded-for']));
+  }
   // First, so that no plugin after it logs what was searched for.
   redactSearchText(fastify);
 

@@ -18,6 +18,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
@@ -202,6 +203,7 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
       emailRecipients.map((email) =>
         transporter
           .sendMail({
+            ...destinationTag(routing.channels, [email]),
             from: config.SMTP_FROM,
             to: email,
             ...mail,

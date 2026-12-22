@@ -81,6 +81,20 @@ async function repositories(c: GitHubCredentials): Promise<Repo[]> {
   return repos;
 }
 
+/** How many repositories a new token is tried on before it is refused. */
+const MAX_PROBES = 10;
+
+/**
+ * Whether the token may create issues there, asked by sending one with nothing
+ * in it: GitHub refuses a token that may only read, and creates nothing from a
+ * request without a title.
+ */
+async function mayCreate(c: GitHubCredentials, repo: string): Promise<boolean> {
+  const res = await call(c, `/repos/${repo}/issues`, {});
+  if (res.status === 401 || res.status >= 500 || limitedFor(res) !== undefined) throw readError(res);
+  return res.status !== 403 && res.status !== 404 && res.status !== 410;
+}
+
 const toOption = (r: Repo): DestinationOption => ({ id: r.full_name, name: r.full_name, isPublic: !r.private });
 
 function parseUrl(url: string): IssueRef | null {
@@ -113,14 +127,21 @@ export const githubTracker: IssueTracker<GitHubCredentials> = {
 
       const repos = await repositories(c);
       const withIssues = repos.filter((r) => r.has_issues !== false && !r.archived);
-      // A public repository can be read without any permission, so probe a private one if there is one.
-      const probe = withIssues.find((r) => r.private) ?? withIssues[0];
-      if (!probe || !REPO_ID.test(probe.full_name)) {
+      // The private ones first: those are certainly among the ones the token was given.
+      const usable = withIssues.filter((r) => REPO_ID.test(r.full_name));
+      const probes = [...usable.filter((r) => r.private), ...usable.filter((r) => !r.private)].slice(0, MAX_PROBES);
+      if (probes.length === 0) {
         return { ok: false, reason: 'missing_permission', detail: 'The token has access to no repository with issues enabled.' };
       }
-      const issues = await call(c, `/repos/${probe.full_name}/issues?per_page=1&state=all`);
-      if (issues.status === 403 || issues.status === 404) throw new TrackerError('missing_permission', NEEDS_ISSUES);
-      if (issues.status !== 200) throw readError(issues);
+      let allowed = false;
+      for (const repo of probes) {
+        allowed = await mayCreate(c, repo.full_name);
+        if (allowed) break;
+      }
+      // Public repositories are listed whether or not the token was given them: with more than
+      // were tried, the one it may write to can be further on. Setting a destination asks again.
+      const unknown = probes.every((r) => !r.private) && usable.length > probes.length;
+      if (!allowed && !unknown) throw new TrackerError('missing_permission', NEEDS_ISSUES);
       return { ok: true, account: login };
     } catch (error) {
       const failed = asTrackerError(error);
@@ -149,6 +170,15 @@ export const githubTracker: IssueTracker<GitHubCredentials> = {
       const repo = res.data as Repo | undefined;
       if (res.status !== 200 || typeof repo?.full_name !== 'string') throw readError(res);
       return toOption(repo);
+    } catch (error) {
+      throw asTrackerError(error);
+    }
+  },
+
+  async canCreate(c, id) {
+    if (!REPO_ID.test(id)) return false;
+    try {
+      return await mayCreate(c, id);
     } catch (error) {
       throw asTrackerError(error);
     }

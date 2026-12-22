@@ -17,6 +17,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
 } from '../../../notification-channels/resolver.js';
 import { notifyMessaging, notifyOnCall } from '../../../notification-channels/dispatch.js';
 import { buildEnvelope, webhookDispatcher } from '../../../webhooks/index.js';
@@ -211,7 +212,7 @@ export const deliverVolumeNotice: Notify = async (notice) => {
         text: `${message}\n\n${link}`,
       };
     }
-    for (const to of emails) hand(`email:${to}`, () => mailer.sendMail({ from: config.SMTP_FROM, to, ...mail }));
+    for (const to of emails) hand(`email:${to}`, () => mailer.sendMail({ ...destinationTag(routing.channels, [to]), from: config.SMTP_FROM, to, ...mail }));
   }
 
   for (const target of targets.webhooks) {

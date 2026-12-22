@@ -13,7 +13,7 @@
     type WatchedService,
   } from '$lib/api/detectors';
   import { alertsAPI, type AlertRule } from '$lib/api/alerts';
-  import { getBrowserTimezone } from '$lib/utils/datetime';
+  import { viewerTimeZone } from '$lib/utils/day-buckets';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
@@ -44,7 +44,7 @@
 
   const start = untrack(() => initial);
   let sensitivity = $state<Sensitivity>(start?.sensitivity ?? 'medium');
-  let timezone = $state(start?.timezone ?? getBrowserTimezone());
+  let timezone = $state(start?.timezone ?? viewerTimeZone());
   let selected = $state<Record<string, WatchedService>>(
     Object.fromEntries((start?.services ?? []).map((s) => [keyOf(s), s])),
   );

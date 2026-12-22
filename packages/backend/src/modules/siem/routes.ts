@@ -13,6 +13,7 @@ import { db } from '../../database/index.js';
 import { auditLogService } from '../audit-log/service.js';
 import { registerIncidentRoutes } from '../incidents/routes.js';
 import { coverageRoutes } from './coverage-routes.js';
+import { viewerZoneSchema } from '../../utils/time-zone-param.js';
 import { windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
 
 const dashboardService = new SiemDashboardService(db);
@@ -75,6 +76,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
               (v) => (typeof v === 'string' ? [v] : v),
               z.array(z.enum(SEVERITIES)).max(SEVERITIES.length).optional()
             ),
+            timezone: viewerZoneSchema.optional(),
           })
           .refine(windowIsValid, WINDOW_ERROR)
           .refine((q) => q.timeRange || q.from, 'Give "timeRange", or "from" and "to"');
@@ -100,6 +102,7 @@ export async function siemRoutes(fastify: FastifyInstance) {
           from: query.from,
           to: query.to,
           severity: query.severity,
+          timeZone: query.timezone,
         });
 
         return reply.send(stats);

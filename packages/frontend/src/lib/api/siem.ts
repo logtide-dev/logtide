@@ -1,3 +1,4 @@
+import { viewerTimeZone } from '$lib/utils/day-buckets';
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type { AttackScope, CoverageResponse, SigmaHQTechniqueRules, TimeRangePreset } from '@logtide/shared';
@@ -70,6 +71,7 @@ export async function getDashboardStats(params: {
   const searchParams = new URLSearchParams({
     organizationId: params.organizationId,
     ...params.window,
+    timezone: viewerTimeZone(),
   });
 
   if (params.projectId) {

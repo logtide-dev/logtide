@@ -11,6 +11,7 @@
  * resolveChannelsForEvent so they cannot disagree.
  */
 
+import type { DestinationTag } from '../../lib/email-status.js';
 import type {
   ChannelDisplayType,
   EmailChannelConfig,
@@ -158,6 +159,22 @@ export function toDeliveryTargets(channels: NotificationChannel[]): DeliveryTarg
     messaging: Array.from(messaging.values()),
     onCall: Array.from(onCall.values()),
   };
+}
+
+/**
+ * Which of these email destinations a mail to these addresses is sent for: the
+ * tag to put on it (email-status.ts). Addresses that are on none get no tag.
+ */
+export function destinationTag(channels: NotificationChannel[], to: string[]): DestinationTag {
+  const sent = new Set(to.map((email) => email.toLowerCase()));
+  const ids = channels
+    .filter(
+      (channel) =>
+        channel.type === 'email' &&
+        ((channel.config as EmailChannelConfig).recipients ?? []).some((email) => sent.has(email.toLowerCase()))
+    )
+    .map((channel) => channel.id);
+  return ids.length > 0 ? { logtideDestinations: [...new Set(ids)] } : {};
 }
 
 /** Emails of the organization owners and admins (the single email fallback audience). */

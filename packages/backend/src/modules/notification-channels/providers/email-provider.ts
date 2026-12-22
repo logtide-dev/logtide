@@ -59,6 +59,7 @@ export class EmailProvider implements NotificationProvider {
         : { subject: this.getSubject(context), html: this.generateHtml(context), text: this.generateText(context) };
 
       await this.transporter.sendMail({
+        ...(context.channelId ? { logtideDestinations: [context.channelId] } : {}),
         from: `"LogTide Notifications" <${config.SMTP_FROM}>`,
         to: emailConfig.recipients.join(', '),
         subject,

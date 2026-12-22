@@ -9,6 +9,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
@@ -256,6 +257,7 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
       : { subject: `[${subjectPrefix}] ${data.monitorName} - ${severityLabels[data.severity]}`, html, text };
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
+        ...destinationTag(routing.channels, [email]),
         from: config.SMTP_FROM,
         to: email,
         ...mail,

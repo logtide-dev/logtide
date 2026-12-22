@@ -5,13 +5,14 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
 import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
-import { instrumentTransport } from '../../lib/email-status.js';
+import { instrumentTransport, type DestinationTag } from '../../lib/email-status.js';
 import { config } from '../../config/index.js';
 import {
   generateAlertEmail,
@@ -440,7 +441,7 @@ async function processFiringNotification(data: AlertNotificationData) {
           email_recipients: recipients,
           organizationName: org?.name,
           projectName,
-        });
+        }, destinationTag(channels, recipients));
         console.log(`Email notifications sent: ${data.rule_name} (${recipients.length} recipients)`);
       } catch (error) {
         const errMsg = `Email failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
@@ -590,7 +591,10 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
   });
 }
 
-async function sendEmailNotification(data: AlertNotificationData & { organizationName?: string; projectName?: string | null }) {
+async function sendEmailNotification(
+  data: AlertNotificationData & { organizationName?: string; projectName?: string | null },
+  destinations: DestinationTag = {}
+) {
   const transporter = getEmailTransporter();
 
   if (!transporter) {
@@ -601,6 +605,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
   if (held) {
     const notice = restrictedNotice(held.incidentId);
     await transporter.sendMail({
+      ...destinations,
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
       to: data.email_recipients.join(', '),
       ...generateRestrictedIncidentEmail({
@@ -627,6 +632,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       heldNotices: heldText(data.held_notices),
     });
     await transporter.sendMail({
+      ...destinations,
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
       to: data.email_recipients.join(', '),
       subject: `[Detection] ${title} (${level})`,
@@ -656,6 +662,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       link: alertLink(data.incident_id, data.metric),
     });
     await transporter.sendMail({
+      ...destinations,
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
       to: data.email_recipients.join(', '),
       subject: renotify
@@ -693,6 +700,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
   }
 
   await transporter.sendMail({
+      ...destinations,
     from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
     to: data.email_recipients.join(', '),
     subject,

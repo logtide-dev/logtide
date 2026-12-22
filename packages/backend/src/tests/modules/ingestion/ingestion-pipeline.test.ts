@@ -28,6 +28,7 @@ import type { MeteringEvent } from '../../../modules/metering/index.js';
 import { piiMaskingService } from '../../../modules/pii-masking/service.js';
 import { processSigmaDetection } from '../../../queue/jobs/sigma-detection.js';
 import { createTestAlertRule, createTestContext, createTestSigmaRule } from '../../helpers/factories.js';
+import { PIPELINE_RECORDS as records } from '../../../../../reservoir/src/conformance/fixtures/pipeline-records.js';
 
 const STATUS: PipelineStep = { type: 'grok', pattern: 'status %{INT:http_status:int}' };
 const LOGIN: PipelineStep = { type: 'grok', pattern: 'password=%{NOTSPACE:pwd} user_id=%{NOTSPACE:user_id} status %{INT:http_status:int}' };
@@ -100,6 +101,50 @@ describe('pipelines at ingestion', () => {
     expect(rows.get('d nothing here')?.metadata).toBeNull();
     expect(logs).toEqual(sent);
     expect(failures()).toEqual([]);
+  });
+
+  // The other half is in packages/reservoir: every engine keeps these records as they are.
+  it('produces the records and identifiers of the conformance fixture', async () => {
+    await pipelineService.create({
+      organizationId,
+      projectId,
+      name: 'p',
+      steps: [
+        { type: 'grok', pattern: 'password=%{NOTSPACE:pwd} user=%{NOTSPACE:user_id} status %{INT:http_status:int}' },
+        { type: 'parser', parser: 'logfmt' },
+        { type: 'parser', parser: 'json' },
+      ],
+    });
+    await mask('pw', 'password=\\S+');
+    const handed = vi.spyOn(reservoir, 'ingestReturning');
+
+    // What each log was before the pipeline and the masking.
+    const sent = records.map((r, i) =>
+      log(i === 0 ? 'password=hunter2 user=alice42 status 500' : r.message, {
+        service: r.service,
+        level: r.level as LogInput['level'],
+        ...(i === 3 ? { metadata: r.metadata, trace_id: r.traceId } : {}),
+      })
+    );
+    expect(await ingestionService.ingestLogs(sent, projectId)).toEqual({ received: 4, rejected: [] });
+
+    const rows = await stored();
+    // Identifiers are stored after the answer.
+    const expected = records.flatMap((r) => r.identifiers).length;
+    await vi.waitFor(async () => expect(await identifiers()).toHaveLength(expected));
+    const found = await identifiers();
+    const got = handed.mock.calls[0][0].map((record) => ({
+      message: record.message,
+      service: record.service,
+      level: record.level,
+      metadata: record.metadata,
+      ...(record.traceId ? { traceId: record.traceId } : {}),
+      identifiers: found
+        .filter((f) => f.log_id === rows.get(record.message)?.id)
+        .map((f) => [f.identifier_type, f.identifier_value])
+        .sort(),
+    }));
+    expect(got).toEqual(records);
   });
 
   it('runs pipeline, masking, fields, identifiers, hook and storage in this order', async () => {

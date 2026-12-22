@@ -5,7 +5,7 @@
  */
 
 import { MAX_HISTOGRAM_BUCKETS, type LogFilterParams } from '@logtide/reservoir';
-import type { LogLevel } from '@logtide/shared';
+import { dayIndex, type LogLevel, type ZonedDays } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { reservoir } from '../../database/reservoir.js';
 import { STORAGE_ENGINE } from '../../database/storage-config.js';
@@ -15,6 +15,20 @@ export interface LogBucket {
   time: Date;
   total: number;
   byLevel: Partial<Record<LogLevel, number>>;
+}
+
+/** Hourly or quarter hourly buckets added up into the days of a zone, one bucket per day, zero filled. */
+export function foldHistogramDays(days: ZonedDays, buckets: LogBucket[]): LogBucket[] {
+  const out: LogBucket[] = days.starts.map((start) => ({ time: new Date(start), total: 0, byLevel: {} }));
+  for (const bucket of buckets) {
+    const day = out[dayIndex(days.starts, bucket.time.getTime())];
+    if (!day) continue;
+    day.total += bucket.total;
+    for (const [level, count] of Object.entries(bucket.byLevel) as [LogLevel, number][]) {
+      day.byLevel[level] = (day.byLevel[level] ?? 0) + count;
+    }
+  }
+  return out;
 }
 
 /** Non-empty buckets of `bucketSeconds` over [from, to], both inclusive. */

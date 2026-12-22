@@ -69,6 +69,27 @@ describe('Notification Channels Routes', () => {
     authToken = session.token;
   });
 
+  describe('GET /api/v1/notification-channels/usage', () => {
+    const usage = (organizationId: string, token = authToken) =>
+      app.inject({
+        method: 'GET',
+        url: `/api/v1/notification-channels/usage?organizationId=${organizationId}`,
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+    it('answers any member and refuses other organizations', async () => {
+      const member = await createTestUser({ email: `member-${crypto.randomUUID()}@test.com` });
+      await db
+        .insertInto('organization_members')
+        .values({ organization_id: testOrganization.id, user_id: member.id, role: 'member' })
+        .execute();
+      const other = await createTestContext();
+
+      expect((await usage(testOrganization.id, (await createTestSession(member.id)).token)).statusCode).toBe(200);
+      expect((await usage(other.organization.id)).statusCode).toBe(403);
+    });
+  });
+
   describe('GET /api/v1/notification-channels', () => {
     it('should list channels for organization', async () => {
       // Create a channel directly in DB

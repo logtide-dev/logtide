@@ -6,6 +6,7 @@
   import { displayPreferences } from '$lib/stores/display-preferences';
   import AnalyzeError from './AnalyzeError.svelte';
   import EstimatedHint from './EstimatedHint.svelte';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import { storedTotal } from './estimated';
   import { formatMeasure, groupKey, groupName, measureValue, type GroupDim, type MeasureId } from './analyze-model';
   import { seriesColors, seriesOption } from './series-option';
@@ -99,6 +100,8 @@
 {:else}
   <div class="space-y-2 {loading ? 'opacity-60' : ''}" aria-busy={loading}>
     <div bind:this={container} class="h-56 w-full sm:h-64" data-testid="analyze-series-chart"></div>
+    <!-- Daily points carry percentiles, which hours do not add up to: they are UTC days. -->
+    <DayZoneNote zone={bucketSeconds >= 86400 ? 'UTC' : null} />
     <ul class="grid gap-x-4 gap-y-0.5 sm:grid-cols-2 xl:grid-cols-3" aria-label="Series">
       {#each groups as group, i (groupKey(group.values))}
         {@const key = groupKey(group.values)}

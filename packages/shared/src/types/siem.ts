@@ -281,6 +281,10 @@ export interface TopThreat {
 export interface TimelineBucket {
   timestamp: Date | string;
   count: number;
+  /** Daily buckets only (windows over 14 days): the zone whose day this is. */
+  dayZone?: string;
+  /** The first day, when the window starts inside it. */
+  partial?: true;
 }
 
 export interface AffectedService {
@@ -327,6 +331,8 @@ export interface DashboardFilters {
   from?: Date;
   to?: Date;
   severity?: Severity[];
+  /** Daily timeline buckets by the days of this zone; UTC days without it. */
+  timeZone?: string;
 }
 
 export interface IpReputationData {

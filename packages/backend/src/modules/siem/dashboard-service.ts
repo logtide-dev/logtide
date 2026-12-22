@@ -1,5 +1,8 @@
 import { Kysely, sql } from 'kysely';
-import { attackTechnique, panelTimeRangeToMs } from '@logtide/shared';
+import { attackTechnique, dayIndex, panelTimeRangeToMs } from '@logtide/shared';
+import { planDays } from '../../utils/day-plan.js';
+import { markPartialDay } from '../../utils/date-range.js';
+import { startOfUtcDay } from '../../utils/time-buckets.js';
 import { readAttack } from './attack/read.js';
 import type { Database } from '../../database/types';
 import { SOURCE_COLUMNS, sourceIdOf, sourceOf } from './detection-source.js';
@@ -110,11 +113,15 @@ export class SiemDashboardService {
     endTime: Date
   ): Promise<TimelineBucket[]> {
     const bucketInterval = this.getBucketInterval(endTime.getTime() - startTime.getTime());
+    const daily = bucketInterval === '1 day';
+    const days = daily ? planDays(startTime, endTime, filters.timeZone, 'events') : null;
+    // For the days of a zone: finer buckets, added up below.
+    const readInterval = days ? `${days.stepSeconds} seconds` : bucketInterval;
 
     let query = this.db
       .selectFrom('detection_events')
       .select([
-        sql<Date>`time_bucket(${bucketInterval}::interval, time)`.as('timestamp'),
+        sql<Date>`time_bucket(${readInterval}::interval, time)`.as('timestamp'),
         sql<number>`count(*)::int`.as('count'),
       ])
       .where('organization_id', '=', filters.organizationId)
@@ -135,10 +142,26 @@ export class SiemDashboardService {
       .orderBy('timestamp', 'asc')
       .execute();
 
-    return results.map((row) => ({
-      timestamp: row.timestamp,
-      count: row.count,
+    if (!daily) return results.map((row) => ({ timestamp: row.timestamp, count: row.count }));
+
+    const counts = new Map<number, number>();
+    for (const row of results) {
+      const at = new Date(row.timestamp).getTime();
+      const day = days ? days.starts[dayIndex(days.starts, at)] : at;
+      if (day === undefined) continue;
+      counts.set(day, (counts.get(day) ?? 0) + row.count);
+    }
+    const points = [...counts].map(([day, count]) => ({
+      timestamp: new Date(day),
+      count,
+      dayZone: days?.zone ?? 'UTC',
     }));
+    return markPartialDay(
+      points,
+      startTime,
+      days ? days.starts[0] : startOfUtcDay(startTime).getTime(),
+      (p) => p.timestamp.getTime()
+    );
   }
 
   private async getAffectedServices(

@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import request from 'supertest';
 import type { FastifyInstance } from 'fastify';
 import { build } from '../../../server.js';
-import { createTestContext } from '../../helpers/index.js';
+import { createTestContext, createTestLog } from '../../helpers/index.js';
+import { zonedDayKey } from '@logtide/shared';
 import { queryService } from '../../../modules/query/service.js';
 import { isEngineTimeout, EXPLORER_MAX_RANGE_MS } from '../../../modules/query/explorer-routes.js';
 import { createBaseReservoir, readAnalyticsTimeoutMs } from '../../../database/reservoir.js';
@@ -57,6 +58,23 @@ describe('log explorer limits', () => {
       expect(fine.status).toBe(200);
     });
   }
+
+  it('cuts one day histogram buckets in the days of the zone asked for', async () => {
+    const at = new Date(Math.floor(Date.now() / day) * day - 3 * day - 30 * 60_000);
+    await createTestLog({ projectId, time: at, level: 'error' });
+    const range = { from: new Date(at.getTime() - 5 * day).toISOString(), to: new Date().toISOString() };
+    const histogram = (extra: Record<string, string>) =>
+      get('/api/v1/logs/histogram', { ...range, bucketSeconds: '86400', ...extra });
+
+    const rome = await histogram({ timezone: 'Europe/Rome' });
+    expect(rome.body).toMatchObject({ dayZone: 'Europe/Rome', bucketSeconds: 86400, total: 1 });
+    const hit = rome.body.buckets.find((b: { total: number }) => b.total > 0);
+    expect(hit.byLevel.error).toBe(1);
+    expect(zonedDayKey(Date.parse(hit.time), 'Europe/Rome')).toBe(zonedDayKey(at.getTime(), 'Europe/Rome'));
+
+    expect((await histogram({})).body.dayZone).toBe('UTC');
+    expect((await histogram({ timezone: 'Mars/Olympus' })).status).toBe(400);
+  });
 
   it.each([
     ['mongo', { code: 50, codeName: 'MaxTimeMSExpired' }],

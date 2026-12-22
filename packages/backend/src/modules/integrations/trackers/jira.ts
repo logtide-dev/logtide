@@ -193,6 +193,15 @@ export const jiraTracker: IssueTracker<JiraCredentials> = {
       if (create?.havePermission !== true) {
         return { ok: false, reason: 'missing_permission', detail: 'This account cannot create issues in any project.' };
       }
+      // The permission above is the account's. What a token with scopes may do shows only on a
+      // write: one with no fields creates nothing, and is refused for the scope before that.
+      if (working.auth === 'gateway') {
+        const empty = await call(working, '/issue', { fields: {} });
+        if (empty.status === 401 || empty.status === 403) {
+          return { ok: false, reason: 'missing_permission', detail: 'The token cannot create issues. Add the scope write:jira-work.' };
+        }
+        if (empty.status === 429 || empty.status >= 500) throw await readError(working, empty);
+      }
       const account = cleanDetail((me.data as any)?.displayName, [c.token, basic(c)]) || c.email;
       return { ok: true, account, auth: working.auth, cloudId: working.cloudId };
     } catch (error) {
@@ -237,6 +246,17 @@ export const jiraTracker: IssueTracker<JiraCredentials> = {
       const types = (res.data as any)?.issueTypes ?? (res.data as any)?.createMetaIssueType;
       if (res.status !== 200 || !Array.isArray(types)) throw await readError(c, res);
       return types.filter((t: any) => !t.subtask).map((t: any) => ({ id: String(t.id), name: String(t.name) }));
+    } catch (error) {
+      throw asTrackerError(error);
+    }
+  },
+
+  async canCreate(c, projectKey) {
+    if (!PROJECT_KEY.test(projectKey)) return false;
+    try {
+      const res = await call(c, `/mypermissions?permissions=CREATE_ISSUES&projectKey=${projectKey}`);
+      if (res.status !== 200) throw await readError(c, res);
+      return (res.data as any)?.permissions?.CREATE_ISSUES?.havePermission === true;
     } catch (error) {
       throw asTrackerError(error);
     }

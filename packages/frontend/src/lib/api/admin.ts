@@ -158,6 +158,8 @@ export interface HealthStats {
     };
     overall: 'healthy' | 'degraded' | 'down';
     /** OTLP over gRPC on the instance that answered. */
+    /** A reverse proxy TRUST_PROXY does not name was seen by the instance that answers. */
+    ignoredProxy?: boolean;
     otlpGrpc?: {
         status: 'listening' | 'failed' | 'disabled' | 'stopped';
         port: number | null;

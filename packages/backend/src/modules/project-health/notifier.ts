@@ -21,6 +21,7 @@ import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
@@ -258,6 +259,7 @@ export async function notifyProjectHealth(
       emailRecipients.map((email) =>
         transporter
           .sendMail({
+            ...destinationTag(routing.channels, [email]),
             from: config.SMTP_FROM,
             to: email,
             subject: `[${prefix}] ${project.name}: ${data.title}`,

@@ -14,7 +14,7 @@ import { aggregateCanAnswer, countFromAggregate, histogramFromAggregate } from '
 import { startOfUtcDay } from '../../utils/time-buckets.js';
 import { dayIndex, type ZonedDays } from '@logtide/shared';
 import { planDays } from '../../utils/day-plan.js';
-import { readLogBuckets } from './log-buckets.js';
+import { foldHistogramDays, readLogBuckets } from './log-buckets.js';
 import {
   ExplorerParamError,
   histogramBucketCount,
@@ -280,8 +280,10 @@ export class QueryService {
    * Throws LogQueryError for an invalid q, ExplorerParamError for an empty
    * range or a range needing more than MAX_HISTOGRAM_BUCKETS buckets.
    */
-  async getHistogram(params: LogQueryParams & { bucketSeconds?: number }): Promise<LogHistogramResponse> {
-    const { bucketSeconds: requested, ...rest } = params;
+  async getHistogram(
+    params: LogQueryParams & { bucketSeconds?: number; timeZone?: string }
+  ): Promise<LogHistogramResponse> {
+    const { bucketSeconds: requested, timeZone, ...rest } = params;
     const { filter } = await this.prepare(rest);
     if (filter.to.getTime() <= filter.from.getTime()) {
       throw new ExplorerParamError('"to" must be after "from"');
@@ -294,10 +296,13 @@ export class QueryService {
       );
     }
 
+    const daily = bucketSeconds === 86400;
+    const days = daily ? planDays(filter.from, filter.to, timeZone, 'logs') : null;
     const cacheKey = CacheManager.queryKey(cacheProjectPart(filter.projectId), {
       kind: 'histogram',
       filter: JSON.stringify(filter),
       bucketSeconds,
+      ...(days ? { dayZone: days.zone } : {}),
     });
     const cached = await CacheManager.get<LogHistogramResponse>(cacheKey);
     if (cached && Array.isArray(cached.buckets)) {
@@ -309,19 +314,38 @@ export class QueryService {
       };
     }
 
-    // TimescaleDB: whole minutes from the per-minute aggregate (log-volume.ts).
-    const result = STORAGE_ENGINE === 'timescale' && bucketSeconds % 60 === 0 && aggregateCanAnswer(filter)
-      ? await histogramFromAggregate(db, reservoir, filter, bucketSeconds)
-      : await reservoir.histogram({ ...filter, bucketSeconds });
+    const buckets = days
+      ? foldHistogramDays(days, await this.histogramPieces(filter, days.stepSeconds))
+      : await this.histogramPieces(filter, bucketSeconds);
     const response: LogHistogramResponse = {
-      buckets: result.buckets,
-      bucketSeconds: result.bucketSeconds,
-      total: result.buckets.reduce((sum, bucket) => sum + bucket.total, 0),
+      buckets,
+      bucketSeconds,
+      ...(daily ? { dayZone: days?.zone ?? 'UTC' } : {}),
+      total: buckets.reduce((sum, bucket) => sum + bucket.total, 0),
       from: filter.from,
       to: filter.to,
     };
     await CacheManager.set(cacheKey, response, CACHE_TTL.QUERY);
     return response;
+  }
+
+  /** The engine's buckets over the filter, asked in pieces when they are more than one read gives. */
+  private async histogramPieces(filter: LogFilterParams, bucketSeconds: number) {
+    const step = bucketSeconds * 1000;
+    const out: LogHistogramResponse['buckets'] = [];
+    let piece = filter;
+    for (;;) {
+      const edge = Math.floor(piece.from.getTime() / step) * step + (MAX_HISTOGRAM_BUCKETS - 1) * step;
+      const last = edge >= filter.to.getTime();
+      const part = last ? piece : { ...piece, to: new Date(edge), toExclusive: true };
+      // TimescaleDB: whole minutes from the per-minute aggregate (log-volume.ts).
+      const result = STORAGE_ENGINE === 'timescale' && bucketSeconds % 60 === 0 && aggregateCanAnswer(part)
+        ? await histogramFromAggregate(db, reservoir, part, bucketSeconds)
+        : await reservoir.histogram({ ...part, bucketSeconds });
+      out.push(...result.buckets);
+      if (last) return out;
+      piece = { ...filter, from: new Date(edge), fromExclusive: false };
+    }
   }
 
   /**

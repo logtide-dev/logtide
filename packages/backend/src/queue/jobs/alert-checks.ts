@@ -7,10 +7,12 @@ import { hiddenNames } from '../../modules/incidents/hidden-names.js';
 import { restrictedAlertRules } from '../../modules/incidents/outgoing.js';
 import { notifyMessagingTargets, notifyOnCallTargets, type OnCallNotify } from '../../modules/notification-channels/dispatch.js';
 import { notificationChannelsService } from '../../modules/notification-channels/index.js';
+import type { NotificationChannel } from '@logtide/shared';
 import {
   resolveChannelsForEvent,
   resolveFallbackEmails,
   toDeliveryTargets,
+  destinationTag,
   type DeliveryTargets,
 } from '../../modules/notification-channels/resolver.js';
 import { notificationsService } from '../../modules/notifications/index.js';
@@ -172,12 +174,14 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
     organizationId
   );
   const outside = await outsideView(organizationId, data.rules);
+  const reached: NotificationChannel[] = [];
   for (const rule of outside) {
     const routing = await resolveChannelsForEvent({
       organizationId,
       eventType: 'alert',
       explicitChannels: channelsByRule.get(rule.id) ?? [],
     });
+    reached.push(...routing.channels.filter((channel) => channel.enabled));
     const targets = toDeliveryTargets(routing.channels.filter((channel) => channel.enabled));
     const recipients = routing.fallback ? await resolveFallbackEmails(organizationId) : targets.emailRecipients;
     for (const email of recipients) add(emails, email.toLowerCase(), email, rule);
@@ -226,7 +230,8 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
       organizationName: organization.name,
       link,
     });
-    await attempt('email', () => sendMail({ to: target, subject: `[Alert] ${copy.title}`, text, html }));
+    const tag = destinationTag(reached, target);
+    await attempt('email', () => sendMail({ ...tag, to: target, subject: `[Alert] ${copy.title}`, text, html }));
   }
 
   for (const { target, rules } of messaging.values()) {
