@@ -44,8 +44,10 @@ export interface ConfirmedPair {
 
 export interface TravelInput {
   userKey: string;
-  /** Every stored sign-in of this user, the new ones included. */
+  /** The stored sign-ins of this user around the new ones, those included. */
   signIns: SignIn[];
+  /** When this user first used each address, when `signIns` does not reach that far back. */
+  firstUses?: { ip: string; at: Date }[];
   /** Ids of the sign-ins that have just arrived. */
   fresh: string[];
   /** Uses of the addresses of these sign-ins by anyone, 7 days around each. */

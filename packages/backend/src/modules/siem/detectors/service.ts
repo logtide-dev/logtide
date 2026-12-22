@@ -174,6 +174,7 @@ export async function updateDetector(
   const detector = view(row);
   kind.onChange?.();
   if (looks(detector.state) && !looks(current.state)) await kind.onActivate?.(detector, organizationId);
+  if (current.state === 'test' && detector.state === 'production') await kind.onPromote?.(detector, organizationId);
   return detector;
 }
 
