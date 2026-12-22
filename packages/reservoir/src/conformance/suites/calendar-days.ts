@@ -28,7 +28,7 @@ const AT = [
 const FROM = new Date('2026-03-28T00:00:00.000Z');
 const TO = new Date('2026-03-30T12:00:00.000Z');
 const PER_ROME_DAY = [3, 2, 1];
-const PER_KOLKATA_DAY = [1, 4, 1];
+const PER_KOLKATA_DAY = [1, 3, 2];
 
 const plan = (zone: string): ZonedDays => planZonedDays(FROM.getTime(), TO.getTime(), zone, 900)!;
 
