@@ -32,9 +32,14 @@ export class LogQueryError extends Error {
   }
 }
 
+/** How far a total is from the truth, when it is not exact. */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 interface LogsResponse {
   logs: LogEntry[];
   total: number;
+  /** Absent when `total` is exact: else a guess, or a count that stopped early (there are `total` or more). */
+  totalAccuracy?: TotalAccuracy;
   hasMore?: boolean; // true if there are more pages
   limit: number;
   offset: number;

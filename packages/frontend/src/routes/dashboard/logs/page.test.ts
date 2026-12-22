@@ -131,7 +131,7 @@ const PROJECTS = [
 
 type Params = Record<string, unknown>;
 
-function response(logs: LogEntry[], extra: Partial<{ total: number; hasMore: boolean; nextCursor: string }> = {}) {
+function response(logs: LogEntry[], extra: Partial<{ total: number; totalAccuracy: 'estimate' | 'lowerBound'; hasMore: boolean; nextCursor: string }> = {}) {
   return { logs, total: extra.total ?? logs.length, hasMore: extra.hasMore ?? false, limit: 50, offset: 0, ...extra };
 }
 
@@ -334,6 +334,29 @@ describe('logs page: scope, url, window, states, shortcuts', () => {
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(3));
     expect(logsCall().q).toBeUndefined();
     expect(queryInput().value).toBe('');
+  });
+
+  it('says "at least" for a total that was not counted to the end, until the chart has the whole one', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 4000, totalAccuracy: 'lowerBound', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockRejectedValue(new Error('too slow'));
+    await renderPage();
+    expect((await screen.findAllByText('at least 4,000 logs')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('4,000 logs')).toBeNull();
+  });
+
+  it('says "about" for an estimated total', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 80000, totalAccuracy: 'estimate', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockRejectedValue(new Error('too slow'));
+    await renderPage();
+    expect((await screen.findAllByText('about 80,000 logs')).length).toBeGreaterThan(0);
+  });
+
+  it('shows the whole total of the chart over a floor', async () => {
+    h.getLogs.mockResolvedValue(response(logsList(50), { total: 51, totalAccuracy: 'lowerBound', hasMore: true, nextCursor: 'c1' }));
+    h.getHistogram.mockResolvedValue({ buckets: [], bucketSeconds: 60, total: 9000, from: '', to: '' });
+    await renderPage();
+    expect((await screen.findAllByText('9,000 logs')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/at least/)).toBeNull();
   });
 
   it('shows onboarding only when the scoped projects never received logs', async () => {

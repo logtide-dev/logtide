@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { parseLogQuery, resolveMetadataPath, formatMetadataCell } from "@logtide/shared";
-	import { logsAPI, type LogEntry } from "$lib/api/logs";
+	import { logsAPI, type LogEntry, type TotalAccuracy } from "$lib/api/logs";
 	import ExportDialog from "$lib/components/app/ExportDialog.svelte";
 	import { describeQuery } from "$lib/components/search/query-describe";
 	import { logHostname } from "$lib/components/search/log-fields";
@@ -16,13 +16,15 @@
 	interface Props {
 		open: boolean;
 		totalLogs: number;
+		/** Null or absent when `totalLogs` is exact. */
+		totalAccuracy?: TotalAccuracy | null;
 		scope: ExportScope;
 		projects: { id: string; name: string }[];
 		customColumns: string[];
 		onOpenChange?: (open: boolean) => void;
 	}
 
-	let { open = $bindable(), totalLogs, scope, projects, customColumns, onOpenChange }: Props = $props();
+	let { open = $bindable(), totalLogs, totalAccuracy = null, scope, projects, customColumns, onOpenChange }: Props = $props();
 
 	const MAX_EXPORT_LOGS = 50000;
 	const BATCH_SIZE = 1000;
@@ -80,6 +82,7 @@
 	bind:open
 	noun={{ one: "log", many: "logs" }}
 	total={totalLogs}
+	{totalAccuracy}
 	max={MAX_EXPORT_LOGS}
 	range={scope}
 	projects={scope.projectIds.map((id) => projectNames.get(id) ?? id)}

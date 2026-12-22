@@ -43,6 +43,8 @@
     type LogFieldInfo,
     type LogHistogramBucket,
   } from "$lib/api/logs";
+  import type { TotalAccuracy } from "$lib/api/logs";
+  import { totalPrefix } from "$lib/utils/total-prefix";
   import { correlationAPI, type IdentifierMatch } from "$lib/api/correlation";
   import type { SavedSearch, SavedSearchState } from "$lib/api/saved-searches";
   import PageHeader from "$lib/components/app/PageHeader.svelte";
@@ -158,6 +160,8 @@
   let view = $state<ExplorerView>("table");
   let rows = $state.raw<LogEntry[]>([]);
   let total = $state<number | null>(null);
+  /** Null when `total` is exact. */
+  let totalAccuracy = $state<TotalAccuracy | null>(null);
   let nextCursor = $state<string | null>(null);
   let run = $state.raw<Run | null>(null);
   let hasRun = $state(false);
@@ -263,9 +267,12 @@
     }),
   );
   const shownTotal = $derived(histogramTotal ?? total);
+  /** The chart counts to the end or not at all: its total is exact. */
+  const shownAccuracy = $derived(!live && histogramTotal === null && total !== null ? totalAccuracy : null);
+  const inexactTotal = $derived(Math.max(total ?? 0, rows.length));
   const countText = $derived.by(() => {
-    const n = live ? rows.length : (shownTotal ?? rows.length);
-    return `${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
+    const n = live ? rows.length : shownAccuracy ? inexactTotal : (shownTotal ?? rows.length);
+    return `${totalPrefix(shownAccuracy)}${n.toLocaleString("en-US")} ${n === 1 ? "log" : "logs"}`;
   });
   const pendingText = $derived.by(() => {
     const n = liveSnap?.pendingCount ?? 0;
@@ -470,6 +477,7 @@
     if (!logsGuard.isCurrent(token) || run !== before || loadingMore) return;
     const fresh = Array.isArray(res.logs) ? res.logs : [];
     total = typeof res.total === "number" ? res.total : null;
+    totalAccuracy = res.totalAccuracy ?? null;
     // After a failure the rows on screen, if any, are not this query's.
     const failed = error !== null || queryError !== null;
     if (!failed && !listAtTop) return;
@@ -522,6 +530,7 @@
       stopSideRequests();
       rows = [];
       total = 0;
+      totalAccuracy = null;
       loading = false;
       return true;
     }
@@ -541,6 +550,7 @@
       if (!logsGuard.isCurrent(token)) return false;
       rows = Array.isArray(res.logs) ? res.logs : [];
       total = typeof res.total === "number" ? res.total : null;
+      totalAccuracy = res.totalAccuracy ?? null;
       nextCursor = cursorOf(res);
       if (!opts.submitted) recorder.loaded(toSavedState(currentState(), customColumns));
       return true;
@@ -1759,7 +1769,8 @@
 
 <ExportLogsDialog
   bind:open={exportOpen}
-  totalLogs={shownTotal ?? rows.length}
+  totalLogs={shownAccuracy ? inexactTotal : (shownTotal ?? rows.length)}
+  totalAccuracy={shownAccuracy}
   scope={exportScope}
   projects={scopeProjects}
   {customColumns}
