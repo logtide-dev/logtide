@@ -11,13 +11,12 @@
  */
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { parseOtlpTracesJson, parseOtlpTracesProtobuf, transformOtlpToSpans } from './trace-transformer.js';
+import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transformer.js';
 import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
-import { tracesService } from '../traces/service.js';
+import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
-import { context } from '@logtide/shared/context';
-import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
+import { CapabilityError } from '../../capabilities/index.js';
 import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
@@ -34,28 +33,8 @@ const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =
   });
 };
 
-/**
- * Success body of an export: spans dropped for invalid ids plus spans dropped
- * because PII masking failed and spans the storage did not take. errorMessage is present only when something was
- * rejected, built from the non-zero parts.
- */
-export function buildPartialSuccess(
-  invalidIds: number,
-  maskingDropped: number,
-  storageRejected = 0,
-  /** How many of storageRejected are for an id that is taken. */
-  idTaken = 0
-): { partialSuccess: { rejectedSpans: number; errorMessage?: string } } {
-  const rejectedSpans = invalidIds + maskingDropped + storageRejected;
-  if (rejectedSpans === 0) return { partialSuccess: { rejectedSpans: 0 } };
-  const parts: string[] = [];
-  const spans = (n: number) => `${n} ${n === 1 ? 'span' : 'spans'}`;
-  if (invalidIds > 0) parts.push(`${spans(invalidIds)} with invalid ids`);
-  if (maskingDropped > 0) parts.push(`${spans(maskingDropped)} failed PII masking`);
-  if (idTaken > 0) parts.push(`${spans(idTaken)} with the id and start time of a span of another project`);
-  if (storageRejected > idTaken) parts.push(`${spans(storageRejected - idTaken)} not stored`);
-  return { partialSuccess: { rejectedSpans, errorMessage: parts.join(', ') } };
-}
+// Kept importable from here.
+export { buildPartialSuccess } from './ingest-traces.js';
 
 const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
   // Remove default JSON parser to add our own with gzip support
@@ -234,35 +213,7 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
           otlpRequest = parseOtlpTracesJson(request.body);
         }
 
-        // Transform to LogTide format
-        const { spans, traces, skipped } = transformOtlpToSpans(otlpRequest);
-
-        if (spans.length === 0) {
-          // Empty request is valid per OTLP spec; report spans dropped for bad ids.
-          return buildPartialSuccess(skipped, 0);
-        }
-
-        // Capability: hard-block span ingestion when over the tracing quota (#214)
-        // or the combined telemetry byte quota.
-        // Establish the org context so assertWithinUsageQuota can read it, then ingest.
-        // The quotas are checked after sampling: a request with nothing left to
-        // store uses none. Sampled out spans are accepted, so not reported below.
-        const outcome = await context.runAsSystem('otlp:trace-ingest', async () => {
-          return context.with({ organizationId: project.organizationId }, async () => {
-            await assertOrganizationActive(project.organizationId);
-            return tracesService.ingestSpans(spans, traces, projectId, project.organizationId, {
-              traceSampleRate: project.traceSampleRate,
-              beforeStore: async () => {
-                await assertWithinUsageQuota('tracing.max_spans_monthly');
-                await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-              },
-            });
-          });
-        }).catch((err: unknown) => {
-          throw asIngestError(err);
-        });
-
-        return buildPartialSuccess(skipped, outcome.maskingDropped, outcome.storageRejected, outcome.idTaken);
+        return await ingestOtlpTraces(otlpRequest, projectId, project);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
 
