@@ -11,6 +11,8 @@ import { groupDetections } from '../../../../modules/siem/grouping/group.js';
 import { recoverPending } from '../../../../modules/siem/grouping/recover.js';
 import { incidentsService } from '../../../../modules/incidents/service.js';
 import { addDetections, createFromDetections, deleteIncident, mergeIncidents } from '../../../../modules/siem/incident-actions.js';
+import { hardDeleteProject } from '../../../../modules/organizations/purge.js';
+import { createTestProject } from '../../../helpers/factories.js';
 import { detectionsOf, incidentsOf, invariants, liveKeyRows, quietConsole, record, setup, times } from './helpers.js';
 
 const IP = '81.2.69.160';
@@ -210,5 +212,21 @@ describe('grouping under concurrency', () => {
     for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'already_in_incident' });
     expect((await incidentsOf(s.orgId)).map((i) => i.detection_count)).toEqual([3]);
     expect(await invariants(s.orgId, 3)).toEqual([]);
+  });
+
+  it('deleting a project gives the detections of the others back to grouping', async () => {
+    const s = await setup();
+    const doomed = await createTestProject({ organizationId: s.orgId, userId: s.user.id });
+    const rule = await s.rule('critical');
+    const [mine] = await record(s, [{ rule, ip: IP }]);
+    await groupDetections([mine], s.orgId);
+    await groupDetections(await record({ orgId: s.orgId, projectId: doomed.id }, [{ rule, ip: '81.2.69.1' }]), s.orgId);
+    const other = (await incidentsOf(s.orgId)).find((i) => i.project_id === doomed.id)!;
+    await addDetections(other.id, { organizationId: s.orgId, detectionIds: [mine], move: true }, { userId: s.user.id });
+    await hardDeleteProject(doomed.id, { reservoir: { purgeProject: async () => ({ deleted: 0 }) } as never });
+    await recoverPending(new Date(Date.now() + 600_000));
+    const [detection] = await detectionsOf(s.orgId);
+    expect(detection).toMatchObject({ id: mine, grouping_state: 'grouped' });
+    expect(await invariants(s.orgId, 1).then((p) => p.filter((x) => !x.startsWith('count of')))).toEqual([]);
   });
 });

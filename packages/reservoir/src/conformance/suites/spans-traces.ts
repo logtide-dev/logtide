@@ -130,6 +130,20 @@ export function describeSpanTraceQueryConformance(ctx: ConformanceContext): void
       expect(await traces({ operation: 'GET /users', attributeFilters: [equals('resource.deployment.environment', 'prod')] })).toEqual([]);
     });
 
+    it('TQ16 a span service matches a trace that only passes through it', async () => {
+      // The api spans of TF1 to TF3 are inside traces whose own service is frontend.
+      expect(await traces({ serviceName: 'api', spanServiceName: 'api' })).not.toContain('TF1');
+      expect(sorted(await traces({ serviceName: 'frontend', spanServiceName: 'api' }))).toEqual(['TF1', 'TF2', 'TF3']);
+      expect(await traces({ spanServiceName: 'worker' })).toEqual(['TW1']);
+      expect(await traces({ spanServiceName: ['worker', 'nobody'] })).toEqual(['TW1']);
+      expect(await traces({ spanServiceName: 'nobody' })).toEqual([]);
+      expect(await traces({ spanServiceName: [] })).toHaveLength((await traces({})).length);
+      expect(await traces({ spanServiceName: 'worker', attributeFilters: [equals('db.system', 'postgresql')] })).toEqual([]);
+      const { total } = await ctx.subject().queryTraces({ projectId: PROJECT_A, ...WINDOW, spanServiceName: 'worker' });
+      const stats = await ctx.subject().getTraceStats({ projectId: PROJECT_A, ...WINDOW, spanServiceName: 'worker' });
+      expect([total, stats.total]).toEqual([1, 1]);
+    });
+
     it('TQ15 limit 0 only counts', async () => {
       const list = await ctx.subject().queryTraces({ projectId: PROJECT_A, ...WINDOW, serviceName: 'frontend', limit: 0 });
       expect([list.traces, list.total]).toEqual([[], 3]);

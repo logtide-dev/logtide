@@ -9,7 +9,9 @@
  */
 
 import crypto from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { db } from '../../database/index.js';
+import { getConnection } from '../../queue/connection.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
 import type { LogInput } from '@logtide/shared';
 import {
@@ -57,6 +59,25 @@ export interface CompiledFieldRule {
   redactLabel: string;
 }
 
+/** The fields of a rule an edit can change, as a caller was looking at them. */
+export interface PiiRuleState {
+  displayName: string;
+  description: string | null;
+  regexPattern: string | null;
+  fieldNames: string[];
+  action: PiiAction;
+  enabled: boolean;
+  priority: number;
+}
+
+/** The rule is not what the caller was looking at any more: nothing was written. */
+export class PiiRuleChangedError extends Error {
+  constructor(readonly current: PiiRuleState) {
+    super('The rule was changed since it was opened');
+    this.name = 'PiiRuleChangedError';
+  }
+}
+
 /** The rules of a project at one moment. Opaque outside this service. */
 export interface CompiledRuleSet {
   contentRules: CompiledContentRule[];
@@ -64,7 +85,20 @@ export interface CompiledRuleSet {
   orgSalt: string | null;
 }
 
+const rulesVersionKey = (organizationId: string) => `pii:rules-version:${organizationId}`;
+
+const REDIS_WAIT_MS = 500;
+
+function withinRedisWait<T>(command: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Redis did not answer')), REDIS_WAIT_MS);
+  });
+  return Promise.race([command, late]).finally(() => clearTimeout(timer));
+}
+
 interface CacheEntry {
+  version: string | null | undefined;
   ruleSet: CompiledRuleSet;
   expiresAt: number;
 }
@@ -318,7 +352,7 @@ export class PiiMaskingService {
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    this.invalidateCache(organizationId);
+    await this.invalidateCache(organizationId);
 
     return {
       id: row.id,
@@ -339,10 +373,25 @@ export class PiiMaskingService {
     };
   }
 
+  /** What a stored rule is, to tell whether a change makes it a custom one. */
+  async findRule(
+    ruleId: string,
+    organizationId: string
+  ): Promise<{ patternType: string; name: string; fieldNames: string[] } | null> {
+    const row = await db
+      .selectFrom('pii_masking_rules')
+      .select(['pattern_type', 'name', 'field_names'])
+      .where('id', '=', ruleId)
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    return row ? { patternType: row.pattern_type, name: row.name, fieldNames: row.field_names || [] } : null;
+  }
+
   async updateRule(
     ruleId: string,
     organizationId: string,
-    input: PiiRuleUpdate
+    input: PiiRuleUpdate,
+    expected?: Partial<PiiRuleState>
   ): Promise<PiiRuleResponse> {
     // Validate regex only for custom rules (builtin patterns are already vetted)
     if (input.regexPattern) {
@@ -370,15 +419,39 @@ export class PiiMaskingService {
     if (input.enabled !== undefined) updates.enabled = input.enabled;
     if (input.priority !== undefined) updates.priority = input.priority;
 
-    const row = await db
-      .updateTable('pii_masking_rules')
-      .set(updates)
-      .where('id', '=', ruleId)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const row = await db.transaction().execute(async (trx) => {
+      if (expected) {
+        const stored = await trx
+          .selectFrom('pii_masking_rules')
+          .selectAll()
+          .where('id', '=', ruleId)
+          .where('organization_id', '=', organizationId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const current: PiiRuleState = {
+          displayName: stored.display_name,
+          description: stored.description,
+          regexPattern: stored.regex_pattern,
+          fieldNames: stored.field_names || [],
+          action: stored.action,
+          enabled: stored.enabled,
+          priority: stored.priority,
+        };
+        const stale = (Object.keys(current) as (keyof PiiRuleState)[]).some(
+          (key) => expected[key] !== undefined && !isDeepStrictEqual(expected[key], current[key])
+        );
+        if (stale) throw new PiiRuleChangedError(current);
+      }
+      return trx
+        .updateTable('pii_masking_rules')
+        .set(updates)
+        .where('id', '=', ruleId)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
 
-    this.invalidateCache(organizationId);
+    await this.invalidateCache(organizationId);
 
     return {
       id: row.id,
@@ -417,7 +490,7 @@ export class PiiMaskingService {
       .where('organization_id', '=', organizationId)
       .execute();
 
-    this.invalidateCache(organizationId);
+    await this.invalidateCache(organizationId);
   }
 
   // -------------------------------------------------------------------------
@@ -710,8 +783,11 @@ export class PiiMaskingService {
     projectId: string | null
   ): Promise<CompiledRuleSet> {
     const cacheKey = `${organizationId}:${projectId || ''}`;
+    // Read before the rules: a change saved in between is seen the next time.
+    const version = await this.rulesVersion(organizationId);
     const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() < cached.expiresAt) {
+    // Without an answer from Redis the cache holds until it expires.
+    if (cached && Date.now() < cached.expiresAt && (version === undefined || version === cached.version)) {
       return cached.ruleSet;
     }
 
@@ -719,6 +795,7 @@ export class PiiMaskingService {
 
     this.cache.set(cacheKey, {
       ruleSet,
+      version,
       expiresAt: Date.now() + this.cacheTTL,
     });
 
@@ -1068,12 +1145,35 @@ export class PiiMaskingService {
   // Cache management
   // -------------------------------------------------------------------------
 
-  invalidateCache(organizationId: string): void {
+  /**
+   * Drops the compiled rules of an organization here, and tells the other
+   * processes through Redis. If Redis cannot be told, theirs expire.
+   */
+  async invalidateCache(organizationId: string): Promise<void> {
     // Invalidate all entries for this org (any projectId)
     for (const key of this.cache.keys()) {
       if (key.startsWith(`${organizationId}:`)) {
         this.cache.delete(key);
       }
+    }
+    try {
+      const redis = getConnection();
+      // Sent even while reconnecting: it goes out once Redis is back.
+      if (redis) await withinRedisWait(redis.incr(rulesVersionKey(organizationId)));
+    } catch (err) {
+      console.warn('[PiiMasking] Could not tell other processes about changed rules:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  /** The number of changes to an organization's rules, undefined when Redis cannot say. */
+  private async rulesVersion(organizationId: string): Promise<string | null | undefined> {
+    try {
+      const redis = getConnection();
+      // Never wait for a reconnection: this is on the ingestion path.
+      if (!redis || redis.status !== 'ready') return undefined;
+      return await withinRedisWait(redis.get(rulesVersionKey(organizationId)));
+    } catch {
+      return undefined;
     }
   }
 }

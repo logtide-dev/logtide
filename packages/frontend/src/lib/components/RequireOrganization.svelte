@@ -7,6 +7,7 @@
   import { currentOrganization, organizationStore } from '$lib/stores/organization';
   import { OrganizationsAPI } from '$lib/api/organizations';
   import { authAPI } from '$lib/api/auth';
+  import { OnboardingAPI } from '$lib/api/onboarding';
   import { rememberUpgradeAvailability } from '$lib/utils/upgrade-availability';
   import Button from '$lib/components/ui/button/button.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -120,7 +121,8 @@
         return response.organizations;
       });
 
-      if (orgs.length === 0 && !isAdminPath) {
+      // Whoever skipped the setup may look around; the page offers the way back.
+      if (orgs.length === 0 && !isAdminPath && !(await skippedSetup())) {
         goto('/onboarding');
         return;
       }
@@ -138,8 +140,16 @@
     await loadOrganizations();
   }
 
+  async function skippedSetup(): Promise<boolean> {
+    try {
+      return (await new OnboardingAPI(() => token).getState()).tutorialSkipped === true;
+    } catch {
+      return false;
+    }
+  }
+
   function createOrganization() {
-    goto('/onboarding');
+    goto('/onboarding?resume=1');
   }
 </script>
 

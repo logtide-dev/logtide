@@ -116,7 +116,7 @@ describe('Sigma rule and detection pack writes need an owner or admin', () => {
   it('an admin imports, toggles, bulk-changes, syncs and deletes', async () => {
     const { orgId, rule, admin } = await setup();
     const h = admin.headers;
-    vi.spyOn(sigmaSyncService, 'syncFromSigmaHQ').mockResolvedValueOnce({ imported: 0 } as never);
+    vi.spyOn(sigmaSyncService, 'syncFromSigmaHQ').mockResolvedValueOnce({ imported: 0, warnings: [] } as never);
 
     const imported = await app.inject({ method: 'POST', url: '/api/v1/sigma/import', headers: h, payload: { organizationId: orgId, yaml: YAML } });
     expect(imported.statusCode).toBe(200);

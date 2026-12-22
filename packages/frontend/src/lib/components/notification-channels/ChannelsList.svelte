@@ -21,8 +21,15 @@
 	import DestinationTypeIcon from './DestinationTypeIcon.svelte';
 	import { destinationLabel, displayTypeOf } from './destination-types';
 	import Spinner from '$lib/components/Spinner.svelte';
-	import type { NotificationChannel } from '$lib/api/notification-channels';
-	import type { Snippet } from 'svelte';
+	import {
+		notificationChannelsAPI,
+		type ChannelUsage,
+		type NotificationChannel,
+	} from '$lib/api/notification-channels';
+	import Timestamp from '$lib/components/app/Timestamp.svelte';
+	import { explainDeliveryError } from '$lib/utils/delivery-error';
+	import { NOTIFICATION_EVENT_LABELS } from '@logtide/shared';
+	import { untrack, type Snippet } from 'svelte';
 	import Plus from '@lucide/svelte/icons/plus';
 	import MoreHorizontal from '@lucide/svelte/icons/more-horizontal';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -50,6 +57,47 @@
 		}
 	});
 
+	// Null until it is known, or when it could not be read: the list works without it.
+	let usage = $state<Record<string, ChannelUsage> | null>(null);
+	let usageFailed = $state(false);
+
+	async function loadUsage(organizationId: string) {
+		try {
+			const result = await notificationChannelsAPI.getUsage(organizationId);
+			if (organizationId !== currentOrg?.id) return;
+			usage = result;
+			usageFailed = false;
+		} catch {
+			usage = null;
+			usageFailed = true;
+		}
+	}
+
+	$effect(() => {
+		const id = currentOrg?.id;
+		if (!id) return;
+		usage = null;
+		untrack(() => void loadUsage(id));
+	});
+
+	const RULE_KINDS: Record<ChannelUsage['rules'][number]['kind'], string> = {
+		alert_rule: 'Alert rule',
+		sigma_rule: 'Detection rule',
+		monitor: 'Monitor',
+		error_group: 'Error group',
+		project_health: 'Project health',
+	};
+
+	function plural(count: number, one: string): string {
+		return `${count.toLocaleString('en-US')} ${one}${count === 1 ? '' : 's'}`;
+	}
+
+	function usageSummary({ rules, defaults }: ChannelUsage): string {
+		return [rules.length && plural(rules.length, 'rule'), defaults.length && plural(defaults.length, 'default')]
+			.filter(Boolean)
+			.join(', ');
+	}
+
 	let editingChannel = $state<NotificationChannel | null>(null);
 	let deleteOpen = $state(false);
 	let channelToDelete = $state<NotificationChannel | null>(null);
@@ -58,6 +106,11 @@
 	$effect(() => {
 		if (!deleteOpen) channelToDelete = null;
 	});
+
+	const doomed = $derived(channelToDelete ? (usage?.[channelToDelete.id] ?? null) : null);
+	const orphanedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0) ?? []);
+	const keptRules = $derived(doomed ? doomed.rules.length - orphanedRules.length : 0);
+	const emptiedDefaults = $derived(doomed?.defaults.filter((d) => d.otherDestinations === 0) ?? []);
 
 	async function handleToggleEnabled(channel: NotificationChannel) {
 		if (!currentOrg) return;
@@ -137,6 +190,8 @@
 		{ key: 'name', header: 'Name', class: 'min-w-[9rem]', cell: asCell(nameCell) },
 		{ key: 'type', header: 'Type', cell: asCell(typeCell) },
 		{ key: 'target', header: 'Target', class: 'hidden md:table-cell', cell: asCell(targetCell) },
+		{ key: 'usage', header: 'Used by', class: 'min-w-[8rem]', cell: asCell(usageCell) },
+		{ key: 'delivery', header: 'Last delivery', class: 'min-w-[11rem]', cell: asCell(deliveryCell) },
 		{ key: 'enabled', header: 'Enabled', class: 'w-[90px]', cell: asCell(enabledCell) },
 	];
 	const actionColumn: DataTableColumn<NotificationChannel> = {
@@ -173,6 +228,61 @@
 
 {#snippet targetCell(channel: NotificationChannel)}
 	<span class="text-sm text-muted-foreground">{getTargetSummary(channel)}</span>
+{/snippet}
+
+{#snippet usageCell(channel: NotificationChannel)}
+	{@const used = usage?.[channel.id]}
+	{#if !used}
+		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
+	{:else if used.rules.length === 0 && used.defaults.length === 0}
+		<span class="text-sm text-muted-foreground">Not used</span>
+	{:else}
+		<details class="text-sm">
+			<summary class="cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+				{usageSummary(used)}
+			</summary>
+			<ul class="mt-1 max-w-xs space-y-0.5 text-xs text-muted-foreground">
+				{#each used.defaults as d (d.eventType)}
+					<li>Default for {NOTIFICATION_EVENT_LABELS[d.eventType]}</li>
+				{/each}
+				{#each used.rules as r (r.kind + r.id)}
+					<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
+				{/each}
+			</ul>
+		</details>
+	{/if}
+{/snippet}
+
+{#snippet deliveryCell(channel: NotificationChannel)}
+	{@const used = usage?.[channel.id]}
+	{#if channel.type === 'email'}
+		<span class="text-sm text-muted-foreground">Not recorded for email</span>
+	{:else if !used}
+		<span class="text-sm text-muted-foreground">{usageFailed ? 'Unknown' : '...'}</span>
+	{:else}
+		<div class="max-w-xs space-y-0.5 text-sm">
+			<div class="text-muted-foreground">
+				{#if used.lastDeliveredAt}
+					<Timestamp value={used.lastDeliveredAt} relative />
+				{:else}
+					None yet
+				{/if}
+			</div>
+			{#if used.lastError}
+				<div class="text-xs text-destructive-text">
+					Failed <Timestamp value={used.lastError.at} relative />:
+					{explainDeliveryError(used.lastError.message) ?? used.lastError.message}
+				</div>
+			{/if}
+			<a
+				class="text-xs text-primary hover:underline"
+				href={`/dashboard/settings/notifications/delivery-log?destination=${channel.id}`}
+				aria-label={`Deliveries of ${channel.name}`}
+			>
+				View deliveries
+			</a>
+		</div>
+	{/if}
 {/snippet}
 
 {#snippet enabledCell(channel: NotificationChannel)}
@@ -217,6 +327,7 @@
 				onclick={() => {
 					channelToDelete = channel;
 					deleteOpen = true;
+					if (currentOrg) void loadUsage(currentOrg.id);
 				}}
 				class="text-destructive focus:text-destructive"
 			>
@@ -298,8 +409,42 @@
 	<ConfirmDialog
 		bind:open={deleteOpen}
 		title="Delete destination?"
-		description={`Rules that use ${channelToDelete?.name ?? 'this destination'} stop notifying it and fall back to the routing defaults.`}
+		description={`Rules that use ${channelToDelete?.name ?? 'this destination'} stop notifying it.`}
 		confirmLabel="Delete destination"
 		onConfirm={handleDelete}
-	/>
+	>
+		<div class="max-h-60 space-y-2 overflow-y-auto text-sm">
+			{#if !doomed}
+				<p class="text-muted-foreground">
+					{usageFailed
+						? 'Could not check where it is used. Rules left without a destination fall back to the routing defaults.'
+						: 'Checking where it is used...'}
+				</p>
+			{:else if doomed.rules.length === 0 && doomed.defaults.length === 0}
+				<p class="text-muted-foreground">No rule or default uses it.</p>
+			{:else}
+				{#if orphanedRules.length > 0}
+					<p class="font-medium">
+						{plural(orphanedRules.length, 'rule')} left without a destination, so the routing defaults apply:
+					</p>
+					<ul class="list-disc pl-5">
+						{#each orphanedRules as r (r.kind + r.id)}
+							<li class="break-words">{RULE_KINDS[r.kind]}: {r.name}</li>
+						{/each}
+					</ul>
+				{/if}
+				{#if keptRules > 0}
+					<p class="text-muted-foreground">
+						{plural(keptRules, 'rule')} will still notify {keptRules === 1 ? 'its' : 'their'} other destinations.
+					</p>
+				{/if}
+				{#if emptiedDefaults.length > 0}
+					<p>
+						No default destination is left for:
+						{emptiedDefaults.map((d) => NOTIFICATION_EVENT_LABELS[d.eventType]).join(', ')}.
+					</p>
+				{/if}
+			{/if}
+		</div>
+	</ConfirmDialog>
 {/if}

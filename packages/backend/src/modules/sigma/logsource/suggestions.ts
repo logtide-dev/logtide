@@ -5,7 +5,7 @@
 
 import type { LogsourceTarget } from './aliases.js';
 
-export type SuggestionKind = 'nginx' | 'apache' | 'webserver' | 'sshd' | 'auditd' | 'sysmon' | 'cloudtrail' | 'postgresql';
+export type SuggestionKind = 'nginx' | 'apache' | 'iis' | 'webserver' | 'sshd' | 'auditd' | 'sysmon' | 'cloudtrail' | 'postgresql';
 
 export interface ServiceSuggestion {
   kind: SuggestionKind;
@@ -15,9 +15,15 @@ export interface ServiceSuggestion {
 
 const word = (names: string) => new RegExp(`(^|[^a-z])(${names})([^a-z]|$)`, 'i');
 
+/** Other software whose name holds the one of a server, and tools around a server. */
+const NOT_A_SERVER =
+  /apache[-_. ]?(kafka|airflow|spark|flink|cassandra|hadoop|zookeeper|activemq|artemis|druid|nifi|pulsar|solr|beam|hive|hbase|camel|superset|storm|iceberg|doris|pinot|couchdb|skywalking|ignite|kylin|zeppelin|tika|dubbo|rocketmq|karaf)|ssh[-_. ]?(keys?|keygen|tunnel|agent|client|config|ca|certs?)([^a-z]|$)|[-_.](exporter|backup)s?([^a-z]|$)/i;
+
 const BY_NAME: Array<[SuggestionKind, RegExp]> = [
   ['nginx', /nginx/i],
   ['apache', word('apache2?|httpd')],
+  ['iis', word('iis|w3svc')],
+  ['webserver', word('traefik|caddy|haproxy')],
   ['sshd', word('sshd|ssh|openssh(-server)?')],
   ['auditd', word('auditd|audit-?d|auditbeat')],
   ['sysmon', /sysmon/i],
@@ -44,6 +50,7 @@ function targetsOf(kind: SuggestionKind, service: string): LogsourceTarget[] {
   switch (kind) {
     case 'nginx':
     case 'apache':
+    case 'iis':
       return [{ category: 'webserver' }, { service: kind }];
     case 'webserver':
       return [{ category: 'webserver' }];
@@ -67,6 +74,7 @@ function targetsOf(kind: SuggestionKind, service: string): LogsourceTarget[] {
 }
 
 export function suggestByName(service: string): ServiceSuggestion | null {
+  if (NOT_A_SERVER.test(service)) return null;
   const found = BY_NAME.find(([, pattern]) => pattern.test(service));
   return found ? { kind: found[0], reason: 'service_name', targets: targetsOf(found[0], service) } : null;
 }

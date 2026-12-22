@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { baselineAt, baselineFor, indexHistory, localSlot } from '../../../modules/anomaly/baseline.js';
+import { baselineAt, baselineFor, indexHistory, localSlot, neededRanges } from '../../../modules/anomaly/baseline.js';
 import { WINDOW_MS, type Window } from '../../../modules/anomaly/types.js';
 import { DAY_MS, PER_DAY, TRAFFIC, series } from './traffic.js';
 
@@ -30,6 +30,27 @@ describe('localSlot', () => {
     expect(slot('2026-09-07T00:00:00Z', 'Asia/Kathmandu')).toBe(5.75);
     expect(slot('2026-09-07T00:00:00Z', 'Australia/Lord_Howe')).toBe(10.5);
   });
+});
+
+describe('neededRanges', () => {
+  it.each(['UTC', 'Europe/Rome', 'Asia/Kathmandu', 'Australia/Lord_Howe'])(
+    '%s: the sampled windows give the same baseline as all of them',
+    (tz) => {
+      // Two months over the autumn change of clocks in Europe, and the spring one in the south.
+      const all = series(TRAFFIC.shop, { days: 63, seed: 5, tz, from: new Date('2026-09-14T00:00:00Z') });
+      const full = indexHistory(all, tz);
+      for (let i = 38 * PER_DAY; i < all.length; i += 173) {
+        const at = all[i].start;
+        const ranges = neededRanges(at, tz);
+        const sampled = all.filter((w) => ranges.some(([from, to]) => w.start.getTime() >= from && w.start.getTime() < to));
+        expect(sampled.length).toBeLessThan(36 * 4 * 2);
+        const history = indexHistory(sampled, tz);
+        history.days = full.days;
+        history.first = full.first;
+        expect(baselineAt(history, at)).toEqual(baselineAt(full, at));
+      }
+    },
+  );
 });
 
 describe('baselineFor', () => {

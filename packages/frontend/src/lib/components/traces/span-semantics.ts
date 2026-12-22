@@ -67,7 +67,10 @@ function withIcon(badge: SpanBadgeInfo, system: unknown): SpanBadgeInfo {
   return icon ? { ...badge, icon } : badge;
 }
 
-/** At most two badges, in priority order: method, status, db, messaging, cache, gen_ai. */
+/**
+ * Badges in priority order: method, status, db, messaging, cache, gen_ai. Two
+ * of them, plus the database or else the messaging system when they would cut it.
+ */
 export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
   const attrs = span.attributes;
   if (!attrs) return [];
@@ -89,14 +92,18 @@ export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
     });
   }
 
+  let system: SpanBadgeInfo | undefined;
   const db = pick(attrs, 'db.system.name', 'db.system');
-  if (db !== undefined) out.push(withIcon({ label: attrText(db), tone: 'muted', title: `Database ${attrText(db)}` }, db));
+  if (db !== undefined) {
+    system = withIcon({ label: attrText(db), tone: 'muted', title: `Database ${attrText(db)}` }, db);
+    out.push(system);
+  }
 
   const messaging = pick(attrs, 'messaging.system');
   if (messaging !== undefined) {
-    out.push(
-      withIcon({ label: attrText(messaging), tone: 'muted', title: `Messaging ${attrText(messaging)}` }, messaging)
-    );
+    const badge = withIcon({ label: attrText(messaging), tone: 'muted', title: `Messaging ${attrText(messaging)}` }, messaging);
+    system ??= badge;
+    out.push(badge);
   }
 
   const cache = attrs['cache.hit'];
@@ -116,7 +123,9 @@ export function spanBadges(span: SpanRecord): SpanBadgeInfo[] {
     );
   }
 
-  return out.slice(0, 2);
+  const shown = out.slice(0, 2);
+  if (system && !shown.includes(system)) shown.push(system);
+  return shown;
 }
 
 export interface GenAiSummary {

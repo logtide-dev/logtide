@@ -8,10 +8,11 @@
  */
 import { createHash } from 'crypto';
 import { config } from '../../config/index.js';
-import { safeFetch, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { safeFetch, SsrfBlockedError, RequestRefusedError, TooManyRedirectsError } from '../../utils/ssrf-guard.js';
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
+import { deliverySecrets, redactText, scrub } from './redact.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
 import { deliveryRefs, restrictDelivery } from '../incidents/outgoing.js';
@@ -109,7 +110,7 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
         body: bodyString,
         signal: AbortSignal.timeout(config.WEBHOOK_REQUEST_TIMEOUT_MS),
       },
-      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS }
+      { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, keepPost: true }
     );
 
     const durationMs = Date.now() - started;
@@ -118,7 +119,12 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
       fireAfterDispatch(result);
       return result;
     }
-    const excerpt = (await response.text().catch(() => '')).slice(0, RESPONSE_EXCERPT_MAX);
+    // Redacted first and cut after: a cut through a secret would hide it from the redaction.
+    const secrets = deliverySecrets({
+      url: params.url,
+      metadata: { headers, signingSecret: params.signingSecret, payload: params.body },
+    });
+    const excerpt = redactText(await response.text().catch(() => ''), secrets).slice(0, RESPONSE_EXCERPT_MAX);
     const result: DeliverOnceResult = {
       success: false,
       statusCode: response.status,
@@ -131,11 +137,25 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     return result;
   } catch (e) {
     const durationMs = Date.now() - started;
+    if (e instanceof RequestRefusedError) {
+      const result: DeliverOnceResult = {
+        success: false,
+        statusCode: e.status,
+        durationMs,
+        error: e.message,
+        retryable: false,
+      };
+      fireAfterDispatch(result);
+      return result;
+    }
     if (e instanceof SsrfBlockedError) {
       const result: DeliverOnceResult = {
         success: false,
         durationMs,
-        error: 'Webhook URLs pointing to private/internal addresses are not allowed',
+        error:
+          e instanceof TooManyRedirectsError
+            ? 'The address keeps redirecting and was given up on. Check the webhook address for a redirect loop'
+            : 'Webhook URLs pointing to private/internal addresses are not allowed',
         retryable: false,
       };
       fireAfterDispatch(result);
@@ -151,12 +171,6 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
     fireAfterDispatch(result);
     return result;
   }
-}
-
-function scrub(text: string, secrets: string[]): string {
-  return secrets
-    .filter(Boolean)
-    .reduce((out, s) => out.split(s).join('***').split(encodeURIComponent(s)).join('***'), text);
 }
 
 /**
@@ -213,12 +227,13 @@ async function sendWire(
   } catch (e) {
     const host = new URL(request.url).host;
     if (e instanceof SsrfBlockedError) {
-      if (e.message === 'Too many redirects') {
+      if (e instanceof TooManyRedirectsError) {
         return fail(`${host} answered with a redirect; check the server address`, false);
       }
       if (e.message.startsWith('Could not resolve')) return fail(`Could not resolve ${host}`, true);
       return fail(`${host} is a private or internal address, which is not allowed`, false);
     }
+    if (e instanceof RequestRefusedError) return fail(e.message, false);
     const timedOut = e instanceof Error && e.name === 'TimeoutError';
     return fail(timedOut ? `${host} did not answer in time` : `Could not reach ${host}`, true);
   }

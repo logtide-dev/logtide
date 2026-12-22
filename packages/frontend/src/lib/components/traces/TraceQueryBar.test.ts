@@ -97,3 +97,18 @@ describe('TraceQueryBar', () => {
     expect(input.value).toBe('b:2');
   });
 });
+
+describe('TraceQueryBar composition', () => {
+  it('ignores the Enter that confirms a composition', async () => {
+    const p = props();
+    render(TraceQueryBar, p);
+    const input = screen.getByLabelText('Attribute filter');
+    await fireEvent.input(input, { target: { value: 'a:1' } });
+    await fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    const id = screen.getByLabelText('Trace id');
+    await fireEvent.input(id, { target: { value: 'abc' } });
+    await fireEvent.keyDown(id, { key: 'Enter', keyCode: 229 });
+    expect(p.onAttr).not.toHaveBeenCalled();
+    expect(p.onJumpToTrace).not.toHaveBeenCalled();
+  });
+});

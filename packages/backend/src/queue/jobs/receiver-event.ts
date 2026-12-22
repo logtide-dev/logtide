@@ -20,6 +20,7 @@ import { ingestionService, type IngestResult } from '../../modules/ingestion/ser
 import { StorageUnavailableError } from '../../modules/ingestion/storage-write.js';
 import { deliverIncidents } from '../../modules/receivers/event-incidents.js';
 import { deliverDetections } from '../../modules/receivers/event-detections.js';
+import { wazuhIdentity } from '../../modules/receivers/adapters/wazuh.js';
 
 export const RECEIVER_EVENTS_QUEUE = 'receiver-events';
 
@@ -148,6 +149,8 @@ interface Attempt {
   ids: string[];
   /** Logs of the adapter that are not valid. */
   invalid: number;
+  /** Of a message its sender can post twice: the second one finds what the first stored. */
+  identity?: string;
   /** Known before anything is written. */
   outcome?: Outcome;
   /** What the adapter made besides logs. */
@@ -173,7 +176,8 @@ async function deliver(attempt: Attempt): Promise<void> {
   // Detections take the logs as they are stored, masked.
   if (extra.detections?.length && attempt.outcome?.status === 'processed') {
     const stored = (attempt.outcome.normalized ?? []) as LogInput[];
-    settle(await deliverDetections(event, extra.detections, stored.map((log, i) => ({ ...log, id: attempt.ids[i] }))));
+    const logs = stored.map((log, i) => ({ ...log, id: attempt.ids[i] }));
+    settle(await deliverDetections({ ...event, identity: attempt.identity }, extra.detections, logs));
   }
 }
 
@@ -246,7 +250,9 @@ function prepare(event: EventWithReceiver, note: AttemptNote): Attempt {
       outcome: { status: 'failed', normalized: result.logs, error: `adapter produced no valid logs: ${invalid.join(' | ')}` },
     };
   }
-  return { ...attempt, logs, ids: logs.map((_, i) => logId(event.eventId, i)), invalid: invalid.length };
+  const own = event.adapterType === 'wazuh' ? wazuhIdentity(event.rawPayload) : null;
+  const identity = own === null ? undefined : `${event.id}:${own}`;
+  return { ...attempt, identity, logs, ids: logs.map((_, i) => logId(identity ?? event.eventId, i)), invalid: invalid.length };
 }
 
 /** Stores the logs of the events and sets their outcomes. An event has none when the storage was not available for it. */
@@ -255,7 +261,9 @@ async function write(attempts: Attempt[], mayBeThere = false): Promise<void> {
   const { projectId } = attempts[0].event;
   try {
     // Only logs that were tried before can be there: a write can go through and its answer be lost.
-    const again = attempts.filter(({ note }) => mayBeThere || note.attempt > 1).flatMap(({ ids }) => ids);
+    const again = attempts
+      .filter(({ note, identity }) => mayBeThere || note.attempt > 1 || identity)
+      .flatMap(({ ids }) => ids);
     const stored = again.length > 0 ? await findStored(again, projectId) : new Map<string, LogInput>();
     const missing = attempts.flatMap((attempt) =>
       attempt.logs
@@ -263,19 +271,23 @@ async function write(attempts: Attempt[], mayBeThere = false): Promise<void> {
         .map((log, i) => ({ attempt, i, log: structuredClone(log), id: attempt.ids[i] }))
         .filter(({ id }) => !stored.has(id))
     );
-    const { received, rejected } = missing.length === 0
+    // Two copies of one message can drain together.
+    const first = new Set<string>();
+    const unique = missing.filter(({ id }) => !first.has(id) && !!first.add(id));
+    const { received, rejected } = unique.length === 0
       ? { received: 0, rejected: [] }
-      : await ingest(attempts[0].event, missing.map(({ log }) => log), missing.map(({ id }) => id));
+      : await ingest(attempts[0].event, unique.map(({ log }) => log), unique.map(({ id }) => id));
     // Fewer than were sent: a hook dropped some, and only the storage tells which.
-    const there = received + rejected.length === missing.length
+    const there = received + rejected.length === unique.length
       ? null
       : await findStored(attempts.flatMap(({ ids }) => ids), projectId);
 
     // The event shows its logs as they are stored, masked.
-    for (const { attempt, i, log } of missing) attempt.logs[i] = log;
+    const written = new Map(unique.map(({ id, log }) => [id, log]));
+    for (const { attempt, i, id } of missing) attempt.logs[i] = written.get(id)!;
     const reasons = new Map<Attempt, string[]>();
     for (const { index, reason } of rejected) {
-      const owner = index === null ? undefined : missing[index].attempt;
+      const owner = index === null ? undefined : unique[index].attempt;
       if (owner) reasons.set(owner, [...(reasons.get(owner) ?? []), reason]);
     }
     for (const attempt of attempts) {

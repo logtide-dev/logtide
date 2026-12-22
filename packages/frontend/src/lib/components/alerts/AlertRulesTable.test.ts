@@ -182,7 +182,7 @@ describe('AlertRulesTable', () => {
         rule({ id: 'f', name: 'Fine', alertType: 'span', level: [], spanConfig, lastError: null, lastErrorAt: null }),
         rule({ id: 'g', name: 'Old payload', alertType: 'span', level: [], spanConfig }),
       ]);
-      const errors = screen.getAllByTestId('span-error');
+      const errors = screen.getAllByTestId('rule-error');
       expect(errors).toHaveLength(1);
       expect(errors[0]).toHaveTextContent('This query took too long.');
       expect(errors[0].className).toContain('text-destructive-text');
@@ -191,8 +191,31 @@ describe('AlertRulesTable', () => {
     it('renders the error text as text, not markup', () => {
       mount([rule({ alertType: 'span', level: [], spanConfig, lastError: '<img src=x onerror=alert(1)>', lastErrorAt: null })]);
       expect(document.querySelector('img')).toBeNull();
-      expect(screen.getByTestId('span-error')).toHaveTextContent('<img src=x onerror=alert(1)>');
+      expect(screen.getByTestId('rule-error')).toHaveTextContent('<img src=x onerror=alert(1)>');
     });
+  });
+
+  it('a log rule that cannot be checked says why, and since when its state is old', () => {
+    mount([
+      rule({
+        state: 'firing',
+        lastError: 'The query took too long.',
+        lastErrorAt: '2026-12-16T10:00:00Z',
+        lastEvaluatedAt: '2026-12-16T09:40:00Z',
+      }),
+      rule({ id: 'b', name: 'New', alertType: 'rate_of_change', lastError: 'The query failed.', lastErrorAt: null, lastEvaluatedAt: null }),
+      rule({ id: 'c', name: 'Fine', state: 'firing', lastError: null, lastEvaluatedAt: '2026-12-16T10:00:00Z' }),
+    ]);
+    expect(screen.getAllByTestId('rule-error').map((e) => e.textContent)).toEqual([
+      expect.stringContaining('The query took too long.'),
+      expect.stringContaining('The query failed.'),
+    ]);
+    const stale = screen.getAllByTestId('state-stale');
+    expect(stale).toHaveLength(2);
+    expect(stale[0]).toHaveTextContent('as of');
+    expect(stale[1]).toHaveTextContent('never checked');
+    // It is still shown as firing: nobody saw it recover.
+    expect(screen.getAllByText('Firing')).toHaveLength(2);
   });
 
   it('Pending is never used here', () => {

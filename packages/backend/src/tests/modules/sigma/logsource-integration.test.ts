@@ -8,10 +8,13 @@ vi.mock('../../../queue/connection.js', async (orig) => ({
   createQueue: vi.fn(() => ({ add: queueAdd })),
 }));
 
+import { sql } from 'kysely';
+import { SIGMA_READINESS_STATES } from '@logtide/shared';
 import { db } from '../../../database/index.js';
 import { build } from '../../../server.js';
 import { processSigmaDetection } from '../../../queue/jobs/sigma-detection.js';
 import { computeProjectReadiness, readinessForProject, runDueReadiness } from '../../../modules/sigma/logsource/readiness.js';
+import { rulesCsv } from '../../../modules/sigma/rule-export.js';
 import { createTestContext, createTestLog, createTestProject, createTestSigmaRule } from '../../helpers/factories.js';
 import { createTestSession } from '../../helpers/auth.js';
 import { createOrgMemberWithSession } from '../../helpers/roles.js';
@@ -279,6 +282,31 @@ describe('logsource mappings', () => {
     expect((await listed('readiness=missing_fields')).rules[0].readiness).toMatchObject({
       state: 'missing_fields', missing: ['cs-user-agent'],
     });
+  });
+
+  it('stores, lists, filters, counts and exports every readiness there is', async () => {
+    const check = await sql<{ def: string }>`
+      SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE conrelid = 'sigma_rule_readiness'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%can_match%'`.execute(db);
+    const allowed = [...check.rows[0].def.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(allowed.sort()).toEqual([...SIGMA_READINESS_STATES].sort());
+
+    const s = await setup();
+    const get = async (path: string) =>
+      (await app.inject({ method: 'GET', url: `/api/v1/sigma/${path}organizationId=${s.orgId}`, headers: s.headers })).json();
+    const ids = new Map<string, string>();
+    for (const state of SIGMA_READINESS_STATES) {
+      const rule = await createTestSigmaRule({ organizationId: s.orgId, title: `is ${state}` });
+      ids.set(state, rule.id);
+      await db.insertInto('sigma_rule_readiness')
+        .values({ sigma_rule_id: rule.id, project_id: s.projectId, organization_id: s.orgId, state }).execute();
+    }
+    expect((await get('readiness?')).counts).toEqual(Object.fromEntries(SIGMA_READINESS_STATES.map((state) => [state, 1])));
+    const csv = await rulesCsv({ organizationId: s.orgId });
+    for (const [state, id] of ids) {
+      expect((await get(`rules?page=1&readiness=${state}&`)).rules.map((r: any) => [r.id, r.readiness.state])).toEqual([[id, state]]);
+      expect(csv.split('\n').find((line) => line.includes(`is ${state}`)), state).toContain(`,"${state}",`);
+    }
   });
 
   it('stays quick with 3,000 rules and 200 services', async () => {

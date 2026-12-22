@@ -136,3 +136,11 @@ describe('SourceLogsTab', () => {
     expect(url.searchParams.get('q')).toBe('host:vps-app');
   });
 });
+
+describe('SourceLogsTab with a log returned twice', () => {
+  it('lists it without failing', async () => {
+    h.getLogs.mockResolvedValue({ logs: [log('l1'), log('l1')], nextCursor: undefined });
+    renderTab();
+    expect(await screen.findAllByText('message l1')).toHaveLength(2);
+  });
+});

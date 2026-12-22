@@ -90,6 +90,13 @@ describe('entitiesOf', () => {
     expect(primary({ x_forwarded_for: ['81.2.69.160', '10.0.0.4'] })).toEqual(ip('81.2.69.160'));
   });
 
+  it('believes X-Forwarded-For before the headers a proxy only passes on', () => {
+    for (const header of ['x_real_ip', 'true_client_ip', 'cf_connecting_ip']) {
+      expect(primary({ remote_addr: '10.0.0.1', [header]: '9.9.9.9', x_forwarded_for: '81.2.69.160' })).toEqual(ip('81.2.69.160'));
+      expect(primary({ remote_addr: '10.0.0.1', [header]: '81.2.69.160' })).toEqual(ip('81.2.69.160'));
+    }
+  });
+
   it('goes on to the next field past a proxy, a private address or loopback', () => {
     const ctx = { ...none, proxies: ['9.9.9.9', '2001:db8:1::/48'] };
     expect(primary({ client_ip: '9.9.9.9', x_forwarded_for: '81.2.69.160' }, ctx)).toEqual(ip('81.2.69.160'));
@@ -117,6 +124,11 @@ describe('entitiesOf', () => {
     expect(of('from 81.2.69.160 to 5.5.5.5', { ...none, proxies: ['5.5.5.5'] })).toEqual(ip('81.2.69.160'));
     expect(of('from 81.2.***.*** to 5.5.5.5')).toMatchObject({ type: 'service' });
     expect(of('scan of 5.5.5.5', none, { client_ip: '81.2.69.160' })).toEqual(ip('81.2.69.160'));
+    // What a client writes in a request blames nobody once a field says who it is.
+    expect(of('GET /?q=9.9.9.9 HTTP/1.1', none, { remote_addr: '10.0.0.5' })).toEqual(ip('10.0.0.5', false));
+    expect(of('login failed from 9.9.9.9', none, { user: 'bob', host: 'pc-7' })).toMatchObject({ type: 'user', value: 'bob' });
+    expect(of('login failed from 9.9.9.9', none, { host: 'pc-7' })).toMatchObject({ type: 'host', value: 'pc-7' });
+    expect(of('login failed from 81.2.69.160', none, { user: '-', host: '' })).toEqual(ip('81.2.69.160'));
   });
 
   it('ignores hidden values and treats hashed ones as public addresses', () => {

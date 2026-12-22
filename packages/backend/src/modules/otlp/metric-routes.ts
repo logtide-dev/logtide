@@ -11,40 +11,35 @@
  */
 
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
-import { parseOtlpMetricsJson, parseOtlpMetricsProtobuf, transformOtlpToMetrics } from './metric-transformer.js';
-import { detectContentType, isGzipCompressed, decompressGzip } from './parser.js';
-import { metricsService } from '../metrics/service.js';
+import { parseOtlpMetricsJson, parseOtlpMetricsProtobuf } from './metric-transformer.js';
+import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
+import { answerProtobufClients } from './replies.js';
+import { ingestOtlpMetrics } from './ingest-metrics.js';
+import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
-import { db } from '../../database/index.js';
-import { context } from '@logtide/shared/context';
-import { assertOrganizationActive, assertWithinUsageQuota, CapabilityError } from '../../capabilities/index.js';
-import { asIngestError, StorageUnavailableError } from '../ingestion/storage-write.js';
+import { CapabilityError } from '../../capabilities/index.js';
+import { StorageUnavailableError } from '../ingestion/storage-write.js';
 import { upgradeHintFor } from '../organizations/upgrade-handoff.js';
 
-const collectStreamToBuffer = (stream: NodeJS.ReadableStream): Promise<Buffer> =>
-  new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
-    stream.on('end', () => resolve(Buffer.concat(chunks)));
-    stream.on('error', reject);
-  });
-
 const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
+  answerProtobufClients(fastify, 'metrics');
   // Remove default JSON parser to add our own with gzip support
   fastify.removeContentTypeParser('application/json');
 
   // Custom JSON parser with gzip decompression support
   fastify.addContentTypeParser(
     'application/json',
-    async (request: FastifyRequest) => {
+    { parseAs: 'buffer' },
+    async (request: FastifyRequest, body: Buffer) => {
       const contentEncoding = request.headers['content-encoding'] as string | undefined;
-      let buffer = await collectStreamToBuffer(request.raw);
+      let buffer = body;
 
       const needsDecompression = contentEncoding?.toLowerCase() === 'gzip' || isGzipCompressed(buffer);
       if (needsDecompression) {
         try {
           buffer = await decompressGzip(buffer);
         } catch (error) {
+          if (error instanceof PayloadTooLargeError) throw error;
           const errMsg = error instanceof Error ? error.message : 'Unknown error';
           console.error('[OTLP Metrics] Gzip JSON decompression failed:', errMsg);
           const decompressError = new Error(`Failed to decompress gzip JSON data: ${errMsg}`) as Error & { statusCode: number };
@@ -65,15 +60,11 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  fastify.addContentTypeParser(
-    'application/x-protobuf',
-    async (request: FastifyRequest) => collectStreamToBuffer(request.raw),
-  );
-
-  fastify.addContentTypeParser(
-    'application/protobuf',
-    async (request: FastifyRequest) => collectStreamToBuffer(request.raw),
-  );
+  // Protobuf, as it came. parseAs has Fastify enforce bodyLimit: a parser
+  // that reads the stream itself has no limit at all.
+  for (const type of ['application/x-protobuf', 'application/protobuf']) {
+    fastify.addContentTypeParser(type, { parseAs: 'buffer' }, async (_request: FastifyRequest, body: Buffer) => body);
+  }
 
   /**
    * POST /v1/otlp/metrics
@@ -82,7 +73,7 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
    * Accepts both JSON and Protobuf content types.
    */
   fastify.post('/v1/otlp/metrics', {
-    bodyLimit: 50 * 1024 * 1024,
+    bodyLimit: config.OTLP_MAX_BODY_BYTES,
     config: {
       rateLimit: {
         max: config.RATE_LIMIT_MAX,
@@ -149,16 +140,9 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
         });
       }
 
-      const project = await db
-        .selectFrom('projects')
-        .select(['organization_id'])
-        .where('id', '=', projectId)
-        .executeTakeFirst()
-        .catch((err: unknown) => {
-          throw asIngestError(err);
-        });
+      const organizationId = await findProjectOrganization(projectId);
 
-      if (!project) {
+      if (!organizationId) {
         return reply.code(401).send({
           partialSuccess: {
             rejectedDataPoints: -1,
@@ -181,6 +165,7 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
               try {
                 body = await decompressGzip(body);
               } catch (decompressError) {
+                if (decompressError instanceof PayloadTooLargeError) throw decompressError;
                 const errMsg = decompressError instanceof Error ? decompressError.message : 'Unknown error';
                 throw new Error(`Failed to decompress gzip data: ${errMsg}`);
               }
@@ -193,39 +178,19 @@ const otlpMetricRoutes: FastifyPluginAsync = async (fastify) => {
           otlpRequest = parseOtlpMetricsJson(request.body);
         }
 
-        const records = transformOtlpToMetrics(otlpRequest);
-
-        if (records.length === 0) {
-          return {
-            partialSuccess: {
-              rejectedDataPoints: 0,
-              errorMessage: '',
-            },
-          };
-        }
-
-        // Capability: hard-block metrics ingestion when over the datapoint quota
-        // (metrics only; logs and spans have their own quotas) or over the
-        // combined telemetry byte quota (shared by logs, traces and metrics).
-        const { rejected } = await context.runAsSystem('otlp:metric-ingest', async () => {
-          return context.with({ organizationId: project.organization_id }, async () => {
-            await assertOrganizationActive(project.organization_id);
-            await assertWithinUsageQuota('metrics.max_datapoints_monthly');
-            await assertWithinUsageQuota('telemetry.max_bytes_monthly');
-            return metricsService.ingestMetrics(records, projectId, project.organization_id);
-          });
-        }).catch((err: unknown) => {
-          throw asIngestError(err);
-        });
+        const outcome = await ingestOtlpMetrics(otlpRequest, projectId, organizationId);
 
         return {
           partialSuccess: {
-            rejectedDataPoints: rejected,
-            errorMessage: rejected > 0 ? `${rejected} data ${rejected === 1 ? 'point' : 'points'} not stored` : '',
+            rejectedDataPoints: outcome.rejected,
+            errorMessage: outcome.errorMessage,
           },
         };
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        if (error instanceof PayloadTooLargeError) {
+          return (reply as any).code(413).send({ partialSuccess: { rejectedDataPoints: -1, errorMessage } });
+        }
         // Over-quota metric batches return 429 (retry later / upgrade), not 400.
         if (error && (error as any).statusCode === 429) {
           return reply.code(429).send({

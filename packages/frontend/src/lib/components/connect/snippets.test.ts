@@ -112,3 +112,28 @@ describe('buildSnippets', () => {
     }
   });
 });
+
+describe('otlp over grpc', () => {
+  const endpoints = resolveEndpoints('https://logs.example.com/lt', 'https://logs.example.com');
+  const build = (grpc?: { port: number; tls: boolean; publicUrl?: string }) =>
+    buildSnippets('otlp', { endpoints, apiKey: 'lp_k', service: 's', grpc });
+
+  it('is shown only while the backend receives it', () => {
+    expect(build()).toHaveLength(1);
+    expect(build({ port: 4317, tls: false })).toHaveLength(2);
+  });
+
+  it('points at the API host on the gRPC port and says it may not be published', () => {
+    const snippet = build({ port: 4317, tls: false })[1];
+    expect(snippet.code).toContain('OTEL_EXPORTER_OTLP_PROTOCOL=grpc');
+    expect(snippet.code).toContain('OTEL_EXPORTER_OTLP_ENDPOINT=http://logs.example.com:4317');
+    expect(snippet.code).toContain('x-api-key=lp_k');
+    expect(snippet.note).toContain('4317');
+  });
+
+  it('uses the configured public address', () => {
+    const snippet = build({ port: 4317, tls: false, publicUrl: 'https://otlp.example.com' })[1];
+    expect(snippet.code).toContain('OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com');
+    expect(snippet.note).toBeUndefined();
+  });
+});

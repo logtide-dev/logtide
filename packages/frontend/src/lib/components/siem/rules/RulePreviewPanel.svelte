@@ -125,6 +125,13 @@
           <span class="ml-1 text-muted-foreground">{TRUNCATION_TEXT[result.truncatedReason]}</span>
         {/if}
       </p>
+      {#if result.notEvaluated}
+        <p role="alert" class="text-sm text-warning-text">
+          This rule is too expensive to run on every log: it was fully tried on
+          {n(result.scanned - result.notEvaluated)} of {n(result.scanned)} logs, so the match count is not complete.
+          {result.evaluationError}
+        </p>
+      {/if}
       {#if result.suppressed > 0}
         <p class="text-sm text-muted-foreground">{n(result.suppressed)} suppressed by exceptions</p>
       {/if}

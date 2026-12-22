@@ -16,6 +16,8 @@ export interface ChecklistState {
   items: ChecklistItem[];
   collapsed: boolean;
   dismissed: boolean;
+  /** The setup was skipped, so there is a way back to offer. */
+  setupSkipped?: boolean;
   loading: boolean;
   initialized: boolean;
 }
@@ -88,6 +90,7 @@ function createChecklistStore() {
         })),
         collapsed: serverState.checklistCollapsed,
         dismissed: serverState.checklistDismissed,
+        setupSkipped: serverState.tutorialSkipped,
         loading: false,
         initialized: true
       }));
@@ -135,6 +138,10 @@ function createChecklistStore() {
       if (api) {
         loadFromServer();
       }
+    },
+
+    setSetupSkipped: (setupSkipped: boolean) => {
+      update(state => ({ ...state, setupSkipped }));
     },
 
     /**

@@ -131,6 +131,31 @@ describe('real SigmaHQ rules with the suggested mappings', () => {
     expect(run(r, event(3), suggested('sysmon'))).not.toBeNull();
   });
 
+  it('reads a URL and its query from two fields', () => {
+    const r = rule({ category: 'webserver' }, { selection: { 'cs-uri-query|contains': 'union select' }, condition: 'selection' });
+    const nginx = [map('nginx', { category: 'webserver' })];
+    for (const fields of [
+      { http_path: '/a', http_query: 'q=union select' }, { path: '/a', query_string: 'q=union select' },
+      { uri: '/a', query_string: 'q=union select' }, { uri: '/a', args: 'q=union select' }, { url: '/a', query: 'q=union select' },
+      { uri: '/a?q=union select' }, { url: '/a?q=union select' }, { uri: '/a?q=union select', args: '' },
+    ]) {
+      expect([fields, run(r, log('nginx', fields), nginx) !== null]).toEqual([fields, true]);
+    }
+    expect(run(r, log('nginx', { uri: '/a', args: 'q=1' }), nginx)).toBeNull();
+  });
+
+  it('knows servers by name, and not what only sounds like one', () => {
+    for (const name of ['traefik', 'caddy-1', 'edge-haproxy', 'iis', 'prod_iis']) {
+      expect(suggestForService(name, [])?.targets).toContainEqual({ category: 'webserver' });
+    }
+    expect(suggestForService('iis', [])?.targets).toContainEqual({ service: 'iis' });
+    for (const name of ['apache-kafka', 'apache_airflow', 'ssh-key-manager', 'nginx-exporter', 'pg-backup']) {
+      expect([name, suggestForService(name, [])]).toEqual([name, null]);
+    }
+    expect(suggestForService('apache-prod', [])).toMatchObject({ kind: 'apache' });
+    expect(suggestForService('sshd', [])).toMatchObject({ kind: 'sshd' });
+  });
+
   it('suggests nothing for a service it does not know', () => {
     expect(suggestForService('billing-api', ['user_id'])).toBeNull();
   });

@@ -20,6 +20,7 @@
   import { getAxisStyle, getTooltipStyle } from '$lib/utils/echarts-theme';
   import { themeStore } from '$lib/stores/theme';
   import { formatAxisTime, formatTimestamp } from '$lib/utils/datetime';
+  import { dayLabel, formatDay } from '$lib/utils/day-buckets';
   import { baseSeriesId, escapeHtml, seriesLabel } from '$lib/utils/metrics-series';
 
   interface Props {
@@ -32,6 +33,10 @@
     yRange?: { min: number; max: number } | null;
     onSeriesClick?: (series: MetricSeries) => void;
     threshold?: number | null;
+    /** Daily points: the zone whose days they are. */
+    dayZone?: string;
+    /** Start of the first day, when it is only a part of one. */
+    partialDay?: string;
   }
 
   let {
@@ -44,6 +49,8 @@
     yRange = null,
     onSeriesClick,
     threshold = null,
+    dayZone,
+    partialDay,
   }: Props = $props();
 
   let container = $state<HTMLDivElement | undefined>(undefined);
@@ -57,6 +64,11 @@
     const axisStyle = getAxisStyle();
     const tooltipStyle = getTooltipStyle();
     const times = series.flatMap((s) => (s.points.length > 0 ? [Date.parse(s.points[0].t), Date.parse(s.points[s.points.length - 1].t)] : []));
+    // Daily points: the ticks sit on them. The chart's own would fall on the
+    // browser's midnight and could name another day.
+    const dayTicks = dayZone
+      ? [...new Set(series.flatMap((s) => s.points.map((p) => Date.parse(p.t))))].sort((a, b) => a - b)
+      : undefined;
     const spanMs = times.length > 0 ? Math.max(...times) - Math.min(...times) : 0;
 
     // One y axis per distinct display unit (series of different queries that
@@ -153,7 +165,11 @@
               return `<div style="display:flex;align-items:center;gap:6px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${p.color}"></span><span>${escapeHtml(String(p.seriesName))}:</span><strong>${escapeHtml(text)}</strong></div>`;
             })
             .join('');
-          const when = Array.isArray(list[0].value) ? formatTimestamp(list[0].value[0]) : '';
+          const when = !Array.isArray(list[0].value)
+            ? ''
+            : dayZone
+              ? dayLabel(list[0].value[0], dayZone, partialDay !== undefined && Date.parse(partialDay) === list[0].value[0])
+              : formatTimestamp(list[0].value[0]);
           return `<div style="font-size:12px"><div style="font-weight:600;margin-bottom:4px">${escapeHtml(when)}</div>${rows}</div>`;
         },
       },
@@ -165,10 +181,12 @@
         ...axisStyle,
         // Few, short labels: small multiples are narrow and long labels overlap.
         splitNumber: compact ? 3 : 6,
+        ...(dayTicks ? { axisTick: { customValues: dayTicks } } : {}),
         axisLabel: {
           ...axisStyle.axisLabel,
           hideOverlap: true,
-          formatter: (value: number) => formatAxisTime(value, spanMs),
+          ...(dayTicks ? { customValues: dayTicks } : {}),
+          formatter: (value: number) => (dayZone ? formatDay(value, dayZone) : formatAxisTime(value, spanMs)),
         },
         show: true,
       },
@@ -213,6 +231,8 @@
     void metricNames;
     void colors;
     void threshold;
+    void dayZone;
+    void partialDay;
     render();
   });
 </script>

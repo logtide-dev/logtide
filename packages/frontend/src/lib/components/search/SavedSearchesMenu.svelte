@@ -10,6 +10,7 @@
   import Button from '$lib/components/ui/button/button.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import SaveSearchDialog from './SaveSearchDialog.svelte';
+  import { storedQueryProblem } from './query-edit';
   import { toastStore } from '$lib/stores/toast';
   import {
     savedSearchesAPI,
@@ -33,6 +34,8 @@
 
   let { organizationId, currentUserId, currentState, openSavedId, onOpen, onSaved, onDeleted }: Props =
     $props();
+
+  const queryProblem = $derived(storedQueryProblem(currentState.q ?? '', 'saved searches', 'save it'));
 
   let menuOpen = $state(false);
   let searches = $state<SavedSearch[]>([]);
@@ -253,13 +256,16 @@
           variant="ghost"
           size="sm"
           class="justify-start gap-1.5"
-          disabled={busy}
+          disabled={busy || queryProblem !== null}
           title="Replace the saved state with the current query, scope and columns"
           onclick={updateOpen}
         >
           <Save class="size-4" aria-hidden="true" />
           <span class="truncate">Update "{openSaved.name}"</span>
         </Button>
+      {/if}
+      {#if queryProblem}
+        <p class="px-2 pt-1 text-xs text-destructive-text">{queryProblem}</p>
       {/if}
     </div>
 
@@ -309,6 +315,7 @@
   initialVisibility={dialogMode === 'rename' ? (renameTarget?.visibility ?? 'private') : 'private'}
   showVisibility={dialogMode === 'create' || (renameTarget !== null && isMine(renameTarget))}
   {busy}
+  problem={dialogMode === 'create' ? queryProblem : null}
   onSubmit={submitDialog}
 />
 

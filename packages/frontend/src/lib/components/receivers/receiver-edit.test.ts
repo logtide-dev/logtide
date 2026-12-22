@@ -1,34 +1,68 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+
+vi.mock('$lib/api/receivers', async (original) => ({
+	...(await original<typeof import('$lib/api/receivers')>()),
+	receiversAPI: { listEvents: vi.fn().mockResolvedValue({ events: [] }), testMapping: vi.fn() },
+}));
+
 import EditReceiverDialog from './EditReceiverDialog.svelte';
 
 const receiver = (extra: object) => ({ id: 'r1', name: 'Ops', fieldMapping: null, ...extra }) as never;
+const onSubmit = vi.fn();
+const onClose = vi.fn();
+const open = (extra: object) => render(EditReceiverDialog, { projectId: 'p1', receiver: receiver(extra), onSubmit, onClose });
+const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	onSubmit.mockResolvedValue(undefined);
+});
 
 describe('edit receiver', () => {
-	it('saves the Wazuh level', async () => {
-		const onSave = vi.fn().mockResolvedValue(undefined);
-		render(EditReceiverDialog, { receiver: receiver({ adapterType: 'wazuh', minLevel: 9 }), onSave, onClose: vi.fn() });
+	it('saves the Wazuh level, with the one it opened with', async () => {
+		open({ adapterType: 'wazuh', minLevel: 9 });
 		const level = screen.getByLabelText('Lowest level that is a detection');
 		expect(level).toHaveValue(9);
 		await fireEvent.input(level, { target: { value: '12' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		expect(onSave).toHaveBeenCalledWith('r1', { minLevel: 12 });
+		await save();
+		expect(onSubmit).toHaveBeenCalledWith({ minLevel: 12, expected: { name: 'Ops', fieldMapping: null, minLevel: 9 } });
 	});
 
-	it('keeps the mapping it does not show', async () => {
-		const onSave = vi.fn().mockResolvedValue(undefined);
-		const incidentSettings = { output: 'both', mapping: { title: 't', key: 'k', resolvedValues: ['fine'] } };
-		render(EditReceiverDialog, { receiver: receiver({ adapterType: 'generic', incidentSettings }), onSave, onClose: vi.fn() });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		expect(onSave).toHaveBeenCalledWith('r1', {
-			incidentSettings: { output: 'both', notify: false, mapping: { title: 't', key: 'k', resolvedValues: ['fine'] } },
+	it('does not save a Wazuh level out of range', async () => {
+		open({ adapterType: 'wazuh', minLevel: 9 });
+		await fireEvent.input(screen.getByLabelText('Lowest level that is a detection'), { target: { value: '17' } });
+		expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+	});
+
+	it('changes what it creates and keeps the mapping it does not show', async () => {
+		const incidentSettings = { output: 'both', notify: false, mapping: { title: 't', key: 'k', resolvedValues: ['fine'] } };
+		open({ adapterType: 'generic', incidentSettings });
+		await fireEvent.click(screen.getByRole('button', { name: 'Incidents' }));
+		await save();
+		expect(onSubmit).toHaveBeenCalledWith({
+			incidentSettings: { ...incidentSettings, output: 'incidents' },
+			expected: { name: 'Ops', fieldMapping: null, incidentSettings },
 		});
 	});
 
-	it('leaves a saved receiver without settings producing logs', async () => {
-		const onSave = vi.fn().mockResolvedValue(undefined);
-		render(EditReceiverDialog, { receiver: receiver({ adapterType: 'generic', incidentSettings: null }), onSave, onClose: vi.fn() });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-		expect(onSave).toHaveBeenCalledWith('r1', { incidentSettings: { output: 'logs' } });
+	it('saves name and incident settings together', async () => {
+		open({ adapterType: 'grafana', incidentSettings: { output: 'incidents', notify: false } });
+		await fireEvent.input(screen.getByLabelText('Name'), { target: { value: 'Grafana prod' } });
+		await fireEvent.click(screen.getByLabelText('Notify when an incident opens'));
+		await save();
+		expect(onSubmit).toHaveBeenCalledWith({
+			name: 'Grafana prod',
+			incidentSettings: { output: 'incidents', notify: true },
+			expected: { name: 'Ops', fieldMapping: null, incidentSettings: { output: 'incidents', notify: false } },
+		});
+	});
+
+	it('writes nothing when nothing changed, so a receiver without settings keeps producing logs', async () => {
+		open({ adapterType: 'generic', incidentSettings: null });
+		expect(screen.getByRole('button', { name: 'Logs' })).toHaveAttribute('aria-pressed', 'true');
+		await save();
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(onSubmit).not.toHaveBeenCalled();
 	});
 });

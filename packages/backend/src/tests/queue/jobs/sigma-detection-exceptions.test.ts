@@ -55,6 +55,8 @@ async function run(s: { orgId: string; project: { id: string } }, logs: any[]) {
   });
 }
 
+const times = <T>(n: number, make: () => T): T[] => Array.from({ length: n }, make);
+
 const events = (orgId: string) =>
   db.selectFrom('detection_events').selectAll().where('organization_id', '=', orgId).execute();
 
@@ -105,11 +107,27 @@ describe('sigma detection job with exceptions', () => {
     expect((await events(s.orgId)).map((e) => e.primary_entity_value)).toEqual(['81.2.70.1']);
   });
 
-  it('an address the client adds to X-Forwarded-For does not hide it', async () => {
-    const s = await setup();
-    await addException(s.orgId, s.rule.id, { conditions: [{ field: 'entity.ip', operator: 'cidr', values: ['5.5.5.0/24'] }] });
-    await run(s, [{ ...logEntry('api'), metadata: { 'x-forwarded-for': '5.5.5.5, 81.2.69.160' } }]);
-    expect(await events(s.orgId)).toHaveLength(1);
+  it.each<[string, Record<string, string>]>([
+    ['X-Forwarded-For', { 'x-forwarded-for': '5.5.5.5, 81.2.69.160' }],
+    ['X-Forwarded-For next to the peer', { remote_addr: '81.2.69.160', 'x-forwarded-for': '5.5.5.5' }],
+    ['X-Real-IP', { remote_addr: '81.2.69.160', x_real_ip: '5.5.5.5' }],
+    ['X-Real-IP behind a proxy', { remote_addr: '10.0.0.1', x_real_ip: '5.5.5.5', x_forwarded_for: '81.2.69.160' }],
+    ['True-Client-IP', { remote_addr: '81.2.69.160', true_client_ip: '5.5.5.5' }],
+    ['True-Client-IP behind a proxy', { remote_addr: '10.0.0.1', true_client_ip: '5.5.5.5', x_forwarded_for: '81.2.69.160' }],
+    ['CF-Connecting-IP', { remote_addr: '81.2.69.160', cf_connecting_ip: '5.5.5.5' }],
+  ])('an excepted address the client writes in %s does not hide it', async (_name, metadata) => {
+    for (const [operator, values] of [['cidr', ['5.5.5.0/24']], ['in', ['5.5.5.5']]] as const) {
+      const s = await setup();
+      const ex = await addException(s.orgId, s.rule.id, { conditions: [{ field: 'entity.ip', operator, values }] });
+      await run(s, [{ ...logEntry('api'), metadata }]);
+      expect((await events(s.orgId)).map((e) => e.primary_entity_value)).toEqual(['81.2.69.160']);
+      // The excepted address itself is, and the exception says how many times.
+      await run(s, times(3, () => ({ ...logEntry('api'), metadata: { remote_addr: '5.5.5.5' } })));
+      expect(await events(s.orgId)).toHaveLength(1);
+      const row = await db.selectFrom('sigma_rule_exceptions').selectAll().where('id', '=', ex.id).executeTakeFirstOrThrow();
+      expect(Number(row.hit_count)).toBe(3);
+      expect(row.last_hit_at).not.toBeNull();
+    }
   });
 
   it('expired exception does not suppress', async () => {
@@ -224,7 +242,6 @@ describe('sigma detection job with exceptions', () => {
         threshold: 1,
         time_window: 1,
         email_recipients: ['ops@example.com'],
-        webhook_url: null,
       })
     );
   });

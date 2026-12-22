@@ -113,6 +113,21 @@ export async function restrictedIncident(
   return null;
 }
 
+/** Which of these alert rules opened a RED incident last: outside, their name tells what it is about. */
+export async function restrictedAlertRules(organizationId: string, ruleIds: string[]): Promise<Set<string>> {
+  if (ruleIds.length === 0) return new Set();
+  const latest = await db
+    .selectFrom('incidents')
+    .distinctOn('alert_rule_id')
+    .select(['alert_rule_id', 'tlp'])
+    .where('organization_id', '=', organizationId)
+    .where('alert_rule_id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+    .orderBy('alert_rule_id')
+    .orderBy('created_at', 'desc')
+    .execute();
+  return new Set(latest.filter((i) => i.tlp === 'RED').map((i) => i.alert_rule_id!));
+}
+
 /** All that may be said about a RED incident, ready for any channel. */
 export function restrictedNotice(incidentId: string | null) {
   const view = outgoingView({ id: incidentId, tlp: 'RED', title: '' }, 'external');

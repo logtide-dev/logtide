@@ -104,7 +104,7 @@
         await sigmaAPI.createException(e.ruleId, organizationId, {
           conditions: e.conditions,
           reason: e.reason ?? undefined,
-          expiresAt: e.expiresAt ?? undefined,
+          expiresAt: e.expiresAt,
         });
         back++;
       }

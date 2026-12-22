@@ -11,6 +11,8 @@ export const TRACE_FILTER_QUERY_PROPERTIES = {
   projectId: { type: 'string' },
   service: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' }, maxItems: 100 }] },
   rootService: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' }, maxItems: 100 }] },
+  // Services a trace passes through, whatever its root; verbatim like rootService.
+  touches: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' }, maxItems: 100 }] },
   error: { type: 'boolean' },
   minDurationMs: { type: 'number', minimum: 0 },
   maxDurationMs: { type: 'number', minimum: 0 },
@@ -25,6 +27,7 @@ export interface TraceListScope {
   projectId: string | string[];
   service?: string | string[];
   rootService?: string | string[];
+  touches?: string | string[];
   error?: boolean;
   from?: Date;
   to?: Date;
@@ -129,6 +132,7 @@ export async function parseListScope(
     projectId?: string;
     service?: RawServices;
     rootService?: RawServices;
+    touches?: RawServices;
     error?: boolean;
     from?: string;
     to?: string;
@@ -153,6 +157,7 @@ export async function parseListScope(
     projectId: projectIds.length === 1 ? projectIds[0] : projectIds,
     service: parseServiceParam(query.service),
     rootService: parseRootServiceParam(query.rootService),
+    touches: parseRootServiceParam(query.touches),
     error: query.error,
     from: query.from ? new Date(query.from) : undefined,
     to: query.to ? new Date(query.to) : undefined,

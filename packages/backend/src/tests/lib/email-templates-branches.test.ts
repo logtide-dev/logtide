@@ -322,7 +322,7 @@ describe('Email Templates (branches) - Digest edge cases', () => {
 
     // Breakdown without daily rows has no per-day table.
     expect(result.html).not.toContain('>Day</th>');
-    expect(result.text).not.toContain('Per day:');
+    expect(result.text).not.toContain('Per day');
 
     // Traces without services or slow spans keep only the totals.
     expect(result.html).not.toContain('Top services by calls');

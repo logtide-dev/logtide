@@ -138,7 +138,30 @@
         <Download class="w-4 h-4" />
         Export as YAML
       </DropdownMenu.Item>
-      {#if !active.isDefault}
+      {#if canBeDefault(active)}
+        <DropdownMenu.Item onSelect={() => onSetDefault(active)} class="gap-2">
+          <Star class="w-4 h-4" />
+          Make default
+        </DropdownMenu.Item>
+      {/if}
+      {#if active.isDefault}
+        <DropdownMenu.Separator />
+        <!-- Stays focusable, so the reason is read out, and does nothing. -->
+        <DropdownMenu.Item closeOnSelect={false}>
+          {#snippet child({ props })}
+            <div {...props} aria-disabled="true" class="flex items-start gap-2 rounded-sm px-2 py-1.5 text-sm text-muted-foreground outline-none data-[highlighted]:bg-accent">
+              <Trash2 class="mt-0.5 w-4 h-4 shrink-0" />
+              <span>
+                <span class="block">Delete dashboard</span>
+                <span class="block text-xs">
+                  To delete the default, set another shared organization dashboard as default first.
+                  Personal and project dashboards cannot be the default.
+                </span>
+              </span>
+            </div>
+          {/snippet}
+        </DropdownMenu.Item>
+      {:else}
         <DropdownMenu.Separator />
         <DropdownMenu.Item onSelect={onDelete} class="gap-2 text-destructive focus:text-destructive">
           <Trash2 class="w-4 h-4" />

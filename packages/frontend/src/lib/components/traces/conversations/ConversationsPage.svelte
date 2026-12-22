@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { readListState } from './list-url';
   import { page } from '$app/state';
   import { authStore } from '$lib/stores/auth';
   import { layoutStore } from '$lib/stores/layout';
@@ -64,10 +65,16 @@
   });
   // The list and the conversation load again when the range is resolved again.
   let childLoading = $state(false);
+  let list = $state<ReturnType<typeof ConversationList>>();
+  let detail = $state<ReturnType<typeof ConversationDetail>>();
   const autoRefresh = createAutoRefresh({
     key: 'conversations',
-    onRefresh: () => {
+    onRefresh: async (reason) => {
+      // A tick never searches again, nor undoes what was loaded by hand.
+      if (reason === 'auto' && (conversationId ? detail?.keepsTurns() : readListState(page.url).q !== '')) return;
       refreshTick += 1;
+      await tick();
+      await (conversationId ? detail : list)?.pending();
     },
   });
   const ready = $derived(projectsLoaded && projectIds.length > 0 && !projectsError);
@@ -100,10 +107,10 @@
   {:else if projectsLoaded && projectIds.length > 0}
     {#if conversationId}
       {#key `${idsKey} ${conversationId}`}
-        <ConversationDetail {projectIds} {projects} {conversationId} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
+        <ConversationDetail bind:this={detail} {projectIds} {projects} {conversationId} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
       {/key}
     {:else}
-      <ConversationList {projectIds} {projects} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
+      <ConversationList bind:this={list} {projectIds} {projects} {range} onRefresh={() => void autoRefresh.refreshNow()} bind:loading={childLoading} />
     {/if}
   {/if}
 </div>

@@ -23,6 +23,7 @@
   import Input from '$lib/components/ui/input/input.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import Search from '@lucide/svelte/icons/search';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import ZoomOut from '@lucide/svelte/icons/zoom-out';
@@ -312,7 +313,7 @@
         </div>
       {:else}
         <ul class="max-h-[34rem] divide-y overflow-y-auto" data-testid="source-log-list">
-          {#each logs as log, i (log.id ?? `${log.time}-${i}`)}
+          {#each keyed(logs, (log) => log.id ?? log.time) as { key, item: log } (key)}
             {@const tone = levelTone(log.level)}
             <li>
               <a

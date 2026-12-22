@@ -9,7 +9,13 @@ import { processAlertNotification, type AlertNotificationJobData } from './queue
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
 import { createSignInWorker } from './queue/jobs/signin-detection.js';
 import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { cleanRiskData } from './modules/siem/risk/retention.js';
 import { runVolumePass } from './modules/siem/detectors/volume/job.js';
+import {
+  deliverVolumeNotice,
+  VOLUME_NOTICE_QUEUE,
+  type VolumeNotice,
+} from './modules/siem/detectors/volume/notify.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -75,6 +81,11 @@ const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (j
 
 // Sign-ins for the impossible travel detectors, apart from the Sigma job
 const signInWorker = createSignInWorker();
+
+// Notices of the log volume detectors
+const volumeNoticeWorker = createWorker<VolumeNotice>(VOLUME_NOTICE_QUEUE, async (job) => {
+  await deliverVolumeNotice(job.data);
+});
 
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
@@ -172,7 +183,7 @@ alertWorker.on('completed', (job) => {
     hub.captureLog('info', `Alert notification job completed`, {
       jobId: job.id,
       alertRuleId: job.data?.rule_id,
-      logCount: job.data?.log_count,
+      logCount: 'log_count' in job.data ? job.data.log_count : undefined,
     });
   }
 });
@@ -454,18 +465,21 @@ const sweepReceivers = singleFlight('Receiver event sweep', () =>
 );
 setInterval(sweepReceivers, 30 * 1000);
 
-// Log and metric alert rules, every minute. singleFlight skips a run while the
-// previous one is still going (race condition protection).
-const checkAlerts = singleFlight('Alert check', () =>
+// Log and metric alert rules, every minute. A run starts also while an earlier one is
+// still on a slow query: it leaves out the organizations that one is working on
+// (log-pass.ts). Notifications are queued rule by rule.
+const checkAlerts = () =>
   context.runAsSystem('cron:check-alerts', async () => {
     const startedAt = Date.now();
     try {
-      await queueAlertResults(await alertsService.checkAlertRules(), Date.now() - startedAt);
+      const results = await alertsService.checkAlertRules({
+        deliver: (found) => queueAlertResults(found, Date.now() - startedAt),
+      });
+      if (results.length === 0) await queueAlertResults([], Date.now() - startedAt);
     } catch (error) {
       logAlertCheckFailure(error);
     }
-  })
-);
+  });
 
 setInterval(checkAlerts, 60000);
 
@@ -637,6 +651,12 @@ async function runRetentionCleanup() {
         await cleanTravelData();
       } catch (error) {
         console.error('[Worker] Retention of sign-in data failed:', error);
+      }
+
+      try {
+        await cleanRiskData();
+      } catch (error) {
+        console.error('[Worker] Retention of risk resets failed:', error);
       }
 
       // Log any failures
@@ -1183,6 +1203,7 @@ async function gracefulShutdown(signal: string) {
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
     await signInWorker.close();
+    await volumeNoticeWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();

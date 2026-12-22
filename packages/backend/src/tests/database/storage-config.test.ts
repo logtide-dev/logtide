@@ -155,8 +155,38 @@ describe('storage-config', () => {
       vi.resetModules();
       vi.stubEnv('STORAGE_ENGINE', 'mongodb');
       vi.stubEnv('MONGODB_HOST', 'localhost');
+      vi.stubEnv('MONGODB_USERNAME', 'logtide');
+      vi.stubEnv('MONGODB_PASSWORD', 'secret');
       const { validateStorageConfig: validate } = await import('../../database/storage-config.js');
       expect(() => validate()).not.toThrow();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    it.each([
+      [{}, 'Missing MONGODB_USERNAME and MONGODB_PASSWORD'],
+      [{ MONGODB_USERNAME: 'logtide' }, 'Missing MONGODB_PASSWORD'],
+      [{ MONGODB_AUTH: 'off' }, 'Invalid MONGODB_AUTH'],
+    ])('says what a mongodb configuration lacks: %o', async (env, message) => {
+      vi.resetModules();
+      vi.stubEnv('STORAGE_ENGINE', 'mongodb');
+      vi.stubEnv('MONGODB_HOST', 'localhost');
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      const { validateStorageConfig: validate } = await import('../../database/storage-config.js');
+      expect(() => validate()).toThrow(message);
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    it('connects without a user only when MONGODB_AUTH=none says so', async () => {
+      vi.resetModules();
+      vi.stubEnv('STORAGE_ENGINE', 'mongodb');
+      vi.stubEnv('MONGODB_HOST', 'localhost');
+      vi.stubEnv('MONGODB_AUTH', 'none');
+      vi.stubEnv('MONGODB_USERNAME', 'left-over');
+      const { validateStorageConfig: validate, getMongoDBConfig: read } = await import('../../database/storage-config.js');
+      expect(() => validate()).not.toThrow();
+      expect(read()).toMatchObject({ username: '', password: '' });
       vi.unstubAllEnvs();
       vi.resetModules();
     });

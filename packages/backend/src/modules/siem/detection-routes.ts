@@ -11,6 +11,7 @@ import { groupedDetections, listDetections, rowOf, type DetectionFilters } from 
 import { estimateException } from './exception-tools.js';
 import { auditTargetOf } from './detection-source-lookup.js';
 import { parseRange } from './grouping/address.js';
+import { suggestProxies } from './grouping/proxies.js';
 import { DAY_MS } from './grouping/thresholds.js';
 
 const organizationsService = new OrganizationsService();
@@ -141,12 +142,14 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
   fastify.get('/api/v1/siem/settings', READ, async (request, reply) => {
     const { organizationId } = orgSchema.parse(request.query);
     if (!(await allow(request, reply, organizationId))) return reply;
+    const admin = await organizationsService.isOwnerOrAdmin(organizationId, request.user!.id);
     const row = await db
       .selectFrom('organizations')
       .select('siem_proxy_ips')
       .where('id', '=', organizationId)
       .executeTakeFirst();
-    return reply.send({ proxyIps: row?.siem_proxy_ips ?? [] });
+    const proxyIps = row?.siem_proxy_ips ?? [];
+    return reply.send({ proxyIps, ...(admin && { suggestedProxies: await suggestProxies(organizationId, proxyIps) }) });
   });
 
   fastify.put('/api/v1/siem/settings', WRITE, async (request, reply) => {

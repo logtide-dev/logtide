@@ -18,6 +18,7 @@ import { isPartialResultWarning, MAX_INTERNAL_RAW_SERIES, metricQueryService } f
 import { hooks } from '../../hooks/index.js';
 import { decideThreshold, type LifecycleDecision, type LifecycleSnapshot } from './lifecycle.js';
 import { evaluationQuery } from './metric-config.js';
+import { withinReadLimit } from './query-limit.js';
 import { openMetricAlertIncident, resolveAlertIncident, retitleMetricAlertIncident } from './incident-sync.js';
 import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
 
@@ -621,7 +622,7 @@ export async function evaluateMetricRule(
   const projectIds = await metricRuleProjects(rule.organization_id, config.query.projectIds);
   const window: MetricWindowResult =
     projectIds.length > 0
-      ? await computeMetricWindow(config, rule.organization_id, projectIds, now)
+      ? await withinReadLimit(() => computeMetricWindow(config, rule.organization_id, projectIds, now))
       : { ...metricWindowFromConfig(config), groups: [] };
 
   return evaluateInstances(rule, config, window, now, (instance, reason) =>

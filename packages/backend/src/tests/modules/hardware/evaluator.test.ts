@@ -1070,3 +1070,102 @@ describe('voltage warning limits', () => {
     expect(r3.findings[0]).toMatchObject({ code: 'power.voltage_high', severity: 'warning' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Finding identity and twin series
+// ---------------------------------------------------------------------------
+
+const identityOf = (f: { component: string; code: string; hwId: string; sensor?: string }) =>
+  JSON.stringify([f.component, f.code, f.hwId, f.sensor ?? null]);
+const identities = (r: ReturnType<typeof run>) => r.findings.map(identityOf);
+
+describe('finding identity', () => {
+  it('tells two hot cores of one CPU apart by sensor', () => {
+    const r = run([cpuTemp(96, { sensor: 'Core 0' }), cpuTemp(97, { sensor: 'Core 1' })]);
+    expect(r.findings.map((f) => f.sensor).sort()).toEqual(['Core 0', 'Core 1']);
+    expect(new Set(identities(r)).size).toBe(2);
+  });
+
+  it('sets the sensor on fan, voltage, board temperature and power supply findings', () => {
+    const at = (metric: string, value: number, type: string, sensor: string, extra: Attrs = {}) =>
+      pt(metric, value, { 'hw.type': type, 'hw.id': 'chip', sensor, ...extra });
+    const r = run([
+      at('hw.fan.speed', 100, 'fan', 'fan1'),
+      at('hw.fan.speed.limit', 500, 'fan', 'fan1', { limit_type: 'low.critical' }),
+      at('hw.voltage', 1, 'voltage', 'in1'),
+      at('hw.voltage.limit', 2, 'voltage', 'in1', { limit_type: 'low' }),
+      at('hw.temperature', 90, 'board', 'temp1'),
+      at('hw.temperature.limit', 80, 'board', 'temp1', { limit_type: 'high' }),
+      at('hw.power_supply.status', 0, 'power_supply', 'PS1'),
+    ]);
+    expect(Object.fromEntries(r.findings.map((f) => [f.code, f.sensor]))).toEqual({
+      'cooling.fan_below_limit': 'fan1',
+      'power.voltage_low': 'in1',
+      'cooling.temperature_high': 'temp1',
+      'power.supply_failed': 'PS1',
+    });
+  });
+
+  it('keeps the sensor of each gone fan of one chip', () => {
+    const fan = (sensor: string) => hist('hw.fan.speed', { 'hw.id': 'nct', sensor }, { min24h: 900, max24h: 1000 });
+    const r = run([cpuTemp(40)], [fan('fan1'), fan('fan2')]);
+    expect(r.findings.map((f) => f.sensor).sort()).toEqual(['fan1', 'fan2']);
+    expect(new Set(identities(r)).size).toBe(2);
+  });
+
+  it('keeps one collector down finding per component it feeds', () => {
+    const r = run(
+      [cpuTemp(40), pt('hw.agent.collector.status', 0, { 'hw.type': 'agent', 'hw.id': 'ipmi', collector: 'ipmi' })],
+      [
+        hist('hw.fan.speed', { 'hw.id': 'FAN1', sensor: 'FAN1' }, { min24h: 900, max24h: 1000 }),
+        hist('hw.power_supply.status', { 'hw.id': 'PS1', sensor: 'PS1' }, { min24h: 1, max24h: 1 }),
+      ]
+    );
+    expect(r.findings.map((f) => f.component)).toEqual(['cooling', 'power']);
+    expect(new Set(identities(r)).size).toBe(2);
+  });
+});
+
+describe('twin series', () => {
+  // ipmitool: the hw.type of the sensors all called "Temp" comes from `sdr elist`;
+  // when that query times out the agent falls back to `board` for a pass.
+  const ipmi = (value: number, type: string, time: Date) =>
+    pt('hw.temperature', value, { 'hw.type': type, 'hw.id': 'Temp', sensor: 'Temp' }, time);
+
+  it('keeps the newest reading of a sensor whose type changed between passes', () => {
+    const r = run([ipmi(50, 'memory', minutesAgo(3)), ipmi(52, 'board', minutesAgo(1))]);
+    expect(r.components.cooling.temperatures).toMatchObject([{ type: 'board', temperature: 52 }]);
+  });
+
+  it('does not show a reclassified CPU sensor in both tables', () => {
+    const r = run([ipmi(50, 'board', minutesAgo(3)), ipmi(52, 'cpu', minutesAgo(1))]);
+    expect(r.components.cpu.sensors).toHaveLength(1);
+    expect(r.components.cooling.temperatures).toHaveLength(0);
+  });
+
+  it('keeps two sensors of different types reported together, each with its own limit', () => {
+    const limit = (value: number, type: string) =>
+      pt('hw.temperature.limit', value, { 'hw.type': type, 'hw.id': '0', sensor: 't', limit_type: 'high' });
+    const at = (value: number, type: string) => pt('hw.temperature', value, { 'hw.type': type, 'hw.id': '0', sensor: 't' });
+    const r = run([at(70, 'board'), at(71, 'gpu'), limit(60, 'board'), limit(100, 'gpu')]);
+    expect(r.components.cooling.temperatures).toMatchObject([
+      { type: 'board', high: 60, status: 'warning' },
+      { type: 'gpu', high: 100, status: 'ok' },
+    ]);
+  });
+
+  it('reports a failed power supply that shares its name with a healthy one', () => {
+    // Dell calls every PSU sensor "Status": same attributes, same timestamp.
+    const psu = (value: number) =>
+      pt('hw.power_supply.status', value, { 'hw.type': 'power_supply', 'hw.id': 'Status', sensor: 'Status' });
+    for (const points of [[psu(0), psu(1)], [psu(1), psu(0)]]) {
+      expect(codes(run(points))).toEqual(['power.supply_failed']);
+    }
+  });
+
+  it('lets a newer healthy reading of a power supply replace an older failure', () => {
+    const psu = (value: number, time: Date) =>
+      pt('hw.power_supply.status', value, { 'hw.type': 'power_supply', 'hw.id': 'PS1', sensor: 'PS1' }, time);
+    expect(codes(run([psu(0, minutesAgo(2)), psu(1, NOW)]))).toEqual([]);
+  });
+});

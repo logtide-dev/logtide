@@ -16,12 +16,28 @@ export const FACETS_MAX_FIELDS = 20;
  */
 export const FACETS_SAMPLE_SIZE = 20_000;
 export const FACETS_SCAN_LIMIT = 2_000_000;
+/** Logs of the patterns sample (default and maximum). */
+export const LOG_SAMPLE_SIZE = 20_000;
+/** Logs one sample reads from, about: more than this and only random time windows are read (log-sample.ts). */
+export const LOG_SAMPLE_SCAN_LIMIT = 500_000;
+export const LOG_SAMPLE_WINDOWS = 200;
+/** Characters of each sampled message. */
+export const LOG_SAMPLE_MESSAGE_CHARS = 1_000;
 
 export const DISCOVER_DEFAULT_SAMPLE_SIZE = 1000;
 export const DISCOVER_MAX_SAMPLE_SIZE = 5000;
 /** Levels of nesting a key can have: `a.b` is the default, `depth` asks for more. */
 export const DISCOVER_DEFAULT_DEPTH = 2;
 export const DISCOVER_MAX_DEPTH = 6;
+/** Most minutes one discoverMetadataKeys call can be narrowed to. */
+export const DISCOVER_MAX_MINUTES = 60;
+export const SERVICE_ACTIVITY_DEFAULT_MINUTES = 10;
+export const SERVICE_ACTIVITY_DEFAULT_LIMIT = 1000;
+/**
+ * Logs MongoDB reads at most, in time, for the minutes its counts do not
+ * answer for. Past it the answer says it is not complete.
+ */
+export const SERVICE_ACTIVITY_RAW_MS = 3 * 60 * 60 * 1000;
 /** Most keys one discoverMetadataKeys call returns (busiest first, then key byte order). */
 export const DISCOVER_MAX_KEYS = 500;
 
@@ -103,6 +119,10 @@ export const SPAN_CONVERSATION_MAX_TOKEN_VALUE = 1e15;
 /** Conversations returned by getSpanConversations when `limit` is omitted, the most it may ask for, and the largest `offset`. */
 export const SPAN_CONVERSATIONS_DEFAULT_LIMIT = 50;
 export const SPAN_CONVERSATIONS_MAX_LIMIT = 100;
+/** The most conversations one list read returns: what a search of their first messages looks through. */
+export const SPAN_CONVERSATIONS_MAX_CANDIDATES = 500;
+/** Model calls getSpanConversationOpenings returns of one conversation: enough to find its first message. */
+export const SPAN_CONVERSATION_OPENING_CALLS = 3;
 export const SPAN_CONVERSATIONS_MAX_OFFSET = 10_000;
 /** Longest conversation id and search text. */
 export const SPAN_CONVERSATION_ID_MAX_LENGTH = 500;

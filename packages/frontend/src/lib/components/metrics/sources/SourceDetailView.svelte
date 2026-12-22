@@ -255,6 +255,7 @@
         organizationId: org.id,
         projectIds: effectiveProjectIds,
       });
+      if (res.existing) toastStore.info('Opened the dashboard made from this source earlier');
       await goto(`/dashboard?id=${encodeURIComponent(res.dashboardId)}`);
     } catch (err) {
       toastStore.error(err instanceof Error ? err.message : 'Could not create the dashboard');

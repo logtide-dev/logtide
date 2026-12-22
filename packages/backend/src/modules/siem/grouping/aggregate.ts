@@ -64,10 +64,17 @@ function whoIs(row: DetectionRow): string {
   return hashed ? `hidden value ${hashed[1].slice(0, 8)}` : value;
 }
 
-export function titleFor(first: DetectionRow, opts: { campaign: boolean; publicAddress: boolean }): string {
+/** What a campaign is made of, for its title. */
+export function crowdOf(rows: Pick<DetectionRow, 'primary_entity_type'>[]): string {
+  const types = new Set(rows.map((r) => r.primary_entity_type));
+  if (types.size !== 1) return 'sources';
+  return { ip: 'addresses', user: 'users', host: 'hosts', service: 'services' }[[...types][0] ?? 'service'];
+}
+
+export function titleFor(first: DetectionRow, opts: { campaign: string | null; publicAddress: boolean }): string {
   const who = whoIs(first);
   let title: string;
-  if (opts.campaign) title = `${first.rule_title} from many addresses`;
+  if (opts.campaign) title = `${first.rule_title} ${opts.campaign === 'addresses' || opts.campaign === 'sources' ? 'from' : 'on'} many ${opts.campaign}`;
   else if (opts.publicAddress) title = `Suspicious activity from ${who}`;
   else if (first.primary_entity_type === 'ip') title = `${first.rule_title} from ${who}`;
   else if (first.primary_entity_type === 'user') title = `${first.rule_title}: user ${who}`;

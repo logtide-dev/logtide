@@ -330,6 +330,20 @@ describe('exceptions, previews and overrides', () => {
     return { s, rule, logs };
   }
 
+  it('the mapping preview says on how many logs a rule gave up', async () => {
+    const { s } = await exceptedAddress();
+    await createTestSigmaRule({
+      organizationId: s.orgId, title: 'costly', logsource: { category: 'webserver' },
+      detection: { selection: { 'tags|contains': times(19_000, (i: number) => `zz${i}`) }, condition: 'selection' },
+    });
+    const tags = Array.from({ length: 1_000 }, (_, i) => `t${i}`);
+    await createTestLog({ projectId: s.projectId, service: 'nginx', metadata: { tags }, time: new Date(Date.now() - MINUTE) });
+    const impact = await previewMappingImpact({ organizationId: s.orgId, servicePattern: 'nginx*', targets: [{ category: 'webserver' }] });
+    expect(impact).toMatchObject({ sampleLogs: 1, notEvaluated: 1 });
+    expect(impact.evaluationError).toContain('costly: ');
+    expect(impact.evaluationError).toContain('too many comparisons');
+  });
+
   it('an exception on an address sees it under its alias, in the job, the rule preview and the mapping preview', async () => {
     const { s, rule, logs } = await exceptedAddress();
     for (const metadata of logs) await createTestLog({ projectId: s.projectId, service: 'nginx', metadata, time: new Date(Date.now() - MINUTE) });

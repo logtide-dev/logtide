@@ -1,0 +1,79 @@
+/**
+ * Keeps secrets out of everything about a delivery that is stored as text or
+ * returned by the API: errors, response excerpts, addresses.
+ */
+import { reduceUrlToHost } from '../notification-channels/serialize.js';
+
+const SECRET_HEADER = /auth|token|key|secret|password|cookie|sig/i;
+/** Stored replies and errors were cut at this length, sometimes through a secret. */
+const CUT_AT = 500;
+const URL_IN_TEXT = /https?:\/\/[^\s"'<>]+/g;
+
+/** Replace every secret, as written and URL encoded, with `***`. */
+export function scrub(text: string, secrets: string[]): string {
+  return secrets
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .reduce((out, s) => out.split(s).join('***').split(encodeURIComponent(s)).join('***'), text);
+}
+
+/** The secrets a stored delivery carries: in its address, headers and payload. */
+export function deliverySecrets(delivery: { url: string; metadata: unknown }): string[] {
+  const secrets: string[] = [];
+  const meta = (delivery.metadata ?? {}) as Record<string, unknown>;
+
+  if (typeof meta.signingSecret === 'string') secrets.push(meta.signingSecret);
+
+  for (const [name, value] of Object.entries((meta.headers ?? {}) as Record<string, string>)) {
+    // Short harmless values ("prod", "json") would blank out ordinary words.
+    if (typeof value !== 'string' || value.length < 4) continue;
+    if (!(SECRET_HEADER.test(name) || value.length >= 16)) continue;
+    secrets.push(value);
+    const credential = value.split(' ')[1];
+    if (credential && credential.length >= 4) secrets.push(credential);
+  }
+
+  const routingKey = (meta.payload as Record<string, unknown> | undefined)?.routing_key;
+  if (typeof routingKey === 'string') secrets.push(routingKey);
+
+  try {
+    const url = new URL(delivery.url);
+    // A short user name ("api") is an ordinary word.
+    secrets.push(...[url.password, url.username].filter((part) => part.length >= 6));
+    // Path tokens (Slack, Discord): long parts, and shorter ones that do not read as words.
+    secrets.push(...url.pathname.split('/').filter(looksSecret));
+    secrets.push(...[...url.searchParams.values()].filter((value) => value.length >= 6));
+    if (url.pathname.length >= 8) secrets.push(url.pathname);
+  } catch {
+    // Not an address: nothing to take from it.
+  }
+
+  return secrets.filter(Boolean);
+}
+
+function looksSecret(part: string): boolean {
+  if (part.length >= 16) return true;
+  return part.length >= 6 && (/\d/.test(part) || (/[a-z]/.test(part) && /[A-Z]/.test(part)));
+}
+
+/** Mask the beginning of a secret left at the very end of a cut text. */
+function maskCutSecret(text: string, secrets: string[]): string {
+  if (text.length < CUT_AT) return text;
+  let longest = 0;
+  for (const secret of secrets) {
+    for (let length = Math.min(secret.length - 1, text.length); length > Math.max(longest, 3); length--) {
+      if (text.endsWith(secret.slice(0, length))) {
+        longest = length;
+        break;
+      }
+    }
+  }
+  return longest ? `${text.slice(0, -longest)}***` : text;
+}
+
+/** A stored text made safe to show: known secrets out, addresses cut to their host. */
+export function redactText<T extends string | null | undefined>(text: T, secrets: string[]): T {
+  if (!text) return text;
+  const whole = maskCutSecret(text, secrets);
+  return scrub(whole.replace(URL_IN_TEXT, (url) => reduceUrlToHost(url) || '***'), secrets) as T;
+}

@@ -11,7 +11,7 @@
 import type { FastifyInstance } from 'fastify';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
-import { piiMaskingService } from './service.js';
+import { piiMaskingService, PiiRuleChangedError, type PiiRuleState } from './service.js';
 import { auditLogService } from '../audit-log/service.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
 import { context } from '@logtide/shared/context';
@@ -235,6 +235,8 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
             action: { type: 'string', enum: ['mask', 'redact', 'hash'] },
             enabled: { type: 'boolean' },
             priority: { type: 'number', minimum: 1, maximum: 1000 },
+            // What the caller was looking at: the write is refused if that is not so any more.
+            expected: { type: 'object' },
           },
         },
         querystring: {
@@ -262,22 +264,55 @@ export default async function piiMaskingRoutes(fastify: FastifyInstance) {
       }
 
       try {
-        const rule = await piiMaskingService.updateRule(
-          request.params.id,
-          organizationId,
-          request.body
-        );
+        const { expected, ...changes } = request.body as UpdateRuleBody & { expected?: Partial<PiiRuleState> };
+        const update = () => piiMaskingService.updateRule(request.params.id, organizationId, changes, expected);
+        const stored = await piiMaskingService.findRule(request.params.id, organizationId);
+        // A built-in rule given its own field names counts as a custom one from
+        // then on, so it goes through the same limit as creating one.
+        const turnsCustom =
+          !!stored &&
+          piiMaskingService.isBuiltinRule(stored) &&
+          !piiMaskingService.isBuiltinRule({ ...stored, fieldNames: changes.fieldNames ?? stored.fieldNames });
+        const rule = turnsCustom
+          ? await withLimitLockWhenCapped(organizationId, 'pii.max_custom_rules', async () => {
+              await context.runAsSystem('pii:update-limit-check', async () => {
+                await context.with({ organizationId }, async () => {
+                  const count = await piiMaskingService.countCustomRules(organizationId);
+                  await assertWithinLimit('pii.max_custom_rules', count);
+                });
+              });
+              return update();
+            })
+          : await update();
 
-        const piiAction = request.body.enabled === true ? 'rule.enabled' as const : request.body.enabled === false ? 'rule.disabled' as const : 'rule.updated' as const;
+        const onlySwitched = Object.keys(changes).every((key) => key === 'enabled');
+        const piiAction = !onlySwitched
+          ? ('rule.updated' as const)
+          : changes.enabled
+            ? ('rule.enabled' as const)
+            : ('rule.disabled' as const);
         await auditLogService.record({
           action: piiAction,
           target: { type: 'pii_masking_rule', id: request.params.id },
           organizationId,
-          metadata: request.body,
+          metadata: changes,
         });
 
         return reply.send({ success: true, data: rule });
       } catch (error) {
+        if (error instanceof CapabilityError) throw error;
+        if (error instanceof PiiRuleChangedError) {
+          const { current } = error;
+          const matches = current.regexPattern ? `pattern ${current.regexPattern}` : `field names ${current.fieldNames.join(', ')}`;
+          return reply.status(409).send({
+            success: false,
+            error:
+              'This rule was changed since you opened it, so nothing was saved. ' +
+              `Now: "${current.displayName}", ${current.enabled ? 'on' : 'off'}, action ${current.action}, ` +
+              `priority ${current.priority}, ${matches.slice(0, 500)}. Close this dialog and open it again to edit the current values.`,
+            current,
+          });
+        }
         const msg = error instanceof Error ? error.message : 'Failed to update rule';
         console.error('[PiiMasking] Error updating rule:', error);
         return reply.status(400).send({ success: false, error: msg });

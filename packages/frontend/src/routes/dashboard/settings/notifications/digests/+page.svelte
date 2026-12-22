@@ -38,6 +38,8 @@
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Plus from '@lucide/svelte/icons/plus';
+  import { viewerTimeZone } from '$lib/utils/day-buckets';
+  import { timeZoneOptions } from '$lib/utils/time-zones';
 
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let loading = $state(true);
@@ -52,6 +54,9 @@
   let frequency = $state<DigestFrequency>('daily');
   let deliveryHour = $state(8);
   let deliveryDayOfWeek = $state(1);
+  // A new digest starts in its creator's zone; a stored one keeps its own.
+  let timeZone = $state(viewerTimeZone());
+  let zoneOptions = $derived(timeZoneOptions(timeZone));
   let newRecipientEmail = $state('');
   // Always a complete record: the API returns the merged sections, and before
   // the first load (or after a failed one) the shared defaults stand in.
@@ -141,7 +146,7 @@
   }
 
   function hourLabel(hour: number): string {
-    return `${hour.toString().padStart(2, '0')}:00 UTC`;
+    return `${hour.toString().padStart(2, '0')}:00`;
   }
 
   const unsubOrgStore = organizationStore.subscribe((state) => {
@@ -175,6 +180,7 @@
         deliveryHour = config.delivery_hour;
         deliveryDayOfWeek = config.delivery_day_of_week ?? 1;
       }
+      timeZone = config?.time_zone ?? viewerTimeZone();
       sections = mergeDigestSections(config?.sections);
     } catch (e) {
       toastStore.error(e instanceof Error ? e.message : 'Failed to load digest settings');
@@ -191,6 +197,7 @@
         frequency,
         deliveryHour,
         deliveryDayOfWeek: frequency === 'weekly' ? deliveryDayOfWeek : null,
+        timeZone,
         enabled,
         sections: changedSections(),
       });
@@ -272,7 +279,7 @@
         <CardHeader>
           <CardTitle>Schedule</CardTitle>
           <CardDescription>
-            When the digest report is generated and sent. Times are in UTC.
+            When the digest report is generated and sent, in the time zone you pick. Zones with a half or quarter hour get it at the next full hour.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -289,7 +296,7 @@
 
             <Separator />
 
-            <div class="grid gap-4 sm:grid-cols-3">
+            <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div class="space-y-2">
                 <Label>Frequency</Label>
                 <Select
@@ -316,12 +323,31 @@
                   onValueChange={(v) => (deliveryHour = Number(v))}
                   disabled={!canManage || saving}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Delivery time">
                     <SelectValue>{hourLabel(deliveryHour)}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {#each hours as hour (hour)}
                       <SelectItem value={String(hour)}>{hourLabel(hour)}</SelectItem>
+                    {/each}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div class="space-y-2">
+                <Label>Time zone</Label>
+                <Select
+                  type="single"
+                  value={timeZone}
+                  onValueChange={(v) => v && (timeZone = v)}
+                  disabled={!canManage || saving}
+                >
+                  <SelectTrigger aria-label="Digest time zone">
+                    <SelectValue>{timeZone}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {#each zoneOptions as zone (zone)}
+                      <SelectItem value={zone}>{zone}</SelectItem>
                     {/each}
                   </SelectContent>
                 </Select>

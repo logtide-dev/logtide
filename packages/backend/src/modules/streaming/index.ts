@@ -18,6 +18,7 @@ export {
 
 export {
   createLiveTailFilter,
+  createLiveTailBatchFilter,
   metadataFiltersToClauses,
   toMatchableLog,
   type LiveTailLog,

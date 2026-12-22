@@ -2,6 +2,7 @@ import type { MetricAlertConfig } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { alertsService, type AlertRule, type CreateAlertRuleInput, type UpdateAlertRuleInput } from './service.js';
 import { AlertRuleInputError, assertValidRuleCriteria } from './validation.js';
+import { storedRegexProblem } from '../query/regex-probe.js';
 import { assertValidMetricConfig } from './metric-config.js';
 import { assertValidSpanConfig } from './span-config.js';
 import { projectsService } from '../projects/service.js';
@@ -109,6 +110,7 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
     service: input.service ?? null,
     metadataFilters: metadataFilters ?? [],
   });
+  await assertServerRunsQuery(input.query);
 
   await assertChannelsInOrg(channelIds, organizationId);
 
@@ -160,6 +162,12 @@ export async function createAlertRuleChecked(input: CreateAlertRuleCommandInput)
   return alertRule;
 }
 
+/** Throws AlertRuleInputError for a regex the storage server will not run. */
+async function assertServerRunsQuery(query: string | null | undefined): Promise<void> {
+  const refused = await storedRegexProblem(query);
+  if (refused) throw new AlertRuleInputError(refused.message, refused.position);
+}
+
 export async function updateAlertRuleChecked(
   id: string,
   organizationId: string,
@@ -200,6 +208,8 @@ export async function updateAlertRuleChecked(
     service: patch.service !== undefined ? patch.service : existing.service,
     metadataFilters: metadataFilters !== undefined ? (metadataFilters ?? []) : existing.metadataFilters,
   });
+  // Only a new text: a rule stored before must stay editable, to be turned off for one.
+  await assertServerRunsQuery(patch.query);
 
   await assertChannelsInOrg(channelIds, organizationId);
 

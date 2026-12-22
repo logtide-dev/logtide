@@ -36,6 +36,7 @@ describe('trace filters url state', () => {
   it('parseTraceFilters applies defaults', () => {
     expect(parseTraceFilters(url(''))).toEqual({
       services: [],
+      touches: [],
       sortBy: 'start_time',
       sortOrder: 'desc',
       page: 1,
@@ -58,6 +59,7 @@ describe('trace filters url state', () => {
     );
     expect(f).toEqual({
       services: ['api'],
+      touches: [],
       operation: 'GET /a',
       rootOperation: 'POST /b',
       status: 'errors',
@@ -130,6 +132,7 @@ describe('trace filters url state', () => {
       peek: undefined,
       viewId: undefined,
       services: [],
+      touches: [],
       rootOperation: undefined,
     });
     expect(out.search).toBe('');
@@ -543,5 +546,17 @@ describe('spanStatus (Analyze exact status)', () => {
   it('does not touch the trace list query', () => {
     const f = parseTraceFilters(u('?spanStatus=ERROR'));
     expect(toListQuery(f, r, 'p1').error).toBeUndefined();
+  });
+});
+
+describe('touches service', () => {
+  it('round trips through the URL, the list query and a chip', () => {
+    const at = writeTraceFilters(url(''), { touches: ['db', 'a,b'] });
+    expect(at.searchParams.getAll('touches')).toEqual(['db', 'a,b']);
+    const filters = parseTraceFilters(at);
+    expect(filters.touches).toEqual(['db', 'a,b']);
+    expect(toListQuery(filters, { from: new Date(0), to: new Date(1) }, 'p1').touches).toEqual(['db', 'a,b']);
+    expect(activeFilterChips(filters).map((c) => c.label)).toEqual(['Touches service: db', 'Touches service: a,b']);
+    expect(writeTraceFilters(at, { touches: [] }).searchParams.has('touches')).toBe(false);
   });
 });

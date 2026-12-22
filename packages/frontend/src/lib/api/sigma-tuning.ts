@@ -2,6 +2,7 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
+  ProxySuggestion,
   SigmaExceptionListItem,
   SigmaLevel,
   SigmaRuleDetail,
@@ -39,6 +40,8 @@ export interface MappingImpact {
   byRule: Array<{ ruleId: string; title: string; level: string; count: number }>;
   services: string[];
   truncated: boolean;
+  notEvaluated?: number;
+  evaluationError?: string | null;
 }
 
 export interface FieldAlias {
@@ -162,7 +165,7 @@ export const sigmaTuningAPI = {
   }) => json<MappingImpact>('/logsource/preview', 'POST', { ...body, targets: body.targets.map(cleanTarget) }),
 
   suggestions: (organizationId: string) =>
-    json<{ suggestions: MappingSuggestion[] }>(withQuery('/logsource/suggestions', { organizationId })),
+    json<{ suggestions: MappingSuggestion[]; complete: boolean }>(withQuery('/logsource/suggestions', { organizationId })),
 
   listAliases: (organizationId: string) =>
     json<{ builtIn: BuiltInAlias[]; aliases: FieldAlias[] }>(withQuery('/logsource/aliases', { organizationId })),
@@ -185,6 +188,13 @@ export const sigmaTuningAPI = {
   setOverride: (ruleId: string, organizationId: string, input: RuleOverrideInput) =>
     json<{ rule: SigmaRuleDetail }>(`/rules/${ruleId}/override`, 'PUT', { organizationId, ...input }),
 
+  /** Makes a channel of the address stored on a rule, which is never called. */
+  webhookToChannel: (ruleId: string, organizationId: string, sameAddress: boolean) =>
+    json<{ rule: SigmaRuleDetail; channel: { id: string; name: string }; rules: number }>(`/rules/${ruleId}/webhook-channel`, 'POST', {
+      organizationId,
+      sameAddress,
+    }),
+
   resetOverride: (ruleId: string, organizationId: string) =>
     json<{ rule: SigmaRuleDetail }>(withQuery(`/rules/${ruleId}/override`, { organizationId }), 'DELETE'),
 
@@ -202,6 +212,15 @@ export const sigmaTuningAPI = {
     runId: string,
     query: { organizationId: string; status?: SyncEntryStatus; search?: string },
   ): Promise<Blob> => (await send(withQuery(`/sync/runs/${runId}/export`, query))).blob(),
+};
+
+/** Addresses that identify nobody, because many clients come through them. */
+export const proxyAPI = {
+  get: async (organizationId: string): Promise<{ proxyIps: string[]; suggestedProxies?: ProxySuggestion[] }> =>
+    (await send(withQuery('/settings', { organizationId }), 'GET', undefined, '/api/v1/siem')).json(),
+
+  save: async (organizationId: string, proxyIps: string[]): Promise<{ proxyIps: string[] }> =>
+    (await send('/settings', 'PUT', { organizationId, proxyIps }, '/api/v1/siem')).json(),
 };
 
 /** The exceptions of every rule. Creating and deleting one stays with its rule. */

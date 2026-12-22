@@ -773,6 +773,8 @@ export class OrganizationsService {
         title: `Removed from ${org.name}`,
         message: `You have been removed from ${org.name}`,
         organizationId,
+        // Stays visible after the membership is gone.
+        metadata: { kind: 'membership_removed' },
       });
     }
     return true;

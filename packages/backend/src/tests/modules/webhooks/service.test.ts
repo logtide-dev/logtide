@@ -106,6 +106,14 @@ describe('webhookDeliveryService', () => {
         maxAttempts: 5,
       });
 
+    it('does not fold a new event into a resend of an old one', async () => {
+      const source = await create(orgId, 'mon-1:down');
+      await webhookDeliveryService.markDelivered(source.id);
+      expect(await webhookDeliveryService.createResend(source.id)).toBeDefined();
+
+      expect(await lookup(orgId, 'mon-1:down')).toBeUndefined();
+    });
+
     it('matches a pending delivery inside the window', async () => {
       const d = await create(orgId, 'mon-1:down');
       expect((await lookup(orgId, 'mon-1:down'))?.id).toBe(d.id);

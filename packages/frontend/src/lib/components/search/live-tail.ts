@@ -4,7 +4,7 @@
 // must never show unfiltered rows). No Svelte here: the page renders the
 // snapshots it receives through `onUpdate`.
 
-import { matchesLogSearch, type LogSearchQuery } from '@logtide/shared';
+import { logQueryRegexes, matchesLogSearch, type LogSearchQuery } from '@logtide/shared';
 import type { LogEntry } from '$lib/api/logs';
 import { logHostname } from './log-fields';
 
@@ -27,6 +27,8 @@ export interface LiveTailSnapshot {
   attempt: number;
   /** Last server error (query error message or close reason), cleared by a new connection. */
   error: string | null;
+  /** Last server warning (rows left out by a slow regex), cleared by a new connection. */
+  warning: string | null;
 }
 
 export interface LiveTailOptions {
@@ -81,6 +83,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
   let pausedBy: 'manual' | 'scroll' | null = null;
   let attempt = 0;
   let error: string | null = null;
+  let warning: string | null = null;
 
   // Bumped by every connect, stop and restart: callbacks of an older socket
   // or connect promise compare their captured value and bail out.
@@ -90,7 +93,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
 
   function notify() {
     if (!running) return;
-    opts.onUpdate({ state, logs, pausedBy, pendingCount, attempt, error });
+    opts.onUpdate({ state, logs, pausedBy, pendingCount, attempt, error, warning });
   }
 
   function clearTimer() {
@@ -119,8 +122,13 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
     release(ws);
   }
 
+  // Regexes never run in the browser: the server has already matched the groups
+  // of such a query, and only its plain part is checked again here.
+  const localQuery =
+    opts.query && logQueryRegexes(opts.query).length > 0 ? { ...opts.query, expression: undefined } : opts.query;
+
   function matches(log: LogEntry): boolean {
-    if (!opts.query) return true;
+    if (!localQuery) return true;
     try {
       return matchesLogSearch(
         {
@@ -130,7 +138,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
           service: typeof log.service === 'string' ? log.service : '',
           hostname: logHostname(log),
         },
-        opts.query,
+        localQuery,
       );
     } catch {
       // fail closed: a row the matcher cannot evaluate is not shown
@@ -165,6 +173,10 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
       attempt = 0;
       error = null;
       state = 'live';
+      notify();
+    } else if (m.type === 'warning') {
+      if (typeof m.error !== 'string' || !m.error) return;
+      warning = m.error;
       notify();
     } else if (m.type === 'logs') {
       if (Array.isArray(m.logs)) ingest(m.logs);
@@ -203,6 +215,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
     clearTimer();
     dropSocket();
     const mine = ++seq;
+    warning = null;
     state = attempt === 0 ? 'connecting' : 'reconnecting';
     notify();
 

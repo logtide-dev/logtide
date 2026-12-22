@@ -93,7 +93,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: nonExistentOrgId,
           title: 'Test Incident',
           description: 'Test description',
@@ -124,7 +124,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Critical Security Incident',
           description: 'Critical security breach detected',
@@ -156,7 +156,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Low Priority Incident',
           description: 'Minor issue detected',
@@ -188,7 +188,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Medium Priority Incident',
           description: 'Suspicious activity detected',
@@ -209,7 +209,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-123',
+          incidentId: '00000000-0000-0000-0000-000000000123',
           organizationId: org.id,
           title: 'Test Incident',
           description: 'Test description',
@@ -228,9 +228,9 @@ describe('Incident Notification Job', () => {
           type: 'alert',
           organizationId: org.id,
           metadata: expect.objectContaining({
-            incidentId: 'incident-123',
+            incidentId: '00000000-0000-0000-0000-000000000123',
             severity: 'high',
-            link: '/dashboard/incidents/incident-123',
+            link: '/dashboard/incidents/00000000-0000-0000-0000-000000000123',
           }),
         })
       );
@@ -248,7 +248,7 @@ describe('Incident Notification Job', () => {
 
       const job = {
         data: {
-          incidentId: 'incident-1',
+          incidentId: '00000000-0000-0000-0000-000000000001',
           organizationId: org.id,
           title: 'Test Incident',
           description: null,
@@ -273,7 +273,7 @@ describe('Incident Notification Job', () => {
 
         const job = {
           data: {
-            incidentId: `incident-${severity}`,
+            incidentId: '00000000-0000-0000-0000-000000000001',
             organizationId: org.id,
             title: `${severity} Incident`,
             description: `${severity} description`,

@@ -8,6 +8,7 @@
  */
 
 import nodemailer, { type TransportOptions } from 'nodemailer';
+import { instrumentTransport } from '../../lib/email-status.js';
 import {
   PROJECT_HEALTH_CHECKS,
   type ProjectHealthCheckKey,
@@ -122,7 +123,7 @@ function createTransporter() {
   if (config.SMTP_USER && config.SMTP_PASS) {
     opts.auth = { user: config.SMTP_USER, pass: config.SMTP_PASS };
   }
-  return nodemailer.createTransport(opts as TransportOptions);
+  return instrumentTransport(nodemailer.createTransport(opts as TransportOptions));
 }
 
 export function projectHealthLink(projectId: string): string {

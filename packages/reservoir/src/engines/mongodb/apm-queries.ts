@@ -235,7 +235,7 @@ export function buildTraceFilter(params: TraceQueryParams): Document {
 
 /** The span-match block applies when an operation or at least one attribute filter is set. */
 export function isTraceSpanMatchActive(params: TraceQueryParams): boolean {
-  return params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+  return params.operation !== undefined || (params.spanServiceName?.length ?? 0) > 0 || (params.attributeFilters?.length ?? 0) > 0;
 }
 
 /** Spans of the window that match the operation and every attribute filter together. */
@@ -244,6 +244,7 @@ function traceSpanMatch(params: TraceQueryParams): Document {
   if (params.projectId) match.project_id = eqOrIn(list(params.projectId));
   match.time = { $gte: params.from, $lte: params.to };
   if (params.operation !== undefined) match.operation_name = params.operation;
+  if (params.spanServiceName?.length) match.service_name = eqOrIn([...list(params.spanServiceName)]);
   const clauses = attributeClauses(params.attributeFilters, params);
   if (clauses.length > 0) match.$and = clauses;
   return match;

@@ -76,7 +76,6 @@ export interface SigmaConversionResult {
     threshold: number;
     timeWindow: number;
     emailRecipients: string[];
-    webhookUrl?: string;
     metadata?: Record<string, any>;
   };
   warnings: string[];
@@ -107,6 +106,7 @@ export interface SigmaRuleRecord {
 
   // Notifications (independent from alert rules)
   emailRecipients?: string[];
+  /** Stored by earlier versions, never called: see webhook-address.ts. */
   webhookUrl?: string;
 
   // Conversion

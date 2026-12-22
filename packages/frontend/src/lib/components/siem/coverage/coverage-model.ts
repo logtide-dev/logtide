@@ -75,6 +75,8 @@ export function matchText(rule: CoverageRuleInfo): string {
       return rule.missing.length ? `Missing fields: ${rule.missing.join(', ')}` : 'Missing fields';
     case 'no_logs':
       return 'No logs for it';
+    case 'unknown':
+      return 'Not known yet';
     default:
       return 'Not checked yet';
   }
