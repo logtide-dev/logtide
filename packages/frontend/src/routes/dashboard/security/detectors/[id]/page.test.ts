@@ -129,6 +129,8 @@ describe('detector page', () => {
     });
     render(Page);
     await waitFor(() => expect(screen.getByText(/No logs since/)).toBeInTheDocument());
+    // A watched service that stopped writing can still be taken off.
+    expect(await screen.findByRole('checkbox', { name: /Watch api/ })).toBeInTheDocument();
     expect(screen.getByText(/Logs are kept 7 days/)).toBeInTheDocument();
   });
 });

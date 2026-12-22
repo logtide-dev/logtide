@@ -87,9 +87,17 @@
     tried = ok && untried.length === 0;
   });
 
+  /** Chosen services that wrote nothing lately stay on the list, so that they can be taken off. */
+  const rows = $derived.by(() => {
+    const known = new Set(listed.map(keyOf));
+    const quiet = chosen
+      .filter((s) => !known.has(keyOf(s)))
+      .map((s) => ({ ...s, projectName: 'No logs in the last 14 days' }));
+    return [...quiet, ...listed];
+  });
   const filtered = $derived.by(() => {
     const q = search.trim().toLowerCase();
-    return q ? listed.filter((s) => `${s.service} ${s.projectName}`.toLowerCase().includes(q)) : listed;
+    return q ? rows.filter((s) => `${s.service} ${s.projectName}`.toLowerCase().includes(q)) : rows;
   });
   const shown = $derived(filtered.slice((pageNumber - 1) * PAGE_SIZE, pageNumber * PAGE_SIZE));
   $effect(() => {
@@ -182,7 +190,7 @@
 
   {#if loading}
     <p role="status" class="text-sm text-muted-foreground">Listing the services...</p>
-  {:else if listed.length === 0}
+  {:else if rows.length === 0}
     <p role="status" class="text-sm">No service has written logs in the last 14 days, so there is nothing to watch yet.</p>
   {:else}
     <div class="flex flex-wrap items-center gap-2">
@@ -197,7 +205,7 @@
       {/if}
     </div>
     <p role="status" class="text-sm">
-      {n(chosen.length)} of {n(listed.length)} services chosen.
+      {n(chosen.length)} of {n(rows.length)} services chosen.
       {#if untried.length > 0}{n(untried.length)} of them not tried with these settings.{/if}
       {#if chosen.length > MAX_SERVICES}At most {n(MAX_SERVICES)} can be watched.{/if}
     </p>
