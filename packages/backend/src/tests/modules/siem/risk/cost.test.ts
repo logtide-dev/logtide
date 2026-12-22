@@ -47,14 +47,10 @@ describe('cost of the risk score', () => {
     const text = plan.rows.map((r) => r['QUERY PLAN']).join('\n');
     expect(text).toContain('idx_detection_events_entities');
 
-    const timed = async (name: string, run: () => Promise<unknown>) => {
-      const start = performance.now();
-      await run();
-    };
     const ids = (await db.selectFrom('detection_events').select('id').where('organization_id', '=', s.orgId).orderBy('time', 'desc').limit(20).execute()).map((r) => r.id);
-    await timed('evaluate a batch of 20 entities', () => evaluateRisk(s.orgId, ids));
+    await evaluateRisk(s.orgId, ids);
     const entity = { organizationId: s.orgId, projectId: s.projectId, entity: { type: 'host' as const, value: 'h7' }, limit: 200 };
-    await timed('detail of one entity', () => entityDetail(entity));
-    await timed('list', () => listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 }));
+    await entityDetail(entity);
+    await listEntities({ organizationId: s.orgId, types: ['host'], includeExcluded: false, limit: 50, offset: 0 });
   }, 600_000);
 });

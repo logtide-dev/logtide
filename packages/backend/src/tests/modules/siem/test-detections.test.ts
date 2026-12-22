@@ -217,6 +217,33 @@ describe('detections of rules in test', () => {
   });
 });
 
+describe('one source for each detection made in test', () => {
+  it('is held by the database: never none, never two', async () => {
+    const s = await setup();
+    const rule = await s.rule('probe', 'test');
+    const detector = await db
+      .insertInto('detectors')
+      .values({ organization_id: s.orgId, type: 'impossible_travel', name: 'Travel', state: 'test' })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const insert = (source: { sigma_rule_id: string | null; detector_id?: string }) =>
+      db
+        .insertInto('test_detections')
+        .values({
+          time: new Date(), organization_id: s.orgId, project_id: s.projectId, ...source, log_id: crypto.randomUUID(),
+          severity: 'high', rule_title: 'x', rule_description: null, mitre_tactics: null, mitre_techniques: null,
+          service: 'api', log_level: 'info', log_message: 'x', trace_id: null, matched_fields: null,
+        })
+        .execute();
+    await insert({ sigma_rule_id: rule });
+    await insert({ sigma_rule_id: null, detector_id: detector.id });
+    await expect(insert({ sigma_rule_id: null })).rejects.toThrow(/test_detections_one_source/);
+    await expect(insert({ sigma_rule_id: rule, detector_id: detector.id })).rejects.toThrow(/test_detections_one_source/);
+    const both = (await s.get(`/api/v1/siem/detections?organizationId=${s.orgId}&test=true`)).json();
+    expect(both.detections.map((d: any) => d.sourceKind).sort()).toEqual(['detector', 'sigma']);
+  });
+});
+
 describe('summary before production', () => {
   it('counts since the rule entered test, by service, with the incidents it would have opened', async () => {
     const s = await setup();
