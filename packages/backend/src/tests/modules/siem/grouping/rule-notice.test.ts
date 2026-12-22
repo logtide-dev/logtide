@@ -175,6 +175,19 @@ describe('the Sigma job', () => {
     expect(Number((await row(critical.id)).notices_held)).toBe(1);
   });
 
+  it('each critical rule tells once of an incident that another one made critical', async () => {
+    const s = await setup();
+    const [first, second] = [await s.rule('critical'), await s.rule('critical')];
+    await ownChannel(s, second);
+    await dayLong(second);
+    await run(s, second, '203.0.113.9');
+    await run(s, first, '203.0.113.7');
+    await run(s, second, '203.0.113.7');
+    expect(of(second)).toHaveLength(2);
+    await run(s, second, '203.0.113.7');
+    expect(of(second)).toHaveLength(2);
+  });
+
   it('a critical detection that no incident tells about is always told, a lesser one is not', async () => {
     const s = await setup();
     for (const [level, told] of [['critical', 2], ['high', 1]] as const) {

@@ -77,11 +77,11 @@ export async function releaseRuleNotice(
 
 /**
  * Detections whose notice never waits for the cooldown of their rule: critical
- * ones that no incident tells about, the first ones that are critical or as
- * severe as their incident (they opened it or raised it), and all those of a
- * critical incident that just opened. A critical detection that joins an
- * incident with a critical one before it can wait: it is counted, and people
- * have been told.
+ * ones that no incident tells about, the first critical ones of a rule in an
+ * incident, the first ones as severe as their incident (they opened it or
+ * raised it), and all those of a critical incident that just opened. What
+ * follows can wait: it is counted, and the channels of the rule have heard of
+ * that incident.
  */
 export async function urgentDetections(
   organizationId: string,
@@ -105,7 +105,10 @@ export async function urgentDetections(
             AND o.organization_id = ${organizationId}
             AND o.time < d.time
             AND NOT o.id = ANY(${detectionIds}::uuid[])
-            AND array_position(${[...SEVERITIES]}::text[], o.severity::text) <= array_position(${[...SEVERITIES]}::text[], d.severity::text)
+            AND CASE
+              WHEN d.severity = 'critical' THEN o.severity = 'critical' AND o.sigma_rule_id = d.sigma_rule_id
+              ELSE array_position(${[...SEVERITIES]}::text[], o.severity::text) <= array_position(${[...SEVERITIES]}::text[], d.severity::text)
+            END
         )
       END`.execute(db);
   return new Set(rows.map((r) => r.id));

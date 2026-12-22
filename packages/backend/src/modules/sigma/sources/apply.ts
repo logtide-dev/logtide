@@ -100,7 +100,7 @@ export async function applyChanges(target: ApplyTarget, planned: SourceChange[],
     // Off, never deleted: detections, exceptions and versions stay with it.
     // Someone may have put one in production since the comparison: nobody was asked about that one.
     const { changed } = await setRuleState(
-      ids, 'off', { organizationId, userId: target.userId }, target.reviewed ? undefined : 'production'
+      ids, 'off', { organizationId, userId: target.userId }, { automatic: true, unless: target.reviewed ? undefined : 'production' }
     );
     let gone = db
       .updateTable('sigma_rules')
