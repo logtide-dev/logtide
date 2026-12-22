@@ -39,6 +39,7 @@ describe('nav-items', () => {
       'Uptime',
       'Hardware',
       'Overview',
+      'Detections',
       'Rules',
       'Projects',
       'Settings',
