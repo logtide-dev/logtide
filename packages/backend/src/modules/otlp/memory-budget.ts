@@ -7,7 +7,7 @@
 import v8 from 'node:v8';
 import type { JsonShape } from '../../utils/json-bounds.js';
 import type { Shape } from './grpc/shape.js';
-import { Turns } from './grpc/turns.js';
+import { KeyedTurns, Turns } from './grpc/turns.js';
 
 /** What the server holds with nothing to do, and a margin. */
 const BASELINE_BYTES = 128 * 1024 * 1024;
@@ -40,6 +40,9 @@ export const SMALL_BYTES = 256 * 1024;
 const MIN_BYTES_BUDGET = 32 * 1024 * 1024;
 const SMALL_SHARE = 8;
 const STRANGERS_SHARE = 4;
+/** What one sender may hold of the room for bytes: with large bodies, and apart from them with small ones. */
+const SENDER_SHARE = 2;
+const SENDER_SMALL_SHARE = 4;
 
 export function exportCost(bytes: number, shape: Shape = { records: 0, messages: 0 }): number {
   return bytes * PER_BYTE + shape.records * PER_RECORD + shape.messages * PER_MESSAGE;
@@ -65,14 +68,29 @@ export function valuesCost(value: unknown): number {
 /** A cost this small does not wait behind the large ones. */
 export const SMALL_COST = 1024 * 1024;
 
+/** Room for bytes, of which one sender gets a part only. */
+class Lane {
+  readonly turns: Turns;
+  readonly share: number;
+  readonly largeOf: KeyedTurns;
+  readonly smallOf: KeyedTurns;
+
+  constructor(budget: number) {
+    this.turns = new Turns(budget);
+    this.share = budget / SENDER_SHARE;
+    this.largeOf = new KeyedTurns(this.share);
+    this.smallOf = new KeyedTurns(budget / SENDER_SMALL_SHARE);
+  }
+}
+
 export class IngestMemory {
   private readonly turns: Turns;
   /** Kept for the small ones, on top of the budget. */
   private readonly small: Turns;
   /** The bytes as they are on the wire or inflated: buffers, outside the heap. */
-  private readonly buffers: Turns;
+  private readonly buffers: Lane;
   /** The same for senders not known yet, who cannot take the room of the others. */
-  private readonly strangers: Turns;
+  private readonly strangers: Lane;
 
   constructor(
     /** What the exports processed at once may cost together. */
@@ -83,22 +101,41 @@ export class IngestMemory {
   ) {
     this.turns = new Turns(budget);
     this.small = new Turns(budget / SMALL_SHARE);
-    this.buffers = new Turns(bytesBudget);
-    this.strangers = new Turns(bytesBudget / STRANGERS_SHARE);
+    this.buffers = new Lane(bytesBudget);
+    this.strangers = new Lane(bytesBudget / STRANGERS_SHARE);
   }
 
-  /** Room for a body about to be read: its sender waits until there is some. One over the budget is read alone. */
-  async takeBytes(bytes: number, waitMs: number, known = true): Promise<(() => void) | null> {
-    const lane = known ? this.buffers : this.strangers;
-    if (bytes <= SMALL_BYTES) return lane.hold(bytes);
-    return lane.take(bytes, waitMs);
+  /**
+   * Room for a body about to be read: its sender waits until there is some. One
+   * over the budget is read alone. A named sender waits for its own bodies past
+   * its share, and one body over the share counts as the share: it keeps out the
+   * others of that sender, not those of everyone.
+   */
+  async takeBytes(bytes: number, waitMs: number, known = true, sender?: string): Promise<(() => void) | null> {
+    const { turns, share, largeOf, smallOf } = known ? this.buffers : this.strangers;
+    const small = bytes <= SMALL_BYTES;
+    if (sender === undefined) return small ? turns.hold(bytes) : turns.take(bytes, waitMs);
+
+    const cost = Math.min(bytes, share);
+    const until = Date.now() + waitMs;
+    const leave = await (small ? smallOf : largeOf).take(sender, waitMs, cost);
+    if (!leave) return null;
+    const free = small ? turns.hold(cost) : await turns.take(cost, Math.max(0, until - Date.now()));
+    if (!free) {
+      leave();
+      return null;
+    }
+    return () => {
+      free();
+      leave();
+    };
   }
 
   /** Room for bytes that are here already, or null: they are then let go of. */
   tryBytes(bytes: number, known = true): (() => void) | null {
-    const lane = known ? this.buffers : this.strangers;
-    if (bytes > SMALL_BYTES && !lane.fits(bytes)) return null;
-    return lane.hold(bytes);
+    const { turns } = known ? this.buffers : this.strangers;
+    if (bytes > SMALL_BYTES && !turns.fits(bytes)) return null;
+    return turns.hold(bytes);
   }
 
   /** It would not fit even with nothing else in hand. */
