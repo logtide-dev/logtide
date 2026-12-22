@@ -100,7 +100,8 @@ export async function coverageRoutes(fastify: FastifyInstance) {
     if ((await organizationsService.getMemberRole(organizationId, userId)) === null) {
       return reply.code(403).send({ error: 'You are not a member of this organization' });
     }
-    return sigmahqRulesFor(organizationId, technique);
+    const found = await sigmahqRulesFor(organizationId, technique);
+    return found ?? reply.code(503).send({ error: 'The SigmaHQ catalog could not be loaded, try again later' });
   });
 
   fastify.put('/api/v1/siem/coverage/scope', limited, async (request, reply) => {
