@@ -4,7 +4,7 @@ export { tokenizeWords, metadataValueText } from './tokenize.js';
 export { isValidFieldKey, resolveFieldKey } from './keys.js';
 export { parseLogQuery, legacySubstringQuery, type ParseLogQueryOptions } from './parser.js';
 export { parseDurationMs, splitNumberUnit, DURATION_UNITS } from './duration.js';
-export { matchesLogSearch, logQueryRegexes, regexSubject, type LogRegexCondition } from './matcher.js';
+export { matchesLogSearch, logQueryRegexes, regexSubject, REGEX_NUMBER_RANGE, type LogRegexCondition } from './matcher.js';
 export {
   parseLogRegex,
   LOG_REGEX_LIMITS,

@@ -6,6 +6,9 @@ import { BUILTIN_FIELD_KEYS, type FieldClause, type FieldRef, type LogQueryNode,
 
 const quoted = (value: string): string => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+/** In a list, a bare OR or AND is the operator, not a value. */
+const listValue = (value: string): string => (value === 'OR' || value === 'AND' ? quoted(value) : quoteFieldValue(value));
+
 const keyOf = (field: FieldRef): string => ('builtin' in field ? BUILTIN_FIELD_KEYS[field.builtin] : field.metadata);
 
 function describeTerm(term: TextTerm): string {
@@ -17,7 +20,7 @@ function describeClause(clause: FieldClause): string {
   switch (clause.op) {
     case 'in':
     case 'not_in':
-      return `${clause.op === 'not_in' ? '-' : ''}${key}:(${clause.values.map(quoteFieldValue).join(' OR ')})`;
+      return `${clause.op === 'not_in' ? '-' : ''}${key}:(${clause.values.map(listValue).join(' OR ')})`;
     case 'exists':
       return `${key}:*`;
     case 'not_exists':

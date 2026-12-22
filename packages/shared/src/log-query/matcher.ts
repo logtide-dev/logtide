@@ -73,11 +73,23 @@ export function logQueryRegexes(query: LogSearchQuery): LogRegexCondition[] {
 }
 
 /**
+ * The numbers a regex reads. Outside this range the databases do not write a
+ * number the same way (`1e21`, `1e+21`, all the zeros), so it has no text there.
+ */
+export const REGEX_NUMBER_RANGE = { min: 1e-4, max: 1e15 } as const;
+
+/**
  * The text a regex runs on, the same `key:*text*` reads; undefined when the log
  * has none (the regex then does not match, whatever it is).
  */
 export function regexSubject(log: MatchableLog, field: FieldRef | 'message'): string | undefined {
-  return field === 'message' ? log.message : metadataValueText(fieldValue(log, field));
+  if (field === 'message') return log.message;
+  const value = fieldValue(log, field);
+  if (typeof value === 'number' && value !== 0) {
+    const size = Math.abs(value);
+    if (!(size >= REGEX_NUMBER_RANGE.min && size < REGEX_NUMBER_RANGE.max)) return undefined;
+  }
+  return metadataValueText(value);
 }
 
 function clauseMatches(log: MatchableLog, clause: FieldClause): boolean {

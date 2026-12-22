@@ -188,6 +188,13 @@ describe('matching with groups and regex', () => {
     expect(matchesLogSearch(log, q, [true, true, false, true])).toBe(false);
   });
 
+  it('gives a regex no text for numbers the engines write differently', () => {
+    const q = ok('n:~(".")');
+    const matches = (n: number) => matchesLogSearch({ ...log, metadata: { n } }, q, [true]);
+    expect([0, 0.0001, -5, 1e14, 0.30000000000000004].map(matches)).toEqual([true, true, true, true, true]);
+    expect([1e-7, 1e15, 1e21, -1e300].map(matches)).toEqual([false, false, false, false]);
+  });
+
   it('negates a whole group, missing fields included', () => {
     expect(matchesLogSearch(log, ok('-(nope:x)'))).toBe(true);
     expect(matchesLogSearch(log, ok('-(nope:x OR level:error)'.replace('nope:x OR level:error', '(nope:x) OR (level:error)')))).toBe(false);
@@ -207,6 +214,12 @@ describe('describeLogQuery', () => {
   ])('reads %j', (q, reading) => {
     expect(describeLogQuery(ok(q))).toBe(reading);
     expect(describeLogQuery(ok(reading))).toBeTruthy();
+  });
+
+  it('quotes the values a list would read as operators', () => {
+    const reading = describeLogQuery(ok('k:(a OR "AND" OR "OR")'));
+    expect(reading).toBe('k:(a OR "AND" OR "OR")');
+    expect(ok(reading)).toEqual(ok('k:(a OR "AND" OR "OR")'));
   });
 
   it('is empty for an empty query', () => {

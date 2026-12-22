@@ -183,6 +183,8 @@ const PATHOLOGICAL = [
   '(?:a{255}){3}c', 'a[ab]{255}c', '[ab]*a[ab]{200}c', '(?:a|b)*a(?:a|b){250}[ab]{250}[ab]{250}c',
   'a.{0,255}c', '!.{0,200}c', '\\b(a|b)+\\b!',
   'a.{0,9}c', 'a.{0,100}c', '(?:a|b){250}[ab]{250}c', '(?:[ab]{250}){4}c',
+  'x.{0,99}[^q]{199}y', 'x.{0,49}[^q]{49}y', 'timeout.{0,100}retry', 'error.{0,50}timeout',
+  '(?:a?b?c?d?){249}z', '(?:a?b?c?d?){70}z', '(?:a?){255}(?:a?){255}z',
 ];
 
 /** Against many long values, a pattern each engine accepts and needs longest for. */
@@ -199,7 +201,15 @@ function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', see
       if (limited) return limited;
       seedInto().subject();
       limited = await openConformanceReservoir(engine, { analyticsTimeoutMs: LIMIT_MS });
-      const big = [noise(1_000_000, 1), `${'a'.repeat(1_000_000)}!`, 'a1'.repeat(500_000), noise(1_000_000, 2, 'ab ')];
+      // Each ends with the last letters of the patterns, out of their reach: an engine that
+      // looks for them first cannot answer without trying.
+      const tail = `${'\n'.repeat(400)}c y retry timeout`;
+      const big = [
+        noise(1_000_000, 1),
+        `${'a'.repeat(1_000_000)}!`,
+        'x'.repeat(1_000_000),
+        'timeout '.repeat(125_000),
+      ].map((value) => `${value}${tail}`);
       const long = [
         ...big.map((message, i) => record({ message }, i, LONG_PROJECT)),
         // Enough bytes that the slow patterns cannot finish inside the limit.
@@ -249,6 +259,53 @@ function describeRegexLimits(engine: 'timescale' | 'clickhouse' | 'mongodb', see
     });
   });
 }
+
+// ----------------------------------------------------------------------------
+// Values the engines once read differently
+// ----------------------------------------------------------------------------
+
+const EDGE_PROJECT = '00000000-0000-4000-8000-00000000fe05';
+
+const EDGE_ROWS: Row[] = [
+  { message: 'caf' },
+  { message: 'café' },
+  { message: 'a東b', metadata: { num: 1e-7 } },
+  { message: 'a', metadata: { num: 1e21 } },
+  { message: 'numeric host', metadata: { hostname: 5, num: 0.30000000000000004 } },
+  { message: 'host list', metadata: { hostname: ['web-1'], num: 100000000000000 } },
+  { message: 'empty host', hostname: 'web-1', metadata: { num: 5000000000 } },
+  { message: 'small', metadata: { num: 0.0001 } },
+  { message: 'negative', metadata: { num: -12.5 } },
+  { message: 'zero', metadata: { num: 0 } },
+];
+const EDGE_RECORDS = EDGE_ROWS.map((row, i) => record(row, i, EDGE_PROJECT));
+const edgeAll = EDGE_ROWS.map((_, i) => i + 1);
+const edgeExcept = (...ids: number[]): number[] => edgeAll.filter((i) => !ids.includes(i));
+
+const EDGE_CASES: Case[] = [
+  // A repeat of a character outside ASCII.
+  { q: '~("café?")', expected: [1, 2] },
+  { q: '~("^café*$")', expected: [1, 2] },
+  { q: '-~("café?")', expected: edgeExcept(1, 2) },
+  { q: '~("a東?")', expected: [3, 4] },
+  { q: '~i("CAF😀{0,2}")', expected: [1, 2] },
+  { q: '~("^caf(é){0,2}$")', expected: [1, 2] },
+  // A hostname is a string.
+  { q: '-(host:5)', expected: edgeAll },
+  { q: '(host:5) OR (zero)', expected: [10] },
+  { q: '-(host:web-1)', expected: edgeExcept(7) },
+  { q: '-(host:"")', expected: edgeAll },
+  { q: 'host:~(".")', expected: [7] },
+  // Numbers as every engine writes them; the others have no text.
+  { q: 'num:~(".")', expected: [5, 6, 7, 8, 9, 10] },
+  { q: 'num:~("^0\.30000000000000004$")', expected: [5] },
+  { q: 'num:~("^100000000000000$")', expected: [6] },
+  { q: 'num:~("^5000000000$")', expected: [7] },
+  { q: 'num:~("^0\.0001$")', expected: [8] },
+  { q: 'num:~("^-12\.5$")', expected: [9] },
+  { q: 'num:~("^0$")', expected: [10] },
+  { q: '-num:~(".")', expected: [1, 2, 3, 4] },
+];
 
 const matchable = (log: LogRecord): MatchableLog => ({
   message: log.message,
@@ -345,7 +402,7 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
     let seeded: Promise<void> | undefined;
     const seed = () =>
       (seeded ??= (async () => {
-        const logs = await ctx.subject().ingest(structuredClone([...RECORDS, ...random]));
+        const logs = await ctx.subject().ingest(structuredClone([...RECORDS, ...random, ...EDGE_RECORDS]));
         expect(logs.failed).toBe(0);
       })());
 
@@ -357,6 +414,12 @@ export function describeBooleanRegexConformance(ctx: ConformanceContext): void {
         return;
       }
       expect(await search(ctx, PROJECT, q), ctx.engine).toEqual(expected);
+    });
+
+    it.each(EDGE_CASES)('values: $q', async ({ q, expected }) => {
+      await seed();
+      expect(inMemory(q, EDGE_RECORDS), 'in memory').toEqual(expected);
+      expect(await search(ctx, EDGE_PROJECT, q), ctx.engine).toEqual(expected);
     });
 
     it('random nested queries return what the matcher returns', { timeout: 240_000 }, async () => {

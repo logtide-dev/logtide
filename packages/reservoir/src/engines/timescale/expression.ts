@@ -1,6 +1,7 @@
 // The boolean part of a parsed log query as one PostgreSQL condition. AND and
 // OR keep NULL meaning "no match"; only NOT has to turn it into false first.
 
+import { REGEX_NUMBER_RANGE } from '@logtide/shared';
 import { toPostgres } from '../../core/regex-dialect.js';
 import type { CompiledNode } from '../../core/types.js';
 import { bindJsonKey, compileJsonFilters } from './json-path.js';
@@ -8,8 +9,9 @@ import { compileTerm, escapeIlike } from './text-query.js';
 
 const HOSTNAME = "metadata->>'hostname'";
 
-/** A regex reads a hostname only when it is a string. */
-const HOSTNAME_STRING = `CASE WHEN jsonb_typeof(metadata->'hostname') = 'string' THEN ${HOSTNAME} END`;
+/** A hostname is a string: a number or a list there is no hostname, on every engine. */
+const IS_HOSTNAME = "jsonb_typeof(metadata->'hostname') = 'string'";
+const HOSTNAME_STRING = `CASE WHEN ${IS_HOSTNAME} THEN ${HOSTNAME} END`;
 
 const COLUMNS = {
   level: 'level',
@@ -48,7 +50,10 @@ export function compileExpression(
         return term.condition;
       }
       case 'builtin':
-        return `${COLUMNS[node.field]} = ANY(${bind(node.values)})`;
+        // The plain expression first, which the index serves.
+        return node.field === 'hostname'
+          ? `(${HOSTNAME} = ANY(${bind(node.values)}) AND ${IS_HOSTNAME})`
+          : `${COLUMNS[node.field]} = ANY(${bind(node.values)})`;
       case 'metadata': {
         const filter = compileJsonFilters([node.filter], 'metadata', idx);
         take(filter);
@@ -62,7 +67,10 @@ export function compileExpression(
         else {
           const bound = bindJsonKey('metadata', field.metadata, idx);
           take(bound);
-          subject = bound.key.text;
+          const { value, text } = bound.key;
+          const size = `abs((${value} #>> '{}')::numeric)`;
+          const plain = `${size} = 0 OR (${size} >= ${REGEX_NUMBER_RANGE.min} AND ${size} < ${REGEX_NUMBER_RANGE.max})`;
+          subject = `CASE WHEN jsonb_typeof(${value}) <> 'number' THEN ${text} WHEN ${plain} THEN ${text} END`;
         }
         // The fixed strings first: the trigram index finds the candidates.
         const like = regex.ignoreCase ? 'ILIKE' : 'LIKE';
