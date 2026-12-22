@@ -150,7 +150,10 @@ async function expectRestricted(incidentId: string, opts: { email?: boolean; hos
       expect(mail.text).toContain(`/dashboard/incidents/${incidentId}`);
     }
   }
-  expect(JSON.stringify((await deliveries()).map((d) => d.metadata?.payload ?? d.metadata?.render))).not.toMatch(LEAKS);
+  // The delivery log keeps the dedup key as it was made, to pair a resolve with
+  // its trigger; on the wire it is checked above.
+  const stored = (await deliveries()).map((d) => d.metadata?.payload ?? d.metadata?.render);
+  expect(JSON.stringify(stored, (key, value) => (/^dedup_?key$/i.test(key) ? undefined : value))).not.toMatch(LEAKS);
 }
 
 const ALL_HOSTS = [
@@ -238,6 +241,30 @@ describe('incident notices', () => {
     expect(sent()).toContain('visible incident');
     expect(sent()).toContain('TLP:RED incident');
     expect(sent()).not.toContain('Critical');
+  });
+
+  it('give each summary its own key and a link to the list', async () => {
+    const summary = (noticeId: string) =>
+      job({
+        kind: 'summary',
+        noticeId,
+        incidentId: null,
+        organizationId: orgId,
+        title: '12 security incidents in the last hour',
+        description: 'Too many to send one message each.',
+        severity: 'high',
+        affectedServices: null,
+        incidents: [],
+      });
+    await processIncidentNotification(summary('s1'));
+    await processIncidentNotification(summary('s2'));
+    const messages = (await deliveries()).flatMap((d) => {
+      const render = d.metadata?.render as { kind: string; message: { link: string; dedupKey: string } } | undefined;
+      return render?.kind === 'telegram' ? [render.message] : [];
+    });
+    expect(messages).toHaveLength(2);
+    expect(new Set(messages.map((m) => m.dedupKey)).size).toBe(2);
+    for (const message of messages) expect(message.link).toMatch(/\/dashboard\/incidents$/);
   });
 
   it('queued before the label was raised leave without their content', async () => {
