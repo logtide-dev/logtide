@@ -13,7 +13,7 @@ import { groupDetections } from '../../../../modules/siem/grouping/group.js';
 import { recordDetections } from '../../../../modules/siem/grouping/record.js';
 import { MAX_HISTORY } from '../../../../modules/siem/risk/history.js';
 import { saveRiskSettings } from '../../../../modules/siem/risk/settings.js';
-import { MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
+import { limits, MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
 import { cleanRiskData } from '../../../../modules/siem/risk/retention.js';
@@ -309,6 +309,33 @@ describe('risk score beside rule grouping', () => {
     await batch(s, [{ rule: await s.rule('high'), ...host }, { rule: await s.rule('high'), ...host }]);
     expect((await score(s, 'host', 'web-1')).score).toBe(130);
   });
+
+  it('slow sums wait for the share of their organization, and none is dropped', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    // Every entity with more than 10 detections is summed by the database.
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0 });
+    try {
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      const ids = await record(s, times(100, (i) => ({ rule: rules[i % 20], metadata: { host: `h${i % 5}` } })));
+      await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
+      const job = await evaluateRisk(s.orgId, ids);
+      expect(job.deferred).toBe(5);
+      expect(await riskIncidents(s.orgId)).toEqual([]);
+      // No share left: the recovery job keeps them.
+      await sweepRisk(new Date(Date.now() + 1_000));
+      expect(await riskIncidents(s.orgId)).toEqual([]);
+      limits.sharePerMinuteMs = 600_000;
+      await sweepRisk(new Date(Date.now() + 2_000));
+      expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(
+        times(5, (i) => `High risk host: h${i}`)
+      );
+    } finally {
+      Object.assign(limits, before);
+    }
+  }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();
