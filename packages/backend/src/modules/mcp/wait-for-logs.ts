@@ -47,7 +47,10 @@ export interface WaitForLogsParams {
 
 export interface WaitForLogsResult {
   logs: ApiLog[];
+  /** Nothing matched in time. False when `incomplete` leaves that open. */
   timedOut: boolean;
+  /** Logs arrived that were not compared with the filter in time: there may be more matches than `logs`. */
+  incomplete: boolean;
 }
 
 /**
@@ -67,6 +70,9 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
   );
   const started = new Date();
   const collected = new Map<string, ApiLog>();
+  let incomplete = false;
+  /** Batches still being read or compared. */
+  let pending = 0;
 
   return new Promise<WaitForLogsResult>((resolve, reject) => {
     let settled = false;
@@ -101,11 +107,13 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
       const logs = [...collected.values()]
         .sort((a, b) => a.time.getTime() - b.time.getTime())
         .slice(0, limit);
-      resolve({ logs, timedOut: logs.length === 0 });
+      const open = incomplete || pending > 0;
+      resolve({ logs, timedOut: logs.length === 0 && !open, incomplete: open });
     }
 
     /** A failed read still returns what was already collected; it rejects only when nothing was. */
     function fail(err: unknown): void {
+      incomplete = true;
       if (collected.size > 0) finish();
       else finish(err);
     }
@@ -140,12 +148,16 @@ export function waitForLogs(params: WaitForLogsParams): Promise<WaitForLogsResul
         levels: filter.level,
         onNotification: async (event) => {
           if (settled) return;
+          pending++;
           try {
             const rows = await run(() => reservoir.getByIds({ ids: event.logIds, projectId }));
             if (settled) return;
-            const { matched } = await filterBatch(rows);
+            const { matched, incomplete: leftOut } = await filterBatch(rows);
+            if (leftOut) incomplete = true;
+            pending--;
             if (!settled) add(matched.map(mapApiLog));
           } catch (err) {
+            pending--;
             fail(err);
           }
         },

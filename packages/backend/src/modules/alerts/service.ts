@@ -42,7 +42,9 @@ import {
   usesInstances,
   type MetricInstanceRow,
 } from './metric-evaluator.js';
-import { hookAllowsEvaluation } from './evaluation-hook.js';
+import { runLogAlertPass } from './log-pass.js';
+import { withinReadLimit } from './query-limit.js';
+import { checksStopped, WITHOUT_CHECKS } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
 import type { AlertEvaluationResult, AlertNotificationJobData, AlertNotificationKind } from './types.js';
@@ -156,7 +158,7 @@ export interface AlertRule {
   metricConfig: MetricAlertConfig | null;
   /** 1.9 span rules (alertType 'span'): the rule definition; null on other rules. */
   spanConfig: SpanAlertConfig | null;
-  /** Why the last evaluation failed (span rules); null when it succeeded. */
+  /** Why the last evaluation failed; null when it succeeded. */
   lastError: string | null;
   lastErrorAt: string | null;
   createdAt: Date;
@@ -452,7 +454,11 @@ export class AlertsService {
       updateData.time_window = METRIC_ALERT_WINDOW_MINUTES[input.spanConfig.window];
     }
 
-    if (input.spanConfig || input.enabled !== undefined) {
+    const redefined = [
+      input.service, input.level, input.timeWindow, input.alertType, input.baselineType, input.metadataFilters,
+      input.query, input.metricConfig, input.spanConfig, input.enabled,
+    ].some((value) => value !== undefined);
+    if (redefined) {
       // The recorded error and its pause belong to the earlier definition.
       updateData.last_error = null;
       updateData.last_error_at = null;
@@ -468,6 +474,7 @@ export class AlertsService {
       if (stopped.previous.state === 'firing') {
         await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
       }
+      await this.closeFailingChecks(stopped.previous);
       return this.mapAlertRule(stopped.row);
     }
 
@@ -496,6 +503,7 @@ export class AlertsService {
     if (stopped.previous.state === 'firing') {
       await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
     }
+    await this.closeFailingChecks(stopped.previous);
 
     const result = await db
       .deleteFrom('alert_rules')
@@ -572,6 +580,24 @@ export class AlertsService {
       await enqueueAlertNotifications([result], createQueue<AlertNotificationJobData>('alert-notifications'));
     } catch (error) {
       console.error(`[Alerts] Failed to queue the resolve of rule ${rule.id}:`, error);
+    }
+  }
+
+  /**
+   * A rule people were told is failing was turned off or deleted: queue what closes it
+   * for them. A failure is logged and never blocks the disable or delete.
+   */
+  private async closeFailingChecks(
+    rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'state' | 'metadata'>
+  ): Promise<void> {
+    try {
+      const message = await checksStopped(rule, new Date());
+      if (!message) return;
+      const { createQueue } = await import('../../queue/connection.js');
+      const { enqueueAlertNotifications } = await import('../../queue/jobs/alert-evaluation.js');
+      await enqueueAlertNotifications([message], createQueue<AlertNotificationJobData>('alert-notifications'));
+    } catch (error) {
+      console.error(`[Alerts] Failed to close the failing checks of rule ${rule.id}:`, error);
     }
   }
 
@@ -685,7 +711,7 @@ export class AlertsService {
   ): Promise<{
     previous: Pick<
       Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
+      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config' | 'metadata'
     >;
     firingInstances: MetricInstanceRow[];
     row: Selectable<AlertRulesTable>;
@@ -693,7 +719,7 @@ export class AlertsService {
     return db.transaction().execute(async (trx) => {
       const previous = await trx
         .selectFrom('alert_rules')
-        .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config', 'span_config'])
+        .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config', 'span_config', 'metadata'])
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .forUpdate()
@@ -705,7 +731,7 @@ export class AlertsService {
 
       const row = await trx
         .updateTable('alert_rules')
-        .set({ ...set, enabled: false, state: 'ok' })
+        .set({ ...set, enabled: false, state: 'ok', metadata: WITHOUT_CHECKS })
         .where('id', '=', id)
         .where('organization_id', '=', organizationId)
         .returningAll()
@@ -715,75 +741,28 @@ export class AlertsService {
   }
 
   /**
-   * Evaluate every enabled log and metric rule once and apply the lifecycle state machine
-   * (`lifecycle.ts`). Returns the notifications to enqueue: `triggered` and
-   * `renotify` (one alert_history row each) and `resolved`. Steady firing,
-   * snoozed transitions and lost compare-and-sets return nothing.
+   * Evaluate the enabled log and metric rules that are due once and apply the lifecycle
+   * state machine (`lifecycle.ts`), organization by organization (see log-pass.ts).
+   * Returns the notifications to enqueue: `triggered` and `renotify` (one alert_history
+   * row each), `resolved`, and the messages about rules that keep failing. Steady firing,
+   * snoozed transitions and lost compare-and-sets return nothing. With `deliver` they are
+   * also handed over rule by rule, without waiting for the slower organizations.
    *
-   * `now` is the run's clock: every window, comparison and lifecycle write of
-   * the run uses it (tests pass it explicitly).
+   * `now` fixes the clock (tests); otherwise each rule uses the time it starts at.
    *
-   * A rule whose evaluation fails (stored query no longer parses, engine
-   * error) is skipped with its state and `last_evaluated_at` untouched and
-   * never blocks the other rules of the run.
-   *
-   * PERFORMANCE: Pre-fetches all org->projects mappings in one query
-   * instead of querying per rule (N+1 fix).
+   * A rule whose evaluation fails (stored query no longer parses, time limit, engine
+   * error) keeps its state and `last_evaluated_at`, shows the reason in `last_error` and
+   * never blocks the other rules.
    */
-  async checkAlertRules(options: { now?: Date } = {}): Promise<AlertEvaluationResult[]> {
-    const now = options.now ?? new Date();
-    const rules = await db
-      .selectFrom('alert_rules')
-      .selectAll()
-      .where('enabled', '=', true)
-      // Span rules have their own pass (checkSpanAlertRules).
-      .where('alert_type', '!=', 'span')
-      .execute();
-
-    if (rules.length === 0) {
-      return [];
-    }
-
-    // PERFORMANCE: Pre-fetch all org->projects mappings in one query
-    // instead of querying per rule (N+1 fix)
-    const orgIds = [...new Set(rules.filter(r => !r.project_id && !usesInstances(r.alert_type)).map(r => r.organization_id))];
-    const orgProjectsMap = new Map<string, string[]>();
-
-    if (orgIds.length > 0) {
-      const allProjects = await db
-        .selectFrom('projects')
-        .select(['id', 'organization_id'])
-        .where('organization_id', 'in', orgIds)
-        .execute();
-
-      for (const orgId of orgIds) {
-        orgProjectsMap.set(orgId, allProjects.filter(p => p.organization_id === orgId).map(p => p.id));
-      }
-    }
-
-    const results: AlertEvaluationResult[] = [];
-    const evaluated: Array<{ id: string; organization_id: string }> = [];
-
-    for (const rule of rules) {
-      if (!(await hookAllowsEvaluation(rule))) continue;
-
-      try {
-        if (rule.alert_type === 'metric') {
-          results.push(...(await evaluateMetricRule(rule, now)));
-          evaluated.push(rule);
-          continue;
-        }
-        const result = await this.checkRule(rule, orgProjectsMap, now);
-        evaluated.push(rule);
-        if (result) results.push(result);
-      } catch (err) {
-        console.error(`[Alerts] Rule ${rule.id} skipped, evaluation failed:`, err);
-      }
-    }
-
-    await this.markEvaluated(evaluated, now);
-
-    return results;
+  async checkAlertRules(options: { now?: Date; deliver?: DeliverAlertResults } = {}): Promise<AlertEvaluationResult[]> {
+    return runLogAlertPass({
+      ...options,
+      evaluate: async (rule, projectIds, now) => {
+        if (rule.alert_type === 'metric') return evaluateMetricRule(rule, now);
+        const result = await this.checkRule(rule, projectIds, now);
+        return result ? [result] : [];
+      },
+    });
   }
 
   /**
@@ -797,40 +776,17 @@ export class AlertsService {
   }
 
   /**
-   * `last_evaluated_at = now` for the rules evaluated in this run, in
-   * batches. A failure is logged and never drops the run's notifications
-   * (their transitions are already committed).
-   */
-  private async markEvaluated(rules: Array<{ id: string; organization_id: string }>, now: Date): Promise<void> {
-    const BATCH = 1000;
-    for (let i = 0; i < rules.length; i += BATCH) {
-      const batch = rules.slice(i, i + BATCH);
-      try {
-        await db
-          .updateTable('alert_rules')
-          .set({ last_evaluated_at: now })
-          .where('organization_id', 'in', [...new Set(batch.map((r) => r.organization_id))])
-          .where('id', 'in', batch.map((r) => r.id))
-          .execute();
-      } catch (err) {
-        console.error('[Alerts] Failed to record last_evaluated_at:', err);
-      }
-    }
-  }
-
-  /**
-   * Evaluate a single rule and apply its lifecycle decision.
-   *
-   * PERFORMANCE: Uses pre-fetched orgProjectsMap instead of querying per rule
+   * Evaluate a single log rule and apply its lifecycle decision. `orgProjectIds` are the
+   * projects an organization-wide rule covers.
    */
   private async checkRule(
     rule: Selectable<AlertRulesTable>,
-    orgProjectsMap: Map<string, string[]>,
+    orgProjectIds: string[],
     now: Date
   ): Promise<AlertEvaluationResult | null> {
     // Dispatch to rate-of-change logic if applicable
     if (rule.alert_type === 'rate_of_change') {
-      return this.checkRateOfChangeRule(rule, orgProjectsMap, now);
+      return this.checkRateOfChangeRule(rule, orgProjectIds, now);
     }
 
     const compiled = compileAlertQuery({
@@ -841,8 +797,8 @@ export class AlertsService {
     });
     if (!compiled.ok) {
       // A stored query that a newer grammar rejects: skip the rule (state kept).
-      throw new Error(
-        `Stored query no longer parses at position ${compiled.error.position}: ${compiled.error.message}`
+      throw new RangeError(
+        `The stored query is no longer valid at position ${compiled.error.position}: ${compiled.error.message}`
       );
     }
 
@@ -850,15 +806,15 @@ export class AlertsService {
     // "logs since the last trigger" exclusion, prevents duplicate notifications.
     // An org-wide rule of an organization without projects counts 0 (so a
     // firing rule resolves).
-    const projectIds = rule.project_id ? [rule.project_id] : (orgProjectsMap.get(rule.organization_id) ?? []);
+    const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
     let count = 0;
     if (projectIds.length > 0) {
-      const countResult = await reservoir.count({
+      const countResult = await withinReadLimit(() => reservoir.count({
         projectId: rule.project_id ? rule.project_id : projectIds,
         from: new Date(now.getTime() - rule.time_window * 60_000),
         to: now,
         ...filterToReservoirParams(compiled.filter),
-      });
+      }));
       count = countResult.count;
     }
 
@@ -998,11 +954,13 @@ export class AlertsService {
    */
   private async checkRateOfChangeRule(
     rule: Selectable<AlertRulesTable>,
-    orgProjectsMap: Map<string, string[]>,
+    orgProjectIds: string[],
     now: Date
   ): Promise<AlertEvaluationResult | null> {
-    const projectIds = rule.project_id ? [rule.project_id] : (orgProjectsMap.get(rule.organization_id) ?? []);
-    const { signal, currentValue, baselineMetadata } = await this.rateOfChangeSignal(rule, projectIds, now);
+    const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
+    const { signal, currentValue, baselineMetadata } = await withinReadLimit((signal) =>
+      this.rateOfChangeSignal(rule, projectIds, now, signal)
+    );
     const decision = decideRateOfChange(lifecycleSnapshot(rule), signal, now);
     return this.applyDecision(rule, decision, {
       now,
@@ -1024,7 +982,8 @@ export class AlertsService {
   private async rateOfChangeSignal(
     rule: Selectable<AlertRulesTable>,
     projectIds: string[],
-    now: Date
+    now: Date,
+    abort: AbortSignal
   ): Promise<{ signal: RateOfChangeSignal; currentValue: number; baselineMetadata: BaselineMetadata | null }> {
     const recovered = (currentValue = 0, baselineMetadata: BaselineMetadata | null = null) => ({
       signal: 'recovered' as const,
@@ -1064,7 +1023,10 @@ export class AlertsService {
       rule.level,
       rule.service || null,
       metadataFilters,
+      abort,
     );
+    // Given up meanwhile: a late answer must not touch the sustained counters.
+    abort.throwIfAborted();
 
     if (!baseline || baseline.value < minBaseline) {
       // Reset sustained state - baseline too low or no data
@@ -1079,6 +1041,7 @@ export class AlertsService {
       rule.service || null,
       metadataFilters,
     );
+    abort.throwIfAborted();
 
     const deviationRatio = baseline.value > 0 ? currentValue / baseline.value : 0;
     const baselineMetadata: BaselineMetadata = {

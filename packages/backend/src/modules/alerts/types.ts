@@ -70,7 +70,37 @@ export interface AlertResolvedNotificationData {
   metric?: MetricAlertInstancePayload;
 }
 
-export type AlertNotificationJobData = AlertNotificationData | AlertResolvedNotificationData;
+/**
+ * Job data about rules whose evaluation fails (see rule-health.ts): people are told once
+ * when it lasts (`checks_failing`) and once when it works again (`checks_recovered`).
+ * `checks_stopped`: a failing rule was turned off or deleted, only closes the PagerDuty incident.
+ */
+export interface AlertChecksNotificationData {
+  kind: 'checks_failing' | 'checks_recovered' | 'checks_stopped';
+  /** The first of `rules`, for the worker's log lines. */
+  rule_id: string;
+  rule_name: string;
+  organization_id: string;
+  /** ISO time of the evaluation run. */
+  at: string;
+  /** Rules of the organization people were told about and that still fail. */
+  still_failing: number;
+  rules: Array<{
+    id: string;
+    name: string;
+    project_id: string | null;
+    alert_type: AlertType;
+    firing: boolean;
+    /** ISO time of the first failure in a row; null once it works again. */
+    since: string | null;
+    error: string | null;
+  }>;
+}
+
+export type AlertNotificationJobData =
+  | AlertNotificationData
+  | AlertResolvedNotificationData
+  | AlertChecksNotificationData;
 
 /** A notification produced by one evaluation run, ready to enqueue. */
 export type AlertTriggeredResult = AlertNotificationData & {
@@ -79,7 +109,7 @@ export type AlertTriggeredResult = AlertNotificationData & {
   incident_id: string | null;
 };
 
-export type AlertEvaluationResult = AlertTriggeredResult | AlertResolvedNotificationData;
+export type AlertEvaluationResult = AlertTriggeredResult | AlertResolvedNotificationData | AlertChecksNotificationData;
 
 /**
  * Metadata stored on the alert incident (F4 source event) so the incident

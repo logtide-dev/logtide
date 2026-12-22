@@ -102,8 +102,8 @@
 	{#if r.alertType === 'span' && r.spanConfig}
 		<span class="block text-xs text-muted-foreground" data-testid="span-summary">{summarizeSpanRule(r.spanConfig)}</span>
 	{/if}
-	{#if r.alertType === 'span' && r.lastError}
-		<span class="block max-w-[32rem] break-words text-xs {levelTone('error').text}" data-testid="span-error">
+	{#if r.lastError}
+		<span class="block max-w-[32rem] break-words text-xs {levelTone('error').text}" data-testid="rule-error">
 			Last check failed{#if r.lastErrorAt}&nbsp;(<Timestamp value={r.lastErrorAt} precision="minute" showZone />){/if}: {r.lastError}
 		</span>
 	{/if}
@@ -120,6 +120,16 @@
 		{#if state === 'snoozed' && r.snoozedUntil}
 			<span class="text-xs text-muted-foreground">
 				until <Timestamp value={r.snoozedUntil} precision="minute" showZone />
+			</span>
+		{/if}
+		{#if r.enabled && r.lastError}
+			<!-- The state is the one of the last check that worked. -->
+			<span class="text-xs {levelTone('warn').text}" data-testid="state-stale">
+				{#if r.lastEvaluatedAt}
+					as of <Timestamp value={r.lastEvaluatedAt} precision="minute" showZone />
+				{:else}
+					never checked
+				{/if}
 			</span>
 		{/if}
 	</span>

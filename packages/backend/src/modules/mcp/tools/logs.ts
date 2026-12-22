@@ -275,6 +275,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
       description:
         'Wait for new logs of a project to arrive, up to timeoutSeconds. Returns as soon as at least one log matching the filter ' +
         'is ingested (collecting for up to 0.5 seconds more to batch a burst), or { logs: [], timedOut: true }. ' +
+        'incomplete: true means a regex took too long on some new logs, so matches may be missing: check with search_logs or simplify the regex. ' +
         'Only logs ingested after the call starts are returned. When live notifications are unavailable the wait polls by log timestamp, so a log shipped with a timestamp older than the call start can be missed. At most 2 waits run at once per credential.',
       inputSchema: {
         projectId: projectIdArg,
@@ -301,7 +302,7 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
             signal: extra?.signal,
             run: (fn) => inProject(base, project, fn),
           });
-          return { logs: result.logs.map(truncateLog), timedOut: result.timedOut };
+          return { logs: result.logs.map(truncateLog), timedOut: result.timedOut, incomplete: result.incomplete };
         } catch (err) {
           if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
           throw err;

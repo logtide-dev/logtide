@@ -11,9 +11,8 @@ import {
   type LogSearchQuery,
   type MetadataFilter,
 } from '@logtide/shared';
-import { toJs } from '@logtide/reservoir';
-import { grokPool, type GrokPool } from '../log-pipeline/grok-pool.js';
-import { BATCH_BUDGET_MS } from '../log-pipeline/limits.js';
+import type { GrokPool } from '../log-pipeline/grok-pool.js';
+import { liveTailPool, matchInPostgres, matchLiveValues } from './live-tail-regex.js';
 
 export interface LiveTailLog {
   service: string;
@@ -110,20 +109,20 @@ function listFilter(opts: LiveTailFilterOptions): (log: LiveTailLog) => boolean 
 
 export interface LiveTailMatches<T> {
   matched: T[];
-  /** A regex did not finish in time on some logs, which are left out. */
+  /** Some logs are left out because a regex could not be answered for them in time. */
   incomplete: boolean;
 }
 
 /**
- * createLiveTailFilter for a batch of logs. The regexes of the query run on the
- * worker threads of the grok pool, never on this one, and a slow one is
- * suspended for its organization. A log some regex did not get to is left out,
- * under a negation too.
+ * createLiveTailFilter for a batch of logs. The regexes of the query never run on this
+ * thread (see live-tail-regex.ts). A log some regex has no answer for is left out, under
+ * a negation too, and the caller must say so.
  */
 export function createLiveTailBatchFilter(
   opts: LiveTailFilterOptions,
   organizationId: () => Promise<string>,
-  pool: Pick<GrokPool, 'run'> = grokPool,
+  pool: Pick<GrokPool, 'run'> = liveTailPool,
+  fallback: typeof matchInPostgres = matchInPostgres,
 ): <T extends LiveTailLog>(logs: T[]) => Promise<LiveTailMatches<T>> {
   const conditions = opts.query ? logQueryRegexes(opts.query) : [];
   if (conditions.length === 0) {
@@ -132,18 +131,27 @@ export function createLiveTailBatchFilter(
   }
 
   const lists = listFilter(opts);
-  const sources = conditions.map((c) => toJs(c.regex));
   const query = opts.query!;
   let organization: Promise<string> | undefined;
+  /** One lookup for the connection; a failed one is asked again by the next batch. */
+  const owner = (): Promise<string> => {
+    if (!organization) {
+      const lookup = organizationId();
+      organization = lookup;
+      lookup.catch(() => {
+        if (organization === lookup) organization = undefined;
+      });
+    }
+    return organization;
+  };
 
   return async (logs) => {
     const rows = logs.filter(lists);
     const matchable = rows.map(toMatchableLog);
     const results = rows.map((): boolean[] => []);
-    const unfinished = new Set<number>();
+    const unanswered = new Set<number>();
     if (rows.length === 0) return { matched: rows, incomplete: false };
-    organization ??= organizationId();
-    const owner = await organization;
+    const org = await owner();
 
     for (let c = 0; c < conditions.length; c++) {
       const values: string[] = [];
@@ -157,23 +165,17 @@ export function createLiveTailBatchFilter(
         }
       });
       if (values.length === 0) continue;
-      const run = await pool.run({
-        organizationId: owner,
-        source: sources[c],
-        values,
-        budgetMs: BATCH_BUDGET_MS,
-        scope: 'live-tail',
-      });
+      const found = await matchLiveValues(org, conditions[c].regex, values, pool, fallback);
       at.forEach((i, k) => {
-        const found = run.groups[k];
-        if (found === undefined) unfinished.add(i);
-        else results[i][c] = found !== null;
+        const match = found[k];
+        if (match === undefined) unanswered.add(i);
+        else results[i][c] = match;
       });
     }
 
     return {
-      matched: rows.filter((_, i) => !unfinished.has(i) && matchesLogSearch(matchable[i], query, results[i])),
-      incomplete: unfinished.size > 0,
+      matched: rows.filter((_, i) => !unanswered.has(i) && matchesLogSearch(matchable[i], query, results[i])),
+      incomplete: unanswered.size > 0,
     };
   };
 }
