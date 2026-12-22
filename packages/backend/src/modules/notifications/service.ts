@@ -174,6 +174,7 @@ export class NotificationsService {
       countQuery = countQuery.where('type', '=', options.type);
     }
 
+    // tenant-scope-ok: the user's own notifications, over every organization they are a member of
     const unreadCountQuery = db
       .selectFrom('notifications')
       .select(({ fn }) => fn.count<number>('id').as('count'))
@@ -238,6 +239,7 @@ export class NotificationsService {
    * Delete a user's notifications: all of them, or those the filters match
    */
   async deleteAllNotifications(userId: string, filters: NotificationDeletion = {}): Promise<number> {
+    // tenant-scope-ok: only the user's own notifications, in all organizations unless one is given
     let query = db.deleteFrom('notifications').where('user_id', '=', userId);
     if (filters.organizationId) query = query.where('organization_id', '=', filters.organizationId);
     if (filters.type) query = query.where('type', '=', filters.type);
