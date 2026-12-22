@@ -39,6 +39,7 @@ const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'lib/mailer.ts': 'transport of account and public emails, and the test email of the admin',
   'extensions/runtime.ts': 'hands the fetch guard to extensions',
   'modules/ai-prices/download.ts': 'download',
+  'modules/auth/sign-in-notice.ts': 'account email: failed sign-ins to the own account, a fixed text',
   'modules/audit-log/routes.ts': 'audit entries: ids and actions, no incident content',
   'modules/compliance/routes.ts': 'evidence per control: rule names and counts, no incident content',
   'modules/siem/coverage-routes.ts': 'the ATT&CK layer: techniques, rule names and counts',
