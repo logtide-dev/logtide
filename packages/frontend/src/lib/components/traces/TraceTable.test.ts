@@ -457,3 +457,10 @@ describe('TraceTable links over several projects', () => {
     expect(screen.getByRole('link', { name: /GET \/t1/ }).getAttribute('href')).toBe('/dashboard/traces/t1?project=p1');
   });
 });
+
+describe('TraceTable with one trace id in two projects', () => {
+  it('lists both rows', () => {
+    render(TraceTable, props({ traces: [trace('t1', { project_id: 'p1' }), trace('t1', { project_id: 'p2' })] }));
+    expect(rows()).toHaveLength(2);
+  });
+});
