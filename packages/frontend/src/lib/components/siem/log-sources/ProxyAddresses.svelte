@@ -7,6 +7,7 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
+  import { Skeleton } from '$lib/components/ui/skeleton';
 
   interface Props {
     organizationId: string;
@@ -71,29 +72,32 @@
   }
 </script>
 
-<div class="space-y-6">
+<div class="space-y-4">
   <p class="max-w-prose text-sm text-muted-foreground">
     A load balancer, a CDN or an office NAT is not an attacker. For the addresses listed here LogTide looks at who came
     through them instead, in X-Forwarded-For and similar fields.
   </p>
 
   {#if loading}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <div class="space-y-2" aria-busy="true">
+      <span role="status" class="sr-only">Loading the proxies</span>
+      {#each [1, 2, 3] as row (row)}<Skeleton height="2.5rem" width="100%" />{/each}
+    </div>
   {:else if error}
     <EmptyState variant="error" title="Could not load the proxies" description={error}>
-      {#snippet actions()}<Button variant="outline" onclick={() => load(organizationId)}>Retry</Button>{/snippet}
+      {#snippet actions()}<Button variant="outline" size="sm" onclick={() => load(organizationId)}>Retry</Button>{/snippet}
     </EmptyState>
   {:else}
     {#if canManage && suggestions.length > 0}
       <section class="space-y-2" aria-label="Possible proxies">
-        <h2 class="text-base font-semibold">Possible proxies</h2>
+        <h3 class="text-sm font-medium">Possible proxies</h3>
         <p class="max-w-prose text-sm text-muted-foreground">
           Many clients seem to come through these. Add one only if it is yours or your provider's: an attacker can make
           its own address look like a proxy, and would no longer be blamed.
         </p>
-        <ul class="divide-y divide-border rounded-md border border-border text-sm">
+        <ul class="divide-y divide-border rounded-md border text-sm">
           {#each suggestions as s (s.entry)}
-            <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
+            <li class="flex flex-wrap items-center justify-between gap-3 px-3 py-1.5">
               <span class="min-w-0">
                 <span class="break-all font-mono">{s.entry}</span>
                 {#if s.provider}<span class="ml-1">({s.provider})</span>{/if}
@@ -105,6 +109,7 @@
               <Button
                 variant="outline"
                 size="sm"
+                class="max-md:h-11"
                 disabled={saving}
                 aria-label="Add {s.entry}"
                 onclick={() => save([...proxies, s.entry], 'Proxy added. It applies to new detections.')}
@@ -118,18 +123,19 @@
     {/if}
 
     <section class="space-y-2" aria-label="Proxies">
-      <h2 class="text-base font-semibold">Proxies</h2>
+      <h3 class="text-sm font-medium">Proxies</h3>
       {#if proxies.length === 0}
-        <p role="status" class="text-sm">No proxy.</p>
+        <p role="status" class="rounded-md border px-3 py-2.5 text-sm text-muted-foreground">None. Every address counts as a client of its own.</p>
       {:else}
-        <ul class="divide-y divide-border rounded-md border border-border text-sm">
+        <ul class="divide-y divide-border rounded-md border text-sm">
           {#each proxies as entry (entry)}
-            <li class="flex items-center justify-between gap-3 px-3 py-2">
+            <li class="flex items-center justify-between gap-3 px-3 py-1.5">
               <span class="min-w-0 break-all font-mono">{entry}</span>
               {#if canManage}
                 <Button
                   variant="ghost"
                   size="sm"
+                  class="h-8 max-md:h-11"
                   disabled={saving}
                   aria-label="Remove {entry}"
                   onclick={() => save(proxies.filter((p) => p !== entry), 'Proxy removed')}
@@ -151,9 +157,9 @@
         >
           <div class="space-y-1">
             <Label for="{uid}-new">Address or range</Label>
-            <Input id="{uid}-new" class="w-64 font-mono" placeholder="203.0.113.7 or 203.0.113.0/24" bind:value />
+            <Input id="{uid}-new" class="h-9 w-64 max-w-full font-mono max-md:h-11" placeholder="203.0.113.7 or 203.0.113.0/24" bind:value />
           </div>
-          <Button type="submit" variant="outline" disabled={!value.trim() || saving}>Add proxy</Button>
+          <Button type="submit" variant="outline" size="sm" class="max-md:h-11" disabled={!value.trim() || saving}>Add proxy</Button>
         </form>
       {/if}
       {#if saveError}<p role="alert" class="text-sm text-destructive-text">{saveError}</p>{/if}

@@ -13,7 +13,8 @@
   import { Input } from '$lib/components/ui/input';
   import { Label } from '$lib/components/ui/label';
   import { SelectField } from '$lib/components/ui/select';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import { Skeleton } from '$lib/components/ui/skeleton';
+  import RowMenu from '../shared/RowMenu.svelte';
 
   interface Props {
     organizationId: string;
@@ -171,8 +172,8 @@
   }
 </script>
 
-<div class="space-y-10">
-  <p class="max-w-3xl text-sm text-muted-foreground">
+<div class="space-y-4">
+  <p class="max-w-prose text-sm text-muted-foreground">
     Rules ask for fields by a fixed name, and your logs may call them something else. LogTide reads the other names
     you list here, only for services with a confirmed log source. The exact name always wins, and logs are not changed.
   </p>
@@ -180,27 +181,28 @@
   {#if error}
     <EmptyState variant="error" title="Could not load field names" description={error}>
       {#snippet actions()}
-        <Button variant="outline" onclick={() => load(organizationId)}>Retry</Button>
+        <Button variant="outline" size="sm" onclick={() => load(organizationId)}>Retry</Button>
       {/snippet}
     </EmptyState>
-  {:else if loading}
-    <p role="status" class="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" /> Loading field names</p>
+  {:else if loading && builtIn.length === 0}
+    <div class="space-y-2" aria-busy="true">
+      <span role="status" class="sr-only">Loading field names</span>
+      {#each [1, 2, 3, 4] as row (row)}<Skeleton height="2.5rem" width="100%" />{/each}
+    </div>
   {:else}
-    <section aria-labelledby="own-fields" class="space-y-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="own-fields" class="text-lg font-semibold">Your field names</h2>
+    <section aria-labelledby="own-fields" class="space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="own-fields" class="text-sm font-medium">Your field names</h3>
         {#if canManage}
-          <Button variant="outline" onclick={startAdd}>Add field name</Button>
+          <Button variant="outline" size="sm" class="max-md:h-11" onclick={startAdd}>Add field name</Button>
         {/if}
       </div>
       {#if aliases.length === 0}
-        <p class="rounded-lg border px-4 py-6 text-center text-sm text-muted-foreground">
-          None yet. The built-in names below apply.
-        </p>
+        <p class="rounded-md border px-3 py-2.5 text-sm text-muted-foreground">None yet. The built-in names below apply.</p>
       {:else}
-        <ul class="divide-y rounded-lg border bg-card">
+        <ul class="divide-y divide-border rounded-md border">
           {#each aliases as a (a.id)}
-            <li class="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
+            <li class="flex items-start justify-between gap-3 px-3 py-1.5">
               <div class="min-w-0 flex-1 text-sm">
                 <p>
                   <span class="break-all font-mono font-medium">{a.field}</span>
@@ -215,18 +217,20 @@
                 </p>
               </div>
               {#if canManage}
-                <div class="flex gap-2">
-                  <Button variant="outline" size="sm" aria-label="Edit names of {a.field}" onclick={() => startEdit(a)}>Edit</Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label="Remove your names of {a.field}"
-                    onclick={() => {
-                      toDelete = a;
-                      deleteOpen = true;
-                    }}>Remove</Button
-                  >
-                </div>
+                <RowMenu
+                  name="your names of {a.field}"
+                  actions={[
+                    { label: 'Edit', onSelect: () => startEdit(a) },
+                    {
+                      label: 'Remove',
+                      destructive: true,
+                      onSelect: () => {
+                        toDelete = a;
+                        deleteOpen = true;
+                      },
+                    },
+                  ]}
+                />
               {/if}
             </li>
           {/each}
@@ -234,30 +238,32 @@
       {/if}
     </section>
 
-    <section aria-labelledby="built-in-fields" class="space-y-3">
-      <h2 id="built-in-fields" class="text-lg font-semibold">Built in</h2>
-      {#each sources as source (source)}
-        <details class="rounded-lg border bg-card">
-          <summary class="cursor-pointer px-4 py-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            {SOURCE_LABELS[source] ?? source}
-          </summary>
-          <ul class="divide-y border-t">
-            {#each builtIn.filter((b) => b.source === source) as b (b.field)}
-              <li class="flex flex-wrap items-start justify-between gap-3 px-4 py-2 text-sm">
-                <p class="min-w-0 flex-1">
-                  <span class="break-all font-mono font-medium">{b.field}</span>:
-                  <span class="break-all font-mono text-muted-foreground">{b.aliases.join(', ')}</span>
-                </p>
-                {#if canManage}
-                  <Button variant="ghost" size="sm" aria-label="Change names of {b.field}" onclick={() => startFromBuiltIn(b)}>
-                    Change
-                  </Button>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        </details>
-      {/each}
+    <section aria-labelledby="built-in-fields" class="space-y-2">
+      <h3 id="built-in-fields" class="text-sm font-medium">Built in</h3>
+      <div class="divide-y divide-border rounded-md border">
+        {#each sources as source (source)}
+          <details>
+            <summary class="cursor-pointer px-3 py-2 text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:py-3">
+              {SOURCE_LABELS[source] ?? source}
+            </summary>
+            <ul class="divide-y divide-border border-t">
+              {#each builtIn.filter((b) => b.source === source) as b (b.field)}
+                <li class="flex items-center justify-between gap-3 py-1 pl-7 pr-3 text-sm">
+                  <p class="min-w-0 flex-1">
+                    <span class="break-all font-mono font-medium">{b.field}</span>:
+                    <span class="break-all font-mono text-muted-foreground">{b.aliases.join(', ')}</span>
+                  </p>
+                  {#if canManage}
+                    <Button variant="ghost" size="sm" class="h-8 max-md:h-11" aria-label="Change names of {b.field}" onclick={() => startFromBuiltIn(b)}>
+                      Change
+                    </Button>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {/each}
+      </div>
     </section>
   {/if}
 </div>
