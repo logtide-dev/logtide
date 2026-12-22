@@ -7,6 +7,9 @@ import type {
   IncidentListItem,
   IncidentListResponse,
   IncidentMetricAlertDetail,
+  IncidentPriority,
+  IncidentSortKey,
+  Tlp,
   IncidentSourceEvent,
   IncidentStatus,
   DetectionEvent,
@@ -23,7 +26,7 @@ export type {
 
 export type IncidentSource = 'sigma' | 'alert' | 'monitor' | 'manual' | 'hardware';
 
-export type BulkAction = 'acknowledge' | 'resolve' | 'assign';
+export type BulkAction = 'acknowledge' | 'resolve' | 'assign' | 'reopen' | 'false_positive' | 'severity';
 
 /** Assignee filter: `me` and `unassigned` are resolved by the server. */
 export type InboxAssigneeFilter =
@@ -43,6 +46,16 @@ export interface InboxFilters {
   technique?: string;
   /** Sigma rule id (W10 links here). */
   ruleId?: string;
+  priority?: IncidentPriority[];
+  /** `none` = no label. */
+  tlp?: (Tlp | 'none')[];
+  /** Part of the title. */
+  q?: string;
+  /** Created from / until, ISO with time. */
+  from?: string;
+  to?: string;
+  sort?: IncidentSortKey;
+  order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
 }
@@ -67,6 +80,10 @@ export interface IncidentPatch {
   title?: string;
   /** The API rejects null for the description. */
   description?: string;
+  /** null goes back to the priority proposed from the severity. */
+  priority?: IncidentPriority | null;
+  tlp?: Tlp | null;
+  caseReference?: string | null;
 }
 
 export interface IncidentBulkInput {
@@ -75,6 +92,8 @@ export interface IncidentBulkInput {
   action: BulkAction;
   /** Required for assign; null unassigns. */
   assigneeId?: string | null;
+  /** Required for severity. */
+  severity?: Severity;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -118,6 +137,13 @@ function buildListParams(f: InboxFilters): URLSearchParams {
   if (f.service) p.set('service', f.service);
   if (f.technique) p.set('technique', f.technique);
   if (f.ruleId) p.set('ruleId', f.ruleId);
+  for (const priority of f.priority ?? []) p.append('priority', priority);
+  for (const tlp of f.tlp ?? []) p.append('tlp', tlp);
+  if (f.q) p.set('q', f.q);
+  if (f.from) p.set('from', f.from);
+  if (f.to) p.set('to', f.to);
+  if (f.sort) p.set('sort', f.sort);
+  if (f.order) p.set('order', f.order);
   if (f.limit != null) p.set('limit', String(f.limit));
   if (f.offset != null) p.set('offset', String(f.offset));
   return p;
@@ -159,10 +185,22 @@ export const incidentsAPI = {
       action: input.action,
     };
     if (input.assigneeId !== undefined) body.assigneeId = input.assigneeId;
+    if (input.severity !== undefined) body.severity = input.severity;
     return request<IncidentBulkResult>('/api/v1/incidents/bulk', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+
+  /** The whole filtered list as a CSV file, not only one page of it. */
+  async exportCsv(filters: InboxFilters): Promise<{ csv: string; total: number }> {
+    const { limit: _limit, offset: _offset, ...rest } = filters;
+    const token = getAuthToken();
+    const response = await fetch(`${getApiUrl()}/api/v1/incidents/export?${buildListParams(rest).toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return { csv: await response.text(), total: Number(response.headers.get('x-total-count') ?? 0) };
   },
 
   addComment(id: string, organizationId: string, comment: string): Promise<IncidentComment> {

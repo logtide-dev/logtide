@@ -330,7 +330,8 @@ export interface IncidentEmailData {
   incidentId: string | null;
   kind?: 'updated' | 'summary';
   /** Incidents a summary lists. */
-  incidents?: { id: string; title: string; severity: string }[];
+  /** Without a severity: a TLP:RED one. */
+  incidents?: { id: string; title: string; severity?: string }[];
   title: string;
   description?: string | null;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'informational';
@@ -347,6 +348,40 @@ const severityLabels: Record<string, string> = {
   low: 'Low',
   informational: 'Info',
 };
+
+const listedLabel = (severity: string | undefined): string =>
+  severity ? severityLabels[severity] || severity : 'TLP:RED';
+
+/**
+ * The whole email about a TLP:RED incident, whatever it was about: no title,
+ * rule, service or severity, in the body or in the subject.
+ */
+export function generateRestrictedIncidentEmail(data: {
+  organizationName: string;
+  message: string;
+  url: string;
+}): { subject: string; html: string; text: string } {
+  const subject = 'An incident changed (TLP:RED)';
+  const html = renderEmail({
+    title: subject,
+    preheader: subject,
+    context: data.organizationName,
+    body: ui.title(subject) + ui.paragraph(data.message) + ui.button('View incident', data.url),
+    footer: { kind: 'notifications' },
+  });
+  const text = `
+${subject}
+${'='.repeat(50)}
+${data.message}
+
+View details: ${data.url}
+
+---
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+  return { subject, html, text };
+}
 
 export function generateIncidentEmail(data: IncidentEmailData): { html: string; text: string } {
   const frontendUrl = getFrontendUrl();
@@ -369,7 +404,7 @@ export function generateIncidentEmail(data: IncidentEmailData): { html: string; 
         ? ui.notice('This incident requires immediate attention.', data.severity === 'critical' ? 'critical' : 'error')
         : '') +
       ui.logBlock(data.affectedServices?.length ? [{ key: 'services', value: data.affectedServices.join(', ') }] : []) +
-      ui.logBlock(listed.map((i) => ({ key: severityLabels[i.severity] || i.severity, value: truncate(i.title, 200) }))) +
+      ui.logBlock(listed.map((i) => ({ key: listedLabel(i.severity), value: truncate(i.title, 200) }))) +
       (by ? ui.paragraph(by) : '') +
       ui.button(data.incidentId ? 'View incident' : 'View incidents', incidentUrl),
     footer: { kind: 'notifications' },
@@ -386,7 +421,7 @@ Details
 -------
 Organization: ${data.organizationName}
 ${data.affectedServices?.length ? `Affected Services: ${data.affectedServices.join(', ')}` : ''}
-${listed.map((i) => `[${severityLabels[i.severity] || i.severity}] ${i.title}`).join('\n')}
+${listed.map((i) => `[${listedLabel(i.severity)}] ${i.title}`).join('\n')}
 ${by}
 
 Detected: ${formatEmailDate()}
@@ -1220,6 +1255,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
             ])
           )
         : '') +
+      (data.securityActivity.restrictedLinks ?? [])
+        .map((link) => ui.paragraph(`TLP:RED incident changed: ${link}`))
+        .join('') +
       (data.securityActivity.topTechniques.length > 0
         ? digestTable(
             ['MITRE technique', 'Detections'],
@@ -1448,6 +1486,9 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
       for (const s of data.securityActivity.openedBySeverity) {
         lines.push(`${s.severity}: ${s.count.toLocaleString('en-US')}`);
       }
+    }
+    for (const link of data.securityActivity.restrictedLinks ?? []) {
+      lines.push(`TLP:RED incident changed: ${link}`);
     }
     if (data.securityActivity.topTechniques.length > 0) {
       lines.push('Top MITRE techniques:');

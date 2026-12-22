@@ -21,3 +21,4 @@ export * from './rule-author.js';
 export * from './time-buckets.js';
 export * from './trace-tree.js';
 export * from './trace-analysis.js';
+export * from './outgoing.js';

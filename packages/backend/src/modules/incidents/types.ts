@@ -1,6 +1,8 @@
 import type {
   Incident,
   IncidentBulkAction,
+  IncidentPriority,
+  Tlp,
   IncidentSortKey,
   IncidentSource,
   IncidentStatus,
@@ -22,6 +24,13 @@ export interface IncidentListFilters {
   technique?: string;
   /** Sigma rule uuid: a detection_events row exists with incident_id = incident AND sigma_rule_id = ruleId. */
   ruleId?: string;
+  priority?: IncidentPriority[];
+  /** 'none' = no label. */
+  tlp?: (Tlp | 'none')[];
+  /** Part of the title, taken literally. */
+  search?: string;
+  createdFrom?: Date;
+  createdTo?: Date;
   sort?: IncidentSortKey;
   order?: 'asc' | 'desc';
   limit?: number;
@@ -77,6 +86,8 @@ export interface IncidentBulkInput {
   action: IncidentBulkAction;
   /** Required for `assign`; null unassigns. */
   assigneeId?: string | null;
+  /** Required for `severity`. */
+  severity?: Severity;
   /** The user acting; recorded on every history row. */
   actorId: string;
 }

@@ -245,8 +245,11 @@ export async function processSigmaDetection(job: any) {
     const matchesByRule = new Map<string, SigmaDetectionMatch[]>();
 
     const toldMatches = new Set<SigmaDetectionMatch>();
+    // For the TLP label: the incident of each notice is read when it is sent.
+    const detectionOf = new Map<SigmaDetectionMatch, string>();
     allMatches.forEach((match, i) => {
       const id = recorded.ids[i];
+      if (id) detectionOf.set(match, id);
       if (recorded.silent[i] || (id && silenced.has(id))) return;
       if (id && told.has(id)) toldMatches.add(match);
       const existing = matchesByRule.get(match.sigmaRuleId) || [];
@@ -347,6 +350,7 @@ export async function processSigmaDetection(job: any) {
           email_recipients: sigmaRule.email_recipients || [],
           webhook_url: sigmaRule.webhook_url,
           rule_level: firstMatch.ruleLevel || sigmaRule.level,
+          detection_ids: matches.map((m) => detectionOf.get(m)).filter((id): id is string => !!id),
           service: (data.logs[firstMatch.logIndex] as { service?: string } | undefined)?.service || 'unknown',
           ...(author && { rule_author: author }),
         };

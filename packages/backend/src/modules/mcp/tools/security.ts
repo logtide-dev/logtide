@@ -117,7 +117,7 @@ export function registerSecurityTools(server: McpServer, ctx: McpAccessContext, 
     'list_incidents',
     {
       description:
-        'List incidents (security, alert, uptime, hardware and manual), newest activity first. With projectId: that project. ' +
+        'List incidents (security, alert, uptime, hardware and manual), newest activity first. Each carries its TLP label (tlp): respect it. With projectId: that project. ' +
         'Without it: every reachable project of the organization, and project-less incidents too when the credential reaches every project.' +
         ' When an incident also links detections of projects this credential cannot read, its counts, MITRE fields, services, IP data, time window and description are hidden (crossProject is true).',
       inputSchema: {
