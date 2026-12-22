@@ -54,6 +54,20 @@ describe('loadYaml', () => {
     }
   });
 
+  // The value of a pair inside a list closes nothing either: its size is taken
+  // when the list that holds the pair closes.
+  it('refuses nested references given as the value of a pair, quickly', () => {
+    const levels = Array.from(
+      { length: 8 },
+      (_, i) => `a${i + 1}: &a${i + 1} [k: *a${i}, ${Array(9).fill(`k: *a${i}`).join(', ')}]\n`,
+    );
+    const text = `a0: &a0 [${Array(10).fill('item').join(', ')}]\n${levels.join('')}`;
+    const { ms, heapMb, error } = measure(() => loadYaml(text, { maxWrittenBytes: 2 * MB }));
+    expect(error).toBeInstanceOf(DocumentTooLargeError);
+    expect(ms).toBeLessThan(1000);
+    expect(heapMb).toBeLessThan(100);
+  });
+
   it('accepts a rule and a dashboard as large as they honestly get', () => {
     // The largest SigmaHQ rule is a list of drivers of about 233 KB.
     const drivers = Array.from({ length: 6000 }, (_, i) => `      - '\\\\driver${String(i).padStart(5, '0')}.sys'\n`);
