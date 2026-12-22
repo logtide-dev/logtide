@@ -272,11 +272,11 @@
 </script>
 
 <svelte:head>
-  <title>Identifier extraction - LogTide</title>
+  <title>Identifiers - LogTide</title>
 </svelte:head>
 
 <PageHeader
-  title="Identifier extraction"
+  title="Identifiers"
   appliesTo="organization"
   description="Define patterns that turn request ids, order numbers and similar values in log messages into clickable identifiers."
 />

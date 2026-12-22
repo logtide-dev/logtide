@@ -57,10 +57,10 @@ describe('identifier extraction page', () => {
     organizationStore.setCurrentOrganization(org('owner') as never);
   });
 
-  it('shows Identifier extraction header and no Identifier Patterns text', async () => {
+  it('shows the Identifiers header', async () => {
     const { container } = render(Page);
     await screen.findByText('Customer ID');
-    expect(screen.getByRole('heading', { level: 1, name: 'Identifier extraction' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Identifiers' })).toBeInTheDocument();
     expect(screen.getByText('Applies to: Organization')).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/Identifier Patterns/);
   });

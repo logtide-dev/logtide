@@ -59,7 +59,7 @@ export const SETTINGS_GROUPS: SettingsNavGroup[] = [
     items: [
       { id: 'pii-masking', label: 'PII masking', href: '/dashboard/settings/pii-masking', icon: ShieldAlert, appliesTo: 'organization' },
       { id: 'pipelines', label: 'Pipelines', href: '/dashboard/settings/pipelines', icon: GitBranch, appliesTo: 'organization' },
-      { id: 'patterns', label: 'Identifier extraction', href: '/dashboard/settings/patterns', icon: Fingerprint, appliesTo: 'organization' },
+      { id: 'identifiers', label: 'Identifiers', href: '/dashboard/settings/identifiers', icon: Fingerprint, appliesTo: 'organization' },
     ],
   },
   {
