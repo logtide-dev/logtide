@@ -1431,6 +1431,41 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
     await expect(byHour({ verifyMs: 300 }, never).verify()).rejects.toThrow('it took too long');
   });
 
+  it('a nightly check that the new traces never hold still for is tried again the same night', async () => {
+    const engine = await start();
+    (engine as any).tracesByHour.stop(); // the checks here are the only ones at work
+    // A project that traces does not have: what a check that gets to its end removes.
+    await command(`INSERT INTO ${HOURLY_SPLIT} (project_id, hour, trace_id, first_hour) VALUES ('gone', 1, 'z', 0)`);
+    const left = () => count(HOURLY_SPLIT, "project_id = 'gone'");
+    // Every look at the parts of the new traces finds them merged into another one.
+    let merging = true;
+    let looks = 0;
+    const lines: string[] = [];
+    const moving = runner({
+      rows: (async (query: string, params?: Record<string, unknown>) => {
+        if (!merging || params?.table !== HOURLY_NEW || !query.includes('system.parts')) return rows(query, params);
+        looks++;
+        return [{ name: `merged_${looks}`, rows: 1, lo: looks, hi: looks, ageMs: 0, floors: [] }];
+      }) as RepartitionRunner['rows'],
+    });
+    const check = () => byHour({ verifyAgainMs: 100, verifyAgain: 2, log: (line) => lines.push(line) }, moving);
+
+    await check().verifyTonight(); // gives up at the first try, without a word
+    expect(await left()).toBe(1);
+    expect(lines).toEqual([]);
+    merging = false;
+    await expect.poll(left, { timeout: slow(30_000), interval: 100 }).toBe(0);
+    expect(lines).toEqual([]);
+
+    merging = true;
+    await check().verifyTonight();
+    await expect.poll(() => lines.length, { timeout: slow(30_000), interval: 100 }).toBe(1);
+    expect(lines[0]).toMatch(/were not checked tonight.*keep being merged/);
+    const seen = looks;
+    await new Promise((r) => setTimeout(r, 500));
+    expect([lines.length, looks]).toEqual([1, seen]); // and no further try
+  }, slow(90_000));
+
   it('retention of a project leaves no id of a deleted split trace, and keeps one that goes on', async () => {
     const engine = await start();
     await engine.upsertTraces([

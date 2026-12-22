@@ -54,6 +54,9 @@ export interface TracesByHourOptions {
   staleMs?: number;
   /** Pause after a failed build, doubled each time up to an hour. */
   retryMs?: number;
+  /** A nightly check that the new traces did not hold still for is tried again this much later, this many times. */
+  verifyAgainMs?: number;
+  verifyAgain?: number;
   /** The tables of one insert are committed one after the other: wait this long before trusting a part to be everywhere. */
   graceMs?: number;
   /**
@@ -83,6 +86,7 @@ export interface TracesByHourOptions {
 const DEFAULTS = {
   build: true, totals: {}, passMs: 5_000, auditMs: 60_000, settleMs: 30_000, staleMs: 15 * 60_000, retryMs: 60_000, graceMs: 2_000,
   readWaitMs: 5_000, rowShare: 0.5, totalsFrom: 1_000_000, windowTraces: 2_000, maxBacklog: 20_000_000, deleteWaitMs: 2 * 60_000, verifyMs: 10 * 60_000,
+  verifyAgainMs: 20 * 60_000, verifyAgain: 3,
 };
 /** For tests on a new database: ready at once, for any range, however little it holds. */
 export const TRACES_ALWAYS_BY_HOUR: TracesByHourOptions = { settleMs: 0, firstHour: -(2 ** 31), rowShare: Infinity, readWaitMs: 10_000, passMs: 200, totals: { minHours: 1, closeMs: 0, quietMs: 500, keepMs: 1_000, rest: 1 } };
@@ -129,6 +133,7 @@ export class TracesByHour {
   private next: Promise<void> | null = null;
   private failures = 0;
   private buildNotBefore = 0;
+  private checkAgain: ReturnType<typeof setTimeout> | undefined;
   private lastMessage = '';
   /** The floors as the last parts() saw them (floorParams). A later delete only makes a touch reach hours nobody reads. */
   private floors: Record<string, unknown> = floorParams([]);
@@ -143,6 +148,7 @@ export class TracesByHour {
 
   stop(): void {
     this.stopped = true;
+    clearTimeout(this.checkAgain);
   }
 
   private log(message: string): void {
@@ -351,7 +357,7 @@ export class TracesByHour {
     const handled = new Set<string>();
     let missed = false;
     for (let round = 0; todo.length > 0; round++) {
-      if (round === 10) throw new Error('the new traces keep being merged');
+      if (round === 10) throw new MergingError('the new traces keep being merged');
       if (todo.reduce((sum, p) => sum + p.rows, 0) > this.o.maxBacklog) throw new BacklogError('too many traces were not looked at');
       const again = await this.recordSplits(HOURLY_NEW, todo, '1', missed);
       const now = await this.parts(HOURLY_NEW);
@@ -602,6 +608,29 @@ export class TracesByHour {
     await within(this.o.verifyMs, 'it took too long', (signal) => this.check(signal));
   }
 
+  /**
+   * verify() for the nightly retention. When the new traces do not hold still
+   * for it, it is tried again later: it is what corrects whatever else went
+   * wrong, and the next retention is a day away.
+   */
+  async verifyTonight(again = this.o.verifyAgain): Promise<void> {
+    clearTimeout(this.checkAgain);
+    try {
+      await this.verify();
+    } catch (err) {
+      if (!(err instanceof MergingError)) throw err;
+      if (again <= 0) {
+        // Not through log(), which leaves out a line that repeats the last one: tomorrow's counts as well.
+        (this.o.log ?? ((m: string) => console.warn(m)))(`[ClickHouse] The trace summaries by hour were not checked tonight: ${err.message}`);
+        return;
+      }
+      this.checkAgain = setTimeout(() => {
+        if (this.stopped) return;
+        this.verifyTonight(again - 1).catch((e) => this.log(`Checking the trace summaries by hour failed: ${errorText(e)}`));
+      }, this.o.verifyAgainMs).unref();
+    }
+  }
+
   private async check(signal: AbortSignal): Promise<void> {
     if (!(await this.exists(HOURLY_STATE))) return;
     const state = await this.long.rows<{ step: string; name: string; value: string }>(`SELECT step, name, value FROM ${HOURLY_STATE} FINAL WHERE step IN ('ready', 'floor')`, {}, signal);
@@ -709,3 +738,4 @@ export class TracesByHour {
 }
 
 class BacklogError extends Error {}
+class MergingError extends Error {}
