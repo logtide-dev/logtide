@@ -215,6 +215,24 @@ describe('all the time of the rules of an organization counts', () => {
     expect(performance.now() - started).toBeLessThan(3000);
   }, 60_000);
 
+  it('does not take one stall of the server for the cost of a rule', async () => {
+    organizationLimit.costlyMs = 0;
+    rows.rules = Array.from({ length: 20 }, (_, i) => stored(`s${i}`, { s: { message: `x${i}` }, condition: 's' }));
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    const calls = new Map<string, number>();
+    const spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, ...rest) => {
+      const call = (calls.get(rule.id) ?? 0) + 1;
+      calls.set(rule.id, call);
+      // once per rule, early, when little is known about it
+      if (call === 3) for (const until = performance.now() + 8; performance.now() < until; );
+      return real(rule, ...rest);
+    });
+    const errors = new Map<string, RuleErrorSummary>();
+    await SigmaDetectionEngine.evaluateBatch(logs, 'stalled', undefined, errors);
+    spy.mockRestore();
+    expect([...errors.keys()]).toEqual([]);
+  }, 60_000);
+
   it('never holds back ordinary rules, however much time they take together', async () => {
     organizationLimit.costlyMs = 0;
     rows.rules = Array.from({ length: 500 }, (_, i) => stored(`r${i}`, { s: { 'message|contains': `x${i}x` }, condition: 's' }));

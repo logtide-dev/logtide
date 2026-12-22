@@ -35,8 +35,11 @@ export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
 const CHEAP_MS = 0.25;
 /** Over the share, rules above this are held back; further over it, cheaper ones too. */
 const HOLD_OVER_MS = 1;
-/** A rule is judged on this many runs or this much time: one slow run may be the server. */
-const JUDGED_RUNS = 5;
+/**
+ * A rule is judged on this many runs or this much time. Its slowest run of a
+ * batch is left out: the server stalls now and then, whatever is running.
+ */
+const JUDGED_RUNS = 10;
 const JUDGED_MS = 100;
 /** A held back rule still runs on one log in this many, so that a wrong judgement heals. */
 const PROBE_EVERY = 100;
@@ -105,6 +108,7 @@ class BatchCost {
   /** Two places for each rule: short logs and long ones. */
   private readonly ms: Float64Array;
   private readonly runs: Float64Array;
+  private readonly slowest: Float64Array;
   private readonly before: Array<Cost | undefined>;
   private readonly skipped: Uint32Array;
 
@@ -114,6 +118,7 @@ class BatchCost {
   ) {
     this.ms = new Float64Array(rules.length * 2);
     this.runs = new Float64Array(rules.length * 2);
+    this.slowest = new Float64Array(rules.length * 2);
     this.skipped = new Uint32Array(rules.length * 2);
     const { rules: known } = usageOf(organizationId);
     const oldest = Date.now() - COSTLY_MARK_MS;
@@ -134,14 +139,22 @@ class BatchCost {
     const share = organizationLimit.costlyMs * (size === 0 ? SHORT_PART : 1 - SHORT_PART);
     const used = usage.ms[SIZES[size]];
     if (used <= share) return null;
-    const ms = this.ms[at] + (this.before[at]?.ms ?? 0);
-    const runs = this.runs[at] + (this.before[at]?.runs ?? 0);
+    const { ms: now, runs: ran } = this.usual(at);
+    const ms = now + (this.before[at]?.ms ?? 0);
+    const runs = ran + (this.before[at]?.runs ?? 0);
     if (runs === 0 || ms / runs <= Math.max(CHEAP_MS, (HOLD_OVER_MS * share) / used)) return null;
     if (runs < JUDGED_RUNS && ms < JUDGED_MS) return null;
     return ++this.skipped[at] % PROBE_EVERY !== 0 ? ORG_HELD_BACK : null;
   }
 
+  /** What a rule took in this batch, its slowest run aside. */
+  private usual(at: number): { ms: number; runs: number } {
+    const runs = this.runs[at];
+    return runs > 2 ? { ms: this.ms[at] - this.slowest[at], runs: runs - 1 } : { ms: this.ms[at], runs };
+  }
+
   add(rule: number, size: number, took: number, usage: Usage): void {
+    if (took > this.slowest[rule * 2 + size]) this.slowest[rule * 2 + size] = took;
     this.ms[rule * 2 + size] += took;
     this.runs[rule * 2 + size]++;
     usage.ms[SIZES[size]] += took;
@@ -151,14 +164,15 @@ class BatchCost {
   keep(): void {
     const { rules: known } = usageOf(this.organizationId);
     const now = Date.now();
-    this.runs.forEach((runs, at) => {
-      if (runs === 0) return;
+    this.runs.forEach((ran, at) => {
+      if (ran === 0) return;
+      const { ms, runs } = this.usual(at);
       const key = `${SIZES[at % 2]} ${this.rules[at >> 1].id}`;
-      if (this.ms[at] / runs <= CHEAP_MS) known.delete(key);
+      if (ms / runs <= CHEAP_MS) known.delete(key);
       else {
         const before = this.before[at];
         // The past counts half, so that a rule that got quicker is seen to.
-        known.set(key, { ms: this.ms[at] + (before?.ms ?? 0) / 2, runs: runs + (before?.runs ?? 0) / 2, at: now });
+        known.set(key, { ms: ms + (before?.ms ?? 0) / 2, runs: runs + (before?.runs ?? 0) / 2, at: now });
       }
     });
   }
