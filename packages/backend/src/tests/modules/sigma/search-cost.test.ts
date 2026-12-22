@@ -473,4 +473,30 @@ describe('one job of an organization has a ceiling, however many rules it has', 
     expect(ran.heavy).toBeGreaterThanOrEqual(1);
     expect(ran.heavy).toBeLessThanOrEqual(3);
   }, 60_000);
+
+  it('stops after its time when asked to, and the ceiling counts over all the parts', async () => {
+    organizationLimit.jobMs = 300;
+    organizationLimit.totalMs = 100;
+    const ran = { heavy: 0 };
+    floodAndHeavy(ran);
+    rows.rules = slow.slice(0, 5);
+    // 100 ms a log, 50 of them over what is free: no part alone reaches the ceiling
+    const judged: number[] = [];
+    let spent: number | undefined;
+    for (let from = 0; from < floodLogs.length; ) {
+      const part: { spent?: number; next?: number } = { spent };
+      const results = await SigmaDetectionEngine.evaluateBatch(floodLogs.slice(from), 'parts', undefined, undefined, part);
+      expect(results.size).toBe(part.next ?? floodLogs.length - from);
+      judged.push(results.size);
+      spent = part.spent;
+      from += results.size;
+    }
+    expect(judged.reduce((a, b) => a + b, 0)).toBe(50);
+    expect(judged.length).toBeGreaterThan(2);
+    expect(spent!).toBeGreaterThan(300);
+    // past the ceiling the slow rules are held back, so the last part takes many logs
+    expect(judged.at(-1)!).toBeGreaterThan(10);
+    // without a part all logs are judged at once
+    expect((await SigmaDetectionEngine.evaluateBatch(floodLogs, 'whole')).size).toBe(50);
+  }, 60_000);
 });

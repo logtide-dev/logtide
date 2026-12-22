@@ -28,9 +28,10 @@ const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run
  * Time the rules of one organization may take within a window, over all its
  * batches, before the expensive ones are held back. All their time counts, so
  * that what one organization can keep the worker busy does not grow with the
- * number of its rules.
+ * number of its rules. After totalMs a job leaves its other logs to a new one,
+ * so that the jobs of others get their turn.
  */
-export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_000 };
+export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_000, totalMs: 10_000 };
 /**
  * Past the ceiling, a rule not yet judged is tried with this much time a log. It
  * takes two tries over it to count as expensive: the server stalls.
@@ -152,7 +153,6 @@ class BatchCost {
   readonly order: number[];
   private over: boolean;
   private logMs = 0;
-  private excess = 0;
   private sample = 0;
   // Counted apart for short and long logs: a flood of long ones leaves the short.
   private readonly surprise = [0, 0];
@@ -166,7 +166,9 @@ class BatchCost {
 
   constructor(
     private readonly organizationId: string,
-    private readonly rules: Array<{ id: string; level?: string; detection?: unknown }>
+    private readonly rules: Array<{ id: string; level?: string; detection?: unknown }>,
+    /** What logs took over LOG_FREE_MS, from the jobs that left this one their logs on. */
+    private excess = 0
   ) {
     const usage = usageOf(organizationId);
     const size = rules.map((r) => (r.level === 'critical' ? -1 : JSON.stringify(r.detection ?? '').length));
@@ -366,6 +368,14 @@ export interface RuleErrorSummary {
   message: string;
   /** Held back since then, when that was already so before this batch. */
   heldSince?: Date;
+}
+
+/** One of the jobs a batch is spread over when its logs take long. */
+export interface BatchPart {
+  /** What the jobs before it used of the ceiling; after the evaluation, with this one. */
+  spent?: number;
+  /** Set by the evaluation when it stopped: the first log not judged. */
+  next?: number;
 }
 
 /** Since when a rule is held back; a rule that was not for a while starts anew. */
@@ -704,13 +714,15 @@ export class SigmaDetectionEngine {
   }
 
   /**
-   * Batch evaluate multiple logs.
+   * Batch evaluate multiple logs. With `part` it may stop after a while, never
+   * before one log is judged; the results then hold only the logs it judged.
    */
   static async evaluateBatch(
     logs: LogEntry[],
     organizationId: string,
     projectId?: string,
-    errors?: Map<string, RuleErrorSummary>
+    errors?: Map<string, RuleErrorSummary>,
+    part?: BatchPart
   ): Promise<Map<number, DetectionResult>> {
     const results = new Map<number, DetectionResult>();
 
@@ -743,9 +755,10 @@ export class SigmaDetectionEngine {
       if (seen && since < startedAt) seen.heldSince ??= new Date(since);
     };
 
-    const cost = new BatchCost(organizationId, rules);
+    const cost = new BatchCost(organizationId, rules, part?.spent);
     const startedAt = Date.now();
-    let yielded = performance.now();
+    const started = performance.now();
+    let yielded = started;
 
     // Evaluate each log
     for (let i = 0; i < logs.length; i++) {
@@ -798,9 +811,14 @@ export class SigmaDetectionEngine {
         matched: matchedRules.length > 0,
         matchedRules,
       });
+      if (part && i + 1 < logs.length && performance.now() - started > organizationLimit.totalMs) {
+        part.next = i + 1;
+        break;
+      }
     }
 
     cost.keep();
+    if (part) part.spent = cost.spent();
     return results;
   }
 
