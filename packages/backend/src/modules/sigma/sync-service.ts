@@ -432,7 +432,8 @@ export class SigmaSyncService {
               rule: ruleFile.name,
               title: sigmaRule.title,
               sigmaRuleId,
-              message: support.problems.map((p) => p.message).join('; '),
+              message:
+                (switchedOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
             });
           }
 
