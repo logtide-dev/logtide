@@ -54,6 +54,8 @@ describe('entities list', () => {
     render(Page);
     await waitFor(() => expect(screen.getByText('Up 90 in 24 hours')).toBeInTheDocument());
     expect(screen.getByText('At the incident line')).toBeInTheDocument();
+    expect(screen.getByText('130 points')).toBeInTheDocument();
+    expect(screen.getByText('incident at 100')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '203.0.113.7' })).toHaveAttribute(
       'href',
       '/dashboard/security/entities/detail?type=ip&value=203.0.113.7&projectId=p1',

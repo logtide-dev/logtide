@@ -205,9 +205,9 @@
               </div>
               <div class="basis-40">
                 <p>
-                  <span class="text-lg font-semibold tabular-nums">{n(e.score)}</span>
-                  <span class="text-muted-foreground">of {n(e.threshold)}</span>
+                  <span class="text-lg font-semibold tabular-nums">{n(e.score)} {e.score === 1 ? 'point' : 'points'}</span>
                 </p>
+                <p class="text-muted-foreground">incident at {n(e.threshold)}</p>
                 {#if e.score >= e.threshold}
                   <p class="flex items-center gap-1 text-destructive-text"><Flag class="size-3" aria-hidden="true" />At the incident line</p>
                 {/if}
