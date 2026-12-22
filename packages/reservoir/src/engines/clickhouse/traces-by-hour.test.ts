@@ -966,7 +966,8 @@ describe('ClickHouse traces by hour (integration)', { timeout: slow(30_000) }, (
   }, slow(60_000));
 
   it('a lost write of the new keys, and a wrong total, are found by the checks', async () => {
-    const engine = await start();
+    // Totals are counted from today back to the first hour of the tables: from the hours of this case on, or a slow server never gets there.
+    const engine = await start({ tracesByHourOptions: { ...FAST, firstHour: traceHour(BASE) } });
     await engine.upsertTraces([partial('a', 0, 10), partial('b', 3 * HOUR, 3 * HOUR + 10)]);
     await audit();
     await allTotalled(0, 5 * HOUR);

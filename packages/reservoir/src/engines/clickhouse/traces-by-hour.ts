@@ -34,7 +34,7 @@ import type { RepartitionRunner } from './repartition.js';
 import { TraceTotals, type AfterCheck, type TotalsPlan, type TraceTotalsOptions } from './trace-totals.js';
 import {
   HASH_SQL, HOUR_MS, HOUR_SQL, HOURLY, HOURLY_KEYS, HOURLY_LOCK, HOURLY_NEW, HOURLY_SPLIT, HOURLY_STATE, HOURLY_TOTALS, HOURLY_TOUCHED, inHoursSql, OBSOLETE,
-  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
+  floorParams, recordSplitsSql, TABLES, touchArrivedSql, touchCutSql, touchStoredSql, traceHour, tracesOfRangeSql, VIEWS, type HourSpan,
 } from './traces-by-hour-sql.js';
 
 export {
@@ -353,8 +353,11 @@ export class TracesByHour {
     for (let round = 0; todo.length > 0; round++) {
       if (round === 10) throw new Error('the new traces keep being merged');
       if (todo.reduce((sum, p) => sum + p.rows, 0) > this.o.maxBacklog) throw new BacklogError('too many traces were not looked at');
-      missed = await this.recordSplits(HOURLY_NEW, todo, '1', missed);
-      const active = new Set((await this.parts(HOURLY_NEW)).map((p) => p.name));
+      const again = await this.recordSplits(HOURLY_NEW, todo, '1', missed);
+      const now = await this.parts(HOURLY_NEW);
+      const active = new Set(now.map((p) => p.name));
+      // A second touch is blind to a part merged away meanwhile: the merged one is then taken with every hour of its traces.
+      missed = again && todo.some((o) => !active.has(o.name) && now.some((n) => n.lo <= o.lo && n.hi >= o.hi));
       for (const p of todo.filter((t) => active.has(t.name))) {
         handled.add(p.name);
         if (p.ageMs > this.o.graceMs) await this.long.command(`ALTER TABLE ${HOURLY_NEW} DROP PART '${p.name}'`).catch(() => undefined);
@@ -366,11 +369,10 @@ export class TracesByHour {
 
   /**
    * `touch` selects among the rows those whose hours need a new total, `every`
-   * touches all hours of their traces. True when that was needed and the parts
-   * were merged away meanwhile: the merged one is to be taken with `every`.
+   * touches all hours of their traces. True when a second touch was called for.
    */
   private async recordSplits(table: string, parts: Part[], touch = '1', every = false): Promise<boolean> {
-    let missed = false;
+    let again = false;
     for (let i = 0; i < parts.length;) {
       const names = [parts[i].name];
       for (let rows = parts[i++].rows; i < parts.length && rows + parts[i].rows <= BATCH_ROWS; i++) {
@@ -381,30 +383,27 @@ export class TracesByHour {
       const touches = await this.totals.exist();
       // The touch first: were the process to die in between, the next one would not see any more which splits are new.
       const floors = this.floors;
-      const known = touches ? await this.knownHours(source, names) : null;
+      const keys = touches ? new Set((await this.parts(HOURLY_KEYS)).map((p) => p.name)) : null;
       const started = Date.now();
       if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, every), { names, ...floors });
       await this.long.command(recordSplitsSql(source), { names });
-      // The record reads the keys again. An hour stored since the touch read them
-      // is recorded as split now and no later touch takes it, so a count made
-      // meanwhile would keep the trace there: touch every hour. The same when the
-      // record is slow: an hour may be counted quietMs after its last touch, and
-      // the splits must be there by then; this measures from before the touch.
-      if (known && (Date.now() - started > this.totals.quietMs * 0.8 || (await this.knownHours(source, names)).hours !== known.hours)) {
+      if (!keys) continue;
+      // An hour may be counted quietMs after its last touch, and the splits must be there by then; this measures from before the touch.
+      if (Date.now() - started > this.totals.quietMs * 0.8) {
+        again = true;
         await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
-        missed ||= (await this.knownHours(source, names)).rows !== known.rows;
+        continue;
       }
+      // The record reads the keys again. A partial stored since the touch read them
+      // is recorded as split now and no later touch takes its hour, so a count made
+      // meanwhile would keep the trace there. Its key is in a part that was not
+      // there before the touch: nothing stored meanwhile, nothing to read.
+      const fresh = (await this.parts(HOURLY_KEYS)).map((p) => p.name).filter((name) => !keys.has(name));
+      if (fresh.length === 0) continue;
+      again = true;
+      await this.long.command(touchStoredSql(source), { names, fresh });
     }
-    return missed;
-  }
-
-  /** A fingerprint of the hours the keys hold for the traces of `source`, and how many rows `source` has. */
-  private async knownHours(source: string, names: string[]): Promise<{ hours: string; rows: string }> {
-    const [row] = await this.long.rows<{ hours: string; n: string }>(
-      `SELECT toString(sum(cityHash64(key_hash, hour))) AS hours, toString((SELECT count() FROM (${source}))) AS n
-       FROM (SELECT DISTINCT key_hash, hour FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})))`, { names },
-    );
-    return { hours: row.hours, rows: row.n };
+    return again;
   }
 
   // --------------------------------------------------------------------------
