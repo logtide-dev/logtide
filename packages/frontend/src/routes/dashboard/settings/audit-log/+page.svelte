@@ -1,6 +1,8 @@
 <script lang="ts">
 	import ListPanel from '$lib/components/app/ListPanel.svelte';
-	import ListFrame from '$lib/components/app/ListFrame.svelte';
+	import DataTable from '$lib/components/app/DataTable.svelte';
+	import type { DataTableColumn } from '$lib/components/app/data-table';
+	import type { Snippet } from 'svelte';
 	import ListFilters from '$lib/components/app/ListFilters.svelte';
 	import Pagination from '$lib/components/app/Pagination.svelte';
 	import { SkeletonTable } from '$lib/components/ui/skeleton';
@@ -19,14 +21,6 @@
 		type AuditActorType,
 		type AuditOutcome,
 	} from '$lib/api/audit-log';
-	import {
-		Table,
-		TableBody,
-		TableCell,
-		TableHead,
-		TableHeader,
-		TableRow,
-	} from '$lib/components/ui/table';
 	import { Button } from '$lib/components/ui/button';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -36,31 +30,26 @@
 	import type { OrganizationWithRole } from '@logtide/shared';
 	import { canManageMembers } from '@logtide/shared';
 	import ClipboardList from '@lucide/svelte/icons/clipboard-list';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
 	import Download from '@lucide/svelte/icons/download';
 
-	const CATEGORIES: { value: AuditCategory; label: string; color: string }[] = [
+	const CATEGORIES: { value: AuditCategory; label: string}[] = [
 		{
 			value: 'log_access',
 			label: 'Log access',
-			color: 'bg-info/15 text-info-text',
 		},
 		{
 			value: 'config_change',
 			label: 'Config change',
-			color: 'bg-warning/15 text-warning-text',
 		},
 		{
 			value: 'user_management',
 			label: 'User management',
-			color: 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200',
 		},
 		{
 			value: 'data_modification',
 			label: 'Data modification',
-			color: 'bg-destructive/15 text-destructive-text',
 		},
 	];
 
@@ -223,7 +212,6 @@
 		return (
 			CATEGORIES.find((c) => c.value === cat) ?? {
 				label: cat,
-				color: 'bg-gray-100 text-gray-800',
 			}
 		);
 	}
@@ -258,6 +246,7 @@
 			: (entry.user_email ?? 'unknown user');
 		const action = formatAction(entry.action);
 		const resource = entry.resource_type ?? '';
+		const label = ACTION_LABELS[entry.action];
 		const meta = entry.metadata;
 
 		// Build a human-readable description from action + metadata
@@ -302,14 +291,113 @@
 			case 'reset_user_password':
 				return `${actor} reset password for ${meta?.targetEmail ?? ''}`;
 			default:
+				if (label && entry.action !== 'org.ownership_transferred') return `${actor}: ${label.toLowerCase()}`;
 				return `${actor} performed ${action}${resource ? ` on ${resource}` : ''}`;
 		}
 	}
+
+	// Snippets declared in the template are typed loosely by svelte-check.
+	const snip = (s: unknown) => s as Snippet<[AuditLogEntry]>;
+
+	const columns: DataTableColumn<AuditLogEntry>[] = [
+		{ key: 'event', header: 'Event', main: true, cell: snip(eventCell) },
+		{ key: 'time', header: 'When', priority: 1, fold: 'plain', cell: snip(timeCell) },
+		{ key: 'ip', header: 'From', priority: 2, cell: snip(ipCell) },
+	];
 </script>
 
 <svelte:head>
 	<title>Audit log - LogTide</title>
 </svelte:head>
+
+{#snippet eventCell(entry: AuditLogEntry)}
+	<!-- The button is the keyboard's way to the details; a click anywhere on the row does the same. -->
+	<button
+		type="button"
+		class="block w-full rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+		aria-expanded={expandedId === entry.id}
+		onclick={() => toggleExpand(entry.id)}
+	>
+		{describeEntry(entry)}
+	</button>
+	{#if entry.outcome === 'failure'}
+		<span class="mt-0.5 inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive-text">failure</span>
+	{/if}
+{/snippet}
+
+{#snippet timeCell(entry: AuditLogEntry)}
+	<span class="text-xs text-muted-foreground"><Timestamp value={entry.time} precision="second" /></span>
+{/snippet}
+
+{#snippet ipCell(entry: AuditLogEntry)}
+	<span class="font-mono text-xs text-muted-foreground">{entry.ip_address ?? '-'}</span>
+{/snippet}
+
+{#snippet entryDetail(entry: AuditLogEntry)}
+	{@const catInfo = getCategoryInfo(entry.category)}
+	<div class="bg-muted/30 mx-3 mb-3 mt-1 md:mx-6 md:mb-4 rounded-md px-3 py-3 md:px-5 md:py-4">
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
+			<div>
+				<span class="text-xs font-medium text-muted-foreground">Time</span>
+				<p><Timestamp value={entry.time} precision="second" showZone /></p>
+			</div>
+			<div>
+				<span class="text-xs font-medium text-muted-foreground">Category</span>
+				<p>{catInfo.label}</p>
+			</div>
+			<div>
+				<span class="text-xs font-medium text-muted-foreground">Outcome</span>
+				<p>{entry.outcome}</p>
+			</div>
+			<div>
+				<span class="text-xs font-medium text-muted-foreground">User</span>
+				<p>{entry.user_email ?? '-'}</p>
+				{#if entry.user_id}
+					<p class="break-all font-mono text-xs text-muted-foreground">{entry.user_id}</p>
+				{/if}
+			</div>
+			{#if entry.resource_type}
+				<div>
+					<span class="text-xs font-medium text-muted-foreground">Resource type</span>
+					<p>{entry.resource_type}</p>
+				</div>
+			{/if}
+			{#if entry.resource_id}
+				<div>
+					<span class="text-xs font-medium text-muted-foreground">Resource ID</span>
+					<p class="font-mono text-xs break-all">{entry.resource_id}</p>
+				</div>
+			{/if}
+			<div>
+				<span class="text-xs font-medium text-muted-foreground">IP address</span>
+				<p class="font-mono">{entry.ip_address ?? '-'}</p>
+			</div>
+			{#if entry.user_agent}
+				<div class="md:col-span-2">
+					<span class="text-xs font-medium text-muted-foreground">User agent</span>
+					<p class="text-xs text-muted-foreground break-all">{entry.user_agent}</p>
+				</div>
+			{/if}
+			{#if entry.metadata && Object.keys(entry.metadata).length > 0}
+				<div class="md:col-span-2">
+					<span class="text-xs font-medium text-muted-foreground">Details</span>
+					<div class="mt-1 rounded-md bg-background border p-3">
+						<dl class="space-y-1">
+							{#each Object.entries(entry.metadata) as [key, value]}
+								<div class="flex gap-2 text-sm">
+									<dt class="font-mono text-xs text-muted-foreground shrink-0">{key}:</dt>
+									<dd class="font-mono text-xs break-all">
+										{typeof value === 'object' ? JSON.stringify(value) : String(value)}
+									</dd>
+								</div>
+							{/each}
+						</dl>
+					</div>
+				</div>
+			{/if}
+		</div>
+	</div>
+{/snippet}
 
 <div class="space-y-6">
 	<PageHeader
@@ -399,7 +487,7 @@
 			{loading}
 		>
 				{#if loading}
-					<SkeletonTable rows={8} columns={6} />
+					<SkeletonTable rows={8} columns={3} />
 				{:else if error}
 					<p class="py-8 text-center text-sm text-destructive-text">{error}</p>
 				{:else if entries.length === 0}
@@ -408,142 +496,15 @@
 						<p class="mt-3 text-sm text-muted-foreground">No audit events found.</p>
 					</div>
 				{:else}
-					<ListFrame keys>
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead class="w-[30px]"></TableHead>
-									<TableHead>Time</TableHead>
-									<TableHead>Actor</TableHead>
-									<TableHead class="hidden xl:table-cell">Category</TableHead>
-									<TableHead>Action</TableHead>
-									<TableHead>Outcome</TableHead>
-									<TableHead class="hidden xl:table-cell">IP address</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{#each entries as entry (entry.id)}
-									{@const catInfo = getCategoryInfo(entry.category)}
-									{@const isExpanded = expandedId === entry.id}
-									<TableRow
-										data-list-row
-										data-list-open
-										class="cursor-pointer hover:bg-muted"
-										role="button"
-										tabindex={0}
-										onclick={() => toggleExpand(entry.id)}
-										onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpand(entry.id); } }}
-									>
-										<TableCell class="pr-0">
-											<ChevronDown
-												class="h-4 w-4 text-muted-foreground transition-transform {isExpanded ? '' : '-rotate-90'}"
-											/>
-										</TableCell>
-										<TableCell class="whitespace-nowrap text-xs text-muted-foreground">
-											<Timestamp value={entry.time} precision="second" />
-										</TableCell>
-										<TableCell class="text-sm">
-											<div class="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-												{#if entry.actor_type === 'apiKey'}
-													<span class="text-muted-foreground">{entry.actor_id ? entry.actor_id.slice(0, 8) + '…' : 'api key'}</span>
-													<span class="inline-flex shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium bg-warning/15 text-warning-text">api key</span>
-												{:else if entry.actor_type === 'system'}
-													<span class="inline-flex shrink-0 rounded-full px-1.5 py-0.5 text-xs font-medium bg-muted text-muted-foreground">system</span>
-												{:else}
-													<span class="max-w-[170px] truncate" title={entry.user_email ?? undefined}>{entry.user_email ?? '-'}</span>
-												{/if}
-											</div>
-										</TableCell>
-										<TableCell class="hidden xl:table-cell">
-											<span
-												class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium {catInfo.color}"
-											>
-												{catInfo.label}
-											</span>
-										</TableCell>
-										<TableCell class="whitespace-nowrap font-mono text-sm">
-											{formatAction(entry.action)}
-										</TableCell>
-										<TableCell>
-											{#if entry.outcome === 'failure'}
-												<span class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium bg-destructive/15 text-destructive-text">failure</span>
-											{:else}
-												<span class="inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium bg-success/15 text-success-text">success</span>
-											{/if}
-										</TableCell>
-										<TableCell class="hidden whitespace-nowrap font-mono text-xs text-muted-foreground xl:table-cell">
-											{entry.ip_address ?? '-'}
-										</TableCell>
-									</TableRow>
-									{#if isExpanded}
-										<TableRow class="hover:bg-transparent">
-											<TableCell colspan={7} class="!p-0">
-												<div class="bg-muted/30 mx-6 mb-4 mt-1 rounded-md px-5 py-4">
-													<p class="text-sm mb-3">{describeEntry(entry)}</p>
-													<div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
-														<div>
-															<span class="text-xs font-medium text-muted-foreground">Time</span>
-															<p><Timestamp value={entry.time} precision="second" showZone /></p>
-														</div>
-														<div>
-															<span class="text-xs font-medium text-muted-foreground">Category</span>
-															<p>{catInfo.label}</p>
-														</div>
-														<div>
-															<span class="text-xs font-medium text-muted-foreground">User</span>
-															<p>{entry.user_email ?? '-'}</p>
-															{#if entry.user_id}
-																<p class="font-mono text-xs text-muted-foreground">{entry.user_id}</p>
-															{/if}
-														</div>
-														{#if entry.resource_type}
-															<div>
-																<span class="text-xs font-medium text-muted-foreground">Resource type</span>
-																<p>{entry.resource_type}</p>
-															</div>
-														{/if}
-														{#if entry.resource_id}
-															<div>
-																<span class="text-xs font-medium text-muted-foreground">Resource ID</span>
-																<p class="font-mono text-xs break-all">{entry.resource_id}</p>
-															</div>
-														{/if}
-														<div>
-															<span class="text-xs font-medium text-muted-foreground">IP address</span>
-															<p class="font-mono">{entry.ip_address ?? '-'}</p>
-														</div>
-														{#if entry.user_agent}
-															<div class="md:col-span-2">
-																<span class="text-xs font-medium text-muted-foreground">User agent</span>
-																<p class="text-xs text-muted-foreground break-all">{entry.user_agent}</p>
-															</div>
-														{/if}
-														{#if entry.metadata && Object.keys(entry.metadata).length > 0}
-															<div class="md:col-span-2">
-																<span class="text-xs font-medium text-muted-foreground">Details</span>
-																<div class="mt-1 rounded-md bg-background border p-3">
-																	<dl class="space-y-1">
-																		{#each Object.entries(entry.metadata) as [key, value]}
-																			<div class="flex gap-2 text-sm">
-																				<dt class="font-mono text-xs text-muted-foreground shrink-0">{key}:</dt>
-																				<dd class="font-mono text-xs break-all">
-																					{typeof value === 'object' ? JSON.stringify(value) : String(value)}
-																				</dd>
-																			</div>
-																		{/each}
-																	</dl>
-																</div>
-															</div>
-														{/if}
-													</div>
-												</div>
-											</TableCell>
-										</TableRow>
-									{/if}
-								{/each}
-							</TableBody>
-						</Table>
-					</ListFrame>
+					<DataTable
+						label="Audit events"
+						{columns}
+						rows={entries}
+						rowKey={(e: AuditLogEntry) => e.id}
+						onRowClick={(e: AuditLogEntry) => toggleExpand(e.id)}
+						expanded={(e: AuditLogEntry) => expandedId === e.id}
+						detail={snip(entryDetail)}
+					/>
 				{/if}
 			{#snippet footer()}
 				<Pagination

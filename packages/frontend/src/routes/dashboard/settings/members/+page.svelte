@@ -16,7 +16,9 @@
   import { canManageMembers } from '@logtide/shared';
   import { cn } from '$lib/utils.js';
   import ListPanel from '$lib/components/app/ListPanel.svelte';
-  import ListFrame from '$lib/components/app/ListFrame.svelte';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { Snippet } from 'svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Avatar from '$lib/components/app/Avatar.svelte';
@@ -36,14 +38,6 @@
   import LogOut from '@lucide/svelte/icons/log-out';
   import ArrowRightLeft from '@lucide/svelte/icons/arrow-right-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-  } from '$lib/components/ui/table';
   import {
     DropdownMenu,
     DropdownMenuContent,
@@ -303,11 +297,164 @@
   function hasMenuActions(member: OrganizationMemberWithUser): boolean {
     return isOwner || (currentOrg?.role === 'admin' && member.role === 'member');
   }
+
+  // Snippets declared in the template are typed loosely by svelte-check.
+  const memberSnip = (s: unknown) => s as Snippet<[OrganizationMemberWithUser]>;
+  const inviteSnip = (s: unknown) => s as Snippet<[PendingInvitation]>;
+
+  const memberColumns = $derived<DataTableColumn<OrganizationMemberWithUser>[]>([
+    { key: 'member', header: 'Member', main: true, cell: memberSnip(memberCell) },
+    { key: 'role', header: 'Role', priority: 1, fold: 'plain', cell: memberSnip(roleCell) },
+    { key: 'joined', header: 'Joined', priority: 2, cell: memberSnip(joinedCell) },
+    ...(canManage ? [{ key: 'actions', header: 'Actions', cell: memberSnip(memberActions) }] : []),
+  ]);
+
+  const inviteColumns: DataTableColumn<PendingInvitation>[] = [
+    { key: 'email', header: 'Email', main: true, cell: inviteSnip(emailCell) },
+    { key: 'role', header: 'Role', priority: 1, fold: 'plain', cell: inviteSnip(inviteRoleCell) },
+    { key: 'inviter', header: 'Invited by', priority: 3, cell: inviteSnip(inviterCell) },
+    { key: 'expires', header: 'Expires', priority: 2, cell: inviteSnip(expiresCell) },
+    { key: 'actions', header: 'Actions', cell: inviteSnip(inviteActions) },
+  ];
 </script>
 
 <svelte:head>
   <title>Members - LogTide</title>
 </svelte:head>
+
+{#snippet memberCell(member: OrganizationMemberWithUser)}
+  <div class="flex min-w-0 items-center gap-3">
+    <Avatar name={member.user.name} email={member.user.email} />
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-x-2 font-medium">
+        {member.user.name}
+        {#if member.userId === currentUserId}
+          <Badge variant="outline" class="text-xs">You</Badge>
+        {/if}
+      </div>
+      <div class="truncate text-xs text-muted-foreground">{member.user.email}</div>
+    </div>
+  </div>
+{/snippet}
+
+{#snippet roleCell(member: OrganizationMemberWithUser)}
+  {@const RoleIcon = getRoleIcon(member.role)}
+  <span class="inline-flex items-center gap-2">
+    <RoleIcon class="w-4 h-4 {roleIconClass(member.role)}" aria-hidden="true" />
+    <Badge variant={getRoleBadgeVariant(member.role)}>{roleLabel(member.role)}</Badge>
+  </span>
+{/snippet}
+
+{#snippet joinedCell(member: OrganizationMemberWithUser)}
+  <span class="text-muted-foreground"><Timestamp value={member.createdAt} precision="minute" /></span>
+{/snippet}
+
+{#snippet memberActions(member: OrganizationMemberWithUser)}
+  {@const isCurrentUser = member.userId === currentUserId}
+  {@const isMemberOwner = member.role === 'owner'}
+  {#if !isMemberOwner && !isCurrentUser && hasMenuActions(member)}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="Member actions for {member.user.name}"
+        class={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'h-8 w-8')}
+      >
+        <MoreHorizontal class="w-4 h-4" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {#if isOwner}
+          {#if member.role === 'member'}
+            <DropdownMenuItem onclick={() => handleUpdateMemberRole(member.id, 'admin')}>
+              <Shield class="w-4 h-4 mr-2" aria-hidden="true" />
+              Promote to admin
+            </DropdownMenuItem>
+          {:else if member.role === 'admin'}
+            <DropdownMenuItem onclick={() => handleUpdateMemberRole(member.id, 'member')}>
+              <Users class="w-4 h-4 mr-2" aria-hidden="true" />
+              Demote to member
+            </DropdownMenuItem>
+          {/if}
+          <DropdownMenuItem
+            onclick={() => {
+              memberToTransfer = member;
+              transferOpen = true;
+            }}
+          >
+            <ArrowRightLeft class="w-4 h-4 mr-2" aria-hidden="true" />
+            Transfer ownership
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+        {/if}
+        <DropdownMenuItem
+          onclick={() => {
+            memberToRemove = member;
+            removeOpen = true;
+          }}
+          class="text-destructive-text focus:text-destructive-text"
+        >
+          <Trash2 class="w-4 h-4 mr-2" aria-hidden="true" />
+          Remove from organization
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  {:else if isCurrentUser && !isMemberOwner}
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label="Leave organization"
+      onclick={() => (confirmLeaveOpen = true)}
+      class="h-8 w-8 text-muted-foreground hover:text-destructive-text"
+    >
+      <LogOut class="w-4 h-4" aria-hidden="true" />
+    </Button>
+  {/if}
+{/snippet}
+
+{#snippet emailCell(invitation: PendingInvitation)}
+  <span class="flex min-w-0 items-center gap-2">
+    <Mail class="w-4 h-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+    <span class="min-w-0 font-medium">{invitation.email}</span>
+  </span>
+{/snippet}
+
+{#snippet inviteRoleCell(invitation: PendingInvitation)}
+  <Badge variant={getRoleBadgeVariant(invitation.role)}>{roleLabel(invitation.role)}</Badge>
+{/snippet}
+
+{#snippet inviterCell(invitation: PendingInvitation)}
+  <span class="text-muted-foreground">{invitation.inviterName ?? 'Deleted user'}</span>
+{/snippet}
+
+{#snippet expiresCell(invitation: PendingInvitation)}
+  <span class="inline-flex items-center gap-1 text-muted-foreground">
+    <Clock class="w-3 h-3" aria-hidden="true" />
+    {formatExpiresIn(invitation.expiresAt)}
+  </span>
+{/snippet}
+
+{#snippet inviteActions(invitation: PendingInvitation)}
+  <span class="inline-flex items-center gap-1">
+    <Button
+      variant="ghost"
+      size="icon"
+      class="h-8 w-8"
+      onclick={() => handleResendInvitation(invitation.id)}
+      aria-label="Resend invitation"
+      title="Resend invitation"
+    >
+      <RefreshCw class="w-4 h-4" aria-hidden="true" />
+    </Button>
+    <Button
+      variant="ghost"
+      size="icon"
+      class="h-8 w-8 text-destructive-text hover:text-destructive-text"
+      onclick={() => handleRevokeInvitation(invitation.id)}
+      aria-label="Revoke invitation"
+      title="Revoke invitation"
+    >
+      <X class="w-4 h-4" aria-hidden="true" />
+    </Button>
+  </span>
+{/snippet}
 
 <div class="space-y-6">
   <PageHeader
@@ -364,113 +511,7 @@
         </div>
       {:else}
         <ListPanel label="Members" count={members.length} noun={['member', 'members']}>
-        <ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Member</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Joined</TableHead>
-                {#if canManage}
-                  <TableHead class="w-[80px]">Actions</TableHead>
-                {/if}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each members as member (member.id)}
-                {@const RoleIcon = getRoleIcon(member.role)}
-                {@const isCurrentUser = member.userId === currentUserId}
-                {@const isMemberOwner = member.role === 'owner'}
-                <TableRow>
-                  <TableCell>
-                    <div class="flex items-center gap-3">
-                      <Avatar name={member.user.name} email={member.user.email} />
-                      <div>
-                        <div class="font-medium flex items-center gap-2">
-                          {member.user.name}
-                          {#if isCurrentUser}
-                            <Badge variant="outline" class="text-xs">You</Badge>
-                          {/if}
-                        </div>
-                        <div class="text-sm text-muted-foreground">{member.user.email}</div>
-                      </div>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex items-center gap-2">
-                      <RoleIcon class="w-4 h-4 {roleIconClass(member.role)}" aria-hidden="true" />
-                      <Badge variant={getRoleBadgeVariant(member.role)}>
-                        {roleLabel(member.role)}
-                      </Badge>
-                    </div>
-                  </TableCell>
-                  <TableCell class="text-sm text-muted-foreground">
-                    <Timestamp value={member.createdAt} precision="minute" />
-                  </TableCell>
-                  {#if canManage}
-                    <TableCell>
-                      {#if !isMemberOwner && !isCurrentUser && hasMenuActions(member)}
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
-                            aria-label="Member actions for {member.user.name}"
-                            class={cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'h-8 w-8')}
-                          >
-                            <MoreHorizontal class="w-4 h-4" aria-hidden="true" />
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {#if isOwner}
-                              {#if member.role === 'member'}
-                                <DropdownMenuItem onclick={() => handleUpdateMemberRole(member.id, 'admin')}>
-                                  <Shield class="w-4 h-4 mr-2" aria-hidden="true" />
-                                  Promote to admin
-                                </DropdownMenuItem>
-                              {:else if member.role === 'admin'}
-                                <DropdownMenuItem onclick={() => handleUpdateMemberRole(member.id, 'member')}>
-                                  <Users class="w-4 h-4 mr-2" aria-hidden="true" />
-                                  Demote to member
-                                </DropdownMenuItem>
-                              {/if}
-                              <DropdownMenuItem
-                                onclick={() => {
-                                  memberToTransfer = member;
-                                  transferOpen = true;
-                                }}
-                              >
-                                <ArrowRightLeft class="w-4 h-4 mr-2" aria-hidden="true" />
-                                Transfer ownership
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                            {/if}
-                            <DropdownMenuItem
-                              onclick={() => {
-                                memberToRemove = member;
-                                removeOpen = true;
-                              }}
-                              class="text-destructive-text focus:text-destructive-text"
-                            >
-                              <Trash2 class="w-4 h-4 mr-2" aria-hidden="true" />
-                              Remove from organization
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      {:else if isCurrentUser && !isMemberOwner}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label="Leave organization"
-                          onclick={() => (confirmLeaveOpen = true)}
-                          class="h-8 w-8 text-muted-foreground hover:text-destructive-text"
-                        >
-                          <LogOut class="w-4 h-4" aria-hidden="true" />
-                        </Button>
-                      {/if}
-                    </TableCell>
-                  {/if}
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame>
+          <DataTable label="Members" columns={memberColumns} rows={members} rowKey={(m: OrganizationMemberWithUser) => m.id} />
         </ListPanel>
       {/if}
     </TabsContent>
@@ -502,69 +543,7 @@
         </div>
       {:else}
         <ListPanel label="Pending invitations" count={pendingInvitations.length} noun={['pending invitation', 'pending invitations']}>
-        <ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Email</TableHead>
-                <TableHead>Role</TableHead>
-                <TableHead>Invited by</TableHead>
-                <TableHead>Expires</TableHead>
-                <TableHead class="w-[100px]">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each pendingInvitations as invitation (invitation.id)}
-                <TableRow>
-                  <TableCell>
-                    <div class="flex items-center gap-2">
-                      <Mail class="w-4 h-4 text-muted-foreground" aria-hidden="true" />
-                      <span class="font-medium">{invitation.email}</span>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={getRoleBadgeVariant(invitation.role)}>
-                      {roleLabel(invitation.role)}
-                    </Badge>
-                  </TableCell>
-                  <TableCell class="text-sm text-muted-foreground">
-                    {invitation.inviterName ?? 'Deleted user'}
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex items-center gap-1 text-sm text-muted-foreground">
-                      <Clock class="w-3 h-3" aria-hidden="true" />
-                      {formatExpiresIn(invitation.expiresAt)}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="h-8 w-8"
-                        onclick={() => handleResendInvitation(invitation.id)}
-                        aria-label="Resend invitation"
-                        title="Resend invitation"
-                      >
-                        <RefreshCw class="w-4 h-4" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="h-8 w-8 text-destructive-text hover:text-destructive-text"
-                        onclick={() => handleRevokeInvitation(invitation.id)}
-                        aria-label="Revoke invitation"
-                        title="Revoke invitation"
-                      >
-                        <X class="w-4 h-4" aria-hidden="true" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame>
+          <DataTable label="Pending invitations" columns={inviteColumns} rows={pendingInvitations} rowKey={(i: PendingInvitation) => i.id} />
         </ListPanel>
       {/if}
     </TabsContent>

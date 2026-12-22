@@ -76,16 +76,18 @@ describe('audit log page', () => {
     expect(screen.getByText('Applies to: Organization')).toBeInTheDocument();
   });
 
-  it('ownership_transferred has a readable label', async () => {
+  it('says who did what, and opens the details from the row or its button', async () => {
     organizationStore.setCurrentOrganization(org('owner') as never);
     render(Page);
     await screen.findByText('1 event');
-    // appears in the table and the action filter
-    expect(screen.getAllByText('Ownership transferred').length).toBeGreaterThan(0);
-    await fireEvent.click(screen.getByText('owner@example.com'));
-    expect(
-      await screen.findByText('owner@example.com transferred ownership of the organization')
-    ).toBeInTheDocument();
+    const sentence = screen.getByRole('button', { name: 'owner@example.com transferred ownership of the organization' });
+    expect(sentence).toHaveAttribute('aria-expanded', 'false');
+    await fireEvent.click(sentence);
+    expect(sentence).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Resource ID')).toBeInTheDocument();
+    // A click beside the button closes it again.
+    await fireEvent.click(sentence.closest('tr')!.querySelector('time')!);
+    expect(screen.queryByText('Resource ID')).toBeNull();
   });
 
   it('loads all events first, then filters by the range picked in the controlled picker', async () => {

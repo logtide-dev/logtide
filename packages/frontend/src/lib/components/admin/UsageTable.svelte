@@ -17,8 +17,9 @@
 </script>
 
 <script lang="ts">
-  import ListFrame from '$lib/components/app/ListFrame.svelte';
-  import * as Table from '$lib/components/ui/table';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { Snippet } from 'svelte';
   import { Skeleton } from '$lib/components/ui/skeleton';
 
   interface Props {
@@ -27,14 +28,38 @@
     loading?: boolean;
     empty?: string;
     caption?: string;
+    /** Accessible name, when the caption says nothing more. */
+    label?: string;
   }
 
-  let { headers, rows, loading = false, empty = 'No data for this period.', caption }: Props = $props();
+  let { headers, rows, loading = false, empty = 'No data for this period.', caption, label }: Props = $props();
 
   function cellOf(c: string | UsageCell): UsageCell {
     return typeof c === 'string' ? { text: c } : c;
   }
+
+  // One snippet for each position: no usage table has more than four.
+  const columns = $derived<DataTableColumn<UsageTableRow>[]>(
+    headers.map((h, i) => ({
+      key: h.label,
+      header: h.label,
+      main: i === 0,
+      // Numbers are short: all of them stay, also on a narrow card.
+      class: i === 0 ? 'min-w-24' : h.align === 'right' ? 'text-right tabular-nums' : '',
+      cell: [cell0, cell1, cell2, cell3][i] as unknown as Snippet<[UsageTableRow]>,
+    }))
+  );
 </script>
+
+{#snippet cellAt(row: UsageTableRow, i: number)}
+  {@const cell = cellOf(row.cells[i] ?? '')}
+  {cell.text}
+  {#if cell.sub}<span class="block font-mono text-xs text-muted-foreground">{cell.sub}</span>{/if}
+{/snippet}
+{#snippet cell0(row: UsageTableRow)}{@render cellAt(row, 0)}{/snippet}
+{#snippet cell1(row: UsageTableRow)}{@render cellAt(row, 1)}{/snippet}
+{#snippet cell2(row: UsageTableRow)}{@render cellAt(row, 2)}{/snippet}
+{#snippet cell3(row: UsageTableRow)}{@render cellAt(row, 3)}{/snippet}
 
 {#if loading}
   <div class="space-y-2 p-4" aria-busy="true">
@@ -45,29 +70,7 @@
 {:else if rows.length === 0}
   <p class="px-4 py-8 text-center text-sm text-muted-foreground">{empty}</p>
 {:else}
-  <div class="p-3"><ListFrame>
-  <Table.Root>
-    {#if caption}<caption class="sr-only">{caption}</caption>{/if}
-    <Table.Header>
-      <Table.Row class="hover:bg-transparent">
-        {#each headers as h (h.label)}
-          <Table.Head class={h.align === 'right' ? 'text-right' : ''}>{h.label}</Table.Head>
-        {/each}
-      </Table.Row>
-    </Table.Header>
-    <Table.Body>
-      {#each rows as row (row.key)}
-        <Table.Row>
-          {#each row.cells as raw, i (i)}
-            {@const cell = cellOf(raw)}
-            <Table.Cell class={headers[i]?.align === 'right' ? 'text-right tabular-nums' : ''}>
-              {cell.text}
-              {#if cell.sub}<span class="block font-mono text-xs text-muted-foreground">{cell.sub}</span>{/if}
-            </Table.Cell>
-          {/each}
-        </Table.Row>
-      {/each}
-    </Table.Body>
-  </Table.Root>
-  </ListFrame></div>
+  <div class="p-3">
+    <DataTable {columns} {rows} rowKey={(r: UsageTableRow) => r.key} label={label ?? caption} dense framed />
+  </div>
 {/if}

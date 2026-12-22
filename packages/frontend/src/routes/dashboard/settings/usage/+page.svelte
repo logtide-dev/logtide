@@ -12,16 +12,8 @@
     CardTitle,
     CardDescription,
   } from '$lib/components/ui/card';
-  import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-  } from '$lib/components/ui/table';
   import { Button } from '$lib/components/ui/button';
-  import ListFrame from '$lib/components/app/ListFrame.svelte';
+  import UsageTable from '$lib/components/admin/UsageTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
@@ -429,24 +421,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No storage data for this period.</p>
         </div>
       {:else}
-        <div class="px-3 pb-3"><ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead class="text-right">Storage</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each [...storage.series].sort((a, b) => b.bucket.localeCompare(a.bucket)) as row (row.bucket)}
-                <TableRow>
-                  <TableCell class="text-sm">{formatDate(row.bucket)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.quantity)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame></div>
+        <UsageTable
+          label="Storage trend (estimated)"
+          headers={[{ label: 'Date' }, { label: 'Storage', align: 'right' }]}
+          rows={[...storage.series].sort((a, b) => b.bucket.localeCompare(a.bucket)).map((row) => ({ key: row.bucket, cells: [formatDate(row.bucket), formatBytes(row.quantity)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -466,24 +445,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No data for this period.</p>
         </div>
       {:else}
-        <div class="px-3 pb-3"><ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead class="text-right">Quantity</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each breakdown.byType as row (row.type)}
-                <TableRow>
-                  <TableCell class="font-mono text-sm">{row.type}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatTypeQty(row.type, row.quantity)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame></div>
+        <UsageTable
+          label="By event type"
+          headers={[{ label: 'Type' }, { label: 'Quantity', align: 'right' }]}
+          rows={breakdown.byType.map((row) => ({ key: row.type, cells: [row.type, formatTypeQty(row.type, row.quantity)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -505,26 +471,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No usage data for this period.</p>
         </div>
       {:else}
-        <div class="px-3 pb-3"><ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Date</TableHead>
-                <TableHead class="text-right">Events</TableHead>
-                <TableHead class="text-right">Bytes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each dailyRows as row (row.date)}
-                <TableRow>
-                  <TableCell class="text-sm">{formatDate(row.date)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatCount(row.events)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.bytes)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame></div>
+        <UsageTable
+          label="Daily breakdown"
+          headers={[{ label: 'Date' }, { label: 'Events', align: 'right' }, { label: 'Bytes', align: 'right' }]}
+          rows={dailyRows.map((row) => ({ key: row.date, cells: [formatDate(row.date), formatCount(row.events), formatBytes(row.bytes)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -546,26 +497,11 @@
           <p class="mt-3 text-sm text-muted-foreground">No project data for this period.</p>
         </div>
       {:else}
-        <div class="px-3 pb-3"><ListFrame>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Project</TableHead>
-                <TableHead class="text-right">Events</TableHead>
-                <TableHead class="text-right">Bytes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each breakdown.byProject as row (row.projectId)}
-                <TableRow>
-                  <TableCell class="text-sm">{row.projectName}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatCount(row.events)}</TableCell>
-                  <TableCell class="text-right font-mono text-sm">{formatBytes(row.bytes)}</TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </ListFrame></div>
+        <UsageTable
+          label="Breakdown by project"
+          headers={[{ label: 'Project' }, { label: 'Events', align: 'right' }, { label: 'Bytes', align: 'right' }]}
+          rows={breakdown.byProject.map((row) => ({ key: row.projectId, cells: [row.projectName, formatCount(row.events), formatBytes(row.bytes)] }))}
+        />
       {/if}
     </CardContent>
   </Card>
@@ -585,24 +521,11 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="px-3 pb-3"><ListFrame>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Service</TableHead>
-                  <TableHead class="text-right">Events</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each breakdown.byService as row (row.value)}
-                  <TableRow>
-                    <TableCell class="text-sm">{row.value}</TableCell>
-                    <TableCell class="text-right font-mono text-sm">{formatCount(row.count)}</TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </ListFrame></div>
+          <UsageTable
+            label="By service"
+            headers={[{ label: 'Service' }, { label: 'Events', align: 'right' }]}
+            rows={breakdown.byService.map((row) => ({ key: row.value, cells: [row.value, formatCount(row.count)] }))}
+          />
         {/if}
       </CardContent>
     </Card>
@@ -620,24 +543,11 @@
             <p class="text-sm text-muted-foreground">No data for this period.</p>
           </div>
         {:else}
-          <div class="px-3 pb-3"><ListFrame>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Level</TableHead>
-                  <TableHead class="text-right">Events</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each breakdown.byLevel as row (row.value)}
-                  <TableRow>
-                    <TableCell class="text-sm capitalize">{row.value}</TableCell>
-                    <TableCell class="text-right font-mono text-sm">{formatCount(row.count)}</TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </ListFrame></div>
+          <UsageTable
+            label="By level"
+            headers={[{ label: 'Level' }, { label: 'Events', align: 'right' }]}
+            rows={breakdown.byLevel.map((row) => ({ key: row.value, cells: [row.value.charAt(0).toUpperCase() + row.value.slice(1), formatCount(row.count)] }))}
+          />
         {/if}
       </CardContent>
     </Card>
