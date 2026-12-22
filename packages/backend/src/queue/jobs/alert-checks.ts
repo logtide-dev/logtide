@@ -108,11 +108,14 @@ async function outsideView(organizationId: string, rules: CheckedRule[]): Promis
 }
 
 /** The one on-call incident of an organization; `rules` as they may leave (outsideView). */
-function onCallMessage(organizationId: string, kind: AlertChecksNotificationData['kind'], rules: CheckedRule[]): OnCallNotify {
+function onCallMessage(
+  organizationId: string,
+  kind: AlertChecksNotificationData['kind'],
+  rules: CheckedRule[]
+): Omit<OnCallNotify, 'about'> {
   const copy = checksCopy(kind, rules);
   return {
     organizationId,
-    about: ABOUT_NO_INCIDENT,
     action: kind === 'checks_failing' ? 'trigger' : 'resolve',
     dedupKey: incidentKey(organizationId),
     eventType: 'channel.notification',
@@ -130,7 +133,10 @@ async function closeIncident(
   rules: CheckedRule[]
 ): Promise<void> {
   const all = await notificationChannelsService.getChannels(organizationId, { enabledOnly: true });
-  await notifyOnCallTargets(toDeliveryTargets(all).onCall, onCallMessage(organizationId, kind, rules));
+  await notifyOnCallTargets(toDeliveryTargets(all).onCall, {
+    about: ABOUT_NO_INCIDENT,
+    ...onCallMessage(organizationId, kind, rules),
+  });
 }
 
 /** Tells nobody. Rules that still fail are told anew, and an incident nothing justifies any more is closed. */
@@ -194,7 +200,7 @@ export async function processAlertChecks(data: AlertChecksNotificationData, send
   const dedupKey = incidentKey(organizationId);
   if (data.kind === 'checks_failing') {
     for (const { target, rules } of onCall.values()) {
-      await notifyOnCallTargets([target], onCallMessage(organizationId, data.kind, rules));
+      await notifyOnCallTargets([target], { about: ABOUT_NO_INCIDENT, ...onCallMessage(organizationId, data.kind, rules) });
     }
   } else if (data.still_failing === 0) {
     await closeIncident(organizationId, data.kind, outside);

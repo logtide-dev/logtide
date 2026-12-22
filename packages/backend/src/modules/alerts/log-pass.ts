@@ -163,7 +163,12 @@ export async function runLogAlertPass(options: PassOptions): Promise<AlertEvalua
     const now = (options.now ?? new Date()).getTime();
     if (answeredAt === 0 || answeredAt > now + OUTAGE_SLACK_MS) {
       // Just started, or the clock was moved back: the rules know when the storage answered last.
-      answeredAt = Math.max(0, ...rules.map((rule) => timeOf(rule.last_evaluated_at)).filter((at) => at <= now));
+      answeredAt = rules.reduce((last, { last_evaluated_at: at }) => (timeOf(at) <= now ? Math.max(last, timeOf(at)) : last), 0);
+      // An outage can be going on since before this process: these timed out since the last answer.
+      timedOut.clear();
+      for (const rule of rules) {
+        if (rule.consecutive_timeouts > 0 && timeOf(rule.last_error_at) > answeredAt) timedOut.add(rule.id);
+      }
     }
 
     const byOrganization = new Map<string, Rule[]>();

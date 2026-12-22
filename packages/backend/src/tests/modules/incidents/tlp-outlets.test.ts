@@ -53,7 +53,8 @@ import { groupDetections } from '../../../modules/siem/grouping/group.js';
 import { flushNotices } from '../../../modules/siem/grouping/notify.js';
 import { recordDetections } from '../../../modules/siem/grouping/record.js';
 import type { LogEntry } from '../../../modules/sigma/detection-engine.js';
-import { processAlertNotification } from '../../../queue/jobs/alert-notification.js';
+import { processAlertNotification, sendAlertMail } from '../../../queue/jobs/alert-notification.js';
+import { processAlertChecks } from '../../../queue/jobs/alert-checks.js';
 import { processDomainExpiryNotification } from '../../../queue/jobs/domain-expiry-notification.js';
 import { incidentNotificationQueue, processIncidentNotification } from '../../../queue/jobs/incident-notification.js';
 import { processMonitorNotification } from '../../../queue/jobs/monitor-notification.js';
@@ -875,11 +876,13 @@ describe('first notice of an incident that goes on from a labelled one', () => {
     net.requests.length = 0;
     net.mails.length = 0;
     const alert = await createTestAlertRule({ organizationId: orgId, projectId: ctx.project.id, name: `Errors of ${host}` });
-    await processAlertNotification(
-      job({
-        kind: 'checks_failing', rule_id: alert.id, rule_name: alert.name, organization_id: orgId, at: new Date().toISOString(), still_failing: 1,
+    const at = new Date().toISOString();
+    await processAlertChecks(
+      {
+        kind: 'checks_failing', rule_id: alert.id, rule_name: alert.name, organization_id: orgId, at, offered_at: at, still_failing: 1,
         rules: [{ id: alert.id, name: alert.name, project_id: null, alert_type: 'threshold', firing: false, since: null, error: `no field ${host}` }],
-      })
+      },
+      sendAlertMail
     );
     await deliver();
     expect(net.requests.length).toBeGreaterThan(0);
