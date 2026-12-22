@@ -38,6 +38,8 @@ export interface AlertNotificationData {
   rule_level?: string;
   /** Sigma jobs only: service of the first matching log. */
   service?: string;
+  /** Sigma jobs only: author of the rule, when it has one. */
+  rule_author?: string;
   /** ISO start of the firing episode (the rule's last_triggered_at). */
   firing_since?: string;
   incident_id?: string | null;

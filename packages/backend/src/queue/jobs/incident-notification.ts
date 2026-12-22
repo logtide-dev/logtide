@@ -15,6 +15,7 @@ import { createQueue } from '../connection.js';
 import { generateIncidentEmail, getFrontendUrl } from '../../lib/email-templates.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { Severity } from '../../database/types.js';
+import { incidentRuleAuthors } from '../../modules/sigma/rule-authors.js';
 
 export interface IncidentNotificationJob {
   /** Absent on a new incident. A summary stands for many incidents and has no incidentId. */
@@ -90,7 +91,12 @@ function hostOf(url: string): string {
 /**
  * Send webhook notification for incident
  */
-async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], job: IncidentNotificationJob, orgName: string): Promise<void> {
+async function sendIncidentWebhook(
+  target: DeliveryTargets['webhooks'][number],
+  job: IncidentNotificationJob,
+  orgName: string,
+  authors: string[]
+): Promise<void> {
   const type = WEBHOOK_TYPE[job.kind ?? 'new'];
 
   // Wrap in the unified envelope (WS3). organization{id,name} object stays in
@@ -110,6 +116,7 @@ async function sendIncidentWebhook(target: DeliveryTargets['webhooks'][number], 
       },
       ...(job.incidentId ? { incident_id: job.incidentId, affected_services: job.affectedServices } : {}),
       ...(job.incidents ? { incidents: job.incidents } : {}),
+      ...(authors.length > 0 ? { rule_authors: authors } : {}),
       link: `${getFrontendUrl()}${linkPath(job)}`,
     },
   });
@@ -148,6 +155,16 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     console.error(`[IncidentNotification] Organization ${data.organizationId} not found`);
     return;
   }
+
+  // The license of the rules asks to keep their authors. Never holds a notice back.
+  const authors = await incidentRuleAuthors(
+    data.organizationId,
+    data.incidentId ? [data.incidentId] : (data.incidents ?? []).map((i) => i.id)
+  ).catch((err) => {
+    console.error('[IncidentNotification] Could not read the rule authors:', err);
+    return [] as string[];
+  });
+  const by = authors.length > 0 ? `Rule by ${authors.join(', ')}` : '';
 
   // STEP 1: Resolve destinations with the shared rule: channels attached to the
   // incident, else organization defaults, else the owners and admins email
@@ -219,6 +236,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
       organizationName: org.name,
       kind: data.kind,
       incidents: data.incidents,
+      ruleAuthors: authors,
     });
 
     const emailPromises = emailRecipients.map((email) =>
@@ -240,7 +258,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   // STEP 4: Webhook destinations (Slack, Teams and Discord URLs are formatted by the dispatcher)
   if (targets.webhooks.length > 0) {
     const webhookPromises = targets.webhooks.map((target) =>
-      sendIncidentWebhook(target, data, org.name)
+      sendIncidentWebhook(target, data, org.name, authors)
         .then(() => console.log(`[IncidentNotification] Webhook sent to ${hostOf(target.url)}`))
         .catch((err) => console.error(`[IncidentNotification] Webhook failed for ${hostOf(target.url)}:`, err))
     );
@@ -256,7 +274,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
     eventKey: data.incidentId,
     message: {
       title: data.title,
-      body: data.description || `Security incident: ${data.title}`,
+      body: [data.description || `Security incident: ${data.title}`, by].filter(Boolean).join('\n'),
       severity: data.severity,
       link: `${getFrontendUrl()}/dashboard/incidents/${data.incidentId}`,
       action: 'trigger',
@@ -279,6 +297,7 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
         description: data.description,
         affected_services: data.affectedServices,
         organization: org.name,
+        ...(by && { rule_authors: authors.join(', ') }),
       },
     });
   }

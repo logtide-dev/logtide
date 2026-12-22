@@ -149,7 +149,7 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
 
   ${detections.length > 0 ? `
   <div class="section">
-    <h2 class="section-title">Detection Events (${detections.length})</h2>
+    <h2 class="section-title">Detection Events (${Math.max(incident.detectionCount ?? 0, detections.length)})</h2>
     <table>
       <thead><tr><th>Time</th><th>Severity</th><th>Rule</th><th>Service</th><th>Message</th></tr></thead>
       <tbody>
@@ -157,14 +157,14 @@ export async function exportIncidentToPdf(data: PdfExportData): Promise<void> {
         <tr>
           <td>${formatShortDate(d.time as string)}</td>
           <td><span class="badge badge-${d.severity}" style="font-size: 9px;">${getSeverityLabel(d.severity)}</span></td>
-          <td>${escapeHtml(d.ruleTitle)}</td>
+          <td>${escapeHtml(d.ruleTitle)}${d.ruleAuthor ? `<div style="color: #6b7280; font-size: 9px; overflow-wrap: anywhere;">Rule by ${escapeHtml(d.ruleAuthor)}</div>` : ''}</td>
           <td>${escapeHtml(d.service)}</td>
           <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(d.logMessage.substring(0, 100))}</td>
         </tr>
         `).join('')}
       </tbody>
     </table>
-    ${detections.length > 50 ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing 50 of ${detections.length} detection events</p>` : ''}
+    ${Math.max(incident.detectionCount ?? 0, detections.length) > Math.min(detections.length, 50) ? `<p style="margin-top: 8px; color: #6b7280; font-size: 10px;">Showing the newest ${Math.min(detections.length, 50)} of ${Math.max(incident.detectionCount ?? 0, detections.length)} detection events</p>` : ''}
   </div>
   ` : ''}
 

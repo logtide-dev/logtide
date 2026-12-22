@@ -9,6 +9,7 @@ import type {
   Severity,
 } from '@logtide/shared';
 import { db } from '../../database/connection.js';
+import { ruleAuthors, withRuleAuthors } from '../sigma/rule-authors.js';
 import { mapDetectionEvent } from './detection-mapper.js';
 
 export interface DetectionFilters {
@@ -25,6 +26,19 @@ export interface DetectionFilters {
   withoutIncident?: boolean;
   from?: Date;
   to?: Date;
+  /** Only the detections of the grouped row this detection belongs to. */
+  like?: LikeRow;
+}
+
+/** The columns a row of the grouped list is made of, besides the period. */
+export interface LikeRow {
+  sigma_rule_id: string;
+  project_id: string | null;
+  service: string;
+  severity: Severity;
+  primary_entity_type: DetectionEntityType | null;
+  primary_entity_value: string | null;
+  incident_id: string | null;
 }
 
 const TOP = 50;
@@ -49,7 +63,29 @@ function filtered(filters: DetectionFilters) {
   if (filters.withoutIncident) query = query.where('incident_id', 'is', null);
   if (filters.from) query = query.where('time', '>=', filters.from);
   if (filters.to) query = query.where('time', '<=', filters.to);
+  const like = filters.like;
+  if (like) {
+    query = query
+      .where('sigma_rule_id', '=', like.sigma_rule_id)
+      .where('service', '=', like.service)
+      .where('severity', '=', like.severity)
+      .where('project_id', like.project_id === null ? 'is' : '=', like.project_id)
+      .where('incident_id', like.incident_id === null ? 'is' : '=', like.incident_id)
+      .where('primary_entity_type', like.primary_entity_type === null ? 'is' : '=', like.primary_entity_type)
+      .where('primary_entity_value', like.primary_entity_value === null ? 'is' : '=', like.primary_entity_value);
+  }
   return query;
+}
+
+/** The row of the grouped list a detection belongs to, within the organization and the period. */
+export async function rowOf(filters: DetectionFilters, detectionId: string): Promise<LikeRow | null> {
+  const row = await filtered({ organizationId: filters.organizationId, from: filters.from, to: filters.to })
+    .select([
+      'sigma_rule_id', 'project_id', 'service', 'severity', 'primary_entity_type', 'primary_entity_value', 'incident_id',
+    ])
+    .where('id', '=', detectionId)
+    .executeTakeFirst();
+  return row ?? null;
 }
 
 export async function listDetections(
@@ -66,7 +102,7 @@ export async function listDetections(
       .execute(),
     filtered(filters).select(sql<number>`count(*)::int`.as('n')).executeTakeFirstOrThrow(),
   ]);
-  return { detections: rows.map(mapDetectionEvent), total: count.n };
+  return { detections: await withRuleAuthors(filters.organizationId, rows.map(mapDetectionEvent)), total: count.n };
 }
 
 /** Same rule, service, severity, project, entity and incident in one row with its count, newest first. */
@@ -174,6 +210,7 @@ export async function summarizeIncident(
           await db.selectFrom('sigma_rules').select('id').where('organization_id', '=', organizationId).where('id', 'in', ids).execute()
         ).map((r) => r.id)
   );
+  const authors = await ruleAuthors(organizationId, ids);
   return {
     total: total.n,
     rules: rules.map((r) => ({
@@ -183,6 +220,7 @@ export async function summarizeIncident(
       count: r.count,
       lastTime: new Date(r.last).toISOString(),
       deleted: !existing.has(r.sigma_rule_id),
+      ...(authors.has(r.sigma_rule_id) && { author: authors.get(r.sigma_rule_id) }),
     })),
     services: services.map((s) => ({ name: s.service, count: s.count })),
     entities: entities.map((e) => ({ type: e.type, value: e.value, count: e.count })),

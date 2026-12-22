@@ -230,6 +230,29 @@ describe('analyst API', () => {
     expect((await member('GET', `/api/v1/siem/detections?organizationId=${s.orgId}&severity=loud`)).status).toBe(400);
   });
 
+  it('lists the detections of one row of the grouped list, and pages that stay put', async () => {
+    const s = await setup();
+    const { member, stranger, strangerOrg } = await people(s);
+    const rule = await s.rule('low', 'A');
+    await group(s, [...times(3, () => ({ rule, ip: IP })), ...times(2, () => ({ rule, ip: '81.2.69.161' }))]);
+    const groups = await member('GET', `/api/v1/siem/detections/groups?organizationId=${s.orgId}`);
+    const row = groups.body.groups.find((g: any) => g.entity.value === IP);
+    const query = `like=${row.latestDetectionId}&from=${row.from}&to=${new Date(Date.parse(row.to) + 1).toISOString()}`;
+    const mine = await member('GET', `/api/v1/siem/detections?organizationId=${s.orgId}&${query}`);
+    expect(mine.body.total).toBe(3);
+    expect(mine.body.detections.map((d: any) => d.primaryEntity.value)).toEqual([IP, IP, IP]);
+    const unknown = await member('GET', `/api/v1/siem/detections?organizationId=${s.orgId}&like=${crypto.randomUUID()}`);
+    expect(unknown.body).toEqual({ detections: [], total: 0 });
+    const theirs = await stranger('GET', `/api/v1/siem/detections?organizationId=${strangerOrg.orgId}&${query}`);
+    expect(theirs.body).toEqual({ detections: [], total: 0 });
+
+    const created = await member('POST', '/api/v1/incidents', { organizationId: s.orgId, detectionGroups: [row] });
+    const url = `/api/v1/incidents/${created.body.id}/detections?organizationId=${s.orgId}`;
+    expect((await member('GET', url)).body.total).toBe(3);
+    const before = new Date(Date.parse(row.from) - 1000).toISOString();
+    expect((await member('GET', `${url}&to=${before}`)).body.total).toBe(0);
+  });
+
   describe('false positive', () => {
     async function noisy() {
       const s = await setup();

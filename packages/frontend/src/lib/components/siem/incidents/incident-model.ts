@@ -315,6 +315,15 @@ function statusText(value: string | null | undefined): string {
   return humanize(value);
 }
 
+function historyCount(metadata: Record<string, unknown> | null | undefined): string {
+  const n = typeof metadata?.count === 'number' ? metadata.count : 0;
+  return `${n.toLocaleString('en-US')} ${n === 1 ? 'detection' : 'detections'}`;
+}
+
+function historyTitle(metadata: Record<string, unknown> | null | undefined): string {
+  return typeof metadata?.title === 'string' ? metadata.title : 'another incident';
+}
+
 /** One sentence for a history row. Accepts both the old and the new action spellings. */
 export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' | 'fieldName' | 'oldValue' | 'newValue' | 'metadata'>): string {
   switch (entry.action) {
@@ -333,6 +342,18 @@ export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' 
     case 'severity_change':
     case 'severity_changed':
       return `Severity changed from ${humanize(entry.oldValue)} to ${humanize(entry.newValue)}`;
+    case 'title_change':
+      return 'Title changed';
+    case 'description_change':
+      return 'Description changed';
+    case 'detections_added':
+      return `${historyCount(entry.metadata)} added`;
+    case 'detections_moved':
+      return `${historyCount(entry.metadata)} moved to another incident`;
+    case 'merged':
+      return `Merged "${historyTitle(entry.metadata)}" into this incident (${historyCount(entry.metadata)})`;
+    case 'merged_into':
+      return `Merged into "${historyTitle(entry.metadata)}"`;
     case 'field_changed': {
       const name = humanize(entry.fieldName);
       return `${name.charAt(0).toUpperCase()}${name.slice(1)} updated`;

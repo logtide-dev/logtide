@@ -74,6 +74,8 @@ export const alertTriggeredDataSchema = z
       })
       .nullable(),
     link: z.string(),
+    /** Sigma detections only: author of the rule, when it has one. */
+    rule_author: z.string().optional(),
     // 1.6 alert lifecycle fields. Optional so pre-1.6 payloads, Sigma
     // detections and replays of old deliveries stay valid.
     alert_rule_id: z.string().guid().optional(),
@@ -175,6 +177,8 @@ export const incidentCreatedDataSchema = z
     organization: organizationRefSchema,
     incident_id: z.string(),
     affected_services: z.array(z.string()).optional(),
+    /** Security incidents: authors of the rules that matched, when they have one. */
+    rule_authors: z.array(z.string()).optional(),
     link: z.string(),
   })
   .passthrough();
