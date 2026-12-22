@@ -356,11 +356,13 @@ export function dueMessages<T extends Pick<Rule, 'metadata' | 'last_error' | 'la
 
 function message(
   kind: AlertChecksNotificationData['kind'],
-  rules: ToldRule[],
+  about: ToldRule[],
   now: Date,
   at: string,
   stillFailing: number
 ): AlertChecksNotificationData {
+  // For people: the names in order.
+  const rules = [...about].sort((a, b) => a.name.localeCompare(b.name, 'en') || (a.id < b.id ? -1 : 1));
   return {
     kind,
     rule_id: rules[0].id,
