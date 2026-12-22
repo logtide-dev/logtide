@@ -152,6 +152,21 @@ describe('AlertRulesTable', () => {
     expect(screen.getByRole('button', { name: 'Snooze alert' })).toBeTruthy();
   });
 
+  it('the row opens the rule for who can change it, and the switch does not', async () => {
+    const h = mount([rule()]);
+    await fireEvent.click(screen.getByText('High errors'));
+    expect(h.onEdit).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole('switch'));
+    expect(h.onToggle).toHaveBeenCalledTimes(1);
+    expect(h.onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('the row opens nothing for a member', async () => {
+    const h = mount([rule()], { canManage: false });
+    await fireEvent.click(screen.getByText('High errors'));
+    expect(h.onEdit).not.toHaveBeenCalled();
+  });
+
   it('busy rows disable their controls', () => {
     mount([rule()], { busyIds: ['r1'] });
     expect((screen.getByRole('button', { name: 'Edit alert High errors' }) as HTMLButtonElement).disabled).toBe(true);

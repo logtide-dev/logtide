@@ -88,6 +88,16 @@ describe('rows that open a page', () => {
     expect(goto).toHaveBeenCalledWith('/items/a');
   });
 
+  it('stay closed one by one when they have no page', async () => {
+    render(Harness, { rows: [{ id: 'gone', name: 'Deleted' }, rows[0]] });
+    const [, gone, open] = screen.getAllByRole('row');
+    expect(gone.querySelector('[data-row-link]')).toBeNull();
+    expect(gone).not.toHaveAttribute('data-list-open');
+    expect(open).toHaveAttribute('data-list-open');
+    gone.click();
+    expect(goto).not.toHaveBeenCalled();
+  });
+
   it('have no link and no chevron when nothing opens', () => {
     render(Harness, { rows, links: false });
     expect(rowLinks()).toHaveLength(0);

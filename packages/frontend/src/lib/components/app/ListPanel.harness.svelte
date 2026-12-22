@@ -35,7 +35,7 @@
     {loading}
     selectable
     rowKey={(r: Row) => r.id}
-    rowHref={links ? (r: Row) => `/items/${r.id}` : undefined}
+    rowHref={links ? (r: Row) => (r.id === 'gone' ? undefined : `/items/${r.id}`) : undefined}
     {onRowOpen}
     mobileRow={withMobileRow ? cell((r) => `<a href="/items/${r.id}">${r.name}</a>`) : undefined}
   />
