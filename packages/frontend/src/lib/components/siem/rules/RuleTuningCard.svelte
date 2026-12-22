@@ -60,6 +60,8 @@
 
   /** Rules a sync writes over: their values are changed on top of the source. */
   const synced = $derived(rule.source === 'sigmahq' || rule.source === 'pack');
+  // A refresh replaces the rule object: the list of exceptions must not start over for that.
+  const ruleId = $derived(rule.id);
   const override = $derived(rule.override ?? null);
   const sourceLevel = $derived((rule.original?.level ?? rule.level) as SigmaLevel);
   const projectIds = $derived(override?.projectIds ?? (rule.projectId ? [rule.projectId] : null));
@@ -219,7 +221,7 @@
     {/if}
 
     <div class="px-3 py-3">
-      <RuleExceptionsPanel {organizationId} ruleId={rule.id} ruleTitle={rule.title} {canManage} version={exceptionsVersion} />
+      <RuleExceptionsPanel {organizationId} {ruleId} ruleTitle={rule.title} {canManage} version={exceptionsVersion} />
     </div>
   </div>
 </ListPanel>
