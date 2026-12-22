@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **LogTide's own frontend monitoring sends origin and path only**: logs, spans, breadcrumbs, error reports and the referrer carry no query string or fragment, and invitation tokens in paths are masked.
+- **Live streams hold a bounded amount for each client**: WebSocket and SSE streams keep at most a few MB for a reader that is behind, count what they leave out and say so, and close a connection that takes nothing for a minute. The interface reconnects by itself.
 
 
 ## [1.9.3] - 2026-12-21

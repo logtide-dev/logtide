@@ -907,6 +907,8 @@
   let liveTail = $state(false);
   /** Why the server ended the last tail; null once it is turned on again. */
   let liveStoppedReason = $state<string | null>(null);
+  /** The server could not keep this connection supplied: traces may be missing from the tail. */
+  let liveBehind = $state(false);
   $effect(() => {
     if (liveTail) liveStoppedReason = null;
   });
@@ -1008,6 +1010,7 @@
 
   async function startLiveTail(pid: string | string[], query: typeof liveFilters, retrySeq?: number) {
     const seq = retrySeq ?? ++liveSeq;
+    if (retrySeq === undefined) liveBehind = false;
     try {
       const es = await tracesAPI.createTracesEventSource({ projectId: pid, ...query });
       if (seq !== liveSeq) {
@@ -1022,6 +1025,10 @@
             liveStoppedReason = String(data.reason);
             liveTail = false;
             es.close();
+            return;
+          }
+          if (data.type === 'skipped') {
+            liveBehind = true;
             return;
           }
           if (data.type !== 'trace') return;
@@ -1791,6 +1798,9 @@
     </div>
     {@render viewsMenu()}
     {@render moreMenu()}
+    {#if liveTail && liveBehind}
+      <p role="status" class="w-full text-xs text-warning-text md:text-right">This connection is too slow for the live tail: some traces may be missing. Refresh to see them all.</p>
+    {/if}
     {#if liveStoppedReason}
       <p role="alert" class="w-full text-xs text-destructive-text md:text-right">{liveStoppedReason}</p>
     {/if}

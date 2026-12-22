@@ -106,6 +106,11 @@ function makeReply() {
         write: vi.fn((chunk: string) => {
             reply.writes.push(chunk);
         }),
+        // The client of these tests takes everything at once.
+        writableLength: 0,
+        once: vi.fn(),
+        end: vi.fn(),
+        destroy: vi.fn(),
     };
     return reply;
 }

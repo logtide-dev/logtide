@@ -8,6 +8,7 @@ import { parseListScope, resolveScopeProjects, TRACE_FILTER_QUERY_PROPERTIES } f
 import { createLiveTailPoll } from './live-tail.js';
 import { resolveTraceLookupProjects } from './trace-scope.js';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { createSseStream } from '../streaming/bounded-stream.js';
 
 /** Span cap of GET /api/v1/traces/:traceId/spans (also the default limit). */
 const TRACE_SPANS_MAX_LIMIT = 10000;
@@ -234,7 +235,8 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       reply.raw.setHeader('Cache-Control', 'no-cache');
       reply.raw.setHeader('Connection', 'keep-alive');
 
-      reply.raw.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
+      const stream = createSseStream(reply.raw);
+      stream.send(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
 
       const poll = createLiveTailPoll({
         list: async (from, to) =>
@@ -258,15 +260,18 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
             // Only the rows are used: the count would run every second for nothing.
             skipTotal: true,
           })).traces,
-        send: (t) => reply.raw.write(`data: ${JSON.stringify({ type: 'trace', data: t })}\n\n`),
-        beat: () => reply.raw.write(`: heartbeat\n\n`),
+        send: (t) => stream.send(`data: ${JSON.stringify({ type: 'trace', data: t })}\n\n`, 1),
+        beat: () => stream.send(`: heartbeat\n\n`),
         stop: (reason) => {
           clearInterval(intervalId);
-          if (reason) reply.raw.write(`data: ${JSON.stringify({ type: 'stopped', reason })}\n\n`);
+          if (reason) stream.send(`data: ${JSON.stringify({ type: 'stopped', reason })}\n\n`);
           reply.raw.end();
         },
       });
-      const intervalId = setInterval(() => void poll(), 1000);
+      // A client that is behind is not read for: the next poll covers the gap.
+      const intervalId = setInterval(() => {
+        if (!stream.full()) void poll();
+      }, 1000);
 
       request.raw.on('close', () => {
         clearInterval(intervalId);

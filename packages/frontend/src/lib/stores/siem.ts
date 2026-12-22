@@ -309,6 +309,11 @@ function createSiemStore() {
 			const timestamp = Date.now();
 
 			switch (event.type) {
+				case 'skipped':
+					// Events were left out for a slow connection: the pages read again.
+					update((state) => ({ ...state, lastSseEvent: { type: 'skipped', timestamp } }));
+					break;
+
 				case 'incident_created': {
 					const incoming = event.data as IncidentListItem;
 					update((state) => {

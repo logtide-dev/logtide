@@ -235,6 +235,23 @@ describe('createLiveTail', () => {
     expect(t.last().logs.map((l) => l.time)).toEqual([T2, T1]);
   });
 
+  it('reconnects by itself after being let go for falling behind, and says rows may be missing', async () => {
+    const t = setup();
+    await goLive(t);
+    t.socket().drop(1013, 'Live tail fell behind');
+    expect(t.last().warning).toMatch(/fell behind/);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.connect).toHaveBeenCalledTimes(2);
+    t.socket().emit({ type: 'connected', subscriberId: 'sub-2' });
+    expect(t.last()).toMatchObject({ state: 'live', warning: expect.stringMatching(/fell behind/) });
+
+    // An ordinary drop later carries nothing over.
+    t.socket().drop(1006);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(t.last().warning).toBeNull();
+  });
+
   it('does not retry after a 1008 close', async () => {
     const t = setup();
     await goLive(t);

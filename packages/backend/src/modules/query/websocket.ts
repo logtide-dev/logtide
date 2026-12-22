@@ -9,6 +9,7 @@ import {
   type LogNotificationEvent,
   type LogSubscriber,
 } from '../streaming/index.js';
+import { createBoundedStream, logsMessages } from '../streaming/bounded-stream.js';
 import { randomUUID } from 'crypto';
 import { verifyProjectAccess } from '../auth/verify-project-access.js';
 import { buildLogFilter, LogQueryError, type SearchMode } from './build-log-filter.js';
@@ -105,14 +106,31 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     // Track socket state for safe sending
     let isSocketOpen = true;
 
-    // Helper function to safely send data to WebSocket
-    const safeSend = (data: string): boolean => {
+    // What waits for a client that reads slowly, or not at all, is bounded.
+    const stream = createBoundedStream(
+      {
+        buffered: () => socket.bufferedAmount,
+        write: (data) => {
+          if (socket.readyState === 1) socket.send(data);
+        },
+        drop: () => socket.close(1013, 'Live tail fell behind'),
+      },
+      (skipped) =>
+        JSON.stringify({
+          type: 'warning',
+          error: `This connection is too slow for the live tail: ${skipped} logs were not sent. Search to see them all.`,
+          skipped,
+        }),
+    );
+
+    // Helper function to safely send data to WebSocket. `lines` is the number
+    // of logs in it, counted when the client is too far behind to take them.
+    const safeSend = (data: string, lines = 0): boolean => {
       if (!isSocketOpen || socket.readyState !== 1) { // 1 = OPEN
         return false;
       }
       try {
-        socket.send(data);
-        return true;
+        return stream.send(data, lines);
       } catch (error) {
         console.error(`[WebSocket:${subscriberId}] Send error:`, error);
         return false;
@@ -236,7 +254,13 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
           const apiLogs = filteredLogs.map(mapApiLog);
 
           // Send to WebSocket client (safe send checks socket state)
-          safeSend(JSON.stringify({ type: 'logs', logs: apiLogs }));
+          // A large batch goes in several messages, oldest first: the page puts each on top.
+          let messages = logsMessages(apiLogs);
+          if (messages.length > 1) {
+            apiLogs.sort((x, y) => new Date(x.time).getTime() - new Date(y.time).getTime());
+            messages = logsMessages(apiLogs);
+          }
+          for (const message of messages) safeSend(message.data, message.lines);
         } catch (error) {
           console.error(`[WebSocket:${subscriberId}] Error handling notification:`, error);
           warn('Some rows may be missing: new logs could not be read for a moment. Search to see them all.');
@@ -251,6 +275,7 @@ const websocketRoutes: FastifyPluginAsync = async (fastify) => {
     const cleanup = () => {
       if (!isSocketOpen) return; // Already cleaned up
       isSocketOpen = false;
+      stream.close();
       unsubscribe();
     };
 

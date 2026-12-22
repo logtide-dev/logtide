@@ -16,6 +16,7 @@ import {
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
 import { auditLogService } from '../audit-log/service.js';
 import { resolveTraceLookupProjects } from '../traces/trace-scope.js';
+import { createSseStream } from '../streaming/bounded-stream.js';
 
 
 async function verifyProjectAccess(projectId: string, userId: string): Promise<boolean> {
@@ -715,14 +716,16 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
       let sentIds = new Set<string>();
 
       // Send initial connection message
-      reply.raw.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
+      const stream = createSseStream(reply.raw);
+      stream.send(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date() })}\n\n`);
 
       // Poll for new logs every second
       let polling = false;
       const intervalId = setInterval(async () => {
         // Re-entrancy guard: skip this tick if the previous poll is still running
         // (a slow query must not overlap and corrupt lastTimestamp/sentIds).
-        if (polling) return;
+        // A client that is behind is not read for: the next poll covers the gap.
+        if (polling || stream.full()) return;
         polling = true;
         try {
           const newLogs = await queryService.queryLogs({
@@ -764,13 +767,13 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
 
               // Send each new log as separate event
               for (const log of unseenLogs) {
-                reply.raw.write(`data: ${JSON.stringify({ type: 'log', data: log })}\n\n`);
+                stream.send(`data: ${JSON.stringify({ type: 'log', data: log })}\n\n`, 1);
               }
             }
           }
 
           // Send heartbeat to keep connection alive
-          reply.raw.write(`: heartbeat\n\n`);
+          stream.send(`: heartbeat\n\n`);
         } catch (error) {
           console.error('Error in SSE stream:', error);
           clearInterval(intervalId);

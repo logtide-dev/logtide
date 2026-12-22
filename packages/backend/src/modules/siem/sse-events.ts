@@ -15,6 +15,7 @@ import { db } from '../../database/index.js';
 import { settingsService } from '../settings/service.js';
 import { bootstrapService } from '../bootstrap/service.js';
 import { streamTicketService } from '../streaming/stream-ticket-service.js';
+import { createSseStream } from '../streaming/bounded-stream.js';
 
 const siemService = new SiemService(db);
 const organizationsService = new OrganizationsService();
@@ -238,16 +239,19 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
         // Watched incident (incidentId): emit when its updatedAt moves.
         let lastIncidentUpdate = new Date();
 
+        const stream = createSseStream(reply.raw);
         const send = (event: IncidentStreamEvent) => {
-          reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+          stream.send(`data: ${JSON.stringify(event)}\n\n`, 1);
         };
 
         // Send initial connection message
         const connectedMsg = JSON.stringify({ type: 'connected', timestamp: new Date() });
-        reply.raw.write(`data: ${connectedMsg}\n\n`);
+        stream.send(`data: ${connectedMsg}\n\n`);
 
         // Poll for new events every 2 seconds
         const intervalId = setInterval(async () => {
+          // A client that is behind is not read for: the cursors wait for it.
+          if (stream.full()) return;
           try {
             if (streamDetections) {
               const newDetections = await siemService.getDetectionEvents({
@@ -302,7 +306,7 @@ export async function registerSiemSseRoutes(fastify: FastifyInstance) {
             }
 
             // Send heartbeat to keep connection alive
-            reply.raw.write(`: heartbeat\n\n`);
+            stream.send(`: heartbeat\n\n`);
           } catch (error) {
             console.error('Error in SIEM SSE stream:', error);
             // Don't close connection on query errors, just log

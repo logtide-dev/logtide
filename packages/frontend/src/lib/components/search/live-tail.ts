@@ -15,6 +15,9 @@ export const LIVE_TAIL_LIMITS = [50, 100, 200, 500, 1000] as const;
 
 /** Close code the server uses for auth, access and query errors: never retried. */
 const POLICY_VIOLATION = 1008;
+/** Close code of a connection the server let go because it was not keeping up. */
+const FELL_BEHIND = 1013;
+const FELL_BEHIND_WARNING = 'The live tail fell behind and reconnected: some logs may be missing. Search to see them all.';
 
 export interface LiveTailSnapshot {
   state: LiveTailState;
@@ -84,6 +87,8 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
   let attempt = 0;
   let error: string | null = null;
   let warning: string | null = null;
+  // A warning about the connection before, kept until the next one is up.
+  let carried: string | null = null;
 
   // Bumped by every connect, stop and restart: callbacks of an older socket
   // or connect promise compare their captured value and bail out.
@@ -172,6 +177,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
     if (m.type === 'connected') {
       attempt = 0;
       error = null;
+      carried = null;
       state = 'live';
       notify();
     } else if (m.type === 'warning') {
@@ -188,6 +194,9 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
 
   function fail(code: number | null, reason: string) {
     socket = null;
+    if (code === FELL_BEHIND) {
+      carried = warning = FELL_BEHIND_WARNING;
+    }
     if (code === POLICY_VIOLATION) {
       if (!error) error = reason || 'Live tail was closed by the server';
       state = 'disconnected';
@@ -215,7 +224,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
     clearTimer();
     dropSocket();
     const mine = ++seq;
-    warning = null;
+    warning = carried;
     state = attempt === 0 ? 'connecting' : 'reconnecting';
     notify();
 
@@ -261,6 +270,7 @@ export function createLiveTail(opts: LiveTailOptions): LiveTail {
       pausedBy = null;
       attempt = 0;
       error = null;
+      carried = null;
       open();
     },
     stop() {
