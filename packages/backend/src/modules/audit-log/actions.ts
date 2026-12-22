@@ -68,6 +68,15 @@ export const AUDIT_ACTIONS = {
   'mapping.created': 'config_change',
   'mapping.updated': 'config_change',
   'mapping.deleted': 'config_change',
+  // where rules come from: git repositories and SigmaHQ (target.type rule_source)
+  'rulesource.created': 'config_change',
+  'rulesource.updated': 'config_change',
+  'rulesource.deleted': 'config_change',
+  'rulesource.sync_requested': 'config_change',
+  'rulesource.synced': 'config_change',
+  'rulesource.sync_failed': 'config_change',
+  'rulesource.changes_accepted': 'config_change',
+  'rulesource.changes_dismissed': 'config_change',
   // log pipelines
   'pipeline.created': 'config_change',
   'pipeline.updated': 'config_change',

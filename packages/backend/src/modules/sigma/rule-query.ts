@@ -30,7 +30,7 @@ export const ruleListQuerySchema = z.object({
   search: z.string().max(200).optional(),
   severity: listParam(z.enum(SIGMA_LEVELS)),
   tactic: listParam(z.string().max(64)),
-  source: listParam(z.enum(['custom', 'sigmahq', 'pack'])),
+  source: listParam(z.enum(['custom', 'sigmahq', 'pack', 'repository'])),
   category: listParam(z.enum(PACK_CATEGORIES)),
   enabled: boolParam,
   state: listParam(z.enum(SIGMA_RULE_STATES)),

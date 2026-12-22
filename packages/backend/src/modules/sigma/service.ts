@@ -4,7 +4,7 @@ import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } fro
 import { SigmaConverter } from './converter.js';
 import { isRunning, type SigmaRuleRecord, type ParsedSigmaRule } from './types.js';
 import type { SupportResult } from './support-check.js';
-import { ruleManagementService } from './rule-management-service.js';
+import { comesBack, ruleManagementService } from './rule-management-service.js';
 import { checkRuleSupport } from './support-check.js';
 import { supportColumns, unsupportedNotes } from './support-state.js';
 import { countRunningRules, setRuleState } from './rule-state.js';
@@ -32,6 +32,16 @@ export interface ImportSigmaRuleResult {
 /** The state asked for, unless the engine cannot run the rule. */
 export function startingState(wanted: SigmaRuleState, support: SupportResult): SigmaRuleState {
   return support.supported || !isRunning(wanted) ? wanted : 'off';
+}
+
+/** The repository would bring the rule back, so it can only be turned off. */
+export class RuleFromRepositoryError extends Error {
+  readonly statusCode = 409;
+
+  constructor() {
+    super('This rule comes from a git repository, which would bring it back. Turn it off instead, or remove it from the repository.');
+    this.name = 'RuleFromRepositoryError';
+  }
 }
 
 export class SigmaService {
@@ -358,6 +368,14 @@ export class SigmaService {
     if (!rule) {
       throw new Error('Sigma rule not found');
     }
+
+    const origin = await db
+      .selectFrom('sigma_rules')
+      .select(['repository_id', 'source_removed_at'])
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    if (origin && comesBack(origin)) throw new RuleFromRepositoryError();
 
     // Delete associated alert rule if requested
     if (deleteAlertRule && rule.alertRuleId) {

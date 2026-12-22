@@ -18,6 +18,7 @@ export interface StoredRuleRow {
   id?: string;
   sigma_id?: string | null;
   sigmahq_path?: string | null;
+  repository_id?: string | null;
   logsource: unknown;
   detection: unknown;
   raw_yaml?: string | null;
@@ -40,7 +41,7 @@ export function isStale(row: { support_version?: number | null }): boolean {
 }
 
 export function planRuleUpgrade(row: StoredRuleRow): RuleUpgradePlan {
-  const custom = !row.sigmahq_path && !isReservedPackSigmaId(row.sigma_id);
+  const custom = !row.sigmahq_path && !row.repository_id && !isReservedPackSigmaId(row.sigma_id);
   const original = (row.detection ?? {}) as Record<string, any>;
   const detection = custom ? keepOldBehaviour(original) : original;
   const rewritten = detection !== original;

@@ -48,7 +48,7 @@ export interface SigmaRule {
     tags?: string[];
     mitreTactics?: string[];
     mitreTechniques?: string[];
-    source?: 'custom' | 'sigmahq' | 'pack';
+    source?: 'custom' | 'sigmahq' | 'pack' | 'repository';
     packId?: string | null;
     hits7d?: number;
     lastFiredAt?: string | null;

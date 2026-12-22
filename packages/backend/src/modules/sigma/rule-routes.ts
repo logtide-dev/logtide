@@ -30,6 +30,7 @@ function auditActor(request: FastifyRequest) {
 }
 
 const orgQuery = z.object({ organizationId: z.string().guid() });
+const runsQuery = orgQuery.extend({ source: z.union([z.literal('sigmahq'), z.string().guid()]).optional() });
 const ruleParams = z.object({ id: z.string().guid() });
 const exceptionParams = z.object({ id: z.string().guid(), exceptionId: z.string().guid() });
 const createBody = createExceptionSchema.extend({ organizationId: z.string().guid() });
@@ -111,7 +112,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       if (denied) return reply;
 
       if (body.action === 'delete') {
-        const affected = await ruleManagementService.deleteMany(body.organizationId, body.ids);
+        const { deleted: affected, kept } = await ruleManagementService.deleteMany(body.organizationId, body.ids);
         if (affected > 0) {
           await auditLogService.record({
             action: 'rule.deleted',
@@ -121,7 +122,8 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
             metadata: { count: affected, bulk: true },
           });
         }
-        return reply.send({ affected });
+        // Rules a repository still has are turned off, not deleted.
+        return reply.send({ affected, ...(kept.length > 0 ? { fromRepository: kept } : {}) });
       }
 
       // CapabilityError (over sigma.max_active_rules) propagates to the global
@@ -221,10 +223,10 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
   // -------------------------------------------------------------------------
 
   fastify.get('/api/v1/sigma/sync/runs', async (request: any, reply) => {
-    const { organizationId } = orgQuery.parse(request.query);
+    const { organizationId, source } = runsQuery.parse(request.query);
     const denied = await requireMember(request, reply, organizationId);
     if (denied) return reply;
-    return reply.send({ runs: await listSyncRuns(organizationId) });
+    return reply.send({ runs: await listSyncRuns(organizationId, source) });
   });
 
   fastify.get('/api/v1/sigma/sync/runs/:runId/entries', async (request: any, reply) => {

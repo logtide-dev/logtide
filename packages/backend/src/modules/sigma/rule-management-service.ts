@@ -27,6 +27,11 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
   offset?: number;
 };
 
+/** Deleted, a rule its repository still has would be added again at the next synchronization. */
+export function comesBack(rule: { repository_id: string | null; source_removed_at: Date | string | null }): boolean {
+  return rule.repository_id !== null && rule.source_removed_at === null;
+}
+
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
 const READINESS_STATES = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
@@ -81,6 +86,9 @@ function toListItem(
     mitreTactics: row.mitre_tactics,
     mitreTechniques: row.mitre_techniques,
     sigmahqPath: row.sigmahq_path,
+    repositoryId: row.repository_id,
+    repositoryPath: row.repository_path,
+    sourceRemovedAt: toIso(row.source_removed_at),
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     source: classifySource(row),
@@ -169,7 +177,8 @@ export class RuleManagementService {
       const clauses = q.source.map((s) => {
         if (s === 'pack') return isPack;
         if (s === 'sigmahq') return sql<boolean>`(sigma_rules.sigmahq_path IS NOT NULL AND NOT ${isPack})`;
-        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND NOT ${isPack})`;
+        if (s === 'repository') return sql<boolean>`(sigma_rules.repository_id IS NOT NULL AND NOT ${isPack})`;
+        return sql<boolean>`(sigma_rules.sigmahq_path IS NULL AND sigma_rules.repository_id IS NULL AND NOT ${isPack})`;
       });
       query = query.where(sql<boolean>`(${sql.join(clauses, sql` OR `)})`);
     }
@@ -354,14 +363,20 @@ export class RuleManagementService {
   }
 
   /** Delete many rules, with their linked alert rules. Ids of other organizations are ignored. */
-  async deleteMany(organizationId: string, ids: string[]): Promise<number> {
-    const owned = await db
+  async deleteMany(
+    organizationId: string,
+    ids: string[],
+    options: { withRepository?: boolean } = {}
+  ): Promise<{ deleted: number; kept: string[] }> {
+    const found = await db
       .selectFrom('sigma_rules')
-      .select(['id', 'alert_rule_id'])
+      .select(['id', 'alert_rule_id', 'repository_id', 'source_removed_at'])
       .where('organization_id', '=', organizationId)
       .where('id', '=', sql<string>`ANY(${[...new Set(ids)]}::uuid[])`)
       .execute();
-    if (owned.length === 0) return 0;
+    const owned = options.withRepository ? found : found.filter((r) => !comesBack(r));
+    const kept = found.filter((r) => !owned.includes(r)).map((r) => r.id);
+    if (owned.length === 0) return { deleted: 0, kept };
     const ruleIds = owned.map((r) => r.id);
     const alertRuleIds = owned.map((r) => r.alert_rule_id).filter((x): x is string => !!x);
     await db.transaction().execute(async (trx) => {
@@ -378,7 +393,7 @@ export class RuleManagementService {
         .where('id', 'in', ruleIds)
         .execute();
     });
-    return ruleIds.length;
+    return { deleted: ruleIds.length, kept };
   }
 }
 
