@@ -10,7 +10,7 @@
   interface Props {
     title: string;
     description?: string;
-    appliesTo?: 'you' | 'organization' | 'project' | 'instance';
+    appliesTo?: 'you' | 'organization' | 'project' | 'projects' | 'instance';
     breadcrumbs?: Crumb[];
     actions?: Snippet;
     meta?: Snippet;
@@ -24,6 +24,7 @@
     you: 'Applies to: You',
     organization: 'Applies to: Organization',
     project: 'Applies to: Project',
+    projects: 'Applies to: Selected projects',
     instance: 'Applies to: Instance',
   } as const;
 </script>

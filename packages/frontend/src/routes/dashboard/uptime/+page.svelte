@@ -139,8 +139,11 @@
   let formMode = $state<'create' | 'edit' | 'duplicate'>('create');
   let formMonitor = $state<Monitor | null>(null);
 
-  function openCreate() {
+  let formHeartbeat = $state<{ service: string } | null>(null);
+
+  function openCreate(heartbeat: { service: string } | null = null) {
     if (atMonitorLimit) return;
+    formHeartbeat = heartbeat;
     formMode = 'create';
     formMonitor = null;
     formOpen = true;
@@ -197,7 +200,7 @@
   // create=1 on the monitors tab opens the create dialog once, then leaves the URL clean.
   $effect(() => {
     if (urlState.create && urlState.tab === 'monitors' && hasScope) {
-      untrack(() => openCreate());
+      untrack(() => openCreate(urlState.heartbeat));
       navigate(writeUptimeUrl(page.url, { create: false }), true);
     }
   });
@@ -287,7 +290,7 @@
 
       <div class="flex items-center gap-2">
         {#if activeTab === 'monitors' && (hasScope || !projectsLoaded) && canManageOrg}
-          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={openCreate} disabled={atMonitorLimit || !hasScope}>
+          <Button {@attach shortcutKey(PAGE_KEYS.create, 'New monitor')} size="sm" onclick={() => openCreate()} disabled={atMonitorLimit || !hasScope}>
             <Plus class="mr-2 h-4 w-4" />
             New monitor
           </Button>
@@ -342,7 +345,7 @@
           onChanged={() => {
             if (usagePlan.reloadOnChanged) void reloadMonitors();
           }}
-          onCreate={openCreate}
+          onCreate={() => openCreate()}
           canManage={canManageOrg}
         />
       {/if}
@@ -352,6 +355,7 @@
         bind:open={formOpen}
         mode={formMode}
         monitor={formMonitor}
+        heartbeat={formHeartbeat}
         orgId={org?.id ?? ''}
         projectId={scopeIds[0] ?? ''}
         {projects}

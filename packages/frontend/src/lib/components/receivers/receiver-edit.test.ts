@@ -29,6 +29,13 @@ describe('edit receiver', () => {
 		expect(onSubmit).toHaveBeenCalledWith({ minLevel: 12, expected: { name: 'Ops', fieldMapping: null, minLevel: 9 } });
 	});
 
+	it('says where the Wazuh script comes from', () => {
+		open({ adapterType: 'wazuh', minLevel: 9 });
+		expect(screen.getByRole('link', { name: /integrations\/wazuh/ }).getAttribute('href')).toBe(
+			'https://github.com/logtide-dev/logtide/tree/main/integrations/wazuh'
+		);
+	});
+
 	it('does not save a Wazuh level out of range', async () => {
 		open({ adapterType: 'wazuh', minLevel: 9 });
 		await fireEvent.input(screen.getByLabelText('Lowest level that is a detection'), { target: { value: '17' } });

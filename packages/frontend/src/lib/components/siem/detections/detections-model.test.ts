@@ -18,10 +18,10 @@ const ref = {
 
 describe('detection filters in the address', () => {
   it('round trip, keeping the scope parameters', () => {
-    const url = new URL('http://x/dashboard/security/detections?project=p1&ruleId=r1&severity=low,high&entityType=user&entity=a%26b&incident=none&page=3');
+    const url = new URL('http://x/dashboard/security/detections?project=p1&ruleId=r1&severity=low,high&source=wazuh,detector&entityType=user&entity=a%26b&incident=none&page=3');
     const state = parseFilters(url);
     expect(state).toEqual({
-      ruleId: 'r1', severity: ['high', 'low'], category: [], entity: { type: 'user', value: 'a&b' },
+      ruleId: 'r1', source: ['detector', 'wazuh'], test: false, severity: ['high', 'low'], category: [], entity: { type: 'user', value: 'a&b' },
       withoutIncident: true, page: 3,
     });
     const back = serializeFilters(state, url);
@@ -31,12 +31,13 @@ describe('detection filters in the address', () => {
 
   it('ignores what it does not know', () => {
     expect(parseFilters(new URL('http://x/?severity=nope&entityType=planet&entity=x&page=-1'))).toEqual({
-      severity: [], category: [], withoutIncident: false, page: 1,
+      source: [], test: false, severity: [], category: [], withoutIncident: false, page: 1,
     });
   });
 
   it('builds links', () => {
     expect(detectionsHref({ service: 'a b' })).toBe('/dashboard/security/detections?service=a+b');
+    expect(detectionsHref({ test: true, ruleId: 'r1' })).toBe('/dashboard/security/detections?ruleId=r1&test=true');
   });
 });
 

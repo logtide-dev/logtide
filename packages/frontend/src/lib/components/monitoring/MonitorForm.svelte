@@ -46,6 +46,8 @@
     projectId: string;
     projects: { id: string; name: string }[];
     onSaved: (m: Monitor) => void;
+    /** A new monitor starts as a log heartbeat of this service. */
+    heartbeat?: { service: string } | null;
   }
 
   let {
@@ -56,6 +58,7 @@
     projectId,
     projects,
     onSaved,
+    heartbeat = null,
   }: Props = $props();
 
   const uid = $props.id();
@@ -103,7 +106,9 @@
       values =
         source && currentMode !== 'create'
           ? valuesFromMonitor(source, currentMode === 'edit' ? 'edit' : 'duplicate')
-          : defaultValues('http', intervalFloor);
+          : heartbeat
+            ? { ...defaultValues('log_heartbeat', intervalFloor), target: heartbeat.service, name: heartbeat.service }
+            : defaultValues('http', intervalFloor);
       channelIds = [];
       channelsState = source && currentMode !== 'create' ? 'loading' : 'idle';
       if (source && currentMode !== 'create') {

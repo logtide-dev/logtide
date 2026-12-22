@@ -9,6 +9,8 @@ const api = vi.hoisted(() => ({
   getNavigatorLayer: vi.fn(),
   getRecentDetections: vi.fn(),
   getProjects: vi.fn(),
+  getSigmaHQForTechnique: vi.fn(),
+  syncFromSigmaHQ: vi.fn(),
 }));
 
 vi.mock('$lib/api/siem', async (importOriginal) => ({
@@ -17,7 +19,9 @@ vi.mock('$lib/api/siem', async (importOriginal) => ({
   setAttackScope: api.setAttackScope,
   getNavigatorLayer: api.getNavigatorLayer,
   getRecentDetections: api.getRecentDetections,
+  getSigmaHQForTechnique: api.getSigmaHQForTechnique,
 }));
+vi.mock('$lib/api/sigma', () => ({ sigmaAPI: { syncFromSigmaHQ: api.syncFromSigmaHQ } }));
 vi.mock('$lib/api/projects', () => ({ projectsAPI: { getProjects: api.getProjects } }));
 
 import { render, screen, fireEvent, cleanup, within } from '@testing-library/svelte';
@@ -70,6 +74,15 @@ const coverage = {
   to: '2026-12-22T00:00:00.000Z',
 };
 
+const sigmahq = {
+  release: 'r2026-12-01',
+  importable: true,
+  rules: [
+    { path: 'rules/linux/a.yml', title: 'Shell probe', level: 'high', imported: false },
+    { path: 'rules/linux/b.yml', title: 'Already mine', level: 'low', imported: true },
+  ],
+};
+
 beforeEach(() => {
   localStorage.clear();
   scopeStore.reset();
@@ -79,6 +92,10 @@ beforeEach(() => {
   api.getRecentDetections.mockReset().mockResolvedValue({ detections: [] });
   api.getProjects.mockReset().mockResolvedValue({ projects: [] });
   api.setAttackScope.mockReset().mockResolvedValue(undefined);
+  api.getSigmaHQForTechnique.mockReset().mockResolvedValue(sigmahq);
+  api.syncFromSigmaHQ.mockReset().mockResolvedValue({
+    success: true, imported: 1, failed: 0, skipped: 0, unsupported: 0, errors: [], warnings: [], commitHash: 'r2026-12-01',
+  });
   organizationStore.clear();
   organizationStore.setCurrentOrganization({ ...org });
 });
@@ -167,5 +184,37 @@ describe('ATT&CK coverage page', () => {
     const table = screen.getByRole('table');
     expect(within(table).getByText('Limited')).toBeTruthy();
     expect(within(table).getByText('Not covered')).toBeTruthy();
+  });
+
+  async function openTechnique() {
+    render(Page);
+    await fireEvent.click((await screen.findAllByRole('button', { name: /Exploit Public-Facing Application/ }))[0]);
+    return await screen.findByRole('region', { name: 'SigmaHQ rules' });
+  }
+
+  it('says how many SigmaHQ rules name a technique and imports them into Test', async () => {
+    const section = await openTechnique();
+    expect(api.getSigmaHQForTechnique).toHaveBeenCalledWith('org-1', 'T1190');
+    await within(section).findByText(/2 SigmaHQ rules name this technique/);
+    expect(within(section).queryByText('Already mine')).toBeNull();
+    await fireEvent.click(within(section).getByRole('checkbox', { name: 'Select Shell probe' }));
+    await fireEvent.click(within(section).getByRole('button', { name: 'Import 1 into Test' }));
+    await vi.waitFor(() => expect(api.getCoverage).toHaveBeenCalledTimes(2));
+    expect(api.syncFromSigmaHQ).toHaveBeenCalledWith({
+      organizationId: 'org-1', selection: { rules: ['rules/linux/a.yml'] }, autoCreateAlerts: false, initialState: 'test',
+    });
+  });
+
+  it('offers no import to a member, and shows a failure as such', async () => {
+    organizationStore.setCurrentOrganization({ ...org, role: 'member' as never });
+    const section = await openTechnique();
+    await within(section).findByText('Shell probe');
+    expect(within(section).queryByRole('checkbox')).toBeNull();
+    expect(within(section).queryByRole('button', { name: /into Test/ })).toBeNull();
+    cleanup();
+    api.getSigmaHQForTechnique.mockRejectedValue(new Error('boom'));
+    const failed = await openTechnique();
+    expect((await within(failed).findByRole('alert')).textContent).toBe('boom');
+    expect(within(failed).queryByText('No SigmaHQ rule names this technique.')).toBeNull();
   });
 });

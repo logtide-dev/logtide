@@ -100,6 +100,19 @@ export class SigmaHQClient {
     }
   }
 
+  /**
+   * Every rule with its tags, from the package of this server or, without one,
+   * from the index shipped with LogTide: then nothing can be imported.
+   */
+  async listAll(): Promise<{ release: string; importable: boolean; rules: { path: string; title: string; level: string | null; tags: string[] }[] }> {
+    const { release, rules } = await this.catalog();
+    return {
+      release,
+      importable: rules.length > 0 && rules[0].yaml !== null,
+      rules: rules.map(({ path, title, level, tags }) => ({ path, title: title ?? path, level: level ?? null, tags: tags ?? [] })),
+    };
+  }
+
   /** The release the rules come from. */
   async getLatestCommit(): Promise<string> {
     return (await currentRelease()).tag;
