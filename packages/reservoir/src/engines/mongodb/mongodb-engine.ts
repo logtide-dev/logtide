@@ -1,4 +1,4 @@
-import { MongoClient, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
+import { MongoClient, type BulkWriteOptions, type Db, type Collection, type Document, BSON, MongoBulkWriteError, MongoInvalidArgumentError, MongoServerError, type WriteError } from 'mongodb';
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
@@ -338,6 +338,9 @@ function inRange(from: Date | undefined, to: Date): Document {
   return from ? { $gte: from, $lte: to } : { $lte: to };
 }
 
+/** See MongoDBEngine.durable. */
+export type DurableOptions = Pick<BulkWriteOptions, 'writeConcern'>;
+
 export class MongoDBEngine extends StorageEngine {
   private mongoClient: MongoClient | null = null;
   private ownsClient: boolean;
@@ -406,6 +409,26 @@ export class MongoDBEngine extends StorageEngine {
     });
 
     await this.mongoClient.connect();
+  }
+
+  /**
+   * For the writes a sender is told are stored: they wait for the journal. By
+   * default a standalone server answers before it, and loses up to 100 ms of
+   * confirmed writes when it is killed. Nothing is said about `w`: the server
+   * keeps its own default then (majority on a replica set, 1 on a standalone),
+   * where `w: 1` would lower it. What the connection string sets is kept, a
+   * `journal=false` or `w=0` included.
+   */
+  private get durable(): DurableOptions {
+    const own = this.mongoClient?.writeConcern;
+    if (own?.w === 0 || own?.journal === false) return {};
+    return {
+      writeConcern: {
+        ...(own?.w !== undefined ? { w: own.w } : {}),
+        ...(own?.wtimeoutMS !== undefined ? { wtimeoutMS: own.wtimeoutMS } : {}),
+        journal: true,
+      },
+    };
   }
 
   async disconnect(): Promise<void> {
@@ -515,7 +538,7 @@ export class MongoDBEngine extends StorageEngine {
     }
 
     try {
-      const unstored = await insertDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())));
+      const unstored = await insertDocs(col, logs.map((log) => toMongoLogDoc(log, log.id ?? randomUUID())), this.durable);
       await this.afterVolumeInsert(logs, token);
       return storedExcept(logs.length, unstored, start);
     } catch (err) {
@@ -550,7 +573,7 @@ export class MongoDBEngine extends StorageEngine {
       return { ...notStored(logs.length, token, start), rows: [] };
     }
     try {
-      const unstored = await insertDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)));
+      const unstored = await insertDocs(col, logsWithIds.map((log) => toMongoLogDoc(log, log.id)), this.durable);
       await this.afterVolumeInsert(logsWithIds, token);
 
       // Only the rows that landed, so that what comes after the storage runs for these.
@@ -1038,7 +1061,7 @@ export class MongoDBEngine extends StorageEngine {
     const write = (await totals?.beforeInsert(spans)) ?? NOTHING_ANNOUNCED;
     let unstored: UnstoredRow[];
     try {
-      unstored = await insertDocs(col, spans.map(toMongoSpanDoc));
+      unstored = await insertDocs(col, spans.map(toMongoSpanDoc), this.durable);
     } catch (err) {
       await totals?.uncertain(write);
       return notStored(spans.length, err, start);
@@ -1086,8 +1109,8 @@ export class MongoDBEngine extends StorageEngine {
       },
     });
     try {
-      if (totals) await totals.upsert(rows, op);
-      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ordered: false });
+      if (totals) await totals.upsert(rows, op, this.durable);
+      else await this.tracesCol().bulkWrite(rows.map((trace) => op(trace, false)), { ...this.durable, ordered: false });
       return { refused: 0 };
     } catch (err) {
       if (!(err instanceof MongoBulkWriteError)) throw err;
@@ -1843,12 +1866,12 @@ export class MongoDBEngine extends StorageEngine {
       // Exemplars first: when they fail no point is stored yet, and a second
       // try stores each point once. Exemplars without a point are never read.
       const refused = new Set<number>();
-      for (const row of await insertDocs(db.collection('metric_exemplars'), exemplarDocs)) {
+      for (const row of await insertDocs(db.collection('metric_exemplars'), exemplarDocs, this.durable)) {
         if (!row.refused) throw new Error('Not every exemplar could be stored');
         refused.add(exemplarOf[row.index]);
       }
       const kept = metricDocs.map((_, i) => i).filter((i) => !refused.has(i));
-      const missing = await insertDocs(db.collection('metrics'), kept.map((i) => metricDocs[i]));
+      const missing = await insertDocs(db.collection('metrics'), kept.map((i) => metricDocs[i]), this.durable);
       const unstored = [
         ...[...refused].map((index) => ({ index, refused: true })),
         ...missing.map((row) => ({ ...row, index: kept[row.index] })),
@@ -3173,10 +3196,10 @@ const MAX_DOC_BYTES = 16 * 1024 * 1024;
  * Inserts documents and returns the ones that are not stored. Rejects when it
  * is not known which are: the server could not be reached, for instance.
  */
-async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<UnstoredRow[]> {
+async function insertDocs(col: Collection<Document>, docs: Document[], durable: DurableOptions): Promise<UnstoredRow[]> {
   if (docs.length === 0) return [];
   try {
-    await col.insertMany(docs, { ...ctxOpts(), ordered: false });
+    await col.insertMany(docs, { ...ctxOpts(), ...durable, ordered: false });
     return [];
   } catch (err) {
     // The driver also wraps a message refused as a whole, without a word on the documents.
@@ -3198,7 +3221,7 @@ async function insertDocs(col: Collection<Document>, docs: Document[]): Promise<
       return fixed;
     });
     if (refused.length === 0 && !cleaned) throw err;
-    const missing = await insertDocs(col, sendable.map((i) => ready[i]));
+    const missing = await insertDocs(col, sendable.map((i) => ready[i]), durable);
     return [
       ...refused.map((index) => ({ index, refused: true })),
       ...missing.map((row) => ({ ...row, index: sendable[row.index] })),

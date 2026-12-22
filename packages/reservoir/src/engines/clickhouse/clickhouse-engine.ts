@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
-import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
+import { findRefused, notStored, RefusedRows, storedExcept } from '../../core/ingest-outcome.js';
 import { cleanJson, inspectJson, mayBeUuid } from '../../core/storable.js';
 
 const CH_SAFE_RE = /[^a-zA-Z0-9_:-]/g;
@@ -396,7 +396,8 @@ async function insertInPieces(count: number, write: (start: number, end: number)
       const ok = await write(start, end);
       if (ok) for (let i = start; i < end; i++) stored.add(i);
       return ok;
-    }, MAX_PIECES);
+      // What is stored cannot be taken back when time runs out: only the number of pieces is limited.
+    }, { maxChecks: MAX_PIECES, budgetMs: Infinity });
   } catch (err) {
     if (stored.size === 0) throw err;
     return Array.from({ length: count }, (_, index) => index).filter((i) => !stored.has(i)).map((index) => ({ index, refused: false }));
@@ -410,6 +411,7 @@ const uint32 = (value: number): number => Math.max(0, Math.min(UINT32_MAX, Math.
 export class ClickHouseEngine extends StorageEngine {
   private client: ClickHouseClient | null = null;
   private analyticsClient: ClickHouseClient | null = null;
+  private readonly refusedRows = new RefusedRows();
   private ownsClient: boolean;
   private translator: ClickHouseQueryTranslator;
   private options: ClickHouseEngineOptions;
@@ -1601,7 +1603,7 @@ export class ClickHouseEngine extends StorageEngine {
       const values: Record<string, unknown>[] = [];
       let changed = false;
       rows.forEach((row, index) => {
-        if (typeof row.id === 'string' && !mayBeUuid(row.id)) {
+        if ((typeof row.id === 'string' && !mayBeUuid(row.id)) || this.refusedRows.has(row)) {
           unstored.push({ index, refused: true });
           return;
         }
@@ -1631,7 +1633,9 @@ export class ClickHouseEngine extends StorageEngine {
         await insert(values);
         return unstored;
       }
-      const found = await findRefused(values.length, (start, end) => parses(values.slice(start, end)));
+      const found = await findRefused(values.length, (start, end) => parses(values.slice(start, end)), {
+        onRefused: (i) => this.refusedRows.add(rows[positions[i]]),
+      });
       const out = new Set(found.map((row) => row.index));
       const rest = values.filter((_, i) => !out.has(i));
       if (rest.length > 0) await insert(rest);
