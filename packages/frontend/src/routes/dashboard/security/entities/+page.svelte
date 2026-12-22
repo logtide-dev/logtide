@@ -29,6 +29,7 @@
   let entities = $state<EntitySummary[]>([]);
   let total = $state(0);
   let truncated = $state(false);
+  let readFrom = $state<string | null>(null);
   let projects = $state<Array<{ id: string; name: string }>>([]);
   let loading = $state(true);
   let error = $state('');
@@ -84,6 +85,7 @@
       entities = result.entities;
       total = result.total;
       truncated = result.truncated;
+      readFrom = result.readFrom ?? null;
     } catch (e) {
       if (current !== sequence) return;
       error = e instanceof Error ? e.message : 'Failed to load entities';
@@ -178,7 +180,7 @@
 
       {#if truncated}
         <p class="text-sm text-muted-foreground">
-          There are too many detections to read them all. These scores come from the newest 100,000, so some entities may be missing or score lower than they should.
+          There are too many detections to read them all. These scores come from the newest 100,000{#if readFrom}{' '}(since <Timestamp value={readFrom} precision="minute" />){/if}. Older ones are left out: entities seen only before then are not listed, and the scores of the others are not exact.
         </p>
       {/if}
 

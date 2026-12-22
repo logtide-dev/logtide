@@ -97,9 +97,8 @@ describe('risk score incidents', () => {
     await batch(s, [{ rule: await s.rule('critical'), ip: IP, metadata: { host: 'web-1', user: 'mario' } }]);
     const [incident, ...others] = await incidentsOf(s.orgId);
     expect(others).toEqual([]);
-    expect((await riskKeys(s.orgId)).map((k) => [k.grouping_key, k.incident_id])).toEqual([
-      ['risk:host:web-1', incident.id], [`risk:ip:${IP}`, incident.id], ['risk:user:mario', incident.id],
-    ]);
+    // Only the attacker's: for the host and the user it is somebody else's incident.
+    expect((await riskKeys(s.orgId)).map((k) => [k.grouping_key, k.incident_id])).toEqual([[`risk:ip:${IP}`, incident.id]]);
     // Closed: none of them opens it again.
     await resolve(s, incident.id);
     const ids = (await db.selectFrom('detection_events').select('id').where('organization_id', '=', s.orgId).execute()).map((r) => r.id);
@@ -127,7 +126,7 @@ describe('risk score incidents', () => {
       await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
       await Promise.all([evaluateRisk(s.orgId, first), evaluateRisk(s.orgId, second), evaluateRisk(s.orgId, [...first, ...second])]);
       expect(await incidentsOf(s.orgId)).toHaveLength(1);
-      expect(await riskKeys(s.orgId)).toHaveLength(2);
+      expect((await riskKeys(s.orgId)).map((k) => k.grouping_key)).toEqual([`risk:ip:${IP}`]);
       expect((await incidentsOf(s.orgId))[0].detection_count).toBe(24);
     }
   });
