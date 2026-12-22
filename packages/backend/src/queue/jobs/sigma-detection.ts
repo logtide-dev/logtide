@@ -1,4 +1,5 @@
 import { SigmaDetectionEngine, type LogEntry, type RuleErrorSummary } from '../../modules/sigma/detection-engine.js';
+import { retryLater } from './retry-later.js';
 import { db } from '../../database/connection.js';
 import { createQueue } from '../connection.js';
 import { sql } from 'kysely';
@@ -17,11 +18,6 @@ import {
   toldByIncident,
 } from '../../modules/siem/grouping/notify.js';
 
-/** Wait before the job runs again when the detections cannot be stored: 1 minute, then up to 30. */
-const RETRY_AFTER_MS = 60_000;
-const MAX_RETRY_AFTER_MS = 30 * 60_000;
-/** About a day of database trouble. */
-const MAX_RETRIES = 50;
 
 export interface SigmaDetectionData {
   logs: LogEntry[];
@@ -85,21 +81,18 @@ function originOf(job: any): { id: string; queuedAt: Date } | undefined {
   return job.id && job.timestamp ? { id: String(job.id), queuedAt: new Date(job.timestamp) } : undefined;
 }
 
-/**
- * The queue retries at once, which does not outlast a database restart. A
- * later run stores what is missing. Throws when even that cannot be queued.
- */
+/** Stores what is missing later. Throws when even that cannot be queued. */
 async function runAgainLater(job: any, cause: unknown): Promise<void> {
   const data = job.data as SigmaDetectionData;
   const origin = originOf(job);
   const count = (data.retry?.count ?? 0) + 1;
-  // The project or the organization is gone: nothing left to protect.
-  const orphan = (cause as { code?: string } | null)?.code === '23503';
-  if (!origin || orphan || count > MAX_RETRIES) throw cause;
-  await createQueue('sigma-detection').add(
+  if (!origin) throw cause;
+  await retryLater(
+    'sigma-detection',
     'detect-logs',
     { ...data, retry: { jobId: origin.id, queuedAt: origin.queuedAt.toISOString(), count } },
-    { delay: Math.min(RETRY_AFTER_MS * count, MAX_RETRY_AFTER_MS) }
+    count,
+    cause
   );
   console.warn(`[SigmaDetection] Detections not stored, retry ${count} queued`);
 }

@@ -308,6 +308,15 @@ export async function previewTravel(
   return result;
 }
 
+export async function forgetProposals(organizationId: string, id: string): Promise<void> {
+  await db
+    .deleteFrom('detector_addresses')
+    .where('organization_id', '=', organizationId)
+    .where('detector_id', '=', id)
+    .where('status', '=', 'pending')
+    .execute();
+}
+
 /** What waits for an analyst, by detector. */
 export async function waitingProposals(organizationId: string, ids: string[]): Promise<Map<string, Record<string, unknown>>> {
   const addresses = await db

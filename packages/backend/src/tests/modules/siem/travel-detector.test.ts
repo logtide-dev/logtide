@@ -2,7 +2,13 @@
 import crypto from 'crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sql } from 'kysely';
 import { db } from '../../../database/index.js';
+import * as queues from '../../../queue/connection.js';
+import { processSignInJob } from '../../../queue/jobs/signin-detection.js';
+import { notificationChannelsService } from '../../../modules/notification-channels/service.js';
+import { updateDetector } from '../../../modules/siem/detectors/service.js';
+import { geoLite2Service } from '../../../modules/siem/geolite2-service.js';
 import { reservoir } from '../../../database/reservoir.js';
 import { build } from '../../../server.js';
 import { previewTravel } from '../../../modules/siem/detectors/travel/analyst.js';
@@ -244,6 +250,118 @@ describe('impossible travel detector', () => {
     expect(result.alerts).toMatchObject([{ userKey: 'mario', to: { place: 'Singapore, SG' } }]);
     expect(await loginsOf(s.orgId)).toHaveLength(0);
     expect(await detectionsOf(s.orgId)).toHaveLength(0);
+  });
+});
+
+describe('impossible travel under strain', () => {
+  beforeEach(quietConsole);
+  afterEach(() => vi.restoreAllMocks());
+
+  const channel = (orgId: string, name = 'SOC') =>
+    notificationChannelsService.createChannel(orgId, {
+      name,
+      type: 'webhook',
+      config: { url: 'https://example.com/hook' },
+    });
+  const trip = (user: string, minutesAgo: number) => [
+    login(user, MILAN, minutesAgo + 10),
+    login(user, SINGAPORE, minutesAgo),
+  ];
+  const delivered = () => vi.spyOn(notificationChannelsService, 'sendToChannels').mockResolvedValue(new Map());
+
+  it('tells the channels in production about an address first proposed in test', async () => {
+    const s = await setup();
+    const { id } = await channel(s.orgId);
+    const sent = delivered();
+    const d = await detector(s, { state: 'test', opens_incident: false, channel_ids: [id] });
+    await run(s, ...trip('anna', 30));
+    expect(sent).not.toHaveBeenCalled();
+    await db.updateTable('detectors').set({ state: 'production' }).where('id', '=', d.id).execute();
+    for (const user of ['bruno', 'carla', 'dario']) await run(s, ...trip(user, 10));
+    // One message for the address, not one per user.
+    expect(sent).toHaveBeenCalledTimes(1);
+
+    await db
+      .updateTable('detector_addresses')
+      .set({ last_notice_at: new Date(Date.now() - 2 * 3_600_000) })
+      .where('organization_id', '=', s.orgId)
+      .execute();
+    await run(s, ...trip('elena', 5));
+    expect(sent).toHaveBeenCalledTimes(2);
+  });
+
+  it('forgets the waiting proposals when a detector is promoted', async () => {
+    const s = await setup();
+    const d = await detector(s, { state: 'test' });
+    await run(s, ...trip('anna', 30));
+    expect(await addressesOf(s.orgId)).toHaveLength(1);
+    await updateDetector(s.orgId, d.id, { state: 'production' });
+    expect(await addressesOf(s.orgId)).toHaveLength(0);
+  });
+
+  it('tells again what a channel did not hear, and only there', async () => {
+    const s = await setup();
+    const [a, b] = [await channel(s.orgId), await channel(s.orgId, 'On call')];
+    const sent = vi
+      .spyOn(notificationChannelsService, 'sendToChannels')
+      .mockRejectedValueOnce(new Error('database restarting'))
+      .mockResolvedValueOnce(new Map([[b.id, { success: false, error: 'timeout' }]]))
+      .mockResolvedValue(new Map());
+    await detector(s, { opens_incident: false, channel_ids: [a.id, b.id] });
+    const logs = trip('anna', 10);
+    await expect(run(s, ...logs)).rejects.toThrow('Sign-ins not judged');
+    await expect(run(s, ...logs)).rejects.toThrow();
+    await run(s, ...logs);
+    await run(s, ...logs);
+    expect(sent.mock.calls.map((c) => c[0])).toEqual([[a.id, b.id], [a.id, b.id], [b.id]]);
+    expect(await detectionsOf(s.orgId)).toHaveLength(1);
+  });
+
+  it('queues again only the sign-ins of the users that failed', async () => {
+    const s = await setup();
+    const { id } = await channel(s.orgId);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(notificationChannelsService, 'sendToChannels').mockImplementation(async (_ids, _org, context) => {
+      if (context.title.includes('anna')) throw new Error('database restarting');
+      return new Map();
+    });
+    await detector(s, { opens_incident: false, channel_ids: [id] });
+    // Two addresses, so that each user has a message of their own.
+    const logs = [...trip('anna', 10), login('bruno', MILAN, 20), login('bruno', LAGOS, 10)];
+    const added = vi.fn(async () => ({}) as never);
+    vi.spyOn(queues, 'createQueue').mockReturnValue({ add: added } as never);
+    vi.spyOn(geoLite2Service, 'lookup').mockImplementation((ip) => {
+      const found = lookup(ip)!;
+      return { ip, country: found.countryCode, timezone: null, subdivision: null, postalCode: null, ...found };
+    });
+    await processSignInJob({ organizationId: s.orgId, projectId: s.projectId, logs });
+    expect(added).toHaveBeenCalledTimes(1);
+    const [name, data, options] = added.mock.calls[0] as unknown as [string, { logs: SignInLog[]; retry: number }, { delay: number }];
+    expect([name, data.retry, options.delay]).toEqual(['detect-signins', 1, 60_000]);
+    expect(data.logs.map((l) => l.id).sort()).toEqual([logs[0].id, logs[1].id].sort());
+  });
+
+  it('judges an account with 130,000 sign-ins and tells the admins once', async () => {
+    const s = await setup();
+    const d = await detector(s);
+    await sql`
+      INSERT INTO detector_logins (organization_id, project_id, detector_id, user_key, ip, place, country, latitude, longitude, accuracy_km, log_id, log_time)
+      SELECT ${s.orgId}, ${s.projectId}, ${d.id}, 'deploy', ${MILAN}, 'Milan', 'IT', 45.46, 9.19, 20, gen_random_uuid(), now() - make_interval(secs => i * 19)
+      FROM generate_series(1, 130000) i`.execute(db);
+    await run(s, login('deploy', SINGAPORE, 0));
+    await run(s, login('deploy', MILAN, 0));
+    expect((await detectionsOf(s.orgId)).length).toBeGreaterThanOrEqual(1);
+    const told = await db.selectFrom('notifications').selectAll().where('organization_id', '=', s.orgId).execute();
+    expect(told.filter((n) => n.title.includes('signs in too often'))).toHaveLength(1);
+  }, 120_000);
+
+  it('deletes a sign-in dated in the future with the others', async () => {
+    const s = await setup();
+    await detector(s);
+    await run(s, login('mario', MILAN, -60 * 24 * 365 * 5));
+    expect(await loginsOf(s.orgId)).toHaveLength(1);
+    await cleanTravelData(new Date(Date.now() + 31 * 86_400_000));
+    expect(await loginsOf(s.orgId)).toHaveLength(0);
   });
 });
 
