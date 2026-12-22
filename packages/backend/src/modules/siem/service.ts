@@ -1,6 +1,7 @@
 import { Kysely, sql, Expression, SqlBool } from 'kysely';
 import type { Database, Severity } from '../../database/types';
 import { writeCompressed } from '../../database/compressed-writes.js';
+import { readAttack, techniqueFilter } from './attack/read.js';
 import type { PackCategory } from '@logtide/shared';
 import type {
   DetectionEvent,
@@ -257,7 +258,7 @@ export class SiemService {
     // Filter by MITRE technique (check if technique is in mitre_techniques array)
     if (filters.technique) {
       baseQuery = baseQuery.where(
-        sql<boolean>`${filters.technique} = ANY(mitre_techniques)` as Expression<SqlBool>
+        sql<boolean>`mitre_techniques && ${techniqueFilter(filters.technique)}::text[]` as Expression<SqlBool>
       );
     }
 
@@ -612,8 +613,7 @@ export class SiemService {
       severity: row.severity,
       ruleTitle: row.rule_title,
       ruleDescription: row.rule_description,
-      mitreTactics: row.mitre_tactics,
-      mitreTechniques: row.mitre_techniques,
+      ...readAttack(row.mitre_techniques, row.mitre_tactics),
       service: row.service,
       logLevel: row.log_level,
       logMessage: row.log_message,

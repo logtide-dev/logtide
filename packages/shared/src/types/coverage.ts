@@ -1,0 +1,36 @@
+/**
+ * ATT&CK coverage: what the detection rules of an organization can find.
+ */
+
+export type CoverageState = 'covered' | 'limited' | 'available' | 'not_covered';
+
+/** Why a technique is only limited. */
+export type CoverageReason =
+  | 'test_only'
+  | 'missing_fields'
+  | 'no_logs'
+  | 'readiness_unknown'
+  | 'some_subtechniques';
+
+export interface TechniqueCoverage {
+  id: string;
+  name: string;
+  tactics: string[];
+  platforms: string[];
+  state: CoverageState;
+  reasons: CoverageReason[];
+  /** Rules of the technique, those of its sub-techniques included. */
+  ruleIds: string[];
+  ruleCount: number;
+  /** Detections in the chosen period. */
+  detections: number;
+  subtechniques: TechniqueCoverage[];
+}
+
+export interface CoverageSummary {
+  covered: number;
+  limited: number;
+  available: number;
+  notCovered: number;
+  total: number;
+}

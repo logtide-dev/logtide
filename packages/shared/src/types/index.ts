@@ -177,3 +177,6 @@ export * from './sigma-rules.js';
 
 // Re-export access token types (MCP endpoint)
 export * from './access-token.js';
+
+// Re-export ATT&CK coverage types
+export * from './coverage.js';

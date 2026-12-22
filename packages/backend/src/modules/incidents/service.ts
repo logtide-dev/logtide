@@ -26,6 +26,7 @@ import type {
 import { db } from '../../database/connection.js';
 import type { Database, IncidentsTable } from '../../database/types.js';
 import { withIncidentActor } from './actor.js';
+import { techniqueFilter } from '../siem/attack/read.js';
 import { mapIncidentListRow, mapIncidentRow } from './mappers.js';
 import { planStatusChange } from './status.js';
 import {
@@ -207,7 +208,7 @@ export class IncidentsService {
       conditions.push(sql<SqlBool>`${filters.service} = ANY(incidents.affected_services)`);
     }
     if (filters.technique) {
-      conditions.push(sql<SqlBool>`${filters.technique} = ANY(incidents.mitre_techniques)`);
+      conditions.push(sql<SqlBool>`incidents.mitre_techniques && ${techniqueFilter(filters.technique)}::text[]`);
     }
     if (filters.ruleId) {
       conditions.push(
