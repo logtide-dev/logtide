@@ -1,5 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
+import type { AttackScope, CoverageResponse, TimeRangePreset } from '@logtide/shared';
 
 export type {
   Severity,
@@ -56,16 +57,19 @@ export interface UpdateIncidentParams {
   assigneeId?: string;
 }
 
+/** What a security view asks about time: a preset, or two instants chosen by hand. */
+export type SecurityWindow = { timeRange: TimeRangePreset } | { from: string; to: string };
+
 export async function getDashboardStats(params: {
   organizationId: string;
   projectId?: string;
-  timeRange: '24h' | '7d' | '30d';
+  window: SecurityWindow;
   severity?: Severity[];
 }): Promise<DashboardStats> {
   const token = getAuthToken();
   const searchParams = new URLSearchParams({
     organizationId: params.organizationId,
-    timeRange: params.timeRange,
+    ...params.window,
   });
 
   if (params.projectId) {
@@ -324,6 +328,10 @@ export async function getRecentDetections(params: {
   organizationId: string;
   projectId?: string;
   category?: PackCategory | PackCategory[];
+  /** A technique, its sub-techniques and old identifiers included. */
+  technique?: string;
+  from?: string;
+  to?: string;
   limit?: number;
   offset?: number;
 }): Promise<{ detections: DetectionEvent[] }> {
@@ -335,6 +343,9 @@ export async function getRecentDetections(params: {
   if (params.projectId) {
     searchParams.append('projectId', params.projectId);
   }
+  if (params.technique) searchParams.append('technique', params.technique);
+  if (params.from) searchParams.append('from', params.from);
+  if (params.to) searchParams.append('to', params.to);
   if (params.category) {
     const categories = Array.isArray(params.category) ? params.category : [params.category];
     categories.forEach((c) => searchParams.append('category', c));
@@ -358,4 +369,45 @@ export async function getRecentDetections(params: {
   }
 
   return response.json();
+}
+
+export interface CoverageParams {
+  organizationId: string;
+  projectId?: string;
+  window: SecurityWindow;
+}
+
+async function coverageRequest(path: string, params: CoverageParams): Promise<Response> {
+  const search = new URLSearchParams({ organizationId: params.organizationId, ...params.window });
+  if (params.projectId) search.append('projectId', params.projectId);
+
+  const response = await fetch(`${getApiUrl()}${path}?${search}`, {
+    headers: { Authorization: `Bearer ${getAuthToken()}` },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Failed to get the coverage');
+  }
+  return response;
+}
+
+export async function getCoverage(params: CoverageParams): Promise<CoverageResponse> {
+  return (await coverageRequest('/api/v1/siem/coverage', params)).json();
+}
+
+/** The layer file for MITRE ATT&CK Navigator. */
+export async function getNavigatorLayer(params: CoverageParams): Promise<Blob> {
+  return (await coverageRequest('/api/v1/siem/coverage/navigator', params)).blob();
+}
+
+export async function setAttackScope(organizationId: string, scope: AttackScope): Promise<void> {
+  const response = await fetch(`${getApiUrl()}/api/v1/siem/coverage/scope`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${getAuthToken()}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ organizationId, ...scope }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Could not save the scope');
+  }
 }

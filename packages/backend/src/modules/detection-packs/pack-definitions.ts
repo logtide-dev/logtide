@@ -150,7 +150,8 @@ const authSecurityPack: DetectionPack = {
           'message|contains': ['too many attempts', 'account locked', 'temporarily blocked', 'rate limited', 'brute force', 'multiple failed'],
         },
       },
-      level: 'high',
+      // Common words ("rate limited"): high would open incidents on noise.
+      level: 'medium',
       status: 'stable',
       tags: ['attack.credential_access', 'attack.t1110.001', 'attack.t1110.003'],
       references: ['https://attack.mitre.org/techniques/T1110/001/'],
@@ -186,7 +187,8 @@ const authSecurityPack: DetectionPack = {
           'message|contains': ['privilege escalation', 'unauthorized admin', 'forbidden', 'insufficient permissions', 'not authorized', 'access violation', 'elevated privileges'],
         },
       },
-      level: 'high',
+      // Common words ("forbidden"): high would open incidents on noise.
+      level: 'medium',
       status: 'stable',
       tags: ['attack.privilege_escalation', 'attack.t1078', 'attack.t1548'],
       references: ['https://attack.mitre.org/techniques/T1078/'],
@@ -204,7 +206,8 @@ const authSecurityPack: DetectionPack = {
           'message|contains': ['session hijack', 'token stolen', 'invalid session', 'session expired', 'session mismatch', 'concurrent session', 'session replay'],
         },
       },
-      level: 'high',
+      // Common words ("session expired"): high would open incidents on noise.
+      level: 'medium',
       status: 'stable',
       tags: ['attack.credential_access', 'attack.t1539', 'attack.t1550'],
       references: ['https://attack.mitre.org/techniques/T1539/'],

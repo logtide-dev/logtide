@@ -27,6 +27,7 @@ import { receiversIngestRoutes } from './modules/receivers/ingest-routes.js';
 import dashboardRoutes from './modules/dashboard/routes.js';
 import { sigmaRoutes } from './modules/sigma/routes.js';
 import { siemRoutes } from './modules/siem/routes.js';
+import { complianceRoutes } from './modules/compliance/routes.js';
 import { registerSiemSseRoutes } from './modules/siem/sse-events.js';
 import { incidentsRoutes } from './modules/incidents/routes.js';
 import { adminRoutes } from './modules/admin/index.js';
@@ -247,6 +248,7 @@ export async function build(opts: BuildOptions = {}) {
   await fastify.register(detectionPacksRoutes, { prefix: '/api/v1/detection-packs' });
   await fastify.register(sigmaRoutes);
   await fastify.register(siemRoutes);
+  await fastify.register(complianceRoutes);
   await fastify.register(registerSiemSseRoutes);
   await fastify.register(incidentsRoutes);
   await fastify.register(exceptionsRoutes);

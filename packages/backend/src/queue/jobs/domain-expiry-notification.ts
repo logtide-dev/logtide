@@ -20,6 +20,8 @@ import {
 import { notificationsService } from '../../modules/notifications/service.js';
 import { buildEnvelope, webhookDispatcher } from '../../modules/webhooks/index.js';
 import type { MonitorNotificationJob } from './monitor-notification.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 type DomainJob = MonitorNotificationJob & Required<Pick<MonitorNotificationJob, 'domainExpiry'>>;
 
@@ -90,11 +92,13 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
   const urgent = Math.max(PHASE_RANK[domainExpiry.phase], PHASE_RANK[domainExpiry.previousPhase]) >= PHASE_RANK.critical;
 
   // The on-call service is paged only while there is an incident to close later.
+  const about: IncidentRefs = job.incidentId ? { incidentIds: [job.incidentId] } : { monitorId: job.monitorId };
   if (targets.onCall.length > 0) {
     const trigger = PHASE_RANK[domainExpiry.phase] >= PHASE_RANK.critical;
     if (trigger || PHASE_RANK[domainExpiry.previousPhase] >= PHASE_RANK.critical) {
       await notifyOnCallTargets(targets.onCall, {
         organizationId: job.organizationId,
+        about,
         action: trigger ? 'trigger' : 'resolve',
         dedupKey: `monitor:${job.monitorId}`,
         eventType: 'monitor.domain_expiry',
@@ -148,10 +152,15 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
       organizationName: org.name,
       url,
     });
+    const held = await restrictedIncident(job.organizationId, about);
+    const notice = held && restrictedNotice(held.incidentId);
+    const mail = notice
+      ? generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link })
+      : { subject: `[${label}] ${job.monitorName}`, html, text };
     await Promise.all(
       emails.map((email) =>
         transporter
-          .sendMail({ from: config.SMTP_FROM, to: email, subject: `[${label}] ${job.monitorName}`, html, text })
+          .sendMail({ from: config.SMTP_FROM, to: email, ...mail })
           .catch((err) => console.error(`[DomainExpiry] Failed to send email to ${email}:`, err))
       )
     );
@@ -164,6 +173,7 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
     organizationId: job.organizationId,
     eventType: 'monitor.domain_expiry',
     eventKey: `${job.monitorId}:expiry:${domainExpiry.noticeId}`,
+    about,
     message: {
       title,
       body: message,
@@ -185,6 +195,7 @@ export async function processDomainExpiryNotification(job: DomainJob): Promise<v
           organizationId: job.organizationId,
           eventType: 'monitor.domain_expiry',
           eventId: `${job.monitorId}:expiry:${domainExpiry.noticeId}:${target.url}`,
+          about,
           payload: buildEnvelope({
             type: 'monitor.domain_expiry',
             organizationId: job.organizationId,

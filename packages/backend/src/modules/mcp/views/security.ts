@@ -8,9 +8,12 @@ import type {
   SigmaRuleDetail,
   SigmaRuleListItem,
 } from '@logtide/shared';
+import { isRestrictedTlp, outgoingView, suggestedPriority } from '@logtide/shared';
 import type { McpAccessContext } from '../access-context.js';
 import { truncateLog } from '../output.js';
 
+const MCP_RED_HANDLING =
+  'TLP:RED. Only for the people already involved: do not copy any of it into messages, tickets or other tools.';
 export const MAX_MATCHED_FIELD_CHARS = 500;
 const MAX_MATCHED_FIELDS = 30;
 const MAX_TEXT_CHARS = 2000;
@@ -72,9 +75,15 @@ export function viewIncidentSummary(i: IncidentListItem, crossProject = false) {
         mitreTactics: i.mitreTactics,
         mitreTechniques: i.mitreTechniques,
       };
+  // The credential was checked for access, so everything is shown, label first.
+  const view = outgoingView(i, 'mcp');
   return {
     id: i.id,
-    title: i.title,
+    tlp: view.tlp,
+    ...(isRestrictedTlp(view.tlp) && { handling: MCP_RED_HANDLING }),
+    title: view.title,
+    priority: view.priority ?? suggestedPriority(i.severity),
+    caseReference: view.caseReference,
     severity: i.severity,
     status: i.status,
     source: i.source,
@@ -102,6 +111,8 @@ export function viewIncidentDetail(i: IncidentListItem, crossProject = false) {
     ...summary,
     ...base,
     description: cut(i.description, MAX_TEXT_CHARS),
+    previousIncidentId: i.previousIncidentId ?? null,
+    mergedIntoIncidentId: i.mergedIntoIncidentId ?? null,
     traceId: i.traceId,
     timeWindowStart: iso(i.timeWindowStart),
     timeWindowEnd: iso(i.timeWindowEnd),
@@ -163,6 +174,8 @@ export function viewDetection(d: DetectionEvent) {
     time: iso(d.time),
     projectId: d.projectId,
     sigmaRuleId: d.sigmaRuleId,
+    sourceKind: d.sourceKind,
+    ruleId: d.ruleId,
     logId: d.logId,
     severity: d.severity,
     category: d.category,
@@ -175,6 +188,7 @@ export function viewDetection(d: DetectionEvent) {
     logMessage: truncateLog({ message: d.logMessage ?? '' }).message,
     traceId: d.traceId,
     incidentId: d.incidentId,
+    entities: d.entities?.map((e) => ({ type: e.type, value: e.value })) ?? null,
     matchedFields: viewMatchedFields(d.matchedFields),
   };
 }
@@ -189,6 +203,7 @@ export function viewSigmaRuleSummary(r: SigmaRuleListItem) {
     level: r.level,
     status: r.status,
     enabled: r.enabled,
+    state: r.state,
     source: r.source,
     packId: r.packId,
     tags: r.tags,
@@ -214,6 +229,11 @@ export function viewSigmaRuleDetail(r: SigmaRuleDetail) {
     yamlTruncated: yamlTooLong,
     yamlReconstructed: r.yamlReconstructed,
     conversionNotes: cut(r.conversionNotes, 500),
+    supported: r.supported,
+    ignoresCount: r.ignoresCount,
+    supportProblems: r.supportProblems.slice(0, 10).map((p) => ({ code: p.code, message: cut(p.message, 300) })),
+    evaluationErrors: r.evaluationErrors,
+    lastEvaluationError: cut(r.lastEvaluationError, 300),
   };
 }
 
@@ -226,6 +246,7 @@ export function viewSecurityOverview(s: DashboardStats) {
     severityDistribution: s.severityDistribution,
     topThreats: s.topThreats.slice(0, 10).map((t) => ({
       ruleId: t.ruleId,
+      sourceKind: t.sourceKind,
       ruleTitle: t.ruleTitle,
       count: t.count,
       severity: t.severity,

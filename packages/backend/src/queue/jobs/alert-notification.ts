@@ -8,6 +8,7 @@ import {
   type ResolvedRouting,
 } from '../../modules/notification-channels/resolver.js';
 import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../../modules/notification-channels/dispatch.js';
+import { sql } from 'kysely';
 import { db } from '../../database/connection.js';
 import nodemailer, { type Transporter, type TransportOptions } from 'nodemailer';
 import { instrumentTransport } from '../../lib/email-status.js';
@@ -22,7 +23,7 @@ import { processAlertChecks } from './alert-checks.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, Severity, WebhookEnvelope } from '@logtide/shared';
 import type { ChannelMessage } from '../../modules/webhooks/index.js';
-import { formatMetricValue } from '@logtide/shared';
+import { formatMetricValue, ruleAuthor } from '@logtide/shared';
 import {
   alertGroupKeyId,
   alertInstanceName,
@@ -35,6 +36,8 @@ import type {
   AlertNotificationJobData,
   AlertResolvedNotificationData,
 } from '../../modules/alerts/types.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 export type {
   AlertNotificationData,
@@ -51,6 +54,8 @@ export type {
  * - `kind: 'resolved'`: only webhook `alert.resolved` to the same
  *   destinations; no email, no in-app, no history row.
  * - `kind: 'checks_*'`: rules that cannot be evaluated, see alert-checks.ts.
+ * - `event_type: 'sigma'`: the same with the `sigma` defaults, plus an email to
+ *   the addresses set on the rule itself.
  * - no `kind` (Sigma detections, jobs left by a pre-1.6 worker): processed as
  *   before, triggered copy, rule channels only, markAsNotified only when
  *   historyId is set.
@@ -218,7 +223,7 @@ function alertMessage(
       : sigma
         ? `Detection: ${String(data.alert_name).replace(/^\[Sigma\]\s*/, '')}`
         : pagerDutySummary(data, false),
-    body: resolved ? String(data.message) : '',
+    body: resolved ? String(data.message) : data.rule_author ? `Rule by ${String(data.rule_author)}` : '',
     severity: sigma ? (ids.sigmaLevel ?? 'medium') : 'high',
     link: typeof data.link === 'string' ? data.link : undefined,
     action: resolved ? 'resolve' : 'trigger',
@@ -244,7 +249,7 @@ function alertDedupKey(data: Record<string, unknown>, ruleId: string): string {
 export async function dispatchAlertEnvelope(
   envelope: WebhookEnvelope,
   channels: NotificationChannel[],
-  ids: { ruleId: string; eventIdPrefix: string; sigmaLevel?: Severity }
+  ids: { ruleId: string; eventIdPrefix: string; about: IncidentRefs; sigmaLevel?: Severity }
 ): Promise<string[]> {
   const errors: string[] = [];
   const ruleName = String((envelope.data as { alert_name?: unknown }).alert_name ?? ids.ruleId);
@@ -262,6 +267,7 @@ export async function dispatchAlertEnvelope(
     const data = envelope.data as Record<string, unknown>;
     await notifyOnCallTargets(targets.onCall, {
       organizationId: envelope.organizationId,
+      about: ids.about,
       action: resolved ? 'resolve' : 'trigger',
       // One PagerDuty incident per metric instance, so groups resolve independently.
       dedupKey: alertDedupKey(data, alertRuleId),
@@ -289,6 +295,7 @@ export async function dispatchAlertEnvelope(
       eventKey: ids.eventIdPrefix,
       ruleId: ids.ruleId,
       metadata: { ruleName },
+      about: ids.about,
       message: alertMessage(envelope, ids),
     });
   }
@@ -308,6 +315,7 @@ export async function dispatchAlertEnvelope(
         headers: target.headers,
         ruleId: ids.ruleId,
         metadata: { ruleName },
+        about: ids.about,
         payload: envelope,
       });
       console.log(`Webhook notification sent: ${ruleName} -> ${hostOf(url)}`);
@@ -323,6 +331,38 @@ export async function dispatchAlertEnvelope(
   }
 
   return errors;
+}
+
+/**
+ * The addresses set on a Sigma rule itself, on top of its channels, without
+ * the ones already written to and without the accounts that were disabled.
+ */
+async function ownRecipients(data: AlertNotificationData, already: Set<string>): Promise<string[]> {
+  if (data.event_type !== 'sigma' || data.kind === undefined) return [];
+  const known = new Set([...already].map((email) => email.toLowerCase()));
+  const own = new Map<string, string>();
+  for (const raw of data.email_recipients ?? []) {
+    const email = raw.trim();
+    if (email && !known.has(email.toLowerCase())) own.set(email.toLowerCase(), email);
+  }
+  if (own.size === 0) return [];
+  const disabled = await db
+    .selectFrom('users')
+    .select('email')
+    .where('disabled', '=', true)
+    .where(sql<boolean>`lower(email) = ANY(${[...own.keys()]}::text[])`)
+    .execute();
+  for (const { email } of disabled) own.delete(email.toLowerCase());
+  return [...own.values()];
+}
+
+/** The incidents a notice of a rule is about, for the TLP label. */
+function incidentsBehind(data: AlertNotificationJobData): IncidentRefs {
+  const known = data.kind === 'resolved' ? (data.about_incident_id ?? data.incident_id) : data.incident_id;
+  if (data.kind !== 'resolved' && data.event_type === 'sigma') {
+    return { detectionIds: data.detection_ids ?? [], ...(known && { incidentIds: [known] }) };
+  }
+  return { alertRuleId: data.rule_id, ...(known && { incidentIds: [known] }) };
 }
 
 async function processFiringNotification(data: AlertNotificationData) {
@@ -355,8 +395,10 @@ async function processFiringNotification(data: AlertNotificationData) {
 
     // STEP 1: Create in-app notifications for organization members
     try {
-      await createInAppNotifications(data, projectName);
-      console.log(`In-app notifications created: ${data.rule_name}`);
+      if (!data.own_recipients_only) {
+        await createInAppNotifications(data, projectName);
+        console.log(`In-app notifications created: ${data.rule_name}`);
+      }
     } catch (error) {
       const errMsg = `In-app notification failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
       console.error(errMsg);
@@ -364,33 +406,41 @@ async function processFiringNotification(data: AlertNotificationData) {
     }
 
     // STEP 2: Destinations (rule channels, else org defaults for alert rules)
-    const routing = await resolveAlertChannels(data);
+    const routing: ResolvedRouting = data.own_recipients_only
+      ? { channels: [], source: 'none', fallback: null }
+      : await resolveAlertChannels(data);
     const channels = routing.channels;
 
     // STEP 3: Email recipients: email channels, or (nothing resolved and SMTP
-    // configured) the owners and admins, never every member.
+    // configured) the owners and admins, never every member. The addresses
+    // of a Sigma rule itself get an email of their own: who is on one list is
+    // not shown to the other, and one bad address does not stop the rest.
     const emailRecipients = new Set<string>(
       routing.fallback
         ? await resolveFallbackEmails(data.organization_id)
         : toDeliveryTargets(channels).emailRecipients
     );
 
+    const own = await ownRecipients(data, emailRecipients);
+
     // STEP 4: Send emails if there are recipients
-    if (emailRecipients.size > 0) {
+    for (const recipients of [[...emailRecipients], own]) {
+      if (recipients.length === 0) continue;
       try {
         await sendEmailNotification({
           ...data,
-          email_recipients: Array.from(emailRecipients),
+          email_recipients: recipients,
           organizationName: org?.name,
           projectName,
         });
-        console.log(`Email notifications sent: ${data.rule_name} (${emailRecipients.size} recipients)`);
+        console.log(`Email notifications sent: ${data.rule_name} (${recipients.length} recipients)`);
       } catch (error) {
         const errMsg = `Email failed: ${error instanceof Error ? error.message : 'Unknown error'}`;
         console.error(errMsg);
         errors.push(errMsg);
       }
-    } else {
+    }
+    if (emailRecipients.size === 0 && own.length === 0) {
       console.log(`No email recipients configured for: ${data.rule_name}`);
     }
 
@@ -400,6 +450,7 @@ async function processFiringNotification(data: AlertNotificationData) {
         ruleId: data.rule_id,
         sigmaLevel: ruleLevel(data.rule_level),
         eventIdPrefix: data.historyId || data.rule_id,
+        about: incidentsBehind(data),
       }))
     );
 
@@ -471,6 +522,7 @@ async function processResolvedNotification(data: AlertResolvedNotificationData) 
   const errors = await dispatchAlertEnvelope(envelope, channels, {
     ruleId: data.rule_id,
     eventIdPrefix: `${data.rule_id}:${data.firing_since}${groupSuffix}:resolved`,
+    about: incidentsBehind(data),
   });
   if (errors.length > 0) {
     console.error(`Alert resolution partially failed: ${data.rule_name}: ${errors.join('; ')}`);
@@ -509,6 +561,8 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
         }
       : {};
 
+  const author = data.event_type === 'sigma' ? ruleAuthor(data.rule_author) : null;
+
   return buildEnvelope({
     type: 'alert.triggered',
     organizationId: data.organization_id,
@@ -521,6 +575,7 @@ function buildTriggeredEnvelope(data: AlertNotificationData): WebhookEnvelope {
       baseline_metadata: data.baseline_metadata || null,
       link: alertLink(data.incident_id, data.metric, data.event_type === 'sigma' ? data.rule_id : undefined),
       ...lifecycle,
+      ...(author && { rule_author: author }),
       ...(data.metric ? { alert_type: data.alert_type ?? 'metric', metric: data.metric } : {}),
     },
   });
@@ -531,6 +586,21 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
 
   if (!transporter) {
     throw new Error('Email transporter not configured');
+  }
+
+  const held = await restrictedIncident(data.organization_id, incidentsBehind(data));
+  if (held) {
+    const notice = restrictedNotice(held.incidentId);
+    await transporter.sendMail({
+      from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,
+      to: data.email_recipients.join(', '),
+      ...generateRestrictedIncidentEmail({
+        organizationName: data.organizationName ?? 'your organization',
+        message: notice.message,
+        url: notice.link,
+      }),
+    });
+    return;
   }
 
   if (data.event_type === 'sigma') {
@@ -544,6 +614,7 @@ async function sendEmailNotification(data: AlertNotificationData & { organizatio
       detectionId: data.rule_id,
       incidentId: data.incident_id ?? null,
       ruleId: data.rule_id,
+      ruleAuthor: ruleAuthor(data.rule_author),
     });
     await transporter.sendMail({
       from: `"LogTide" <${config.SMTP_FROM || config.SMTP_USER}>`,

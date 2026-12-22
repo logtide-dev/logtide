@@ -1,8 +1,15 @@
 import { db } from '../../database/connection.js';
+import type { SigmaRuleState } from '@logtide/shared';
 import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
-import type { SigmaRuleRecord, ParsedSigmaRule } from './types.js';
-import { ruleManagementService } from './rule-management-service.js';
+import { isRunning, type SigmaRuleRecord, type ParsedSigmaRule } from './types.js';
+import type { SupportResult } from './support-check.js';
+import { comesBack, ruleManagementService } from './rule-management-service.js';
+import { checkRuleSupport, valueWarnings } from './support-check.js';
+import { canRun, supportColumns, unsupportedNotes, SigmaRuleUnsupportedError } from './support-state.js';
+import { ignoresCount } from './rule-upgrade.js';
+import { countRunningRules, setRuleState } from './rule-state.js';
+import { recordVersion, yamlOf } from './rule-versions.js';
 
 export interface ImportSigmaRuleInput {
   yaml: string;
@@ -11,6 +18,9 @@ export interface ImportSigmaRuleInput {
   emailRecipients?: string[];
   webhookUrl?: string;
   createAlertRule?: boolean; // If false, only save Sigma rule without creating Alert Rule
+  /** State it starts in, production by default. A rule that is not supported starts off, or as a draft. */
+  state?: SigmaRuleState;
+  userId?: string | null;
 }
 
 export interface ImportSigmaRuleResult {
@@ -18,6 +28,21 @@ export interface ImportSigmaRuleResult {
   alertRule: any | null; // Raw database row from alert_rules table
   warnings: string[];
   errors: string[];
+}
+
+/** The state asked for, unless the engine cannot run the rule. */
+export function startingState(wanted: SigmaRuleState, support: SupportResult): SigmaRuleState {
+  return canRun(support) || !isRunning(wanted) ? wanted : 'off';
+}
+
+/** The repository would bring the rule back, so it can only be turned off. */
+export class RuleFromRepositoryError extends Error {
+  readonly statusCode = 409;
+
+  constructor() {
+    super('This rule comes from a git repository, which would bring it back. Turn it off instead, or remove it from the repository.');
+    this.name = 'RuleFromRepositoryError';
+  }
 }
 
 export class SigmaService {
@@ -60,6 +85,9 @@ export class SigmaService {
       webhookUrl: input.webhookUrl,
     });
 
+    // A rule the engine cannot evaluate is saved, with the reason, but off.
+    const support = checkRuleSupport(sigmaRule);
+
     // Step 3: Save Sigma Rule with notification settings
     // Sigma rules are now independent - they don't need alert rules
     const sigmaRecord = await this.saveSigmaRule(
@@ -69,15 +97,21 @@ export class SigmaService {
       input.emailRecipients || [],
       input.webhookUrl || null,
       null, // No alert_rule_id
-      'success',
-      conversionResult.conversionNotes,
-      input.yaml
+      support,
+      support.supported ? conversionResult.conversionNotes : unsupportedNotes(support),
+      input.yaml,
+      startingState(input.state ?? 'production', support),
+      input.userId ?? null
     );
 
     return {
       sigmaRule: sigmaRecord,
       alertRule: null, // We no longer create alert rules for Sigma rules
-      warnings: conversionResult.warnings,
+      warnings: [
+        ...conversionResult.warnings,
+        ...support.problems.map((p) => p.message),
+        ...valueWarnings(sigmaRule.detection),
+      ],
       errors: [],
     };
   }
@@ -121,39 +155,48 @@ export class SigmaService {
     emailRecipients: string[],
     webhookUrl: string | null,
     alertRuleId: string | null,
-    conversionStatus: 'success' | 'partial' | 'failed',
+    support: SupportResult,
     conversionNotes: string,
-    rawYaml: string
+    rawYaml: string,
+    state: SigmaRuleState,
+    userId: string | null
   ): Promise<SigmaRuleRecord> {
     // Extract MITRE tags
     const mitre = this.extractMitreTags(rule.tags);
 
-    const record = await db
-      .insertInto('sigma_rules')
-      .values({
-        organization_id: organizationId,
-        project_id: projectId || null,
-        sigma_id: rule.id,
-        title: rule.title,
-        description: rule.description || null,
-        author: rule.author || null,
-        date: rule.date ? new Date(rule.date) : null,
-        level: rule.level,
-        status: rule.status,
-        logsource: rule.logsource as any,
-        detection: rule.detection as any,
-        email_recipients: emailRecipients,
-        webhook_url: webhookUrl,
-        alert_rule_id: alertRuleId,
-        conversion_status: conversionStatus,
-        conversion_notes: conversionNotes,
-        tags: rule.tags || null,
-        mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
-        mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
-        raw_yaml: rawYaml,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const record = await db.transaction().execute(async (trx) => {
+      const row = await trx
+        .insertInto('sigma_rules')
+        .values({
+          organization_id: organizationId,
+          project_id: projectId || null,
+          sigma_id: rule.id,
+          title: rule.title,
+          description: rule.description || null,
+          author: rule.author || null,
+          date: rule.date ? new Date(rule.date) : null,
+          level: rule.level,
+          status: rule.status,
+          logsource: rule.logsource as any,
+          detection: rule.detection as any,
+          email_recipients: emailRecipients,
+          webhook_url: webhookUrl,
+          alert_rule_id: alertRuleId,
+          ...supportColumns(support),
+          state,
+          state_changed_at: new Date(),
+          state_changed_by: userId,
+          conversion_notes: conversionNotes,
+          tags: rule.tags || null,
+          mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
+          mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
+          raw_yaml: rawYaml,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await recordVersion(trx, { organizationId, ruleId: row.id, yaml: rawYaml, origin: 'created', userId });
+      return row;
+    });
 
     // Transform snake_case to camelCase for API response
     return {
@@ -174,6 +217,8 @@ export class SigmaService {
       alertRuleId: record.alert_rule_id,
       conversionStatus: record.conversion_status,
       conversionNotes: record.conversion_notes,
+      enabled: record.enabled,
+      state: record.state,
       tags: record.tags,
       mitreTactics: record.mitre_tactics,
       mitreTechniques: record.mitre_techniques,
@@ -188,21 +233,6 @@ export class SigmaService {
   async getSigmaRules(organizationId: string): Promise<SigmaRuleRecord[]> {
     const { rules } = await ruleManagementService.list({ organizationId });
     return rules as unknown as SigmaRuleRecord[];
-  }
-
-  /**
-   * Get the enabled state of a rule (org-scoped). Returns undefined if not found.
-   */
-  async getRuleEnabledState(
-    id: string,
-    organizationId: string
-  ): Promise<{ enabled: boolean } | undefined> {
-    return db
-      .selectFrom('sigma_rules')
-      .select('enabled')
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst();
   }
 
   /**
@@ -243,6 +273,8 @@ export class SigmaService {
       conversionStatus: record.conversion_status,
       conversionNotes: record.conversion_notes,
       enabled: record.enabled,
+      state: record.state,
+      supportProblems: record.support_problems ?? [],
       tags: record.tags,
       mitreTactics: record.mitre_tactics,
       mitreTechniques: record.mitre_techniques,
@@ -252,95 +284,85 @@ export class SigmaService {
   }
 
   /**
-   * Toggle enabled status for a Sigma rule
-   */
-  async toggleSigmaRule(
-    id: string,
-    organizationId: string,
-    enabled: boolean
-  ): Promise<SigmaRuleRecord | null> {
-    const record = await db
-      .updateTable('sigma_rules')
-      .set({ enabled, updated_at: new Date() })
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirst();
-
-    if (!record) {
-      return null;
-    }
-
-    return {
-      id: record.id,
-      organizationId: record.organization_id,
-      projectId: record.project_id,
-      sigmaId: record.sigma_id,
-      title: record.title,
-      description: record.description,
-      author: record.author,
-      date: record.date,
-      level: record.level,
-      status: record.status,
-      logsource: record.logsource,
-      detection: record.detection,
-      emailRecipients: record.email_recipients,
-      webhookUrl: record.webhook_url,
-      alertRuleId: record.alert_rule_id,
-      conversionStatus: record.conversion_status,
-      conversionNotes: record.conversion_notes,
-      enabled: record.enabled,
-      createdAt: record.created_at,
-      updatedAt: record.updated_at,
-    } as unknown as SigmaRuleRecord;
-  }
-
-  /**
-   * Replace the definition of a rule from edited YAML. Keeps sigma_id,
-   * enabled, channels and exceptions. Returns false when the rule is not
-   * found in the organization.
+   * Replace the definition of a rule from edited YAML. Keeps sigma_id, state,
+   * channels and exceptions; a definition the engine cannot evaluate switches a
+   * running rule off. Returns false when the rule is not found in the
+   * organization.
    */
   async updateRuleDefinition(
     id: string,
     organizationId: string,
     rule: ParsedSigmaRule,
-    rawYaml: string
+    rawYaml: string,
+    author: { userId: string | null; restoredFrom?: number } = { userId: null }
   ): Promise<boolean> {
     const mitre = this.extractMitreTags(rule.tags);
-    const res = await db
-      .updateTable('sigma_rules')
-      .set({
-        title: rule.title,
-        description: rule.description || null,
-        author: rule.author || null,
-        date: rule.date ? new Date(rule.date) : null,
-        // The parser leaves both undefined when the YAML omits them, and Kysely
-        // drops undefined keys, which would keep the old values.
-        level: rule.level ?? 'medium',
-        status: rule.status ?? null,
-        logsource: rule.logsource as any,
-        detection: rule.detection as any,
-        tags: rule.tags || null,
-        mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
-        mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
-        raw_yaml: rawYaml,
-        updated_at: new Date(),
-      })
-      .where('id', '=', id)
-      .where('organization_id', '=', organizationId)
-      .executeTakeFirst();
-    return Number(res.numUpdatedRows) > 0;
+    const support = checkRuleSupport(rule);
+    const before = await db.transaction().execute(async (trx) => {
+      const current = await trx
+        .selectFrom('sigma_rules')
+        .selectAll()
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!current) return null;
+      // Editing a rule that runs with its count ignored must not switch it off
+      // by surprise: the edit is refused and the rule stays as it is.
+      if (!support.supported && ignoresCount(current.support_problems)) {
+        throw new SigmaRuleUnsupportedError(support.problems);
+      }
+      await trx
+        .updateTable('sigma_rules')
+        .set({
+          ...supportColumns(support),
+          ...(support.supported ? {} : { conversion_notes: unsupportedNotes(support) }),
+          eval_error_count: 0,
+          eval_error_message: null,
+          eval_error_at: null,
+          quiet_until: null,
+          support_notice: null,
+          title: rule.title,
+          description: rule.description || null,
+          author: rule.author || null,
+          date: rule.date ? new Date(rule.date) : null,
+          // The parser leaves both undefined when the YAML omits them, and Kysely
+          // drops undefined keys, which would keep the old values.
+          level: rule.level ?? 'medium',
+          status: rule.status ?? null,
+          logsource: rule.logsource as any,
+          detection: rule.detection as any,
+          tags: rule.tags || null,
+          mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
+          mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
+          raw_yaml: rawYaml,
+          updated_at: new Date(),
+        })
+        .where('id', '=', id)
+        .where('organization_id', '=', organizationId)
+        .execute();
+      await recordVersion(trx, {
+        organizationId,
+        ruleId: id,
+        yaml: rawYaml,
+        origin: author.restoredFrom === undefined ? 'edited' : 'restored',
+        restoredFrom: author.restoredFrom,
+        userId: author.userId,
+        previous: { yaml: yamlOf(current), updatedAt: current.updated_at },
+      });
+      return current;
+    });
+    if (!before) return false;
+    // The engine already leaves it out: it only loads rules it can run.
+    if (!support.supported && isRunning(before.state)) {
+      await setRuleState([id], 'off', { organizationId, userId: author.userId });
+    }
+    return true;
   }
 
-  /** Count enabled sigma rules for an organization (capability limit input). */
+  /** Rules in test or production (capability limit input). */
   async countActiveRules(organizationId: string): Promise<number> {
-    const row = await db
-      .selectFrom('sigma_rules')
-      .select((eb) => eb.fn.countAll().as('count'))
-      .where('organization_id', '=', organizationId)
-      .where('enabled', '=', true)
-      .executeTakeFirst();
-    return Number(row?.count ?? 0);
+    return countRunningRules(organizationId);
   }
 
   /**
@@ -356,6 +378,14 @@ export class SigmaService {
     if (!rule) {
       throw new Error('Sigma rule not found');
     }
+
+    const origin = await db
+      .selectFrom('sigma_rules')
+      .select(['repository_id', 'source_removed_at'])
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .executeTakeFirst();
+    if (origin && comesBack(origin)) throw new RuleFromRepositoryError();
 
     // Delete associated alert rule if requested
     if (deleteAlertRule && rule.alertRuleId) {

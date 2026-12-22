@@ -19,6 +19,7 @@ function exception(over: Partial<SigmaException> = {}): SigmaException {
   return {
     id: 'ex-1',
     ruleId: 'rule-1',
+    sourceKind: 'sigma',
     conditions: [{ field: 'service', operator: 'equals', values: ['billing'] }],
     reason: 'Known batch job',
     expiresAt: null,

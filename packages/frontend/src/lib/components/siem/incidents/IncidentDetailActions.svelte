@@ -6,7 +6,9 @@
 	import MoreVertical from '@lucide/svelte/icons/more-vertical';
 	import FileDown from '@lucide/svelte/icons/file-down';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import { availableActions } from './incident-model';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import Merge from '@lucide/svelte/icons/merge';
+	import { availableActions, buildIncidentLogsUrl } from './incident-model';
 
 	interface Props {
 		incident: IncidentListItem;
@@ -18,6 +20,8 @@
 		onPublish: () => void;
 		onExportPdf: () => void;
 		onDelete: () => void | Promise<void>;
+		onEdit?: () => void;
+		onMerge?: () => void;
 	}
 
 	let {
@@ -30,9 +34,17 @@
 		onPublish,
 		onExportPdf,
 		onDelete,
+		onEdit,
+		onMerge,
 	}: Props = $props();
 
+	// A merged incident is a pointer to the other one: nothing more happens to it.
+	const merged = $derived(!!incident.mergedIntoIncidentId);
 	const actions = $derived(availableActions(incident));
+	const security = $derived(incident.source === 'sigma' || incident.source === 'manual');
+	const logs = $derived(
+		security && (incident.affectedServices?.length || incident.traceId) ? buildIncidentLogsUrl(incident) : null
+	);
 	let confirmDelete = $state(false);
 </script>
 
@@ -45,12 +57,16 @@
 	{:else if actions.resolve}
 		<Button class="max-md:flex-1" onclick={onResolve} disabled={busy}>Resolve</Button>
 	{/if}
-	{#if actions.reopen}
+	{#if actions.reopen && !merged}
 		<Button class="max-md:flex-1" onclick={onReopen} disabled={busy}>Reopen</Button>
 	{/if}
 
-	{#if actions.falsePositive}
+	{#if actions.falsePositive && !merged}
 		<Button variant="outline" class="max-md:flex-1" onclick={onFalsePositive} disabled={busy}>Mark false positive</Button>
+	{/if}
+
+	{#if logs}
+		<Button variant="outline" class="max-md:flex-1" href={logs}>Show logs</Button>
 	{/if}
 
 	{#if actions.publishToStatusPage}
@@ -66,6 +82,18 @@
 			{/snippet}
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="end" class="w-48">
+			{#if onEdit && !merged}
+				<DropdownMenu.Item class="cursor-pointer" onclick={onEdit}>
+					<Pencil class="mr-2 size-4" aria-hidden="true" />
+					Edit incident
+				</DropdownMenu.Item>
+			{/if}
+			{#if onMerge && security && !merged}
+				<DropdownMenu.Item class="cursor-pointer" onclick={onMerge}>
+					<Merge class="mr-2 size-4" aria-hidden="true" />
+					Merge with another
+				</DropdownMenu.Item>
+			{/if}
 			{#if actions.exportPdf}
 				<DropdownMenu.Item class="cursor-pointer" onclick={onExportPdf}>
 					<FileDown class="mr-2 size-4" aria-hidden="true" />

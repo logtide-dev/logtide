@@ -252,6 +252,20 @@
 
 	const ACTION_LABELS: Record<string, string> = {
 		'org.ownership_transferred': 'Ownership transferred',
+		'detector.created': 'Detector created',
+		'detector.updated': 'Detector changed',
+		'detector.deleted': 'Detector deleted',
+		'detector.known_place_changed': 'Known place changed',
+		'detector.address_changed': 'Address decision changed',
+		'detector.user_erased': 'Stored sign-ins of a user erased',
+		'risk.enabled': 'Entity score turned on',
+		'risk.disabled': 'Entity score turned off',
+		'risk.users_enabled': 'User score turned on',
+		'risk.users_disabled': 'User score turned off',
+		'risk.reset': 'Entity score reset',
+		'risk.group_created': 'Entity group created',
+		'risk.group_updated': 'Entity group changed',
+		'risk.group_deleted': 'Entity group deleted',
 	};
 
 	function formatAction(action: string) {

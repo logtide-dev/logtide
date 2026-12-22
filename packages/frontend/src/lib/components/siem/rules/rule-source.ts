@@ -11,6 +11,7 @@ export function sourceLabel(
   packNames: Record<string, string> = {},
 ): string {
   if (rule.source === 'sigmahq') return 'SigmaHQ';
+  if (rule.source === 'repository') return 'Repository';
   if (rule.source === 'pack') {
     if (rule.packId && packNames[rule.packId]) return packNames[rule.packId];
     return rule.packId ? humanise(rule.packId) : 'Pack';

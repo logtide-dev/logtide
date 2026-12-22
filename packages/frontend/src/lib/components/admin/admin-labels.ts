@@ -31,6 +31,7 @@ const META: Record<string, EntitlementMeta> = {
   'detection.advanced': { label: 'Advanced detection packs', group: 'detection', unit: '' },
   'sigma.max_active_rules': { label: 'Active Sigma rules', group: 'detection', unit: 'count' },
   'sigma.exceptions.max_per_rule': { label: 'Exceptions per detection rule', group: 'detection', unit: 'count' },
+  'sigma.repositories.max': { label: 'Rule repositories', group: 'detection', unit: 'count' },
   'alerts.max_rules': { label: 'Alert rules', group: 'alerting', unit: 'count' },
   'notifications.max_channels': { label: 'Notification channels', group: 'alerting', unit: 'count' },
   'digests.max_recipients': { label: 'Digest recipients', group: 'alerting', unit: 'count' },

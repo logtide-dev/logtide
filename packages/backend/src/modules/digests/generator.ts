@@ -22,11 +22,13 @@ import { QueryTimeoutError } from '@logtide/reservoir';
 // and costs nothing while the usage section is disabled (the default).
 import { getUsageBreakdown } from '../metering/breakdown.js';
 import { hub } from '@logtide/core';
-import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS } from '@logtide/shared';
+import { DIGEST_SECTION_DEFAULTS, LOG_LEVELS, withoutNames } from '@logtide/shared';
 import type { DigestSections } from '@logtide/shared';
 import { config } from '../../config/index.js';
 import { capabilities } from '../../capabilities/index.js';
 import { generateDigestEmail } from '../../lib/email-templates.js';
+import { hiddenNames } from '../incidents/hidden-names.js';
+import { restrictedNotice } from '../incidents/outgoing.js';
 import { estimatedFlag, isEstimated } from '../traces/estimated.js';
 import type { DigestJobPayload } from './scheduler.js';
 
@@ -106,6 +108,11 @@ export interface DigestReportData {
     resolvedCount: number;
     /** Top 5 MITRE techniques seen in the period */
     topTechniques: Array<{ technique: string; count: number }>;
+    /**
+     * Links of the TLP:RED incidents opened or resolved in the period. They are
+     * left out of every other figure of this section.
+     */
+    restrictedLinks?: string[];
   };
   /** Top 5 monitors by p95 response time, worst first */
   monitorPerformance?: Array<{
@@ -158,6 +165,22 @@ const QUOTA_WARNING_THRESHOLD = 0.8;
 
 /** Incident sources that count as security incidents in the digest. */
 const SECURITY_INCIDENT_SOURCES = ['sigma', 'manual'];
+const MAX_RESTRICTED_LINKS = 10;
+
+/** Not TLP:RED: nothing of those incidents is named or broken down in a digest. */
+const UNRESTRICTED = sql<boolean>`incidents.tlp IS DISTINCT FROM 'RED'`;
+/** Detections outside every TLP:RED incident. */
+const DETECTION_UNRESTRICTED = sql<boolean>`NOT EXISTS (
+  SELECT 1 FROM incidents i
+  WHERE i.id = detection_events.incident_id
+    AND i.organization_id = detection_events.organization_id AND i.tlp = 'RED')`;
+
+/** A rule or monitor without a TLP:RED incident active in the period, so it may be named. */
+function sourceUnrestricted(column: 'alert_rule_id' | 'monitor_id', id: string, period: Period) {
+  return sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM incidents i
+    WHERE i.${sql.ref(column)} = ${sql.ref(id)} AND i.tlp = 'RED' AND i.last_event_at >= ${period.from})`;
+}
 
 let emailTransporter: Transporter | null = null;
 
@@ -486,6 +509,7 @@ export class DigestGeneratorService {
       .selectFrom('detection_events')
       .select((eb) => ['rule_title', 'severity', eb.fn.countAll<number>().as('count')] as const)
       .where('organization_id', '=', organizationId)
+      .where(DETECTION_UNRESTRICTED)
       .where('time', '>=', period.from)
       .where('time', '<', period.to)
       .groupBy(['rule_title', 'severity'])
@@ -502,10 +526,12 @@ export class DigestGeneratorService {
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
       .executeTakeFirst();
 
+    // The title of a rule of an external tool can spell whom a RED incident is about.
+    const names = await hiddenNames(organizationId, topRules.map((r) => r.rule_title));
     return {
       totalDetections: Number(totalRow?.count ?? 0),
       topRules: topRules.map((r) => ({
-        ruleTitle: r.rule_title,
+        ruleTitle: withoutNames(r.rule_title, names),
         severity: r.severity,
         count: Number(r.count),
       })),
@@ -552,6 +578,19 @@ export class DigestGeneratorService {
       .execute();
 
     const statsByMonitor = new Map(rows.map((r) => [r.monitor_id, r]));
+    // Counted in the totals, never named: monitors of a TLP:RED incident.
+    const restricted = new Set(
+      (
+        await db
+          .selectFrom('incidents')
+          .select('monitor_id')
+          .where('organization_id', '=', organizationId)
+          .where('tlp', '=', 'RED')
+          .where('monitor_id', 'is not', null)
+          .where('last_event_at', '>=', period.from)
+          .execute()
+      ).map((r) => r.monitor_id)
+    );
 
     let overallSuccessful = 0;
     let overallTotal = 0;
@@ -564,7 +603,7 @@ export class DigestGeneratorService {
       overallSuccessful += successful;
       overallTotal += total;
 
-      if (total > 0) {
+      if (total > 0 && !restricted.has(monitor.id)) {
         perMonitor.push({
           name: monitor.name,
           uptimePct: Math.round((successful / total) * 10000) / 100,
@@ -757,6 +796,7 @@ export class DigestGeneratorService {
       .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
       .select((eb) => ['alert_rules.name', eb.fn.countAll<number>().as('count')] as const)
       .where('alert_rules.organization_id', '=', organizationId)
+      .where(sourceUnrestricted('alert_rule_id', 'alert_rules.id', period))
       .where('alert_history.triggered_at', '>=', period.from)
       .where('alert_history.triggered_at', '<', period.to)
       .groupBy('alert_rules.name')
@@ -944,6 +984,7 @@ export class DigestGeneratorService {
       .selectFrom('incidents')
       .select((eb) => ['severity', eb.fn.countAll<number>().as('count')] as const)
       .where('organization_id', '=', organizationId)
+      .where(UNRESTRICTED)
       .where('created_at', '>=', period.from)
       .where('created_at', '<', period.to)
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
@@ -957,6 +998,7 @@ export class DigestGeneratorService {
       .where('resolved_at', '>=', period.from)
       .where('resolved_at', '<', period.to)
       .where('source', 'in', SECURITY_INCIDENT_SOURCES)
+      .where(UNRESTRICTED)
       .executeTakeFirst();
 
     // Only mitre_techniques is unnested here. Unnesting mitre_techniques and
@@ -972,9 +1014,26 @@ export class DigestGeneratorService {
       .where('time', '>=', period.from)
       .where('time', '<', period.to)
       .where('mitre_techniques', 'is not', null)
+      .where(DETECTION_UNRESTRICTED)
       .groupBy('technique')
       .orderBy('count', 'desc')
       .limit(5)
+      .execute();
+
+    const restricted = await db
+      .selectFrom('incidents')
+      .select('id')
+      .where('organization_id', '=', organizationId)
+      .where('tlp', '=', 'RED')
+      .where('source', 'in', SECURITY_INCIDENT_SOURCES)
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('created_at', '>=', period.from), eb('created_at', '<', period.to)]),
+          eb.and([eb('resolved_at', '>=', period.from), eb('resolved_at', '<', period.to)]),
+        ])
+      )
+      .orderBy('created_at', 'desc')
+      .limit(MAX_RESTRICTED_LINKS)
       .execute();
 
     const openedBySeverity = openedRows
@@ -989,11 +1048,12 @@ export class DigestGeneratorService {
     const resolvedCount = Number(resolvedRow?.count ?? 0);
     const openedTotal = openedBySeverity.reduce((sum, r) => sum + r.count, 0);
 
-    if (openedTotal === 0 && resolvedCount === 0 && topTechniques.length === 0) {
+    const restrictedLinks = restricted.map((r) => restrictedNotice(r.id).link);
+    if (openedTotal === 0 && resolvedCount === 0 && topTechniques.length === 0 && restrictedLinks.length === 0) {
       return undefined;
     }
 
-    return { openedBySeverity, resolvedCount, topTechniques };
+    return { openedBySeverity, resolvedCount, topTechniques, ...(restrictedLinks.length && { restrictedLinks }) };
   }
 
   /** Position in SEVERITY_ORDER; unknown severities sort last. */
@@ -1030,6 +1090,7 @@ export class DigestGeneratorService {
       // monitor leaves its results behind, so the joined side is scoped
       // explicitly rather than trusted to be same-tenant.
       .where('monitors.organization_id', '=', organizationId)
+      .where(sourceUnrestricted('monitor_id', 'monitors.id', period))
       .where('monitor_results.time', '>=', period.from)
       .where('monitor_results.time', '<', period.to)
       .groupBy(['monitor_results.monitor_id', 'monitors.name'])

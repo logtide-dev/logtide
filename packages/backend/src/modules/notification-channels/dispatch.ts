@@ -12,6 +12,7 @@
 import type { WebhookEventType } from '@logtide/shared';
 import { webhookDispatcher } from '../webhooks/index.js';
 import { webhookDeliveryService } from '../webhooks/service.js';
+import type { IncidentRefs } from '../incidents/outgoing.js';
 import type { ChannelMessage, MessagingKind } from '../webhooks/types.js';
 import {
   PAGERDUTY_EVENTS_URL,
@@ -30,6 +31,8 @@ export interface OnCallNotify {
   link?: string;
   details?: Record<string, unknown>;
   ruleId?: string;
+  /** The incident the page is about, see `modules/incidents/outgoing.ts`. */
+  about?: IncidentRefs;
 }
 
 export interface OnCallTarget {
@@ -71,6 +74,7 @@ export async function notifyOnCall(target: OnCallTarget, event: OnCallNotify): P
     eventId: `${event.dedupKey}:${event.action}:${target.channelId}`,
     channelId: target.channelId,
     ruleId: event.ruleId,
+    about: event.about,
   };
 
   if (target.service === 'jsm') {
@@ -135,6 +139,7 @@ export interface ChannelNotify {
   ruleId?: string;
   metadata?: Record<string, unknown>;
   message: ChannelMessage;
+  about?: IncidentRefs;
 }
 
 async function notifyMessaging(target: MessagingTarget, event: ChannelNotify): Promise<void> {
@@ -163,6 +168,7 @@ async function notifyMessaging(target: MessagingTarget, event: ChannelNotify): P
     channelId: target.channelId,
     ruleId: event.ruleId,
     metadata: event.metadata,
+    about: event.about,
     render: {
       kind: target.kind,
       message: { ...event.message, occurredAt: event.message.occurredAt ?? new Date().toISOString() },

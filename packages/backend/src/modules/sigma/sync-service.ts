@@ -8,12 +8,26 @@ import { sigmahqClient, type SigmaRuleFile } from './github-client.js';
 import { SigmaParser, isReservedPackSigmaId, RESERVED_PACK_SIGMA_ID_PREFIX } from './parser.js';
 import { SigmaConverter } from './converter.js';
 import { MITREMapper } from './mitre-mapper.js';
+import { techniqueAliases } from '@logtide/shared';
+import { tacticSpellings } from '../siem/attack/read.js';
 import { db } from '../../database/connection.js';
 import { sql } from 'kysely';
-import { context } from '@logtide/shared/context';
-import { assertWithinLimit } from '../../capabilities/index.js';
 import { CapabilityError } from '../../capabilities/errors.js';
-import { SigmaService } from './service.js';
+import type { SigmaRuleState } from '@logtide/shared';
+import { startingState } from './service.js';
+import { assertRoomForRules, setRuleState } from './rule-state.js';
+import { trySamples } from './rule-samples.js';
+import { recordVersion, yamlOf } from './rule-versions.js';
+import { isRunning } from './types.js';
+import { checkRuleSupport } from './support-check.js';
+import { planSourceUpdate, supportColumns, unsupportedNotes } from './support-state.js';
+import { UPGRADE_QUIET_MS } from './rule-upgrade.js';
+import { saveSyncRun, type SyncEntry } from './sync-results.js';
+import type { SourceChange } from './sources/diff.js';
+import { textHash } from './sources/rule-files.js';
+import { storedReleases } from './sources/sigmahq-releases.js';
+import { claimSigmaHQ, sigmahqRow } from './sources/sigmahq-source.js';
+import { isFromLaterCommit } from './sources/stored-rules.js';
 
 export interface SyncOptions {
   organizationId: string;
@@ -35,6 +49,9 @@ export interface SyncOptions {
    * 'skip-new': skip importing new rules, process only updates to existing rules.
    */
   onLimitExceeded?: 'abort' | 'skip-new';
+  /** State of the rules it adds: test by default. Rules already there keep theirs. */
+  initialState?: SigmaRuleState;
+  userId?: string | null;
 }
 
 export interface SyncResult {
@@ -43,6 +60,8 @@ export interface SyncResult {
   failed: number;
   skipped: number;
   skippedNewRules?: number;
+  /** Rules imported but off because the engine cannot evaluate them. */
+  unsupported: number;
   errors: Array<{ rule: string; error: string }>;
   warnings: string[];
   commitHash: string;
@@ -58,12 +77,21 @@ export interface SyncStatus {
 }
 
 export class SigmaSyncService {
-  private readonly sigmaService = new SigmaService();
-
   /**
-   * Sync rules from SigmaHQ repository
+   * Imports rules of the current SigmaHQ release, and updates those of the
+   * selection already imported. The nightly update of the rules an organization
+   * has is in sources/sync.ts; the two never run at once for one organization.
    */
   async syncFromSigmaHQ(options: SyncOptions): Promise<SyncResult> {
+    const claim = await claimSigmaHQ(options.organizationId);
+    try {
+      return await this.importRules({ ...options, initialState: options.initialState ?? claim.row.initial_state });
+    } finally {
+      await claim.release();
+    }
+  }
+
+  private async importRules(options: SyncOptions): Promise<SyncResult> {
     const {
       organizationId,
       projectId,
@@ -75,6 +103,8 @@ export class SigmaSyncService {
       webhookUrl,
       onProgress,
       onLimitExceeded = 'abort',
+      initialState = 'test',
+      userId = null,
     } = options;
 
     console.log(`[SigmaSync] Starting sync for organization ${organizationId}`);
@@ -85,9 +115,33 @@ export class SigmaSyncService {
       imported: 0,
       failed: 0,
       skipped: 0,
+      unsupported: 0,
       errors: [],
       warnings: [],
       commitHash: '',
+    };
+    const startedAt = new Date();
+    const entries: SyncEntry[] = [];
+    const changes: SourceChange[] = [];
+    const saveRun = async () => {
+      for (const e of result.errors) entries.push({ status: 'error', rule: e.rule, message: e.error });
+      try {
+        await saveSyncRun({
+          organizationId,
+          projectId,
+          commitHash: result.commitHash,
+          success: result.success,
+          imported: result.imported,
+          failed: result.failed,
+          skipped: result.skipped,
+          startedAt,
+          entries,
+          changes,
+          startedBy: userId,
+        });
+      } catch (error) {
+        console.error('[SigmaSync] Could not save the sync result:', error);
+      }
     };
 
     try {
@@ -158,8 +212,8 @@ export class SigmaSyncService {
       console.log(`[SigmaSync] Found ${ruleFiles.length} rules to process`);
 
       // Pre-check the whole batch so a partial sync never applies (WS2)
-      // Count only rules that don't already exist (new inserts will be enabled=true by default).
-      if (ruleFiles.length > 0) {
+      // Count only rules that don't already exist, when they are going to run.
+      if (ruleFiles.length > 0 && isRunning(initialState)) {
         const existingPaths = await db
           .selectFrom('sigma_rules')
           .select('sigmahq_path')
@@ -173,12 +227,7 @@ export class SigmaSyncService {
         if (plannedCount > 0) {
           let limitExceeded = false;
           try {
-            await context.runAsSystem('sigma:sync-limit-check', async () => {
-              await context.with({ organizationId }, async () => {
-                const activeCount = await this.sigmaService.countActiveRules(organizationId);
-                await assertWithinLimit('sigma.max_active_rules', activeCount, plannedCount);
-              });
-            });
+            await assertRoomForRules(organizationId, plannedCount);
           } catch (err) {
             if (err instanceof CapabilityError) {
               if (onLimitExceeded === 'abort') {
@@ -196,12 +245,19 @@ export class SigmaSyncService {
             result.warnings.push(
               `sigma.max_active_rules limit reached, new rule imports skipped`
             );
+            entries.push({
+              status: 'warning',
+              rule: 'SYNC_PROCESS',
+              message: `sigma.max_active_rules limit reached, ${plannedCount} new rules skipped`,
+            });
             console.log(`[SigmaSync] Limit reached for org ${organizationId}: skipping ${plannedCount} new rules, processing updates only`);
             // Filter ruleFiles down to only existing paths
             ruleFiles = ruleFiles.filter((r) => existingPathSet.has(r.path));
           }
         }
       }
+
+      const release = (await storedReleases()).find((r) => r.tag === result.commitHash);
 
       // Process each rule
       for (let i = 0; i < ruleFiles.length; i++) {
@@ -215,13 +271,13 @@ export class SigmaSyncService {
           // Check if rule already exists (by sigmahq_path)
           const existing = await db
             .selectFrom('sigma_rules')
-            .select(['id', 'sigmahq_commit', 'alert_rule_id'])
+            .selectAll()
             .where('organization_id', '=', organizationId)
             .where('sigmahq_path', '=', ruleFile.path)
             .executeTakeFirst();
 
           // Skip if already imported with same commit
-          if (existing && existing.sigmahq_commit === result.commitHash) {
+          if (existing && (existing.sigmahq_commit === result.commitHash || isFromLaterCommit(existing, release?.publishedAt ?? null))) {
             console.log(`[SigmaSync] Skipping (already synced): ${ruleFile.name}`);
             result.skipped++;
             continue;
@@ -260,14 +316,20 @@ export class SigmaSyncService {
           // notification settings (email, webhook). The Detection Engine handles
           // all Sigma features, so no need to distinguish simple vs complex.
           let alertRuleId: string | undefined;
-          let conversionStatus: 'success' | 'partial' | 'failed' = 'success';
           let conversionNotes = '';
+          const plan = existing
+            ? planSourceUpdate({ ...existing, sigmahq_path: ruleFile.path }, sigmaRule)
+            : null;
+          const support = plan?.support ?? checkRuleSupport(sigmaRule);
 
           // A rule that already has an alert rule keeps it untouched (recipients,
           // webhook, threshold): a resync must not add a second one or reset it.
           const hasAlertRule = !!existing?.alert_rule_id;
 
-          if (autoCreateAlerts && !hasAlertRule) {
+          const state = existing?.state ?? startingState(initialState, support);
+
+          // An unsupported rule gets no alert rule: it would fire on every log.
+          if (autoCreateAlerts && !hasAlertRule && support.supported) {
             const conversion = SigmaConverter.convert(sigmaRule, {
               organizationId,
               projectId,
@@ -275,12 +337,13 @@ export class SigmaSyncService {
               webhookUrl,
             });
 
-            conversionStatus = conversion.success ? 'success' : 'failed';
             conversionNotes = conversion.conversionNotes;
 
             if (conversion.warnings.length > 0) {
-              conversionStatus = 'partial';
               result.warnings.push(...conversion.warnings);
+              for (const message of conversion.warnings) {
+                entries.push({ status: 'warning', rule: ruleFile.name, title: sigmaRule.title, message });
+              }
             }
 
             // Create alert rule if conversion succeeded
@@ -291,7 +354,8 @@ export class SigmaSyncService {
                   organization_id: organizationId,
                   project_id: projectId || null,
                   name: conversion.alertRule.name,
-                  enabled: conversion.alertRule.enabled,
+                  // It follows the state of the rule (rule-state.ts).
+                  enabled: conversion.alertRule.enabled && state === 'production',
                   service: conversion.alertRule.service || null,
                   level: conversion.alertRule.level as ('debug' | 'info' | 'warn' | 'error' | 'critical')[],
                   threshold: conversion.alertRule.threshold,
@@ -307,72 +371,152 @@ export class SigmaSyncService {
             }
           }
 
+          const alertPaused = !!alertRuleId && state !== 'production';
+          let sigmaRuleId: string;
+
           // Update existing or insert new sigma_rule
           if (existing) {
-            await db
-              .updateTable('sigma_rules')
-              .set({
+            sigmaRuleId = existing.id;
+            await db.transaction().execute(async (trx) => {
+              await trx
+                .updateTable('sigma_rules')
+                .set({
+                  title: sigmaRule.title,
+                  description: sigmaRule.description || null,
+                  author: sigmaRule.author || null,
+                  date: sigmaRule.date ? new Date(sigmaRule.date) : null,
+                  level: sigmaRule.level || null,
+                  status: sigmaRule.status || null,
+                  logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
+                  detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
+                  ...(hasAlertRule ? {} : { email_recipients: emailRecipients, webhook_url: webhookUrl || null }),
+                  tags: sigmaRule.tags || null,
+                  mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
+                  mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
+                  sigmahq_path: ruleFile.path,
+                  sigmahq_commit: result.commitHash,
+                  raw_yaml: yamlContent,
+                  source_hash: textHash(yamlContent),
+                  source_removed_at: null,
+                  last_synced_at: new Date(),
+                  ...supportColumns(support),
+                  // Notes describe the alert rule: keep them when it was not re-created.
+                  ...(hasAlertRule ? {} : { conversion_notes: conversionNotes || null }),
+                  ...(hasAlertRule && existing.support_problems ? { conversion_notes: null } : {}),
+                  ...(support.supported ? {} : { conversion_notes: unsupportedNotes(support) }),
+                  ...(plan?.switchOff ? { support_notice: 'disabled' as const } : {}),
+                  ...(plan?.quiet
+                    ? { quiet_until: new Date(Date.now() + UPGRADE_QUIET_MS), support_notice: 'quiet' as const }
+                    : {}),
+                  ...(plan?.startsIgnoring ? { support_notice: 'ignores_count' as const } : {}),
+                  // Only set alert_rule_id when we just created one; otherwise
+                  // leave the existing value alone (don't clobber with the
+                  // sigma_rule's own id — that column is a FK to alert_rules).
+                  ...(alertRuleId ? { alert_rule_id: alertRuleId, linked_alert_paused: alertPaused } : {}),
+                  updated_at: new Date(),
+                })
+                .where('id', '=', existing.id)
+                .where('organization_id', '=', organizationId)
+                .execute();
+              await recordVersion(trx, {
+                organizationId,
+                ruleId: existing.id,
+                yaml: yamlContent,
+                origin: 'synced',
+                sourceCommit: result.commitHash,
+                userId,
+                previous: { yaml: yamlOf(existing), updatedAt: existing.updated_at },
+              });
+            });
+            // Its linked alert rule is paused with it.
+            if (plan?.switchOff) await setRuleState([existing.id], 'off', { organizationId, userId: null });
+            const { failing, total } = await trySamples(existing.id, organizationId);
+            if (failing > 0) {
+              entries.push({
+                status: 'warning',
+                rule: ruleFile.name,
                 title: sigmaRule.title,
-                description: sigmaRule.description || null,
-                author: sigmaRule.author || null,
-                date: sigmaRule.date ? new Date(sigmaRule.date) : null,
-                level: sigmaRule.level || null,
-                status: sigmaRule.status || null,
-                logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
-                detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
-                ...(hasAlertRule ? {} : { email_recipients: emailRecipients, webhook_url: webhookUrl || null }),
-                tags: sigmaRule.tags || null,
-                mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
-                mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
-                sigmahq_path: ruleFile.path,
-                sigmahq_commit: result.commitHash,
-                raw_yaml: yamlContent,
-                last_synced_at: new Date(),
-                // Conversion fields describe the alert rule: keep them when it was not re-created.
-                ...(hasAlertRule ? {} : { conversion_status: conversionStatus, conversion_notes: conversionNotes || null }),
-                // Only set alert_rule_id when we just created one; otherwise
-                // leave the existing value alone (don't clobber with the
-                // sigma_rule's own id — that column is a FK to alert_rules).
-                ...(alertRuleId ? { alert_rule_id: alertRuleId } : {}),
-                updated_at: new Date(),
-              })
-              .where('id', '=', existing.id)
-              .execute();
+                sigmaRuleId,
+                message: `${failing} of ${total} sample logs no longer behave as expected`,
+              });
+            }
 
             console.log(`[SigmaSync] Updated: ${ruleFile.name}`);
           } else {
-            await db
-              .insertInto('sigma_rules')
-              .values({
-                organization_id: organizationId,
-                project_id: projectId || null,
-                sigma_id: sigmaRule.id || null,
-                title: sigmaRule.title,
-                description: sigmaRule.description || null,
-                author: sigmaRule.author || null,
-                date: sigmaRule.date ? new Date(sigmaRule.date) : null,
-                level: sigmaRule.level || null,
-                status: sigmaRule.status || null,
-                logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
-                detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
-                email_recipients: emailRecipients,
-                webhook_url: webhookUrl || null,
-                tags: sigmaRule.tags || null,
-                mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
-                mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
-                sigmahq_path: ruleFile.path,
-                sigmahq_commit: result.commitHash,
-                raw_yaml: yamlContent,
-                last_synced_at: new Date(),
-                conversion_status: conversionStatus,
-                conversion_notes: conversionNotes || null,
-                alert_rule_id: alertRuleId || null,
-              })
-              .execute();
+            const inserted = await db.transaction().execute(async (trx) => {
+              const row = await trx
+                .insertInto('sigma_rules')
+                .values({
+                  organization_id: organizationId,
+                  project_id: projectId || null,
+                  sigma_id: sigmaRule.id || null,
+                  title: sigmaRule.title,
+                  description: sigmaRule.description || null,
+                  author: sigmaRule.author || null,
+                  date: sigmaRule.date ? new Date(sigmaRule.date) : null,
+                  level: sigmaRule.level || null,
+                  status: sigmaRule.status || null,
+                  logsource: JSON.parse(JSON.stringify(sigmaRule.logsource)),
+                  detection: JSON.parse(JSON.stringify(sigmaRule.detection)),
+                  email_recipients: emailRecipients,
+                  webhook_url: webhookUrl || null,
+                  tags: sigmaRule.tags || null,
+                  mitre_tactics: mitre.tactics.length > 0 ? mitre.tactics : null,
+                  mitre_techniques: mitre.techniques.length > 0 ? mitre.techniques : null,
+                  sigmahq_path: ruleFile.path,
+                  sigmahq_commit: result.commitHash,
+                  raw_yaml: yamlContent,
+                  source_hash: textHash(yamlContent),
+                  last_synced_at: new Date(),
+                  ...supportColumns(support),
+                  state,
+                  state_changed_at: new Date(),
+                  state_changed_by: userId,
+                  linked_alert_paused: alertPaused,
+                  conversion_notes: support.supported ? conversionNotes || null : unsupportedNotes(support),
+                  alert_rule_id: alertRuleId || null,
+                })
+                .returning('id')
+                .executeTakeFirstOrThrow();
+              await recordVersion(trx, {
+                organizationId,
+                ruleId: row.id,
+                yaml: yamlContent,
+                origin: 'created',
+                sourceCommit: result.commitHash,
+                userId,
+              });
+              return row;
+            });
+            sigmaRuleId = inserted.id;
 
             console.log(`[SigmaSync] Imported: ${ruleFile.name}`);
           }
 
+          if (!support.supported) {
+            result.unsupported++;
+            entries.push({
+              status: 'unsupported',
+              rule: ruleFile.name,
+              title: sigmaRule.title,
+              sigmaRuleId,
+              message:
+                (plan?.switchOff ? 'Switched off by this sync. ' : '') + support.problems.map((p) => p.message).join('; '),
+            });
+          }
+
+          changes.push({
+            kind: existing ? 'changed' : 'added',
+            path: ruleFile.path,
+            previousPath: null,
+            position: 0,
+            sigmaId: sigmaRule.id || null,
+            title: sigmaRule.title,
+            ruleId: sigmaRuleId,
+            beforeYaml: existing ? yamlOf(existing) : null,
+            afterYaml: yamlContent,
+            message: null,
+          });
           result.imported++;
         } catch (error) {
           console.error('[SigmaSync] Error processing %s:', ruleFile.name, error);
@@ -385,6 +529,7 @@ export class SigmaSyncService {
       }
 
       console.log(`[SigmaSync] Sync completed: ${result.imported} imported, ${result.failed} failed, ${result.skipped} skipped`);
+      await saveRun();
 
       return result;
     } catch (error) {
@@ -398,6 +543,7 @@ export class SigmaSyncService {
         rule: 'SYNC_PROCESS',
         error: error instanceof Error ? error.message : 'Unknown error',
       });
+      await saveRun();
       return result;
     }
   }
@@ -417,7 +563,8 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .select([
         db.fn.count('id').as('total_rules'),
-        db.fn.max('last_synced_at').as('last_synced_at'),
+        sql<number>`count(*) FILTER (WHERE sigmahq_path IS NOT NULL)`.as('sigmahq_rules'),
+        sql<Date | null>`max(last_synced_at) FILTER (WHERE repository_id IS NULL)`.as('last_synced_at'),
       ])
       .where('organization_id', '=', organizationId)
       .executeTakeFirst();
@@ -429,16 +576,17 @@ export class SigmaSyncService {
       .where('conversion_status', '=', 'failed')
       .executeTakeFirst();
 
-    // Calculate next scheduled sync (daily at 2:00 AM)
-    const nextSync = this.calculateNextSyncTime();
+    // Real dates: when SigmaHQ was last read for this organization, and when it will be.
+    const source = Number(stats?.sigmahq_rules ?? 0) > 0 ? await sigmahqRow(organizationId) : null;
+    const lastSynced = source?.last_success_at ?? stats?.last_synced_at;
 
     return {
       organizationId,
-      lastSyncedAt: stats?.last_synced_at ? new Date(stats.last_synced_at) : null,
+      lastSyncedAt: lastSynced ? new Date(lastSynced) : null,
       totalRules: Number(stats?.total_rules || 0),
       syncedRules: Number(stats?.total_rules || 0) - Number(failedCount?.count || 0),
       failedRules: Number(failedCount?.count || 0),
-      nextScheduledSync: nextSync,
+      nextScheduledSync: source?.enabled && source.next_check_at ? new Date(source.next_check_at) : null,
     };
   }
 
@@ -453,7 +601,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_techniques')} @> ARRAY[${techniqueId}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_techniques')} && ${techniqueAliases(techniqueId)}::text[]`)
       .execute();
 
     return rules;
@@ -470,7 +618,7 @@ export class SigmaSyncService {
       .selectFrom('sigma_rules')
       .selectAll()
       .where('organization_id', '=', organizationId)
-      .where(sql<boolean>`${sql.ref('mitre_tactics')} @> ARRAY[${tacticName}]::text[]`)
+      .where(sql<boolean>`${sql.ref('mitre_tactics')} && ${tacticSpellings(tacticName)}::text[]`)
       .execute();
 
     return rules;
@@ -488,26 +636,6 @@ export class SigmaSyncService {
       .execute();
 
     return rules;
-  }
-
-  /**
-   * Calculate next scheduled sync time
-   * Default: Daily at 2:00 AM local time
-   * For production: store schedule config in database
-   */
-  private calculateNextSyncTime(): Date {
-    const now = new Date();
-    const next = new Date(now);
-
-    // Set to 2:00 AM
-    next.setHours(2, 0, 0, 0);
-
-    // If 2:00 AM has already passed today, schedule for tomorrow
-    if (next <= now) {
-      next.setDate(next.getDate() + 1);
-    }
-
-    return next;
   }
 }
 

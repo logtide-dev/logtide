@@ -280,6 +280,10 @@ const configSchema = z.object({
   // deployments that legitimately monitor internal services can opt in.
   MONITOR_ALLOW_PRIVATE_TARGETS: z.string().default('false').transform((val) => val === 'true'),
 
+  // Git repositories of detection rules on private networks. Off by default: whoever
+  // administers an organization chooses the address the server connects to.
+  SIGMA_REPOSITORIES_ALLOW_PRIVATE: z.string().default('false').transform((val) => val === 'true'),
+
   // Span alert rules evaluated at the same time by the worker. Never more than a
   // quarter of the database pool (see span-pass.ts).
   SPAN_ALERT_CONCURRENCY: z.string().default('3').transform(Number).pipe(z.number().int().min(1).max(16)),

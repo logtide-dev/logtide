@@ -980,6 +980,11 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       write: true,
       args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), enabled: false }),
     },
+    set_sigma_rule_state: {
+      scope: 'security',
+      write: true,
+      args: (t) => ({ ruleId: t.org.sigmaRuleId, ...orgArg(t), state: 'off' }),
+    },
     enable_detection_pack: {
       scope: 'security',
       write: true,
@@ -1126,6 +1131,7 @@ describe('MCP isolation: no credential reads outside its grant', () => {
       { tool: 'add_incident_comment', args: (i) => ({ incidentId: i.incidentId, comment: 'ZZCOMMENT' }) },
       { tool: 'get_sigma_rule', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id }) },
       { tool: 'set_sigma_rule_enabled', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, enabled: false }) },
+      { tool: 'set_sigma_rule_state', args: (i, _p, o) => ({ ruleId: i.sigmaRuleId, organizationId: o.id, state: 'test' }) },
       { tool: 'get_monitor', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId }) },
       { tool: 'set_monitor_enabled', args: (i, p) => ({ projectId: p.id, monitorId: i.monitorId, enabled: false }) },
       { tool: 'get_status_incident', args: (i, p) => ({ projectId: p.id, incidentId: i.statusIncidentId }) },

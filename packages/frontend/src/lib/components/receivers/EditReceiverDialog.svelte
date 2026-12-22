@@ -14,7 +14,11 @@
     type ReceiverEvent,
     type ReceiverFieldMapping,
     type ReceiverPatch,
+    type ReceiverTestInput,
+    type ReceiverTestResult,
   } from '$lib/api/receivers';
+  import ReceiverOptions from './ReceiverOptions.svelte';
+  import { hasReceiverOptions, type ReceiverChoices } from './options';
 
   interface Props {
     projectId: string;
@@ -22,10 +26,12 @@
     receiver: Receiver | null;
     /** Only what was changed, with the values the dialog opened with. */
     onSubmit: (patch: ReceiverPatch & { expected: ReceiverPatch }) => Promise<void>;
+    /** Tries a pasted message; nothing is saved. */
+    onTest?: (input: ReceiverTestInput) => Promise<ReceiverTestResult>;
     onClose: () => void;
   }
 
-  let { projectId, receiver, onSubmit, onClose }: Props = $props();
+  let { projectId, receiver, onSubmit, onTest, onClose }: Props = $props();
 
   const PATHS = [
     { key: 'message', label: 'Message path', placeholder: 'error.message' },
@@ -45,7 +51,19 @@
   let submitting = $state(false);
   let error = $state('');
 
+  let choices = $state<ReceiverChoices>();
+  /** What the options said when the dialog opened, to write them only if they were changed. */
+  let opened = $state.raw<{ id: string; incidents: string; minLevel: number | null } | null>(null);
+
   const generic = $derived(receiver?.adapterType === 'generic');
+  const withOptions = $derived(receiver !== null && hasReceiverOptions(receiver.adapterType));
+
+  $effect(() => {
+    if (!receiver) opened = null;
+    else if (choices && opened?.id !== receiver.id) {
+      opened = { id: receiver.id, incidents: JSON.stringify(choices.incidentSettings), minLevel: choices.minLevel };
+    }
+  });
 
   $effect(() => {
     const current = receiver;
@@ -57,6 +75,7 @@
       eventId = '';
       tested = null;
       error = '';
+      choices = undefined;
       if (current?.adapterType === 'generic') void loadEvents(project, current.id);
     });
   });
@@ -116,9 +135,15 @@
     if (submitting || !name.trim() || !receiver) return;
     // What was not edited here is not written, so a change made elsewhere stays.
     const pathsChanged = generic && PATHS.some(({ key }) => paths[key].trim() !== (receiver?.fieldMapping?.[key] ?? ''));
+    const wazuh = receiver.adapterType === 'wazuh';
+    const incidentsChanged =
+      withOptions && !wazuh && !!choices && !!opened && JSON.stringify(choices.incidentSettings) !== opened.incidents;
+    const levelChanged = wazuh && !!choices && !!opened && choices.minLevel !== opened.minLevel;
     const patch: ReceiverPatch = {
       ...(name.trim() !== receiver.name && { name: name.trim() }),
       ...(pathsChanged && { fieldMapping: mapping }),
+      ...(incidentsChanged && { incidentSettings: choices?.incidentSettings ?? null }),
+      ...(levelChanged && { minLevel: choices?.minLevel ?? null }),
     };
     if (Object.keys(patch).length === 0) {
       onClose();
@@ -127,7 +152,15 @@
     submitting = true;
     error = '';
     try {
-      await onSubmit({ ...patch, expected: { name: receiver.name, fieldMapping: receiver.fieldMapping } });
+      await onSubmit({
+        ...patch,
+        expected: {
+          name: receiver.name,
+          fieldMapping: receiver.fieldMapping,
+          ...(incidentsChanged && { incidentSettings: receiver.incidentSettings ?? null }),
+          ...(levelChanged && { minLevel: receiver.minLevel ?? null }),
+        },
+      });
       onClose();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not update the receiver';
@@ -220,13 +253,27 @@
         </div>
       {/if}
 
+      {#if receiver && withOptions}
+        {#key receiver.id}
+          <ReceiverOptions
+            adapterType={receiver.adapterType}
+            {name}
+            fieldMapping={mapping}
+            current={{ incidentSettings: receiver.incidentSettings, minLevel: receiver.minLevel }}
+            {onTest}
+            disabled={submitting}
+            bind:choices
+          />
+        {/key}
+      {/if}
+
       {#if error}
         <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
       {/if}
 
       <DialogFooter>
         <Button type="button" variant="outline" onclick={onClose} disabled={submitting}>Cancel</Button>
-        <Button type="submit" disabled={submitting || !name.trim()} class="gap-2">
+        <Button type="submit" disabled={submitting || !name.trim() || (withOptions && choices?.incomplete)} class="gap-2">
           {#if submitting}<Spinner size="sm" />{/if}
           Save changes
         </Button>

@@ -18,6 +18,7 @@ function created(): SigmaException {
   return {
     id: 'ex-1',
     ruleId: 'rule-1',
+    sourceKind: 'sigma',
     conditions: [],
     reason: null,
     expiresAt: null,

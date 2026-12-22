@@ -179,6 +179,8 @@ export interface NotificationContext {
   severity?: 'critical' | 'high' | 'medium' | 'low' | 'informational';
   metadata?: Record<string, unknown>;
   link?: string;
+  /** About a TLP:RED incident: already cut, and emails are worded like all the others about one. */
+  restricted?: boolean;
 }
 
 /**

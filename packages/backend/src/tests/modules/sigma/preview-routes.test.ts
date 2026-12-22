@@ -49,10 +49,10 @@ describe('sigma rule history preview', () => {
       payload: { organizationId: s.orgId, ...body },
     });
 
-  it('rejects a range other than 24h and 7d with 400', async () => {
+  it('rejects a range it does not know with 400', async () => {
     const s = await setup();
     const rule = await createTestSigmaRule({ organizationId: s.orgId, ...NEEDLE_RULE });
-    expect((await preview(s, rule.id, { range: '30d' })).statusCode).toBe(400);
+    expect((await preview(s, rule.id, { range: '90d' })).statusCode).toBe(400);
     expect((await preview(s, rule.id, {})).statusCode).toBe(400);
   });
 

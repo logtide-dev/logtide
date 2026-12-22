@@ -129,6 +129,7 @@ export async function runDomainCheck(
       .where('monitor_id', '=', monitor.id)
       .forUpdate()
       .executeTakeFirst();
+    // tenant-scope-ok: the monitor this check is for, read again
     const current = await trx
       .selectFrom('monitors')
       .select(['target', 'enabled', 'check_config'])
@@ -350,7 +351,7 @@ export async function queueOnCallResolve(db: Kysely<Database>, monitor: Monitor,
   try {
     const row = await db
       .selectFrom('monitor_status')
-      .select('expiry_state')
+      .select(['expiry_state', 'incident_id'])
       .where('monitor_id', '=', monitor.id)
       .executeTakeFirst();
     const state = row?.expiry_state as ExpiryState | null | undefined;
@@ -366,6 +367,8 @@ export async function queueOnCallResolve(db: Kysely<Database>, monitor: Monitor,
       severity: 'high',
       target: monitor.target,
       channelIds: channelIds.length > 0 ? channelIds : undefined,
+      // For the TLP label: a deleted monitor leaves its incidents unlinked.
+      incidentId: row?.incident_id ?? null,
       domainExpiry: {
         noticeId: randomUUID(),
         kind: 'silent',

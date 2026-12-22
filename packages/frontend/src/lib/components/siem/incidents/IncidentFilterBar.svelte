@@ -1,5 +1,13 @@
 <script lang="ts">
-	import type { IncidentStatus, Severity } from '@logtide/shared';
+	import {
+		INCIDENT_PRIORITIES,
+		TLP_LEVELS,
+		type IncidentPriority,
+		type IncidentStatus,
+		type Severity,
+		type Tlp,
+	} from '@logtide/shared';
+	import { Input } from '$lib/components/ui/input';
 	import type { IncidentSource } from '$lib/api/incidents';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import X from '@lucide/svelte/icons/x';
@@ -20,16 +28,51 @@
 		service?: string;
 		technique?: string;
 		ruleId?: string;
+		priority?: IncidentPriority[];
+		tlp?: (Tlp | 'none')[];
+		q?: string;
+		from?: string;
+		to?: string;
 		onChange: (patch: Partial<InboxUrlState>) => void;
 		onReset: () => void;
 	}
 
-	let { status, severity, source, assignee, service, technique, ruleId, onChange, onReset }: Props =
-		$props();
+	let {
+		status,
+		severity,
+		source,
+		assignee,
+		service,
+		technique,
+		ruleId,
+		priority = [],
+		tlp = [],
+		q,
+		from,
+		to,
+		onChange,
+		onReset,
+	}: Props = $props();
+
+	const priorityOptions = INCIDENT_PRIORITIES.map((p) => ({ value: p, label: p }));
+	const tlpOptions = [
+		...TLP_LEVELS.map((t) => ({ value: t, label: `TLP:${t}` })),
+		{ value: 'none', label: 'Not set' },
+	];
+
+	// Follows the URL, and is sent to it on Enter or when the field is left.
+	let search = $state('');
+	$effect(() => {
+		search = q ?? '';
+	});
+	function applySearch() {
+		const next = search.trim();
+		if (next !== (q ?? '')) onChange({ q: next || undefined });
+	}
 
 	const STATUS_ORDER: IncidentStatus[] = ['open', 'investigating', 'resolved', 'false_positive'];
 	const statusOptions = STATUS_ORDER.map((s) => ({ value: s, label: INCIDENT_STATUS_LABEL[s] }));
-	const sourceOptions = (['sigma', 'alert', 'monitor', 'manual', 'hardware'] as IncidentSource[]).map((s) => ({
+	const sourceOptions = (['sigma', 'alert', 'monitor', 'manual', 'hardware', 'external'] as IncidentSource[]).map((s) => ({
 		value: s,
 		label: INCIDENT_SOURCE_LABEL[s],
 	}));
@@ -59,7 +102,12 @@
 			assignee === 'anyone' &&
 			!service &&
 			!technique &&
-			!ruleId
+			!ruleId &&
+			priority.length === 0 &&
+			tlp.length === 0 &&
+			!q &&
+			!from &&
+			!to
 	);
 
 	const chips = $derived(
@@ -72,6 +120,24 @@
 </script>
 
 <div class="flex flex-wrap items-center gap-2" data-testid="incident-filter-bar">
+	<form
+		class="w-full md:w-64"
+		role="search"
+		onsubmit={(e) => {
+			e.preventDefault();
+			applySearch();
+		}}
+	>
+		<Input
+			type="search"
+			aria-label="Search in titles"
+			placeholder="Search in titles"
+			maxlength={200}
+			class="h-8 max-md:h-11"
+			bind:value={search}
+			onblur={applySearch}
+		/>
+	</form>
 	<div class="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-3 md:contents">
 	<FilterMultiSelect
 		label="Status"
@@ -92,6 +158,43 @@
 		selected={severity}
 		onChange={(next) => onChange({ severity: next as Severity[] })}
 	/>
+	<FilterMultiSelect
+		label="Priority"
+		options={priorityOptions}
+		selected={priority}
+		onChange={(next) => onChange({ priority: next as IncidentPriority[] })}
+	/>
+	<FilterMultiSelect
+		label="TLP"
+		options={tlpOptions}
+		selected={tlp}
+		onChange={(next) => onChange({ tlp: next as (Tlp | 'none')[] })}
+	/>
+	</div>
+
+	<div class="flex items-center gap-2 max-md:w-full">
+		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+			From
+			<Input
+				type="date"
+				aria-label="Created from"
+				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				value={from ?? ''}
+				max={to}
+				onchange={(e) => onChange({ from: e.currentTarget.value || undefined })}
+			/>
+		</label>
+		<label class="flex items-center gap-1 text-xs text-muted-foreground max-md:flex-1">
+			To
+			<Input
+				type="date"
+				aria-label="Created until"
+				class="h-8 w-36 max-md:h-11 max-md:w-full"
+				value={to ?? ''}
+				min={from}
+				onchange={(e) => onChange({ to: e.currentTarget.value || undefined })}
+			/>
+		</label>
 	</div>
 
 	<div role="group" aria-label="Assignee" class="inline-flex rounded-md border p-0.5 max-md:w-full">

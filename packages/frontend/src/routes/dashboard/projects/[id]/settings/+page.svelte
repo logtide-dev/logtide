@@ -18,7 +18,6 @@
   import CreateApiKeyDialog from '$lib/components/CreateApiKeyDialog.svelte';
   import { CreateReceiverDialog, EditReceiverDialog, ReceiverEventsDialog } from '$lib/components/receivers';
   import EditApiKeyDialog from '$lib/components/EditApiKeyDialog.svelte';
-  import Pencil from '@lucide/svelte/icons/pencil';
   import SettingsSection from '$lib/components/app/SettingsSection.svelte';
   import ProjectNotificationSettings from '$lib/components/projects/ProjectNotificationSettings.svelte';
   import ProjectTraceSampling from '$lib/components/projects/ProjectTraceSampling.svelte';
@@ -38,8 +37,11 @@
     type ReceiverAdapterType,
     type ReceiverFieldMapping,
     type ReceiverPatch,
+    type ReceiverIncidentSettings,
   } from '$lib/api/receivers';
+  import type { ReceiverTestInput } from '$lib/api/receivers';
   import { PROJECT_TRASH_DIALOG_TEXT, PROJECT_TRASH_TOAST } from '$lib/utils/project-trash';
+  import Pencil from '@lucide/svelte/icons/pencil';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Plus from '@lucide/svelte/icons/plus';
   import ScrollText from '@lucide/svelte/icons/scroll-text';
@@ -314,6 +316,8 @@
     name: string;
     adapterType: ReceiverAdapterType;
     fieldMapping?: ReceiverFieldMapping | null;
+    incidentSettings?: ReceiverIncidentSettings | null;
+    minLevel?: number | null;
   }) {
     if (!projectId) throw new Error('No project ID');
 
@@ -360,6 +364,9 @@
     if (type === 'github') return 'GitHub';
     if (type === 'uptime') return 'Uptime';
     if (type === 'odoo') return 'Odoo';
+    if (type === 'grafana') return 'Grafana';
+    if (type === 'alertmanager') return 'Alertmanager';
+    if (type === 'wazuh') return 'Wazuh';
     return 'Generic JSON';
   }
 
@@ -746,7 +753,9 @@
 
 <CreateApiKeyDialog bind:open={showCreateApiKeyDialog} onSubmit={handleCreateApiKey} />
 
-<CreateReceiverDialog bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
+<CreateReceiverDialog
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
+  bind:open={showCreateReceiverDialog} onSubmit={handleCreateReceiver} />
 
 <ReceiverEventsDialog bind:open={showEventsDialog} projectId={projectId ?? ''} receiver={eventsReceiver} />
 
@@ -783,5 +792,6 @@
   projectId={projectId ?? ''}
   receiver={receiverToEdit}
   onSubmit={handleEditReceiver}
+  onTest={(input: ReceiverTestInput) => receiversAPI.test(projectId!, input)}
   onClose={() => (receiverToEdit = null)}
 />

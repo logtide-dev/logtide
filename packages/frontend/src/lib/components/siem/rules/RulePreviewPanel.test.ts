@@ -28,6 +28,7 @@ function result(over: Partial<SigmaRulePreviewResult> = {}): SigmaRulePreviewRes
     suppressed: 0,
     truncated: false,
     truncatedReason: null,
+    scannedFrom: '2026-10-19T10:00:00.000Z',
     samples: [
       {
         id: 'log-1',

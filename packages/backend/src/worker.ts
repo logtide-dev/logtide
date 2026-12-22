@@ -7,9 +7,13 @@ import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
+import { createSignInWorker } from './queue/jobs/signin-detection.js';
+import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { runVolumePass } from './modules/siem/detectors/volume/job.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
+import { processSigmaNoticeEmail, SIGMA_NOTICE_QUEUE, type SigmaNoticeEmailData } from './queue/jobs/sigma-notice-email.js';
 import { processIncidentNotification, type IncidentNotificationJob } from './queue/jobs/incident-notification.js';
 import { processExceptionParsing, type ExceptionParsingJobData } from './queue/jobs/exception-parsing.js';
 import { processErrorNotification, type ErrorNotificationJobData } from './queue/jobs/error-notification.js';
@@ -28,7 +32,10 @@ import { maintenanceService } from './modules/maintenances/service.js';
 import { enrichmentService } from './modules/siem/enrichment-service.js';
 import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
-import { sigmaSyncService } from './modules/sigma/sync-service.js';
+import { addMissingSigmaHQRows } from './modules/sigma/sources/sigmahq-source.js';
+import { letGoOfSources, runDueSources } from './modules/sigma/sources/sync.js';
+import { runSupportRecheck } from './modules/sigma/support-recheck.js';
+import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
 import { downloadPrices } from './modules/ai-prices/download.js';
 import { recordShippedPrices } from './modules/ai-prices/history.js';
@@ -66,6 +73,9 @@ const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (j
   await processSigmaDetection(job);
 });
 
+// Sign-ins for the impossible travel detectors, apart from the Sigma job
+const signInWorker = createSignInWorker();
+
 // Create worker for incident auto-grouping
 const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
   await processIncidentAutoGrouping(job);
@@ -74,6 +84,11 @@ const autoGroupWorker = createWorker('incident-autogrouping', async (job) => {
 // Create worker for invitation emails
 const invitationWorker = createWorker<InvitationEmailData>('invitation-email', async (job) => {
   await processInvitationEmail(job);
+});
+
+// Emails about detection rules an upgrade changed
+createWorker<SigmaNoticeEmailData>(SIGMA_NOTICE_QUEUE, async (job) => {
+  await processSigmaNoticeEmail(job);
 });
 
 // Create worker for incident notifications
@@ -621,6 +636,12 @@ async function runRetentionCleanup() {
         });
       }
 
+      try {
+        await cleanTravelData();
+      } catch (error) {
+        console.error('[Worker] Retention of sign-in data failed:', error);
+      }
+
       // Log any failures
       for (const result of summary.results.filter(r => r.error)) {
         console.error(`Retention failed for org ${result.organizationName}: ${result.error}`);
@@ -698,118 +719,60 @@ scheduleNextRetentionCleanup();
 setTimeout(runRetentionCleanup, 2 * 60 * 1000);
 
 // ============================================================================
-// SigmaHQ Daily Sync (Daily at 2:30 AM - 30 min after retention cleanup)
+// Sources of rules: SigmaHQ and git repositories. Each has a time of its own at
+// night, and is due at once when someone asks for it or accepts its changes.
 // ============================================================================
 
-let isSyncingSigmaRules = false;
+for (const [kind, name] of [['git', 'cron:sigma-repositories'], ['sigmahq', 'cron:sigma-sync']] as const) {
+  setInterval(() => {
+    void context.runAsSystem(name, () =>
+      runDueSources(kind).catch((error) => console.error('[Worker] Rule sources failed, they go on at the next run:', error))
+    );
+  }, 10_000);
+}
+// Organizations that imported SigmaHQ rules before this version.
+setTimeout(() => {
+  void context.runAsSystem('cron:sigma-sync', () =>
+    addMissingSigmaHQRows().catch((error) => console.error('[Worker] SigmaHQ settings could not be prepared:', error))
+  );
+}, 20_000);
 
-async function syncSigmaRules() {
-  await context.runAsSystem('cron:sigma-sync', async () => {
-    if (isSyncingSigmaRules) {
-      console.warn('[Worker] SigmaHQ sync already in progress, skipping...');
-      return;
-    }
+// ============================================================================
+// Sigma support check: rules stored before the check, or before its last change
+// ============================================================================
 
-    isSyncingSigmaRules = true;
-
+const runSigmaSupportRecheck = singleFlight('Sigma support check', () =>
+  context.runAsSystem('cron:sigma-support-check', async () => {
     try {
-      const orgs = await db
-        .selectFrom('sigma_rules')
-        .innerJoin('organizations', 'organizations.id', 'sigma_rules.organization_id')
-        .select('sigma_rules.organization_id')
-        .distinct()
-        .where('sigma_rules.sigmahq_path', 'is not', null)
-        // A deleted organization waits for its purge; nothing is added to it.
-        .where('organizations.deleted_at', 'is', null)
-        .execute();
-
-      if (orgs.length === 0) {
-        console.log('[Worker] No organizations with SigmaHQ rules, skipping sync');
-        return;
-      }
-
-      console.log(`[Worker] Starting SigmaHQ sync for ${orgs.length} organization(s)`);
-
-      for (const org of orgs) {
-        try {
-          // Only re-sync the rules this org already imported, to refresh their
-          // detection content/commit from upstream. Do NOT fetch the whole
-          // SigmaHQ catalog (that path imports and enables thousands of new
-          // rules), and do NOT auto-create alert rules: Sigma rules are
-          // independent from alert rules.
-          const existingRules = await db
-            .selectFrom('sigma_rules')
-            .select('sigmahq_path')
-            .where('organization_id', '=', org.organization_id)
-            .where('sigmahq_path', 'is not', null)
-            .execute();
-          const rulePaths = existingRules
-            .map((r) => r.sigmahq_path)
-            .filter((p): p is string => Boolean(p));
-
-          if (rulePaths.length === 0) {
-            continue;
-          }
-
-          const result = await sigmaSyncService.syncFromSigmaHQ({
-            organizationId: org.organization_id,
-            selection: { rules: rulePaths },
-            autoCreateAlerts: false,
-            onLimitExceeded: 'skip-new',
-          });
-
-          console.log(`[Worker] SigmaHQ sync for org ${org.organization_id}: ${result.imported} imported, ${result.skipped} skipped, ${result.failed} failed`);
-
-          if (isInternalLoggingEnabled()) {
-            hub.captureLog('info', `SigmaHQ sync completed for org ${org.organization_id}`, {
-              organizationId: org.organization_id,
-              imported: result.imported,
-              skipped: result.skipped,
-              failed: result.failed,
-            });
-          }
-        } catch (orgError) {
-          console.error(`[Worker] SigmaHQ sync failed for org ${org.organization_id}:`, orgError);
-
-          if (isInternalLoggingEnabled()) {
-            hub.captureLog('error', `SigmaHQ sync failed for org ${org.organization_id}: ${(orgError as Error).message}`, {
-              organizationId: org.organization_id,
-              error: orgError instanceof Error ? { name: orgError.name, message: orgError.message, stack: orgError.stack } : { message: String(orgError) },
-            });
-          }
-        }
+      const { checked, notices } = await runSupportRecheck();
+      if (checked > 0 || notices > 0) {
+        console.log(`[Worker] Sigma support check: ${checked} rules checked, ${notices} notices sent`);
       }
     } catch (error) {
-      console.error('[Worker] SigmaHQ sync aborted:', error);
-
-      if (isInternalLoggingEnabled()) {
-        hub.captureLog('error', `SigmaHQ sync aborted: ${(error as Error).message}`, {
-          error: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : { message: String(error) },
-        });
-      }
-    } finally {
-      isSyncingSigmaRules = false;
+      console.error('[Worker] Sigma support check failed, it goes on at the next run:', error);
     }
-  });
-}
+  })
+);
 
-function scheduleNextSigmaSync() {
-  const msUntilNext2AM = getMillisecondsUntil2AM();
-  const offsetMs = 30 * 60 * 1000; // +30 minutes → 2:30 AM
-  const nextRun = new Date(Date.now() + msUntilNext2AM + offsetMs);
+setTimeout(() => void runSigmaSupportRecheck(), 15_000);
+setInterval(() => void runSigmaSupportRecheck(), 60 * 60_000);
 
-  console.log(`[Worker] Next SigmaHQ sync scheduled for ${nextRun.toLocaleString()}`);
-
-  setTimeout(() => {
-    syncSigmaRules();
-    scheduleNextSigmaSync();
-  }, msUntilNext2AM + offsetMs);
-}
-
-scheduleNextSigmaSync();
+// "Can it match": projects never computed, a day old, or whose rules or
+// mappings changed, one at a time.
+const runSigmaReadiness = singleFlight('Sigma readiness', () =>
+  context.runAsSystem('cron:sigma-readiness', async () => {
+    try {
+      await runDueReadiness();
+    } catch (error) {
+      console.error('[Worker] Sigma readiness failed, it goes on at the next run:', error);
+    }
+  })
+);
+setTimeout(() => void runSigmaReadiness(), 60_000);
+setInterval(() => void runSigmaReadiness(), 30_000);
 
 // ============================================================================
-// Soft-Delete Purge Worker (Daily at 3 AM - 30 min after SigmaHQ sync)
+// Soft-Delete Purge Worker (Daily at 3 AM)
 // Hard-deletes projects whose deleted_at is older than the grace window
 // (default 30 days). Calls reservoir.purgeProject() to remove logs/spans/metrics
 // from every storage backend before removing the projects row from Postgres.
@@ -899,7 +862,7 @@ async function runProjectHardDeletePurge() {
   });
 }
 
-// Schedule daily at 3 AM (1h after retention cleanup, 30 min after SigmaHQ sync)
+// Schedule daily at 3 AM (1h after retention cleanup)
 function scheduleNextProjectPurge() {
   const now = new Date();
   const next3AM = new Date(now);
@@ -1107,6 +1070,22 @@ setInterval(runHardware, HARDWARE_EVALUATION_INTERVAL_MS);
 setTimeout(runHardware, 45 * 1000);
 
 // ============================================================================
+// Log volume detectors (every minute; a pass works once per 15 minute window)
+// ============================================================================
+
+const runVolumeDetectors = singleFlight('Volume detector pass', () =>
+  context.runAsSystem('cron:volume-detectors', async () => {
+    try {
+      await runVolumePass();
+    } catch (error) {
+      console.error('[Worker] Volume detector pass failed:', error);
+    }
+  })
+);
+setInterval(runVolumeDetectors, 60 * 1000);
+setTimeout(runVolumeDetectors, 75 * 1000);
+
+// ============================================================================
 // Log volume aggregate refresh (every minute)
 // ============================================================================
 // MongoDB keeps the per-minute log counts behind the explorer histogram and
@@ -1201,10 +1180,12 @@ async function gracefulShutdown(signal: string) {
   console.log(`Received ${signal}, shutting down gracefully...`);
 
   try {
+    await letGoOfSources();
     // Stop accepting new jobs
     await alertWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
+    await signInWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();

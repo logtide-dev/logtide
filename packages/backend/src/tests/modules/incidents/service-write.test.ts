@@ -133,7 +133,8 @@ describe('IncidentsService write side', () => {
     );
     expect(updated).toMatchObject({ title: 'New title', description: 'More context', severity: 'critical' });
     const h = await incidentsService.listHistory(inc.id, orgId);
-    expect(h!.map((r) => r.action)).toEqual(['severity_change']);
+    expect(h!.map((r) => r.action).sort()).toEqual(['description_change', 'severity_change', 'title_change']);
+    expect(h!.find((r) => r.action === 'title_change')).toMatchObject({ oldValue: 'Test incident', newValue: 'New title', userId: owner.id });
   });
 
   it('update returns null for another org incident and changes nothing', async () => {

@@ -82,7 +82,7 @@ describe('SigmaSyncService - extra methods', () => {
       expect(status.syncedRules).toBe(0);
       expect(status.failedRules).toBe(0);
       expect(status.lastSyncedAt).toBeNull();
-      expect(status.nextScheduledSync).toBeInstanceOf(Date);
+      expect(status.nextScheduledSync).toBeNull();
     });
 
     it('reflects correct counts after inserting rules', async () => {
@@ -121,17 +121,15 @@ describe('SigmaSyncService - extra methods', () => {
       expect(status.lastSyncedAt).toBeInstanceOf(Date);
     });
 
-    it('nextScheduledSync is in the future', async () => {
+    it('says when SigmaHQ is really read next, only to who has rules from it', async () => {
+      await db.insertInto('sigma_rules').values({
+        organization_id: orgId, title: 'Rule', logsource: {}, detection: {}, sigmahq_path: 'rules/linux/a.yml',
+      }).execute();
       const status = await service.getSyncStatus(orgId);
+      const row = await db.selectFrom('sigma_repositories').select('next_check_at').where('organization_id', '=', orgId).executeTakeFirstOrThrow();
+      expect(status.nextScheduledSync).toEqual(new Date(row.next_check_at!));
       expect(status.nextScheduledSync!.getTime()).toBeGreaterThan(Date.now());
-    });
-
-    it('nextScheduledSync is set to 2:00 AM', async () => {
-      const status = await service.getSyncStatus(orgId);
-      const next = status.nextScheduledSync!;
-      expect(next.getHours()).toBe(2);
-      expect(next.getMinutes()).toBe(0);
-      expect(next.getSeconds()).toBe(0);
+      expect((await service.getSyncStatus(otherOrgId)).nextScheduledSync).toBeNull();
     });
   });
 

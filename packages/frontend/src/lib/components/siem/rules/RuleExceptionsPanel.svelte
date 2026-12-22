@@ -9,6 +9,7 @@
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import { describeCondition as describe } from '$lib/components/siem/shared/exception-text';
   import AddExceptionDialog from '$lib/components/siem/shared/AddExceptionDialog.svelte';
   import { Button } from '$lib/components/ui/button';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -58,11 +59,6 @@
 
   function isExpired(e: SigmaException): boolean {
     return e.expiresAt !== null && new Date(e.expiresAt).getTime() <= Date.now();
-  }
-
-  function describe(c: ExceptionCondition): string {
-    if (c.operator === 'in') return `${c.field} in ${c.values.join(', ')}`;
-    return `${c.field} ${c.operator} ${c.values[0] ?? ''}`;
   }
 
   function askDelete(e: SigmaException) {

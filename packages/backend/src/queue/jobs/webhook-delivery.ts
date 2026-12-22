@@ -19,6 +19,7 @@ import type {
   WebhookDeliveryJobData,
 } from '../../modules/webhooks/types.js';
 import { sendStoredMessage } from '../../modules/notification-channels/render.js';
+import { restrictStored } from '../../modules/incidents/outgoing.js';
 
 export const BACKOFF_SCHEDULE_MS = [1_000, 5_000, 25_000, 120_000, 600_000];
 
@@ -43,7 +44,9 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
   const meta = (delivery.metadata ?? {}) as Record<string, unknown>;
   const attemptNumber = delivery.attempt_count + 1;
 
-  const render = meta.render as { kind: MessagingKind; message: ChannelMessage } | undefined;
+  // The TLP label as it is now, for a first try, a retry and a resend alike.
+  const { render, payload, replaced } = await restrictStored(delivery);
+  if (replaced) await webhookDeliveryService.replaceContent(delivery.id, replaced);
 
   const result: DeliverOnceResult & { notSent?: boolean } = await limiter.run(delivery.organization_id, () =>
     render
@@ -55,7 +58,7 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
         })
       : deliverOnce({
           url: delivery.url,
-          body: meta.payload,
+          body: payload,
           organizationId: delivery.organization_id,
           eventType: delivery.event_type,
           signingSecret: (meta.signingSecret as string) ?? undefined,

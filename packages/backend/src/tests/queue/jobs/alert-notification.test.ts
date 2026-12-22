@@ -1404,7 +1404,7 @@ describe('Alert Notification Job', () => {
             config: { recipients: [to] },
         });
 
-        async function runSigma(organizationId: string, projectId: string) {
+        async function runSigma(organizationId: string, projectId: string, extra: Partial<AlertNotificationData> = {}) {
             await processAlertNotification({
                 data: {
                     historyId: null as unknown as string,
@@ -1419,9 +1419,50 @@ describe('Alert Notification Job', () => {
                     time_window: 1,
                     email_recipients: [],
                     webhook_url: null,
+                    ...extra,
                 },
             });
         }
+        const mailedTo = () => sendMailMock.mock.calls.map(([mail]) => mail.to);
+
+        it('writes to the addresses of the rule too, once each and apart from the channels', async () => {
+            const { organization, project } = await createTestContext();
+            mockGetSigmaRuleChannels.mockResolvedValue([emailChannel('c-sigma', 'soc@example.com')]);
+            await runSigma(organization.id, project.id, {
+                email_recipients: ['SOC@example.com', 'partner@example.com', 'Partner@example.com', ' '],
+            });
+            expect(mailedTo()).toEqual(['soc@example.com', 'Partner@example.com']);
+            expect(sendMailMock.mock.calls[1][0].subject).toBe(sendMailMock.mock.calls[0][0].subject);
+        });
+
+        it('adds them to the defaults and to the owners and admins, who lose nothing', async () => {
+            const { organization, project, user: owner } = await createTestContext();
+            await runSigma(organization.id, project.id, { email_recipients: ['partner@example.com', owner.email] });
+            expect(mailedTo()).toEqual([owner.email, 'partner@example.com']);
+        });
+
+        it('leaves out disabled accounts, and a failed email does not stop the other', async () => {
+            const { organization, project } = await createTestContext();
+            const gone = await createTestUser();
+            await db.updateTable('users').set({ disabled: true }).where('id', '=', gone.id).execute();
+            mockGetSigmaRuleChannels.mockResolvedValue([emailChannel('c-sigma', 'soc@example.com')]);
+            sendMailMock.mockRejectedValueOnce(new Error('refused'));
+            await runSigma(organization.id, project.id, { email_recipients: [gone.email.toUpperCase(), 'partner@example.com'] });
+            expect(mailedTo()).toEqual(['soc@example.com', 'partner@example.com']);
+        });
+
+        it('only them when the incident told everybody else', async () => {
+            const { organization, project, user: owner } = await createTestContext();
+            mockGetOrganizationDefaults.mockResolvedValue([
+                emailChannel('c-def', 'default@example.com'),
+                { id: 'c-hook', type: 'webhook', enabled: true, config: { url: 'https://hooks.example.com/sigma' } },
+            ]);
+            await runSigma(organization.id, project.id, { email_recipients: ['partner@example.com'], own_recipients_only: true });
+            expect(mailedTo()).toEqual(['partner@example.com']);
+            expect(enqueueMock).not.toHaveBeenCalled();
+            const inApp = await db.selectFrom('notifications').select('id').where('user_id', '=', owner.id).execute();
+            expect(inApp).toEqual([]);
+        });
 
         it('sends the detection email and links the webhook to the sigma rule', async () => {
             const { organization, project } = await createTestContext();

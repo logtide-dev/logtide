@@ -547,8 +547,18 @@ export class AlertsService {
   ): Promise<void> {
     const now = new Date();
     const incidentId = await resolveAlertIncident(rule, 'manual', now);
+    // A delete unlinks the incidents from the rule: remember which one spoke for it.
+    const latest = await db
+      .selectFrom('incidents')
+      .select('id')
+      .where('organization_id', '=', rule.organization_id)
+      .where('alert_rule_id', '=', rule.id)
+      .orderBy('created_at', 'desc')
+      .limit(1)
+      .executeTakeFirst();
+    const about = incidentId ?? latest?.id;
     if (usesInstances(rule.alert_type)) {
-      await this.resolveFiringMetricInstances(rule, firingInstances, incidentId, now);
+      await this.resolveFiringMetricInstances(rule, firingInstances, incidentId, now, about);
       return;
     }
 
@@ -573,6 +583,7 @@ export class AlertsService {
         firing_since: (lastTriggeredAt ?? now).toISOString(),
         resolved_at: now.toISOString(),
         incident_id: incidentId,
+        ...(about && { about_incident_id: about }),
         ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
       };
       const { createQueue } = await import('../../queue/connection.js');
@@ -611,7 +622,8 @@ export class AlertsService {
     rule: Pick<Selectable<AlertRulesTable>, 'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'metric_config' | 'span_config'>,
     firing: MetricInstanceRow[],
     incidentId: string | null,
-    now: Date
+    now: Date,
+    about?: string
   ): Promise<void> {
     const alertType = rule.alert_type === 'span' ? 'span' : 'metric';
     const spanConfig = alertType === 'span' ? (rule.span_config as SpanAlertConfig | null) : null;
@@ -643,6 +655,7 @@ export class AlertsService {
           firing_since: (i.last_triggered_at ?? now).toISOString(),
           resolved_at: now.toISOString(),
           incident_id: incidentId,
+          ...(about && { about_incident_id: about }),
           ...(channels.length > 0 ? { channel_ids: channels.map((c) => c.id) } : {}),
           metric: {
             ...metricInstancePayload(config, window, { groupKey: i.group_key, labels: i.labels, value: i.last_value }, 'recovered'),

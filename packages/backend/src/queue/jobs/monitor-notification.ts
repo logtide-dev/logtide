@@ -18,6 +18,8 @@ import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.j
 import type { Severity } from '@logtide/shared';
 import type { ExpiryChange, ExpiryPhase } from '../../modules/monitoring/domain-expiry/phase.js';
 import { processDomainExpiryNotification } from './domain-expiry-notification.js';
+import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
+import { generateRestrictedIncidentEmail } from '../../lib/email-templates.js';
 
 export interface MonitorNotificationJob {
   monitorId: string;
@@ -130,8 +132,14 @@ async function sendMonitorWebhook(target: DeliveryTargets['webhooks'][number], j
     organizationId: job.organizationId,
     eventType: 'monitor.status_changed',
     eventId: `${job.monitorId}:${job.status}:${target.url}`,
+    about: incidentsBehind(job),
     payload: envelope,
   });
+}
+
+/** The incident of the outage, for the TLP label. */
+function incidentsBehind(job: Pick<MonitorNotificationJob, 'monitorId' | 'incidentId'>): IncidentRefs {
+  return job.incidentId ? { incidentIds: [job.incidentId] } : { monitorId: job.monitorId };
 }
 
 export async function processMonitorNotification(job: IJob<MonitorNotificationJob>): Promise<void> {
@@ -241,13 +249,16 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     });
 
     const subjectPrefix = isDown ? 'DOWN' : 'RECOVERED';
+    const held = await restrictedIncident(data.organizationId, incidentsBehind(data));
+    const notice = held && restrictedNotice(held.incidentId);
+    const mail = notice
+      ? generateRestrictedIncidentEmail({ organizationName: org.name, message: notice.message, url: notice.link })
+      : { subject: `[${subjectPrefix}] ${data.monitorName} - ${severityLabels[data.severity]}`, html, text };
     const emailPromises = emailRecipients.map((email) =>
       transporter.sendMail({
         from: config.SMTP_FROM,
         to: email,
-        subject: `[${subjectPrefix}] ${data.monitorName} - ${severityLabels[data.severity]}`,
-        html,
-        text,
+        ...mail,
       }).catch((err) => console.error(`[MonitorNotification] Failed to send email to ${email}:`, err))
     );
 
@@ -271,6 +282,7 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
     organizationId: data.organizationId,
     eventType: 'monitor.status_changed',
     eventKey: `${data.monitorId}:${data.status}`,
+    about: incidentsBehind(data),
     message: {
       title,
       body: message,
@@ -285,6 +297,7 @@ export async function processMonitorNotification(job: IJob<MonitorNotificationJo
   if (targets.onCall.length > 0) {
     await notifyOnCallTargets(targets.onCall, {
       organizationId: data.organizationId,
+      about: incidentsBehind(data),
       action: isDown ? 'trigger' : 'resolve',
       dedupKey: `monitor:${data.monitorId}`,
       eventType: 'monitor.status_changed',

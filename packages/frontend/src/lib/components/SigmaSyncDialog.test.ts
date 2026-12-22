@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({
   getRulesForCategory: vi.fn(),
   searchRules: vi.fn(),
   syncFromSigmaHQ: vi.fn(),
+  getSigmaHQ: vi.fn(),
   updateRule: vi.fn(),
   getSigmaRuleChannels: vi.fn(),
 }));
@@ -16,6 +17,7 @@ vi.mock('$lib/api/sigma', () => ({
     getRulesForCategory: api.getRulesForCategory,
     searchRules: api.searchRules,
     syncFromSigmaHQ: api.syncFromSigmaHQ,
+    getSigmaHQ: api.getSigmaHQ,
     updateRule: api.updateRule,
   },
 }));
@@ -38,12 +40,20 @@ import SigmaTreeMultiSelect from './SigmaTreeMultiSelect.svelte';
 import EditSigmaChannelsDialog from './EditSigmaChannelsDialog.svelte';
 import { organizationStore } from '$lib/stores/organization';
 
+const sigmahq = (extra: object = {}) => ({
+  releases: [{ tag: 'r2026-07-01', publishedAt: '2026-07-09T14:51:34.000Z' }],
+  newerThanRelease: 0,
+  problem: null,
+  ...extra,
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.getCategoryTree.mockResolvedValue({
     tree: [{ name: 'windows', path: 'rules/windows', type: 'category', ruleCount: 12 }],
   });
   api.getRulesForCategory.mockResolvedValue({ rules: [] });
+  api.getSigmaHQ.mockResolvedValue({ sigmahq: sigmahq() });
   api.getSigmaRuleChannels.mockResolvedValue([]);
   organizationStore.setCurrentOrganization({
     id: 'org-1',
@@ -67,6 +77,33 @@ describe('SigmaSyncDialog', () => {
     expect(await screen.findByText('Select rules to import')).toBeTruthy();
     expect(screen.queryByText('Select Rules to Import')).toBeNull();
     expect(screen.getByText('Notification settings (optional)')).toBeTruthy();
+  });
+
+  it('says which release the rules come from, and which of yours are newer', async () => {
+    api.getSigmaHQ.mockResolvedValue({ sigmahq: sigmahq({ newerThanRelease: 12 }) });
+    render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
+    const source = await screen.findByTestId('sigmahq-source');
+    expect(source.textContent).toContain('r2026-07-01');
+    expect(source.textContent).toContain('2026');
+    expect(source.textContent?.replace(/\s+/g, ' ')).toContain(
+      '12 of your rules are newer than this release. They stay as they are until SigmaHQ publishes a newer one.'
+    );
+    expect(api.getSigmaHQ).toHaveBeenCalledWith('org-1');
+  });
+
+  it('explains why nothing can be imported on a server that never reached GitHub', async () => {
+    api.getSigmaHQ.mockResolvedValue({ sigmahq: sigmahq({ releases: [] }) });
+    render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
+    expect((await screen.findByTestId('sigmahq-source')).textContent).toMatch(/no SigmaHQ package yet/);
+    await fireEvent.click(await screen.findByRole('checkbox', { name: 'Select category windows' }));
+    expect((screen.getByRole('button', { name: /^Import 1 item/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('works without an answer about the source', async () => {
+    api.getSigmaHQ.mockRejectedValue(new Error('no'));
+    render(SigmaSyncDialog, { open: true, organizationId: 'org-1' });
+    expect(await screen.findByText('Select rules to import')).toBeTruthy();
+    expect(screen.queryByTestId('sigmahq-source')).toBeNull();
   });
 });
 

@@ -1,4 +1,5 @@
 import type { Severity } from '@logtide/shared';
+import type { IncidentRefs } from '../incidents/outgoing.js';
 export interface DeliverOnceParams {
   url: string;
   body: unknown;
@@ -61,6 +62,11 @@ interface EnqueueCommon {
   maxAttempts?: number;
   channelId?: string;
   ruleId?: string;
+  /**
+   * The incident the message is about, for the TLP label. Required whenever
+   * there is one: see `modules/incidents/outgoing.ts`.
+   */
+  about?: IncidentRefs;
 }
 
 /** A finished request: URL, headers and payload are stored with the delivery. */

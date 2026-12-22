@@ -15,7 +15,7 @@ import {
   FACETS_SAMPLE_SIZE,
   FACETS_SCAN_LIMIT,
   FACETS_MAX_FIELDS,
-  DISCOVER_DEFAULT_SAMPLE_SIZE,
+  DISCOVER_DEFAULT_DEPTH, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_DEPTH,
   DISCOVER_MAX_SAMPLE_SIZE,
   OPERATION_STATS_DEFAULT_LIMIT,
   OPERATION_STATS_MAX_LIMIT,
@@ -239,6 +239,7 @@ export function normalizeDiscoverParams<T extends DiscoverMetadataKeysParams>(pa
   return {
     ...params,
     sampleSize: clampLimit(params.sampleSize, DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_SAMPLE_SIZE, 'sampleSize'),
+    depth: clampLimit(params.depth, DISCOVER_DEFAULT_DEPTH, DISCOVER_MAX_DEPTH, 'depth'),
   };
 }
 
