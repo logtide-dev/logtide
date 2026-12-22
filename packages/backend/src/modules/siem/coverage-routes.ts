@@ -62,18 +62,23 @@ export async function coverageRoutes(fastify: FastifyInstance) {
     const query = await authorize(request, reply);
     if (!query) return reply;
     const coverage = await getCoverage(query);
-    const names = await db
+    const organization = await db
       .selectFrom('organizations')
-      .leftJoin('projects', (join) =>
-        join.onRef('projects.organization_id', '=', 'organizations.id').on('projects.id', '=', query.projectId ?? null)
-      )
-      .select(['organizations.name as organization', 'projects.name as project'])
-      .where('organizations.id', '=', query.organizationId)
+      .select('name')
+      .where('id', '=', query.organizationId)
       .executeTakeFirstOrThrow();
+    const project = query.projectId
+      ? await db
+          .selectFrom('projects')
+          .select('name')
+          .where('id', '=', query.projectId)
+          .where('organization_id', '=', query.organizationId)
+          .executeTakeFirst()
+      : undefined;
     reply.header('content-disposition', 'attachment; filename="logtide-attack-layer.json"');
     return navigatorLayer(coverage, {
-      organization: names.organization,
-      project: names.project ?? undefined,
+      organization: organization.name,
+      project: project?.name,
       platforms: platformsInScope(coverage.scope),
     });
   });

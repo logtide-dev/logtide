@@ -105,12 +105,15 @@ export function normalizeTactic(raw: string): string | null {
 
 const order = new Map(ATTACK_TACTICS.map((t, i) => [t.key, i]));
 
-/** Stored techniques and tactics as they read today. */
+/**
+ * Stored techniques and tactics as they read today. A technique that is not an
+ * identifier at all is left as it was written: reading never loses it.
+ */
 export function resolveAttack(
   techniques: readonly string[] | null | undefined,
   tactics: readonly string[] | null | undefined
 ): { techniques: string[]; tactics: string[] } {
-  const ids = [...new Set((techniques ?? []).map(canonicalTechniqueId).filter((id): id is string => !!id))];
+  const ids = [...new Set((techniques ?? []).map((raw) => canonicalTechniqueId(raw) ?? raw))];
   const fromTechniques = new Set(ids.flatMap((id) => ATTACK_TECHNIQUES.get(id)?.tactics ?? []));
   const stored = (tactics ?? []).map(normalizeTactic).filter((key): key is string => !!key);
 

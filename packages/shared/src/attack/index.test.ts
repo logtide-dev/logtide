@@ -89,6 +89,10 @@ describe('reading stored identifiers', () => {
     expect(resolveAttack(null, null)).toEqual({ techniques: [], tactics: [] });
   });
 
+  it('leaves a stored value that is not an identifier as it was', () => {
+    expect(resolveAttack(['T9999.9'], null).techniques).toEqual(['T9999.9']);
+  });
+
   it('drops the old Defense Evasion when a technique already says the tactic', () => {
     expect(resolveAttack(['T1059'], ['execution', 'defense-evasion']).tactics).toEqual(['execution']);
   });
