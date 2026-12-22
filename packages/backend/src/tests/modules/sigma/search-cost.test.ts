@@ -284,3 +284,79 @@ describe('all the time of the rules of an organization counts', () => {
     expect([...errors.keys()]).toEqual([]);
   }, 60_000);
 });
+
+describe('one job of an organization has a ceiling, however many rules it has', () => {
+  const stored = (id: string, message: string, level = 'medium') => ({
+    id,
+    title: id,
+    level,
+    logsource: {},
+    detection: { s: { message }, condition: 's' },
+    conversion_status: 'success',
+    support_version: 1,
+    state: 'production',
+  });
+  const limit = { ...organizationLimit };
+  let spy: ReturnType<typeof vi.spyOn> | undefined;
+  afterEach(() => {
+    Object.assign(organizationLimit, limit);
+    spy?.mockRestore();
+  });
+
+  /** Rules whose id starts with "slow" take 20 ms on every log. */
+  function slowRules(ran: Set<string>) {
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, ...rest) => {
+      if (rule.id.startsWith('slow')) {
+        ran.add(rule.id);
+        for (const until = performance.now() + 20; performance.now() < until; );
+      }
+      return real(rule, ...rest);
+    });
+  }
+
+  const slow = Array.from({ length: 100 }, (_, i) => stored(`slow${i}`, 'x'));
+  const logs = Array.from({ length: 50 }, () => ({ message: 'm' }));
+
+  it('stops the unjudged rules past it, runs the critical and the cheap ones, and judges each in turn', async () => {
+    organizationLimit.costlyMs = 200;
+    organizationLimit.jobMs = 300;
+    // a new window for every look, so that the test need not wait minutes for its samples
+    organizationLimit.windowMs = 0;
+    rows.rules = [...slow, stored('slow-critical', 'x', 'critical'), stored('cheap', 'm')];
+    const ran = new Set<string>();
+    slowRules(ran);
+    const found: number[] = [];
+    const took: number[] = [];
+    const errors = new Map<string, RuleErrorSummary>();
+    for (let batch = 0; batch < 24; batch++) {
+      const started = performance.now();
+      const results = await SigmaDetectionEngine.evaluateBatch(logs, 'many', undefined, errors);
+      took.push(performance.now() - started);
+      found.push([...results.values()].filter((r) => r.matchedRules.length > 0).length);
+      if (batch === 0) expect(ran.has('slow-critical')).toBe(true);
+    }
+    // 101 rules of 20 ms on 50 logs would be 100 s a batch
+    expect(Math.max(...took)).toBeLessThan(2000);
+    expect(ran.size).toBe(101);
+    expect(found.slice(-5)).toEqual([50, 50, 50, 50, 50]);
+    expect(errors.get('slow0')!.message).toContain('used their share');
+  }, 60_000);
+
+  it('holds rules that were cheap and turn slow together on one log', async () => {
+    organizationLimit.costlyMs = 200;
+    organizationLimit.jobMs = 300;
+    rows.rules = slow;
+    let turned = false;
+    const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
+    spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((rule, ...rest) => {
+      if (turned) for (const until = performance.now() + 60; performance.now() < until; );
+      return real(rule, ...rest);
+    });
+    await SigmaDetectionEngine.evaluateBatch(logs, 'turning');
+    turned = true;
+    const started = performance.now();
+    await SigmaDetectionEngine.evaluateBatch(logs, 'turning');
+    expect(performance.now() - started).toBeLessThan(2000);
+  }, 60_000);
+});

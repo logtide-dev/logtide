@@ -30,7 +30,17 @@ const TOOK_TOO_LONG = 'The rule took too long on a batch of logs and was not run
  * that what one organization can keep the worker busy does not grow with the
  * number of its rules.
  */
-export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000 };
+export const organizationLimit = { costlyMs: 10_000, windowMs: 60_000, jobMs: 8_000 };
+/**
+ * The ceiling of one job: what its logs take over LOG_FREE_MS each. Ordinary
+ * rules stay under that whatever their number. Past jobMs of it, rules not known
+ * to be cheap share a small sample (part of jobMs, and per window), in turn; and
+ * if rules thought cheap then prove slow by as much again, the job runs no more.
+ */
+const LOG_FREE_MS = 50;
+const SAMPLE_PART = 0.375;
+const WINDOW_SAMPLE_PART = 0.75;
+const SURPRISE_RUN_MS = 50;
 /** A rule taking less than this on an average log is never held back. */
 const CHEAP_MS = 0.25;
 /** Over the share, rules above this are held back; further over it, cheaper ones too. */
@@ -66,6 +76,13 @@ interface Usage {
   ms: { short: number; long: number };
   /** Only the expensive rules, by log size and rule. */
   rules: Map<string, Cost>;
+  /** Rules that ran and were cheap. */
+  cheap: Set<string>;
+  /** When a job last reached its ceiling, and what the samples since took. */
+  overAt: number;
+  sampled: number;
+  /** Where the next job takes up the rules that are waiting. */
+  turn: number;
 }
 
 type LogSize = keyof Usage['ms'];
@@ -91,11 +108,12 @@ function usageOf(organizationId: string): Usage {
   let known = usageByOrganization.get(organizationId);
   if (!known) {
     if (usageByOrganization.size >= 10_000) usageByOrganization.clear();
-    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map() }));
+    usageByOrganization.set(organizationId, (known = { since: now, ms: { short: 0, long: 0 }, rules: new Map(), cheap: new Set(), overAt: 0, sampled: 0, turn: 0 }));
   } else if (now - known.since >= organizationLimit.windowMs) {
     // A new share of time; which rules are expensive is still known.
     known.since = now;
     known.ms = { short: 0, long: 0 };
+    known.sampled = 0;
   }
   return known;
 }
@@ -112,11 +130,29 @@ class BatchCost {
   private readonly slowest: Float64Array;
   private readonly before: Array<Cost | undefined>;
   private readonly skipped: Uint32Array;
+  /** The order to run the rules in: critical first, then taking up where the last job left. */
+  readonly order: number[];
+  private over: boolean;
+  private logMs = 0;
+  private excess = 0;
+  private sample = 0;
+  private surprise = 0;
+  /** Rules that had their run of the sample, and whether the current run is one. */
+  private readonly sampledRules: Uint8Array;
+  private sampling = false;
+  private waiting = false;
 
   constructor(
     private readonly organizationId: string,
-    private readonly rules: Array<{ id: string }>
+    private readonly rules: Array<{ id: string; level?: string }>
   ) {
+    const usage = usageOf(organizationId);
+    const all = rules.map((_, i) => i);
+    const rest = all.filter((i) => rules[i].level !== 'critical');
+    const from = rest.length > 0 ? usage.turn % rest.length : 0;
+    this.order = [...all.filter((i) => rules[i].level === 'critical'), ...rest.slice(from), ...rest.slice(0, from)];
+    this.over = Date.now() - usage.overAt < COSTLY_MARK_MS;
+    this.sampledRules = new Uint8Array(rules.length);
     this.ms = new Float64Array(rules.length * 2);
     this.runs = new Float64Array(rules.length * 2);
     this.slowest = new Float64Array(rules.length * 2);
@@ -137,6 +173,9 @@ class BatchCost {
   held(rule: number, size: number, usage: Usage): string | null {
     const at = rule * 2 + size;
     if (this.ms[at] > RULE_BATCH_ALLOWANCE_MS) return TOOK_TOO_LONG;
+    this.sampling = false;
+    this.over ||= this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs;
+    if (this.over) return this.heldPastCeiling(rule, at, usage);
     const share = organizationLimit.costlyMs * (size === 0 ? SHORT_PART : 1 - SHORT_PART);
     const used = usage.ms[SIZES[size]];
     if (used <= share) return null;
@@ -161,7 +200,47 @@ class BatchCost {
     return { ms: this.ms[at] - stall, runs };
   }
 
+  private heldPastCeiling(rule: number, at: number, usage: Usage): string | null {
+    if (this.surprise > organizationLimit.jobMs * SAMPLE_PART) return ORG_HELD_BACK;
+    const { id } = this.rules[rule];
+    const ran = this.runs[at];
+    const cheapHere = ran > 0 && this.ms[at] / ran <= CHEAP_MS && this.slowest[at] < SPIKE_MS;
+    if (cheapHere || (ran === 0 && !this.before[at] && usage.cheap.has(id))) return null;
+    const before = this.before[at];
+    const expensive = !!before && before.ms / before.runs > CHEAP_MS;
+    const spent =
+      this.sample >= organizationLimit.jobMs * SAMPLE_PART ||
+      usage.sampled >= organizationLimit.jobMs * WINDOW_SAMPLE_PART;
+    if (spent || this.sampledRules[rule] || (expensive && ++this.skipped[at] % PROBE_EVERY !== 0)) {
+      if (spent && !expensive && !this.waiting && !this.sampledRules[rule]) {
+        this.waiting = true;
+        usage.turn = this.order.indexOf(rule) - this.order.filter((i) => this.rules[i].level === 'critical').length;
+      }
+      return ORG_HELD_BACK;
+    }
+    this.sampledRules[rule] = 1;
+    this.sampling = true;
+    return null;
+  }
+
+  /** The next log starts. */
+  nextLog(): void {
+    this.excess += Math.max(0, this.logMs - LOG_FREE_MS);
+    this.logMs = 0;
+  }
+
   add(rule: number, size: number, took: number, usage: Usage): void {
+    this.logMs += took;
+    if (this.over) {
+      usage.overAt = Date.now();
+      if (this.sampling) {
+        this.sample += took;
+        usage.sampled += took;
+      } else if (took >= SURPRISE_RUN_MS) {
+        this.surprise += took;
+        usage.cheap.delete(this.rules[rule].id);
+      }
+    }
     if (took > this.slowest[rule * 2 + size]) this.slowest[rule * 2 + size] = took;
     this.ms[rule * 2 + size] += took;
     this.runs[rule * 2 + size]++;
@@ -170,8 +249,11 @@ class BatchCost {
 
   /** Remembers the expensive rules of this batch, and forgets those that are not. */
   keep(): void {
-    const { rules: known } = usageOf(this.organizationId);
+    const usage = usageOf(this.organizationId);
+    const { rules: known } = usage;
     const now = Date.now();
+    // A job that reached its ceiling only at the very end counts too.
+    if (this.excess + Math.max(0, this.logMs - LOG_FREE_MS) > organizationLimit.jobMs) usage.overAt = now;
     this.runs.forEach((ran, at) => {
       if (ran === 0) return;
       const { ms, runs } = this.usual(at);
@@ -179,6 +261,8 @@ class BatchCost {
       const before = this.before[at];
       const slowest = this.slowest[at];
       const remember = slowest >= SPIKE_MS || this.ms[at] / ran > CHEAP_MS;
+      if (remember) usage.cheap.delete(this.rules[at >> 1].id);
+      else usage.cheap.add(this.rules[at >> 1].id);
       if (!remember && !before) return;
       // The past counts half, so that a rule that got quicker is seen to; but
       // only against a batch it really ran on, not one it was held back from.
@@ -595,7 +679,8 @@ export class SigmaDetectionEngine {
         const flattenedLog = this.flattenLogEntry(logEntry);
         const mapped = resolver ? mappedLog(resolver, logEntry) : undefined;
         const size = SIZES.indexOf(sizeOf(flattenedLog));
-        for (let r = 0; r < rules.length; r++) {
+        cost.nextLog();
+        for (const r of cost.order) {
           const rule = rules[r];
           const usage = usageOf(organizationId);
           const held = cost.held(r, size, usage);
