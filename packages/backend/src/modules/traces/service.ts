@@ -961,7 +961,7 @@ function toTraceRecord(t: ReservoirTraceRecord): TraceRecord {
   };
 }
 
-function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
+export function toSpanRecord(s: ReservoirSpanRecord): SpanRecord {
   return {
     span_id: s.spanId,
     trace_id: s.traceId,

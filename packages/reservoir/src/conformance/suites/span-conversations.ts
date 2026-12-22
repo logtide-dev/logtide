@@ -557,6 +557,29 @@ export function describeSpanConversationsConformance(ctx: ConformanceContext): v
       expect(await read(['busy'], ['ot-1'], project(99))).toEqual([]);
     });
 
+    it('SC28 two conversations in one trace: each counts only its own spans', async () => {
+      const P = project(13);
+      const spans: SpanRecord[] = [
+        span(P, 'w0', 'both', T(10, 0)),
+        chat(P, 'wa1', 'both', T(10, 1), 'first', 1, 2),
+        chat(P, 'wa2', 'both', T(10, 2), 'first', 3, 4),
+        chat(P, 'wb1', 'both', T(10, 3), 'second', 100, 200, { statusCode: 'ERROR' }),
+        span(P, 'wt', 'both', T(10, 4), { statusCode: 'ERROR', attributes: { 'gen_ai.operation.name': 'execute_tool' } }),
+      ];
+      const listed = await list('both', spans, P);
+      expect(listed.conversations.map((c) => [c.id, c.turns, c.calls, c.inputTokens, c.outputTokens, c.errors])).toEqual([
+        ['second', 1, 1, 100, 200, 1],
+        ['first', 1, 2, 4, 6, 0],
+      ]);
+      const own = await turnsOf('both', spans, P, 'first');
+      expect(own.turns.map((t) => [t.calls, t.inputTokens, t.outputTokens, t.errors])).toEqual([[2, 4, 6, 0]]);
+      expect(own.summary).toMatchObject({ calls: 2, inputTokens: 4, outputTokens: 6, errors: 0, lastAt: new Date(T(10, 2)) });
+      const rows = await ctx.subject().getSpanTokenUsage({ projectId: P, ...RANGE, conversationIds: ['first'], groupByTrace: true, contextThresholds: [] });
+      expect(rows.map((r) => [r.conversationId, r.calls, r.inputTokens, r.outputTokens])).toEqual([['first', 2, 4, 6]]);
+      const calls = await ctx.subject().getSpanConversationOpenings({ projectId: P, ...RANGE, conversationIds: ['first'], traceIds: ['both'] });
+      expect(calls.map((c) => c.conversationId)).toEqual(['first', 'first']);
+    });
+
     it('SC13 invalid parameters are refused', async () => {
       await seed('c1', C1_SPANS);
       const subject = ctx.subject();
