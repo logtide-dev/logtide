@@ -11,6 +11,8 @@
   import { goto } from '$app/navigation';
   import { isMobile } from '$lib/stores/media-query';
   import type { DataTableColumn, DataTableSort } from './data-table';
+  import { inListPanel } from './list-panel';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
 
   interface Props {
     columns: DataTableColumn<T>[];
@@ -27,19 +29,25 @@
     mobileSkeletonClass?: string;
     /** Accessible name of a row's checkbox in the phone layout. */
     rowLabel?: (row: T) => string;
-    /** Makes the whole row open this URL (links and controls inside keep their own click). */
-    rowHref?: (row: T) => string;
+    /**
+     * Makes the whole row a link to this URL (links and controls inside keep their own click).
+     * A row without one does not open. Keep a link in one of the first two cells: it is the one for the keyboard and screen readers.
+     */
+    rowHref?: (row: T) => string | undefined;
     /** Called before a row opens its rowHref (e.g. to remember list state). */
     onRowOpen?: (row: T) => void;
     /** Whole-row click action for rows that do not navigate (ignored when rowHref is set). */
     onRowClick?: (row: T) => void;
     /** Highlights a row as the active one. */
     rowActive?: (row: T) => boolean;
-    /** Tight rows and headers (36px or less per row) for dense lists. */
+    /** Tight rows and headers (36px or less per row) for dense lists. On by default inside a ListPanel. */
     dense?: boolean;
-    /** Rounded border and a tinted header, for a table inside a results card (as the logs table). */
+    /** Rounded border and a tinted header, for a table inside a results card (as the logs table). On by default inside a ListPanel. */
     framed?: boolean;
   }
+
+  // Read here: the context is only there while the component starts.
+  const inPanel = inListPanel();
 
   let {
     columns,
@@ -57,15 +65,24 @@
     onRowOpen,
     onRowClick,
     rowActive,
-    dense = false,
-    framed = false,
+    dense = inPanel,
+    framed = inPanel,
   }: Props = $props();
 
   let listEl = $state<HTMLElement | null>(null);
 
+  /** Some rows open something: the table keeps a place for the chevron. */
   const rowClickable = $derived(!!rowHref || !!onRowClick);
+  const opens = (row: T) => (rowHref ? !!rowHref(row) : !!onRowClick);
 
-  const INTERACTIVE = 'a, button, input, select, textarea, label, [role="checkbox"], [role="button"], [role="menuitem"]';
+  // `data-row-controls`: a cell of small controls, where a click that misses one must not open the row.
+  const INTERACTIVE =
+    'a, button, input, select, textarea, label, summary, [role="checkbox"], [role="button"], [role="menuitem"], [data-row-controls]';
+
+  // The content lies over the link of the row and lets the pointer through, except where it has a use of its own.
+  const OVER_LINK =
+    'pointer-events-none relative [&_:is(a,button,input,select,textarea,label,summary,[title],[role=checkbox],[role=switch])]:pointer-events-auto';
+  const cellPadding = $derived(`${dense ? 'px-3 py-1' : ''} ${dense && framed ? 'h-9' : ''}`);
 
   function openRow(event: MouseEvent, row: T) {
     if (!rowHref && !onRowClick) return;
@@ -76,8 +93,9 @@
       if (event.type === 'click') onRowClick?.(row);
       return;
     }
-    onRowOpen?.(row);
     const href = rowHref(row);
+    if (!href) return;
+    onRowOpen?.(row);
     if (event.ctrlKey || event.metaKey || event.button === 1) {
       window.open(href, '_blank', 'noopener');
     } else {
@@ -92,7 +110,7 @@
   const PINNED = '[[data-overflowing]_&]:sticky [[data-overflowing]_&]:right-0 [[data-overflowing]_&]:bg-card';
   const columnClass = (col: DataTableColumn<T>) => (col.key === 'actions' ? `${PINNED} ${col.class ?? ''}` : (col.class ?? ''));
 
-  const colCount = $derived(columns.length + (selectable ? 1 : 0));
+  const colCount = $derived(columns.length + (selectable ? 1 : 0) + (rowClickable ? 1 : 0));
   const renderedKeys = $derived(rows.map((r) => rowKey(r)));
   const selectedSet = $derived(new Set(selected));
   const selectedVisible = $derived(renderedKeys.filter((k) => selectedSet.has(k)).length);
@@ -150,6 +168,22 @@
   }
 </script>
 
+<!-- A real link under the content: middle click, Ctrl click and the link menu are the browser's own. -->
+{#snippet rowLink(row: T)}
+  {@const href = rowHref?.(row)}
+  {#if href}
+    <a
+      {href}
+      data-row-link
+      class="absolute inset-0"
+      tabindex="-1"
+      aria-hidden="true"
+      draggable="false"
+      onclick={() => onRowOpen?.(row)}
+    ></a>
+  {/if}
+{/snippet}
+
 {#if mobileRow && $isMobile}
   <div class="space-y-3">
     {#if sortOptions.length > 0 || selectable}
@@ -201,7 +235,7 @@
           <!-- The row click is a mouse shortcut; keyboard users reach the same page through the link inside the row. -->
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <li
-            class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {rowClickable ? 'cursor-pointer active:bg-muted/50' : ''}"
+            class="flex items-start gap-3 border-b px-3 py-3 last:border-b-0 {selectedSet.has(key) ? 'bg-muted/50' : ''} {opens(row) ? 'cursor-pointer active:bg-muted/50' : ''}"
             onclick={(e) => openRow(e, row)}
           >
             {#if selectable}
@@ -212,9 +246,13 @@
                 onCheckedChange={(v) => toggleRow(key, v === true)}
               />
             {/if}
-            <div class="min-w-0 flex-1">
-              {@render mobileRow(row)}
+            <div class="relative min-w-0 flex-1">
+              {@render rowLink(row)}
+              <div class={rowHref ? OVER_LINK : undefined}>{@render mobileRow(row)}</div>
             </div>
+            {#if opens(row)}
+              <ChevronRight class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {/if}
           </li>
         {/each}
       </ul>
@@ -261,13 +299,16 @@
           {/if}
         </Table.Head>
       {/each}
+      {#if rowClickable}
+        <Table.Head class="w-8 {dense ? 'h-9 px-2' : 'px-2'}" aria-hidden="true"></Table.Head>
+      {/if}
     </Table.Row>
   </Table.Header>
   <Table.Body>
     {#if loading}
       {#each Array(SKELETON_ROWS) as _, i (i)}
         <Table.Row data-testid="skeleton-row" class="hover:bg-transparent">
-          <Table.Cell colspan={colCount}>
+          <Table.Cell colspan={colCount} class={cellPadding}>
             <Skeleton height="1.25rem" width="100%" />
           </Table.Cell>
         </Table.Row>
@@ -287,14 +328,14 @@
         {@const key = rowKey(row)}
         <Table.Row
           data-list-row
-          data-list-open={rowClickable ? '' : undefined}
+          data-list-open={opens(row) ? '' : undefined}
           data-state={selectedSet.has(key) || rowActive?.(row) ? 'selected' : undefined}
-          class={rowClickable ? 'cursor-pointer' : undefined}
+          class={opens(row) ? 'group/row cursor-pointer hover:bg-muted' : undefined}
           onclick={(e: MouseEvent) => openRow(e, row)}
           onauxclick={(e: MouseEvent) => openRow(e, row)}
         >
           {#if selectable}
-            <Table.Cell class="w-10">
+            <Table.Cell class="w-10 {cellPadding}" data-row-controls>
               <Checkbox
                 aria-label="Select row"
                 checked={selectedSet.has(key)}
@@ -303,10 +344,28 @@
             </Table.Cell>
           {/if}
           {#each columns as col (col.key)}
-            <Table.Cell class="{dense ? 'px-3 py-1' : ''} {columnClass(col)}">
-              {@render col.cell(row)}
-            </Table.Cell>
+            {@const controls = col.controls || col.key === 'actions'}
+            {#if rowHref && !controls}
+              <Table.Cell class="relative {cellPadding} {columnClass(col)}">
+                {@render rowLink(row)}
+                <div class={OVER_LINK}>{@render col.cell(row)}</div>
+              </Table.Cell>
+            {:else}
+              <Table.Cell class="{cellPadding} {columnClass(col)}" data-row-controls={controls ? '' : undefined}>
+                {@render col.cell(row)}
+              </Table.Cell>
+            {/if}
           {/each}
+          {#if rowClickable}
+            <Table.Cell class="relative w-8 px-2 {dense ? 'py-1' : ''}" aria-hidden="true">
+              {@render rowLink(row)}
+              {#if opens(row)}
+                <ChevronRight
+                  class="pointer-events-none relative size-4 text-muted-foreground transition-transform group-hover/row:translate-x-0.5 group-hover/row:text-foreground"
+                />
+              {/if}
+            </Table.Cell>
+          {/if}
         </Table.Row>
       {/each}
     {/if}

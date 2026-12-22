@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { UserBasic } from '$lib/api/admin';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Avatar from '$lib/components/app/Avatar.svelte';
@@ -14,9 +15,13 @@
     sort?: DataTableSort;
     loading?: boolean;
     empty?: Snippet;
+    /** How many there are over all pages. */
+    total?: number;
+    /** The pages, at the foot of the card. */
+    footer?: Snippet;
   }
 
-  let { users, sort = $bindable(undefined), loading = false, empty }: Props = $props();
+  let { users, sort = $bindable(undefined), loading = false, empty, total = users.length, footer }: Props = $props();
 
   // Snippets declared in the template are typed loosely by svelte-check.
   const asCell = (s: unknown) => s as Snippet<[UserBasic]>;
@@ -91,12 +96,15 @@
   </div>
 {/snippet}
 
-<DataTable
-  {columns}
-  rows={users}
-  {loading}
-  rowKey={(u) => u.id}
-  bind:sort
-  mobileRow={asCell(mobileRow)}
-  {empty}
-/>
+<ListPanel label="Users" count={total} noun={['user', 'users']} {loading} {footer}>
+  <DataTable
+    {columns}
+    rows={users}
+    {loading}
+    rowKey={(u) => u.id}
+    rowHref={(u) => `/dashboard/admin/users/${u.id}`}
+    bind:sort
+    mobileRow={asCell(mobileRow)}
+    {empty}
+  />
+</ListPanel>

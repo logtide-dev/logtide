@@ -1,5 +1,9 @@
 <script lang="ts">
-	import ListKeys from '$lib/components/app/ListKeys.svelte';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
+	import ListFrame from '$lib/components/app/ListFrame.svelte';
+	import ListFilters from '$lib/components/app/ListFilters.svelte';
+	import Pagination from '$lib/components/app/Pagination.svelte';
+	import { SkeletonTable } from '$lib/components/ui/skeleton';
 	import { onMount, onDestroy } from 'svelte';
 	import { SelectField } from '$lib/components/ui/select';
 	import { browser } from '$app/environment';
@@ -16,12 +20,6 @@
 		type AuditOutcome,
 	} from '$lib/api/audit-log';
 	import {
-		Card,
-		CardContent,
-		CardHeader,
-		CardTitle,
-	} from '$lib/components/ui/card';
-	import {
 		Table,
 		TableBody,
 		TableCell,
@@ -30,7 +28,6 @@
 		TableRow,
 	} from '$lib/components/ui/table';
 	import { Button } from '$lib/components/ui/button';
-	import Spinner from '$lib/components/Spinner.svelte';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -39,8 +36,6 @@
 	import type { OrganizationWithRole } from '@logtide/shared';
 	import { canManageMembers } from '@logtide/shared';
 	import ClipboardList from '@lucide/svelte/icons/clipboard-list';
-	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
-	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import RefreshControl from '$lib/components/app/RefreshControl.svelte';
 	import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
@@ -70,7 +65,6 @@
 	];
 
 	let token: string | null = null;
-	let listEl = $state<HTMLElement | null>(null);
 	let currentOrg = $state<OrganizationWithRole | null>(null);
 
 	let entries = $state<AuditLogEntry[]>([]);
@@ -221,25 +215,9 @@
 		}
 	}
 
-	function prevPage() {
-		if (currentPage > 1) {
-			currentPage -= 1;
-			void loadEntries();
-		}
-	}
-
-	function nextPage() {
-		if (currentPage < totalPages) {
-			currentPage += 1;
-			void loadEntries();
-		}
-	}
-
 	function toggleExpand(id: string) {
 		expandedId = expandedId === id ? null : id;
 	}
-
-	const totalPages = $derived(Math.max(1, Math.ceil(total / pageSize)));
 
 	function getCategoryInfo(cat: string) {
 		return (
@@ -357,114 +335,71 @@
 			description="Ask an owner or admin of this organization if you need access."
 		/>
 	{:else}
-		<!-- Filters -->
-		<Card>
-			<CardHeader class="pb-3">
-				<CardTitle class="text-base">Filters</CardTitle>
-			</CardHeader>
-			<CardContent>
-				<div class="flex flex-wrap items-end gap-3">
-					<div class="space-y-1">
-						<label for="category-filter" class="text-xs font-medium text-muted-foreground"
-							>Category</label
-						>
-						<SelectField
-							id="category-filter"
-							class="w-44"
-							value={categoryFilter}
-							onValueChange={(v) => {
-								categoryFilter = v as AuditCategory | '';
-								applyFilters();
-							}}
-							options={[{ value: '', label: 'All categories' }, ...CATEGORIES.map((c) => ({ value: c.value, label: c.label }))]}
-						/>
-					</div>
+		<ListFilters>
+			<SelectField
+				aria-label="Category"
+				class="w-44 max-md:h-11 max-md:w-full"
+				value={categoryFilter}
+				onValueChange={(v) => {
+					categoryFilter = v as AuditCategory | '';
+					applyFilters();
+				}}
+				options={[{ value: '', label: 'All categories' }, ...CATEGORIES.map((c) => ({ value: c.value, label: c.label }))]}
+			/>
+			<SelectField
+				aria-label="Action"
+				class="w-52 max-md:h-11 max-md:w-full"
+				value={actionFilter}
+				onValueChange={(v) => {
+					actionFilter = v;
+					applyFilters();
+				}}
+				options={[{ value: '', label: 'All actions' }, ...availableActions.map((a) => ({ value: a, label: formatAction(a) }))]}
+			/>
+			<SelectField
+				aria-label="Actor type"
+				class="w-36 max-md:h-11 max-md:w-full"
+				value={actorTypeFilter}
+				onValueChange={(v) => {
+					actorTypeFilter = v as AuditActorType | '';
+					applyFilters();
+				}}
+				options={[
+					{ value: '', label: 'All actors' },
+					{ value: 'user', label: 'User' },
+					{ value: 'apiKey', label: 'API key' },
+					{ value: 'system', label: 'System' },
+				]}
+			/>
+			<SelectField
+				aria-label="Outcome"
+				class="w-40 max-md:h-11 max-md:w-full"
+				value={outcomeFilter}
+				onValueChange={(v) => {
+					outcomeFilter = v as AuditOutcome | '';
+					applyFilters();
+				}}
+				options={[
+					{ value: '', label: 'All outcomes' },
+					{ value: 'success', label: 'Success' },
+					{ value: 'failure', label: 'Failure' },
+				]}
+			/>
+			<TimeRangePicker value={rangeValue} onValueChange={handleRangeChange} />
+			{#if categoryFilter || actionFilter || actorTypeFilter || outcomeFilter || fromFilter || toFilter}
+				<Button variant="ghost" size="sm" onclick={clearFilters}>Clear</Button>
+			{/if}
+		</ListFilters>
 
-					<div class="space-y-1">
-						<label for="action-filter" class="text-xs font-medium text-muted-foreground"
-							>Action</label
-						>
-						<SelectField
-							id="action-filter"
-							class="w-52"
-							value={actionFilter}
-							onValueChange={(v) => {
-								actionFilter = v;
-								applyFilters();
-							}}
-							options={[{ value: '', label: 'All actions' }, ...availableActions.map((a) => ({ value: a, label: formatAction(a) }))]}
-						/>
-					</div>
-
-					<div class="space-y-1">
-						<label for="actor-type-filter" class="text-xs font-medium text-muted-foreground"
-							>Actor type</label
-						>
-						<SelectField
-							id="actor-type-filter"
-							class="w-36"
-							value={actorTypeFilter}
-							onValueChange={(v) => {
-								actorTypeFilter = v as AuditActorType | '';
-								applyFilters();
-							}}
-							options={[
-								{ value: '', label: 'All actors' },
-								{ value: 'user', label: 'User' },
-								{ value: 'apiKey', label: 'API key' },
-								{ value: 'system', label: 'System' },
-							]}
-						/>
-					</div>
-
-					<div class="space-y-1">
-						<label for="outcome-filter" class="text-xs font-medium text-muted-foreground"
-							>Outcome</label
-						>
-						<SelectField
-							id="outcome-filter"
-							class="w-40"
-							value={outcomeFilter}
-							onValueChange={(v) => {
-								outcomeFilter = v as AuditOutcome | '';
-								applyFilters();
-							}}
-							options={[
-								{ value: '', label: 'All outcomes' },
-								{ value: 'success', label: 'Success' },
-								{ value: 'failure', label: 'Failure' },
-							]}
-						/>
-					</div>
-
-					{#if categoryFilter || actionFilter || actorTypeFilter || outcomeFilter || fromFilter || toFilter}
-						<Button variant="ghost" size="sm" onclick={clearFilters} class="h-9">
-							Clear
-						</Button>
-					{/if}
-				</div>
-
-				<div class="mt-4">
-					<TimeRangePicker value={rangeValue} onValueChange={handleRangeChange} />
-					{#if !fromFilter && !toFilter}
-						<p class="mt-1 text-xs text-muted-foreground">Showing all events. Pick a range to narrow them.</p>
-					{/if}
-				</div>
-			</CardContent>
-		</Card>
-
-		<!-- Events table -->
-		<Card>
-			<CardHeader class="pb-3">
-				<CardTitle class="text-base">
-					{total} event{total !== 1 ? 's' : ''}
-				</CardTitle>
-			</CardHeader>
-			<CardContent class="p-0">
+		<ListPanel
+			label="Audit events"
+			count={total}
+			noun={['event', 'events']}
+			note={fromFilter || toFilter ? undefined : 'Showing all events. Pick a range to narrow them.'}
+			{loading}
+		>
 				{#if loading}
-					<div class="flex justify-center py-12">
-						<Spinner />
-					</div>
+					<SkeletonTable rows={8} columns={6} />
 				{:else if error}
 					<p class="py-8 text-center text-sm text-destructive-text">{error}</p>
 				{:else if entries.length === 0}
@@ -473,8 +408,7 @@
 						<p class="mt-3 text-sm text-muted-foreground">No audit events found.</p>
 					</div>
 				{:else}
-					<ListKeys list={listEl} />
-					<div bind:this={listEl} class="overflow-x-auto">
+					<ListFrame keys>
 						<Table>
 							<TableHeader>
 								<TableRow>
@@ -494,7 +428,7 @@
 									<TableRow
 										data-list-row
 										data-list-open
-										class="cursor-pointer hover:bg-muted/50"
+										class="cursor-pointer hover:bg-muted"
 										role="button"
 										tabindex={0}
 										onclick={() => toggleExpand(entry.id)}
@@ -543,7 +477,7 @@
 									</TableRow>
 									{#if isExpanded}
 										<TableRow class="hover:bg-transparent">
-											<TableCell colspan={7} class="p-0">
+											<TableCell colspan={7} class="!p-0">
 												<div class="bg-muted/30 mx-6 mb-4 mt-1 rounded-md px-5 py-4">
 													<p class="text-sm mb-3">{describeEntry(entry)}</p>
 													<div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3 text-sm">
@@ -609,32 +543,19 @@
 								{/each}
 							</TableBody>
 						</Table>
-					</div>
+					</ListFrame>
 				{/if}
-			</CardContent>
-		</Card>
-
-		<!-- Pagination -->
-		{#if totalPages > 1}
-			<div class="flex items-center justify-between">
-				<p class="text-sm text-muted-foreground">
-					Page {currentPage} of {totalPages} ({total} total)
-				</p>
-				<div class="flex gap-2">
-					<Button variant="outline" size="sm" aria-label="Previous page" disabled={currentPage <= 1} onclick={prevPage}>
-						<ChevronLeft class="h-4 w-4" />
-					</Button>
-					<Button
-						variant="outline"
-						size="sm"
-						aria-label="Next page"
-						disabled={currentPage >= totalPages}
-						onclick={nextPage}
-					>
-						<ChevronRight class="h-4 w-4" />
-					</Button>
-				</div>
-			</div>
-		{/if}
+			{#snippet footer()}
+				<Pagination
+					page={currentPage}
+					{pageSize}
+					{total}
+					onPageChange={(p) => {
+						currentPage = p;
+						void loadEntries();
+					}}
+				/>
+			{/snippet}
+		</ListPanel>
 	{/if}
 </div>

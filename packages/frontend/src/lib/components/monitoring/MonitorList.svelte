@@ -4,8 +4,10 @@
   import { toastStore } from '$lib/stores/toast';
   import type { Monitor } from '$lib/api/monitoring';
   import Button from '$lib/components/ui/button/button.svelte';
-  import Input from '$lib/components/ui/input/input.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -20,7 +22,6 @@
   import Pencil from '@lucide/svelte/icons/pencil';
   import Play from '@lucide/svelte/icons/play';
   import Plus from '@lucide/svelte/icons/plus';
-  import Search from '@lucide/svelte/icons/search';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Wifi from '@lucide/svelte/icons/wifi';
@@ -276,24 +277,12 @@
   <div class="space-y-4">
     <MonitorSummaryCards {monitors} bind:status />
 
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="relative min-w-[200px] flex-1">
-        <Search
-          class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          {@attach shortcutKey(PAGE_KEYS.search, 'Search monitors')} type="search"
-          placeholder="Search by name, target or type"
-          aria-label="Search monitors"
-          bind:value={q}
-          class="h-9 pl-9"
-        />
-      </div>
+    <ListFilters>
+      <ListSearch label="Search monitors" placeholder="Search by name, target or type" bind:value={q} />
       {#if filtersActive}
         <Button variant="ghost" size="sm" onclick={clearFilters}>Clear filters</Button>
       {/if}
-    </div>
+    </ListFilters>
 
     {#if !loading && filtered.length === 0}
       <EmptyState
@@ -306,16 +295,17 @@
         {/snippet}
       </EmptyState>
     {:else}
-      <div class="md:rounded-lg md:border md:bg-card">
+      <ListPanel label="Monitors" count={filtered.length} noun={['monitor', 'monitors']} {loading}>
         <DataTable
           {columns}
           rows={filtered}
           rowKey={(m: Monitor) => m.id}
+          rowHref={(m: Monitor) => `/dashboard/uptime/${m.id}`}
           {loading}
           mobileRow={mobileRow as unknown as Cell}
           mobileSkeletonClass="h-32"
         />
-      </div>
+      </ListPanel>
     {/if}
   </div>
 {/if}

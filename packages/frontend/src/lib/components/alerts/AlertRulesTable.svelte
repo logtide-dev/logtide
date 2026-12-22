@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { AlertHistory, AlertRule } from '$lib/api/alerts';
+	import ListPanel from '$lib/components/app/ListPanel.svelte';
 	import DataTable from '$lib/components/app/DataTable.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
 	import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
@@ -92,7 +93,7 @@
 		{ key: 'lastTriggered', header: 'Last triggered', class: 'hidden lg:table-cell', cell: asCell(lastTriggeredCell) },
 		{ key: 'triggers', header: 'Triggers (24 h)', class: 'hidden lg:table-cell', cell: asCell(triggersCell) },
 		{ key: 'notify', header: 'Will notify', class: 'hidden min-w-[12rem] lg:table-cell', cell: asCell(notifyCell) },
-		{ key: 'enabled', header: 'Enabled', cell: asCell(enabledCell) },
+		{ key: 'enabled', header: 'Enabled', controls: true, cell: asCell(enabledCell) },
 		{ key: 'actions', header: 'Actions', cell: asCell(actionsCell) },
 	];
 </script>
@@ -227,13 +228,16 @@
 	{/if}
 {/snippet}
 
-<DataTable
-	{columns}
-	rows={rules}
-	rowKey={(r: AlertRule) => r.id}
-	{selectable}
-	bind:selected
-	rowActive={(r: AlertRule) => r.id === highlightRuleId}
-	{loading}
-	{empty}
-/>
+<ListPanel label="Alert rules" count={rules.length} noun={['rule', 'rules']} {loading}>
+	<DataTable
+		{columns}
+		rows={rules}
+		rowKey={(r: AlertRule) => r.id}
+		{selectable}
+		bind:selected
+		rowActive={(r: AlertRule) => r.id === highlightRuleId}
+		onRowClick={canManage ? (r: AlertRule) => !isBusy(r) && onEdit(r) : undefined}
+		{loading}
+		{empty}
+	/>
+</ListPanel>

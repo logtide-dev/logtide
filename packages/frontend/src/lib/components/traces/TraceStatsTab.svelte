@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { SelectField } from '$lib/components/ui/select';
@@ -114,18 +115,20 @@
   <EmptyState variant="no-results" title="No spans to summarize" />
 {/snippet}
 
-<div class="space-y-3">
-  <div class="flex items-center gap-2">
-    <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">Group by</span>
-    <SelectField
-      aria-label="Group by"
-      size="sm"
-      class="w-40"
-      value={groupBy}
-      onValueChange={(v) => (groupBy = (v || 'service') as StatsGroupBy)}
-      options={GROUP_OPTIONS}
-    />
-  </div>
+<ListPanel label="Statistics" count={sorted.length} noun={['group', 'groups']}>
+  {#snippet controls()}
+    <div class="flex items-center gap-2">
+      <span class="text-xs font-medium text-muted-foreground" aria-hidden="true">Group by</span>
+      <SelectField
+        aria-label="Group by"
+        size="sm"
+        class="w-40"
+        value={groupBy}
+        onValueChange={(v) => (groupBy = (v || 'service') as StatsGroupBy)}
+        options={GROUP_OPTIONS}
+      />
+    </div>
+  {/snippet}
   <DataTable
     {columns}
     rows={sorted}
@@ -134,4 +137,4 @@
     bind:sort
     empty={emptySnippet}
   />
-</div>
+</ListPanel>

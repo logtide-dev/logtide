@@ -167,7 +167,7 @@ describe('OperationsTab', () => {
       render(OperationsTab, { ...p, onOpen });
       const buttons = screen.getAllByRole('button', { name: /^Create alert for / });
       expect(buttons).toHaveLength(rows.length);
-      const cells = dataRows().map((r) => r.lastElementChild as HTMLElement);
+      const cells = dataRows().map((r) => r.lastElementChild!.previousElementSibling as HTMLElement);
       expect(new Set(cells.map((c) => c.className)).size).toBe(1);
       expect(cells[0].className).toContain('w-10');
       const before = cells.map((c) => c.className + c.firstElementChild!.className);
@@ -204,7 +204,8 @@ describe('OperationsTab', () => {
     it('has no action column when the page does not offer alerts', () => {
       render(OperationsTab, props());
       expect(screen.queryByRole('button', { name: /^Create alert for / })).toBeNull();
-      expect(dataRows()[0].children).toHaveLength(8);
+      // Eight columns and the chevron.
+      expect(dataRows()[0].children).toHaveLength(9);
     });
 
     it('quotes an operation name that needs escaping as an attribute, not as markup', () => {

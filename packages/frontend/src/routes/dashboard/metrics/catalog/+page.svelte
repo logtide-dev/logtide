@@ -1,6 +1,8 @@
 <script lang="ts">
-  import ListKeys from '$lib/components/app/ListKeys.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFrame from '$lib/components/app/ListFrame.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
   import { untrack } from 'svelte';
@@ -14,11 +16,11 @@
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { catalogPrefixOf, exploreHrefForMetric, scopeParamsOf, scopeProjectIds } from '$lib/utils/metrics-explore';
 
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
-  import { Input } from '$lib/components/ui/input';
   import { Badge } from '$lib/components/ui/badge';
   import MetricDetailPanel from '$lib/components/metrics/catalog/MetricDetailPanel.svelte';
   import CatalogSourceList from '$lib/components/metrics/catalog/CatalogSourceList.svelte';
@@ -31,7 +33,6 @@
   const containerPadding = layoutStore.containerPadding;
 
   type SortKey = 'name' | 'type' | 'unit' | 'projects' | 'lastSeen';
-  let listEl = $state<HTMLElement | null>(null);
 
   const COLUMNS: Array<{ key: SortKey; label: string; class?: string }> = [
     { key: 'name', label: 'Name' },
@@ -219,16 +220,9 @@
   </aside>
 
   <section class="min-w-0">
-  <div class="mb-3 flex flex-wrap items-center gap-2">
-    <div class="relative w-72">
-<Input
-      {@attach shortcutKey(PAGE_KEYS.search, 'Search metrics')} type="search"
-      class="h-9"
-      placeholder="Search metrics"
-      aria-label="Search metrics"
-      bind:value={searchInput}
-    />
-</div>
+  <div class="mb-3">
+  <ListFilters>
+    <ListSearch label="Search metrics" placeholder="Search metrics" bind:value={searchInput} />
     <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by prefix">
       <button
         type="button"
@@ -250,6 +244,7 @@
         </button>
       {/each}
     </div>
+  </ListFilters>
   </div>
 
   {#if source}
@@ -273,11 +268,11 @@
         : 'Metrics show up here as soon as a source sends them.'}
     />
   {:else}
-    <ListKeys list={listEl} />
-    <div bind:this={listEl} class="overflow-x-auto rounded-lg border border-border">
+    <ListPanel label="Metrics" count={rows.length} noun={['metric', 'metrics']}>
+    <ListFrame keys>
       <table class="w-full text-sm" aria-label="Metrics">
         <thead>
-          <tr class="border-b border-border bg-muted/40 text-left text-xs text-muted-foreground">
+          <tr class="border-b border-border text-left text-xs text-muted-foreground">
             {#each COLUMNS as c (c.key)}
               <th
                 class="px-3 py-2 font-medium {c.class ?? ''}"
@@ -292,6 +287,7 @@
               </th>
             {/each}
             <th class="px-3 py-2 font-medium">Description</th>
+            <th class="w-8" aria-hidden="true"></th>
           </tr>
         </thead>
         <tbody>
@@ -299,7 +295,7 @@
             <tr
               data-list-row
               data-list-open
-              class="cursor-pointer border-b border-border/60 last:border-0 hover:bg-muted/40"
+              class="group/row cursor-pointer border-b last:border-0 hover:bg-muted"
               data-testid="catalog-row"
               onclick={() => (selectedName = e.name)}
             >
@@ -320,12 +316,15 @@
               <td class="px-3 py-1.5 text-right tabular-nums">{e.projectIds.length.toLocaleString('en-US')}</td>
               <td class="whitespace-nowrap px-3 py-1.5 text-muted-foreground"><Timestamp value={e.lastSeen} relative /></td>
               <td class="max-w-xs truncate px-3 py-1.5 text-muted-foreground" title={e.description ?? ''}>{e.description ?? ''}</td>
+              <td aria-hidden="true">
+                <ChevronRight class="size-4 text-muted-foreground group-hover/row:text-foreground" />
+              </td>
             </tr>
           {/each}
         </tbody>
       </table>
-    </div>
-    <p class="mt-2 text-xs text-muted-foreground">{rows.length.toLocaleString('en-US')} {rows.length === 1 ? 'metric' : 'metrics'}</p>
+    </ListFrame>
+    </ListPanel>
   {/if}
   </section>
   </div>

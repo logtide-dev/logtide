@@ -13,6 +13,7 @@
   import { formatDuration } from '$lib/utils/format-duration';
   import { resolveScopeIds } from '$lib/utils/scope-ids';
 
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
@@ -208,15 +209,6 @@
     return [s.os, s.device].filter(Boolean).join(' / ');
   }
 
-  // Row click: follow the row's session link unless the click hit a control.
-  function onTableClick(e: MouseEvent) {
-    const target = e.target as Element | null;
-    if (!target || target.closest('a, button, input')) return;
-    const link = target.closest('tr')?.querySelector<HTMLAnchorElement>('a[data-session-link]');
-    const href = link?.getAttribute('href');
-    if (href) goto(href);
-  }
-
   // Optional columns appear only when at least one row in the page has a value.
   let hasBrowser = $derived(sessions.some((s) => s.browser));
   let hasDevice = $derived(sessions.some((s) => s.os || s.device));
@@ -251,7 +243,6 @@
   <span class="inline-flex items-center gap-1">
     <a
       href={sessionHref(s)}
-      data-session-link
       class="font-mono text-sm text-primary-text hover:underline"
       title={s.sessionId}>{shortId(s.sessionId)}</a
     >
@@ -319,6 +310,7 @@
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
   <PageHeader title="Sessions" description="Browser sessions recorded by the SDK">
     {#snippet actions()}
+      {#if projects.length > 0}<ScopeBar mode="multi" {projects} />{/if}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={scopeIds.length === 0} />
     {/snippet}
   </PageHeader>
@@ -334,8 +326,7 @@
       description="Create a project and connect the browser SDK to record sessions."
     />
   {:else}
-    <div class="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <ScopeBar mode="multi" {projects} />
+    <div class="mb-4">
       <SessionFilters {service} {errors} onChange={handleFilterChange} />
     </div>
 
@@ -368,12 +359,17 @@
         />
       {/if}
     {:else}
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div class="rounded-md border [&_tbody_tr]:cursor-pointer" onclick={onTableClick}>
-        <DataTable {columns} rows={sessions} rowKey={(s: SessionSummary) => `${s.projectId}:${s.sessionId}`} {loading} />
-      </div>
-
-      <div class="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+      <!-- The API pages with a cursor and gives no total. -->
+      <ListPanel label="Sessions" noun={['session', 'sessions']} {loading}>
+        <DataTable
+          {columns}
+          rows={sessions}
+          rowKey={(s: SessionSummary) => `${s.projectId}:${s.sessionId}`}
+          rowHref={sessionHref}
+          {loading}
+        />
+        {#snippet footer()}
+      <div class="flex items-center justify-between text-sm text-muted-foreground">
         <span>Page {(pageIndex + 1).toLocaleString('en-US')}</span>
         <div class="flex items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={pageIndex === 0 || loading} onclick={goPrevious}>
@@ -384,6 +380,8 @@
           </Button>
         </div>
       </div>
+        {/snippet}
+      </ListPanel>
     {/if}
   {/if}
 </div>

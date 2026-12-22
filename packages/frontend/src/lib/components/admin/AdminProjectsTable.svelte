@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import type { ProjectBasic } from '$lib/api/admin';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -13,10 +14,14 @@
     sort?: DataTableSort;
     loading?: boolean;
     empty?: Snippet;
+    /** How many there are over all pages. */
+    total?: number;
+    /** The pages, at the foot of the card. */
+    footer?: Snippet;
     onDelete: (project: ProjectBasic) => void;
   }
 
-  let { projects, sort = $bindable(undefined), loading = false, empty, onDelete }: Props = $props();
+  let { projects, sort = $bindable(undefined), loading = false, empty, total = projects.length, footer, onDelete }: Props = $props();
 
   const asCell = (s: unknown) => s as Snippet<[ProjectBasic]>;
 
@@ -99,12 +104,15 @@
   </div>
 {/snippet}
 
-<DataTable
-  {columns}
-  rows={projects}
-  {loading}
-  rowKey={(p) => p.id}
-  bind:sort
-  mobileRow={asCell(mobileRow)}
-  {empty}
-/>
+<ListPanel label="Projects" count={total} noun={['project', 'projects']} {loading} {footer}>
+  <DataTable
+    {columns}
+    rows={projects}
+    {loading}
+    rowKey={(p) => p.id}
+    rowHref={(p) => `/dashboard/admin/projects/${p.id}`}
+    bind:sort
+    mobileRow={asCell(mobileRow)}
+    {empty}
+  />
+</ListPanel>

@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { HardwareHostSummary } from '@logtide/shared';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import { Badge } from '$lib/components/ui/badge';
   import BellOff from '@lucide/svelte/icons/bell-off';
-  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ComponentChips from './ComponentChips.svelte';
   import HardwareStatusBadge from './HardwareStatusBadge.svelte';
   import { hardwareHostHref } from './hardware-meta';
@@ -30,7 +30,6 @@
     { key: 'components', header: 'Components', class: 'min-w-[16rem]', cell: componentsCell as unknown as Cell },
     { key: 'findings', header: 'Findings', class: 'hidden sm:table-cell', cell: findingsCell as unknown as Cell },
     { key: 'seen', header: 'Last seen', class: 'hidden md:table-cell', cell: seenCell as unknown as Cell },
-    { key: 'open', header: '', class: 'w-8 pr-3 text-right', cell: openCell as unknown as Cell },
   ]);
 
   // A row opens the Hardware tab of the host page.
@@ -96,18 +95,11 @@
   </span>
 {/snippet}
 
-{#snippet openCell(_h: HardwareHostSummary)}
-  <ChevronRight class="ml-auto h-4 w-4 text-muted-foreground" aria-hidden="true" />
-{/snippet}
-
 {#snippet mobileRow(h: HardwareHostSummary)}
   <div class="space-y-2">
     <div class="flex items-start justify-between gap-2">
       {@render hostName(h)}
-      <div class="flex shrink-0 items-center gap-1">
-        <HardwareStatusBadge status={h.status} isVirtual={h.isVirtual} />
-        <ChevronRight class="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-      </div>
+      <div class="shrink-0"><HardwareStatusBadge status={h.status} isVirtual={h.isVirtual} /></div>
     </div>
     <ComponentChips components={h.components} />
     <p class="text-xs text-muted-foreground">
@@ -121,6 +113,6 @@
   </div>
 {/snippet}
 
-<div class="rounded-lg border bg-card">
-  <DataTable {columns} rows={hosts} rowKey={(h: HardwareHostSummary) => h.id} rowHref={hostHref} {loading} mobileRow={mobileRow as never} />
-</div>
+<ListPanel label="Hosts" count={hosts.length} noun={['host', 'hosts']} {loading}>
+  <DataTable {columns} rows={hosts} rowKey={(h: HardwareHostSummary) => h.id} rowHref={hostHref} {loading} mobileRow={mobileRow as never} mobileSkeletonClass="h-24" />
+</ListPanel>

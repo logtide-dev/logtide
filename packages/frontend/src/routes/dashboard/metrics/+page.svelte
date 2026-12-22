@@ -1,7 +1,6 @@
 <script lang="ts">
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-  import { PAGE_KEYS, shortcutKey } from '$lib/utils/page-shortcuts';
   import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -19,6 +18,9 @@
   import { ProjectsAPI } from '$lib/api/projects';
   import { metricsV2API } from '$lib/api/metrics-v2';
   import { getAuthToken } from '$lib/utils/auth';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import ListFilters from '$lib/components/app/ListFilters.svelte';
+  import ListSearch from '$lib/components/app/ListSearch.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ScopeBar from '$lib/components/app/ScopeBar.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -27,7 +29,6 @@
   import Sparkline from '$lib/components/app/Sparkline.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Button from '$lib/components/ui/button/button.svelte';
-  import Input from '$lib/components/ui/input/input.svelte';
   import SourceMeterCell from '$lib/components/metrics/sources/SourceMeterCell.svelte';
   import SourceStatusDot from '$lib/components/metrics/v2/SourceStatusDot.svelte';
   import HardwareStatusBadge from '$lib/components/hardware/HardwareStatusBadge.svelte';
@@ -51,7 +52,6 @@
     type KindFilter,
     type StatusFilter,
   } from '$lib/components/metrics/sources/source-model';
-  import Search from '@lucide/svelte/icons/search';
 
   // A background refresh that has not answered after this long stops counting.
   const STUCK_MS = 3 * 60_000;
@@ -479,7 +479,8 @@
       {/each}
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <ListFilters>
+      <ListSearch label="Filter sources" placeholder="Filter by name, OS or service" bind:value={filter} />
       <div class="flex items-center gap-1.5" role="group" aria-label="Kind">
         {#each chips as chip (chip.id)}
           <button
@@ -495,11 +496,7 @@
           </button>
         {/each}
       </div>
-      <div class="relative min-w-48 flex-1">
-        <Search class="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden="true" />
-        <Input class="h-9 pl-8" {@attach shortcutKey(PAGE_KEYS.search, 'Filter hosts and services')} placeholder="Filter by name, OS or service" aria-label="Filter sources" bind:value={filter} />
-      </div>
-    </div>
+    </ListFilters>
 
     {#if error}
       <p class="text-sm text-destructive-text" role="alert">Could not refresh the list: {error}</p>
@@ -520,34 +517,38 @@
       </EmptyState>
     {:else}
       {#if showHosts && hosts.length > 0}
-        <section aria-labelledby="sources-hosts" class="space-y-2" data-testid="hosts-section">
-          <h2 id="sources-hosts" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Hosts <span class="tabular-nums">{hosts.length}</span>
-          </h2>
-          <DataTable
-            columns={hostColumns}
-            rows={hosts}
-            rowKey={hostKey}
-            rowHref={hostHref}
-            bind:sort={hostSort}
-            mobileRow={hostCell(hostMobile)}
-          />
-        </section>
+        <div data-testid="hosts-section">
+          <ListPanel label="Hosts">
+            {#snippet heading()}
+              <h2 class="font-medium">Hosts <span class="tabular-nums">{hosts.length}</span></h2>
+            {/snippet}
+            <DataTable
+              columns={hostColumns}
+              rows={hosts}
+              rowKey={hostKey}
+              rowHref={hostHref}
+              bind:sort={hostSort}
+              mobileRow={hostCell(hostMobile)}
+            />
+          </ListPanel>
+        </div>
       {/if}
       {#if showServices && services.length > 0}
-        <section aria-labelledby="sources-services" class="space-y-2" data-testid="services-section">
-          <h2 id="sources-services" class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Services <span class="tabular-nums">{services.length}</span>
-          </h2>
-          <DataTable
-            columns={serviceColumns}
-            rows={services}
-            rowKey={serviceKey}
-            rowHref={serviceHref}
-            bind:sort={serviceSort}
-            mobileRow={svcCell(serviceMobile)}
-          />
-        </section>
+        <div data-testid="services-section">
+          <ListPanel label="Services">
+            {#snippet heading()}
+              <h2 class="font-medium">Services <span class="tabular-nums">{services.length}</span></h2>
+            {/snippet}
+            <DataTable
+              columns={serviceColumns}
+              rows={services}
+              rowKey={serviceKey}
+              rowHref={serviceHref}
+              bind:sort={serviceSort}
+              mobileRow={svcCell(serviceMobile)}
+            />
+          </ListPanel>
+        </div>
       {/if}
     {/if}
 

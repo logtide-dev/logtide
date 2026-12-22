@@ -7,6 +7,7 @@
   import type { Project } from '@logtide/shared';
   import type { ProjectStats } from '$lib/api/projects';
   import type { ProjectHealthSummaryEntry } from '$lib/api/project-health';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn, DataTableSort } from '$lib/components/app/data-table';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
@@ -279,12 +280,15 @@ import { describeHealth } from './health-pill';
   </div>
 {/snippet}
 
-<DataTable
-  {columns}
-  {rows}
-  {loading}
-  rowKey={(p) => p.id}
-  bind:sort
-  mobileRow={asCell(mobileRow)}
-  {empty}
-/>
+<ListPanel label="Projects" count={rows.length} noun={['project', 'projects']} {loading}>
+  <DataTable
+    {columns}
+    {rows}
+    {loading}
+    rowKey={(p) => p.id}
+    rowHref={(p) => `/dashboard/projects/${p.id}`}
+    bind:sort
+    mobileRow={asCell(mobileRow)}
+    {empty}
+  />
+</ListPanel>
