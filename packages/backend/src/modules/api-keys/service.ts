@@ -288,6 +288,34 @@ export class ApiKeysService {
   }
 
   /**
+   * Rename a key or change where it may be used from. The key itself and its
+   * type never change. False for an unknown or revoked key.
+   */
+  async updateApiKey(
+    id: string,
+    projectId: string,
+    patch: { name?: string; allowedOrigins?: string[] | null }
+  ): Promise<boolean> {
+    const updated = await db
+      .updateTable('api_keys')
+      .set({
+        ...(patch.name !== undefined && { name: patch.name }),
+        ...(patch.allowedOrigins !== undefined && {
+          allowed_origins: patch.allowedOrigins?.length ? patch.allowedOrigins : null,
+        }),
+      })
+      .where('id', '=', id)
+      .where('project_id', '=', projectId)
+      .where('revoked', '=', false)
+      .returning('key_hash')
+      .executeTakeFirst();
+    if (!updated) return false;
+    // The new origins hold from the next request on.
+    await CacheManager.invalidateApiKey(updated.key_hash);
+    return true;
+  }
+
+  /**
    * Revoke (soft delete) an API key
    */
   async revokeApiKey(id: string, projectId: string): Promise<boolean> {

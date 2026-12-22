@@ -123,6 +123,32 @@ export class ReceiversService {
     }));
   }
 
+  async getReceiver(id: string, projectId: string): Promise<{ name: string; adapterType: ReceiverAdapterType } | null> {
+    const row = await db
+      .selectFrom('receivers')
+      .select(['name', 'adapter_type'])
+      .where('id', '=', id)
+      .where('project_id', '=', projectId)
+      .executeTakeFirst();
+    return row ? { name: row.name, adapterType: row.adapter_type as ReceiverAdapterType } : null;
+  }
+
+  /** The stored payload of one event of a receiver. The caller has checked the receiver's project. */
+  async getEventPayload(
+    receiverId: string,
+    eventId: string
+  ): Promise<{ rawPayload: Record<string, unknown>; receivedAt: Date } | null> {
+    const row = await db
+      .selectFrom('receiver_events')
+      .select(['raw_payload', 'received_at'])
+      .where('id', '=', eventId)
+      .where('receiver_id', '=', receiverId)
+      .executeTakeFirst();
+    return row
+      ? { rawPayload: row.raw_payload as Record<string, unknown>, receivedAt: new Date(row.received_at) }
+      : null;
+  }
+
   async updateReceiver(
     id: string,
     projectId: string,

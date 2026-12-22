@@ -16,21 +16,33 @@ import { OrganizationsService } from '../organizations/service.js';
 const organizationsService = new OrganizationsService();
 const ADMIN_ONLY_ERROR = 'Only organization owners and admins can manage API keys';
 
+const allowedOriginsSchema = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .max(253)
+      .refine(isValidAllowlistEntry, 'Invalid IP range: use CIDR notation such as 203.0.113.0/24'),
+  )
+  .max(50, 'Maximum 50 allowed origins')
+  .optional()
+  .nullable();
+
 const createApiKeySchema = z.object({
   name: z.string().min(1, 'Name is required').max(100, 'Name too long'),
   type: z.enum(API_KEY_TYPES).default('write'),
-  allowedOrigins: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .max(253)
-        .refine(isValidAllowlistEntry, 'Invalid IP range: use CIDR notation such as 203.0.113.0/24'),
-    )
-    .max(50, 'Maximum 50 allowed origins')
-    .optional()
-    .nullable(),
+  allowedOrigins: allowedOriginsSchema,
 });
+
+// Strict: a type, or anything else, is refused rather than ignored.
+const updateApiKeySchema = z
+  .strictObject({
+    name: z.string().trim().min(1, 'Name is required').max(100, 'Name too long').optional(),
+    allowedOrigins: allowedOriginsSchema,
+  })
+  .refine((v) => v.name !== undefined || v.allowedOrigins !== undefined, {
+    message: 'At least one field must be provided',
+  });
 
 const projectIdSchema = z.object({
   projectId: z.string().guid('Invalid project ID format'),
@@ -140,6 +152,40 @@ export async function apiKeysRoutes(fastify: FastifyInstance) {
         });
       }
 
+      throw error;
+    }
+  });
+
+  // Rename an API key or change its allowed origins
+  fastify.patch('/:projectId/api-keys/:id', async (request: any, reply) => {
+    try {
+      const { projectId, id } = apiKeyIdSchema.parse(request.params);
+      const body = updateApiKeySchema.parse(request.body);
+
+      const project = await projectsService.getProjectById(projectId, request.user.id);
+      if (!project || project.deletedAt) {
+        return reply.status(404).send({ error: 'Project not found or access denied' });
+      }
+      if (!(await organizationsService.isOwnerOrAdmin(project.organizationId, request.user.id))) {
+        return reply.status(403).send({ error: ADMIN_ONLY_ERROR });
+      }
+
+      if (!(await apiKeysService.updateApiKey(id, projectId, body))) {
+        return reply.status(404).send({ error: 'API key not found' });
+      }
+
+      await auditLogService.record({
+        action: 'apikey.updated',
+        target: { type: 'api_key', id },
+        organizationId: project.organizationId,
+        metadata: { projectId, ...body },
+      });
+
+      return reply.send({ success: true });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return reply.status(400).send({ error: 'Validation error', details: error.issues });
+      }
       throw error;
     }
   });
