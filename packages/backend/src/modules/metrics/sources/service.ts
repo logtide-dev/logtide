@@ -842,6 +842,31 @@ const panelSelection = (panels: PanelInstance[]) => sortedIds(panels.flatMap((p)
 /** Dashboard names are capped at 200 characters by the dashboards API. */
 const DASHBOARD_NAME_MAX = 200;
 
+/**
+ * The name of a new copy made for a project selection, so that copies of one
+ * source can be told apart: the project's name for one, the count for more.
+ */
+export async function selectionName(
+  name: string,
+  organizationId: string,
+  projectIds: string[] | null,
+): Promise<string> {
+  const ids = [...new Set(projectIds ?? [])];
+  let label = ids.length > 1 ? `${ids.length} projects` : undefined;
+  if (ids.length === 1) {
+    const [project] = await db
+      .selectFrom('projects')
+      .select('name')
+      .where('organization_id', '=', organizationId)
+      .where('id', '=', ids[0])
+      .execute();
+    label = project?.name;
+  }
+  if (!label) return name;
+  const suffix = ` (${label})`;
+  return `${name.slice(0, DASHBOARD_NAME_MAX - suffix.length)}${suffix}`;
+}
+
 export function buildCustomizeInput(
   kind: MetricSourceKind,
   name: string,
