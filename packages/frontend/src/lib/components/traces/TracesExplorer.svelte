@@ -234,12 +234,16 @@
   const singleService = $derived(filters.services.length === 1 ? filters.services[0] : undefined);
   const scopeService = $derived((filters.tab === 'operations' ? filters.opService : undefined) ?? singleService);
   const multiService = $derived(filters.services.length > 1 && !filters.opService);
-  const liveBlocked = $derived(
-    !!filters.operation ||
-      !!filters.attr ||
-      filters.sortBy !== 'start_time' ||
-      filters.sortOrder !== 'desc',
+  // The tail takes every filter of the list; what it cannot do is another order, or a filter that is not valid.
+  const liveSorted = $derived(filters.sortBy !== 'start_time' || filters.sortOrder !== 'desc');
+  const liveBlockedReason = $derived(
+    liveSorted
+      ? 'Live tail needs the newest first order.'
+      : attrCheck.ok
+        ? null
+        : 'Live tail needs a valid attribute filter.',
   );
+  const liveBlocked = $derived(liveBlockedReason !== null);
 
   // ─── Data ──────────────────────────────────────────────────────────────
   let isLoading = $state(false);
@@ -258,7 +262,9 @@
   let volumeLoading = $state(false);
   let volumeError = $state<string | null>(null);
 
-  let stats = $state<TraceStats | null>(null);
+  let stats = $state<(Omit<TraceStats, 'p95_duration_ms'> & { p95_duration_ms: number | null }) | null>(null);
+  /** Whether `stats` is of the filtered list, where the p95 is of trace durations. */
+  let statsFiltered = $state(false);
   let statsLoading = $state(false);
   let statsError = $state<string | null>(null);
 
@@ -329,7 +335,19 @@
   const facetsSignature = $derived(`${scopeSig}|${rangeKey}|${list.facetsKey}|${facetsLimit}|${attrCheck.ok}`);
   const volumeSignature = $derived(`${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const histogramSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}|${filters.operation ?? ''}`);
-  const statsSignature = $derived(histogramSignature);
+  const statsSameSet = $derived(
+    !isTracesTab ||
+      (filters.services.length === 0 &&
+        filters.touches.length === 0 &&
+        filters.status !== 'errors' &&
+        filters.status !== 'ok' &&
+        filters.minDuration === undefined &&
+        filters.maxDuration === undefined &&
+        !filters.rootOperation &&
+        !filters.attr),
+  );
+  // Under filters of the list the totals are read for exactly its traces.
+  const statsSignature = $derived(statsSameSet ? histogramSignature : `filtered|${scopeSig}|${rangeKey}|${list.volumeKey}|${attrCheck.ok}`);
   const operationsSignature = $derived(`${scopeSig}|${rangeKey}|${scopeService ?? ''}`);
   const mapSignature = $derived(`${scopeSig}|${rangeKey}`);
 
@@ -466,11 +484,18 @@
     }
     try {
       const range = currentRange();
-      const result = await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
-        service: scopeService,
-        operation: filters.operation,
-      });
+      const filtered = !statsSameSet;
+      // A bad attribute filter is not sent: the query bar says what is wrong.
+      const result = filtered
+        ? attrCheck.ok
+          ? await tracesAPI.getFilteredStats(toVolumeQuery(filters, range, pid))
+          : null
+        : await tracesAPI.getStats(pid, range.from.toISOString(), range.to.toISOString(), {
+            service: scopeService,
+            operation: filters.operation,
+          });
       if (isCurrent()) {
+        statsFiltered = filtered;
         stats = result;
         statsError = null;
       }
@@ -740,9 +765,10 @@
     if (untrack(() => rangeNavigating)) return;
     untrack(() => {
       if (before.project !== now.project) {
-        if (filters.services.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId || filters.spanStatuses.length > 0) {
+        if (filters.services.length > 0 || filters.touches.length > 0 || filters.opService || filters.operation || filters.rootOperation || filters.attr || filters.peek || filters.spanId || filters.spanStatuses.length > 0) {
           list.patch({
             services: [],
+            touches: [],
             opService: undefined,
             operation: undefined,
             rootOperation: undefined,
@@ -891,12 +917,18 @@
   const liveFilters = $derived.by(() => {
     const f: {
       rootService?: string[];
+      touches?: string[];
+      operation?: string;
+      attr?: string;
       error?: boolean;
       minDurationMs?: number;
       maxDurationMs?: number;
       operationExact?: string;
     } = {};
     if (filters.services.length > 0) f.rootService = filters.services;
+    if (filters.touches.length > 0) f.touches = filters.touches;
+    if (filters.operation) f.operation = filters.operation;
+    if (filters.attr) f.attr = filters.attr;
     if (filters.status === 'errors') f.error = true;
     else if (filters.status === 'ok') f.error = false;
     if (filters.minDuration !== undefined) f.minDurationMs = filters.minDuration;
@@ -1140,6 +1172,7 @@
       sortOrder: 'desc',
       opService: undefined,
       services: [],
+      touches: [],
     });
   }
 
@@ -1208,7 +1241,8 @@
     if (!alertProjectId) return;
     const seed = spanAlertFromTraceList(filters, alertProjectId);
     const { from, to } = currentRange();
-    const p95 = statsLine?.p95 ?? null;
+    // The p95 of a filtered list is of trace durations, which is not what the rule measures.
+    const p95 = statsSameSet ? (statsLine?.p95 ?? null) : null;
     // The count of the range scaled to the five minutes of the suggested window.
     const perWindow = hasLoadedOnce ? (totalTraces * 5 * 60_000) / Math.max(1, to.getTime() - from.getTime()) : null;
     openAlert({ ...seed, current: seed.config.measure === 'count' ? perWindow : p95 });
@@ -1556,10 +1590,8 @@
   const pct = (rate: number) => `${((Number.isFinite(rate) ? rate : 0) * 100).toFixed(1)}%`;
 
   // The trace count and the error rate come from the facets, which carry the same filters as the list.
-  // The stats endpoint counts by the first span's service, and it ignores the status, duration,
-  // root operation and attribute filters, so with any of those on the Traces tab its spans and p95 would
-  // describe another set and are left out. The other tabs fetch no facets and show
-  // the stats endpoint as it is.
+  // Spans and p95 come from the stats: of the entry spans of the scope without filters, of the listed
+  // traces under them. An answer of the other kind is not shown while the right one loads.
   const facetTotals = $derived.by(() => {
     if (!isTracesTab || !facets) return null;
     // The status facet ignores the status filter itself, so a status filter picks its own count.
@@ -1568,22 +1600,13 @@
     const total = error + ok;
     return { traces: total, errorRate: total > 0 ? error / total : 0 };
   });
-  const statsSameSet = $derived(
-    !isTracesTab ||
-      (filters.services.length === 0 &&
-        filters.status !== 'errors' &&
-        filters.status !== 'ok' &&
-        filters.minDuration === undefined &&
-        filters.maxDuration === undefined &&
-        !filters.rootOperation &&
-        !filters.attr),
-  );
   const statsLine = $derived.by(() => {
-    const fromStats = stats && statsSameSet && !(isTracesTab && facetsLoading) ? stats : null;
+    const current = stats && statsFiltered === !statsSameSet ? stats : null;
+    const fromStats = current && !(isTracesTab && facetsLoading) ? current : null;
     const traces = facetTotals?.traces ?? fromStats?.total_traces ?? null;
     const errorRate = facetTotals?.errorRate ?? fromStats?.error_rate ?? null;
-    const spans = stats && statsSameSet ? stats.total_spans : null;
-    const p95 = stats && statsSameSet ? stats.p95_duration_ms : null;
+    const spans = current?.total_spans ?? null;
+    const p95 = current?.p95_duration_ms ?? null;
     if (traces === null && errorRate === null && spans === null && p95 === null) return null;
     return { traces, errorRate, spans, p95 };
   });
@@ -1610,6 +1633,7 @@
     error={facetsError}
     selected={{
       services: filters.services,
+      touches: filters.touches,
       rootOperation: filters.rootOperation,
       status: filters.status,
       minDuration: filters.minDuration,
@@ -1624,6 +1648,7 @@
     onToggleService={list.toggleService}
     onExcludeService={(value) =>
       list.excludeService(value, (facets?.services ?? []).map((s) => s.value))}
+    onTouches={(value) => list.patch({ touches: value ? [value] : [] })}
     onToggleOperation={list.toggleRootOperation}
     onToggleStatus={list.toggleStatus}
     {onDuration}
@@ -1687,7 +1712,6 @@
   <div data-testid="traces-toolbar" class="flex flex-wrap items-center gap-2 max-md:w-full">
     <div
       class="flex min-h-9 items-center gap-2 max-md:h-11 max-md:rounded-md max-md:border max-md:bg-background max-md:px-3"
-      title={liveBlocked ? 'Live tail ignores operation, attribute and sort settings' : undefined}
     >
       <Label for="traces-live-tail" class="m-0 flex cursor-pointer items-center gap-1.5 text-sm font-normal">
         <Radio
@@ -1696,7 +1720,7 @@
         />
         Live tail
       </Label>
-      <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} />
+      <Switch id="traces-live-tail" bind:checked={liveTail} disabled={liveBlocked} aria-describedby={liveBlocked ? 'traces-live-tail-why' : undefined} />
       {#if liveTail}
         <SelectField
           class="w-auto max-md:ml-auto"
@@ -1709,6 +1733,14 @@
     </div>
     {@render viewsMenu()}
     {@render moreMenu()}
+    {#if liveBlockedReason}
+      <p class="w-full text-xs text-muted-foreground md:text-right">
+        <span id="traces-live-tail-why">{liveBlockedReason}</span>
+        {#if liveSorted}
+          <button type="button" class="ml-1 text-primary-text hover:underline max-md:min-h-11" onclick={() => list.patch({ sortBy: 'start_time', sortOrder: 'desc' })}>Sort newest first</button>
+        {/if}
+      </p>
+    {/if}
   </div>
 {/snippet}
 
@@ -1726,7 +1758,13 @@
     {#if statsLine}
       <p class="flex flex-wrap items-center gap-x-3 tabular-nums text-muted-foreground">
         {#if statsLine.spans !== null}<span>{fmt(statsLine.spans)} spans</span>{/if}
-        {#if statsLine.p95 !== null}<span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>{/if}
+        {#if statsLine.p95 !== null}
+          {#if statsSameSet}
+            <span title="Approximate, from latency buckets">p95 {formatDuration(statsLine.p95)}</span>
+          {:else}
+            <span title="95th percentile of the duration of the listed traces">p95 trace duration {formatDuration(statsLine.p95)}</span>
+          {/if}
+        {/if}
         {#if statsLine.errorRate !== null}<span>{pct(statsLine.errorRate)} errors</span>{/if}
       </p>
     {/if}

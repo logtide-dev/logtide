@@ -60,6 +60,8 @@ export interface TraceFilters {
   operation?: string;
   /** Root service of the trace. Arrays are sent as repeated keys, never joined. */
   rootService?: string | string[];
+  /** Services the trace passes through, whatever its root; repeated keys. */
+  touches?: string | string[];
   /** Root operation name, exact match. */
   operationExact?: string;
   /** Whitespace separated field clauses (log query grammar), metadata keys only. */
@@ -399,7 +401,7 @@ export class TracesAPI {
     if (filters.projectId !== undefined) {
       params.append('projectId', projectIdsParam(filters.projectId));
     }
-    for (const key of ['service', 'rootService'] as const) {
+    for (const key of ['service', 'rootService', 'touches'] as const) {
       const raw = filters[key];
       if (!raw) continue;
       for (const value of Array.isArray(raw) ? raw : [raw]) params.append(key, value);
@@ -562,6 +564,22 @@ export class TracesAPI {
     return response.json();
   }
 
+  /** Totals of exactly the traces the list shows under `filters`; the p95 is of their durations. */
+  async getFilteredStats(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>,
+  ): Promise<Omit<TraceStats, 'p95_duration_ms'> & { p95_duration_ms: number | null }> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+    const response = await fetch(`${getApiBaseUrl()}/traces/stats/filtered?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace stats: ${response.statusText}`);
+    }
+    return response.json();
+  }
+
   async getOperations(params: {
     projectId: string | string[];
     service?: string;
@@ -688,7 +706,8 @@ export class TracesAPI {
   async createTracesEventSource(
     filters: Pick<
       TraceFilters,
-      'projectId' | 'service' | 'rootService' | 'error' | 'minDurationMs' | 'maxDurationMs' | 'operationExact'
+      | 'projectId' | 'service' | 'rootService' | 'touches' | 'error' | 'minDurationMs' | 'maxDurationMs'
+      | 'operation' | 'operationExact' | 'attr'
     >,
   ): Promise<EventSource> {
     // Same encoding as the list: array filters are repeated keys, never joined on commas.

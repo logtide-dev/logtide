@@ -5,6 +5,7 @@
   import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
   import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
   import Button from '$lib/components/ui/button/button.svelte';
+  import { SelectField } from '$lib/components/ui/select';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import SpanBadge from './SpanBadge.svelte';
   import { formatDuration } from './format';
@@ -17,6 +18,7 @@
     error?: string | null;
     selected: {
       services: string[];
+      touches?: string[];
       rootOperation?: string;
       status?: 'errors' | 'ok';
       minDuration?: number;
@@ -28,6 +30,8 @@
     expanded: { services: boolean; operations: boolean };
     onToggleService: (value: string) => void;
     onExcludeService: (value: string) => void;
+    /** Keep the traces that pass through this service; '' for any. */
+    onTouches?: (value: string) => void;
     onToggleOperation: (value: string) => void;
     onToggleStatus: (status: 'errors' | 'ok') => void;
     onDuration: (range: { minMs: number | null; maxMs: number | null }) => void;
@@ -49,6 +53,7 @@
     expanded,
     onToggleService,
     onExcludeService,
+    onTouches,
     onToggleOperation,
     onToggleStatus,
     onDuration,
@@ -274,6 +279,27 @@
     <h3 class={titleClass}>Service</h3>
     {@render list(serviceRows, facets?.services ?? [], 'service', 'services')}
   </section>
+  {/if}
+
+  {#if onTouches && (serviceOrder.length > 0 || (selected.touches?.length ?? 0) > 0)}
+  <section class="space-y-1">
+    <h3 class={titleClass}>Touches service</h3>
+    <SelectField
+      class="w-full max-md:h-11"
+      size="sm"
+      aria-label="Touches service"
+      value={selected.touches?.[0] ?? ''}
+      onValueChange={onTouches}
+      options={[
+        { value: '', label: 'Any service' },
+        ...[...new Set([...(selected.touches ?? []), ...serviceOrder])].sort().map((v) => ({ value: v, label: v })),
+      ]}
+    />
+    <p class="px-2 text-xs text-muted-foreground">Also when the trace starts elsewhere.</p>
+  </section>
+  {/if}
+
+  {#if !facetsFailed}
 
   <section class="space-y-1 {loading && facets ? 'opacity-60' : ''}">
     <h3 class={titleClass}>Operation</h3>
