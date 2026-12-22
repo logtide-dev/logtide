@@ -11,6 +11,7 @@
     import SystemHealthBanner from "$lib/components/admin/SystemHealthBanner.svelte";
     import SystemHealthCard from "$lib/components/admin/SystemHealthCard.svelte";
     import SystemHealthQueryCell from "$lib/components/admin/SystemHealthQueryCell.svelte";
+    import EmailStatusCard from "$lib/components/admin/EmailStatusCard.svelte";
     import {
         healthState,
         parseSizeToBytes,
@@ -74,8 +75,10 @@
         ingestion: () => run(ingestion, () => adminAPI.getIngestionHealth()),
     };
 
+    let emailCard = $state<ReturnType<typeof EmailStatusCard>>();
+
     async function loadAll() {
-        await Promise.allSettled(Object.values(loaders).map((l) => l()));
+        await Promise.allSettled([...Object.values(loaders).map((l) => l()), emailCard?.load()]);
     }
 
     // Every minute unless the user chose otherwise. The control's Updated line replaces the old ticking text.
@@ -570,6 +573,8 @@
             </div>
         {/if}
     </SystemHealthCard>
+
+    <EmailStatusCard bind:this={emailCard} />
 
     <!-- Worker queues -->
     {#if health.data?.redis.status !== "not_configured"}
