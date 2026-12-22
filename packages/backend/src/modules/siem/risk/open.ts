@@ -394,14 +394,14 @@ async function openIncident(
 const SWEEP_MS = 15 * 60_000;
 const SWEEP_LIMIT = 5_000;
 
-export async function sweepRisk(before: Date): Promise<RiskOutcome[]> {
+export async function sweepRisk(before: Date): Promise<{ organizationId: string; outcome: RiskOutcome }[]> {
   // tenant-scope-ok: finds the organizations that turned the score on, each one is then handled on its own
   const orgs = await sql<{ organization_id: string }>`
     SELECT s.organization_id FROM organization_detection_settings s
     JOIN organizations o ON o.id = s.organization_id AND o.deleted_at IS NULL
     WHERE s.entity_risk_enabled_at IS NOT NULL OR s.user_risk_enabled
   `.execute(db);
-  const outcomes: RiskOutcome[] = [];
+  const outcomes: { organizationId: string; outcome: RiskOutcome }[] = [];
   for (const { organization_id: organizationId } of orgs.rows) {
     try {
       const recent = await db
@@ -414,7 +414,7 @@ export async function sweepRisk(before: Date): Promise<RiskOutcome[]> {
         .orderBy('time', 'desc')
         .limit(SWEEP_LIMIT)
         .execute();
-      outcomes.push(await evaluateRisk(organizationId, recent.map((r) => r.id)));
+      outcomes.push({ organizationId, outcome: await evaluateRisk(organizationId, recent.map((r) => r.id)) });
     } catch (error) {
       console.error(`[RiskScore] Organization ${organizationId} left for the next run:`, error);
     }

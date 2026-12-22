@@ -68,10 +68,10 @@ describe('risk score API', () => {
     expect((await admin('POST', `${base}/reset`, { organizationId: s.orgId, projectId: s.projectId, type: 'user', value: 'mario', reason: 'checked' })).status).toBe(200);
 
     await owner('PUT', `${base}/settings`, { organizationId: s.orgId, usersEnabled: false });
-    for (const table of ['entity_risk_resets', 'incident_grouping_keys'] as const) {
-      const rows = await db.selectFrom(table).selectAll().where('organization_id', '=', s.orgId).execute();
-      expect(JSON.stringify(rows)).not.toContain('mario');
-    }
+    const resets = await db.selectFrom('entity_risk_resets').selectAll().where('organization_id', '=', s.orgId).execute();
+    expect(resets).toEqual([]);
+    const keys = await db.selectFrom('incident_grouping_keys').select('grouping_key').where('organization_id', '=', s.orgId).execute();
+    expect(keys.filter((k) => k.grouping_key.startsWith('risk:user:'))).toEqual([]);
     expect((await owner('GET', entityUrl(s, 'user', 'mario'))).status).toBe(404);
     expect(await actions(s)).toEqual(expect.arrayContaining(['risk.enabled', 'risk.users_enabled', 'risk.users_disabled', 'risk.reset']));
   });
