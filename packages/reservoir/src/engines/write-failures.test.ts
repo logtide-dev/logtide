@@ -340,6 +340,14 @@ describe('ClickHouse', () => {
     expect(stored).toEqual({});
   });
 
+  it('an id that is no UUID is left out without a search', async () => {
+    const { engine, inserts, stored } = setup(['bad'], { insert: (_t, nth) => (nth <= 2 ? coded('376') : null) });
+    const batch = logs('a', 'b', 'c', 'd').map((l, i) => ({ ...l, id: i % 2 ? 'x' : UUID }));
+    expect(await engine.ingest(batch)).toMatchObject({ ingested: 2, unstored: [{ index: 1, refused: true }, { index: 3, refused: true }] });
+    expect(stored.logs).toEqual(['a', 'c']);
+    expect(inserts).toHaveLength(4);
+  });
+
   describe('a user that may not use null()', () => {
     const denied = (then: (table: string, nth: number) => Error | null = () => null) =>
       ({ insert: (t: string, nth: number) => (isCheck(t) ? coded('497') : then(t, nth)) });

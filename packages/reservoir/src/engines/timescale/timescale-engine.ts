@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { currentOrNull } from '@logtide/shared/context';
 import { StorageEngine } from '../../core/storage-engine.js';
 import { findRefused, notStored, storedExcept } from '../../core/ingest-outcome.js';
-import { cleanJson, inspectJson, storableText } from '../../core/storable.js';
+import { cleanJson, inspectJson, mayBeUuid, storableText } from '../../core/storable.js';
 import { collapseTraceSummaries, mergeTraceSummaries } from '../../core/trace-merge.js';
 import { readSpanDurationMs, spanDurationUs } from '../../core/span-duration.js';
 
@@ -418,8 +418,7 @@ const notJson = (value: unknown): boolean => {
     return true;
   }
 };
-/** Any other way to write one that PostgreSQL knows only adds braces and hyphens. */
-const notUuid = (id: string | null | undefined): boolean => !/^[0-9a-f]{32}$/i.test(String(id).replace(/[{}-]/g, ''));
+const notUuid = (id: string | null | undefined): boolean => !mayBeUuid(id);
 
 /** The backend creates `service` and `level` with these lengths (22001); a table of initialize() has none. */
 const tooLong = (log: LogRecord, code: unknown): boolean => code === '22001' && ([...(log.service ?? '')].length > 100 || (log.level ?? '').length > 20);
