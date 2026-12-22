@@ -57,7 +57,7 @@ const LABELS = ['Alerts', 'Security detections', 'Security incidents', 'Uptime',
 
 function cardOf(label: string): HTMLElement {
 	const title = screen
-		.getAllByRole('heading', { level: 3 })
+		.getAllByRole('heading', { level: 2 })
 		.find((h) => h.textContent?.trim() === label);
 	if (!title) throw new Error(`no card titled ${label}`);
 	return title.closest('.rounded-lg') as HTMLElement;
@@ -163,5 +163,29 @@ describe('routing page', () => {
 		const selector = await within(card).findByRole('button', { name: /No default destinations/ });
 		expect((selector as HTMLButtonElement).disabled).toBe(true);
 		expect(api.setDefaults).not.toHaveBeenCalled();
+	});
+	it('shows the errors and no empty text when the loads fail', async () => {
+		api.list.mockRejectedValue(new Error('Internal Server Error'));
+		api.getDefaults.mockRejectedValue(new Error('Internal Server Error'));
+		api.getOverrides.mockRejectedValue(new Error('Internal Server Error'));
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+		expect(await screen.findByText('Could not load default destinations')).toBeInTheDocument();
+		expect(await screen.findByText('Could not load rules')).toBeInTheDocument();
+		expect(screen.queryByText('No rules override the defaults')).toBeNull();
+		expect(screen.queryByText('If none: email organization owners and admins.')).toBeNull();
+	});
+
+	it('says the destinations could not be loaded instead of none', async () => {
+		api.list.mockRejectedValue(new Error('Internal Server Error'));
+		organizationStore.setCurrentOrganization({ ...baseOrg });
+		render(Page);
+		await screen.findByText('Uptime');
+		const trigger = await within(cardOf('Uptime')).findByRole('button', {
+			name: /Could not load destinations/,
+		});
+		await fireEvent.click(trigger);
+		expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
+		expect(screen.queryByText('No destinations yet')).toBeNull();
 	});
 });

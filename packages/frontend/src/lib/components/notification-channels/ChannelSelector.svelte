@@ -5,6 +5,7 @@
 	import { Badge } from '$lib/components/ui/badge';
 	import { Checkbox } from '$lib/components/ui/checkbox';
 	import * as Popover from '$lib/components/ui/popover';
+	import LoadError from '$lib/components/pipelines/LoadError.svelte';
 	import CreateChannelDialog from './CreateChannelDialog.svelte';
 	import type { NotificationChannel } from '$lib/api/notification-channels';
 	import DestinationTypeIcon from './DestinationTypeIcon.svelte';
@@ -33,6 +34,7 @@
 	let createDialogOpen = $state(false);
 	let channels = $state<NotificationChannel[]>([]);
 	let loading = $state(false);
+	let loadError = $state<string | null>(null);
 
 	let currentOrg = $state<{ id: string } | null>(null);
 	organizationStore.subscribe((state) => {
@@ -42,6 +44,8 @@
 	notificationChannelsStore.subscribe((state) => {
 		channels = state.channels;
 		loading = state.loading;
+		// With nothing to show, a failed load must not read as "no destinations".
+		loadError = state.channels.length === 0 ? state.error : null;
 	});
 
 	// Load channels when org changes
@@ -109,7 +113,9 @@
 						{disabled}
 					>
 						<span class="text-muted-foreground">
-							{selectedChannels.length > 0
+							{loadError
+								? 'Could not load destinations'
+								: selectedChannels.length > 0
 								? `${selectedChannels.length} destination${selectedChannels.length > 1 ? 's' : ''} selected`
 								: placeholder}
 						</span>
@@ -121,6 +127,13 @@
 				<div class="max-h-[300px] overflow-y-auto">
 					{#if loading}
 						<div class="p-4 text-center text-sm text-muted-foreground">Loading destinations...</div>
+					{:else if loadError}
+						<div class="p-4">
+							<LoadError
+								message="Could not load destinations"
+								onRetry={() => currentOrg && notificationChannelsStore.load(currentOrg.id)}
+							/>
+						</div>
 					{:else if enabledChannels.length === 0}
 						<div class="p-4 text-center">
 							<p class="text-sm text-muted-foreground mb-2">No destinations yet</p>
