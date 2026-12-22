@@ -402,4 +402,24 @@ describe('a burst of new places in one go', () => {
     expect(result.crowded).toBe(true);
     expect(result.alerts.some((a) => a.from.id === 'home')).toBe(true);
   });
+
+  it.each([1, 4])('nor when home comes in the same batch, each town %i times', (times) => {
+    const home = signIn('milan', 0, '00:00', { id: 'home' });
+    const burst = Array.from({ length: 250 * times }, (_, i) => ({ ...town(i % 250, 0.5), id: `b${String(i).padStart(5, '0')}`, at: town(i, 0.5).at, recordedAt: town(i, 0.5).at }));
+    for (const fresh of [burst, [home, ...burst]]) {
+      const result = evaluateTravel({
+        userKey: 'mario',
+        signIns: [home, ...burst],
+        fresh: fresh.map((s) => s.id),
+        ipUses: [],
+        confirmedPairs: [],
+        alertedPairs: [],
+        excludedUsers: [],
+        pendingAddresses: [],
+        attackAddresses: [],
+        userAttacked: false,
+      });
+      expect(result.alerts.some((a) => a.from.id === 'home')).toBe(true);
+    }
+  });
 });

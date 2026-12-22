@@ -1005,7 +1005,12 @@ async function raise(
   const inHand = new Map(batch.logs.map((l) => [l.id, l]));
   const missing = [...new Set(alerts.map((a) => a.to.id).filter((id) => !inHand.has(id)))];
   if (missing.length > 0) {
-    for (const log of await reservoir.getByIds({ ids: missing, projectId: batch.projectId })) {
+    // Without them the detection is made from what the sign-in says: never a reason not to judge.
+    const found = await reservoir.getByIds({ ids: missing, projectId: batch.projectId }).catch((error) => {
+      console.error('[Travel] Logs of earlier sign-ins not read:', error);
+      return [];
+    });
+    for (const log of found) {
       inHand.set(log.id, {
         id: log.id,
         service: log.service,

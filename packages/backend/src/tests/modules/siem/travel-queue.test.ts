@@ -6,14 +6,14 @@ import crypto from 'crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
 
-const redis = process.env.REDIS_URL;
-
 /** The modules again, as a process without Redis has them. */
 async function graphile() {
-  delete process.env.REDIS_URL;
   vi.resetModules();
+  const real = await vi.importActual<typeof import('../../../config/index.js')>('../../../config/index.js');
+  vi.doMock('../../../config/index.js', () => ({ ...real, config: { ...real.config, REDIS_URL: undefined } }));
   const queues = await import('../../../queue/connection.js');
   const { db } = await import('../../../database/index.js');
+  await (await import('../../../database/reservoir.js')).reservoirReady;
   const { setup } = await import('./grouping/helpers.js');
   const { createSignInWorker } = await import('../../../queue/jobs/signin-detection.js');
   const travel = await import('../../../modules/siem/detectors/travel/service.js');
@@ -43,7 +43,7 @@ describe('judging sign-ins and the worker slots', () => {
   afterAll(async () => {
     for (const worker of workers) await worker.close();
     await m.queues.shutdownQueueSystem();
-    if (redis !== undefined) process.env.REDIS_URL = redis;
+    vi.doUnmock('../../../config/index.js');
     vi.restoreAllMocks();
   });
 

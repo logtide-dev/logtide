@@ -50,8 +50,9 @@ const byTime = (a: SignIn, b: SignIn) => a.at.getTime() - b.at.getTime() || (a.i
 const utcDay = (date: Date) => date.toISOString().slice(0, 10);
 
 /**
- * Where the user was before the new sign-ins: the most used and the latest
- * places. Whatever arrives now, however much, cannot push these out.
+ * Where the user was before the new sign-ins, the most used and the latest
+ * places, and where the sign-ins judged begin. Whatever else arrives, however
+ * much, cannot push these out.
  */
 function usualPlaces(signIns: SignIn[], fresh: Set<string>, given: string[]): Set<string> {
   const before = signIns.filter((s) => !fresh.has(s.id));
@@ -64,6 +65,10 @@ function usualPlaces(signIns: SignIn[], fresh: Set<string>, given: string[]): Se
     if (before[i].at.getTime() <= firstNew) latest.add(placeKey(before[i].place!));
   }
   for (const key of latest) usual.add(key);
+  // And where the judged stretch of time begins, in case everything arrives at once.
+  const first = new Set<string>();
+  for (let i = 0; i < signIns.length && first.size < USUAL_PLACES; i++) first.add(placeKey(signIns[i].place!));
+  for (const key of first) usual.add(key);
   return usual;
 }
 
