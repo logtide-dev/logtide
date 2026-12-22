@@ -64,6 +64,8 @@ describe('parseSyslog', () => {
     ['<134>Dec 22 18:49:37 filterlog[123]: 5,,,match', undefined, 'filterlog', '5,,,match'],
     ['<189>45: *Dec 22 18:49:37.123: %SYS-5-CONFIG_I: done', undefined, undefined, '%SYS-5-CONFIG_I: done'],
     ['<166>Dec 22 2026 18:49:37 fw1 : %ASA-6-302013: Built', 'fw1', undefined, '%ASA-6-302013: Built'],
+    ['<46>2026-12-22T18:49:37Z [2001:db8::7] app: v6', '[2001:db8::7]', 'app', 'v6'],
+    ['<30>Dec 22 18:49:37 [fe80::1] app: v6', '[fe80::1]', 'app', 'v6'],
   ])('reads %s', (line, hostname, appname, text) => {
     const result = parseSyslog(line);
     expect(result?.hostname).toBe(hostname);
