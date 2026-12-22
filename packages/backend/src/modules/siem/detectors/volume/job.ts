@@ -176,7 +176,9 @@ async function pass({
   const inOrder = [...organizations.values()].sort((a, b) => costOf(a) - costOf(b));
 
   const evaluated: Evaluated[] = [];
+  const lastPass = (d: DetectorRow) => ((d.runtime ?? {}) as Runtime).lastPassAt ?? '';
   for (const detectors of inOrder) {
+    detectors.sort((a, b) => lastPass(a).localeCompare(lastPass(b)));
     const deadline = Date.now() + budgetMs;
     for (const [index, detector] of detectors.entries()) {
       // The first always gets a turn, so that there is progress at every pass.
@@ -269,7 +271,8 @@ async function evaluate(
 
   // One read for the services of a project judged before, one for the new ones.
   const reads = new Map<string, StateRow[]>();
-  const waiting = (row: StateRow) => row.judgedUntil?.getTime() ?? Number.MAX_SAFE_INTEGER;
+  // The longest waiting first, one never looked at before any: nothing waits for good.
+  const waiting = (row: StateRow) => row.judgedUntil?.getTime() ?? 0;
   for (const row of [...rows].sort((a, b) => waiting(a) - waiting(b))) {
     const key = `${row.projectId} ${row.judgedUntil ? 'known' : 'new'}`;
     reads.set(key, [...(reads.get(key) ?? []), row]);
