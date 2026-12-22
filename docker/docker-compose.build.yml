@@ -355,6 +355,8 @@ services:
       - "${SYSLOG_PORT:-514}:514/udp"
       - "${SYSLOG_PORT:-514}:514/tcp"
     volumes:
+      # fluent-bit.conf, parsers.conf and map_syslog_level.lua belong together:
+      # at an upgrade take all three from the same version.
       - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./extract_container_id.lua:/fluent-bit/etc/extract_container_id.lua:ro
