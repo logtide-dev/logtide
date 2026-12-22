@@ -403,7 +403,6 @@ jobs:
         working-directory: packages/reservoir
         env:
           RESERVOIR_CLICKHOUSE_URL: http://default:@localhost:18123/logtide_conformance
-          RESERVOIR_CONFORMANCE_ENGINES: clickhouse
           RESERVOIR_CONFORMANCE_REQUIRED: '1'
         run: npx vitest run src/engines/clickhouse src/conformance --exclude src/engines/clickhouse/repartition.test.ts --reporter=verbose
 
