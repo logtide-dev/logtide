@@ -147,8 +147,13 @@ describe('judging sign-ins and the worker slots', () => {
       .where('organization_id', '=', s.orgId)
       .where('place_a', '=', '')
       .execute();
+    const errors: string[] = [];
+    const heard = vi.spyOn(console, 'error').mockImplementation((...parts) => {
+      errors.push(parts.map((p) => (p instanceof Error ? `${p.message} ${p.stack}` : String(p))).join(' '));
+    });
     await m.travel.sweepSignIns();
-    expect(await judgedUsers(s.orgId)).toEqual(new Set(['mario']));
+    heard.mockRestore();
+    expect({ errors, users: [...(await judgedUsers(s.orgId))] }).toEqual({ errors: [], users: ['mario'] });
     expect(await waiting(s.orgId)).toEqual([]);
   }, 60_000);
 });

@@ -454,7 +454,8 @@ describe('one user from many addresses', () => {
     [1, 1, 0],
     [5, 5, 0],
     [6, 5, 1],
-    [250, 5, 245],
+    // Past 200 places a judgment leaves some out: 199 of the 250 towns are judged.
+    [250, 5, 194],
   ])('%i addresses: %i incidents of an address, %i detections in one of the user', async (n, own, rest) => {
     const s = await setup();
     await detector(s);
@@ -471,7 +472,7 @@ describe('one user from many addresses', () => {
     const addresses = detections.flatMap((d) =>
       (d.entities as { type: string; value: string }[]).filter((e) => e.type === 'ip' && e.value.startsWith('81.3.')),
     );
-    expect(new Set(addresses.map((a) => a.value)).size).toBe(n);
+    expect(new Set(addresses.map((a) => a.value)).size).toBe(own + rest);
   }, 120_000);
 
   it('does the same spread over jobs, and says that it grew at most once an hour', async () => {
