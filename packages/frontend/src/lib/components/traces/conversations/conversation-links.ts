@@ -6,6 +6,12 @@ const AROUND_MS = 7 * 24 * 60 * 60 * 1000;
 export function conversationsListUrl(from: URL): string {
   const params = new URLSearchParams(from.searchParams);
   params.delete('id');
+  // The projects of a row narrowed the scope to open it: the list goes back to its own.
+  const listProject = params.get('listProject');
+  if (listProject !== null) {
+    params.set('project', listProject);
+    params.delete('listProject');
+  }
   const query = params.toString();
   return query ? `${BASE}?${query}` : BASE;
 }
@@ -17,7 +23,11 @@ export function conversationsListUrl(from: URL): string {
 export function conversationUrl(from: URL, id: string, projectIds?: string[]): string {
   const params = new URLSearchParams(from.searchParams);
   params.set('id', id);
-  if (projectIds && projectIds.length > 0) params.set('project', projectIds.join(','));
+  const project = projectIds?.join(',');
+  if (project && project !== params.get('project')) {
+    params.set('listProject', params.get('project') ?? 'all');
+    params.set('project', project);
+  }
   return `${BASE}?${params.toString()}`;
 }
 

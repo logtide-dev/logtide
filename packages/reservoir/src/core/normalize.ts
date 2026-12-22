@@ -32,6 +32,7 @@ import {
   SPAN_CONVERSATION_ID_MAX_LENGTH,
   SPAN_CONVERSATION_TURNS_MAX_LIMIT,
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
+  SPAN_CONVERSATIONS_MAX_CANDIDATES,
   SPAN_CONVERSATIONS_MAX_LIMIT,
   SPAN_CONVERSATIONS_MAX_OFFSET,
   SPAN_GROUP_ATTRIBUTE_MAX_LENGTH,
@@ -58,6 +59,7 @@ import type {
   SpanConversationTurnsParams,
   SpanModelsParams,
   SpanTokenUsageParams,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAttributeKeysParams,
   SpanDurationRankParams,
@@ -607,7 +609,7 @@ export function normalizeSpanAggregateParams(params: SpanAggregateParams): SpanA
   };
 }
 
-const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
+const CONVERSATION_SORTS = new Set<string>(['lastAt', 'turns', 'calls', 'tokens', 'errors'] satisfies SpanConversationSortBy[]);
 
 /** A valid range of at most SPAN_ANALYTICS_MAX_RANGE_MS and the projects (normalizeProjectScope). */
 function checkConversationScope(params: { projectId: unknown; from: Date; to: Date }): string | string[] {
@@ -619,8 +621,9 @@ function checkConversationScope(params: { projectId: unknown; from: Date; to: Da
 }
 
 /** getSpanConversations params as engines receive them. */
-export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'search'> & {
+export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | 'hasService' | 'search'> & {
   service?: string[];
+  hasService?: string[];
   search?: string;
   sortBy: SpanConversationSortBy;
   sortOrder: 'asc' | 'desc';
@@ -639,6 +642,8 @@ export type SpanConversationsScope = Omit<SpanConversationsParams, 'service' | '
 export function normalizeSpanConversationsParams(params: SpanConversationsParams): SpanConversationsScope {
   const projectId = checkConversationScope(params);
   const service = normalizeNameFilter(params.service, 'service');
+  const hasService = normalizeNameFilter(params.hasService, 'hasService');
+  if (params.model !== undefined && typeof params.model !== 'string') throw new RangeError('model must be a string');
   const { search } = params;
   if (search !== undefined && typeof search !== 'string') throw new RangeError('search must be a string');
   if (search !== undefined && search.length > SPAN_CONVERSATION_ID_MAX_LENGTH) {
@@ -658,9 +663,12 @@ export function normalizeSpanConversationsParams(params: SpanConversationsParams
     to: params.to,
     ...(service !== undefined ? { service: Array.isArray(service) ? service : [service] } : {}),
     ...(search ? { search } : {}),
+    ...(hasService !== undefined ? { hasService: Array.isArray(hasService) ? hasService : [hasService] } : {}),
+    ...(params.model ? { model: params.model } : {}),
+    ...(params.hasErrors ? { hasErrors: true } : {}),
     sortBy,
     sortOrder,
-    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_LIMIT, 'limit'),
+    limit: clampLimit(params.limit, SPAN_CONVERSATIONS_DEFAULT_LIMIT, SPAN_CONVERSATIONS_MAX_CANDIDATES, 'limit'),
     offset,
   };
 }
@@ -681,6 +689,25 @@ export function normalizeSpanConversationTurnsParams(params: SpanConversationTur
     from: params.from,
     to: params.to,
     limit: clampLimit(params.limit, SPAN_CONVERSATION_TURNS_MAX_LIMIT, SPAN_CONVERSATION_TURNS_MAX_LIMIT, 'limit'),
+  };
+}
+
+/** getSpanConversationOpenings: the scope rules of the conversation reads, ids and traces deduplicated. */
+export function normalizeSpanConversationOpeningsParams(params: SpanConversationOpeningsParams): SpanConversationOpeningsParams {
+  const projectId = checkConversationScope(params);
+  const names = (value: unknown, what: string): string[] => {
+    if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || v === '')) {
+      throw new RangeError(`${what} must be a list of non-empty strings`);
+    }
+    if (value.length > SPAN_CONVERSATIONS_MAX_LIMIT) throw new RangeError(`${what} can be at most ${fmt(SPAN_CONVERSATIONS_MAX_LIMIT)}`);
+    return [...new Set(value as string[])];
+  };
+  return {
+    projectId,
+    from: params.from,
+    to: params.to,
+    conversationIds: names(params.conversationIds, 'conversationIds'),
+    traceIds: names(params.traceIds, 'traceIds'),
   };
 }
 
@@ -746,6 +773,11 @@ function normalizeTraceRootFilters<T extends TraceFacetParams>(out: T): T {
     }
   }
   if (out.operationExact !== undefined) checkOperationExact(out.operationExact);
+  if (out.spanServiceName !== undefined) {
+    const names = normalizeNameFilter(out.spanServiceName, 'spanServiceName');
+    if (names === undefined) delete out.spanServiceName;
+    else out.spanServiceName = names;
+  }
   setComparisons(out, 'durationComparisons');
   setComparisons(out, 'spanCountComparisons');
   return out;

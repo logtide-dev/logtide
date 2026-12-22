@@ -29,6 +29,8 @@ export const PAGE_SIZE_STORAGE_KEY = 'logtide_traces_page_size';
 export interface TraceUrlFilters {
   /** Repeated `service` params, matched against the root service of the trace. */
   services: string[];
+  /** Repeated `touches` params: services a trace passes through, whatever its root. */
+  touches: string[];
   /** Exact span operation filter, used by the Operations tab. */
   operation?: string;
   /**
@@ -166,6 +168,7 @@ export function parseTraceFilters(url: URL, storedPageSize?: number): TraceUrlFi
 
   const filters: TraceUrlFilters = {
     services,
+    touches: cleanServices(p.getAll('touches')),
     sortBy: sortBy === 'duration' ? 'duration' : DEFAULT_TRACE_SORT_BY,
     sortOrder: sortOrder === 'asc' ? 'asc' : DEFAULT_TRACE_SORT_ORDER,
     page: Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1,
@@ -237,6 +240,10 @@ export function writeTraceFilters(url: URL, filters: Partial<TraceUrlFilters>): 
   if ('services' in filters) {
     p.delete('service');
     for (const v of cleanServices(filters.services ?? [])) p.append('service', v);
+  }
+  if ('touches' in filters) {
+    p.delete('touches');
+    for (const v of cleanServices(filters.touches ?? [])) p.append('touches', v);
   }
   if ('operation' in filters) setOrDelete(p, 'operation', filters.operation);
   if ('rootOperation' in filters) setOrDelete(p, 'rootOperation', filters.rootOperation);
@@ -312,6 +319,7 @@ export function toListQuery(
   };
   const services = rootServiceOf(filters);
   if (services) query.rootService = services;
+  if (filters.touches.length > 0) query.touches = filters.touches;
   if (filters.operation) query.operation = filters.operation;
   if (filters.rootOperation) query.operationExact = filters.rootOperation;
   if (filters.status === 'errors') query.error = true;
@@ -431,6 +439,13 @@ export function activeFilterChips(filters: TraceUrlFilters): FilterChip[] {
       id: `service:${value}`,
       label: `Service: ${value}`,
       clear: { services: filters.services.filter((v) => v !== value) },
+    });
+  }
+  for (const value of filters.touches) {
+    chips.push({
+      id: `touches:${value}`,
+      label: `Touches service: ${value}`,
+      clear: { touches: filters.touches.filter((v) => v !== value) },
     });
   }
   if (filters.rootOperation) {

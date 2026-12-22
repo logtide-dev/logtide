@@ -604,7 +604,7 @@ export interface SpanAggregateResult {
 }
 
 /** Sort keys of getSpanConversations; `tokens` is input plus output. */
-export type SpanConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type SpanConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 /**
  * Parameters of getSpanConversations. A conversation is the spans of the
@@ -621,11 +621,17 @@ export interface SpanConversationsParams {
   service?: string | string[];
   /** Case-insensitive substring of the conversation id; `%`, `_` and the backslash are plain characters. */
   search?: string;
+  /** Only conversations with a span of one of these services. Unlike `service`, the numbers stay whole. */
+  hasService?: string | string[];
+  /** Only conversations with a billed call of this model (the name getSpanModels returns). */
+  model?: string;
+  /** Only conversations with a span of status ERROR. */
+  hasErrors?: boolean;
   /** Default `lastAt`. */
   sortBy?: SpanConversationSortBy;
   /** Default `desc`. Ties break by id ascending in byte order, whatever the direction. */
   sortOrder?: 'asc' | 'desc';
-  /** 1 to SPAN_CONVERSATIONS_MAX_LIMIT, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
+  /** 1 to SPAN_CONVERSATIONS_MAX_CANDIDATES, default SPAN_CONVERSATIONS_DEFAULT_LIMIT. */
   limit?: number;
   /** 0 to SPAN_CONVERSATIONS_MAX_OFFSET. */
   offset?: number;
@@ -664,6 +670,29 @@ export interface SpanConversationsResult {
   conversations: SpanConversation[];
   /** Conversations before limit and offset, capped at SPAN_AGGREGATE_TOTAL_GROUPS_CAP. */
   total: number;
+}
+
+/**
+ * Parameters of getSpanConversationOpenings: the model calls of the named
+ * conversations inside the named traces, `from` and `to` bounding the span
+ * `time`. At most SPAN_CONVERSATIONS_MAX_LIMIT ids and as many traces; none
+ * of either reads nothing.
+ */
+export interface SpanConversationOpeningsParams {
+  projectId: string | string[];
+  from: Date;
+  to: Date;
+  conversationIds: string[];
+  traceIds: string[];
+}
+
+/** One of those calls, with what its messages are read from and nothing else. */
+export interface SpanConversationOpening {
+  conversationId: string;
+  projectId: string;
+  traceId: string;
+  attributes: Record<string, unknown> | undefined;
+  events: Array<Record<string, unknown>> | undefined;
 }
 
 /**
@@ -885,6 +914,12 @@ export interface TraceQueryParams {
    */
   operation?: string;
   attributeFilters?: MetadataFilter[];
+  /**
+   * Traces that touch any of these services: one span of theirs, starting
+   * inside [from, to]; the same span as `operation` and `attributeFilters`
+   * when those are set.
+   */
+  spanServiceName?: string | string[];
   /** Root service of the trace summary; the trace's own `serviceName` when the root span was not seen yet. Any of a list. */
   rootServiceName?: string | string[];
   /** Root operation of the trace summary equals this (1 to OPERATION_EXACT_MAX_LENGTH chars). Looks at the summary only, never at spans. */

@@ -39,6 +39,7 @@ describe('spanAlertFromTraceList', () => {
 function filters(over: Partial<TraceUrlFilters> = {}): TraceUrlFilters {
   return {
     services: [],
+    touches: [],
     sortBy: 'start_time',
     sortOrder: 'desc',
     page: 1,

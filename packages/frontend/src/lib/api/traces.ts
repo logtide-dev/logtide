@@ -60,6 +60,8 @@ export interface TraceFilters {
   operation?: string;
   /** Root service of the trace. Arrays are sent as repeated keys, never joined. */
   rootService?: string | string[];
+  /** Services the trace passes through, whatever its root; repeated keys. */
+  touches?: string | string[];
   /** Root operation name, exact match. */
   operationExact?: string;
   /** Whitespace separated field clauses (log query grammar), metadata keys only. */
@@ -293,7 +295,7 @@ export interface Cost {
   cacheOutsideInput: boolean;
 }
 
-export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type ConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 interface ConversationCounts {
   turns: number;
@@ -317,6 +319,26 @@ export interface ConversationRow extends ConversationCounts {
   firstProjectId: string;
   /** Null when it could not be read. */
   cost: Cost | null;
+}
+
+export interface ConversationsResponse {
+  conversations: ConversationRow[];
+  total: number;
+  /** A search that could not look at every conversation: there may be more matches. */
+  totalAtLeast?: boolean;
+  /** How many of the most recently active conversations had their first message searched, when not all did. */
+  messagesSearched?: number;
+  /** How many id matches the sort was over, when more match. */
+  idMatchesCapped?: number;
+}
+
+export interface ConversationFilters {
+  services: string[];
+  models: string[];
+  /** More services than the list holds. */
+  servicesCapped?: boolean;
+  /** Set when the models are those seen since then, not over the whole range. */
+  modelsFrom?: string;
 }
 
 /** One trace of a conversation. */
@@ -390,7 +412,7 @@ export class TracesAPI {
     if (filters.projectId !== undefined) {
       params.append('projectId', projectIdsParam(filters.projectId));
     }
-    for (const key of ['service', 'rootService'] as const) {
+    for (const key of ['service', 'rootService', 'touches'] as const) {
       const raw = filters[key];
       if (!raw) continue;
       for (const value of Array.isArray(raw) ? raw : [raw]) params.append(key, value);
@@ -553,6 +575,22 @@ export class TracesAPI {
     return response.json();
   }
 
+  /** Totals of exactly the traces the list shows under `filters`; the p95 is of their durations. */
+  async getFilteredStats(
+    filters: Omit<TraceFilters, 'sortBy' | 'sortOrder' | 'limit' | 'offset'>,
+  ): Promise<Omit<TraceStats, 'p95_duration_ms'> & { p95_duration_ms: number | null }> {
+    const params = new URLSearchParams();
+    this.appendFilters(params, filters);
+    const response = await fetch(`${getApiBaseUrl()}/traces/stats/filtered?${params.toString()}`, {
+      method: 'GET',
+      headers: this.getHeaders(),
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to fetch trace stats: ${response.statusText}`);
+    }
+    return response.json();
+  }
+
   async getOperations(params: {
     projectId: string | string[];
     service?: string;
@@ -679,7 +717,8 @@ export class TracesAPI {
   async createTracesEventSource(
     filters: Pick<
       TraceFilters,
-      'projectId' | 'service' | 'rootService' | 'error' | 'minDurationMs' | 'maxDurationMs' | 'operationExact'
+      | 'projectId' | 'service' | 'rootService' | 'touches' | 'error' | 'minDurationMs' | 'maxDurationMs'
+      | 'operation' | 'operationExact' | 'attr'
     >,
   ): Promise<EventSource> {
     // Same encoding as the list: array filters are repeated keys, never joined on commas.
@@ -796,14 +835,22 @@ export class TracesAPI {
     from: string;
     to: string;
     q?: string;
+    hasService?: string;
+    model?: string;
+    hasErrors?: boolean;
     sortBy?: ConversationSortBy;
     sortOrder?: 'asc' | 'desc';
     limit?: number;
     offset?: number;
-  }): Promise<{ conversations: ConversationRow[]; total: number }> {
+  }): Promise<ConversationsResponse> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, key === 'projectId' ? projectIdsParam(value as string | string[]) : String(value));
     return this.getSpanJson('/conversations', params);
+  }
+
+  getConversationFilters(p: { projectId: string | string[]; from: string; to: string }): Promise<ConversationFilters> {
+    const params = new URLSearchParams({ projectId: projectIdsParam(p.projectId), from: p.from, to: p.to });
+    return this.getSpanJson('/conversations/filters', params);
   }
 
   getConversationTurns(p: {

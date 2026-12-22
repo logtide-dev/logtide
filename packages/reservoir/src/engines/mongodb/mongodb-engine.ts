@@ -49,6 +49,8 @@ SpanConversationTurnsResult,
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanFilterParams,
@@ -230,6 +232,8 @@ import {
 import {
   spanConversationsPipeline,
   spanTokenUsagePipeline,
+  spanConversationOpeningsPipeline,
+  toSpanConversationOpening,
   spanModelsPipeline,
   toSpanTokenUsage,
   toSpanModel,
@@ -1502,6 +1506,12 @@ export class MongoDBEngine extends StorageEngine {
     const run = (pipeline: Document[]) => this.runTimed(() => this.spansCol().aggregate(pipeline, opts).toArray());
     const [rows, [count]] = await Promise.all([run(list), run(total)]);
     return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: toNumber(count?.n ?? 0) };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const opts = { ...ctxOpts(), ...this.timedOpts(), allowDiskUse: true };
+    const docs = await this.runTimed(() => this.spansCol().aggregate(spanConversationOpeningsPipeline(params), opts).toArray());
+    return docs.map(toSpanConversationOpening);
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {

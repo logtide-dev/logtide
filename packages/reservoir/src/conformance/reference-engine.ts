@@ -29,6 +29,7 @@ import {
 
   TRACE_FACETS_DEFAULT_LIMIT,
   LOG_SAMPLE_MESSAGE_CHARS,
+  SPAN_CONVERSATION_OPENING_CALLS,
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
@@ -125,6 +126,8 @@ import {
   type SpanModelsParams,
   type SpanTokenUsage,
   type SpanTokenUsageParams,
+  type SpanConversationOpening,
+  type SpanConversationOpeningsParams,
   type SpanAggregateGroup,
   type SpanAggregateParams,
   type SpanAggregateResult,
@@ -996,15 +999,36 @@ export class ReferenceEngine {
         sampled: spans.some((s) => (s.sampleWeight ?? 1) > 1),
       };
     });
+    const hasService = asList(params.hasService);
+    const kept = rows.filter((c) => {
+      const spans = groups.get(c.id)!;
+      if (hasService && !spans.some((s) => hasService.includes(s.serviceName))) return false;
+      if (params.model && !spans.some((s) => isBilledCall(s.attributes) && modelOf(s.attributes) === params.model)) return false;
+      return !params.hasErrors || c.errors > 0;
+    });
     const measure = (c: SpanConversation): number =>
       sortBy === 'lastAt' ? c.lastAt.getTime() : sortBy === 'tokens' ? c.inputTokens + c.outputTokens : c[sortBy];
     const direction = params.sortOrder === 'asc' ? 1 : -1;
-    rows.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
+    kept.sort((a, b) => direction * (measure(a) - measure(b)) || compareByteOrder(a.id, b.id));
     const offset = params.offset ?? 0;
     return {
-      conversations: rows.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
-      total: Math.min(rows.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
+      conversations: kept.slice(offset, offset + (params.limit ?? SPAN_CONVERSATIONS_DEFAULT_LIMIT)),
+      total: Math.min(kept.length, SPAN_AGGREGATE_TOTAL_GROUPS_CAP),
     };
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const calls = this.conversationSpans(params)
+      .filter(({ id, span }) => params.conversationIds.includes(id) && params.traceIds.includes(span.traceId) && isModelCall(span.attributes))
+      .sort((a, b) => a.span.time.getTime() - b.span.time.getTime() || compareByteOrder(a.span.spanId, b.span.spanId));
+    const taken = new Map<string, number>();
+    return calls.flatMap(({ id, span }) => {
+      const key = JSON.stringify([span.projectId, id]);
+      const n = taken.get(key) ?? 0;
+      if (n >= SPAN_CONVERSATION_OPENING_CALLS) return [];
+      taken.set(key, n + 1);
+      return [{ conversationId: id, projectId: span.projectId, traceId: span.traceId, attributes: span.attributes, events: span.events }];
+    });
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
@@ -1207,7 +1231,8 @@ export class ReferenceEngine {
     const rootServices = asList(params.rootServiceName);
     const from = params.from.getTime();
     const to = params.to.getTime();
-    const needsSpan = params.operation !== undefined || (params.attributeFilters?.length ?? 0) > 0;
+    const spanServices = asList(params.spanServiceName);
+    const needsSpan = params.operation !== undefined || (spanServices?.length ?? 0) > 0 || (params.attributeFilters?.length ?? 0) > 0;
     return [...this.traces.values()].filter((t) => {
       const start = t.startTime.getTime();
       if (projects && !projects.includes(t.projectId)) return false;
@@ -1229,6 +1254,7 @@ export class ReferenceEngine {
         && s.traceId === t.traceId
         && inRange(s.time.getTime(), params)
         && (params.operation === undefined || s.operationName === params.operation)
+        && (!spanServices?.length || spanServices.includes(s.serviceName))
         && spanFiltersMatch(s, params.attributeFilters));
     });
   }

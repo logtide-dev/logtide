@@ -35,6 +35,8 @@ import type {
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanConversationTurnsResult,
   SpanAggregateParams,
   SpanAggregateResult,
@@ -176,6 +178,8 @@ export interface IReservoir {
   getSpanConversations(params: SpanConversationsParams): Promise<SpanConversationsResult>;
   /** Tokens of the model calls and embeddings of the named conversations, grouped by project, model, provider, day and context band. */
   getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]>;
+  /** The first SPAN_CONVERSATION_OPENING_CALLS model calls of each named conversation in the named traces, by time then span id. */
+  getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]>;
   /** The models called in the range, with their provider and how many calls. */
   getSpanModels(params: SpanModelsParams): Promise<SpanModel[]>;
   /** The turns (traces) of one conversation, ascending; the last `limit` when there are more. */

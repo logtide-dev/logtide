@@ -158,19 +158,38 @@ describe('WebVitalsService.getSummary', () => {
         expect(result.routes[0].route).toBe('/pricing');
     });
 
-    it('routes capped at 20 ordered by samples then route', async () => {
+    it('groups ids under one route, without merging different pages', async () => {
+        mockLogs([
+            vital('LCP', 1000, { page: { pathname: '/orders/8123' } }),
+            vital('LCP', 1000, { page: { pathname: '/orders/8124/' } }),
+            vital('LCP', 1000, { page: { pathname: '/orders/3f2b9a10-1c2d-4e5f-8a9b-0c1d2e3f4a5b/items' } }),
+            vital('LCP', 1000, { page: { pathname: '/404' } }),
+            vital('LCP', 1000, { page: { pathname: '/500' } }),
+            vital('LCP', 1000, { page: { pathname: '/docs/v2' } }),
+            vital('LCP', 1000, { 'http.route': '/users/{id}', page: { pathname: '/users/7' } }),
+        ]);
+        const result = await summary();
+        expect(result.routes.map((r) => r.route).sort()).toEqual(
+            ['/404', '/500', '/docs/v2', '/orders/:id', '/orders/:id/items', '/users/{id}'].sort(),
+        );
+        expect(result.routes[0]).toMatchObject({ route: '/orders/:id', samples: 2 });
+        expect(result.totalRoutes).toBe(6);
+    });
+
+    it('routes capped at 500 ordered by samples then route', async () => {
         const logs: any[] = [];
-        for (let i = 0; i < 25; i++) {
-            const route = `/r${String(i).padStart(2, '0')}`;
+        for (let i = 0; i < 505; i++) {
+            const route = `/r${String(i).padStart(3, '0')}`;
             logs.push(vital('LCP', 100, { page: { pathname: route } }));
         }
-        logs.push(vital('LCP', 100, { page: { pathname: '/r24' } }));
+        logs.push(vital('LCP', 100, { page: { pathname: '/r504' } }));
         mockLogs(logs);
         const out = await summary();
-        expect(out.routes.length).toBe(20);
-        expect(out.routes[0]).toMatchObject({ route: '/r24', samples: 2 });
-        expect(out.routes[1].route).toBe('/r00');
-        expect(out.routes[19].route).toBe('/r18');
+        expect(out.routes.length).toBe(500);
+        expect(out.totalRoutes).toBe(505);
+        expect(out.routes[0]).toMatchObject({ route: '/r504', samples: 2 });
+        expect(out.routes[1].route).toBe('/r000');
+        expect(out.routes[499].route).toBe('/r498');
     });
 
     it('uses (unknown) when no route attribute', async () => {

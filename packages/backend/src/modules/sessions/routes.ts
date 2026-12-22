@@ -89,12 +89,14 @@ export async function sessionsRoutes(fastify: FastifyInstance) {
         properties: {
           projectId: { type: 'string' },
           limit: { type: 'integer', minimum: 1, maximum: 1000, default: 1000 },
+          offset: { type: 'integer', minimum: 0, maximum: 1_000_000, default: 0 },
+          totals: { type: 'boolean', default: true },
         },
       },
     },
     handler: async (request: any, reply) => {
       const { sessionId } = request.params;
-      const { projectId, limit = 1000 } = request.query;
+      const { projectId, limit = 1000, offset = 0, totals = true } = request.query;
 
       if (!await verifyProjectAccess(projectId, request.user.id)) {
         return reply.code(403).send({ error: 'Access denied' });
@@ -105,9 +107,11 @@ export async function sessionsRoutes(fastify: FastifyInstance) {
         projectId,
         sessionId,
         limit: Number(limit),
+        offset: Number(offset),
+        totals,
       });
 
-      if (result.events.length === 0) {
+      if (result.events.length === 0 && !offset) {
         return reply.code(404).send({ error: 'Session not found' });
       }
 

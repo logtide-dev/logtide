@@ -70,6 +70,7 @@ import { digestsPublicRoutes } from './modules/digests/public-routes.js';
 import { webhookDeliveriesRoutes } from './modules/webhooks/routes.js';
 import internalLoggingPlugin from './plugins/internal-logging-plugin.js';
 import compressionPlugin from './plugins/compression.js';
+import { redactSearchText, requestLogger } from './utils/redact-url.js';
 import { initializeInternalLogging, shutdownInternalLogging } from './utils/internal-logger.js';
 import websocketPlugin from './plugins/websocket.js';
 import websocketRoutes from './modules/query/websocket.js';
@@ -119,11 +120,13 @@ export async function build(opts: BuildOptions = {}) {
   await assertTermsCompatibleWithAuthMode();
 
   const fastify = Fastify({
-    logger: true,
+    logger: requestLogger,
     bodyLimit: 10 * 1024 * 1024,
     trustProxy: fastifyTrustProxy(config.TRUST_PROXY),
     ...fastifyOpts,
   });
+  // First, so that no plugin after it logs what was searched for.
+  redactSearchText(fastify);
 
   // Global error handler: ensure client errors return proper 4xx, not 500
   fastify.setErrorHandler((error, request, reply) => {

@@ -53,6 +53,8 @@ SpanConversationTurnsResult,
   SpanModelsParams,
   SpanTokenUsage,
   SpanTokenUsageParams,
+  SpanConversationOpening,
+  SpanConversationOpeningsParams,
   SpanAggregateParams,
   SpanAggregateResult,
   SpanHeatmapParams,
@@ -217,6 +219,8 @@ import {
 import {
   spanConversationsSql,
   spanTokenUsageSql,
+  spanConversationOpeningsSql,
+  toSpanConversationOpening,
   spanModelsSql,
   toSpanTokenUsage,
   toSpanModel,
@@ -1890,6 +1894,11 @@ export class TimescaleEngine extends StorageEngine {
       const [count] = (await query(total.query as string, total.parameters ?? [])).rows;
       return { conversations: rows.map((row) => toSpanConversation(row, scope.projectId)), total: Number(count?.n ?? 0) };
     });
+  }
+
+  async getSpanConversationOpenings(params: SpanConversationOpeningsParams): Promise<SpanConversationOpening[]> {
+    const { query: sql, parameters } = spanConversationOpeningsSql(this.schema, params);
+    return this.withTimedClient(async (query) => (await query(sql as string, parameters ?? [])).rows.map(toSpanConversationOpening));
   }
 
   async getSpanTokenUsage(params: SpanTokenUsageParams): Promise<SpanTokenUsage[]> {
