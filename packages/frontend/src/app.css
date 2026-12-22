@@ -81,6 +81,8 @@
     --trace-8-foreground: 0 0% 100%;
   }
 
+  /* Paper is white: the dark theme prints with the light tokens. */
+  @media not print {
   .dark {
     /* Clean Zinc Dark Theme with lifted surfaces */
     --background: 240 10% 4%;
@@ -145,6 +147,7 @@
     --trace-7-foreground: 240 10% 4%;
     --trace-8: 195 85% 52%;
     --trace-8-foreground: 240 10% 4%;
+  }
   }
 }
 
