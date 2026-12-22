@@ -19,6 +19,7 @@ import { reservoir } from '../../database/reservoir.js';
 import { parseAttrFilters } from '../traces/attr-filters.js';
 import { parseGroupByParams } from '../traces/span-params.js';
 import { breachingGroupsLeftOut, evaluateInstances, loadInstances, metricInstancePayload } from './metric-evaluator.js';
+import { withinReadLimit } from './query-limit.js';
 import type { AlertEvaluationResult } from './types.js';
 
 /**
@@ -402,7 +403,7 @@ export async function evaluateSpanRule(
   if (!config || !projectId) throw new Error('Span rule without span_config or project');
 
   const instances = await loadInstances(db, rule);
-  const window = await computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now);
+  const window = await withinReadLimit(() => computeSpanWindow({ ...rule, project_id: projectId }, config, instances, now));
   const byKey = new Map(window.groups.map((g) => [g.groupKey, g]));
   const source = spanAlertSource(config);
   const groupsCapped = window.groupsCapped || breachingGroupsLeftOut(config, window.groups, instances);

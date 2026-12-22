@@ -456,6 +456,8 @@ describe('metric rule evaluation (grouped)', () => {
       unfoldedGroups: true,
       maxRawSeries: MAX_INTERNAL_RAW_SERIES,
       rank: { direction: 'lowest', from: new Date(to - 5 * 60_000).toISOString() },
+      engineReads: 2,
+      signal: expect.any(AbortSignal),
     });
   });
 

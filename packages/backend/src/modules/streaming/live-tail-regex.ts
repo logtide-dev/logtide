@@ -50,7 +50,9 @@ async function inPostgres(source: string, values: string[]): Promise<boolean[]> 
     await client.query(`SET LOCAL statement_timeout = ${STATEMENT_LIMIT_MS}`);
     const result = await client.query<{ found: boolean }>(
       'SELECT value ~ $1 AS found FROM unnest($2::text[]) WITH ORDINALITY AS given(value, position) ORDER BY position',
-      [source, values]
+      // Text in Postgres cannot hold a NUL. No regex can name one, and to all of them it is as good as
+      // another control character.
+      [source, values.map((value) => value.replaceAll('\0', '\u0001'))]
     );
     return result.rows.map((row) => row.found);
   } finally {
