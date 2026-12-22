@@ -349,11 +349,11 @@ export class TracesByHour {
   private async settleNew(): Promise<void> {
     let todo = await this.parts(HOURLY_NEW);
     const handled = new Set<string>();
+    let missed = false;
     for (let round = 0; todo.length > 0; round++) {
       if (round === 10) throw new Error('the new traces keep being merged');
       if (todo.reduce((sum, p) => sum + p.rows, 0) > this.o.maxBacklog) throw new BacklogError('too many traces were not looked at');
-      // A later round reads parts merged under the one before, whose record may be half done: it touches every hour.
-      await this.recordSplits(HOURLY_NEW, todo, '1', round > 0);
+      missed = await this.recordSplits(HOURLY_NEW, todo, '1', missed);
       const active = new Set((await this.parts(HOURLY_NEW)).map((p) => p.name));
       for (const p of todo.filter((t) => active.has(t.name))) {
         handled.add(p.name);
@@ -364,8 +364,13 @@ export class TracesByHour {
     }
   }
 
-  /** `touch` selects among the rows those whose hours need a new total. */
-  private async recordSplits(table: string, parts: Part[], touch = '1', every = false): Promise<void> {
+  /**
+   * `touch` selects among the rows those whose hours need a new total, `every`
+   * touches all hours of their traces. True when that was needed and the parts
+   * were merged away meanwhile: the merged one is to be taken with `every`.
+   */
+  private async recordSplits(table: string, parts: Part[], touch = '1', every = false): Promise<boolean> {
+    let missed = false;
     for (let i = 0; i < parts.length;) {
       const names = [parts[i].name];
       for (let rows = parts[i++].rows; i < parts.length && rows + parts[i].rows <= BATCH_ROWS; i++) {
@@ -373,11 +378,11 @@ export class TracesByHour {
         names.push(parts[i].name);
       }
       const source = `SELECT project_id, trace_id FROM ${table} WHERE _part IN {names:Array(String)}`;
-      const started = Date.now();
       const touches = await this.totals.exist();
       // The touch first: were the process to die in between, the next one would not see any more which splits are new.
       const floors = this.floors;
-      const known = touches ? await this.knownHours(source, names) : '';
+      const known = touches ? await this.knownHours(source, names) : null;
+      const started = Date.now();
       if (touches) await this.long.command(touchArrivedSql(`${source} AND ${touch}`, every), { names, ...floors });
       await this.long.command(recordSplitsSql(source), { names });
       // The record reads the keys again. An hour stored since the touch read them
@@ -385,19 +390,21 @@ export class TracesByHour {
       // meanwhile would keep the trace there: touch every hour. The same when the
       // record is slow: an hour may be counted quietMs after its last touch, and
       // the splits must be there by then; this measures from before the touch.
-      if (touches && (Date.now() - started > this.totals.quietMs * 0.8 || (await this.knownHours(source, names)) !== known)) {
+      if (known && (Date.now() - started > this.totals.quietMs * 0.8 || (await this.knownHours(source, names)).hours !== known.hours)) {
         await this.long.command(touchArrivedSql(`${source} AND ${touch}`, true), { names, ...floors });
+        missed ||= (await this.knownHours(source, names)).rows !== known.rows;
       }
     }
+    return missed;
   }
 
-  /** A fingerprint of the hours the keys hold for the traces of `source`. */
-  private async knownHours(source: string, names: string[]): Promise<string> {
-    const [row] = await this.long.rows<{ f: string }>(
-      `SELECT toString(sum(cityHash64(key_hash, hour))) AS f FROM (SELECT DISTINCT key_hash, hour FROM ${HOURLY_KEYS}
-         WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})))`, { names },
+  /** A fingerprint of the hours the keys hold for the traces of `source`, and how many rows `source` has. */
+  private async knownHours(source: string, names: string[]): Promise<{ hours: string; rows: string }> {
+    const [row] = await this.long.rows<{ hours: string; n: string }>(
+      `SELECT toString(sum(cityHash64(key_hash, hour))) AS hours, toString((SELECT count() FROM (${source}))) AS n
+       FROM (SELECT DISTINCT key_hash, hour FROM ${HOURLY_KEYS} WHERE key_hash IN (SELECT ${HASH_SQL} FROM (${source})))`, { names },
     );
-    return row.f;
+    return { hours: row.hours, rows: row.n };
   }
 
   // --------------------------------------------------------------------------
