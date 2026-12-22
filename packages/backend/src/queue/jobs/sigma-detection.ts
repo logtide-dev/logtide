@@ -213,8 +213,7 @@ export async function processSigmaDetection(job: any) {
     const detectionIds = recorded.ids.filter((id): id is string => id !== null);
     const silenced = new Set<string>();
     let told = new Set<string>();
-    // Null while it is not known: then everything critical goes out.
-    let urgent: Set<string> | null = null;
+    let urgent = new Set<string>();
     try {
       const outcome = await groupDetections(detectionIds, data.organizationId);
       for (const id of outcome.muted) silenced.add(id);
@@ -325,10 +324,10 @@ export async function processSigmaDetection(job: any) {
         // Per-rule cooldown: a busy service can match the same rule in most
         // ingest requests, which would mail the owners once per request.
         // Detection events are still recorded for every match.
-        // A rise in severity and what is critical and new are always told.
+        // A rise in severity and what is critical and new in an incident are always told.
         const now = new Date(Date.now());
         const turn = await claimRuleNotice(data.organizationId, sigmaRule.id, now, {
-          always: matches.some((m) => (urgent ? urgent.has(detectionOf.get(m) ?? '') : m.ruleLevel === 'critical')),
+          always: matches.some((m) => urgent.has(detectionOf.get(m) ?? '')),
         });
         if (!turn.granted) {
           console.log(

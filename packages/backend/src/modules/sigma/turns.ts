@@ -31,8 +31,6 @@ export interface TurnLimits {
 export interface TurnOptions {
   /** Refused while the organization has another of the same kind, instead of waiting for it. */
   alone?: string;
-  /** Work somebody else's request depends on: it waits, but its organization is never told no. */
-  must?: boolean;
 }
 
 interface Waiting extends TurnOptions {
@@ -53,7 +51,7 @@ export class Turns {
   constructor(private readonly limits: TurnLimits, private readonly now: () => number = Date.now) {}
 
   async run<T>(organization: string, work: () => Promise<T>, options: TurnOptions = {}): Promise<T> {
-    if (!options.must) this.admit(organization, options);
+    this.admit(organization, options);
     await this.wait(organization, options);
     const started = this.now();
     try {
@@ -123,7 +121,7 @@ export class Turns {
       if (!first) return;
       try {
         // What ran while it waited may have taken all there was.
-        if (!first.must) this.assertTimeLeft(first.organization);
+        this.assertTimeLeft(first.organization);
         first.go();
       } catch (error) {
         first.refuse(error as NoTurn);

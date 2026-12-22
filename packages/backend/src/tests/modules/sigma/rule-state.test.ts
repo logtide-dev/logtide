@@ -322,6 +322,14 @@ describe('linked alert rule', () => {
     expect(await alertOn(s.alertId)).toBe(true);
   });
 
+  it('of such a rule stays on when a synchronization asks for off, one it paused is still put right', async () => {
+    const [off, on] = [await linked('off'), await linked('production')];
+    await setRuleState([off.id], 'off', off.actor, { automatic: true });
+    expect(await alertOn(off.alertId)).toBe(true);
+    await setRuleState([on.id], 'off', on.actor, { automatic: true });
+    expect([await stateOf(on.id), await alertOn(on.alertId)]).toEqual(['off', false]);
+  });
+
   it('an edit the engine cannot run is saved with the rule and its alert off, or not at all', async () => {
     const s = await linked('production');
     const edit = () => s.api('PATCH', `/api/v1/sigma/rules/${s.id}`, { organizationId: s.orgId, yaml: UNSUPPORTED });

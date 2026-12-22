@@ -30,16 +30,15 @@ function refusalFor(error: NoTurn, preview: boolean): Refused {
   });
 }
 
-/** Throws Refused, also when there is no turn. `must`: see TurnOptions. */
+/** Throws Refused, with status 429 when there is no turn. */
 export async function tryRule<K extends RuleTaskKind>(
   organizationId: string,
   kind: K,
-  input: RuleTaskInput<K>,
-  options: { must?: boolean } = {}
+  input: RuleTaskInput<K>
 ): Promise<RuleTaskOutput<K>> {
   const preview = PREVIEWS.includes(kind);
   try {
-    return await turns.run(organizationId, () => runInRuleThread(kind, input), { ...options, ...(preview && { alone: kind }) });
+    return await turns.run(organizationId, () => runInRuleThread(kind, input), preview ? { alone: kind } : {});
   } catch (error) {
     throw error instanceof NoTurn ? refusalFor(error, preview) : error;
   }

@@ -15,7 +15,7 @@ import { withLimitLockWhenCapped } from '../../../capabilities/index.js';
 import { db } from '../../../database/connection.js';
 import { MITREMapper } from '../mitre-mapper.js';
 import { SigmaParser } from '../parser.js';
-import { trySamples } from '../rule-samples.js';
+import { trySamples, type SampleRun } from '../rule-samples.js';
 import { assertRoomForRules, closeStoppedAlerts, setRuleState, switchOffWithin } from '../rule-state.js';
 import { UPGRADE_QUIET_MS } from '../rule-upgrade.js';
 import { recordVersion, yamlOf } from '../rule-versions.js';
@@ -100,7 +100,7 @@ export async function applyChanges(target: ApplyTarget, planned: SourceChange[],
     // Off, never deleted: detections, exceptions and versions stay with it.
     // Someone may have put one in production since the comparison: nobody was asked about that one.
     const { changed } = await setRuleState(
-      ids, 'off', { organizationId, userId: target.userId }, target.reviewed ? undefined : 'production'
+      ids, 'off', { organizationId, userId: target.userId }, { automatic: true, unless: target.reviewed ? undefined : 'production' }
     );
     let gone = db
       .updateTable('sigma_rules')
@@ -126,11 +126,12 @@ export async function applyChanges(target: ApplyTarget, planned: SourceChange[],
   const texts = changes.filter((c) => c.kind !== 'removed');
   const firstState = await stateForNew(target, texts.filter((c) => c.kind === 'added' && !c.ruleId).length);
   let off = 0;
+  const samples: SampleRun = { full: false };
   for (const [index, change] of texts.entries()) {
     if (index % CHECK_EVERY === 0) await target.stillInCharge?.();
     try {
       if (change.ruleId) {
-        const outcome = await updateRule(target, change, result.entries);
+        const outcome = await updateRule(target, change, result.entries, samples);
         if (outcome === 'updated') result.done.push(change);
         else if (outcome && 'held' in outcome) result.held.push(outcome.held);
         else if (outcome) refuse(change, goesOnAsItWas(outcome.kept), 'unsupported');
@@ -356,7 +357,7 @@ async function addRule(
  * which goes on with the one it had. Null when it has been deleted meanwhile.
  */
 async function updateRule(
-  target: ApplyTarget, change: SourceChange, entries: SyncEntry[]
+  target: ApplyTarget, change: SourceChange, entries: SyncEntry[], samples: SampleRun
 ): Promise<'updated' | { kept: string } | { held: SourceChange } | null> {
   const { organizationId } = target;
   const ruleId = change.ruleId!;
@@ -414,7 +415,7 @@ async function updateRule(
   if (!outcome.support) return 'updated';
 
   noteUnsupported(change, ruleId, outcome.support, entries);
-  const { failing, total } = await trySamples(ruleId, organizationId);
+  const { failing, total } = await trySamples(ruleId, organizationId, { run: samples });
   if (failing > 0) {
     entries.push({
       status: 'warning', rule: change.path, title: change.title, sigmaRuleId: ruleId,

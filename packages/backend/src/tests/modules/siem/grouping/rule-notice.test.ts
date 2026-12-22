@@ -12,7 +12,6 @@ import { db } from '../../../../database/index.js';
 import { build } from '../../../../server.js';
 import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine.js';
 import { duplicateAsCustom } from '../../../../modules/sigma/override-service.js';
-import * as grouping from '../../../../modules/siem/grouping/group.js';
 import { claimRuleNotice, releaseRuleNotice, urgentDetections } from '../../../../modules/siem/grouping/rule-notice.js';
 import { processSigmaDetection } from '../../../../queue/jobs/sigma-detection.js';
 import { createTestSession } from '../../../helpers/auth.js';
@@ -175,29 +174,31 @@ describe('the Sigma job', () => {
     expect(Number((await row(critical.id)).notices_held)).toBe(1);
   });
 
-  it('a critical detection that no incident tells about is always told, a lesser one is not', async () => {
+  it('each critical rule tells once of an incident that another one made critical', async () => {
     const s = await setup();
-    for (const [level, told] of [['critical', 2], ['high', 1]] as const) {
-      const rule = await s.rule(level);
-      await ownChannel(s, rule);
-      await dayLong(rule);
-      await db.updateTable('sigma_rules').set({ category: 'reliability' } as never).where('id', '=', rule.id).execute();
-      await run(s, rule, '203.0.113.1');
-      await run(s, rule, '203.0.113.2');
-      expect(of(rule)).toHaveLength(told);
-    }
+    const [first, second] = [await s.rule('critical'), await s.rule('critical')];
+    await ownChannel(s, second);
+    await dayLong(second);
+    await run(s, second, '203.0.113.9');
+    await run(s, first, '203.0.113.7');
+    await run(s, second, '203.0.113.7');
+    expect(of(second)).toHaveLength(2);
+    await run(s, second, '203.0.113.7');
+    expect(of(second)).toHaveLength(2);
   });
 
-  it('what is critical is told when the grouping fails', async () => {
+  it('without an incident the time between notices holds for a critical rule too, and 0 holds nothing', async () => {
     const s = await setup();
     const rule = await s.rule('critical');
     await ownChannel(s, rule);
-    await dayLong(rule);
-    await run(s, rule, '203.0.113.1');
-    const broken = vi.spyOn(grouping, 'groupDetections').mockRejectedValueOnce(new Error('database away'));
-    await run(s, rule, '203.0.113.1');
-    expect(broken).toHaveBeenCalled();
-    expect(of(rule)).toHaveLength(2);
+    await db.updateTable('sigma_rules').set({ category: 'reliability' } as never).where('id', '=', rule.id).execute();
+    for (let i = 0; i < 5; i++) await run(s, rule, '203.0.113.1');
+    expect(of(rule)).toHaveLength(1);
+    expect(Number((await row(rule.id)).notices_held)).toBe(4);
+    await db.updateTable('sigma_rules').set({ notice_cooldown_seconds: 0 }).where('id', '=', rule.id).execute();
+    for (let i = 0; i < 3; i++) await run(s, rule, '203.0.113.1');
+    expect(of(rule)).toHaveLength(4);
+    expect(of(rule)[1]).toMatchObject({ held_notices: 4 });
   });
 
   it('another organization with the same incident or detection ids learns nothing', async () => {
