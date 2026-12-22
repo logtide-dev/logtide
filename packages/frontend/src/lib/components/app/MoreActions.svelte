@@ -40,7 +40,8 @@
         {#each group as action (action.label)}
           {@const Icon = action.icon}
           <DropdownMenu.Item
-            class="max-md:min-h-11 {action.destructive ? 'text-destructive-text' : ''}"
+            class="max-md:min-h-11 {action.destructive ? 'text-destructive-text' : ''} {action.reason ? 'text-muted-foreground' : ''}"
+
             disabled={action.disabled}
             onclick={() => action.onSelect?.()}
           >
@@ -53,7 +54,10 @@
               {:else}
                 <div {...props}>
                   {#if Icon}<Icon aria-hidden="true" />{/if}
-                  {action.label}
+                  <span class="min-w-0">
+                    {action.label}
+                    {#if action.reason}<span class="block text-xs">{action.reason}</span>{/if}
+                  </span>
                 </div>
               {/if}
             {/snippet}
