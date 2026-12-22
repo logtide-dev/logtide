@@ -1683,22 +1683,37 @@ export class TimescaleEngine extends StorageEngine {
    * Traces with spans that were there before their batch: whether those were
    * already in the summary is not known, so their number is read from the
    * spans. When this fails the batch is sent again and ends here again.
+   *
+   * The summaries are locked first, and the spans counted by a later statement:
+   * a batch that added its own meanwhile is then in the count, and one that
+   * waits adds them after it. One whose spans are stored and whose summary is
+   * still to come is counted twice, as nothing tells it apart.
    */
   private async recountSpans(traces: TraceRecord[]): Promise<void> {
     if (traces.length === 0) return;
     const s = this.schema;
     const project = this.uuidProjects ? 'uuid' : 'text';
-    await this.runQuery(
-      `UPDATE ${s}.traces t SET span_count = LEAST(${INT4_MAX}, c.n)::integer
-       FROM (
-         SELECT i.trace_id, i.project_id, COUNT(*) AS n
-         FROM UNNEST($1::text[], $2::${project}[]) AS i(trace_id, project_id)
-         JOIN ${s}.spans x ON x.trace_id = i.trace_id AND x.project_id = i.project_id
-         GROUP BY 1, 2
-       ) c
-       WHERE t.trace_id = c.trace_id AND t.project_id = c.project_id AND t.span_count <> c.n`,
-      [traces.map((t) => storableText(t.traceId)), traces.map((t) => t.projectId)],
-    );
+    const params = [traces.map((t) => storableText(t.traceId)), traces.map((t) => t.projectId)];
+    const wanted = `UNNEST($1::text[], $2::${project}[]) AS i(trace_id, project_id)`;
+    await this.inTransaction(async (run) => {
+      // In the order of the upsert, so that the two cannot deadlock.
+      await run(
+        `SELECT 1 FROM ${s}.traces t JOIN ${wanted} ON t.trace_id = i.trace_id AND t.project_id = i.project_id
+         ORDER BY t.project_id, t.trace_id COLLATE "C" FOR UPDATE OF t`,
+        params,
+      );
+      await run(
+        `UPDATE ${s}.traces t SET span_count = LEAST(${INT4_MAX}, c.n)::integer
+         FROM (
+           SELECT i.trace_id, i.project_id, COUNT(*) AS n
+           FROM ${wanted}
+           JOIN ${s}.spans x ON x.trace_id = i.trace_id AND x.project_id = i.project_id
+           GROUP BY 1, 2
+         ) c
+         WHERE t.trace_id = c.trace_id AND t.project_id = c.project_id AND t.span_count <> c.n`,
+        params,
+      );
+    });
   }
 
   /** Count then page on one client under the analytics time limit (withTimedClient). */

@@ -106,7 +106,7 @@ export function describeTraceUpsertConformance(ctx: ConformanceContext): void {
     });
 
     it('TU06 an empty call is a no-op', async () => {
-      await expect(ctx.subject().upsertTraces([])).resolves.toBeUndefined();
+      expect(await ctx.subject().upsertTraces([])).toEqual({ refused: 0 });
     });
 
     it('TU07 the merged summary is what queryTraces filters and sorts on', async () => {
