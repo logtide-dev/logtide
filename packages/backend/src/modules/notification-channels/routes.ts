@@ -4,6 +4,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { getChannelUsage } from './usage.js';
 import { notificationChannelsService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
@@ -473,6 +474,29 @@ export async function notificationChannelsRoutes(fastify: FastifyInstance) {
   // ============================================================================
   // ROUTING OVERRIDES
   // ============================================================================
+
+  /**
+   * GET /api/v1/notification-channels/usage
+   * Per destination: rules and defaults that use it, last delivery, last error (any member)
+   */
+  fastify.get('/usage', async (request: any, reply) => {
+    try {
+      const { organizationId } = orgQuerySchema.parse(request.query);
+
+      const isMember = await checkOrganizationMembership(request.user.id, organizationId);
+      if (!isMember) {
+        return reply.status(403).send({ error: 'Not a member of this organization' });
+      }
+
+      return reply.send({ usage: await getChannelUsage(organizationId) });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return reply.status(400).send({ error: 'organizationId is required' });
+      }
+      console.error(error, 'Failed to get destination usage');
+      return reply.status(500).send({ error: 'Failed to get destination usage' });
+    }
+  });
 
   /**
    * GET /api/v1/notification-channels/overrides
