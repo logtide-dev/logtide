@@ -236,6 +236,12 @@ export class MaintenanceService {
   async getPausedScope(): Promise<PausedScope> {
     const rows = await db
       .selectFrom('scheduled_maintenances')
+      // Only projects of the organization count.
+      .innerJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'scheduled_maintenances.project_id')
+          .onRef('projects.organization_id', '=', 'scheduled_maintenances.organization_id')
+      )
       .leftJoin('maintenance_monitors', 'maintenance_monitors.maintenance_id', 'scheduled_maintenances.id')
       .select(['scheduled_maintenances.project_id', 'maintenance_monitors.monitor_id'])
       .where('scheduled_maintenances.status', '=', 'in_progress')

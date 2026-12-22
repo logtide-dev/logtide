@@ -10,6 +10,7 @@
 	import Button from "$lib/components/ui/button/button.svelte";
 	import Label from "$lib/components/ui/label/label.svelte";
 	import { Badge } from "$lib/components/ui/badge";
+	import { Checkbox } from "$lib/components/ui/checkbox";
 	import * as Select from "$lib/components/ui/select";
 	import Spinner from "$lib/components/Spinner.svelte";
 	import { ChannelSelector } from "$lib/components/notification-channels";
@@ -49,6 +50,7 @@
 
 	let customThresholds = $state<ThresholdMap>({});
 	let selectedChannelIds = $state<string[]>([]);
+	let startInTest = $state(false);
 	let submitting = $state(false);
 	let disabling = $state(false);
 
@@ -83,6 +85,7 @@
 
 	function resetForm() {
 		selectedChannelIds = [];
+		startInTest = false;
 		submitting = false;
 		disabling = false;
 		initializeThresholds();
@@ -110,9 +113,10 @@
 				organizationId,
 				customThresholds,
 				channelIds: selectedChannelIds.length > 0 ? selectedChannelIds : undefined,
+				startInTest: startInTest || undefined,
 			});
 
-			toastStore.success(`${pack.name} enabled`);
+			toastStore.success(startInTest ? `${pack.name} enabled in test` : `${pack.name} enabled`);
 			resetForm();
 			open = false;
 			onSuccess?.();
@@ -345,6 +349,25 @@
 						{/each}
 					</div>
 				</div>
+
+				{#if !pack.enabled && canManage}
+					<label class="flex items-start gap-3 border-t pt-4 text-sm">
+						<Checkbox
+							class="mt-0.5"
+							checked={startInTest}
+							disabled={submitting}
+							onCheckedChange={(v) => (startInTest = v === true)}
+							aria-label="Start in test"
+						/>
+						<span>
+							<span class="font-medium">Start in test</span>
+							<span class="block text-xs text-muted-foreground">
+								The rules record what they find apart, open no incident and notify nobody until you promote them
+								to Production.
+							</span>
+						</span>
+					</label>
+				{/if}
 
 				<!-- Notification Settings (only for enabling) -->
 				{#if !pack.enabled}

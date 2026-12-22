@@ -20,11 +20,12 @@ import {
   shortenMappingQuiet,
 } from './mapping-service.js';
 import { listBuiltInAliases } from './aliases.js';
-import { previewMappingImpact } from './impact.js';
 import { listSuggestions } from './suggestion-service.js';
 import { readinessByRule } from './readiness.js';
 import { requestReadiness } from './readiness-queue.js';
 import { askForFreshFacts } from './service-facts.js';
+import { Refused } from '../refused.js';
+import { tryRule } from '../rule-trials.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -86,6 +87,7 @@ function handled(handler: (request: FastifyRequest, reply: FastifyReply) => Prom
       return await handler(request, reply);
     } catch (error) {
       if (error instanceof z.ZodError) return reply.code(400).send({ error: 'Validation error', details: error.issues });
+      if (error instanceof Refused) return reply.code(error.status).send(error.body);
       if (error instanceof MappingError) return reply.code(error.statusCode).send({ error: error.message });
       throw error;
     }
@@ -93,9 +95,6 @@ function handled(handler: (request: FastifyRequest, reply: FastifyReply) => Prom
 }
 
 const slow = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
-
-// One impact preview at a time per organization (in process).
-const runningPreviews = new Set<string>();
 
 /** Registered inside sigmaRoutes, which authenticates every request. */
 export async function logsourceRoutes(fastify: FastifyInstance) {
@@ -159,15 +158,7 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
   fastify.post('/api/v1/sigma/logsource/preview', slow, handled(async (request, reply) => {
     const body = previewBody.parse(request.body);
     if (!(await authorize(request, reply, body.organizationId, 'admin'))) return reply;
-    if (runningPreviews.has(body.organizationId)) {
-      return reply.code(429).send({ error: 'A preview is already running for this organization' });
-    }
-    runningPreviews.add(body.organizationId);
-    try {
-      return await previewMappingImpact(body);
-    } finally {
-      runningPreviews.delete(body.organizationId);
-    }
+    return tryRule(body.organizationId, 'mapping', body);
   }));
 
   fastify.get('/api/v1/sigma/logsource/suggestions', slow, handled(async (request, reply) => {

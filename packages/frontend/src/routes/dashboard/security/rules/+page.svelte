@@ -3,6 +3,7 @@
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
+  import { SIGMA_READINESS_STATES, SIGMA_RULE_STATES } from '@logtide/shared';
   import type { SigmaLevel, SigmaReadinessState, SigmaRuleSortKey, SigmaRuleSource, SigmaRuleListItem, SigmaRuleListQuery, SigmaRuleMatching, SigmaRuleState } from '@logtide/shared';
   import { currentOrganization } from '$lib/stores/organization';
   import { sigmaAPI, type SigmaRule } from '$lib/api/sigma';
@@ -22,6 +23,7 @@
   import SigmaRulesTable from '$lib/components/siem/rules/SigmaRulesTable.svelte';
   import RuleFilters from '$lib/components/siem/rules/RuleFilters.svelte';
   import ImportRuleDialog from '$lib/components/siem/rules/ImportRuleDialog.svelte';
+  import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
   import { EMPTY_RULE_FILTERS, type RuleFilterValue } from '$lib/components/siem/rules/rule-filters';
   import RuleViews from '$lib/components/siem/rules/RuleViews.svelte';
   import { hiddenColumns, storeHiddenColumns } from '$lib/components/siem/rules/rule-views';
@@ -31,7 +33,7 @@
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
   import FileUp from '@lucide/svelte/icons/file-up';
-  import { READINESS_STATES } from '$lib/components/siem/rules/readiness';
+  import { cannotMatchNow, READINESS_STATES } from '$lib/components/siem/rules/readiness';
   import { RULE_STATE_OPTIONS, stateLabel, undoGroups } from '$lib/components/siem/rules/rule-states';
   import { sourcesAPI } from '$lib/api/sigma-sources';
 
@@ -59,6 +61,15 @@
   let showBulkDelete = $state(false);
   let showChannels = $state(false);
   let channelsRule = $state<SigmaRuleListItem | null>(null);
+  // A promotion waiting for its figures to be read.
+  let showPromote = $state(false);
+  let promotion = $state<{
+    ids: string[];
+    others: number;
+    cannotMatch: number;
+    reason: string | null;
+    rule: SigmaRuleListItem | null;
+  }>({ ids: [], others: 0, cannotMatch: 0, reason: null, rule: null });
 
   // Rule changes are for owners and admins; members read the rules.
   const canManage = $derived(
@@ -331,17 +342,75 @@
     }
   }
 
+  function show(rule: SigmaRuleListItem, to: SigmaRuleState) {
+    rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r));
+  }
+
+  // Out of test only after its figures were on screen, and into production
+  // without a warning only when the rule can find something.
+  function chooseState(rule: SigmaRuleListItem, state: SigmaRuleState) {
+    const reason = cannotMatchNow(rule);
+    if (state !== 'production' || (rule.state !== 'test' && !reason)) return moveOne(rule, state);
+    // The field already shows the choice; say so, or cancelling could not put it back.
+    show(rule, state);
+    const tested = rule.state === 'test';
+    promotion = { ids: tested ? [rule.id] : [], others: tested ? 0 : 1, cannotMatch: reason ? 1 : 0, reason, rule };
+    showPromote = true;
+  }
+
+  function cancelPromotion() {
+    if (promotion.rule) show(promotion.rule, promotion.rule.state);
+  }
+
+  async function promote() {
+    if (promotion.rule) await moveOne(promotion.rule, 'production');
+    else await bulk('production');
+  }
+
+  /** How many of the rules about to move to production find nothing now. */
+  async function countCannotMatch(): Promise<number> {
+    const moving = (state: SigmaRuleState) => state !== 'production';
+    if (!allMatching) {
+      return rules.filter((r) => selected.includes(r.id) && moving(r.state) && cannotMatchNow(r)).length;
+    }
+    const org = $currentOrganization;
+    if (!org) return 0;
+    // Everything that matches is not on screen: the server counts it.
+    const query = filterQuery(org.id);
+    const readiness = SIGMA_READINESS_STATES.filter(
+      (s) => (s === 'missing_fields' || s === 'no_logs') && (!query.readiness || query.readiness.includes(s)),
+    );
+    const state = SIGMA_RULE_STATES.filter((s) => moving(s) && (!query.state || query.state.includes(s)));
+    if (readiness.length === 0 || state.length === 0) return 0;
+    try {
+      const res = await sigmaAPI.listRules({ ...query, readiness, state, page: 1, pageSize: 1 });
+      return res.total;
+    } catch {
+      toastStore.error('Could not check which of the rules cannot match your logs');
+      return 0;
+    }
+  }
+
+  async function bulkProduction() {
+    const known = allMatching ? allMatching.rules : rules.filter((r) => selected.includes(r.id));
+    const ids = known.filter((r) => r.state === 'test').map((r) => r.id);
+    const count = selectedCount;
+    const cannotMatch = await countCannotMatch();
+    if (ids.length === 0 && cannotMatch === 0) return bulk('production').catch(() => {});
+    const only = count === 1 ? rules.find((r) => selected.includes(r.id)) : undefined;
+    promotion = { ids, others: count - ids.length, cannotMatch, reason: only ? cannotMatchNow(only) : null, rule: null };
+    showPromote = true;
+  }
+
   async function moveOne(rule: SigmaRuleListItem, state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org) return;
-    const show = (to: SigmaRuleState) =>
-      (rules = rules.map((r) => (r.id === rule.id ? { ...r, state: to, enabled: to === 'production' } : r)));
-    show(state);
+    show(rule, state);
     movingId = rule.id;
     try {
       await sigmaAPI.updateRule(rule.id, { organizationId: org.id, state });
     } catch (e) {
-      show(rule.state);
+      show(rule, rule.state);
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
     } finally {
       movingId = null;
@@ -527,7 +596,7 @@
               Select all {total.toLocaleString('en-US')} matching rules
             </Button>
           {/if}
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('production').catch(() => {})}>To production</Button>
+          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={bulkProduction}>To production</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('test').catch(() => {})}>To test</Button>
           <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('off').catch(() => {})}>Turn off</Button>
           <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
@@ -555,7 +624,7 @@
           {movingId}
           {packNames}
           {canManage}
-          onState={moveOne}
+          onState={chooseState}
           onEditDestinations={canManage
             ? (rule) => {
                 channelsRule = rule;
@@ -595,6 +664,19 @@
     bind:open={showChannels}
     rule={channelsRule as unknown as SigmaRule | null}
     onSuccess={() => load()}
+  />
+{/if}
+
+{#if $currentOrganization && canManage}
+  <PromoteRulesDialog
+    bind:open={showPromote}
+    organizationId={$currentOrganization.id}
+    ids={promotion.ids}
+    others={promotion.others}
+    cannotMatch={promotion.cannotMatch}
+    cannotMatchReason={promotion.reason}
+    onConfirm={promote}
+    onCancel={cancelPromotion}
   />
 {/if}
 

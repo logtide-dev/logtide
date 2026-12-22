@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { db } from '../../../../database/index.js';
@@ -8,8 +8,10 @@ import { listSyncChanges, listSyncRuns } from '../../../../modules/sigma/sync-re
 import { currentRelease, forgetReleases, latestRelease, namedRelease, openPackage, storedReleases } from '../../../../modules/sigma/sources/sigmahq-releases.js';
 import { addMissingSigmaHQRows, claimSigmaHQ, sigmahqView, updateSigmaHQ } from '../../../../modules/sigma/sources/sigmahq-source.js';
 import { decideRun } from '../../../../modules/sigma/sources/runs.js';
+import { Refused } from '../../../../modules/sigma/refused.js';
+import * as trials from '../../../../modules/sigma/rule-trials.js';
 import { runDueSources } from '../../../../modules/sigma/sources/sync.js';
-import { createTestContext, createTestSigmaRule } from '../../../helpers/factories.js';
+import { createTestAlertRule, createTestContext, createTestSigmaRule } from '../../../helpers/factories.js';
 
 vi.mock('dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '140.82.121.4' }]) }));
 
@@ -76,6 +78,12 @@ describe('SigmaHQ as a source', () => {
     await db.deleteFrom('sigmahq_releases').execute();
     orgId = (await createTestContext()).organization.id;
   });
+  // The global cleanup leaves the releases: a made up one would be the catalog of every later test file.
+  afterAll(async () => {
+    forgetReleases();
+    await db.deleteFrom('sigmahq_releases').execute();
+  });
+
   afterEach(() => {
     __setSafeFetchImpl(null);
     forgetReleases();
@@ -140,6 +148,37 @@ describe('SigmaHQ as a source', () => {
     expect(back.find((r) => r.sigma_id === 'A')!.title).toBe('Finds alpha');
     expect(back.find((r) => r.sigma_id === 'C')).toMatchObject({ state: 'off', source_removed_at: null });
     expect(await sigmahqView(orgId)).toMatchObject({ currentRelease: 'r2026-07-01', pinnedRelease: 'r2026-07-01' });
+  });
+
+  it('leaves the alert of a dropped rule that was already off as it is', async () => {
+    github(JULY);
+    await take('a', 'c');
+    const alert = await createTestAlertRule({ organizationId: orgId, enabled: true });
+    // As the upgrade leaves it: the rule is off, its alert goes on.
+    await db.updateTable('sigma_rules').set({ state: 'off', alert_rule_id: alert.id }).where('organization_id', '=', orgId).where('sigma_id', '=', 'C').execute();
+    github(OCTOBER, JULY);
+    await night();
+    expect((await rules()).find((r) => r.sigma_id === 'C')).toMatchObject({ state: 'off', linked_alert_paused: false, source_removed_at: expect.any(Date) });
+    expect((await db.selectFrom('alert_rules').select('enabled').where('id', '=', alert.id).executeTakeFirstOrThrow()).enabled).toBe(true);
+  });
+
+  it('ends without trying every sample when the organization has used its time', async () => {
+    github(JULY);
+    await take('a', 'b', 'c');
+    for (const { id } of await rules()) {
+      await db
+        .insertInto('sigma_rule_samples')
+        .values({ organization_id: orgId, sigma_rule_id: id, log: JSON.stringify({ message: 'x' }), should_match: true, last_matched: true, last_checked_at: new Date() } as never)
+        .execute();
+    }
+    const tryRule = vi.spyOn(trials, 'tryRule').mockRejectedValue(new Refused(429, { error: 'no time left' }));
+    github({ ...OCTOBER, files: { 'rules/linux/a.yml': text('one', 'A'), 'rules/linux/b.yml': text('two', 'B'), 'rules/linux/c.yml': text('three', 'C') } }, JULY);
+    await night();
+    expect((await rules()).map((r) => r.title)).toEqual(['Finds one', 'Finds two', 'Finds three']);
+    expect(tryRule).toHaveBeenCalledTimes(1);
+    tryRule.mockRestore();
+    const left = await db.selectFrom('sigma_rule_samples').select(['last_matched', 'last_checked_at']).where('organization_id', '=', orgId).execute();
+    expect(left).toEqual(Array(3).fill({ last_matched: null, last_checked_at: null }));
   });
 
   it('waits for a review when that is what was chosen', async () => {

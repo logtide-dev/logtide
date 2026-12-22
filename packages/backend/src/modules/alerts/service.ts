@@ -252,6 +252,11 @@ export interface StoppedAlertRule {
   row: Selectable<AlertRulesTable>;
 }
 
+/** The projects a log rule reads. Only projects of the organization count. */
+function projectsOfRule(rule: Pick<Selectable<AlertRulesTable>, 'project_id'>, orgProjectIds: string[]): string[] {
+  return rule.project_id ? orgProjectIds.filter((id) => id === rule.project_id) : orgProjectIds;
+}
+
 export class AlertsService {
   /**
    * Create a new alert rule
@@ -818,7 +823,7 @@ export class AlertsService {
 
   /**
    * Evaluate a single log rule and apply its lifecycle decision. `orgProjectIds` are the
-   * projects an organization-wide rule covers; `worked` is called when the storage answered.
+   * projects of its organization, all an organization-wide rule covers; `worked` is called when the storage answered.
    */
   private async checkRule(
     rule: Selectable<AlertRulesTable>,
@@ -848,11 +853,11 @@ export class AlertsService {
     // "logs since the last trigger" exclusion, prevents duplicate notifications.
     // An org-wide rule of an organization without projects counts 0 (so a
     // firing rule resolves).
-    const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
+    const projectIds = projectsOfRule(rule, orgProjectIds);
     let count = 0;
     if (projectIds.length > 0) {
       const countResult = await withinReadLimit(() => reservoir.count({
-        projectId: rule.project_id ? rule.project_id : projectIds,
+        projectId: rule.project_id ? projectIds[0] : projectIds,
         from: new Date(now.getTime() - rule.time_window * 60_000),
         to: now,
         ...filterToReservoirParams(compiled.filter),
@@ -1001,7 +1006,7 @@ export class AlertsService {
     now: Date,
     worked: () => void
   ): Promise<AlertEvaluationResult | null> {
-    const projectIds = rule.project_id ? [rule.project_id] : orgProjectIds;
+    const projectIds = projectsOfRule(rule, orgProjectIds);
     const { signal, currentValue, baselineMetadata } = await withinReadLimit((signal) =>
       this.rateOfChangeSignal(rule, projectIds, now, signal, worked)
     );
@@ -1162,7 +1167,11 @@ export class AlertsService {
     let query = db
       .selectFrom('alert_history')
       .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
-      .leftJoin('projects', 'projects.id', 'alert_rules.project_id')
+      .leftJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'alert_rules.project_id')
+          .onRef('projects.organization_id', '=', 'alert_rules.organization_id')
+      )
       .select([
         'alert_history.id',
         'alert_history.rule_id',
@@ -1274,7 +1283,11 @@ export class AlertsService {
     let query = db
       .selectFrom('alert_history')
       .innerJoin('alert_rules', 'alert_rules.id', 'alert_history.rule_id')
-      .leftJoin('projects', 'projects.id', 'alert_rules.project_id')
+      .leftJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'alert_rules.project_id')
+          .onRef('projects.organization_id', '=', 'alert_rules.organization_id')
+      )
       .select([
         'alert_history.id',
         'alert_history.rule_id',
@@ -1541,14 +1554,11 @@ export class AlertsService {
     organizationId: string,
     projectId?: string | null
   ): Promise<string[]> {
-    if (projectId) {
-      return [projectId];
-    }
-
     const projects = await db
       .selectFrom('projects')
       .select('id')
       .where('organization_id', '=', organizationId)
+      .$if(!!projectId, (qb) => qb.where('id', '=', projectId!))
       .execute();
 
     return projects.map((p) => p.id);

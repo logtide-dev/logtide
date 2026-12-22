@@ -390,7 +390,9 @@
       {/snippet}
     </EmptyState>
   {:else if detail && org}
-    <div class="flex gap-5 overflow-x-auto border-b border-border" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
+    <div class="flex gap-5 overflow-x-auto border-b border-border">
+      <!-- Only tabs inside the tab list: the catalog link sits beside it. -->
+      <div class="flex gap-5" role="tablist" aria-label="{kind === 'host' ? 'Host' : 'Service'} views">
       {#each tabs as tab (tab.id)}
         <button
           type="button"
@@ -406,6 +408,7 @@
           {tab.label}
         </button>
       {/each}
+      </div>
       <!-- Every metric of the source lives in the catalog, filtered on it. -->
       <a
         class="-mb-px inline-flex items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-0.5 pb-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

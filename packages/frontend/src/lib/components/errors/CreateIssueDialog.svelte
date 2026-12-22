@@ -167,7 +167,7 @@
             </p>
           {/if}
           {#if destination.needsReconnect}
-            <p class="text-sm text-destructive" role="alert">
+            <p class="text-sm text-destructive-text" role="alert">
               This integration needs to be connected again. Ask an owner or admin to do it in Settings, Integrations.
             </p>
           {/if}
@@ -190,7 +190,7 @@
         {/if}
 
         {#if error}
-          <div class="text-sm text-destructive bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
+          <div class="text-sm text-destructive-text bg-destructive/10 p-3 rounded-md" role="alert">{error}</div>
           {#if sent?.link?.startsWith('https://')}
             <a class="break-all text-sm text-primary-text hover:underline" href={sent.link} target="_blank" rel="noopener noreferrer">
               {sent.link}

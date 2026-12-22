@@ -233,7 +233,7 @@
 	<PageHeader
 		title="Incidents"
 		description="Security detections, alert rules and uptime outages in one inbox."
-		appliesTo="organization"
+		appliesTo={inbox.projectIds.length === 0 ? 'organization' : inbox.projectIds.length === 1 ? 'project' : 'projects'}
 	>
 		{#snippet meta()}
 			{#if live}
@@ -261,6 +261,7 @@
 
 	<div class="space-y-4">
 		<IncidentFilterBar
+			organizationId={orgId}
 			status={inbox.status}
 			severity={inbox.severity}
 			source={inbox.source}

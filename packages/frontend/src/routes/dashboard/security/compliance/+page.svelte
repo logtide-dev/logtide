@@ -252,6 +252,9 @@
 						<div class="flex gap-1"><dt class="text-muted-foreground">False positives, not counted</dt><dd class="font-semibold tabular-nums">{control.incidentsFalsePositive.toLocaleString('en-US')}</dd></div>
 						<div class="flex gap-1"><dt class="text-muted-foreground">Mean time to close</dt><dd class="font-semibold">{duration(control.meanSecondsToClose)}</dd></div>
 					</dl>
+					{#if control.rules.some((r) => r.status === 'proposed')}
+						<p class="mt-1 text-sm text-muted-foreground">Proposed tags are not counted. Confirm them to count their detections and incidents.</p>
+					{/if}
 
 					{#if control.rules.length === 0}
 						<p class="mt-2 text-sm text-muted-foreground">No rule is tagged for this control.</p>

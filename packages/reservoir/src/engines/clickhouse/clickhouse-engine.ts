@@ -2506,7 +2506,7 @@ export class ClickHouseEngine extends StorageEngine {
     }
     await this.traceSummaries().delete({ to: cutoff });
     // Once a night, by the process that runs the retention. The drop itself is done.
-    await this.traceSummaries().verify().catch((err) => console.warn('[ClickHouse] Checking the trace summaries by hour failed:', err));
+    await this.traceSummaries().verifyTonight().catch((err) => console.warn('[ClickHouse] Checking the trace summaries by hour failed:', err));
     if (skipped.length > 0) {
       throw new Error(`[ClickHouse] Nothing was dropped from ${skipped.join(', ')} while moving to a new layout; everything else was. The next run drops it.`);
     }

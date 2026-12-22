@@ -338,6 +338,24 @@ describe('Correlation Routes', () => {
             expect(response.statusCode).toBe(404);
         });
 
+        it('should answer the same for a log of another project and one that does not exist', async () => {
+            const other = await createTestContext();
+            const log = await createTestLog({ projectId: other.project.id });
+            const get = (id: string, query = '') =>
+                app.inject({ method: 'GET', url: `/v1/logs/${id}/identifiers${query}`, headers: { Authorization: `Bearer ${authToken}` } });
+
+            const missing = await get(crypto.randomUUID());
+            for (const query of ['', `?projectId=${other.project.id}`]) {
+                const response = await get(log.id, query);
+                expect([response.statusCode, response.json()]).toEqual([404, missing.json()]);
+            }
+
+            const own = await createTestLog({ projectId: testProject.id });
+            for (const id of [testProject.id, other.project.id]) {
+                expect((await get(own.id, `?projectId=${id}`)).statusCode).toBe(200);
+            }
+        });
+
         it('should return empty array for log with no identifiers', async () => {
             const log = await createTestLog({ projectId: testProject.id });
 

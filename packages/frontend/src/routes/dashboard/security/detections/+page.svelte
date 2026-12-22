@@ -97,6 +97,8 @@
 				organizationId: org,
 				projectIds,
 				ruleIds: f.ruleId ? [f.ruleId] : undefined,
+				sources: f.source,
+				test: f.test,
 				severity: f.severity,
 				category: f.category,
 				service: f.service,
@@ -207,7 +209,7 @@
 		const event = $lastSseEvent;
 		if (!event || event === seenEvent) return;
 		seenEvent = event;
-		if (event.type === 'detection_created' && untrack(() => $scopeStore.range.kind) === 'preset') stale = true;
+		if (event.type === 'detection_created' && untrack(() => !filters.test) && untrack(() => $scopeStore.range.kind) === 'preset') stale = true;
 	});
 
 	// An interval is the analyst's choice, and waits while they work on something.
@@ -228,6 +230,8 @@
 			ruleId: undefined,
 			service: undefined,
 			entity: undefined,
+			source: [],
+			test: false,
 			severity: [],
 			category: [],
 			withoutIncident: false,
@@ -254,7 +258,7 @@
 
 	const asCell = (s: unknown) => s as Snippet<[DetectionGroup]>;
 	const asEmpty = (s: unknown) => s as Snippet;
-	const columns: DataTableColumn<DetectionGroup>[] = [
+	const allColumns: DataTableColumn<DetectionGroup>[] = [
 		{ key: 'severity', header: 'Severity', cell: asCell(severityCell) },
 		{ key: 'rule', header: 'Rule', class: 'min-w-[14rem]', cell: asCell(ruleCell) },
 		{ key: 'entity', header: 'Entity', cell: asCell(entityCell) },
@@ -263,7 +267,13 @@
 		{ key: 'last', header: 'Last seen', class: 'whitespace-nowrap', cell: asCell(lastCell) },
 		{ key: 'incident', header: 'Incident', class: 'whitespace-nowrap', cell: asCell(incidentCell) },
 	];
+	// A test detection is in no incident.
+	const columns = $derived(filters.test ? allColumns.filter((c) => c.key !== 'incident') : allColumns);
 </script>
+
+{#snippet testBadge()}
+	<span class="ml-1 rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium">Test</span>
+{/snippet}
 
 {#snippet severityCell(g: DetectionGroup)}
 	<SeverityBadge kind="severity" value={g.severity} />
@@ -277,6 +287,7 @@
 	>
 		{g.ruleTitle}
 	</button>
+	{#if filters.test}{@render testBadge()}{/if}
 	<span class="block text-xs text-muted-foreground">{projectName(g.projectId)}</span>
 {/snippet}
 
@@ -284,7 +295,7 @@
 	{#if g.entity && g.entity.type !== 'service'}
 		<a
 			class="block max-w-[14rem] truncate hover:underline"
-			href={detectionsHref({ entity: g.entity })}
+			href={detectionsHref({ entity: g.entity, test: filters.test })}
 			title={g.entity.value}
 		>
 			<span class="text-xs text-muted-foreground">{ENTITY_LABEL[g.entity.type]}</span>
@@ -296,7 +307,7 @@
 {/snippet}
 
 {#snippet serviceCell(g: DetectionGroup)}
-	<a class="block max-w-[12rem] truncate font-mono text-xs hover:underline" href={detectionsHref({ service: g.service })} title={g.service}>
+	<a class="block max-w-[12rem] truncate font-mono text-xs hover:underline" href={detectionsHref({ service: g.service, test: filters.test })} title={g.service}>
 		{g.service}
 	</a>
 {/snippet}
@@ -321,6 +332,7 @@
 	<button type="button" class="block w-full text-left" onclick={() => (open = g)}>
 		<span class="block break-words text-sm font-medium">{g.ruleTitle}</span>
 		<span class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+			{#if filters.test}{@render testBadge()}{/if}
 			<SeverityBadge kind="severity" value={g.severity} />
 			<span>{count(g.count, 'detection')}</span>
 			<span class="break-all font-mono">{g.service}</span>
@@ -334,7 +346,13 @@
 {/snippet}
 
 {#snippet empty()}
-	{#if hasFilters(filters)}
+	{#if filters.test && !hasFilters({ ...filters, test: false })}
+		<div class="space-y-3 py-6">
+			<p class="font-medium text-foreground">No test detections in this period</p>
+			<p class="mx-auto max-w-md text-sm">Matches of rules and detectors in the Test state appear here.</p>
+			<Button variant="outline" size="sm" onclick={reset}>Back to all detections</Button>
+		</div>
+	{:else if hasFilters(filters)}
 		<div class="space-y-3 py-6">
 			<p class="font-medium text-foreground">No detections match these filters</p>
 			<Button variant="outline" size="sm" onclick={reset}>Clear filters</Button>
@@ -369,6 +387,13 @@
 	{:else if orgId}
 		<div class="space-y-3">
 			<DetectionFilters organizationId={orgId} {filters} onChange={update} onReset={reset} />
+
+			{#if filters.test}
+				<p class="rounded-md border border-dashed bg-muted/50 px-3 py-2 text-sm" role="note">
+					<strong class="font-semibold">Test detections.</strong> Matches of rules and detectors in test. They open no
+					incident, notify nobody and are not counted anywhere else.
+				</p>
+			{/if}
 
 			<!-- One line of fixed height: what it says changes without moving the list. -->
 			<div class="flex min-h-9 flex-wrap items-center gap-2 text-sm">
@@ -407,7 +432,7 @@
 					{rows}
 					rowKey={groupKey}
 					{loading}
-					selectable
+					selectable={!filters.test}
 					bind:selected
 					empty={asEmpty(empty)}
 					mobileRow={asCell(mobileRow)}
@@ -418,7 +443,7 @@
 			{/if}
 		</div>
 
-		<GroupSheet group={open} organizationId={orgId} onClose={() => (open = null)} onAction={(a, g) => start(a, [g])} />
+		<GroupSheet group={open} organizationId={orgId} test={filters.test} onClose={() => (open = null)} onAction={(a, g) => start(a, [g])} />
 		<SelectionActions
 			bind:action
 			organizationId={orgId}

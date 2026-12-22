@@ -129,6 +129,21 @@ describe('risk score API', () => {
     expect((await admin('GET', `${base}/groups?${q(s)}`)).body.groups).toHaveLength(1);
   });
 
+  it('limits the wildcards of a member, and the groups of an organization', async () => {
+    const s = await setup();
+    const { admin } = await people(s);
+    const group = { organizationId: s.orgId, name: 'G', entityType: 'host', members: ['a*b*c*d*e*f'], threshold: 50 };
+    expect((await admin('POST', `${base}/groups`, group)).status).toBe(201);
+    const many = await admin('POST', `${base}/groups`, { ...group, members: ['******'] });
+    expect(many.status).toBe(400);
+    expect(JSON.stringify(many.body)).toContain('At most 5 * in one member');
+    await db
+      .insertInto('entity_groups')
+      .values(times(99, (i) => ({ organization_id: s.orgId, name: `g${i}`, entity_type: 'host' as const, members: ['x'], threshold: 5 })))
+      .execute();
+    expect((await admin('POST', `${base}/groups`, group)).body.error).toBe('At most 100 groups');
+  });
+
   it('keeps organizations and projects apart', async () => {
     const s = await setup();
     const other = await setup();

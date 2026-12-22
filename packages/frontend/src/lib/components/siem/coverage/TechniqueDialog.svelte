@@ -6,6 +6,7 @@
 	import { getRecentDetections, type DetectionEvent } from '$lib/api/siem';
 	import { detectionLink, incidentsLink } from '../shared/security-links';
 	import { getMitreUrl, type CoverageRuleInfo, type TechniqueCoverage } from '@logtide/shared';
+	import SigmaHQRules from './SigmaHQRules.svelte';
 	import { REASON_TEXT, RULE_STATE_LABEL, STATE_STYLE, exceptionText, matchText } from './coverage-model';
 
 	interface Props {
@@ -17,9 +18,12 @@
 		to: string;
 		onClose: () => void;
 		onSelect: (technique: TechniqueCoverage) => void;
+		/** Owners and admins import SigmaHQ rules from here. */
+		canManage?: boolean;
+		onImported?: () => void;
 	}
 
-	let { technique, rules, organizationId, projectId, from, to, onClose, onSelect }: Props = $props();
+	let { technique, rules, organizationId, projectId, from, to, onClose, onSelect, canManage = false, onImported = () => {} }: Props = $props();
 
 	const own = $derived(technique ? rules.filter((r) => technique.ruleIds.includes(r.id)) : []);
 
@@ -116,6 +120,8 @@
 					</ul>
 				{/if}
 			</section>
+
+			<SigmaHQRules {organizationId} technique={technique.id} {canManage} {onImported} />
 
 			<section aria-live="polite">
 				<h3 class="text-sm font-semibold">Detections in the period ({technique.detections.toLocaleString('en-US')})</h3>

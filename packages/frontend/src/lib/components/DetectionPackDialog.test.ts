@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/svelte';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import type { DetectionPackWithStatus } from '@logtide/shared';
 
 vi.mock('$lib/api/detection-packs', () => ({
@@ -16,6 +16,7 @@ vi.mock('$lib/components/notification-channels/WillNotify.svelte', async () => (
 }));
 
 import DetectionPackDialog from './DetectionPackDialog.svelte';
+import { detectionPacksAPI } from '$lib/api/detection-packs';
 
 function pack(over: Partial<DetectionPackWithStatus> = {}): DetectionPackWithStatus {
   return {
@@ -64,6 +65,27 @@ describe('DetectionPackDialog', () => {
     render(DetectionPackDialog, { ...base, canManage: false, pack: pack({ enabled: true }) });
     expect(screen.queryByRole('button', { name: /Disable pack/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Save changes/ })).toBeNull();
+  });
+
+  it('enables in production unless Start in test is ticked', async () => {
+    render(DetectionPackDialog, { ...base, pack: pack() });
+    await fireEvent.click(screen.getByRole('button', { name: /Enable pack/ }));
+    await waitFor(() => expect(detectionPacksAPI.enablePack).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(detectionPacksAPI.enablePack).mock.calls[0][1].startInTest).toBeUndefined();
+    cleanup();
+    render(DetectionPackDialog, { ...base, pack: pack() });
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Start in test' }));
+    await fireEvent.click(screen.getByRole('button', { name: /Enable pack/ }));
+    await waitFor(() => expect(detectionPacksAPI.enablePack).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(detectionPacksAPI.enablePack).mock.calls[1][1]).toMatchObject({ startInTest: true });
+  });
+
+  it('offers Start in test to who can enable, on a pack that is off', () => {
+    render(DetectionPackDialog, { ...base, canManage: false, pack: pack() });
+    expect(screen.queryByRole('checkbox', { name: 'Start in test' })).toBeNull();
+    cleanup();
+    render(DetectionPackDialog, { ...base, pack: pack({ enabled: true }) });
+    expect(screen.queryByRole('checkbox', { name: 'Start in test' })).toBeNull();
   });
 
   it('an admin sees Enable pack', () => {

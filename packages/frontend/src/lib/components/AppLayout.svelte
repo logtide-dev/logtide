@@ -351,7 +351,7 @@
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onclick={handleLogout}
-              class="text-destructive cursor-pointer"
+              class="text-destructive-text cursor-pointer"
             >
               <LogOut class="w-4 h-4 mr-2" />
               Log out

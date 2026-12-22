@@ -162,7 +162,7 @@
           <span class="ml-3 text-muted-foreground">Loading correlated events</span>
         </div>
       {:else if error}
-        <div class="py-12 text-center text-destructive">
+        <div class="py-12 text-center text-destructive-text">
           {error}
         </div>
       {:else if correlatedLogs.length === 0}

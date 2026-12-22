@@ -79,3 +79,20 @@ export interface CoverageResponse {
   from: string;
   to: string;
 }
+
+/** A SigmaHQ rule that names a technique. */
+export interface SigmaHQTechniqueRule {
+  /** Path in the SigmaHQ repository, what POST /sigma/sync takes. */
+  path: string;
+  title: string;
+  level: string | null;
+  /** The organization already has it. */
+  imported: boolean;
+}
+
+export interface SigmaHQTechniqueRules {
+  release: string;
+  /** False on a server with no SigmaHQ package: the rules are known but cannot be imported. */
+  importable: boolean;
+  rules: SigmaHQTechniqueRule[];
+}

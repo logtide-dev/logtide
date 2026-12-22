@@ -88,7 +88,7 @@ export async function processWebhookDelivery(job: IJob<WebhookDeliveryJobData>):
   );
 
   if (result.success) {
-    await webhookDeliveryService.markDelivered(delivery.id);
+    await webhookDeliveryService.markDelivered(delivery.id, attemptNumber);
     return;
   }
 

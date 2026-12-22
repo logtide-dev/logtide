@@ -1,4 +1,5 @@
 <script lang="ts">
+  import WazuhSetup from './WazuhSetup.svelte';
   import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
@@ -286,6 +287,7 @@
         </Alert.Root>
 
         <div class="space-y-2">
+          {#if adapterType === 'wazuh'}<WazuhSetup />{/if}
           <Label>Webhook URL</Label>
           <div class="flex gap-2 items-start">
             <div class="flex-1 min-w-0">

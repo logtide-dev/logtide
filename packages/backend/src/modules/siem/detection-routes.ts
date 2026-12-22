@@ -1,7 +1,7 @@
 /** Detections page, exceptions of the organization and grouping settings. */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { createExceptionSchema, PACK_CATEGORIES, SEVERITIES, updateExceptionSchema } from '@logtide/shared';
+import { createExceptionSchema, DETECTION_SOURCE_FILTERS, PACK_CATEGORIES, SEVERITIES, updateExceptionSchema } from '@logtide/shared';
 import { db } from '../../database/connection.js';
 import { auditLogService } from '../audit-log/service.js';
 import { listParam } from '../incidents/query-params.js';
@@ -9,7 +9,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { sigmaExceptionsService } from '../sigma/exceptions-service.js';
 import { groupedDetections, listDetections, rowOf, type DetectionFilters } from './detections-query.js';
 import { estimateException } from './exception-tools.js';
-import { auditTargetOf } from './detection-source-lookup.js';
+import { auditTargetOf, findSources } from './detection-source-lookup.js';
 import { parseRange } from './grouping/address.js';
 import { suggestProxies } from './grouping/proxies.js';
 import { DAY_MS } from './grouping/thresholds.js';
@@ -26,6 +26,7 @@ export const detectionFilterSchema = z.object({
   organizationId: z.string().guid(),
   projectId: listParam(z.string().guid()),
   ruleId: listParam(z.string().guid()),
+  source: listParam(z.enum(DETECTION_SOURCE_FILTERS)),
   severity: listParam(z.enum(SEVERITIES)),
   category: listParam(z.enum(PACK_CATEGORIES)),
   service: z.string().min(1).max(255).optional(),
@@ -82,6 +83,7 @@ function filtersOf(query: z.infer<typeof detectionFilterSchema>): DetectionFilte
     organizationId: query.organizationId,
     projectIds: query.projectId?.length ? query.projectId : undefined,
     ruleIds: query.ruleId,
+    sources: query.source,
     severity: query.severity,
     category: query.category,
     service: query.service,
@@ -137,6 +139,16 @@ export async function detectionRoutes(fastify: FastifyInstance): Promise<void> {
     const query = groupsSchema.parse(request.query);
     if (!(await allow(request, reply, query.organizationId))) return reply;
     return reply.send(await groupedDetections(filtersOf(query), { limit: query.limit, offset: query.offset }));
+  });
+
+  // The name behind the source id of a filter: a Sigma rule, a detector or a rule of an external tool.
+  fastify.get('/api/v1/siem/detection-sources/:id', READ, async (request, reply) => {
+    const { id } = idSchema.parse(request.params);
+    const { organizationId } = orgSchema.parse(request.query);
+    if (!(await allow(request, reply, organizationId))) return reply;
+    const source = (await findSources(organizationId, [id])).get(id);
+    if (!source) return reply.status(404).send({ error: 'Source not found' });
+    return reply.send({ kind: source.kind, title: source.title });
   });
 
   fastify.get('/api/v1/siem/settings', READ, async (request, reply) => {

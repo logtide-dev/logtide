@@ -13,7 +13,7 @@ import { groupDetections } from '../../../../modules/siem/grouping/group.js';
 import { recordDetections } from '../../../../modules/siem/grouping/record.js';
 import { MAX_HISTORY } from '../../../../modules/siem/risk/history.js';
 import { saveRiskSettings } from '../../../../modules/siem/risk/settings.js';
-import { MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
+import { limits, MAX_PER_JOB, sweepRisk } from '../../../../modules/siem/risk/open.js';
 import { notificationChannelsService } from '../../../../modules/notification-channels/service.js';
 import { listEntities, forgetEntities, resetEntity } from '../../../../modules/siem/risk/entities.js';
 import { cleanRiskData } from '../../../../modules/siem/risk/retention.js';
@@ -260,7 +260,11 @@ describe('risk score beside rule grouping', () => {
         if (kind === 'a campaign') {
           for (let i = 0; i < 6; i++) await batch(s, [{ rule: await s.rule('medium', `One ${i}`), ...host }]);
           // Over the threshold: told once, on the campaign.
-          if (on) expect((await pending()).map((i) => i.pending_notice!.kind)).toEqual(['updated']);
+          if (on) {
+            const [notice] = (await pending()).map((i) => i.pending_notice!);
+            expect(notice.kind).toBe('updated');
+            expect(notice.rules).toContain('the risk score of host web-1 reached its threshold');
+          }
           await quiet();
         }
         const malware = await s.rule('medium', 'New malware');
@@ -291,6 +295,55 @@ describe('risk score beside rule grouping', () => {
     expect(await invariants(s.orgId, 10)).toEqual([]);
   });
 
+  it('false positives add up on a key, and taking one back keeps the other', async () => {
+    const s = await setup();
+    await enable(s);
+    const [one, two] = [await s.rule('medium', 'One'), await s.rule('medium', 'Two')];
+    const marked: string[] = [];
+    for (const rule of [one, two]) {
+      await batch(s, [{ rule: await s.rule('critical', `Malware ${marked.length}`), ...host }]);
+      const open = (await incidentsOf(s.orgId)).find((i) => i.status === 'open')!;
+      await batch(s, [{ rule, ...host }]);
+      await close(s, open.id, 'false_positive');
+      marked.push(open.id);
+    }
+    const silenced = async (rule: string) =>
+      (
+        await db
+          .selectFrom('incident_grouping_keys')
+          .select(['muted_rule_ids', 'muted_until'])
+          .where('organization_id', '=', s.orgId)
+          .where('grouping_key', '=', `rule:${one.id}:host:web-1`)
+          .where('released_at', 'is', null)
+          .executeTakeFirstOrThrow()
+      ).muted_rule_ids?.includes(rule) ?? false;
+    expect(await silenced(one.id)).toBe(true);
+    // The second takes the key of the first rule too: what was silenced stays.
+    await batch(s, [{ rule: await s.rule('critical', 'Third'), ...host }]);
+    const third = (await incidentsOf(s.orgId)).find((i) => i.status === 'open')!;
+    await batch(s, [{ rule: one, ...host }]);
+    await close(s, third.id, 'false_positive');
+    expect(await silenced(one.id)).toBe(true);
+    await incidentsService.update(third.id, s.orgId, { status: 'open' }, s.user.id);
+    expect(await silenced(one.id)).toBe(true);
+  });
+
+  it('names a long host in full in the notice, so that redaction finds it', async () => {
+    const s = await setup();
+    await enable(s);
+    const name = `host-${'x'.repeat(200)}`;
+    const on = { metadata: { host: name } };
+    // An incident of the host itself, well under the threshold.
+    const five = await s.rule('medium');
+    await batch(s, times(5, () => ({ rule: five, ...on })));
+    await db.updateTable('incidents').set({ pending_notice: null }).where('organization_id', '=', s.orgId).execute();
+    const rules = [];
+    for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+    for (const rule of rules) await batch(s, [{ rule, ...on }]);
+    const told = (await incidentsOf(s.orgId)).flatMap((i) => i.pending_notice?.rules ?? []);
+    expect(told).toContain(`the risk score of host ${name} reached its threshold`);
+  });
+
   it('file changes alone open nothing, however many, and add to real signs', async () => {
     const s = await setup();
     await enable(s);
@@ -309,6 +362,116 @@ describe('risk score beside rule grouping', () => {
     await batch(s, [{ rule: await s.rule('high'), ...host }, { rule: await s.rule('high'), ...host }]);
     expect((await score(s, 'host', 'web-1')).score).toBe(130);
   });
+
+  it('slow sums wait for the share of their organization, and none is dropped', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    // Every entity with more than 10 detections is summed by the database.
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0, sumsPerMinuteMs: 0 });
+    try {
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      // 20 rules on each of 5 hosts: 120 points each.
+      const ids = await record(s, times(100, (i) => ({ rule: rules[Math.floor(i / 5)], metadata: { host: `h${i % 5}` } })));
+      await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
+      const job = await evaluateRisk(s.orgId, ids);
+      expect(job.deferred).toBe(5);
+      expect(await riskIncidents(s.orgId)).toEqual([]);
+      // No share left: the recovery job keeps them.
+      await sweepRisk(new Date(Date.now() + 1_000));
+      expect(await riskIncidents(s.orgId)).toEqual([]);
+      // Enough to pay off what the job spent, however soon the next pass comes.
+      limits.sumsPerMinuteMs = 1e12;
+      await sweepRisk(new Date(Date.now() + 2_000));
+      expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(
+        times(5, (i) => `High risk host: h${i}`)
+      );
+    } finally {
+      Object.assign(limits, before);
+    }
+  }, 120_000);
+
+  it('a false positive marked between the sum and the locks is not missed', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    try {
+      // An incident of the host itself, then the database sums it.
+      await batch(s, [{ rule: await s.rule('critical', 'Own'), ...host }]);
+      const [own] = await incidentsOf(s.orgId);
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      const ids = await record(s, rules.map((rule) => ({ rule, ...host })));
+      await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+      await db.deleteFrom('incident_grouping_keys').where('organization_id', '=', s.orgId).where('grouping_key', 'like', 'risk:%').execute();
+      limits.history = 10;
+      let marked = false;
+      limits.afterSum = async () => {
+        if (marked) return;
+        marked = true;
+        await close(s, own.id, 'false_positive');
+      };
+      await evaluateRisk(s.orgId, ids, { sweep: true });
+      expect(marked).toBe(true);
+      // Counted again after the mark: the critical is gone, what is left is not yet 100 with it.
+      expect((await incidentsOf(s.orgId)).filter((i) => i.status === 'open')).toEqual([]);
+    } finally {
+      Object.assign(limits, before);
+    }
+  });
+
+  it('the recovery job reads on past an entity it still owes a sum', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    Object.assign(limits, { history: 10, sharePerMinuteMs: 0, sumsPerMinuteMs: 0 });
+    try {
+      const apart = () => db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('organization_id', '=', s.orgId).execute();
+      const rules = async (n: number, level: 'low' | 'high') => {
+        const found = [];
+        for (let i = 0; i < n; i++) found.push(await s.rule(level));
+        return found;
+      };
+      const noisy = await record(s, (await rules(20, 'low')).map((rule) => ({ rule, metadata: { host: 'noisy' } })));
+      await apart();
+      await evaluateRisk(s.orgId, noisy);
+      // Another host no job looked at, further ahead than one page.
+      await record(s, (await rules(3, 'high')).map((rule) => ({ rule, metadata: { host: 'web-2' } })));
+      await apart();
+      await sweepRisk(new Date(Date.now() + 1_000), { pageSize: 5 });
+      expect((await riskIncidents(s.orgId)).map((i) => i.title)).toEqual(['High risk host: web-2']);
+    } finally {
+      Object.assign(limits, before);
+    }
+  });
+
+  it('noise that goes on does not keep the recovery job from the sums', async () => {
+    const s = await setup();
+    await enable(s);
+    const before = { ...limits };
+    // Every computation counts as slow, and jobs have no share left at all.
+    Object.assign(limits, { history: 10, slowMs: -1, sharePerMinuteMs: 0 });
+    try {
+      const rules = [];
+      for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+      const hosts = 6;
+      const noise = async () => {
+        const ids = await record(s, times(20 * hosts, (i) => ({ rule: rules[Math.floor(i / hosts)], metadata: { host: `h${i % hosts}` } })));
+        await db.updateTable('detection_events').set({ grouping_state: 'apart' }).where('id', 'in', ids).execute();
+        return evaluateRisk(s.orgId, ids);
+      };
+      // The first jobs find out which hosts are too many to read; from then on they read none.
+      for (let i = 0; i < hosts + 1; i++) await noise();
+      const later = await noise();
+      expect(later.deferred).toBe(hosts);
+      await sweepRisk(new Date(Date.now() + 1_000));
+      await noise();
+      expect((await riskIncidents(s.orgId)).map((i) => i.title).sort()).toEqual(times(hosts, (i) => `High risk host: h${i}`));
+    } finally {
+      Object.assign(limits, before);
+    }
+  }, 120_000);
 
   it('forgets a reset, and the name in it, after 21 days', async () => {
     const s = await setup();

@@ -64,7 +64,7 @@
     <Spinner size="md" />
   </div>
 {:else if error}
-  <div class="text-sm text-destructive text-center py-2">
+  <div class="text-sm text-destructive-text text-center py-2">
     {error}
   </div>
 {:else if hasExternalProviders}

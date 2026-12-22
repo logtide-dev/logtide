@@ -166,7 +166,7 @@
         <Loader2 class="h-6 w-6 animate-spin" />
       </div>
     {:else if error}
-      <div class="text-sm text-destructive p-4">{error}</div>
+      <div class="text-sm text-destructive-text p-4">{error}</div>
     {:else if searchQuery.length >= 2}
       {#if searching}
         <div class="flex items-center justify-center p-8">

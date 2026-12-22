@@ -8,6 +8,7 @@ import { OrganizationsService } from '../organizations/service.js';
 import { projectsService } from '../projects/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { getCoverage, type CoverageQuery } from './attack/coverage-service.js';
+import { sigmahqRulesFor } from './attack/sigmahq-rules.js';
 import { platformsInScope, setAttackScope } from './attack/scope.js';
 import { navigatorLayer } from './attack/coverage.js';
 import { resolveWindow, windowFields, windowIsValid, WINDOW_ERROR } from './time-window.js';
@@ -26,6 +27,11 @@ const scopeBody = z.object({
   organizationId: z.string().guid(),
   excludedPlatforms: z.array(z.enum(ATTACK_PLATFORMS as [string, ...string[]])).max(50),
   includePreAttack: z.boolean(),
+});
+
+const sigmahqQuery = z.object({
+  organizationId: z.string().guid(),
+  technique: z.string().regex(/^T\d{4}(\.\d{3})?$/i),
 });
 
 /** The query of a member of the organization, or null once a reply was sent. */
@@ -83,6 +89,19 @@ export async function coverageRoutes(fastify: FastifyInstance) {
       from: coverage.from,
       to: coverage.to,
     });
+  });
+
+  // What SigmaHQ has for a technique. Importing goes through POST /api/v1/sigma/sync.
+  fastify.get('/api/v1/siem/coverage/sigmahq', limited, async (request, reply) => {
+    const parsed = sigmahqQuery.safeParse(request.query);
+    if (!parsed.success) return reply.code(400).send({ error: 'Validation error', details: parsed.error.issues });
+    const { organizationId, technique } = parsed.data;
+    const userId = (request as any).user.id as string;
+    if ((await organizationsService.getMemberRole(organizationId, userId)) === null) {
+      return reply.code(403).send({ error: 'You are not a member of this organization' });
+    }
+    const found = await sigmahqRulesFor(organizationId, technique);
+    return found ?? reply.code(503).send({ error: 'The SigmaHQ catalog could not be loaded, try again later' });
   });
 
   fastify.put('/api/v1/siem/coverage/scope', limited, async (request, reply) => {

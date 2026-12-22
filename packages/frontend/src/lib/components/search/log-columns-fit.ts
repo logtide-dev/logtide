@@ -35,7 +35,7 @@ interface Step {
 
 /** From the roomiest to the tightest. */
 const STEPS: Step[] = [
-  { time: 13.5, project: 8, service: 9, host: 9, level: 6, message: 20, source: 0, shortTime: false },
+  { time: 11, project: 8, service: 9, host: 9, level: 6, message: 20, source: 0, shortTime: false },
   { time: 11, project: 6.5, service: 6.5, host: 6.5, level: 6, message: 20, source: 0, shortTime: false },
   { time: 11, project: 6.5, service: 6.5, host: 6.5, level: 6, message: 20, source: 9, shortTime: false },
   { time: 9, project: 6.5, service: 6.5, host: 6.5, level: 5.5, message: 18, source: 7, shortTime: true },
@@ -70,5 +70,20 @@ export function fitColumns(visible: BuiltinColumn[], customCount: number, availa
     if (fitted.minRem <= availableRem) break;
     fitted = apply(step, visible, customCount);
   }
-  return fitted;
+  return widen(fitted, availableRem);
+}
+
+/** Room beyond what every column needs goes to project, service and host before the message. */
+const WIDEST_META_REM = 15;
+
+function widen(fitted: FittedColumns, availableRem: number): FittedColumns {
+  const shown = fitted.columns.filter((c) => c === 'source' || META.includes(c as BuiltinColumn)) as Array<
+    'project' | 'service' | 'host' | 'source'
+  >;
+  const spare = availableRem - fitted.minRem;
+  if (spare <= 0 || shown.length === 0) return fitted;
+  const widths = { ...fitted.widths };
+  for (const c of shown) widths[c] = Math.min(widths[c] + spare / shown.length, WIDEST_META_REM);
+  const added = shown.reduce((sum, c) => sum + widths[c] - fitted.widths[c], 0);
+  return { ...fitted, widths, minRem: fitted.minRem + added };
 }

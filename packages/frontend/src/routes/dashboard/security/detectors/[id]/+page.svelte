@@ -15,6 +15,7 @@
     type VolumeConfig,
   } from '$lib/api/detectors';
   import { projectsAPI } from '$lib/api/projects';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -220,7 +221,7 @@
       {/snippet}
     </EmptyState>
   {:else if !detector || !$currentOrganization}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <PageSkeleton label="Loading..." rows={4} rowClass="h-48" />
   {:else}
     <PageHeader
       title={detector.name}

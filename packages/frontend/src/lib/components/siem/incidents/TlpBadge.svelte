@@ -5,7 +5,7 @@
 	let { tlp }: { tlp: Tlp } = $props();
 
 	const TONE: Record<Tlp, string> = {
-		RED: 'border-destructive bg-destructive/10 text-destructive',
+		RED: 'border-destructive bg-destructive/10 text-destructive-text',
 		'AMBER+STRICT': 'border-warning bg-warning/10',
 		AMBER: 'border-warning bg-warning/10',
 		GREEN: 'border-success bg-success/10',

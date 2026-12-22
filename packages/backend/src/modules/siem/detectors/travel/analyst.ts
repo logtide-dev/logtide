@@ -203,16 +203,14 @@ export async function previewTravel(
   lookup: PlaceLookup = geoLookup,
 ): Promise<PreviewResult> {
   const config = travelConfigSchema.parse(input.config);
-  let projects = input.projectId ? [input.projectId] : [];
-  if (!input.projectId) {
-    const rows = await db
-      .selectFrom('projects')
-      .select('id')
-      .where('organization_id', '=', organizationId)
-      .where('deleted_at', 'is', null)
-      .execute();
-    projects = rows.map((r) => r.id);
-  }
+  const rows = await db
+    .selectFrom('projects')
+    .select('id')
+    .where('organization_id', '=', organizationId)
+    .where('deleted_at', 'is', null)
+    .$if(!!input.projectId, (qb) => qb.where('id', '=', input.projectId!))
+    .execute();
+  const projects = rows.map((r) => r.id);
 
   const result: PreviewResult = {
     logs: 0,

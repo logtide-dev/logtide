@@ -203,12 +203,21 @@ export async function setNoticeCooldown(
 ): Promise<boolean> {
   const rule = await ownRule(ruleId, organizationId);
   if (classifySource(rule) === 'custom') {
-    await db
-      .updateTable('sigma_rules')
-      .set({ notice_cooldown_seconds: seconds })
-      .where('id', '=', ruleId)
-      .where('organization_id', '=', organizationId)
-      .execute();
+    await db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('sigma_rules')
+        .set({ notice_cooldown_seconds: seconds })
+        .where('id', '=', ruleId)
+        .where('organization_id', '=', organizationId)
+        .execute();
+      // One kept from a removed repository can still have an override, for its projects: this value replaces the one there.
+      await trx
+        .updateTable('sigma_rule_overrides')
+        .set({ notice_cooldown_seconds: null })
+        .where('sigma_rule_id', '=', ruleId)
+        .where('organization_id', '=', organizationId)
+        .execute();
+    });
     return false;
   }
   // updated_at stays: the page starts its tuning form again when it changes.

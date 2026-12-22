@@ -89,6 +89,16 @@
 		}
 	}
 
+	/** New rules change the matrix, and the technique open in the dialog. */
+	async function reloadSelected() {
+		const id = selected?.id;
+		await load();
+		if (id && selected?.id === id && coverage) {
+			const all = coverage.techniques.flatMap((t) => [t, ...t.subtechniques]);
+			selected = all.find((t) => t.id === id) ?? selected;
+		}
+	}
+
 	async function exportLayer() {
 		const org = $currentOrganization;
 		if (!org) return;
@@ -266,6 +276,8 @@
 			to={coverage.to}
 			onClose={() => (selected = null)}
 			onSelect={(t) => (selected = t)}
+			{canManage}
+			onImported={reloadSelected}
 		/>
 	{/if}
 </div>

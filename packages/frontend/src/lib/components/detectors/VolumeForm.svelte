@@ -12,6 +12,7 @@
     type VolumeConfig,
     type WatchedService,
   } from '$lib/api/detectors';
+  import { alertsAPI, type AlertRule } from '$lib/api/alerts';
   import { getBrowserTimezone } from '$lib/utils/datetime';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -69,6 +70,26 @@
       .catch((e) => (error = e instanceof Error ? e.message : 'Could not list the services'))
       .finally(() => (loading = false));
   });
+
+  // Alerts that already watch how fast a service writes: they and the detector
+  // may both tell of the same change.
+  let rateAlerts = $state<AlertRule[]>([]);
+  let alertsFailed = $state(false);
+  $effect(() => {
+    const org = organizationId;
+    rateAlerts = [];
+    alertsFailed = false;
+    alertsAPI
+      .getAlertRules(org, { enabledOnly: true })
+      .then((res) => (rateAlerts = res.alertRules.filter((a) => a.enabled && a.alertType === 'rate_of_change')))
+      .catch(() => (alertsFailed = true));
+  });
+  const alertsOn = (s: WatchedService) =>
+    rateAlerts.filter(
+      (a) => (!a.projectId || a.projectId === s.projectId) && (!a.service || a.service === 'unknown' || a.service === s.service),
+    );
+  const heartbeatHref = (s: WatchedService) =>
+    `/dashboard/uptime?${new URLSearchParams({ create: '1', type: 'log_heartbeat', service: s.service, project: s.projectId })}`;
 
   const settingsKey = $derived(`${sensitivity} ${timezone.trim()}`);
   const current = $derived(results[settingsKey] ?? {});
@@ -188,6 +209,12 @@
     <p role="alert" class="text-sm text-destructive-text">{error}</p>
   {/if}
 
+  {#if alertsFailed}
+    <p class="text-sm text-muted-foreground">
+      Could not check which services already have a "rate of change" alert.
+    </p>
+  {/if}
+
   {#if loading}
     <p role="status" class="text-sm text-muted-foreground">Listing the services...</p>
   {:else if rows.length === 0}
@@ -237,6 +264,21 @@
               <span>Not enough history: {n(result.historyDays)} of 14 days. If chosen it waits until there is enough.</span>
             {/if}
           </span>
+          {#if alertsOn(s).length > 0}
+            <p class="basis-full pl-7 text-muted-foreground">
+              This service already has a "rate of change" alert ({alertsOn(s).map((a) => a.name).join(', ')}), so a change
+              may be told twice. <a class="text-primary-text underline underline-offset-2" href="/dashboard/alerts" target="_blank" rel="noopener">Open alerts</a>
+            </p>
+          {/if}
+          {#if result?.enough && result.silence !== 'told'}
+            <p class="basis-full pl-7 text-muted-foreground">
+              It writes only at some hours, or very little. For a job that has to run, a log heartbeat monitor tells you
+              when it does not.
+              <a class="text-primary-text underline underline-offset-2" href={heartbeatHref(s)} target="_blank" rel="noopener">
+                Create a log heartbeat monitor for {s.service}
+              </a>
+            </p>
+          {/if}
           {#if !result}
             <Button type="button" variant="ghost" size="sm" disabled={trying} aria-label="Try {s.service} of {s.projectName}" onclick={() => tryServices([s])}>
               Try

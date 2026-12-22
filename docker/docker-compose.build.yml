@@ -43,7 +43,8 @@ x-backend-env: &backend-env
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}
   DOCKER_CONTAINER: "true"
-  # OTLP over gRPC, port 4317 inside the network (see .env.example)
+  # OTLP over gRPC (see .env.example)
+  OTLP_GRPC_PORT: ${OTLP_GRPC_PORT:-4317}
   OTLP_MAX_BODY_BYTES: ${OTLP_MAX_BODY_BYTES:-}
   OTLP_GRPC_ENABLED: ${OTLP_GRPC_ENABLED:-true}
   OTLP_GRPC_TLS_CERT: ${OTLP_GRPC_TLS_CERT:-}
@@ -186,8 +187,8 @@ services:
       - "${BACKEND_PORT:-8080}:8080"
       # OTLP over gRPC. Uncomment to send to it from outside the docker network.
       # Not published by default: a collector on this host may hold port 4317,
-      # then use another host port, for example "14317:4317".
-      # - "4317:4317"
+      # then set OTLP_GRPC_PORT to a free one.
+      # - "${OTLP_GRPC_PORT:-4317}:${OTLP_GRPC_PORT:-4317}"
     environment:
       <<: [*tz-conf, *backend-env]
       SERVICE_NAME: logtide-backend
@@ -355,6 +356,8 @@ services:
       - "${SYSLOG_PORT:-514}:514/udp"
       - "${SYSLOG_PORT:-514}:514/tcp"
     volumes:
+      # fluent-bit.conf, parsers.conf and map_syslog_level.lua belong together:
+      # at an upgrade take all three from the same version.
       - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
       - ./parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./extract_container_id.lua:/fluent-bit/etc/extract_container_id.lua:ro

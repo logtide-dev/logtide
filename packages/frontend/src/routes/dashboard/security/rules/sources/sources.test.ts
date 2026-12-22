@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const h = vi.hoisted(() => ({
   repositories: vi.fn(),
   sigmahq: vi.fn(),
   addRepository: vi.fn(),
+  updateRepository: vi.fn(),
   removeRepository: vi.fn(),
   runs: vi.fn(),
   changes: vi.fn(),
@@ -59,10 +60,49 @@ beforeEach(() => {
   });
   h.change.mockResolvedValue({ change: { beforeYaml: 'level: low\n', afterYaml: 'level: high\n' } });
   h.addRepository.mockResolvedValue({ repository: repo });
+  h.updateRepository.mockResolvedValue({ repository: repo });
   h.decide.mockResolvedValue({ success: true });
 });
 
 describe('rule sources page', () => {
+  const old = 'a'.repeat(40);
+  const now = 'b'.repeat(40);
+
+  it('pins a repository to a commit from its edit dialog', async () => {
+    h.repositories.mockResolvedValue({ repositories: [{ ...repo, currentCommit: now }], encryptionAvailable: true });
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit Our rules' }));
+    const field = (await screen.findByLabelText('Stay on commit (optional)')) as HTMLInputElement;
+    await fireEvent.input(field, { target: { value: 'abc' } });
+    expect(screen.getByText('Enter the full id of the commit, 40 characters.')).toBeTruthy();
+    const save = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Save' });
+    expect(save()).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: /Use the current commit, bbbbbbbb/ }));
+    await fireEvent.click(save());
+    await waitFor(() => expect(h.updateRepository).toHaveBeenCalled());
+    expect(h.updateRepository.mock.calls[0][2]).toMatchObject({ pinnedCommit: now });
+  });
+
+  it('shows where a pinned repository stays and goes back to the branch', async () => {
+    h.repositories.mockResolvedValue({
+      repositories: [{ ...repo, currentCommit: old, pinnedCommit: old }], encryptionAvailable: true,
+    });
+    at('/dashboard/security/rules/sources');
+    render(Sources);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Our rules: follow the branch' }));
+    await waitFor(() => expect(h.updateRepository).toHaveBeenCalledWith('repo-1', 'org-1', { pinnedCommit: null }));
+  });
+
+  it('shows the commit of each sync and the one before it', async () => {
+    const run = (await h.runs()).runs[0];
+    h.runs.mockResolvedValue({ runs: [{ ...run, commitHash: now, previousCommit: old }] });
+    at('/dashboard/security/rules/sources/changes?source=repo-1');
+    render(Changes);
+    expect(await screen.findByTitle(now)).toHaveTextContent('bbbbbbbb');
+    expect(screen.getByTitle(old)).toHaveTextContent('aaaaaaaa');
+  });
+
   it('shows what waits and how to make a key, and offers no token without one', async () => {
     at('/dashboard/security/rules/sources');
     render(Sources);

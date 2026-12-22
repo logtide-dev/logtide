@@ -51,7 +51,7 @@
 		type="button"
 		data-cell
 		data-state={t.state}
-		class="flex min-h-11 w-full items-start gap-1.5 rounded-md border px-2 py-1.5 text-left text-xs hover:ring-1 hover:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {style.tile}"
+		class="flex min-h-11 w-full min-w-0 items-start gap-1.5 rounded-md border px-2 py-1.5 text-left text-xs hover:ring-1 hover:ring-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring {style.tile}"
 		aria-label={cellLabel(t)}
 		title={cellLabel(t)}
 		onclick={() => onSelect(t)}
@@ -68,7 +68,8 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="flex flex-col gap-3 md:flex-row md:items-start md:overflow-x-auto md:pb-2" onkeydown={onKeydown}>
+<!-- relative: hidden labels inside must scroll with the matrix, not widen the page. -->
+<div class="relative flex flex-col gap-3 md:flex-row md:items-start md:overflow-x-auto md:pb-2" onkeydown={onKeydown}>
 	{#each columns as column (column.key)}
 		<section data-column class="md:w-44 md:shrink-0" aria-labelledby="tactic-{column.key}">
 			<h2 id="tactic-{column.key}" class="mb-1 text-sm font-semibold">

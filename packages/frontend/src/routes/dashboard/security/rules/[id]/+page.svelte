@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { browser } from '$app/environment';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
@@ -20,10 +21,14 @@
   import MitreTacticBadge from '$lib/components/siem/shared/MitreTacticBadge.svelte';
   import MitreTechniqueBadge from '$lib/components/siem/shared/MitreTechniqueBadge.svelte';
   import RuleYamlPanel from '$lib/components/siem/rules/RuleYamlPanel.svelte';
-  import RulePreviewPanel from '$lib/components/siem/rules/RulePreviewPanel.svelte';
+  import RuleTryPanel from '$lib/components/siem/rules/RuleTryPanel.svelte';
+  import RuleTestSection from '$lib/components/siem/rules/RuleTestSection.svelte';
+  import RuleVersionsPanel from '$lib/components/siem/rules/RuleVersionsPanel.svelte';
+  import PromoteRulesDialog from '$lib/components/siem/rules/PromoteRulesDialog.svelte';
   import RuleTuningPanel from '$lib/components/siem/rules/RuleTuningPanel.svelte';
   import ReadinessDetails from '$lib/components/siem/rules/ReadinessDetails.svelte';
-  import { ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
+  import UnsupportedNotice from '$lib/components/siem/rules/UnsupportedNotice.svelte';
+  import { cannotMatchNow, cannotRun, ignoresCount, IGNORES_COUNT_TEXT } from '$lib/components/siem/rules/readiness';
   import { formatDateTime } from '$lib/utils/datetime';
   import RuleExceptionsPanel from '$lib/components/siem/rules/RuleExceptionsPanel.svelte';
   import RuleNoticeField from '$lib/components/siem/rules/RuleNoticeField.svelte';
@@ -51,12 +56,18 @@
   let matches = $state<DetectionEvent[]>([]);
   let matchesTotal = $state(0);
   let matchesLoading = $state(false);
+  let matchesError = $state('');
+  /** What somebody chose to see; until then, the kind the rule is making. */
+  let matchKind = $state<boolean | null>(null);
 
   let yamlEditing = $state(false);
   let draftYaml = $state<string | null>(null);
   let toggling = $state(false);
   let showDelete = $state(false);
   let showChannels = $state(false);
+  let showPromote = $state(false);
+  let tryPanel = $state<ReturnType<typeof RuleTryPanel> | null>(null);
+  let exceptionsVersion = $state(0);
   let channelIds = $state<string[]>([]);
 
   let maxWidthClass = $state('max-w-7xl');
@@ -86,6 +97,7 @@
       rule = null;
       matches = [];
       matchesTotal = 0;
+      matchKind = null;
       yamlEditing = false;
     }
     try {
@@ -113,15 +125,23 @@
     const current = ++matchSequence;
     matchOffset = offset;
     if (!quiet) matchesLoading = true;
+    const test = showTest;
     try {
-      const res = await sigmaAPI.getMatches(id, orgId, { limit: MATCH_PAGE_SIZE, offset, days: 7 });
+      const res = await sigmaAPI.getMatches(id, orgId, {
+        limit: MATCH_PAGE_SIZE,
+        offset,
+        days: 7,
+        ...(test ? { test } : {}),
+      });
       if (current !== matchSequence) return;
       matches = res.matches;
       matchesTotal = res.total;
-    } catch {
+      matchesError = '';
+    } catch (e) {
       if (current !== matchSequence || quiet) return;
       matches = [];
       matchesTotal = 0;
+      matchesError = e instanceof Error ? e.message : 'Failed to load matches';
     } finally {
       if (current === matchSequence) matchesLoading = false;
     }
@@ -152,7 +172,17 @@
     const org = $currentOrganization;
     if (!browser || !org || !id) return;
     loadRule(id, org.id);
-    loadMatches(id, org.id);
+  });
+
+  const showTest = $derived(matchKind ?? rule?.state === 'test');
+
+  // The matches wait for the rule: which kind to ask depends on its state.
+  $effect(() => {
+    const rid = loadedRuleId;
+    const org = loadedRuleOrgId;
+    showTest;
+    if (!browser || !rid || !org) return;
+    untrack(() => loadMatches(rid, org));
   });
 
   // Reloads the rule in place and its recent matches.
@@ -170,6 +200,30 @@
     disabled: () => !rule || yamlEditing,
   });
 
+  /** The state the rule had when the dialog opened. */
+  let stateBefore = $state<SigmaRuleState>('test');
+
+  // Out of test only after its figures were on screen, and into production
+  // without a warning only when the rule can find something.
+  function chooseState(state: SigmaRuleState) {
+    if (!rule || state !== 'production' || (rule.state !== 'test' && !cannotMatchNow(rule))) return moveTo(state);
+    stateBefore = rule.state;
+    // The field already shows the choice; say so, or cancelling could not put it back.
+    rule = { ...rule, state };
+    showPromote = true;
+  }
+
+  function putBack() {
+    if (rule) rule = { ...rule, state: stateBefore };
+  }
+
+  async function promote() {
+    putBack();
+    await moveTo('production');
+    // The state tells whether it went through; a refusal was already shown.
+    if (rule?.state !== 'production') throw new Error('The rule was not moved');
+  }
+
   async function moveTo(state: SigmaRuleState) {
     const org = $currentOrganization;
     if (!org || !rule) return;
@@ -178,6 +232,8 @@
     toggling = true;
     try {
       await sigmaAPI.updateRule(rule.id, { organizationId: org.id, state });
+      // The state pauses or resumes the linked alert.
+      if (rule.linkedAlert) loadRule(rule.id, org.id, true, true);
     } catch (e) {
       if (rule) rule = { ...rule, state: previous, enabled };
       toastStore.error(e instanceof Error ? e.message : 'Failed to update rule');
@@ -202,6 +258,11 @@
   function openYamlEditor() {
     yamlEditing = true;
     document.getElementById('rule-yaml')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  }
+
+  function restored(next: SigmaRuleDetail) {
+    rule = next;
+    yamlEditing = false;
   }
 
   function cooldownSaved(cooldownSeconds: number | null) {
@@ -260,7 +321,7 @@
         {#if rule!.status}
           <span class="text-sm text-muted-foreground">{rule!.status}</span>
         {/if}
-        <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={moveTo} />
+        <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={chooseState} />
       {/snippet}
       {#snippet actions()}
         <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />
@@ -295,6 +356,36 @@
           <h2 id="rule-count" class="font-semibold">Ignores the count</h2>
           <p>{IGNORES_COUNT_TEXT.what}</p>
           <p><span class="font-medium">What you can do:</span> {IGNORES_COUNT_TEXT.fix}</p>
+        </section>
+      {/if}
+
+      {#if cannotRun(rule)}
+        <UnsupportedNotice
+          problems={rule.supportProblems}
+          list={false}
+          consequence="It cannot be moved to Test or Production. The reasons are under Can it match your logs."
+        />
+      {/if}
+
+      {#if rule.sourceRemovedAt}
+        <p role="status" class="rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
+          The source of this rule no longer has it, since {formatDateTime(rule.sourceRemovedAt)}. It is kept here,
+          with its history, and was turned off.
+        </p>
+      {/if}
+
+      {#if rule.state === 'test' || (showPromote && stateBefore === 'test')}
+        <section aria-labelledby="rule-test" class="space-y-3">
+          <h2 id="rule-test" class="text-lg font-semibold">What it did in test</h2>
+          <div class="max-w-3xl">
+            <RuleTestSection
+              organizationId={loadedRuleOrgId!}
+              ruleId={loadedRuleId!}
+              {canManage}
+              version={rule}
+              onPromote={() => chooseState('production')}
+            />
+          </div>
         </section>
       {/if}
 
@@ -407,6 +498,8 @@
           yaml={rule.yaml}
           reconstructed={rule.yamlReconstructed}
           editable={rule.editable && canManage}
+          state={rule.state}
+          countIgnored={ignoresCount(rule)}
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
           bind:editing={yamlEditing}
@@ -417,34 +510,100 @@
 
       <section aria-labelledby="rule-matches" class="space-y-3">
         <h2 id="rule-matches" class="text-lg font-semibold">Recent matches</h2>
-        <RuleMatchesTable
-          {matches}
-          total={matchesTotal}
-          loading={matchesLoading}
-          pageSize={MATCH_PAGE_SIZE}
-          onPage={(offset) => $currentOrganization && loadMatches(rule!.id, $currentOrganization.id, offset)}
-        />
+        <label class="flex items-center gap-2 text-sm max-md:min-h-11">
+          <input
+            type="checkbox"
+            checked={showTest}
+            onchange={(e) => (matchKind = e.currentTarget.checked)}
+          />
+          Show the matches made in test
+        </label>
+        {#if showTest}
+          <p class="text-sm text-muted-foreground">
+            Made while the rule was in test: they opened no incident, notified nobody and count nowhere.
+          </p>
+        {/if}
+        {#if matchesError}
+          <p role="alert" class="text-sm text-destructive-text">
+            {matchesError}
+            <button
+              type="button"
+              class="underline underline-offset-2"
+              onclick={() => loadMatches(loadedRuleId!, loadedRuleOrgId!)}
+            >
+              Retry
+            </button>
+          </p>
+        {:else}
+          <!-- Another kind starts from the first page. -->
+          {#key showTest}
+            <RuleMatchesTable
+              {matches}
+              total={matchesTotal}
+              loading={matchesLoading}
+              pageSize={MATCH_PAGE_SIZE}
+              onPage={(offset) => $currentOrganization && loadMatches(rule!.id, $currentOrganization.id, offset)}
+              onSample={canManage ? (m, shouldMatch) => tryPanel?.saveSample(m.logId, m.projectId!, shouldMatch) : undefined}
+            />
+          {/key}
+        {/if}
       </section>
+
       <section aria-labelledby="rule-preview" class="space-y-3">
-        <h2 id="rule-preview" class="text-lg font-semibold">Preview on history</h2>
-        <p class="text-sm text-muted-foreground">
-          Run this rule against recent logs to see what it would have matched.
-          {#if draftYaml}Unsaved YAML edits are used for the preview.{/if}
-        </p>
-        <RulePreviewPanel
+        <h2 id="rule-preview" class="text-lg font-semibold">Try the rule</h2>
+        <RuleTryPanel
+          bind:this={tryPanel}
           organizationId={loadedRuleOrgId!}
           ruleId={loadedRuleId!}
-          getDraftYaml={() => draftYaml}
+          ruleTitle={rule.title}
+          {canManage}
+          {draftYaml}
+          version={String(rule.updatedAt)}
+          onExceptionAdded={() => exceptionsVersion++}
         />
       </section>
 
       <section aria-labelledby="rule-exceptions" class="space-y-3">
         <h2 id="rule-exceptions" class="text-lg font-semibold">Exceptions</h2>
-        <RuleExceptionsPanel organizationId={loadedRuleOrgId!} ruleId={loadedRuleId!} ruleTitle={rule.title} {canManage} />
+        <RuleExceptionsPanel
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          ruleTitle={rule.title}
+          {canManage}
+          version={exceptionsVersion}
+        />
+      </section>
+
+      <section aria-labelledby="rule-versions" class="space-y-3">
+        <h2 id="rule-versions" class="text-lg font-semibold">Versions</h2>
+        <RuleVersionsPanel
+          organizationId={loadedRuleOrgId!}
+          ruleId={loadedRuleId!}
+          {canManage}
+          editable={rule.editable}
+          source={rule.source}
+          version={String(rule.updatedAt)}
+          onRestored={restored}
+        />
       </section>
 
       <section aria-labelledby="rule-destinations" class="space-y-3">
         <h2 id="rule-destinations" class="text-lg font-semibold">Destinations</h2>
+        {#if rule.linkedAlert}
+          <p class="text-sm">
+            This rule also has an alert rule of its own, <a
+              class="underline underline-offset-2"
+              href="/dashboard/alerts">{rule.linkedAlert.name}</a
+            >.
+            {#if rule.linkedAlert.pausedByState}
+              It is paused because this rule is not in Production, and resumes when the rule comes back.
+            {:else if rule.linkedAlert.enabled}
+              It is on.
+            {:else}
+              It is turned off.
+            {/if}
+          </p>
+        {/if}
         {#if rule.webhookUrl}
           <WebhookAddressNotice
             {rule}
@@ -473,6 +632,19 @@
     bind:open={showChannels}
     rule={rule as unknown as SigmaRule}
     onSuccess={() => rule && loadChannels(rule.id)}
+  />
+{/if}
+
+{#if rule && canManage}
+  <PromoteRulesDialog
+    bind:open={showPromote}
+    organizationId={rule.organizationId}
+    ids={stateBefore === 'test' ? [rule.id] : []}
+    others={stateBefore === 'test' ? 0 : 1}
+    cannotMatch={cannotMatchNow(rule) ? 1 : 0}
+    cannotMatchReason={cannotMatchNow(rule)}
+    onConfirm={promote}
+    onCancel={putBack}
   />
 {/if}
 

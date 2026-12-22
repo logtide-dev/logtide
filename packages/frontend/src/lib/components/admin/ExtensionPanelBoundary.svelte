@@ -14,7 +14,7 @@
 <svelte:boundary>
   {@render children()}
   {#snippet failed(error)}
-    <p class="text-sm text-destructive" role="alert">
+    <p class="text-sm text-destructive-text" role="alert">
       Could not load {label}: {error instanceof Error ? error.message : String(error)}
     </p>
   {/snippet}

@@ -25,6 +25,7 @@ import { afterWrite, asIngestError, recordNotStored, writeToStorage } from './st
 import { storable, storableBatch } from './storable.js';
 import { runPipeline, maskPipelineFields } from '../log-pipeline/ingest-stage.js';
 import type { ExtractedFields } from '../log-pipeline/types.js';
+import { exportCost, ingestMemory } from '../otlp/memory-budget.js';
 
 export interface IngestRejection {
   /** Index of the record in the submitted batch, null for one that a hook made. */
@@ -41,6 +42,10 @@ export interface IngestResult {
   received: number;
   rejected: IngestRejection[];
 }
+
+/** Smaller batches are not worth counting. */
+const LARGE_BATCH = 1000;
+const BACKGROUND_WAIT_MS = 10_000;
 
 /** A log on its way to the storage. */
 interface IngestEntry {
@@ -309,23 +314,30 @@ export class IngestionService {
       session_id: row.sessionId,
     }));
 
+    // The work that keeps the logs themselves after the sender has its answer.
+    const after: Promise<unknown>[] = [];
+
     // Store extracted identifiers (async, non-blocking)
     const identifiersByLog = new Map<number, IdentifierMatch[]>();
     entries.forEach(({ identifiers }, i) => {
       if (identifiers.length > 0) identifiersByLog.set(i, identifiers);
     });
     if (identifiersByLog.size > 0) {
-      this.storeIdentifiers(insertedLogs, identifiersByLog, projectId).catch((err) => {
-        console.error('[Ingestion] Failed to store identifiers:', err);
-      });
+      after.push(
+        this.storeIdentifiers(insertedLogs, identifiersByLog, projectId).catch((err) => {
+          console.error('[Ingestion] Failed to store identifiers:', err);
+        })
+      );
     }
 
     const completeLogs = entries.map((e) => e.complete);
 
     // Trigger Sigma detection (async, non-blocking) with log IDs
-    this.triggerSigmaDetection(completeLogs, insertedLogs, projectId).catch((err) => {
-      console.error('[Ingestion] Failed to trigger Sigma detection:', err);
-    });
+    after.push(
+      this.triggerSigmaDetection(completeLogs, insertedLogs, projectId).catch((err) => {
+        console.error('[Ingestion] Failed to trigger Sigma detection:', err);
+      })
+    );
 
     // Sign-ins for the impossible travel detectors, on their own queue.
     queueSignIns(projectId, () => completeLogs.map((log, i) => ({ ...log, id: insertedLogs[i]?.id ?? '' }))).catch((err) => {
@@ -333,9 +345,11 @@ export class IngestionService {
     });
 
     // Trigger Exception parsing for error/critical logs (async, non-blocking)
-    this.triggerExceptionParsing(completeLogs, insertedLogs, projectId).catch((err) => {
-      console.error('[Ingestion] Failed to trigger Exception parsing:', err);
-    });
+    after.push(
+      this.triggerExceptionParsing(completeLogs, insertedLogs, projectId).catch((err) => {
+        console.error('[Ingestion] Failed to trigger Exception parsing:', err);
+      })
+    );
 
     // Mark the project as having logs (debounced in-memory, fire-and-forget)
     projectsService.markHasData(projectId, 'logs').catch(() => {});
@@ -350,6 +364,23 @@ export class IngestionService {
     const logIds = insertedLogs.map((log) => log.id);
     notificationPublisher.publishLogIngestion(projectId, logIds).catch((err) => {
       console.error('[Ingestion] Failed to publish notification:', err);
+    });
+
+    this.holdUntil(after, entries);
+  }
+
+  /** Counts the batch against the memory of the exports until the work on it ends. */
+  private holdUntil(after: Promise<unknown>[], entries: IngestEntry[]): void {
+    if (entries.length < LARGE_BATCH) return;
+    const bytes = entries.reduce((sum, { received }) => sum + received.message.length, 0);
+    // The logs as they are, without the copies it took to store them.
+    const free = ingestMemory.hold(exportCost(bytes, { records: entries.length, messages: 0 }) / 3);
+    // A queue that never answers must not keep the room for ever.
+    const giveUp = setTimeout(free, BACKGROUND_WAIT_MS);
+    giveUp.unref();
+    void Promise.allSettled(after).then(() => {
+      clearTimeout(giveUp);
+      free();
     });
   }
 

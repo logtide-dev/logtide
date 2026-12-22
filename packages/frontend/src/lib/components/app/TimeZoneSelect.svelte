@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Popover, PopoverContent, PopoverTrigger } from '$lib/components/ui/popover';
   import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '$lib/components/ui/command';
-  import { browserTimeZone, matchesZone, timeZoneOptions, zoneOffset } from '$lib/utils/time-zones';
+  import { browserTimeZone, currentZoneName, matchesZone, timeZoneOptions, zoneOffset } from '$lib/utils/time-zones';
   import Check from '@lucide/svelte/icons/check';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
 
@@ -25,8 +25,11 @@
   // Built only while the list is open: some 400 zones, each with its offset.
   const options = $derived.by(() => {
     if (!open) return [];
-    const zones = timeZoneOptions(value === browserValue ? null : value).filter((z) => z !== browser);
-    const list = [browser, ...zones].map((zone) => ({ value: zone, label: zone, zone, offset: zoneOffset(zone) }));
+    const own = value === browserValue ? null : value;
+    // One entry per zone, also when the list and the saved value use different names for it.
+    const byName = new Map<string, string>();
+    for (const zone of [browser, ...timeZoneOptions(own), ...(own ? [own] : [])]) byName.set(currentZoneName(zone), zone);
+    const list = [...byName].map(([name, zone]) => ({ value: zone, label: name, zone, offset: zoneOffset(zone) }));
     if (browserValue !== undefined) {
       list.unshift({ value: browserValue, label: 'Browser default', zone: browser, offset: zoneOffset(browser) });
     }
@@ -52,7 +55,7 @@
     {disabled}
     class="flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
   >
-    <span class="truncate">{value === browserValue ? 'Browser default' : value}</span>
+    <span class="truncate">{value === browserValue ? 'Browser default' : currentZoneName(value)}</span>
     <ChevronDown class="size-4 shrink-0 opacity-50" aria-hidden="true" />
   </PopoverTrigger>
   <PopoverContent class="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">

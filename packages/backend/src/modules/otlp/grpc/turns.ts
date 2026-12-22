@@ -16,7 +16,9 @@ export class Turns {
   take(cost: number, waitMs: number): Promise<(() => void) | null> {
     return new Promise((resolve) => {
       const entry = {
-        cost,
+        // Whole numbers: fractions added and taken away do not come back to
+        // zero, and what is over the budget runs only at zero.
+        cost: Math.ceil(cost),
         start: (free: () => void) => {
           clearTimeout(timer);
           resolve(free);
@@ -30,6 +32,23 @@ export class Turns {
       this.waiting.push(entry);
       this.next();
     });
+  }
+
+  fits(cost: number): boolean {
+    return this.used === 0 || this.used + cost <= this.budget;
+  }
+
+  /** Counts a cost without waiting for room; returns what gives it back. */
+  hold(amount: number): () => void {
+    const cost = Math.ceil(amount);
+    this.used += cost;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.used -= cost;
+      this.next();
+    };
   }
 
   private next(): void {

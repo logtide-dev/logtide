@@ -192,6 +192,12 @@
       .join("\n");
   }
 
+  /** Under the service in a "Source" cell: the project, or the host when projects are not shown. */
+  function sourceSecond(log: LogEntry): string {
+    if (fit.merged.includes("project")) return projectNames.get(log.projectId) ?? "Unknown";
+    return logHostname(log) ?? "";
+  }
+
   function handleRowKeydown(event: KeyboardEvent, log: LogEntry) {
     if (event.key !== "Enter" || event.target !== event.currentTarget) return;
     event.preventDefault();
@@ -369,17 +375,33 @@
                   </button>
                   {@render fullName(name)}
                 </td>
-              {:else if col === "service" || col === "source"}
+              {:else if col === "service"}
                 <td class="relative px-3 py-0 align-middle whitespace-nowrap">
                   <button
                     type="button"
                     class="peer max-w-full truncate text-left align-middle hover:underline underline-offset-2"
-                    aria-label={col === "source" ? `Filter by service ${log.service}. ${sourceText(log)}` : `Filter by service ${log.service}`}
+                    aria-label="Filter by service {log.service}"
                     onclick={(e) => filterClick(e, () => onFilter("service", log.service))}
                   >
                     {log.service}
                   </button>
-                  {@render fullName(col === "source" ? sourceText(log) : log.service)}
+                  {@render fullName(log.service)}
+                </td>
+              {:else if col === "source"}
+                {@const second = sourceSecond(log)}
+                <td class="relative px-3 py-0 align-middle whitespace-nowrap">
+                  <button
+                    type="button"
+                    class="peer block w-full text-left leading-[13px] hover:underline underline-offset-2"
+                    aria-label="Filter by service {log.service}. {sourceText(log)}"
+                    onclick={(e) => filterClick(e, () => onFilter("service", log.service))}
+                  >
+                    <span class="block truncate text-xs leading-[13px]">{log.service}</span>
+                    <span class="block truncate text-[11px] leading-[13px] text-muted-foreground" data-testid="source-second"
+                      >{second}</span
+                    >
+                  </button>
+                  {@render fullName(sourceText(log))}
                 </td>
               {:else if col === "host"}
                 <td class="relative px-3 py-0 align-middle whitespace-nowrap font-mono text-xs">

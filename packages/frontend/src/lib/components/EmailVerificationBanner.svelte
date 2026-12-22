@@ -51,7 +51,7 @@
       Confirm your address to create projects and API keys. We sent you a link.
     </span>
     {#if message}
-      <span class={failed ? 'text-destructive' : 'text-muted-foreground'}>{message}</span>
+      <span class={failed ? 'text-destructive-text' : 'text-muted-foreground'}>{message}</span>
     {/if}
     <Button variant="outline" size="sm" class="ml-auto" disabled={sending} onclick={resend}>
       {sending ? 'Sending...' : 'Resend email'}

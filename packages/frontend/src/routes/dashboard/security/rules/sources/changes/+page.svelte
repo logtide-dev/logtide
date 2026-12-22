@@ -24,7 +24,7 @@
   import { SelectField } from '$lib/components/ui/select';
   import Spinner from '$lib/components/Spinner.svelte';
   import YamlDiff from '$lib/components/siem/sources/YamlDiff.svelte';
-  import { CHANGE_KINDS, countSummary, whyWaiting } from '$lib/components/siem/sources/source-text';
+  import { CHANGE_KINDS, countSummary, shortCommit, whyWaiting } from '$lib/components/siem/sources/source-text';
 
   const PAGE_SIZE = 50;
   const POLL_MS = 4000;
@@ -220,7 +220,7 @@
           onValueChange={(v) => setParams({ run: v, page: '' })}
           options={runs.map((r) => ({
             value: r.id,
-            label: `${formatDateTime(r.startedAt)}, ${r.success ? STATE_LABELS[r.state] : 'failed'}`,
+            label: `${formatDateTime(r.startedAt)}, ${r.commitHash ? `${shortCommit(r.commitHash)}, ` : ''}${r.success ? STATE_LABELS[r.state] : 'failed'}`,
           }))}
         />
         <SelectField
@@ -235,6 +235,13 @@
         />
       </div>
 
+      {#if run.commitHash}
+        <p class="text-sm text-muted-foreground">
+          {sourceId === 'sigmahq' ? 'Release' : 'Commit'}
+          <span class="break-all font-mono text-xs" title={run.commitHash}>{shortCommit(run.commitHash)}</span>{#if run.previousCommit && run.previousCommit !== run.commitHash}, before it
+            <span class="break-all font-mono text-xs" title={run.previousCommit}>{shortCommit(run.previousCommit)}</span>{/if}.
+        </p>
+      {/if}
       <p class="text-sm font-medium">{countSummary(run)}.</p>
 
       {#if run.applying}

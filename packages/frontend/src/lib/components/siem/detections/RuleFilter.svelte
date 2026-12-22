@@ -5,6 +5,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { sigmaAPI } from '$lib/api/sigma';
+	import { detectionsAPI, DetectionApiError } from '$lib/api/detections';
 
 	interface Props {
 		organizationId: string;
@@ -23,6 +24,8 @@
 	let failed = $state(false);
 	/** Names of the rules seen so far, by id. */
 	let names = $state<Record<string, string>>({});
+	/** Ids that turned out to be of a detector. */
+	let detectors = $state<Record<string, boolean>>({});
 	let seq = 0;
 
 	// The address carries the id only: the filter shows the name.
@@ -30,10 +33,16 @@
 		const id = ruleId;
 		const org = organizationId;
 		if (!id || untrack(() => names[id])) return;
-		sigmaAPI
-			.getRuleDetail(id, org)
-			.then(({ rule }) => (names[id] = rule.title))
-			.catch(() => (names[id] = 'Deleted rule'));
+		// The id can be of a Sigma rule, a detector or a rule of a receiver.
+		detectionsAPI
+			.source(org, id)
+			.then(({ kind, title }) => {
+				names[id] = title;
+				detectors[id] = kind === 'detector';
+			})
+			.catch((e) => {
+				names[id] = e instanceof DetectionApiError && e.status === 404 ? 'Deleted rule' : 'Name not available';
+			});
 	});
 
 	$effect(() => {
@@ -69,7 +78,7 @@
 	<Popover.Trigger>
 		{#snippet child({ props })}
 			<Button {...props} variant="outline" size="sm" class="max-w-full gap-2 max-md:h-11 max-md:w-full max-md:justify-start">
-				<span class="text-muted-foreground">Rule:</span>
+				<span class="text-muted-foreground">{ruleId && detectors[ruleId] ? 'Detector:' : 'Rule:'}</span>
 				<span class="max-w-[14rem] truncate">{ruleId ? (names[ruleId] ?? 'Loading') : 'Any'}</span>
 				<ChevronDown class="size-4 shrink-0 opacity-50 max-md:ml-auto" aria-hidden="true" />
 			</Button>

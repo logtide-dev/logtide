@@ -33,6 +33,17 @@ describe('SigmaHQ catalog', () => {
     hasPackage();
   });
 
+  it('lists every rule with its tags, importable only when the server has a package', async () => {
+    expect(await client.listAll()).toMatchObject({ release: 'r2026-07-01', importable: true });
+    expect((await client.listAll()).rules[3]).toEqual({
+      path: 'rules/windows/process_creation/d.yml', title: 'Whoami execution', level: 'high', tags: ['attack.t1033'],
+    });
+    releases.releaseToBrowse.mockRejectedValue(new SourceError('RELEASE_UNAVAILABLE'));
+    const shipped = await client.listAll();
+    expect(shipped.importable).toBe(false);
+    expect(shipped.rules.some((r) => r.tags.includes('attack.t1059.001'))).toBe(true);
+  });
+
   it('gives the release as the version of the rules', async () => {
     expect(await client.getLatestCommit()).toBe('r2026-07-01');
   });

@@ -1,5 +1,6 @@
 <!-- What a log volume detector is doing, service by service. -->
 <script lang="ts">
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
   import { detectorsAPI, type Detector, type VolumeStatus } from '$lib/api/detectors';
   import { checkProblem, isChecking } from './check-health';
   import Pagination from '$lib/components/app/Pagination.svelte';
@@ -61,7 +62,7 @@
   {#if error}
     <p role="alert" class="text-sm text-destructive-text">{error} <Button variant="link" onclick={load}>Retry</Button></p>
   {:else if !status}
-    <p role="status" class="text-sm text-muted-foreground">Loading...</p>
+    <PageSkeleton label="Loading..." rows={4} rowClass="h-28" />
   {:else}
     {#if problem}
       <p role="alert" class="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
@@ -122,8 +123,7 @@
             {:else}
               <Hourglass class="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span>
-                {s.status === 'starting' ? 'Starting' : 'Learning what is usual'}
-                {#if s.readyAt}, ready <Timestamp value={s.readyAt} precision="minute" />{/if}
+                {s.status === 'starting' ? 'Starting' : 'Learning what is usual'}{#if s.readyAt}, ready <Timestamp value={s.readyAt} precision="minute" />{/if}
               </span>
             {/if}
           </span>

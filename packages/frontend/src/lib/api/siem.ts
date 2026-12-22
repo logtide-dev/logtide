@@ -1,6 +1,6 @@
 import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
-import type { AttackScope, CoverageResponse, TimeRangePreset } from '@logtide/shared';
+import type { AttackScope, CoverageResponse, SigmaHQTechniqueRules, TimeRangePreset } from '@logtide/shared';
 
 export type {
   Severity,
@@ -398,6 +398,19 @@ export async function getCoverage(params: CoverageParams): Promise<CoverageRespo
 /** The layer file for MITRE ATT&CK Navigator. */
 export async function getNavigatorLayer(params: CoverageParams): Promise<Blob> {
   return (await coverageRequest('/api/v1/siem/coverage/navigator', params)).blob();
+}
+
+/** What SigmaHQ has for one technique. */
+export async function getSigmaHQForTechnique(organizationId: string, technique: string): Promise<SigmaHQTechniqueRules> {
+  const search = new URLSearchParams({ organizationId, technique });
+  const response = await fetch(`${getApiUrl()}/api/v1/siem/coverage/sigmahq?${search}`, {
+    headers: { Authorization: `Bearer ${getAuthToken()}` },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Could not load the SigmaHQ rules');
+  }
+  return response.json();
 }
 
 export async function setAttackScope(organizationId: string, scope: AttackScope): Promise<void> {

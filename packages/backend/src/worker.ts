@@ -49,6 +49,7 @@ import { retentionService } from './modules/retention/index.js';
 import { auditLogService } from './modules/audit-log/index.js';
 import { addMissingSigmaHQRows } from './modules/sigma/sources/sigmahq-source.js';
 import { letGoOfSources, runDueSources } from './modules/sigma/sources/sync.js';
+import { tryLeftSamples } from './modules/sigma/rule-samples.js';
 import { runSupportRecheck } from './modules/sigma/support-recheck.js';
 import { runDueReadiness } from './modules/sigma/logsource/readiness.js';
 import { digestScheduler } from './modules/digests/scheduler.js';
@@ -789,6 +790,18 @@ const runSigmaSupportRecheck = singleFlight('Sigma support check', () =>
 
 setTimeout(() => void runSigmaSupportRecheck(), 15_000);
 setInterval(() => void runSigmaSupportRecheck(), 60 * 60_000);
+
+// Sample logs of rules that a change or a synchronization had no time to try.
+const runLeftSamples = singleFlight('Sigma sample logs', () =>
+  context.runAsSystem('cron:sigma-samples', async () => {
+    try {
+      await tryLeftSamples();
+    } catch (error) {
+      console.error('[Worker] Sigma sample logs failed, they go on at the next run:', error);
+    }
+  })
+);
+setInterval(() => void runLeftSamples(), 60_000);
 
 // "Can it match": projects never computed, a day old, or whose rules or
 // mappings changed, one at a time.

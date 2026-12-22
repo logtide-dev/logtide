@@ -1712,7 +1712,9 @@
         {:else if queryError && rows.length === 0 && !loading}
           <EmptyState variant="no-results" title="Could not run this query" description="Fix the query above and search again." />
         {:else if resultsState === "loading"}
-          <SkeletonTable rows={8} columns={6} />
+          <div style="min-height: {RESULTS_HEIGHT}">
+            <SkeletonTable rows={8} columns={6} />
+          </div>
         {:else if resultsState === "error"}
           <EmptyState variant="error" title="Could not load logs" description={error ?? undefined}>
             {#snippet actions()}

@@ -131,10 +131,10 @@ export const webhookDeliveryService = {
     }
   },
 
-  async markDelivered(id: string): Promise<void> {
+  async markDelivered(id: string, attemptCount?: number): Promise<void> {
     await db
       .updateTable('webhook_deliveries')
-      .set({ status: 'delivered', updated_at: new Date(), next_attempt_at: null })
+      .set({ status: 'delivered', attempt_count: attemptCount, updated_at: new Date(), next_attempt_at: null })
       .where('id', '=', id)
       .execute();
   },

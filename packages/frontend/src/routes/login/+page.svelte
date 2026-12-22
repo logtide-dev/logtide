@@ -341,7 +341,7 @@
                   class={emailError ? 'border-destructive' : ''}
                 />
                 {#if emailError}
-                  <p class="text-sm text-destructive">{emailError}</p>
+                  <p class="text-sm text-destructive-text">{emailError}</p>
                 {/if}
                 {#if discover !== null && (showPassword || ssoUrl !== null)}
                   <button type="button" class="text-sm text-primary-text hover:underline" onclick={handleUseDifferentEmail}>Use a different email</button>
@@ -373,7 +373,7 @@
                   class={passwordError ? 'border-destructive' : ''}
                 />
                 {#if passwordError}
-                  <p class="text-sm text-destructive">{passwordError}</p>
+                  <p class="text-sm text-destructive-text">{passwordError}</p>
                 {/if}
               </div>
 

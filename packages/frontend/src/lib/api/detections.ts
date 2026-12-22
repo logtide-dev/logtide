@@ -4,6 +4,8 @@ import type {
   DetectionEvent,
   DetectionGroup,
   DetectionGroupRef,
+  DetectionSourceFilter,
+  DetectionSourceKind,
   ExceptionCondition,
   ExceptionEstimate,
   FalsePositiveProposal,
@@ -50,6 +52,7 @@ export interface DetectionQuery {
   organizationId: string;
   projectIds?: string[];
   ruleIds?: string[];
+  sources?: DetectionSourceFilter[];
   severity?: Severity[];
   category?: PackCategory[];
   service?: string;
@@ -70,6 +73,7 @@ function params(q: DetectionQuery): string {
   const p = new URLSearchParams({ organizationId: q.organizationId });
   for (const id of q.projectIds ?? []) p.append('projectId', id);
   for (const id of q.ruleIds ?? []) p.append('ruleId', id);
+  for (const s of q.sources ?? []) p.append('source', s);
   for (const s of q.severity ?? []) p.append('severity', s);
   for (const c of q.category ?? []) p.append('category', c);
   if (q.service) p.set('service', q.service);
@@ -115,6 +119,12 @@ const incident = (id: string) => `/api/v1/incidents/${encodeURIComponent(id)}`;
 export const detectionsAPI = {
   groups(q: DetectionQuery): Promise<{ groups: DetectionGroup[]; total: number }> {
     return request(`/api/v1/siem/detections/groups?${params(q)}`);
+  },
+
+  /** The name of what made detections; a 404 when the organization does not have it. */
+  source(organizationId: string, id: string): Promise<{ kind: DetectionSourceKind; title: string }> {
+    const p = new URLSearchParams({ organizationId });
+    return request(`/api/v1/siem/detection-sources/${encodeURIComponent(id)}?${p.toString()}`);
   },
 
   list(q: DetectionQuery): Promise<{ detections: DetectionEvent[]; total: number }> {

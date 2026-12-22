@@ -313,6 +313,35 @@ describe('linked alert rule', () => {
     await setRuleState([s.id], 'draft', s.actor);
     expect(await alertOn(s.alertId)).toBe(true);
   });
+
+  it('of such a rule is paused when somebody asks for off, though it is off already', async () => {
+    const s = await linked('off');
+    expect((await s.api('PATCH', `/api/v1/sigma/rules/${s.id}`, { organizationId: s.orgId, state: 'off' })).statusCode).toBe(200);
+    expect([await stateOf(s.id), await alertOn(s.alertId)]).toEqual(['off', false]);
+    await setRuleState([s.id], 'production', s.actor);
+    expect(await alertOn(s.alertId)).toBe(true);
+  });
+
+  it('of such a rule stays on when a synchronization asks for off, one it paused is still put right', async () => {
+    const [off, on] = [await linked('off'), await linked('production')];
+    await setRuleState([off.id], 'off', off.actor, { automatic: true });
+    expect(await alertOn(off.alertId)).toBe(true);
+    await setRuleState([on.id], 'off', on.actor, { automatic: true });
+    expect([await stateOf(on.id), await alertOn(on.alertId)]).toEqual(['off', false]);
+  });
+
+  it('an edit the engine cannot run is saved with the rule and its alert off, or not at all', async () => {
+    const s = await linked('production');
+    const edit = () => s.api('PATCH', `/api/v1/sigma/rules/${s.id}`, { organizationId: s.orgId, yaml: UNSUPPORTED });
+    const before = await row(s.id);
+    const broken = vi.spyOn(alertsService, 'switchWithin').mockRejectedValueOnce(new Error('database away'));
+    expect((await edit()).statusCode).toBe(500);
+    broken.mockRestore();
+    expect(await row(s.id)).toMatchObject({ state: 'production', conversion_status: before.conversion_status, raw_yaml: before.raw_yaml });
+    expect(await alertOn(s.alertId)).toBe(true);
+    expect((await edit()).statusCode).toBe(200);
+    expect([await stateOf(s.id), await alertOn(s.alertId)]).toEqual(['off', false]);
+  });
 });
 
 describe('API', () => {

@@ -65,6 +65,8 @@ export interface EnablePackInput {
   /** @deprecated Use channelIds instead */
   emailRecipients?: string[];
   channelIds?: string[];
+  /** The rules start in test: they record detections apart and notify nobody. */
+  startInTest?: boolean;
 }
 
 export interface UpdateThresholdsInput {

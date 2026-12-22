@@ -596,6 +596,7 @@ export class MonitorService {
         .selectFrom('status_incidents')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '!=', 'resolved')
         .orderBy('created_at', 'desc')
         .execute(),
@@ -604,6 +605,7 @@ export class MonitorService {
         .selectFrom('status_incidents')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'resolved')
         .where('resolved_at', '>=', since90d)
         .orderBy('resolved_at', 'desc')
@@ -614,6 +616,7 @@ export class MonitorService {
         .selectFrom('scheduled_maintenances')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'in_progress')
         .orderBy('scheduled_start', 'asc')
         .execute(),
@@ -622,6 +625,7 @@ export class MonitorService {
         .selectFrom('scheduled_maintenances')
         .selectAll()
         .where('project_id', '=', project.id)
+        .where('organization_id', '=', projectOrgId)
         .where('status', '=', 'scheduled')
         .where('scheduled_end', '>', now)
         .where('scheduled_start', '<=', new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000))
@@ -843,6 +847,12 @@ export class MonitorService {
     // Find enabled monitors where next check is due
     const due = await this.db
       .selectFrom('monitors')
+      // Only projects of the organization count.
+      .innerJoin('projects', (join) =>
+        join
+          .onRef('projects.id', '=', 'monitors.project_id')
+          .onRef('projects.organization_id', '=', 'monitors.organization_id')
+      )
       .leftJoin('monitor_status', 'monitor_status.monitor_id', 'monitors.id')
       .selectAll('monitors')
       .select([

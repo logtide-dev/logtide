@@ -379,3 +379,84 @@ describe('detections of every source', () => {
     expect(await rowsOf(s)).toEqual([]);
   });
 });
+
+describe('the Source filter and the name behind a source id', () => {
+  let app: FastifyInstance;
+  beforeAll(async () => {
+    app = await build({ logger: false });
+    await app.ready();
+  });
+  afterAll(() => app.close());
+  beforeEach(quietConsole);
+  afterEach(() => vi.restoreAllMocks());
+
+  async function get(userId: string, url: string) {
+    const { token } = await createTestSession(userId);
+    const res = await app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${token}` } });
+    return { status: res.statusCode, body: res.json() };
+  }
+
+  async function wazuhRule(s: Setup) {
+    const receiver = await db
+      .insertInto('receivers')
+      .values({ project_id: s.projectId, name: 'Wazuh server', adapter_type: 'wazuh', token_hash: crypto.randomUUID() })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    const rule = await db
+      .insertInto('external_rules')
+      .values({
+        organization_id: s.orgId,
+        project_id: s.projectId,
+        receiver_id: receiver.id,
+        external_id: '5712',
+        title: 'sshd brute force',
+        severity: 'high',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return { id: rule.id, receiverId: receiver.id };
+  }
+
+  it('separates Sigma rules, detectors, Wazuh and other receivers', async () => {
+    const s = await setup();
+    const all = await sources(s);
+    const wazuh = await wazuhRule(s);
+    await record(s, [
+      ...KINDS.map((k) => all[k]),
+      { source: { kind: 'external', externalRuleId: wazuh.id }, title: 'sshd brute force' },
+    ]);
+
+    const of = async (source: string) => {
+      const res = await get(s.user.id, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=${source}`);
+      expect(res.status).toBe(200);
+      return res.body.groups.map((g: { ruleId: string }) => g.ruleId).sort();
+    };
+    expect(await of('sigma')).toEqual([sourceId(all.sigma.source)]);
+    expect(await of('detector')).toEqual([sourceId(all.detector.source)]);
+    expect(await of('wazuh')).toEqual([wazuh.id]);
+    expect(await of('external')).toEqual([sourceId(all.external.source)]);
+    expect(await of('sigma,detector')).toEqual([sourceId(all.sigma.source), sourceId(all.detector.source)].sort());
+    const bad = await get(s.user.id, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=nope`);
+    expect(bad.status).toBe(400);
+
+    // Only Wazuh makes detections: without its receiver a rule is still one of Wazuh.
+    await db.deleteFrom('receivers').where('id', '=', wazuh.receiverId).execute();
+    expect(await of('wazuh')).toEqual([wazuh.id]);
+  });
+
+  it('names a source of the organization only, for its members only', async () => {
+    const s = await setup();
+    const all = await sources(s);
+    for (const kind of KINDS) {
+      const id = sourceId(all[kind].source);
+      const res = await get(s.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`);
+      expect(res).toEqual({ status: 200, body: { kind, title: all[kind].title } });
+    }
+    const id = sourceId(all.detector.source);
+    const other = await setup();
+    expect((await get(other.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`)).status).toBe(403);
+    expect((await get(other.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${other.orgId}`)).status).toBe(404);
+    const anonymous = await app.inject({ method: 'GET', url: `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}` });
+    expect(anonymous.statusCode).toBe(401);
+  });
+});

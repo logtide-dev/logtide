@@ -212,7 +212,7 @@
           >
             <div class="flex items-start gap-3 w-full">
               <div class="mt-0.5">
-                <Icon class="w-4 h-4 {notification.type === 'alert' ? 'text-destructive' : 'text-primary'}" />
+                <Icon class="w-4 h-4 {notification.type === 'alert' ? 'text-destructive-text' : 'text-primary'}" />
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-start justify-between gap-2">
@@ -235,7 +235,7 @@
                       title="Delete notification"
                       aria-label="Delete notification"
                     >
-                      <X class="w-3 h-3 text-destructive" />
+                      <X class="w-3 h-3 text-destructive-text" />
                     </button>
                   </div>
                 </div>
@@ -276,7 +276,7 @@
     {/if}
     {#if notifications.length > 0}
       <DropdownMenuItem
-        class="cursor-pointer text-destructive"
+        class="cursor-pointer text-destructive-text"
         disabled={loading}
         onclick={() => (confirmOpen = true)}
       >

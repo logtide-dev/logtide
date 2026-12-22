@@ -1,42 +1,20 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { MAX_RULE_SAMPLES, PREVIEW_RANGES } from '@logtide/shared';
+import { db } from '../../database/connection.js';
 import { projectsService } from '../projects/service.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
-import { sigmaExceptionsService } from './exceptions-service.js';
 import { sigmahqClient } from './github-client.js';
-import { SigmaParser } from './parser.js';
-import {
-  loadPreviewContexts,
-  loadPreviewResolvers,
-  loadPreviewTarget,
-  PREVIEW_MAX_RUNNING,
-  PREVIEW_WAIT_MS,
-  previewRule,
-  resolvePreviewProjectIds,
-  type PreviewTarget,
-} from './preview-service.js';
-import {
-  addSample,
-  deleteSample,
-  evaluateSamples,
-  listSamples,
-  maskSampleLog,
-  parseSampleLog,
-  RuleSampleError,
-  trySamples,
-  updateSample,
-} from './rule-samples.js';
+import { Refused } from './refused.js';
+import { addSample, deleteSample, listSamples, RuleSampleError, trySamples, updateSample } from './rule-samples.js';
+import { parseRuleText } from './rule-tasks.js';
 import { testSummaries } from './rule-test-summary.js';
+import { tryRule } from './rule-trials.js';
 import { getVersion, listVersions } from './rule-versions.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { SigmaService } from './service.js';
-import { checkRuleSupport } from './support-check.js';
 import { SigmaRuleUnsupportedError } from './support-state.js';
-import { NoTurn, Turns } from './turns.js';
-import type { ParsedSigmaRule } from './types.js';
-import { assertYamlWithinLimit, YamlTooLargeError } from './yaml.js';
 
 const organizationsService = new OrganizationsService();
 const sigmaService = new SigmaService();
@@ -84,65 +62,18 @@ const samplePatch = z.object({
 const runBody = z.object({ organizationId, yaml: z.string().min(1).optional() });
 const summaryBody = z.object({ organizationId, ids: z.array(z.string().guid()).min(1).max(200) });
 
-/** An answer other than 200 that ends the request. */
-class Refused extends Error {
-  constructor(readonly status: number, readonly body: Record<string, unknown>) {
-    super(String(body.error));
-  }
-}
-
-/** One preview at a time per organization, and few in the process: the others wait for their turn. */
-const previews = new Turns(PREVIEW_MAX_RUNNING, PREVIEW_WAIT_MS);
-
-async function onePreview<T>(organization: string, run: () => Promise<T>): Promise<T> {
-  try {
-    return await previews.run(organization, run);
-  } catch (error) {
-    if (!(error instanceof NoTurn)) throw error;
-    throw new Refused(429, {
-      error: error.reason === 'own'
-        ? 'A preview is already running for this organization'
-        : 'Other previews are running, try again in a moment',
-    });
-  }
-}
-
-function parseYaml(yaml: string): ParsedSigmaRule {
-  try {
-    assertYamlWithinLimit(yaml);
-  } catch (error) {
-    if (error instanceof YamlTooLargeError) throw new Refused(400, { error: error.message });
-    throw error;
-  }
-  const parsed = SigmaParser.parse(yaml);
-  if (!parsed.rule) throw new Refused(400, { error: 'Invalid rule', errors: parsed.errors });
-  return parsed.rule;
-}
-
-function assertSupported(rule: ParsedSigmaRule): void {
-  const support = checkRuleSupport(rule);
-  if (support.supported) return;
-  throw new Refused(400, {
-    error: 'This rule is not supported',
-    errors: support.problems.map((p) => p.message),
-    problems: support.problems,
-  });
-}
-
-async function unsavedRule(body: { yaml?: string; sigmahqPath?: string }): Promise<ParsedSigmaRule> {
+/** The text of a rule that is not saved. */
+async function unsavedText(body: { yaml?: string; sigmahqPath?: string }): Promise<string> {
   if ((body.yaml === undefined) === (body.sigmahqPath === undefined)) {
     throw new Refused(400, { error: 'Send either yaml or sigmahqPath' });
   }
-  let text = body.yaml;
-  if (text === undefined) {
-    try {
-      text = await sigmahqClient.fetchRule(body.sigmahqPath!);
-    } catch (error) {
-      console.error('[Sigma] Could not read a SigmaHQ rule to try it:', error);
-      throw new Refused(502, { error: 'The rule could not be read from SigmaHQ' });
-    }
+  if (body.yaml !== undefined) return body.yaml;
+  try {
+    return await sigmahqClient.fetchRule(body.sigmahqPath!);
+  } catch (error) {
+    console.error('[Sigma] Could not read a SigmaHQ rule to try it:', error);
+    throw new Refused(502, { error: 'The rule could not be read from SigmaHQ' });
   }
-  return parseYaml(text);
 }
 
 async function ownProject(id: string | undefined, organization: string): Promise<string | null> {
@@ -151,32 +82,6 @@ async function ownProject(id: string | undefined, organization: string): Promise
     throw new Refused(404, { error: 'Project not found' });
   }
   return id;
-}
-
-async function runPreview(
-  organization: string,
-  target: PreviewTarget,
-  range: (typeof PREVIEW_RANGES)[number]
-) {
-  return onePreview(organization, async () => {
-    const { rule } = target;
-    const [projectIds, exceptions] = await Promise.all([
-      resolvePreviewProjectIds(organization, target.projectId, target.projectScope),
-      target.saved === false
-        ? new Map()
-        : sigmaExceptionsService.loadActiveForRules(organization, [rule.id], new Date()),
-    ]);
-    const active = exceptions.get(rule.id) ?? [];
-    return previewRule({
-      organizationId: organization,
-      rule,
-      projectIds,
-      resolvers: await loadPreviewResolvers(organization, projectIds),
-      ...(active.length > 0 && { contexts: await loadPreviewContexts(organization, projectIds) }),
-      range,
-      exceptions: active,
-    });
-  });
 }
 
 type Role = 'member' | 'admin';
@@ -212,10 +117,14 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
       }
     };
 
-  async function ownRule(id: string, organization: string): Promise<PreviewTarget> {
-    const target = await loadPreviewTarget(id, organization);
-    if (!target) throw new Refused(404, { error: 'Sigma rule not found' });
-    return target;
+  async function ownRule(id: string, organization: string): Promise<void> {
+    const found = await db
+      .selectFrom('sigma_rules')
+      .select('id')
+      .where('id', '=', id)
+      .where('organization_id', '=', organization)
+      .executeTakeFirst();
+    if (!found) throw new Refused(404, { error: 'Sigma rule not found' });
   }
 
   const slow = { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } };
@@ -229,20 +138,16 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
     const { id } = ruleParams.parse(request.params);
     const body = previewBody.parse(request.body);
     await authorize(request, body.organizationId, 'member');
-    const target = await ownRule(id, body.organizationId);
-    // Keep the stored id so exceptions of this rule still apply.
-    const rule = body.yaml === undefined ? target.rule : { ...parseYaml(body.yaml), id };
-    assertSupported(rule);
-    return runPreview(body.organizationId, { ...target, rule }, body.range);
+    return tryRule(body.organizationId, 'preview', { ...body, ruleId: id });
   }));
 
   fastify.post('/api/v1/sigma/preview', slow, handled(async (request) => {
     const body = unsavedPreviewBody.parse(request.body);
     await authorize(request, body.organizationId, 'member');
     const project = await ownProject(body.projectId, body.organizationId);
-    const rule = await unsavedRule(body);
-    assertSupported(rule);
-    return runPreview(body.organizationId, { rule, projectId: project, saved: false }, body.range);
+    return tryRule(body.organizationId, 'preview', {
+      organizationId: body.organizationId, yaml: await unsavedText(body), projectId: project, range: body.range,
+    });
   }));
 
   // -------------------------------------------------------------------------
@@ -255,17 +160,15 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
     const body = unsavedTryBody.parse(request.body);
     await authorize(request, body.organizationId, 'member');
     const project = await ownProject(body.projectId, body.organizationId);
-    const rule = await unsavedRule(body);
-    assertSupported(rule);
     const samples = [];
     for (const sample of body.samples) {
-      const own = (await ownProject(sample.projectId, body.organizationId)) ?? project;
-      samples.push({
-        projectId: own,
-        log: await maskSampleLog(parseSampleLog(sample.log), body.organizationId, own),
-      });
+      samples.push({ log: sample.log, projectId: (await ownProject(sample.projectId, body.organizationId)) ?? project });
     }
-    return { results: await evaluateSamples(body.organizationId, rule, samples) };
+    return {
+      results: await tryRule(body.organizationId, 'trySamples', {
+        organizationId: body.organizationId, yaml: await unsavedText(body), samples,
+      }),
+    };
   }));
 
   fastify.get('/api/v1/sigma/rules/:id/samples', handled(async (request) => {
@@ -298,23 +201,11 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
     await authorize(request, body.organizationId, 'member');
     await ownRule(id, body.organizationId);
     if (body.yaml === undefined) {
-      await trySamples(id, body.organizationId);
+      await trySamples(id, body.organizationId, { asked: true });
       return { samples: await listSamples(id, body.organizationId) };
     }
-    const rule = { ...parseYaml(body.yaml), id };
-    assertSupported(rule);
-    const [samples, exceptions] = await Promise.all([
-      listSamples(id, body.organizationId),
-      sigmaExceptionsService.loadActiveForRules(body.organizationId, [id], new Date()),
-    ]);
-    const outcomes = await evaluateSamples(body.organizationId, rule, samples, exceptions.get(id) ?? []);
     return {
-      samples: samples.map((sample, i) => ({
-        ...sample,
-        lastMatched: outcomes[i].matched,
-        lastError: outcomes[i].error,
-        passed: outcomes[i].matched === sample.shouldMatch,
-      })),
+      samples: await tryRule(body.organizationId, 'draftSamples', { organizationId: body.organizationId, ruleId: id, yaml: body.yaml }),
     };
   }));
 
@@ -391,7 +282,7 @@ export async function ruleTestingRoutes(fastify: FastifyInstance) {
     }
     const found = await getVersion(id, body.organizationId, version);
     if (!found) throw new Refused(404, { error: 'Version not found' });
-    const rule = parseYaml(found.yaml);
+    const rule = parseRuleText(found.yaml);
     await sigmaService.updateRuleDefinition(id, body.organizationId, rule, found.yaml, {
       userId,
       restoredFrom: version,

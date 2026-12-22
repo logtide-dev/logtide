@@ -50,7 +50,7 @@
         {:else if status === 'done'}
           <CircleCheck class="h-6 w-6 text-green-600" />
         {:else}
-          <CircleAlert class="h-6 w-6 text-destructive" />
+          <CircleAlert class="h-6 w-6 text-destructive-text" />
         {/if}
       </div>
       <CardTitle>

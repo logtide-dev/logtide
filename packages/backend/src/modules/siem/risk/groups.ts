@@ -1,7 +1,7 @@
 /** Groups of entities: their own threshold, or left out of the score. */
 import { db } from '../../../database/connection.js';
-import { thresholdFor } from './score.js';
-import type { EntityGroup, EntityType } from './types.js';
+import { compileMembers, OPEN_THRESHOLD } from './score.js';
+import type { EntityType } from './types.js';
 
 export interface StoredGroup {
   id: string;
@@ -92,20 +92,24 @@ export interface Standing {
 }
 
 /**
- * Threshold and exclusion of an entity. Values of users and hosts are stored in
- * lowercase, so members are compared that way.
+ * Threshold and exclusion of an entity. The members of every group are prepared
+ * once, however many entities are asked about. Values of users and hosts are
+ * stored in lowercase, so members are compared that way.
  */
 export function standings(groups: StoredGroup[]): (type: EntityType, value: string) => Standing {
-  const asMembers = (group: StoredGroup, threshold: number): EntityGroup => ({
-    entityType: group.entityType,
-    threshold,
-    members: group.entityType === 'ip' ? group.members : group.members.map((m) => m.toLowerCase()),
-  });
-  const thresholds = groups.filter((g) => !g.excluded && g.threshold !== null).map((g) => asMembers(g, g.threshold!));
-  // A threshold of 1 only marks a match.
-  const excluded = groups.filter((g) => g.excluded).map((g) => asMembers(g, 1));
-  return (type, value) => ({
-    threshold: thresholdFor(type, value, thresholds),
-    excluded: excluded.length > 0 && thresholdFor(type, value, excluded) === 1,
-  });
+  const prepared = groups.map((group) => ({
+    ...group,
+    matches: compileMembers(
+      group.entityType,
+      group.entityType === 'ip' ? group.members : group.members.map((m) => m.toLowerCase())
+    ),
+  }));
+  return (type, value) => {
+    const found = prepared.filter((g) => g.entityType === type && g.matches(value));
+    const thresholds = found.flatMap((g) => (!g.excluded && g.threshold !== null ? [g.threshold] : []));
+    return {
+      threshold: thresholds.length ? Math.min(...thresholds) : OPEN_THRESHOLD,
+      excluded: found.some((g) => g.excluded),
+    };
+  };
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { outgoingView, RESTRICTED_TITLE, withoutNames } from './outgoing.js';
+import { cutBeginnings, outgoingView, RESTRICTED_TITLE, withoutNames } from './outgoing.js';
 import { stricterTlp, suggestedPriority, TLP_LEVELS } from '../types/incident.js';
 
 const incident = {
@@ -76,6 +76,42 @@ describe('withoutNames', () => {
     }
     expect(cut(link('admin@example.com'), 'admin')).toBe(`see https://x.test/detail?type=x&value=${X}&projectId=p`);
     expect(cut(link('2001:db8::12'), '2001:db8::1')).toBe(link('2001:db8::12'));
+  });
+
+  it('takes the piece of a name that a cut left', () => {
+    const host = 'web-1.corp.example.com';
+    for (let kept = 1; kept < host.length; kept++) {
+      const left = `Login on ${host.slice(0, kept)}...`;
+      // Cut after a dot of its own, one more dot stays.
+      expect(cut(left, host), left).toMatch(/^Login on \[name withheld\]\.{3,4}$/);
+      expect(cutBeginnings(left)).toContain(host.slice(0, kept).replace(/\.$/, ''));
+    }
+    // In the middle of a list, with the other mark, and with words in the name.
+    expect(cut('Rules: Login on web-1.co..., Port scan.', host)).toBe(`Rules: Login on ${X}..., Port scan.`);
+    expect(cut('Login of Mario Ro…', 'mario rossi')).toBe(`Login of ${X}…`);
+    expect(cut('from 2001:db8:0:1...', '2001:db8:0:12::5')).toBe(`from ${X}...`);
+    // Two cuts, and whole names besides.
+    expect(cut('web-1.corp... and web-1.corp.example.com and web-1...', host)).toBe(`${X}... and ${X} and ${X}...`);
+  });
+
+  it('also when the cut left no mark, which only a long text can have', () => {
+    const long = `${'Very long rule name '.repeat(15)}on web-1.co`;
+    expect(cut(long, 'web-1.corp')).toBe(`${'Very long rule name '.repeat(15)}on ${X}`);
+    expect(cut('Login on web-1.co', 'web-1.corp')).toBe('Login on web-1.co');
+  });
+
+  it('leaves other words before a cut', () => {
+    const others = 'Loading my-web... then mongo... and x.web...';
+    expect(cut(others, 'web-1', 'db-1')).toBe(others);
+    expect(cutBeginnings('No cut here')).toEqual([]);
+  });
+
+  it('stays quick on a text made of cuts', () => {
+    const started = performance.now();
+    const text = 'a b... '.repeat(2_000);
+    expect(cutBeginnings(text).length).toBeLessThanOrEqual(2_000);
+    cut(text, 'web-1.corp');
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('takes a name as it is written, and nothing for an empty one', () => {

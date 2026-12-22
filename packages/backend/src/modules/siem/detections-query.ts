@@ -1,9 +1,10 @@
-import { sql, type SqlBool } from 'kysely';
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type {
   DetectionEntityRef,
   DetectionEntityType,
   DetectionEvent,
   DetectionGroup,
+  DetectionSourceFilter,
   IncidentDetectionSummary,
   PackCategory,
   Severity,
@@ -20,6 +21,7 @@ export interface DetectionFilters {
   /** Undefined = every project, an empty list = none. */
   projectIds?: string[];
   ruleIds?: string[];
+  sources?: DetectionSourceFilter[];
   severity?: Severity[];
   category?: PackCategory[];
   service?: string;
@@ -54,10 +56,28 @@ const TEST_DETECTIONS = sql`(SELECT t.*, NULL::uuid AS incident_id, NULL::text A
   'detection_events'
 ) as unknown as 'detection_events';
 
+/**
+ * A deleted receiver leaves its rules without one. Those count as Wazuh, the only
+ * receiver that makes detections.
+ */
+function fromSourceKind(source: DetectionSourceFilter, organizationId: string): RawBuilder<SqlBool> {
+  if (source === 'sigma') return sql<SqlBool>`(detector_id IS NULL AND external_rule_id IS NULL)`;
+  if (source === 'detector') return sql<SqlBool>`detector_id IS NOT NULL`;
+  const others = sql`SELECT x.id FROM external_rules x JOIN receivers r ON r.id = x.receiver_id
+    WHERE x.organization_id = ${organizationId} AND r.adapter_type <> 'wazuh'`;
+  return source === 'external'
+    ? sql<SqlBool>`external_rule_id IN (${others})`
+    : sql<SqlBool>`(external_rule_id IS NOT NULL AND external_rule_id NOT IN (${others}))`;
+}
+
 function filtered(filters: DetectionFilters) {
   let query = db.selectFrom(filters.test ? TEST_DETECTIONS : 'detection_events').where('organization_id', '=', filters.organizationId);
   if (filters.projectIds) query = query.where('project_id', '=', sql<string>`ANY(${filters.projectIds}::uuid[])`);
   if (filters.ruleIds?.length) query = query.where(fromSources(filters.ruleIds));
+  if (filters.sources?.length) {
+    const { organizationId, sources } = filters;
+    query = query.where((eb) => eb.or(sources.map((source) => fromSourceKind(source, organizationId))));
+  }
   if (filters.severity?.length) query = query.where('severity', 'in', filters.severity);
   if (filters.category?.length) query = query.where('category', 'in', filters.category);
   if (filters.service) query = query.where('service', '=', filters.service);

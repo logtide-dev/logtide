@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dashboard panels load a few at a time**: at most 5 per request and 8 per organization.
 - **The webhook delivery list** (`GET /api/v1/webhooks/deliveries`) no longer returns headers and payloads; a single delivery still does.
 
+### Fixed
+
+- **Syslog in RFC 5424 and in the forward format of rsyslog was read wrong** (wrong host and time, text cut at the first colon), and RFC 3164 lines without a colon after the program lost part of their text. The format is now read line by line, and a line that matches none arrives whole. With the `logging` profile, take `fluent-bit.conf`, `parsers.conf` and `map_syslog_level.lua` together from this version and recreate the `fluent-bit` container: replacing the compose file does not update them.
+
 
 ## [1.9.3] - 2026-12-21
 

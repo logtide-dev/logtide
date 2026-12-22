@@ -173,6 +173,21 @@ export const touchArrivedSql = (source: string, all = false): string =>
    ) SETTINGS max_threads = 2`;
 
 /**
+ * Touches the hours of the partials, of the traces that `source` selects, whose
+ * keys are in the parts {fresh} of the keys: those stored while splits were
+ * recorded. After a merge of the keys that is more hours, never fewer.
+ */
+export const touchStoredSql = (source: string): string =>
+  `${TOUCH_SQL} FROM (
+     SELECT DISTINCT project_id AS p, hour AS h FROM (SELECT DISTINCT project_id, ${HASH_SQL} AS k FROM (${source})) AS arrived
+     INNER JOIN (
+       SELECT key_hash AS k, hour FROM ${HOURLY_KEYS}
+       WHERE _part IN {fresh:Array(String)} AND key_hash IN (SELECT ${HASH_SQL} FROM (${source}))
+     ) AS stored USING (k)
+     WHERE h < ${THIS_HOUR_SQL}
+   ) SETTINGS max_threads = 2`;
+
+/**
  * Touches the hours in which traces that started before {f:Int32} may start
  * once a delete took their first partials, and the hours at or above it of
  * partials that the delete takes by their end (`ended`): those end before they
