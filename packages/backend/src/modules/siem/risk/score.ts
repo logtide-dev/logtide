@@ -175,20 +175,46 @@ export function opensNow(
   return critical ? 'critical' : null;
 }
 
-function matchesMember(type: EntityType, value: string, member: string): boolean {
-  if (type === 'ip' && !member.includes('*')) return ipMatcher([member])(value);
+/**
+ * Whether a text fits a pattern cut at its `*`: the first and last piece are
+ * anchored, the others are found from left to right. Its time grows with the
+ * length of the two, whatever the pattern.
+ */
+function fits(text: string, pieces: string[]): boolean {
+  const first = pieces[0];
+  const last = pieces[pieces.length - 1];
+  const end = text.length - last.length;
+  if (end < first.length || !text.startsWith(first) || !text.endsWith(last)) return false;
+  let from = first.length;
+  for (let i = 1; i < pieces.length - 1; i++) {
+    const found = text.indexOf(pieces[i], from);
+    if (found < 0 || found + pieces[i].length > end) return false;
+    from = found + pieces[i].length;
+  }
+  return true;
+}
+
+/**
+ * The members of a group, prepared once: exact values, patterns with `*`, and
+ * for IPs addresses or CIDR ranges.
+ */
+export function compileMembers(type: EntityType, members: string[]): (value: string) => boolean {
   const normal = (s: string) => (type === 'user' ? userKey(s) : s.trim().toLowerCase());
-  const pattern = normal(member)
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${pattern}$`).test(normal(value));
+  const patterns = members.filter((m) => m.includes('*')).map((m) => normal(m).split('*'));
+  const plain = members.filter((m) => !m.includes('*'));
+  const inRanges = type === 'ip' ? ipMatcher(plain) : null;
+  const names = new Set(type === 'ip' ? [] : plain.map(normal));
+  return (value) => {
+    if (inRanges?.(value)) return true;
+    const text = normal(value);
+    return names.has(text) || patterns.some((pieces) => fits(text, pieces));
+  };
 }
 
 /** The lowest threshold among the groups of the entity, 100 when it is in none. */
 export function thresholdFor(type: EntityType, value: string, groups: EntityGroup[]): number {
   const own = groups
-    .filter((g) => g.entityType === type && g.members.some((m) => matchesMember(type, value, m)))
+    .filter((g) => g.entityType === type && compileMembers(type, g.members)(value))
     .map((g) => g.threshold);
   return own.length ? Math.min(...own) : OPEN_THRESHOLD;
 }
