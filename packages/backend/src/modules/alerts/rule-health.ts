@@ -43,9 +43,14 @@ const OFFER_AGAIN_MS = 50_000;
 const MAX_TIMEOUT_PAUSE_MINUTES = 15;
 const MAX_ERROR_LENGTH = 500;
 
-/** Minutes until the next attempt after this many timeouts in a row: 1, 2, 4, 8, then 15 (or `longest`). */
-export function timeoutPauseMinutes(timeouts: number, longest: number = MAX_TIMEOUT_PAUSE_MINUTES): number {
+/** `timeoutPauseMinutes`, never longer than `longest`. */
+function pauseMinutes(timeouts: number, longest: number = MAX_TIMEOUT_PAUSE_MINUTES): number {
   return Math.min(longest, 2 ** Math.max(0, Math.min(timeouts, 10) - 1));
+}
+
+/** Minutes until the next attempt after this many timeouts in a row: 1, 2, 4, 8, then 15. */
+export function timeoutPauseMinutes(timeouts: number): number {
+  return pauseMinutes(timeouts);
 }
 
 export const minuteOf = (time: number) => Math.floor(time / MINUTE_MS);
@@ -70,7 +75,7 @@ export function pauseIsOver(
 ): boolean {
   const failedAt = timeOf(rule.last_error_at);
   if (ageOf(failedAt, now.getTime()) === Infinity) return true;
-  return minuteOf(failedAt) + timeoutPauseMinutes(rule.consecutive_timeouts, longest) <= minuteOf(now.getTime());
+  return minuteOf(failedAt) + pauseMinutes(rule.consecutive_timeouts, longest) <= minuteOf(now.getTime());
 }
 
 export interface FailureTexts {
@@ -84,7 +89,7 @@ export const QUERY_FAILURE_TEXTS: FailureTexts = {
 };
 
 function timeoutMessage(text: string, timeouts: number, longest: number = MAX_TIMEOUT_PAUSE_MINUTES): string {
-  const pause = timeoutPauseMinutes(timeouts, longest);
+  const pause = pauseMinutes(timeouts, longest);
   if (pause === 1) return text;
   return pause < longest
     ? `${text} It is checked again in ${pause} minutes.`
@@ -210,7 +215,7 @@ export async function recordRuleFailure(
       // Failing in a row: nothing was checked since the failure before either.
       const from = checks.failingSince && row.last_error_at ? Math.min(minute, minuteOf(timeOf(row.last_error_at))) : minute;
       checks.failingSince ??= now.toISOString();
-      checks.blind = addBlind(checks.blind ?? [], from, minute + timeoutPauseMinutes(timeouts, longestPause) - 1, minute);
+      checks.blind = addBlind(checks.blind ?? [], from, minute + pauseMinutes(timeouts, longestPause) - 1, minute);
       if (checks.sending?.kind === 'checks_recovered') delete checks.sending;
       return {
         last_error: message,

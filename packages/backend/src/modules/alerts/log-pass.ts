@@ -104,7 +104,9 @@ function noteOutcome(rule: Rule, now: Date, timeout: boolean): void {
 const isSlow = (rule: Rule) => rule.consecutive_timeouts > 0;
 
 function isDue(rule: Rule, now: Date): boolean {
-  if (isSlow(rule) && rule.last_error_at && new Date(rule.last_error_at).getTime() <= outageEndedAt) return true;
+  // A time to come is one of before the clock was moved back.
+  const outageOver = outageEndedAt <= now.getTime() && lastAttempt(rule) <= outageEndedAt;
+  if (isSlow(rule) && outageOver) return true;
   return pauseIsOver(rule, now, longestPause(rule));
 }
 
