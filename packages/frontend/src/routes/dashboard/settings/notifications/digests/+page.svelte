@@ -25,6 +25,7 @@
   } from '$lib/components/ui/select';
   import { Separator } from '$lib/components/ui/separator';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import {
     canManageMembers,
@@ -43,6 +44,7 @@
 
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let loading = $state(true);
+  let loadError = $state<string | null>(null);
   let saving = $state(false);
   let addingRecipient = $state(false);
 
@@ -170,6 +172,7 @@
   async function loadSettings() {
     if (!currentOrg) return;
     loading = true;
+    loadError = null;
     try {
       const data = await digestsAPI.getConfig(currentOrg.id);
       config = data.config;
@@ -183,7 +186,8 @@
       timeZone = config?.time_zone ?? viewerTimeZone();
       sections = mergeDigestSections(config?.sections);
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Failed to load digest settings');
+      // No form on a failed load: saving its defaults would overwrite the real digest.
+      loadError = e instanceof Error ? e.message : 'Could not load digest settings';
     } finally {
       loading = false;
     }
@@ -265,6 +269,12 @@
 
   {#if loading}
     <p class="text-sm text-muted-foreground">Loading digest settings...</p>
+  {:else if loadError}
+    <EmptyState variant="error" title="Could not load digest settings" description={loadError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={loadSettings}>Retry</Button>
+      {/snippet}
+    </EmptyState>
   {:else}
     <!-- Schedule and Sections are one form: a single Save settings button at
          the end of the Sections card commits both. -->
