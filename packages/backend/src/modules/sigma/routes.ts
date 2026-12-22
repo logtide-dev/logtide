@@ -22,7 +22,7 @@ import { SourceRequestError } from './sources/request-error.js';
 import { logsourceRoutes } from './logsource/routes.js';
 import { overrideRoutes } from './override-routes.js';
 import { OverrideError, setNoticeCooldown, setOverrideChannels } from './override-service.js';
-import { ignoredWebhookWarnings } from './webhook-address.js';
+import { hostOnly, ignoredWebhookWarnings } from './webhook-address.js';
 import { ruleManagementService } from './rule-management-service.js';
 import { ruleListQuerySchema } from './rule-query.js';
 import { SigmaParser } from './parser.js';
@@ -211,6 +211,9 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
       // Rules carry hits7d, lastFiredAt, source, packId and exceptionCount.
       const result = await ruleManagementService.list(query);
 
+      if (!(await organizationsService.isOwnerOrAdmin(query.organizationId, request.user.id))) {
+        result.rules = result.rules.map((rule) => ({ ...rule, webhookUrl: hostOnly(rule.webhookUrl) }));
+      }
       return reply.send(result);
     }
   );
@@ -285,6 +288,9 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
         return reply.code(404).send({ error: 'Sigma rule not found' });
       }
 
+      if (!(await organizationsService.isOwnerOrAdmin(query.organizationId, request.user.id))) {
+        rule.webhookUrl = hostOnly(rule.webhookUrl);
+      }
       return reply.send({ rule });
     }
   );
