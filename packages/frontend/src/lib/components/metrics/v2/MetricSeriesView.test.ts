@@ -270,3 +270,12 @@ describe('MetricSeriesView y axes', () => {
     expect(option.yAxis[0].max({ max: 1 })).toBe(3);
   });
 });
+
+// Label values come from hosts: two label sets can join into the same series id.
+describe('MetricSeriesView with a repeated series id', () => {
+  const twins = [mk('A|a', 'alpha', 10), mk('A|a', 'beta', 90)];
+
+  it.each(['lines', 'split', 'stat', 'table'] as const)('renders both series as %s', (display) => {
+    expect(() => render(MetricSeriesView, { response: resp(twins), display })).not.toThrow();
+  });
+});

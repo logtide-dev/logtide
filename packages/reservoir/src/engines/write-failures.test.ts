@@ -200,7 +200,7 @@ describe('TimescaleDB, what it is known to refuse', () => {
     await engine.ingestSpans([at('a', { projectId: 'staging' })]);
     const result = await engine.ingestSpans([at('a', { projectId: 'prod' }), at('b', { projectId: 'prod' })]);
     expect(result).toMatchObject({ ingested: 1, failed: 1, unstored: [{ index: 0, refused: true, reason: 'id_taken' }] });
-    expect(result.repeated).toBeUndefined();
+    expect(result.repeated).toEqual([]);
     expect(ids()).toEqual(['a', 'b']);
   });
 
@@ -219,6 +219,35 @@ describe('TimescaleDB, what it is known to refuse', () => {
       ingested: 2, repeated: [1], unstored: [{ index: 0, refused: true }, { index: 3, refused: true }],
     });
     expect(ids()).toEqual(['a', 'b']);
+  });
+
+  it('a huge message costs itself, not the logs next to it', async () => {
+    const { engine, stored, statements } = (() => {
+      const committed: string[] = [];
+      const seen: string[] = [];
+      const session = () => {
+        let open: string[] = [];
+        return async (text: string, v: any[] = []) => {
+          const sql = text.trim();
+          if (sql === 'BEGIN') open = [];
+          else if (sql === 'COMMIT') committed.push(...open);
+          else if (sql.startsWith('INSERT')) {
+            seen.push(v[4].map((m: string) => m[0]).join(''));
+            if (v[4].some((m: string) => m.length > 1_000_000)) throw coded('54000');
+            open.push(...v[4]);
+            return { rows: v[4].map((message: string) => ({ id: message, time: T, message })) };
+          }
+          return { rows: [] };
+        };
+      };
+      const pool = { query: session(), connect: async () => ({ query: session(), release: vi.fn(), on: vi.fn(), off: vi.fn() }) };
+      return { engine: new TimescaleEngine(CONFIG, { pool: pool as never, skipInitialize: true }), stored: committed, statements: seen };
+    })();
+    const result = await engine.ingestReturning(logs('a', 'b', 'X'.repeat(2_000_000), 'c', 'd'));
+    expect(result).toMatchObject({ ingested: 4, unstored: [{ index: 2, refused: true }] });
+    expect(result.rows.map((r) => r.message)).toEqual(['a', 'b', 'c', 'd']);
+    expect(stored).toEqual(['a', 'b', 'c', 'd']);
+    expect(statements).toEqual(['abXcd', 'abcd', 'X']);
   });
 
   it('is a failed write when the spans that are there cannot be read', async () => {
@@ -338,6 +367,14 @@ describe('ClickHouse', () => {
     expect(result).toMatchObject({ ingested: 0, failed: 2 });
     expect(real(inserts)).toHaveLength(writes);
     expect(stored).toEqual({});
+  });
+
+  it('an id that is no UUID is left out without a search', async () => {
+    const { engine, inserts, stored } = setup(['bad'], { insert: (_t, nth) => (nth <= 2 ? coded('376') : null) });
+    const batch = logs('a', 'b', 'c', 'd').map((l, i) => ({ ...l, id: i % 2 ? 'x' : UUID }));
+    expect(await engine.ingest(batch)).toMatchObject({ ingested: 2, unstored: [{ index: 1, refused: true }, { index: 3, refused: true }] });
+    expect(stored.logs).toEqual(['a', 'c']);
+    expect(inserts).toHaveLength(4);
   });
 
   describe('a user that may not use null()', () => {
@@ -468,6 +505,31 @@ describe('MongoDB', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ['nothing set: the journal, and no word on w', undefined, { writeConcern: { journal: true } }],
+    ['w in the connection string is kept', { w: 'majority', wtimeoutMS: 5000 }, { writeConcern: { w: 'majority', wtimeoutMS: 5000, journal: true } }],
+    ['journal=false is a choice', { w: 1, journal: false }, {}],
+    ['w=0 too', { w: 0 }, {}],
+  ])('write concern, %s', async (_name, writeConcern, expected) => {
+    const options: unknown[] = [];
+    const collection = () => ({
+      insertMany: async (docs: unknown[], opts: unknown) => { options.push(opts); return { insertedCount: docs.length }; },
+      bulkWrite: async (_ops: unknown[], opts: unknown) => { options.push(opts); return {}; },
+    });
+    const engine = new MongoDBEngine(CONFIG, { client: { writeConcern } as never, skipInitialize: true });
+    Object.assign(engine as any, {
+      getDb: () => ({ collection }), logsCol: collection, spansCol: collection, tracesCol: collection,
+      beforeVolumeInsert: async () => null, afterVolumeInsert: async () => undefined,
+    });
+    Object.defineProperty(engine, 'usesTotals', { value: false });
+    await engine.ingest(logs('a'));
+    await engine.ingestReturning(logs('a'));
+    await engine.ingestSpans([span('a')]);
+    await engine.ingestMetrics([metric('a', [1])]);
+    await engine.upsertTraces([{ traceId: 't', projectId: 'p', serviceName: 's', startTime: new Date(), endTime: new Date(), durationMs: 1, spanCount: 1, error: false }]);
+    expect(options).toEqual(Array(6).fill({ ...expected, ordered: false }));
+  });
+
   it('some written and no word on the others is a failed write', async () => {
     const { engine } = setup(() => { throw bulk(1, []); });
     expect(isWriteFailed(await engine.ingest(logs('a', 'b')))).toBe(true);
@@ -494,6 +556,52 @@ describe('MongoDB', () => {
     const result = await whole.engine.ingestReturning([log('a'), deep(210), log('b')]);
     expect(result).toMatchObject({ ingested: 2, unstored: [{ index: 1, refused: true }] });
     expect(whole.stored.logs.map((d: any) => d.message)).toEqual(['a', 'b']);
+  });
+
+  describe('a time-series collection reports every log after a refused one with it', () => {
+    /** Refuses the messages that start with BAD, and what comes after them. */
+    const timeSeries = (onInsert: (nth: number) => void = () => undefined) => {
+      const inserts: number[] = [];
+      const stored: string[] = [];
+      const s = setup(() => undefined);
+      (s.engine as any).logsCol = () => ({
+        insertMany: async (docs: any[]) => {
+          inserts.push(docs.length);
+          onInsert(inserts.length);
+          const at = docs.findIndex((d) => d.message.startsWith('BAD'));
+          const taken = at < 0 ? docs : docs.slice(0, at);
+          stored.push(...taken.map((d) => d.message));
+          if (at >= 0) throw bulk(at, docs.slice(at).map((_, i) => ({ index: at + i, code: 10334 })));
+          return { insertedCount: docs.length };
+        },
+      });
+      return { engine: s.engine, inserts, stored };
+    };
+
+    it('only the guilty one is refused, the others are stored once', async () => {
+      const { engine, inserts, stored } = timeSeries();
+      const names = Array.from({ length: 20 }, (_, i) => (i === 7 ? `BAD${'x'.repeat(2_000_000)}` : `m${i}`));
+      const result = await engine.ingestReturning(logs(...names));
+      expect(result).toMatchObject({ ingested: 19, unstored: [{ index: 7, refused: true }] });
+      expect(result.rows).toHaveLength(19);
+      expect(stored.sort()).toEqual(names.filter((_, i) => i !== 7).sort());
+      expect(inserts).toEqual([20, 12, 1]);
+    });
+
+    it('several of them, none of which stands out', async () => {
+      const { engine, stored } = timeSeries();
+      const result = await engine.ingest(logs('BAD0', 'a', 'BAD1', 'BAD2', 'b', 'c', 'BAD3'));
+      expect(result.unstored).toEqual([0, 2, 3, 6].map((index) => ({ index, refused: true })));
+      expect(stored.sort()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('a connection lost meanwhile: the logs that are not in are reported, not as refused', async () => {
+      const { engine, stored } = timeSeries((nth) => { if (nth === 2) throw new Error('connection lost'); });
+      const result = await engine.ingest(logs('a', 'BAD', 'b', 'c'));
+      expect(stored).toEqual(['a']);
+      expect(isWriteFailed(result)).toBe(false);
+      expect(result.unstored).toEqual([1, 2, 3].map((index) => ({ index, refused: false })));
+    });
   });
 
   it('trace summaries: one refused for its content is counted, a failure rejects', async () => {

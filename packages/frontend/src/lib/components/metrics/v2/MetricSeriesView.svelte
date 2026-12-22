@@ -21,6 +21,7 @@
   import { formatMetricValue, type MetricDisplay, type MetricQueryResponse, type MetricSeries, type SignalThreshold } from '@logtide/shared';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Sparkline from '$lib/components/app/Sparkline.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import SeriesChart from './SeriesChart.svelte';
   import {
     METER_TONE_CLASS,
@@ -60,7 +61,12 @@
     threshold = null,
   }: Props = $props();
 
-  const allSeries = $derived(response?.series ?? []);
+  // Ids are joined from label values hosts decide: a repeat would break the keyed lists.
+  const allSeries = $derived(
+    keyed(response?.series ?? [], (s) => s.id).map(({ key, item }) =>
+      key === JSON.stringify(item.id) ? item : { ...item, id: key },
+    ),
+  );
   const current = $derived(allSeries.filter((s) => !s.comparison));
   const colors = $derived(buildColorMap(allSeries));
   // With several queries or formulas the legend says which one each series comes from.

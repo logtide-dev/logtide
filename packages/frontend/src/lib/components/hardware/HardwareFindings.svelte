@@ -2,6 +2,7 @@
   import type { HardwareFinding } from '@logtide/shared';
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import { keyed } from '$lib/utils/keyed';
   import { componentLabel, formatFindingNumbers, hardwareStatusLabel, hardwareStatusTone } from './hardware-meta';
 
   interface Props {
@@ -32,7 +33,7 @@
     </p>
   {:else}
     <ul class="divide-y">
-      {#each ordered as f (f.code + ':' + f.hwId)}
+      {#each keyed(ordered, (f) => [f.component, f.code, f.hwId, f.sensor]) as { key, item: f } (key)}
         {@const tone = hardwareStatusTone(f.severity)}
         {@const numbers = formatFindingNumbers(f.value, f.threshold)}
         <li class="flex items-start gap-3 px-4 py-3" data-testid="finding" data-severity={f.severity}>

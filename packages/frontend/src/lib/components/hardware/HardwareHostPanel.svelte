@@ -16,6 +16,7 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import { keyed } from '$lib/utils/keyed';
   import ComponentChips from './ComponentChips.svelte';
   import HardwareComponentSections from './HardwareComponentSections.svelte';
   import HardwareEventsList from './HardwareEventsList.svelte';
@@ -305,7 +306,7 @@
             <p class="mt-1 text-sm text-muted-foreground">The agent has not reported collector status yet.</p>
           {:else}
             <ul class="mt-2 flex flex-wrap gap-2">
-              {#each host.collectors as c (c.collector)}
+              {#each keyed(host.collectors, (c) => c.collector) as { key, item: c } (key)}
                 <li
                   class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs {c.ok
                     ? 'border-border text-muted-foreground'
@@ -321,7 +322,7 @@
             </ul>
             {#if unavailableCollectors.length > 0}
               <ul class="mt-2 space-y-0.5 text-xs text-muted-foreground" data-testid="collector-hints">
-                {#each unavailableCollectors as c (c.collector)}
+                {#each keyed(unavailableCollectors, (c) => c.collector) as { key, item: c } (key)}
                   <li><span class="font-mono">{c.collector}</span>: {collectorHint(c.collector)}</li>
                 {/each}
               </ul>
