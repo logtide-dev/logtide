@@ -16,6 +16,8 @@ import { trySamples } from './rule-samples.js';
 import { ruleTestingRoutes } from './rule-testing-routes.js';
 import { isRunning } from './types.js';
 import { sigmaRuleRoutes } from './rule-routes.js';
+import { ruleSourceRoutes } from './sources/routes.js';
+import { SourceRequestError } from './sources/request-error.js';
 import { logsourceRoutes } from './logsource/routes.js';
 import { overrideRoutes } from './override-routes.js';
 import { ruleManagementService } from './rule-management-service.js';
@@ -623,7 +625,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
         return reply.send(result);
       } catch (error) {
-        if (error instanceof CapabilityError) {
+        if (error instanceof CapabilityError || error instanceof SourceRequestError) {
           throw error;
         }
         if (error instanceof z.ZodError) {
@@ -1002,6 +1004,7 @@ export async function sigmaRoutes(fastify: FastifyInstance) {
 
   // Rule management endpoints (exceptions, bulk, detail, preview)
   await fastify.register(sigmaRuleRoutes);
+  await fastify.register(ruleSourceRoutes);
   await fastify.register(ruleTestingRoutes);
   await fastify.register(logsourceRoutes);
   await fastify.register(overrideRoutes);
