@@ -282,7 +282,7 @@ describe('preview before import', () => {
     const other = await createTestProject({ organizationId: s.orgId, userId: s.user.id });
     const days = (n: number) => new Date(Date.now() - n * 86_400_000);
     await reservoir.ingest([
-      { time: days(0.1), projectId: s.projectId, service: 'web', level: 'error', message: 'a needle' },
+      { time: days(0.1), projectId: s.projectId, service: 'web', level: 'error', message: 'a needle', metadata: { client_ip: '203.0.113.9' } },
       { time: days(12), projectId: s.projectId, service: 'web', level: 'error', message: 'an old needle' },
       { time: days(29), projectId: other.id, service: 'web', level: 'error', message: 'a needle elsewhere' },
       { time: days(40), projectId: s.projectId, service: 'web', level: 'error', message: 'a needle too old' },
@@ -290,6 +290,10 @@ describe('preview before import', () => {
     const all = await s.api('POST', 'preview', { yaml: yamlFor('needle'), range: '30d' });
     expect(all.json()).toMatchObject({ matches: 3, scanned: 3, truncated: false });
     expect(all.json().scannedFrom).toBe(all.json().from);
+    // Enough to turn the sample into an exception.
+    expect(all.json().samples[0]).toMatchObject({
+      matchedFields: { message: 'a needle' }, entities: expect.arrayContaining([{ type: 'ip', value: '203.0.113.9' }]),
+    });
     const one = await s.api('POST', 'preview', { sigmahqPath: 'rules/linux/a.yml', projectId: s.projectId, range: '30d' });
     expect(one.json().matches).toBe(2);
 

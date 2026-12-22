@@ -1,4 +1,4 @@
-import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable } from 'kysely';
+import { sql, type Expression, type ExpressionBuilder, type SqlBool, type Selectable, type Transaction } from 'kysely';
 import { db } from '../../database/connection.js';
 import { writeCompressed } from '../../database/compressed-writes.js';
 import type {
@@ -238,6 +238,16 @@ const SPAN_RULE_LOG_THRESHOLD = 2_147_483_647;
 
 function logThreshold(row: { alert_type?: string | null; threshold: number }): number {
   return row.alert_type === 'span' ? 0 : row.threshold;
+}
+
+/** What a rule was when it was switched off, to close what it left open. */
+export interface StoppedAlertRule {
+  previous: Pick<
+    Selectable<AlertRulesTable>,
+    'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
+  >;
+  firingInstances: MetricInstanceRow[];
+  row: Selectable<AlertRulesTable>;
 }
 
 export class AlertsService {
@@ -694,16 +704,10 @@ export class AlertsService {
   private async stopRule(
     id: string,
     organizationId: string,
-    set: Record<string, unknown>
-  ): Promise<{
-    previous: Pick<
-      Selectable<AlertRulesTable>,
-      'id' | 'organization_id' | 'project_id' | 'name' | 'alert_type' | 'threshold' | 'time_window' | 'state' | 'last_triggered_at' | 'last_notified_at' | 'metric_config' | 'span_config'
-    >;
-    firingInstances: MetricInstanceRow[];
-    row: Selectable<AlertRulesTable>;
-  } | null> {
-    return db.transaction().execute(async (trx) => {
+    set: Record<string, unknown>,
+    within?: Transaction<Database>
+  ): Promise<StoppedAlertRule | null> {
+    const stop = async (trx: Transaction<Database>): Promise<StoppedAlertRule | null> => {
       const previous = await trx
         .selectFrom('alert_rules')
         .select(['id', 'organization_id', 'project_id', 'name', 'alert_type', 'threshold', 'time_window', 'state', 'last_triggered_at', 'last_notified_at', 'metric_config', 'span_config'])
@@ -724,7 +728,37 @@ export class AlertsService {
         .returningAll()
         .executeTakeFirstOrThrow();
       return { previous, firingInstances, row };
-    });
+    };
+    return within ? stop(within) : db.transaction().execute(stop);
+  }
+
+  /**
+   * Switch a rule on or off inside the transaction of the caller, for what must
+   * change together with it. What comes back after switching off a rule goes to
+   * `closeStopped` once the transaction has committed.
+   */
+  async switchWithin(
+    trx: Transaction<Database>,
+    id: string,
+    organizationId: string,
+    enabled: boolean
+  ): Promise<StoppedAlertRule | null> {
+    const set = { updated_at: new Date(), last_error: null, last_error_at: null, consecutive_timeouts: 0 };
+    if (!enabled) return this.stopRule(id, organizationId, set, trx);
+    await trx
+      .updateTable('alert_rules')
+      .set({ ...set, enabled: true })
+      .where('id', '=', id)
+      .where('organization_id', '=', organizationId)
+      .execute();
+    return null;
+  }
+
+  /** Resolves the incident of a rule that was firing when it was switched off. */
+  async closeStopped(stopped: StoppedAlertRule): Promise<void> {
+    if (stopped.previous.state === 'firing') {
+      await this.resolveFiringRule(stopped.previous, stopped.firingInstances);
+    }
   }
 
   /**

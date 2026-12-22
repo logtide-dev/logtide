@@ -41,11 +41,19 @@ import { notifyHardware, resolveHardwarePagerDuty } from '../../../modules/hardw
 import { incidentsService } from '../../../modules/incidents/service.js';
 import { incidentsCsv } from '../../../modules/incidents/csv.js';
 import { viewIncidentDetail } from '../../../modules/mcp/views/security.js';
+import { restrictedContext } from '../../../modules/incidents/outgoing.js';
+import { EmailProvider } from '../../../modules/notification-channels/providers/email-provider.js';
 import { notifyVolume } from '../../../modules/siem/detectors/volume/notify.js';
-import { deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
+import { createFromDetections, deleteIncident, mergeIncidents } from '../../../modules/siem/incident-actions.js';
+import { inheritedLabel } from '../../../modules/incidents/inherited-label.js';
+import { entitiesOf } from '../../../modules/siem/grouping/entity.js';
+import { groupDetections } from '../../../modules/siem/grouping/group.js';
+import { flushNotices } from '../../../modules/siem/grouping/notify.js';
+import { recordDetections } from '../../../modules/siem/grouping/record.js';
+import type { LogEntry } from '../../../modules/sigma/detection-engine.js';
 import { processAlertNotification } from '../../../queue/jobs/alert-notification.js';
 import { processDomainExpiryNotification } from '../../../queue/jobs/domain-expiry-notification.js';
-import { processIncidentNotification } from '../../../queue/jobs/incident-notification.js';
+import { incidentNotificationQueue, processIncidentNotification } from '../../../queue/jobs/incident-notification.js';
 import { processMonitorNotification } from '../../../queue/jobs/monitor-notification.js';
 import { processWebhookDelivery } from '../../../queue/jobs/webhook-delivery.js';
 import {
@@ -544,6 +552,23 @@ describe('notices of the rules behind a RED incident', () => {
     await expectRestricted(id);
   });
 
+  it('a message handed to the channel providers: same email, and no severity', async () => {
+    const id = await incident('RED');
+    const context = restrictedContext({ id: orgId, name: 'Acme' }, id);
+    expect(context).toMatchObject({ eventType: 'incident', restricted: true });
+    expect(context.severity).toBeUndefined();
+    expect(await new EmailProvider().send(context, { recipients: ['soc@example.com'] })).toMatchObject({ success: true });
+    await notifyVolume({
+      organizationId: orgId, detectorId: crypto.randomUUID(), projectId: null, severity: 'low', channelIds: [], action: 'trigger',
+      key: 'k', title: CANARY, message: CANARY, detectionId: (await sigmaDetection(id)).data.detection_ids[0],
+    });
+    await processIncidentNotification(incidentJob(id));
+    expect(net.mails.length).toBeGreaterThan(2);
+    // Whoever sends it, the reader cannot tell what it was about.
+    expect(new Set(net.mails.map((m) => m.subject))).toEqual(new Set(['An incident changed (TLP:RED)']));
+    expect(new Set(net.mails.map((m) => m.text)).size).toBe(1);
+  });
+
   it('incident of an external source', async () => {
     const id = await incident('RED', { source: 'external' });
     await processIncidentNotification(
@@ -619,6 +644,151 @@ describe('notices of the rules behind a RED incident', () => {
     await resolveHardwarePagerDuty(host, id, 'recovered');
     await deliver();
     expect(sent()).not.toMatch(LEAKS);
+  });
+});
+
+describe('first notice of an incident that goes on from a labelled one', () => {
+  const entitiesIn = (log: LogEntry) => entitiesOf(log, { proxies: [] });
+
+  /** Stores and groups one detection of the attacker, as the Sigma job does. */
+  async function detect(level: string, metadata: Record<string, unknown>) {
+    const rule = await createTestSigmaRule({ organizationId: orgId, title: `${CANARY} sigma`, level });
+    const log = {
+      id: crypto.randomUUID(), service: `${CANARY}-service`, level: 'error', message: `probe from ${ADDRESS}`,
+      metadata, time: new Date(),
+    } as unknown as LogEntry;
+    const { ids } = await recordDetections({
+      organizationId: orgId,
+      projectId: ctx.project.id,
+      logs: [log],
+      matches: [{ logIndex: 0, sigmaRuleId: rule.id, ruleTitle: rule.title, ruleLevel: level }],
+      entities: () => entitiesIn(log),
+    });
+    const outcome = await groupDetections(ids as string[], orgId);
+    return { id: ids[0]!, opened: outcome.opened };
+  }
+
+  const close = async (id: string) => {
+    await incidentsService.update(id, orgId, { tlp: 'RED' }, ctx.user.id);
+    await incidentsService.update(id, orgId, { status: 'resolved' }, ctx.user.id);
+  };
+
+  /** The notice really queued for the incident, sent everywhere. */
+  async function firstNotice(incidentId: string) {
+    const add = vi.mocked(incidentNotificationQueue.add);
+    add.mockClear();
+    await flushNotices(orgId);
+    const data = add.mock.calls.map((c) => c[1]).find((d) => d.incidentId === incidentId);
+    expect(data).toBeDefined();
+    await processIncidentNotification(job(data));
+  }
+
+  const row = (id: string) => db.selectFrom('incidents').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
+  const labelNotes = (id: string) =>
+    db.selectFrom('incident_history').select(['new_value', 'metadata']).where('incident_id', '=', id).where('action', '=', 'tlp_change').execute();
+
+  it('the attacker comes back: nothing of it leaves, until an analyst lowers the label', async () => {
+    const first = await detect('critical', { client_ip: ADDRESS });
+    await close(first.opened[0]);
+    const second = await detect('critical', { client_ip: ADDRESS });
+    const [id] = second.opened;
+    expect(await row(id)).toMatchObject({ previous_incident_id: first.opened[0], tlp: 'RED' });
+    expect((await row(id)).title).toContain(ADDRESS);
+    expect(await labelNotes(id)).toEqual([
+      { new_value: 'RED', metadata: { reason: 'inherited', from: 'previous', fromIncidentId: first.opened[0] } },
+    ]);
+    await firstNotice(id);
+    await expectRestricted(id, { hosts: ALL_HOSTS });
+
+    await incidentsService.update(id, orgId, { tlp: null }, ctx.user.id);
+    net.requests.length = 0;
+    await processIncidentNotification(incidentJob(id));
+    await deliver();
+    expect(sent()).toMatch(LEAKS);
+    // The next one follows what the analyst decided.
+    await incidentsService.update(id, orgId, { status: 'resolved' }, ctx.user.id);
+    const third = await detect('critical', { client_ip: ADDRESS });
+    expect(await row(third.opened[0])).toMatchObject({ previous_incident_id: id, tlp: null });
+    expect(await labelNotes(third.opened[0])).toEqual([]);
+  });
+
+  it('an incident split from it', async () => {
+    const { id: detection, opened } = await detect('critical', { client_ip: ADDRESS });
+    await incidentsService.update(opened[0], orgId, { tlp: 'RED' }, ctx.user.id);
+    const id = await createFromDetections(
+      { organizationId: orgId, detectionIds: [detection], move: true },
+      { userId: ctx.user.id }
+    );
+    expect(await row(id)).toMatchObject({ tlp: 'RED' });
+    expect(await labelNotes(id)).toMatchObject([{ metadata: { from: 'split', fromIncidentId: opened[0] } }]);
+    await firstNotice(id);
+    await expectRestricted(id, { hosts: ALL_HOSTS });
+  });
+
+  it('one made by hand from an attacker whose last incident had a label', async () => {
+    const { opened } = await detect('critical', { client_ip: ADDRESS });
+    await close(opened[0]);
+    const low = await detect('low', { client_ip: ADDRESS });
+    expect(low.opened).toEqual([]);
+    const id = await createFromDetections({ organizationId: orgId, detectionIds: [low.id] }, { userId: ctx.user.id });
+    expect(await row(id)).toMatchObject({ tlp: 'RED' });
+    await firstNotice(id);
+    await expectRestricted(id, { hosts: ALL_HOSTS });
+  });
+
+  it('the risk score of a host the labelled one was about', async () => {
+    await db
+      .insertInto('organization_detection_settings')
+      .values({ organization_id: orgId, entity_risk_enabled_at: new Date(Date.now() - 86_400_000) })
+      .execute();
+    const host = `${CANARY}-host`;
+    const { opened } = await detect('critical', { client_ip: ADDRESS, host });
+    await close(opened[0]);
+    // From elsewhere, and too weak to open anything but the score.
+    const found: string[] = [];
+    for (let i = 0; i < 20; i++) found.push(...(await detect('low', { client_ip: '203.0.113.78', host })).opened);
+    const mine = await Promise.all(found.map(row));
+    const risk = mine.find((i) => i.title === `High risk host: ${host}`)!;
+    expect(risk).toMatchObject({ tlp: 'RED' });
+    expect(await labelNotes(risk.id)).toMatchObject([{ new_value: 'RED', metadata: { reason: 'inherited' } }]);
+    await firstNotice(risk.id);
+    await expectRestricted(risk.id, { hosts: ALL_HOSTS });
+  });
+
+  it('a monitor that goes down again', async () => {
+    const monitor = await createTestMonitor({ organizationId: orgId, projectId: ctx.project.id, name: `${CANARY} api` });
+    const down = async () =>
+      (
+        await incidentsService.openOrUpdateFromSource({
+          organizationId: orgId, projectId: ctx.project.id, source: 'monitor', sourceId: monitor.id,
+          title: `${CANARY} api is down`, severity: 'critical', occurredAt: new Date(),
+        })
+      ).incident.id;
+    const first = await down();
+    await close(first);
+    const id = await down();
+    expect(id).not.toBe(first);
+    expect(await row(id)).toMatchObject({ tlp: 'RED' });
+    expect(await labelNotes(id)).toMatchObject([{ metadata: { from: 'previous', fromIncidentId: first } }]);
+    await processMonitorNotification(
+      job({
+        monitorId: monitor.id, monitorName: `${CANARY} api`, organizationId: orgId, projectId: ctx.project.id,
+        status: 'down', severity: 'critical', target: `https://${CANARY}.example.test`, incidentId: id,
+      })
+    );
+    await expectRestricted(id);
+  });
+
+  it('takes the strictest, also through a merge, and never from another organization', async () => {
+    const amber = await incident('AMBER');
+    const red = await incident('RED');
+    const merged = await incident(null);
+    await db.updateTable('incidents').set({ merged_into_incident_id: red }).where('id', '=', merged).execute();
+    const from = (ids: string[], org = orgId) => inheritedLabel(db, org, [{ from: 'previous', ids }]);
+    expect(await from([amber])).toMatchObject({ tlp: 'AMBER', incidentId: amber });
+    expect(await from([amber, merged])).toMatchObject({ tlp: 'RED', incidentId: merged });
+    const other = await createTestContext();
+    expect(await from([red], other.organization.id)).toBeNull();
   });
 });
 

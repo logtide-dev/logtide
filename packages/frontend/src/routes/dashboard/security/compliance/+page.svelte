@@ -4,6 +4,7 @@
 	import {
 		COMPLIANCE_DISCLAIMER,
 		COMPLIANCE_FRAMEWORKS,
+		DETECTION_RETENTION_DAYS,
 		type ComplianceControl,
 		type ComplianceFrameworkId,
 		type ComplianceReport,
@@ -16,7 +17,6 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { projectsAPI } from '$lib/api/projects';
 	import { complianceAPI } from '$lib/api/compliance';
-	import { toSecurityWindow } from '$lib/utils/security-window';
 	import PageHeader from '$lib/components/app/PageHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
@@ -32,6 +32,9 @@
 	$effect(() => layoutStore.containerPadding.subscribe((v) => (containerPadding = v)));
 
 	let framework = $state<ComplianceFrameworkId>('nis2');
+	// Evidence is read over its own period, not the one of the explore pages.
+	const PERIODS = [7, 30, 90, 180, 365];
+	let days = $state(30);
 	let projects = $state<Project[]>([]);
 	let report = $state<ComplianceReport | null>(null);
 	let loading = $state(false);
@@ -46,7 +49,6 @@
 	let loadedKey = '';
 
 	const projectId = $derived($scopeStore.projectIds.length === 1 ? $scopeStore.projectIds[0] : undefined);
-	const timeWindow = $derived(toSecurityWindow($scopeStore.range));
 	const canManage = $derived(
 		$currentOrganization?.role === 'owner' || $currentOrganization?.role === 'admin'
 	);
@@ -55,6 +57,11 @@
 			c.rules.filter((r) => r.status === 'proposed').map((r) => ({ ruleId: r.ruleId, control: c.id }))
 		)
 	);
+
+	// An identifier such as "Art. 21(2)(b)" is not one for HTML: spaces split the reference.
+	function headingId(control: string): string {
+		return `control-${control.replace(/[^A-Za-z0-9]+/g, '-')}`;
+	}
 
 	const STATE_LABEL = { draft: 'Draft', test: 'Test', production: 'Production', off: 'Off' } as const;
 
@@ -66,7 +73,14 @@
 	}
 
 	function params() {
-		return { organizationId: $currentOrganization!.id, projectId, framework, window: timeWindow };
+		const to = new Date();
+		const from = new Date(to.getTime() - days * 86_400_000);
+		return {
+			organizationId: $currentOrganization!.id,
+			projectId,
+			framework,
+			window: { from: from.toISOString(), to: to.toISOString() },
+		};
 	}
 
 	async function load() {
@@ -142,7 +156,7 @@
 
 	$effect(() => {
 		const org = $currentOrganization;
-		void [projectId, timeWindow, framework];
+		void [projectId, days, framework];
 		if (!browser || !org) return;
 		untrack(() => {
 			// Another organization or framework never stays on screen.
@@ -162,7 +176,12 @@
 	<PageHeader title="Compliance tags" description="Which of your detection rules help with each control, and what they found.">
 		{#snippet actions()}
 			<div class="flex flex-wrap gap-2 print:hidden">
-				<ScopeBar mode="multi" {projects} hideZoneOnMobile />
+				<ScopeBar mode="multi" {projects} showTime={false} />
+				<select class="h-8 rounded-md border border-input bg-background px-2 text-sm max-md:h-11" aria-label="Period" bind:value={days}>
+					{#each PERIODS as period (period)}
+						<option value={period}>Last {period} days</option>
+					{/each}
+				</select>
 				<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!report} onclick={exportCsv}>
 					<Download class="mr-1 h-4 w-4" aria-hidden="true" />
 					Export CSV
@@ -202,8 +221,15 @@
 		<Skeleton class="h-32 w-full rounded-lg" />
 	{:else}
 		<div class="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm">
-			<p>
-				<strong>{report.name}</strong>, <Timestamp value={report.from} /> to <Timestamp value={report.to} />.
+			<p data-testid="report-subject">
+				<strong>{report.name}</strong>: {report.organizationName}, {report.projectName ?? 'all projects'}.
+				{#if $scopeStore.projectIds.length > 1}
+					{$scopeStore.projectIds.length} projects are selected: this report shows all of them.
+				{/if}
+				Evidence from <Timestamp value={report.evidenceFrom} /> to <Timestamp value={report.to} />.
+				{#if report.evidenceFrom !== report.from}
+					Detections are kept {DETECTION_RETENTION_DAYS} days, so nothing older is here.
+				{/if}
 				Logs are kept {report.logRetentionDays} days. The audit log is on
 				{report.auditRetentionDays ? `and kept ${report.auditRetentionDays} days` : 'and not cut by age'}.
 			</p>
@@ -216,13 +242,14 @@
 
 		<div class="space-y-3" aria-busy={loading}>
 			{#each report.controls as control (control.id)}
-				<section class="rounded-lg border bg-card p-4 print:break-inside-avoid" aria-labelledby="control-{control.id}">
-					<h2 id="control-{control.id}" class="text-base font-semibold">{control.id}</h2>
+				<section class="rounded-lg border bg-card p-4 print:break-inside-avoid" aria-labelledby={headingId(control.id)}>
+					<h2 id={headingId(control.id)} class="text-base font-semibold">{control.id}</h2>
 					<p class="text-sm text-muted-foreground">{control.description}</p>
 					<dl class="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-sm">
 						<div class="flex gap-1"><dt class="text-muted-foreground">Detections</dt><dd class="font-semibold tabular-nums">{control.detections.toLocaleString('en-US')}</dd></div>
 						<div class="flex gap-1"><dt class="text-muted-foreground">Open incidents</dt><dd class="font-semibold tabular-nums">{control.incidentsOpen.toLocaleString('en-US')}</dd></div>
 						<div class="flex gap-1"><dt class="text-muted-foreground">Closed incidents</dt><dd class="font-semibold tabular-nums">{control.incidentsClosed.toLocaleString('en-US')}</dd></div>
+						<div class="flex gap-1"><dt class="text-muted-foreground">False positives, not counted</dt><dd class="font-semibold tabular-nums">{control.incidentsFalsePositive.toLocaleString('en-US')}</dd></div>
 						<div class="flex gap-1"><dt class="text-muted-foreground">Mean time to close</dt><dd class="font-semibold">{duration(control.meanSecondsToClose)}</dd></div>
 					</dl>
 

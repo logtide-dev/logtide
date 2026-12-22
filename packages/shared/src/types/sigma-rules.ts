@@ -328,6 +328,8 @@ export interface SigmaPreviewSample {
   level: string;
   message: string;
   matchedFields: Record<string, unknown>;
+  /** Addresses, users and hosts in the log, to make an exception on `entity.ip` and the like. */
+  entities?: { type: 'ip' | 'user' | 'host' | 'service'; value: string }[];
 }
 
 export interface SigmaRulePreviewResult {

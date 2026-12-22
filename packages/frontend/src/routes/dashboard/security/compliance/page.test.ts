@@ -44,12 +44,16 @@ const report = {
       detections: 1200,
       incidentsOpen: 2,
       incidentsClosed: 1,
+      incidentsFalsePositive: 4,
       meanSecondsToClose: 7200,
     },
   ],
   rules: [{ id: 'r1', title: 'Brute force' }],
   from: '2026-11-22T00:00:00.000Z',
   to: '2026-12-22T00:00:00.000Z',
+  evidenceFrom: '2026-11-22T00:00:00.000Z',
+  organizationName: 'Acme',
+  projectName: null,
   logRetentionDays: 90,
   auditRetentionDays: null,
 };
@@ -86,6 +90,42 @@ describe('compliance page', () => {
         { ruleId: 'r1', control: 'Art. 21(2)(b)', status: 'confirmed' },
       ])
     );
+  });
+
+  it('covers 30 days by default, whatever the other pages show', async () => {
+    scopeStore.set({ projectIds: [], range: { kind: 'preset', preset: '24h' } });
+    render(Page);
+    await screen.findByText('Art. 21(2)(b)');
+    const { from, to } = api.getReport.mock.calls.at(-1)![0].window;
+    expect(new Date(to).getTime() - new Date(from).getTime()).toBe(30 * 86_400_000);
+  });
+
+  it('says whose evidence it is, from when, and what was left out', async () => {
+    render(Page);
+    await screen.findByText('Art. 21(2)(b)');
+    const who = screen.getByTestId('report-subject');
+    expect(who).toHaveTextContent('Acme, all projects');
+    expect(who).toHaveTextContent('Evidence from');
+    expect(screen.getByText('False positives, not counted').nextElementSibling).toHaveTextContent('4');
+  });
+
+  it('says so when several projects are selected and all are shown', async () => {
+    scopeStore.set({ projectIds: ['p1', 'p2'], range: { kind: 'preset', preset: '24h' } });
+    (page as { url: URL }).url = new URL('http://localhost/dashboard/security/compliance?project=p1,p2');
+    // Three, so that two of them are not the same as all.
+    api.getProjects.mockResolvedValue({ projects: ['p1', 'p2', 'p3'].map((id) => ({ id, name: id })) });
+    render(Page);
+    await screen.findByText('Art. 21(2)(b)');
+    expect(screen.getByTestId('report-subject')).toHaveTextContent('2 projects are selected: this report shows all of them');
+  });
+
+  it('labels each control with an id that is valid to refer to', async () => {
+    const { container } = render(Page);
+    await screen.findByText('Art. 21(2)(b)');
+    const section = container.querySelector('section[aria-labelledby]')!;
+    const id = section.getAttribute('aria-labelledby')!;
+    expect(id).not.toMatch(/\s|\(|\)/);
+    expect(container.querySelector(`#${id}`)).toHaveTextContent('Art. 21(2)(b)');
   });
 
   it('gives members no way to change tags', async () => {

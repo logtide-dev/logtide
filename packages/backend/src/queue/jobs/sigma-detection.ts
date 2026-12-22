@@ -229,15 +229,18 @@ export async function processSigmaDetection(job: any) {
       console.error('[SigmaDetection] Error grouping detections, left for the recovery job:', error);
     }
 
-    // Remember when each rule last produced a kept match (metadata table only)
+    // Remember when each rule last produced a kept match (metadata table only).
+    // What a rule finds in test has no id here: it is not a firing.
     try {
-      const firedRuleIds = [...new Set(allMatches.map((m) => m.sigmaRuleId))];
-      await db
-        .updateTable('sigma_rules')
-        .set({ last_fired_at: sql<Date>`now()` })
-        .where('organization_id', '=', data.organizationId)
-        .where('id', 'in', firedRuleIds)
-        .execute();
+      const firedRuleIds = [...new Set(allMatches.filter((_, i) => recorded.ids[i]).map((m) => m.sigmaRuleId))];
+      if (firedRuleIds.length > 0) {
+        await db
+          .updateTable('sigma_rules')
+          .set({ last_fired_at: sql<Date>`now()` })
+          .where('organization_id', '=', data.organizationId)
+          .where('id', 'in', firedRuleIds)
+          .execute();
+      }
     } catch (error) {
       console.error('[SigmaDetection] Error updating last_fired_at:', error);
     }

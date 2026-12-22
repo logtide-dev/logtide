@@ -28,6 +28,7 @@ import type {
 import { db } from '../../database/connection.js';
 import type { Database, IncidentsTable } from '../../database/types.js';
 import { withIncidentActor } from './actor.js';
+import { inheritedLabel, latestIncidentOfSource, noteInheritedLabel } from './inherited-label.js';
 import { techniqueFilter } from '../siem/attack/read.js';
 import { mapIncidentListRow, mapIncidentRow } from './mappers.js';
 import { planStatusChange } from './status.js';
@@ -950,6 +951,9 @@ export class IncidentsService {
       }
 
       const target = SOURCE_COLUMN[input.source];
+      const label = await inheritedLabel(trx, input.organizationId, [
+        { from: 'previous', ids: [await latestIncidentOfSource(trx, input.organizationId, target, input.sourceId)] },
+      ]);
       const row = await trx
         .insertInto('incidents')
         .values({
@@ -966,6 +970,8 @@ export class IncidentsService {
           time_window_start: input.occurredAt,
           time_window_end: input.occurredAt,
           last_event_at: input.occurredAt,
+          // Only a new one: an active incident keeps the label it has.
+          tlp: label?.tlp ?? null,
         })
         .onConflict((oc) =>
           oc
@@ -1006,6 +1012,7 @@ export class IncidentsService {
           metadata: { ...metadata },
         })
         .execute();
+      if (inserted) await noteInheritedLabel(trx, incidentRow.id, label);
 
       return { incident: mapIncidentRow(incidentRow), created: inserted === true };
     });

@@ -431,6 +431,10 @@ export function describeHistoryEntry(entry: Pick<IncidentHistoryEntry, 'action' 
     case 'priority_change':
       return `Priority changed from ${entry.oldValue ?? 'automatic'} to ${entry.newValue ?? 'automatic'}`;
     case 'tlp_change':
+      if (entry.metadata?.reason === 'inherited') {
+        const from = { split: 'the incident its detections were in', linked: 'an incident about the same entity' };
+        return `TLP:${entry.newValue} inherited from ${from[entry.metadata.from as keyof typeof from] ?? 'the previous incident'}`;
+      }
       return `TLP changed from ${entry.oldValue ? `TLP:${entry.oldValue}` : 'not set'} to ${entry.newValue ? `TLP:${entry.newValue}` : 'not set'}`;
     case 'reference_change':
       return entry.newValue ? 'Case reference changed' : 'Case reference removed';

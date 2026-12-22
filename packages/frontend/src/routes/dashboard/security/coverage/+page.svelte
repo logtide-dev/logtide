@@ -26,12 +26,14 @@
 	import Download from '@lucide/svelte/icons/download';
 	import CoverageSummary from '$lib/components/siem/coverage/CoverageSummary.svelte';
 	import ScopeDialog from '$lib/components/siem/coverage/ScopeDialog.svelte';
+	import ExternalMark from '$lib/components/siem/coverage/ExternalMark.svelte';
 	import CoverageMatrix from '$lib/components/siem/coverage/CoverageMatrix.svelte';
 	import TechniqueDialog from '$lib/components/siem/coverage/TechniqueDialog.svelte';
 	import {
 		COVERAGE_STATES,
 		STATE_STYLE,
 		filterTechniques,
+		listRows,
 		tacticColumns,
 	} from '$lib/components/siem/coverage/coverage-model';
 
@@ -49,6 +51,7 @@
 	let stateFilter = $state<CoverageState | ''>('');
 	let platformFilter = $state('');
 	let textFilter = $state('');
+	let externalOnly = $state(false);
 	let sequence = 0;
 	let editingScope = $state(false);
 	const canManage = $derived(
@@ -60,7 +63,12 @@
 
 	const shown = $derived(
 		coverage
-			? filterTechniques(coverage.techniques, { state: stateFilter, platform: platformFilter, text: textFilter })
+			? filterTechniques(coverage.techniques, { state: stateFilter, platform: platformFilter, text: textFilter, external: externalOnly })
+			: []
+	);
+	const rows = $derived(
+		coverage
+			? listRows(coverage.techniques, { state: stateFilter, platform: platformFilter, text: textFilter, external: externalOnly })
 			: []
 	);
 	const columns = $derived(coverage ? tacticColumns(coverage.techniques, shown) : []);
@@ -182,6 +190,10 @@
 					<option value={platform}>{platform}</option>
 				{/each}
 			</select>
+			<label class="flex items-center gap-2 text-sm max-md:min-h-11">
+				<input type="checkbox" bind:checked={externalOnly} />
+				Seen by external sources
+			</label>
 			<div class="ml-auto flex gap-1" role="group" aria-label="View">
 				<Button variant={view === 'matrix' ? 'default' : 'outline'} size="sm" class="max-md:h-11" aria-pressed={view === 'matrix'} onclick={() => (view = 'matrix')}>Matrix</Button>
 				<Button variant={view === 'list' ? 'default' : 'outline'} size="sm" class="max-md:h-11" aria-pressed={view === 'list'} onclick={() => (view = 'list')}>List</Button>
@@ -203,13 +215,14 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each shown as t (t.id)}
+						{#each rows as t (t.id)}
 							{@const style = STATE_STYLE[t.state]}
 							<tr class="border-b last:border-0">
-								<th scope="row" class="px-3 py-2 text-left font-normal">
+								<th scope="row" class="px-3 py-2 text-left font-normal {t.id.includes('.') ? 'pl-8' : ''}">
 									<button type="button" class="text-left hover:underline max-md:min-h-11" onclick={() => (selected = t)}>
 										{t.id} {t.name}
 									</button>
+									<ExternalMark count={t.externalDetections} />
 								</th>
 								<td class="px-3 py-2">
 									<span class="inline-flex items-center gap-1.5">

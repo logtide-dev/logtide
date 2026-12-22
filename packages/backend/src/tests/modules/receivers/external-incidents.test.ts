@@ -201,6 +201,38 @@ describe('incidents from external sources', () => {
     expect(await openOrUpdateExternal(message(other, 'fresh'))).toMatchObject({ collected: false });
   }, 60_000);
 
+  it('goes on with the label of the incident of the same key, also in the one that collects a flood', async () => {
+    const s = await setup();
+    await openOrUpdateExternal(message(s.receiverId, 'k'));
+    const [first] = await incidentsOf(s.orgId);
+    await incidentsService.update(first.id, s.orgId, { tlp: 'RED' }, s.user.id);
+    await openOrUpdateExternal(resolved(s.receiverId, 'k'));
+    const later = () => ({ receivedAt: new Date((clock += 2 * 60 * MINUTE)) });
+    await openOrUpdateExternal(message(s.receiverId, 'k', later()));
+    const second = (await incidentsOf(s.orgId)).find((i) => i.previous_incident_id === first.id)!;
+    expect(second).toMatchObject({ tlp: 'RED' });
+    const notes = await db.selectFrom('incident_history').select('metadata').where('incident_id', '=', second.id).where('action', '=', 'tlp_change').execute();
+    expect(notes).toMatchObject([{ metadata: { reason: 'inherited', fromIncidentId: first.id } }]);
+
+    // Past the hourly limit the same key goes into the incident that lists the titles.
+    await openOrUpdateExternal({ ...resolved(s.receiverId, 'k'), ...later() });
+    await db
+      .insertInto('incidents')
+      .values(
+        Array.from({ length: NEW_INCIDENTS_PER_HOUR }, (_, i) => ({
+          organization_id: s.orgId, project_id: s.project.id, receiver_id: s.receiverId, title: `Filler ${i}`,
+          severity: 'low' as const, source: 'external' as const,
+        }))
+      )
+      .execute();
+    await openOrUpdateExternal(message(s.receiverId, 'other', later()));
+    const flood = async () => (await incidentsOf(s.orgId)).find((i) => i.title.includes('grouped together'))!;
+    expect((await flood()).tlp).toBeNull();
+    await openOrUpdateExternal(message(s.receiverId, 'k', later()));
+    expect(await flood()).toMatchObject({ tlp: 'RED', description: expect.stringContaining('- Alert k') });
+    clock = Date.now();
+  });
+
   it('many messages at once for one key open one incident', async () => {
     const s = await setup();
     await Promise.all(Array.from({ length: 20 }, () => openOrUpdateExternal(message(s.receiverId, 'k', { receivedAt: new Date() }))));
