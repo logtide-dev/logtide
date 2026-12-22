@@ -55,3 +55,21 @@ describe('usage page load failure', () => {
     await vi.waitFor(() => expect(h.getUsage.mock.calls.length).toBeGreaterThan(callsBefore));
   });
 });
+
+describe('usage page partial and full failures', () => {
+  it('shows no zero counts or empty texts under a failed load', async () => {
+    h.getUsage.mockRejectedValue(new Error('upstream 503'));
+    render(Page);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Events ingested')).toBeNull();
+    expect(screen.queryByText('No usage data for this period.')).toBeNull();
+  });
+
+  it('says the limits could not be loaded instead of no data', async () => {
+    h.getUsage.mockResolvedValue({ usage: [] });
+    h.getCapabilityUsage.mockRejectedValue(new Error('down'));
+    render(Page);
+    expect(await screen.findByText('Could not load limits')).toBeInTheDocument();
+    expect(screen.queryByText('No capability data available.')).toBeNull();
+  });
+});

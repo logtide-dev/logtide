@@ -22,6 +22,7 @@
   } from '$lib/components/ui/table';
   import { Button } from '$lib/components/ui/button';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import TimeRangeButtons from '$lib/components/TimeRangeButtons.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import QuotaStateBadge from '$lib/components/QuotaStateBadge.svelte';
@@ -59,6 +60,8 @@
   let breakdown = $state<UsageBreakdown | null>(null);
   let storage = $state<StorageUsageResponse | null>(null);
   let capabilities = $state<CapabilityUsage[]>([]);
+  let storageFailed = $state(false);
+  let capabilitiesFailed = $state(false);
 
   let lastLoadedOrgId = $state<string | null>(null);
   let lastLoadedDays = $state<number | null>(null);
@@ -125,6 +128,8 @@
     loading = true;
     error = '';
     storage = null;
+    storageFailed = false;
+    capabilitiesFailed = false;
     try {
       const to = new Date().toISOString();
       const from = new Date(Date.now() - selectedDays * 86_400_000).toISOString();
@@ -134,8 +139,14 @@
         getUsage({ organizationId: orgId, from, to, groupBy: 'day', type: 'logs.ingested.events' }),
         getUsage({ organizationId: orgId, from, to, groupBy: 'day', type: 'logs.ingested.bytes' }),
         getUsageBreakdown({ organizationId: orgId, from, to }),
-        getStorageUsage({ organizationId: orgId, from, to }).catch(() => null),
-        getCapabilityUsage(orgId).catch(() => ({ capabilities: [] })),
+        getStorageUsage({ organizationId: orgId, from, to }).catch(() => {
+          storageFailed = true;
+          return null;
+        }),
+        getCapabilityUsage(orgId).catch(() => {
+          capabilitiesFailed = true;
+          return { capabilities: [] };
+        }),
       ]);
 
       byDayEvents = dayEvt.usage;
@@ -271,7 +282,7 @@
         <Button variant="outline" size="sm" onclick={load}>Retry</Button>
       {/snippet}
     </EmptyState>
-  {/if}
+  {:else}
 
   <!-- Summary cards -->
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -343,6 +354,8 @@
         <div class="flex justify-center py-10">
           <Spinner />
         </div>
+      {:else if capabilitiesFailed}
+        <LoadError message="Could not load limits" onRetry={load} />
       {:else if capabilities.length === 0}
         <div class="py-10 text-center">
           <Gauge class="mx-auto h-10 w-10 text-muted-foreground/40" />
@@ -395,6 +408,8 @@
         <div class="flex justify-center py-10">
           <Spinner />
         </div>
+      {:else if storageFailed}
+        <div class="p-6"><LoadError message="Could not load storage usage" onRetry={load} /></div>
       {:else if !storage || storage.series.length === 0}
         <div class="py-12 text-center">
           <BarChart3 class="mx-auto h-10 w-10 text-muted-foreground/40" />
@@ -614,4 +629,5 @@
       </CardContent>
     </Card>
   </div>
+  {/if}
 </div>

@@ -48,6 +48,7 @@
 	} from '$lib/components/exceptions/error-group-links';
 	import { createRequestGuard } from '$lib/components/exceptions/request-guard';
 	import IssuePanel from '$lib/components/errors/IssuePanel.svelte';
+	import LoadError from '$lib/components/pipelines/LoadError.svelte';
 	import FileText from '@lucide/svelte/icons/file-text';
 	import Key from '@lucide/svelte/icons/key';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
@@ -74,13 +75,16 @@
 	let hasOlder = $state(false);
 	let hasNewer = $state(false);
 	let eventLoading = $state(false);
+	let eventFailed = $state(false);
 
 	// Trend
 	let trend = $state<ErrorGroupTrendsResult | null>(null);
+	let trendFailed = $state(false);
 
 	// Associated logs
 	let logs = $state<ErrorGroupLog[]>([]);
 	let logsTotal = $state(0);
+	let logsFailed = $state(false);
 	let loadingMore = $state(false);
 	let logsPage = $state(1);
 	const logsPerPage = 10;
@@ -133,7 +137,10 @@
 		hasOlder = false;
 		hasNewer = false;
 		logs = [];
+		logsTotal = 0;
 		logsPage = 1;
+		eventFailed = false;
+		logsFailed = false;
 		duplicates = [];
 
 		try {
@@ -163,6 +170,8 @@
 				logs = logsResult.logs;
 				logsTotal = logsResult.total;
 			}
+			eventFailed = !eventsResult;
+			logsFailed = !logsResult;
 			apiKeys = keysResult?.apiKeys ?? [];
 			members = (membersResult?.members ?? []).map((m) => ({
 				id: m.user.id,
@@ -224,9 +233,45 @@
 				to,
 				buckets: TREND_BUCKETS,
 			});
-			if (trendGuard.isLatest(token)) trend = result;
+			if (trendGuard.isLatest(token)) {
+				trend = result;
+				trendFailed = false;
+			}
 		} catch {
-			if (!quiet && trendGuard.isLatest(token)) trend = null;
+			if (!quiet && trendGuard.isLatest(token)) {
+				trend = null;
+				trendFailed = true;
+			}
+		}
+	}
+
+	async function retryEvent() {
+		const id = groupId;
+		eventFailed = false;
+		eventLoading = true;
+		try {
+			const result = await getErrorGroupEvents({ groupId: id, organizationId, limit: 1 });
+			if (id !== groupId) return;
+			currentEvent = result.events[0] ?? null;
+			hasOlder = result.hasOlder;
+			hasNewer = result.hasNewer;
+		} catch {
+			if (id === groupId) eventFailed = true;
+		} finally {
+			eventLoading = false;
+		}
+	}
+
+	async function retryLogs() {
+		const id = groupId;
+		logsFailed = false;
+		try {
+			const result = await getErrorGroupLogs({ groupId: id, organizationId, limit: logsPerPage, offset: 0 });
+			if (id !== groupId) return;
+			logs = result.logs;
+			logsTotal = result.total;
+		} catch {
+			if (id === groupId) logsFailed = true;
 		}
 	}
 
@@ -389,7 +434,9 @@
 				<CardTitle>Events over time</CardTitle>
 			</CardHeader>
 			<CardContent>
-				{#if trend && trend.trends[groupId]}
+				{#if trendFailed}
+					<LoadError message="Could not load the trend" onRetry={() => void loadTrend(groupId, organizationId, $scopeStore.range)} />
+				{:else if trend && trend.trends[groupId]}
 					<ErrorTrendChart counts={trend.trends[groupId]} from={trend.from} bucketMs={trend.bucketMs} />
 				{:else}
 					<p class="py-8 text-center text-sm text-muted-foreground">No trend data available</p>
@@ -400,19 +447,23 @@
 		<Tabs.Root value="event" class="w-full">
 			<Tabs.List>
 				<Tabs.Trigger value="event">Latest event</Tabs.Trigger>
-				<Tabs.Trigger value="logs">Associated logs ({logsTotal.toLocaleString('en-US')})</Tabs.Trigger>
+				<Tabs.Trigger value="logs">Associated logs{logsFailed ? '' : ` (${logsTotal.toLocaleString('en-US')})`}</Tabs.Trigger>
 			</Tabs.List>
 
 			<Tabs.Content value="event" class="mt-4">
-				<LatestEventPanel
-					event={currentEvent}
-					loading={eventLoading}
-					{hasOlder}
-					{hasNewer}
-					projectId={group.projectId}
-					onOlder={() => stepEvent('older')}
-					onNewer={() => stepEvent('newer')}
-				/>
+				{#if eventFailed}
+					<LoadError message="Could not load the latest event" onRetry={retryEvent} />
+				{:else}
+					<LatestEventPanel
+						event={currentEvent}
+						loading={eventLoading}
+						{hasOlder}
+						{hasNewer}
+						projectId={group.projectId}
+						onOlder={() => stepEvent('older')}
+						onNewer={() => stepEvent('newer')}
+					/>
+				{/if}
 			</Tabs.Content>
 
 			<Tabs.Content value="logs" class="mt-4">
@@ -425,7 +476,9 @@
 						<CardDescription>Log entries that triggered this error</CardDescription>
 					</CardHeader>
 					<CardContent>
-						{#if logs.length > 0}
+						{#if logsFailed}
+							<LoadError message="Could not load the associated logs" onRetry={retryLogs} />
+						{:else if logs.length > 0}
 							<div class="space-y-2">
 								{#each logs as log (log.id)}
 									<div class="rounded-lg border p-3 transition-colors hover:bg-accent/50">
