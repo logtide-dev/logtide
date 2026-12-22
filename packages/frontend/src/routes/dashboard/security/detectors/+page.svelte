@@ -4,7 +4,7 @@
   import { layoutStore } from '$lib/stores/layout';
   import { detectorsAPI, type DetectorListItem, type TravelSummary, type VolumeSummary } from '$lib/api/detectors';
   import { projectsAPI } from '$lib/api/projects';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -84,20 +84,19 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Detectors"
+  <SecurityHeader
+    section="rules"
     description="Detectors notice what a rule cannot, because a rule looks at one log at a time. Each one starts in test and you promote it by hand."
-    appliesTo="organization"
   >
-    {#snippet actions()}
+    {#snippet primary()}
       {#if canManage}
-        <Button class="max-md:w-full" href="/dashboard/security/detectors/new">
+        <Button size="sm" class="max-md:h-11 max-md:flex-1" href="/dashboard/security/detectors/new">
           <Plus aria-hidden="true" />
           New detector
         </Button>
       {/if}
     {/snippet}
-  </PageHeader>
+  </SecurityHeader>
 
   {#if loading && detectors.length === 0}
     <div class="space-y-3" aria-busy="true" aria-label="Loading detectors">

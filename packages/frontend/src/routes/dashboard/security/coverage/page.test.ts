@@ -145,7 +145,8 @@ describe('ATT&CK coverage page', () => {
   it('lets an admin say which platforms the organization has', async () => {
     render(Page);
     await screen.findByText('Covered 0 of 2 techniques in scope');
-    await fireEvent.click(screen.getByRole('button', { name: 'What counts' }));
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Choose what counts' }));
     const dialog = await screen.findByRole('dialog');
     await fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Windows' }));
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));

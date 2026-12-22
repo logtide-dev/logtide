@@ -74,7 +74,8 @@ describe('entity page', () => {
 
   it('resets only with a reason', async () => {
     render(Page);
-    await fireEvent.click(await screen.findByRole('button', { name: 'Reset score' }));
+    await fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Reset score' }));
     const dialog = await screen.findByRole('alertdialog');
     const confirm = within(dialog).getByRole('button', { name: 'Reset score' });
     expect(confirm).toBeDisabled();

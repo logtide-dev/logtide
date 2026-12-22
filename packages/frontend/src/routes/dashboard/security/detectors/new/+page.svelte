@@ -9,7 +9,7 @@
   import { toastStore } from '$lib/stores/toast';
   import { detectorsAPI, type DetectorType, type TravelConfig, type VolumeConfig } from '$lib/api/detectors';
   import { projectsAPI } from '$lib/api/projects';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -100,7 +100,8 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
+  <SecurityHeader
+    section="rules"
     title="New detector"
     breadcrumbs={[{ label: 'Detectors', href: '/dashboard/security/detectors' }, { label: 'New detector' }]}
   />

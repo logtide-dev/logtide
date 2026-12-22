@@ -10,11 +10,12 @@
   import { layoutStore } from '$lib/stores/layout';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import SeverityBadge from '$lib/components/app/SeverityBadge.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
   import { Button } from '$lib/components/ui/button';
   import RuleStateField from '$lib/components/siem/rules/RuleStateField.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
@@ -307,13 +308,14 @@
       <span class="ml-3 text-muted-foreground">Loading rule</span>
     </div>
   {:else}
-    <PageHeader
+    <SecurityHeader
+      section="rules"
       title={rule.title}
       breadcrumbs={[
-        { label: 'Security', href: '/dashboard/security' },
-        { label: 'Detection rules', href: '/dashboard/security/rules' },
+        { label: 'Rules', href: '/dashboard/security/rules' },
         { label: rule.title },
       ]}
+      more={canManage ? [{ label: 'Delete rule', icon: Trash2, destructive: true, onSelect: () => (showDelete = true) }] : []}
     >
       {#snippet meta()}
         <SeverityBadge kind="severity" value={rule!.level} />
@@ -323,16 +325,13 @@
         {/if}
         <RuleStateField rule={rule!} disabled={toggling || !canManage} onChange={chooseState} />
       {/snippet}
-      {#snippet actions()}
-        <RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />
-        {#if canManage}
-          {#if rule!.editable}
-            <Button variant="outline" onclick={openYamlEditor}>Edit YAML</Button>
-          {/if}
-          <Button variant="destructive" onclick={() => (showDelete = true)}>Delete rule</Button>
+      {#snippet scope()}<RefreshControl refresh={autoRefresh} busy={loading || matchesLoading} />{/snippet}
+      {#snippet primary()}
+        {#if canManage && rule!.editable}
+          <Button size="sm" variant="outline" class="max-md:h-11" onclick={openYamlEditor}>Edit YAML</Button>
         {/if}
       {/snippet}
-    </PageHeader>
+    </SecurityHeader>
 
     <div class="space-y-10">
       {#if quiet}

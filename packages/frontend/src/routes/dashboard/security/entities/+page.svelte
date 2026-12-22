@@ -7,10 +7,11 @@
   import { layoutStore } from '$lib/stores/layout';
   import { riskAPI, type EntitySummary, type EntityType, type RiskSettings } from '$lib/api/risk';
   import { projectsAPI } from '$lib/api/projects';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
+  import Settings from '@lucide/svelte/icons/settings';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Checkbox } from '$lib/components/ui/checkbox';
@@ -124,15 +125,11 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Entities"
+  <SecurityHeader
+    section="entities"
     description="Addresses and hosts with the signals gathered about them lately. A score is a sum of detections, not a verdict."
-    appliesTo="organization"
-  >
-    {#snippet actions()}
-      <Button variant="outline" class="max-md:w-full" href="/dashboard/security/entities/settings">Score settings</Button>
-    {/snippet}
-  </PageHeader>
+    more={[{ label: 'Score settings', icon: Settings, href: '/dashboard/security/entities/settings' }]}
+  />
 
   {#if error}
     <EmptyState variant="error" title="Could not load entities" description={error}>

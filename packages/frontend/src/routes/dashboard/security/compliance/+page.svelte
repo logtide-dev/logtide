@@ -17,10 +17,11 @@
 	import { toastStore } from '$lib/stores/toast';
 	import { projectsAPI } from '$lib/api/projects';
 	import { complianceAPI } from '$lib/api/compliance';
-	import PageHeader from '$lib/components/app/PageHeader.svelte';
+	import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
 	import EmptyState from '$lib/components/app/EmptyState.svelte';
 	import ScopeBar from '$lib/components/app/ScopeBar.svelte';
 	import Timestamp from '$lib/components/app/Timestamp.svelte';
+	import { SelectField } from '$lib/components/ui/select';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton';
 	import Download from '@lucide/svelte/icons/download';
@@ -173,26 +174,25 @@
 </svelte:head>
 
 <div id="compliance-print" class="container mx-auto {containerPadding} {maxWidthClass}">
-	<PageHeader title="Compliance tags" description="Which of your detection rules help with each control, and what they found.">
-		{#snippet actions()}
-			<div class="flex flex-wrap gap-2 print:hidden">
-				<ScopeBar mode="multi" {projects} showTime={false} />
-				<select class="h-8 rounded-md border border-input bg-background px-2 text-sm max-md:h-11" aria-label="Period" bind:value={days}>
-					{#each PERIODS as period (period)}
-						<option value={period}>Last {period} days</option>
-					{/each}
-				</select>
-				<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!report} onclick={exportCsv}>
-					<Download class="mr-1 h-4 w-4" aria-hidden="true" />
-					Export CSV
-				</Button>
-				<Button variant="outline" size="sm" class="h-8 max-md:h-11" disabled={!report} onclick={() => window.print()}>
-					<Printer class="mr-1 h-4 w-4" aria-hidden="true" />
-					Print
-				</Button>
-			</div>
+	<SecurityHeader
+		section="coverage"
+		description="Which of your detection rules help with each control, and what they found."
+		more={[
+			{ label: 'Export as CSV', icon: Download, disabled: !report, onSelect: exportCsv },
+			{ label: 'Print this report', icon: Printer, disabled: !report, onSelect: () => window.print() },
+		]}
+	>
+		{#snippet scope()}
+			<ScopeBar mode="multi" {projects} showTime={false} />
+			<SelectField
+				class="w-36 max-md:h-11"
+				aria-label="Period"
+				value={String(days)}
+				onValueChange={(v) => (days = Number(v) as typeof days)}
+				options={PERIODS.map((period) => ({ value: String(period), label: `Last ${period} days` }))}
+			/>
 		{/snippet}
-	</PageHeader>
+	</SecurityHeader>
 
 	<p class="mb-4 rounded-lg border border-warning/60 bg-warning/10 p-3 text-sm" role="note">
 		{COMPLIANCE_DISCLAIMER}

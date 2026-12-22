@@ -16,7 +16,7 @@
     type SyncRun,
   } from '$lib/api/sigma-sources';
   import { formatDateTime } from '$lib/utils/datetime';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -186,12 +186,13 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
+  <SecurityHeader
+    section="rules"
     title="Changes from {sourceName}"
     description="What each sync changes in your rules."
     breadcrumbs={[
-      { label: 'Detection rules', href: '/dashboard/security/rules' },
-      { label: 'Rule sources', href: '/dashboard/security/rules/sources' },
+      { label: 'Rules', href: '/dashboard/security/rules' },
+      { label: 'Sources', href: '/dashboard/security/rules/sources' },
       { label: sourceName },
     ]}
   />

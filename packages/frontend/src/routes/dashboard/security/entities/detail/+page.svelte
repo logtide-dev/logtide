@@ -6,7 +6,7 @@
   import { layoutStore } from '$lib/stores/layout';
   import { toastStore } from '$lib/stores/toast';
   import { riskAPI, type EntityDetail, type EntityRef, type EntityType, type RiskSettings } from '$lib/api/risk';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
@@ -128,27 +128,26 @@
   {:else if !entity}
     <p role="status" class="text-sm text-muted-foreground">Loading...</p>
   {:else}
-    <PageHeader
+    <SecurityHeader
+      section="entities"
       title={entity.value}
       description={entity.type === 'user'
         ? 'A sum of signals about an account. It says nothing about the person behind it: read the detections before drawing conclusions.'
         : 'A sum of signals about this entity, not a verdict. Read the detections before drawing conclusions.'}
       breadcrumbs={[{ label: 'Entities', href: '/dashboard/security/entities' }, { label: entity.value }]}
+      more={canManage
+        ? [
+            entity.excluded
+              ? { label: 'Manage exclusions', href: '/dashboard/security/entities/settings' }
+              : { label: 'Exclude from the score', onSelect: () => (excludeOpen = true) },
+            { label: 'Reset score', onSelect: () => (resetOpen = true) },
+          ]
+        : []}
     >
       {#snippet meta()}
         <span class="text-sm text-muted-foreground">{TYPE_LABELS[entity!.type]}{entity!.excluded ? ', excluded' : ''}</span>
       {/snippet}
-      {#snippet actions()}
-        {#if canManage}
-          <Button variant="outline" class="max-md:flex-1" onclick={() => (resetOpen = true)}>Reset score</Button>
-          {#if !entity!.excluded}
-            <Button variant="outline" class="max-md:flex-1" onclick={() => (excludeOpen = true)}>Exclude</Button>
-          {:else}
-            <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/entities/settings">Manage exclusions</Button>
-          {/if}
-        {/if}
-      {/snippet}
-    </PageHeader>
+    </SecurityHeader>
 
     <div class="space-y-8">
       <section class="space-y-3 rounded-lg border border-border bg-card p-4" aria-label="Score">

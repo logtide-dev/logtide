@@ -7,7 +7,7 @@
   import { toastStore } from '$lib/stores/toast';
   import { sigmaTuningAPI, type SyncEntry, type SyncEntryStatus, type SyncRun } from '$lib/api/sigma-tuning';
   import { formatDateTime } from '$lib/utils/datetime';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import { Button } from '$lib/components/ui/button';
@@ -149,22 +149,17 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
+  <SecurityHeader
+    section="rules"
     title="Sync results"
     description="What each sync from SigmaHQ brought in, and what it could not."
-    appliesTo="organization"
     breadcrumbs={[
-      { label: 'Security', href: '/dashboard/security' },
-      { label: 'Detection rules', href: '/dashboard/security/rules' },
+      { label: 'Rules', href: '/dashboard/security/rules' },
+      { label: 'Sources', href: '/dashboard/security/rules/sources' },
       { label: 'Sync results' },
     ]}
-  >
-    {#snippet actions()}
-      <Button variant="outline" href="/dashboard/security/rules?readiness=not_supported">
-        All rules that cannot run
-      </Button>
-    {/snippet}
-  </PageHeader>
+    more={[{ label: 'See all rules that cannot run', href: '/dashboard/security/rules?readiness=not_supported' }]}
+  />
 
   {#if runsError}
     <EmptyState variant="error" title="Could not load sync results" description={runsError}>
