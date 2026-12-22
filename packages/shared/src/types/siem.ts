@@ -2,6 +2,7 @@ import type { Severity, IncidentStatus } from '../constants/siem-constants.js';
 import type { PackCategory } from '../constants/sigma-constants.js';
 import type { IncidentSource } from '../constants/monitoring-constants.js';
 import type { PanelTimeRange } from './dashboard.js';
+import type { IncidentPriority, Tlp } from './incident.js';
 
 export interface DetectionEvent {
   id: string;
@@ -89,6 +90,11 @@ export interface CreateDetectionEventInput {
 
 export interface Incident {
   id: string;
+  /** Chosen by hand; without it the one proposed from the severity applies. */
+  priority?: IncidentPriority | null;
+  tlp?: Tlp | null;
+  /** Ticket of another system, text or link. */
+  caseReference?: string | null;
   organizationId: string;
   projectId: string | null;
   title: string;
