@@ -66,7 +66,7 @@ export async function measureJson(bytes: Buffer): Promise<JsonShape> {
     if (depth === 0) return true;
     if (!named) return false;
     // A name written with escapes is not worth decoding: it counts as one of them.
-    const name = bytes.latin1Slice(from, Math.min(to, from + 80));
+    const name = bytes.toString('latin1', from, Math.min(to, from + 80));
     return name.includes('\\') || RECORD_ARRAY.test(name);
   };
 
