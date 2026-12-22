@@ -35,6 +35,7 @@ export function sectionListPath(pathname: string): string {
     if (!sub) return '/dashboard/security';
     if (sub === 'rules') return '/dashboard/security/rules';
     if (sub === 'log-sources') return '/dashboard/security/log-sources';
+    if (sub === 'exceptions') return '/dashboard/security/exceptions';
     if (sub === 'incidents') return '/dashboard/incidents';
     return '/dashboard/security';
   }

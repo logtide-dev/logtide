@@ -12,6 +12,7 @@ import Activity from '@lucide/svelte/icons/activity';
 import Shield from '@lucide/svelte/icons/shield';
 import ShieldCheck from '@lucide/svelte/icons/shield-check';
 import Cable from '@lucide/svelte/icons/cable';
+import ShieldOff from '@lucide/svelte/icons/shield-off';
 import FolderKanban from '@lucide/svelte/icons/folder-kanban';
 import Settings from '@lucide/svelte/icons/settings';
 import Book from '@lucide/svelte/icons/book';
@@ -39,6 +40,7 @@ const ICONS: Record<string, Component<any>> = {
   'security-overview': Shield as unknown as Component<any>,
   'security-rules': ShieldCheck as unknown as Component<any>,
   'security-log-sources': Cable as unknown as Component<any>,
+  'security-exceptions': ShieldOff as unknown as Component<any>,
   projects: FolderKanban as unknown as Component<any>,
   settings: Settings as unknown as Component<any>,
   docs: Book as unknown as Component<any>,

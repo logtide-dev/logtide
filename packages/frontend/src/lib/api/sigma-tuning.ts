@@ -90,9 +90,9 @@ function withQuery(path: string, query: Query): string {
   return `${path}?${params.toString()}`;
 }
 
-async function send(path: string, method = 'GET', body?: unknown): Promise<Response> {
+async function send(path: string, method = 'GET', body?: unknown, base = '/api/v1/sigma'): Promise<Response> {
   const token = getAuthToken();
-  const response = await fetch(`${getApiUrl()}/api/v1/sigma${path}`, {
+  const response = await fetch(`${getApiUrl()}${base}${path}`, {
     method,
     headers: {
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -178,6 +178,41 @@ export const sigmaTuningAPI = {
     runId: string,
     query: { organizationId: string; status?: SyncEntryStatus; search?: string },
   ): Promise<Blob> => (await send(withQuery(`/sync/runs/${runId}/export`, query))).blob(),
+};
+
+export interface ExceptionListItem {
+  id: string;
+  ruleId: string;
+  ruleTitle: string;
+  conditions: Array<{ field: string; operator: string; values: string[] }>;
+  reason: string | null;
+  expiresAt: string | null;
+  hitCount: number;
+  lastHitAt: string | null;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+export interface ExceptionPatch {
+  conditions?: ExceptionListItem['conditions'];
+  reason?: string | null;
+  expiresAt?: string | null;
+}
+
+/** The exceptions of every rule. Creating and deleting one stays with its rule. */
+export const exceptionListAPI = {
+  list: async (query: {
+    organizationId: string;
+    ruleId?: string;
+    state?: 'active' | 'expired';
+    limit: number;
+    offset: number;
+  }): Promise<{ exceptions: ExceptionListItem[]; total: number }> =>
+    (await send(withQuery('/exceptions', query), 'GET', undefined, '/api/v1/siem')).json(),
+
+  update: async (id: string, organizationId: string, patch: ExceptionPatch): Promise<void> => {
+    await send(`/exceptions/${id}`, 'PATCH', { organizationId, ...patch }, '/api/v1/siem');
+  },
 };
 
 /** The API refuses empty or null parts of a target. */
