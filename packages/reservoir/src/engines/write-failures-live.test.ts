@@ -1,13 +1,13 @@
 // Rows that a real database cannot take, or has already, among others that it
-// can. Opt-in, like conformance/live.test.ts: RESERVOIR_CONFORMANCE_ENGINES
-// lists the engines and RESERVOIR_*_URL says where they are. Own database or
-// schema: the conformance suites drop theirs.
+// can. Runs on every engine where they are required (RESERVOIR_CONFORMANCE_REQUIRED=1,
+// as in CI), otherwise on those in RESERVOIR_CONFORMANCE_ENGINES; RESERVOIR_*_URL
+// says where they are. Own database or schema: the conformance suites drop theirs.
 
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@clickhouse/client';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { probeConformanceTarget, resolveConformanceTarget } from '../conformance/index.js';
+import { isConformanceRequired, probeConformanceTarget, resolveConformanceTarget } from '../conformance/index.js';
 import { parseConformanceEngines } from '../conformance/targets.js';
 import { isWriteFailed } from '../core/ingest-outcome.js';
 import type { LogRecord, SpanRecord, StorageConfig, TraceRecord } from '../core/types.js';
@@ -15,7 +15,7 @@ import { ClickHouseEngine } from './clickhouse/clickhouse-engine.js';
 import { MongoDBEngine } from './mongodb/mongodb-engine.js';
 import { TimescaleEngine } from './timescale/timescale-engine.js';
 
-const engines = parseConformanceEngines();
+const engines = isConformanceRequired() ? ['timescale', 'clickhouse', 'mongodb'] : parseConformanceEngines();
 const DAY = 86_400_000;
 const SCHEMA = 'reservoir_ts_write_failures';
 const ORG = randomUUID();
