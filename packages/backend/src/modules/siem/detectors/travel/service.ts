@@ -1225,7 +1225,11 @@ async function describeMany(
           .where((eb) => eb.or([eb('detector_id', 'is', null), eb('detector_id', '!=', detector.id)]))
           .limit(1)
           .executeTakeFirst();
-        const keep = others !== undefined || (await keepsDescription(trx, incidentId));
+        const byHand = await keepsDescription(trx, incidentId);
+        const keep = byHand || others !== undefined;
+        // Once other rules are in, the text is left alone: a number in it would grow old.
+        const ours = `Rule: ${RULE_TITLE}. Sign-ins from `;
+        const stale = !byHand && others !== undefined && !!incident.description?.startsWith(ours);
         // By the number of addresses, not by the text: those seen when somebody was last told.
         const told = incident.notified_at ? new Date(incident.notified_at).getTime() : null;
         const before = told === null ? 0 : rows.filter((r) => new Date(r.first).getTime() <= told).length;
@@ -1235,13 +1239,17 @@ async function describeMany(
           !incident.pending_notice &&
           rows.length > before &&
           (told === null || Date.now() - told >= HOUR);
-        if (keep && !grown) return;
+        const tail = 'All of them are in the detections of this incident.';
+        const text = !keep
+          ? `${ours}${addresses}: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${tail}`
+          : stale
+            ? `${ours}many addresses. ${tail}`
+            : null;
+        if ((text === null || text === incident.description) && !grown) return;
         await trx
           .updateTable('incidents')
           .set({
-            ...(!keep && {
-              description: `Rule: ${RULE_TITLE}. Sign-ins from ${addresses}: ${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}. All of them are in the detections of this incident.`,
-            }),
+            ...(text !== null && { description: text }),
             ...(grown && {
               pending_notice: JSON.stringify({
                 id: crypto.randomUUID(),
