@@ -815,11 +815,31 @@ describe('logs page: live tail', () => {
     await waitFor(() => expect(h.getLogs).toHaveBeenCalledTimes(1));
     await turnLiveOn();
     expect(info).toHaveBeenCalledWith('Live tail works with one project at a time. Showing Shop.');
-    expect(scopeStore.get().projectIds).toEqual(['p1']);
-    expect(h.createLogsWebSocket).toHaveBeenCalledTimes(1);
     expect(h.createLogsWebSocket).toHaveBeenCalledWith({ projectId: 'p1', q: undefined });
-    expect(lastGotoUrl().searchParams.get('project')).toBe('p1');
+    expect(screen.getByText('Showing Shop only, live tail follows one project')).toBeInTheDocument();
+    expect(scopeStore.get().projectIds).toEqual([]);
+    expect(scopeStore.getPersisted().projectIds).toEqual([]);
+    expect(lastGotoUrl().searchParams.get('project')).toBeNull();
     expect(lastGotoUrl().searchParams.get('live')).toBe('true');
+
+    // A new query reconnects without repeating the notice.
+    await submitQuery('boom');
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(info).toHaveBeenCalledTimes(1);
+
+    await fireEvent.click(liveSwitch());
+    await settle();
+    expect(logsCall().projectId).toEqual(['p1', 'p2']);
+    expect(screen.queryByText('Showing Shop only, live tail follows one project')).toBeNull();
+  });
+
+  it('shows the warning of a slow regex', async () => {
+    await renderPage('/dashboard/logs?project=p1&live=true');
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    sockets[0].emit({ type: 'connected' });
+    sockets[0].emit({ type: 'warning', error: 'Some logs were left out' });
+    await settle();
+    expect(screen.getByRole('status', { name: 'Live tail warning' }).textContent).toContain('Some logs were left out');
   });
 
   it('disables the time range while live', async () => {

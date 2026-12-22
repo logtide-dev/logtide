@@ -223,6 +223,8 @@
   let projectsSeq = 0;
   let runSeq = 0;
   let tail: LiveTail | null = null;
+  /** Projects the one-project notice of the live tail was already shown for. */
+  let liveNoticeFor = "";
   let liveTried = false;
   /** The results are scrolled to their newest row. */
   let listAtTop = true;
@@ -239,6 +241,10 @@
   const projectKey = $derived(keyFor(resolvedIds));
   const selectedIndex = $derived(
     selectedId === null ? -1 : rows.findIndex((log, i) => rowKey(log, i) === selectedId),
+  );
+  /** The project the live tail follows when the selection has several. */
+  const liveOnlyName = $derived(
+    live && resolvedIds.length > 1 ? (projects.find((p) => p.id === resolvedIds[0])?.name ?? resolvedIds[0]) : null,
   );
   const highlightQuery = $derived(run ? run.query : null);
   const everReceivedLogs = $derived.by(() => {
@@ -677,15 +683,16 @@
     }
   }
 
-  /** Live tail follows one project: several scoped projects narrow to the first one, with a notice. */
+  /**
+   * Live tail follows one project: the first of several scoped ones, with a notice. The
+   * selection itself is left alone, for this page and the others.
+   */
   function liveProjectId(): string | null {
     const ids = resolveIds(scope.projectIds, projects);
-    if (ids.length > 1) {
-      const first = ids[0];
-      setScope({ projectIds: [first], range: scope.range });
-      const name = projects.find((p) => p.id === first)?.name ?? first;
+    if (ids.length > 1 && liveNoticeFor !== ids.join()) {
+      liveNoticeFor = ids.join();
+      const name = projects.find((p) => p.id === ids[0])?.name ?? ids[0];
       toastStore.info(`Live tail works with one project at a time. Showing ${name}.`);
-      return first;
     }
     return ids[0] ?? null;
   }
@@ -739,6 +746,7 @@
     if (next === live) return;
     if (next) {
       live = true;
+      liveNoticeFor = "";
       if (!liveTried) {
         liveTried = true;
         void checklistStore.completeItem("try-live-tail");
@@ -1546,6 +1554,9 @@
           {/if}
           {#if live}
             <span class="text-muted-foreground">Newest first, up to {liveLimit.toLocaleString("en-US")} kept</span>
+            {#if liveOnlyName}
+              <span class="text-warning-text">Showing {liveOnlyName} only, live tail follows one project</span>
+            {/if}
           {:else if run && run.preset && hasRun}
             <span class="hidden text-muted-foreground md:inline" title={asOfTitle}>Results as of {asOfText}</span>
           {/if}
