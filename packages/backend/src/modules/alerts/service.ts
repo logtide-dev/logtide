@@ -44,6 +44,7 @@ import {
 } from './metric-evaluator.js';
 import { runLogAlertPass } from './log-pass.js';
 import { withinReadLimit } from './query-limit.js';
+import { NOT_EVALUATED_WHILE_OFF } from './minute-windows.js';
 import { checksStopped, keepSustainedChecks, sustainedChecks, WITHOUT_EVALUATION_STATE, WITHOUT_SUSTAINED } from './rule-health.js';
 import { runSpanAlertPass, type DeliverAlertResults } from './span-pass.js';
 import { spanAlertSource, spanInstanceContext } from './span-evaluator.js';
@@ -474,6 +475,8 @@ export class AlertsService {
       updateData.metadata = WITHOUT_SUSTAINED;
     }
 
+    if (input.enabled === true) updateData.last_evaluated_at = NOT_EVALUATED_WHILE_OFF;
+
     if (input.enabled === false) {
       // A disabled rule is no longer evaluated (row A1): it is flipped to
       // disabled and ok under the rule row lock, then its incident is
@@ -766,7 +769,7 @@ export class AlertsService {
     if (!enabled) return this.stopRule(id, organizationId, set, trx);
     await trx
       .updateTable('alert_rules')
-      .set({ ...set, enabled: true })
+      .set({ ...set, enabled: true, last_evaluated_at: NOT_EVALUATED_WHILE_OFF })
       .where('id', '=', id)
       .where('organization_id', '=', organizationId)
       .execute();

@@ -996,7 +996,8 @@ export async function markOrganizationDeleted(
 
   // Nothing may run or notify for it until the purge: the workers that
   // evaluate these read them without going through a member.
-  await trx.updateTable('alert_rules').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
+  // Whatever brings an organization back finds rules that start from then (alerts/minute-windows.ts).
+  await trx.updateTable('alert_rules').set({ enabled: false, last_evaluated_at: null }).where('organization_id', '=', organizationId).execute();
   await trx.updateTable('monitors').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
   await trx.updateTable('digest_configs').set({ enabled: false }).where('organization_id', '=', organizationId).execute();
   await trx

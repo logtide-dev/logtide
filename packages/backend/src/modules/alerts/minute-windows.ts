@@ -1,4 +1,4 @@
-import type { Selectable } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import type { AlertRulesTable } from '../../database/types.js';
 import { minuteOf } from './rule-health.js';
 
@@ -16,6 +16,12 @@ import { minuteOf } from './rule-health.js';
 const MINUTE_MS = 60_000;
 /** Most windows taken at once. After a longer gap the older ones are left out: nobody needs old notices. */
 export const MAX_WINDOWS = 3;
+
+/**
+ * `last_evaluated_at` for every write that switches a rule on: a rule that was off starts from
+ * now, and does not go back for the minutes it was off. One that is on already goes on.
+ */
+export const NOT_EVALUATED_WHILE_OFF = sql<Date | null>`CASE WHEN enabled THEN last_evaluated_at ELSE NULL END`;
 
 /** The times at which a rule is still to be evaluated, oldest first, the last one in the minute of `now`. */
 export function dueWindows(rule: Pick<Selectable<AlertRulesTable>, 'last_evaluated_at'>, now: Date): Date[] {

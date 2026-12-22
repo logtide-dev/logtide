@@ -196,6 +196,33 @@ describe('metric rule evaluation (ungrouped)', () => {
     }
   });
 
+  it.each([
+    ['the rule itself', async (id: string, organizationId: string, enabled: boolean) => void (await alertsService.updateAlertRule(id, organizationId, { enabled }))],
+    ['what it follows (linked Sigma rules, packs)', async (id: string, organizationId: string, enabled: boolean) =>
+      void (await db.transaction().execute((trx) => alertsService.switchWithin(trx, id, organizationId, enabled)))],
+  ])('a rule that was off does not fire for the time it was off: switched with %s', async (_name, turn) => {
+    const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
+    const base = Math.floor(NOW.getTime() / 60_000) * 60_000;
+    const asked: number[] = [];
+    runSpy.mockImplementation(async (req) => {
+      const minute = (Date.parse((req as { to: string }).to) - base) / 60_000;
+      asked.push(minute);
+      values = { '': minute >= 2 && minute <= 9 ? 0.95 : 0.1 };
+      return response(req);
+    });
+    await run(NOW);
+    await turn(rule.id, organization.id, false);
+    expect(await run(plus(NOW, 5))).toEqual([]);
+    await turn(rule.id, organization.id, true);
+    expect(await run(plus(NOW, 10))).toEqual([]);
+    expect(await run(plus(NOW, 11))).toEqual([]);
+    expect(asked).toEqual([0, 10, 11]);
+    // Saving a rule that is on already loses nothing.
+    await turn(rule.id, organization.id, true);
+    await run(plus(NOW, 13));
+    expect(asked).toEqual([0, 10, 11, 12, 13]);
+  });
+
   it('fires after N breaching runs, stays quiet while firing, resolves once', async () => {
     const { rule, organization } = await metricRule(config({ forEvaluations: 2 }));
     values = { '': 0.95 };
