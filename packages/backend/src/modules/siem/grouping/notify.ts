@@ -24,6 +24,23 @@ const MAX_WAITING = 1_000;
 const LISTED_IN_SUMMARY = 10;
 export const SIGMA_NOTIFICATION_COOLDOWN_MS = 5 * 60_000;
 
+/**
+ * False for anything that cannot be told, JSON null included: it is dropped,
+ * so that one bad row never keeps an organization from its other notices.
+ */
+function isReadable(notice: unknown): notice is PendingNoticeRow {
+  if (typeof notice !== 'object' || notice === null) return false;
+  const { id, kind, rules, severityFrom, grownFrom } = notice as Record<string, unknown>;
+  return (
+    typeof id === 'string' &&
+    id !== '' &&
+    (kind === 'opened' || kind === 'updated') &&
+    (rules === undefined || (Array.isArray(rules) && rules.every((r) => typeof r === 'string'))) &&
+    (severityFrom === undefined || typeof severityFrom === 'string') &&
+    (grownFrom === undefined || typeof grownFrom === 'number')
+  );
+}
+
 function jobFor(incident: IncidentDbRow): IncidentNotificationJob {
   const notice = incident.pending_notice!;
   const base = {
@@ -101,7 +118,12 @@ export async function flushNotices(organizationId: string, now = new Date()): Pr
     const sent: string[] = [];
     const held: IncidentDbRow[] = [];
     for (const incident of incidents) {
-      const notice = incident.pending_notice!;
+      const notice: unknown = incident.pending_notice;
+      if (!isReadable(notice)) {
+        console.error(`[SiemGrouping] Unreadable notice of incident ${incident.id} dropped:`, notice);
+        cleared.push(incident.id);
+        continue;
+      }
       if (!isActive(incident.status)) {
         cleared.push(incident.id);
         continue;
@@ -178,7 +200,7 @@ export async function toldByIncident(organizationId: string, detectionIds: strin
     .where('i.organization_id', '=', organizationId)
     .where('d.id', '=', sql<string>`ANY(${detectionIds}::uuid[])`)
     .where('d.grouping_state', '=', 'grouped')
-    .where((eb) => eb.or([eb('i.notified_at', 'is not', null), eb('i.pending_notice', 'is not', null)]))
+    .where((eb) => eb.or([eb('i.notified_at', 'is not', null), sql<boolean>`jsonb_typeof(i.pending_notice) = 'object'`]))
     .execute();
   if (rows.length === 0) return new Set();
 
