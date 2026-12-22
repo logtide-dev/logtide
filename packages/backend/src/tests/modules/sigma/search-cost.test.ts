@@ -240,16 +240,16 @@ describe('all the time of the rules of an organization counts', () => {
     organizationLimit.costlyMs = 0;
     rows.rules = [stored('spiky', { s: { message: 'x' }, condition: 's' })];
     let batch = 0;
-    let first = true;
+    let call = 0;
     const real = SigmaDetectionEngine.matchRule.bind(SigmaDetectionEngine);
     const spy = vi.spyOn(SigmaDetectionEngine, 'matchRule').mockImplementation((...args) => {
-      if (first && batch % every === 0) for (const until = performance.now() + 60; performance.now() < until; );
-      first = false;
+      // late in the batch, when the rule already has many quick runs
+      if (++call === 50 && batch % every === 0) for (const until = performance.now() + 60; performance.now() < until; );
       return real(...args);
     });
     const errors = new Map<string, RuleErrorSummary>();
     for (; batch < 7; batch++) {
-      first = true;
+      call = 0;
       await SigmaDetectionEngine.evaluateBatch(logs, `spiky ${every}`, undefined, errors);
     }
     spy.mockRestore();

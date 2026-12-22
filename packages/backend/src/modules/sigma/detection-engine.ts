@@ -155,7 +155,9 @@ class BatchCost {
    */
   private usual(at: number): { ms: number; runs: number } {
     const runs = this.runs[at];
-    const stall = runs > 2 ? Math.max(0, this.slowest[at] - (this.before[at]?.peak ?? 0)) : 0;
+    const peak = this.before[at]?.peak;
+    // Of one or two runs of an unknown rule nothing can be left out.
+    const stall = peak !== undefined || runs > 2 ? Math.max(0, this.slowest[at] - (peak ?? 0)) : 0;
     return { ms: this.ms[at] - stall, runs };
   }
 
