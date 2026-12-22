@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { parseWebhookEvent } from '@logtide/shared';
 import { db } from '../../../database/index.js';
 import type { AlertChecksNotificationData } from '../../../modules/alerts/types.js';
@@ -39,7 +40,7 @@ afterEach(() => {
 async function channel(organizationId: string, type: 'email' | 'webhook' | 'pagerduty', config: Record<string, unknown>, ruleIds: string[]) {
   const row = await db
     .insertInto('notification_channels')
-    .values({ organization_id: organizationId, name: type, type, config: config as never, enabled: true })
+    .values({ organization_id: organizationId, name: `${type} ${randomUUID()}`, type, config: config as never, enabled: true })
     .returning('id')
     .executeTakeFirstOrThrow();
   for (const alert_rule_id of ruleIds) {
