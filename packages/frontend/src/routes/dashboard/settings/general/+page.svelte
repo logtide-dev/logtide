@@ -206,7 +206,7 @@
   {#if isOwner}
     <p class="text-sm text-muted-foreground" data-testid="transfer-pointer">
       To hand the organization to someone else, use Transfer ownership on the
-      <a href="/dashboard/settings/members" class="text-primary-text hover:underline">Members page</a>.
+      <a href="/dashboard/settings/members" class="text-primary-text underline underline-offset-2">Members page</a>.
     </p>
 
     <DangerZone>
