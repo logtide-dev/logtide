@@ -7,6 +7,9 @@ import { loadExternalHooks } from './hooks/index.js';
 import { loadExtensionModules, startExtensionJobs, initExtensions } from './extensions/index.js';
 import { processAlertNotification, type AlertNotificationJobData } from './queue/jobs/alert-notification.js';
 import { logAlertCheckFailure, queueAlertResults, singleFlight } from './queue/jobs/alert-pass.js';
+import { processSignIns, type SignInBatch } from './modules/siem/detectors/travel/service.js';
+import { cleanTravelData } from './modules/siem/detectors/travel/retention.js';
+import { SIGN_IN_QUEUE } from './modules/siem/detectors/trigger.js';
 import { processSigmaDetection, type SigmaDetectionData } from './queue/jobs/sigma-detection.js';
 import { processIncidentAutoGrouping } from './queue/jobs/incident-autogrouping.js';
 import { processInvitationEmail, type InvitationEmailData } from './queue/jobs/invitation-email.js';
@@ -66,6 +69,11 @@ const alertWorker = createWorker<AlertNotificationJobData>('alert-notifications'
 // Create worker for Sigma detection
 const sigmaWorker = createWorker<SigmaDetectionData>('sigma-detection', async (job) => {
   await processSigmaDetection(job);
+});
+
+// Sign-ins for the impossible travel detectors, apart from the Sigma job
+const signInWorker = createWorker<SignInBatch>(SIGN_IN_QUEUE, async (job) => {
+  await processSignIns(job.data);
 });
 
 // Create worker for incident auto-grouping
@@ -618,6 +626,12 @@ async function runRetentionCleanup() {
           totalLogsDeleted: summary.totalLogsDeleted,
           duration_ms: duration,
         });
+      }
+
+      try {
+        await cleanTravelData();
+      } catch (error) {
+        console.error('[Worker] Retention of sign-in data failed:', error);
       }
 
       // Log any failures
@@ -1238,6 +1252,7 @@ async function gracefulShutdown(signal: string) {
     await alertWorker.close();
     await Promise.all(extensionWorkers.map((w) => w.close()));
     await sigmaWorker.close();
+    await signInWorker.close();
     await autoGroupWorker.close();
     await invitationWorker.close();
     await incidentNotificationWorker.close();

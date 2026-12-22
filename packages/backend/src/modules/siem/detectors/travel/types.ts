@@ -98,7 +98,7 @@ export interface TravelAlert {
 export interface TravelResult {
   alerts: TravelAlert[];
   /** Pairs to offer as "Known place": seen on three days or more, never impossible. */
-  proposals: { pairKey: string; days: number; since: string }[];
+  proposals: { pairKey: string; dates: string[] }[];
   /**
    * Addresses that should have a proposal waiting: those alerts hang on, and
    * those three users share within seven days.
