@@ -53,7 +53,7 @@ export async function loadStepFacts(
     packs,
     arriving,
     suggestions,
-    logsources: new Map(waiting.map((r) => [r.id, r.logsource as LogsourceTarget])),
+    logsources: new Map<string, LogsourceTarget>(waiting.map((r): [string, LogsourceTarget] => [r.id, r.logsource as LogsourceTarget])),
     sigmahq: [],
   };
 

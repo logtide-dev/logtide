@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { CoverageResponse, CoverageRuleInfo, TechniqueCoverage } from '@logtide/shared';
+import type { LogsourceTarget } from '$lib/api/sigma-tuning';
 import { arrivingFolders, coverageSteps, fits, readyTechniques, type StepFacts } from './coverage-steps';
 
 const technique = (id: string, over: Partial<TechniqueCoverage> = {}): TechniqueCoverage => ({
@@ -83,7 +84,7 @@ describe('what to do next', () => {
     const steps = coverageSteps(
       all,
       facts({
-        logsources: new Map([['web', { category: 'webserver' }], ['audit', auditd], ['audit2', auditd]]),
+        logsources: new Map<string, LogsourceTarget>([['web', { category: 'webserver' }], ['audit', auditd], ['audit2', auditd]]),
         suggestions: [{ service: 'edge', kind: 'nginx', reason: 'service_name', targets: [{ category: 'webserver' }] }],
       }),
     );
