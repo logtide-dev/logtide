@@ -12,9 +12,11 @@ import { db } from '../../../../database/index.js';
 import { build } from '../../../../server.js';
 import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine.js';
 import { duplicateAsCustom } from '../../../../modules/sigma/override-service.js';
-import { claimRuleNotice, releaseRuleNotice } from '../../../../modules/siem/grouping/rule-notice.js';
+import * as grouping from '../../../../modules/siem/grouping/group.js';
+import { claimRuleNotice, releaseRuleNotice, urgentDetections } from '../../../../modules/siem/grouping/rule-notice.js';
 import { processSigmaDetection } from '../../../../queue/jobs/sigma-detection.js';
 import { createTestSession } from '../../../helpers/auth.js';
+import { createTestProject } from '../../../helpers/factories.js';
 import { MINUTE, quietConsole, setup, type Rule, type Setup } from './helpers.js';
 
 let app: FastifyInstance;
@@ -74,6 +76,14 @@ describe('claimRuleNotice', () => {
     expect((await claimRuleNotice(s.orgId, id, after(30 * MINUTE))).granted).toBe(false);
     await db.updateTable('sigma_rule_overrides').set({ notice_cooldown_seconds: 0 }).where('sigma_rule_id', '=', id).execute();
     expect(await claimRuleNotice(s.orgId, id, after(30 * MINUTE))).toEqual({ granted: true, held: 1 });
+  });
+
+  it('0 holds nothing, also when the clock of the other worker is ahead', async () => {
+    const s = await setup();
+    const { id } = await s.rule('medium');
+    await db.updateTable('sigma_rules').set({ notice_cooldown_seconds: 0 }).where('id', '=', id).execute();
+    await claimRuleNotice(s.orgId, id, after(500));
+    expect(await claimRuleNotice(s.orgId, id, T0)).toEqual({ granted: true, held: 0 });
   });
 
   it('a notice that could not be queued gives back the turn and the count', async () => {
@@ -142,6 +152,63 @@ describe('the Sigma job', () => {
     expect(notices()[1]).toMatchObject({ held_notices: 1 });
     expect(add.mock.calls.filter(([queue]) => queue === 'incident-notifications')).toHaveLength(2);
   });
+
+  const dayLong = (rule: Rule) =>
+    db.updateTable('sigma_rules').set({ notice_cooldown_seconds: 86_400 }).where('id', '=', rule.id).execute();
+  const of = (rule: Rule) => notices().filter((n) => n.rule_id === rule.id);
+
+  it('what raises an open incident is told whatever the cooldown, what follows is not', async () => {
+    const s = await setup();
+    const [high, critical] = [await s.rule('high'), await s.rule('critical')];
+    await ownChannel(s, critical);
+    await dayLong(critical);
+    await run(s, critical, '203.0.113.9');
+    for (let i = 0; i < 6; i++) await run(s, high, '203.0.113.7');
+    const severities = async () =>
+      (await db.selectFrom('incidents').select('severity').where('organization_id', '=', s.orgId).orderBy('created_at').execute()).map((i) => i.severity);
+    expect(await severities()).toEqual(['critical', 'high']);
+    await run(s, critical, '203.0.113.7');
+    expect(await severities()).toEqual(['critical', 'critical']);
+    expect(of(critical)).toHaveLength(2);
+    await run(s, critical, '203.0.113.7');
+    expect(of(critical)).toHaveLength(2);
+    expect(Number((await row(critical.id)).notices_held)).toBe(1);
+  });
+
+  it('a critical detection that no incident tells about is always told, a lesser one is not', async () => {
+    const s = await setup();
+    for (const [level, told] of [['critical', 2], ['high', 1]] as const) {
+      const rule = await s.rule(level);
+      await ownChannel(s, rule);
+      await dayLong(rule);
+      await db.updateTable('sigma_rules').set({ category: 'reliability' } as never).where('id', '=', rule.id).execute();
+      await run(s, rule, '203.0.113.1');
+      await run(s, rule, '203.0.113.2');
+      expect(of(rule)).toHaveLength(told);
+    }
+  });
+
+  it('what is critical is told when the grouping fails', async () => {
+    const s = await setup();
+    const rule = await s.rule('critical');
+    await ownChannel(s, rule);
+    await dayLong(rule);
+    await run(s, rule, '203.0.113.1');
+    const broken = vi.spyOn(grouping, 'groupDetections').mockRejectedValueOnce(new Error('database away'));
+    await run(s, rule, '203.0.113.1');
+    expect(broken).toHaveBeenCalled();
+    expect(of(rule)).toHaveLength(2);
+  });
+
+  it('another organization with the same incident or detection ids learns nothing', async () => {
+    const [s, other] = [await setup(), await setup()];
+    const rule = await s.rule('critical');
+    await run(s, rule, '203.0.113.1');
+    const found = await db.selectFrom('detection_events').select(['id', 'incident_id']).where('organization_id', '=', s.orgId).execute();
+    const [ids, incidents] = [found.map((d) => d.id), found.map((d) => d.incident_id!)];
+    expect((await urgentDetections(s.orgId, ids, incidents)).size).toBe(1);
+    expect((await urgentDetections(other.orgId, ids, incidents)).size).toBe(0);
+  });
 });
 
 describe('changing it', () => {
@@ -194,6 +261,25 @@ describe('changing it', () => {
     await patch(id, 60);
     await patch(id, null);
     expect(await override(id)).toBeUndefined();
+  });
+
+  it('of a rule kept from a removed repository replaces the one left with its projects', async () => {
+    const s = await setup();
+    const { id } = await s.rule('medium');
+    const second = await createTestProject({ organizationId: s.orgId });
+    // Custom now, and tuned to two projects: that stays in the override.
+    await db
+      .insertInto('sigma_rule_overrides')
+      .values({ sigma_rule_id: id, organization_id: s.orgId, project_ids: [s.projectId, second.id], notice_cooldown_seconds: 3600 })
+      .execute();
+    const { patch, detail } = await api(s);
+    await patch(id, 60);
+    expect((await detail(id)).notices.cooldownSeconds).toBe(60);
+    expect((await override(id))!.project_ids).toHaveLength(2);
+    await claimRuleNotice(s.orgId, id, T0);
+    expect((await claimRuleNotice(s.orgId, id, after(MINUTE))).granted).toBe(true);
+    await patch(id, null);
+    expect((await detail(id)).notices.cooldownSeconds).toBeNull();
   });
 
   it('is for admins of the organization only', async () => {
