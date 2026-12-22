@@ -1764,6 +1764,7 @@ export interface Database {
   detectors: DetectorsTable;
   detector_logins: DetectorLoginsTable;
   detector_known_places: DetectorKnownPlacesTable;
+  detector_addresses: DetectorAddressesTable;
   service_volume_windows: ServiceVolumeWindowsTable;
   external_rules: ExternalRulesTable;
   entity_groups: EntityGroupsTable;
@@ -1959,6 +1960,22 @@ export interface DetectorKnownPlacesTable {
   confirmed_by: string | null;
   created_at: Generated<Timestamp>;
   updated_at: Generated<Timestamp>;
+  /** NULL: for good. */
+  expires_at: Generated<Timestamp | null>;
+}
+
+export interface DetectorAddressesTable {
+  id: Generated<string>;
+  organization_id: string;
+  detector_id: string;
+  ip: string;
+  status: Generated<'pending' | 'office' | 'vpn' | 'attack'>;
+  users: Generated<number>;
+  incident_id: string | null;
+  proposed_at: Generated<Timestamp>;
+  last_notice_at: Timestamp | null;
+  decided_by: string | null;
+  decided_at: Timestamp | null;
 }
 
 export interface ServiceVolumeWindowsTable {
