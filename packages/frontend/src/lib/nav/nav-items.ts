@@ -133,6 +133,7 @@ export const NAV_SECTIONS: NavSection[] = [
         shortcut: 'g r',
         exact: true,
       },
+      { id: 'security-detections', label: 'Detections', href: '/dashboard/security/detections' },
       { id: 'security-rules', label: 'Rules', paletteLabel: 'Detection rules', href: '/dashboard/security/rules', shortcut: 'g n' },
     ],
   },
