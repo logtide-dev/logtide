@@ -113,6 +113,10 @@ export interface UsersTable {
   // -1 = unlimited, n >= 0 = this user's limit. See organizations/user-limits.ts.
   max_organizations: ColumnType<number | null, number | null | undefined, number | null>;
   max_organization_creations_per_month: ColumnType<number | null, number | null | undefined, number | null>;
+  // Display preferences (migration 112). NULL = never chosen.
+  time_zone: ColumnType<string | null, string | null | undefined, string | null>;
+  hour12: ColumnType<boolean | null, boolean | null | undefined, boolean | null>;
+  theme: ColumnType<'light' | 'dark' | 'system' | null, 'light' | 'dark' | 'system' | null | undefined, 'light' | 'dark' | 'system' | null>;
 }
 
 export interface EmailVerificationTokensTable {
@@ -1405,6 +1409,8 @@ export interface DigestConfigsTable {
   frequency: DigestFrequency;
   delivery_hour: number;           
   delivery_day_of_week: number | null; 
+  // Zone of delivery_hour, delivery_day_of_week and the daily figures (migration 112).
+  time_zone: Generated<string>;
   enabled: Generated<boolean>;
   last_sent_at: Timestamp | null;
   // JSONB partial map of section key to boolean; NULL means all defaults

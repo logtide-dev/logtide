@@ -8,6 +8,8 @@ export interface DigestConfig {
   frequency: DigestFrequency;
   delivery_hour: number;
   delivery_day_of_week: number | null;
+  /** Zone of the delivery time and of the daily figures. */
+  time_zone: string;
   enabled: boolean;
   last_sent_at: string | null;
   /** Always the full merged record: the API resolves defaults server side. */
@@ -28,6 +30,7 @@ export interface DigestConfigInput {
   frequency: DigestFrequency;
   deliveryHour: number;
   deliveryDayOfWeek?: number | null;
+  timeZone?: string;
   enabled: boolean;
   /** Partial on purpose: only keys that differ from the defaults are stored. */
   sections?: Partial<Record<string, boolean>>;

@@ -24,6 +24,8 @@ export interface DigestJobPayload {
   frequency: 'daily' | 'weekly';
   /** Merged section toggles; absent on jobs enqueued before this shipped. */
   sections?: DigestSections;
+  /** Zone of the report's days; absent on older jobs, which are UTC. */
+  timeZone?: string;
 }
 
 export const DIGEST_DISPATCH_CRON = '0 * * * *'; // every hour on the hour

@@ -1,3 +1,5 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
+import { isValidTimeZone } from '@logtide/shared';
 import type { FastifyPluginAsync } from 'fastify';
 import { CONTEXT_DEFAULT_SIZE, CONTEXT_MAX_SIZE, LogNotFoundError, queryService } from './service.js';
 import type { LogLevel } from '@logtide/shared';
@@ -321,6 +323,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
           interval: { type: 'string', enum: ['1m', '5m', '1h', '1d'], default: '1h' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -328,13 +331,21 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
     handler: async (request: any, reply) => {
       if (!await requireFullAccess(request, reply)) return;
 
-      const { service, from, to, interval, projectId: queryProjectId } = request.query as {
+      const { service, from, to, interval, timezone, projectId: queryProjectId } = request.query as {
         projectId?: string;
         service?: string;
         from: string;
         to: string;
         interval: '1m' | '5m' | '1h' | '1d';
+        timezone?: string;
       };
+      if (timezone !== undefined && !isValidTimeZone(timezone)) {
+        return reply.code(400).send({ error: 'Unknown time zone' });
+      }
+
+      if (hasAbsurdDate(new Date(from), new Date(to))) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
+      }
 
       // Resolve projectId enforcing API-key tenant boundary
       const resolvedProjectId = await resolveQueryProjectId(request, reply, queryProjectId);
@@ -363,6 +374,7 @@ const queryRoutes: FastifyPluginAsync = async (fastify) => {
         from: new Date(from),
         to: new Date(to),
         interval: interval || '1h',
+        timeZone: timezone,
       });
 
       void auditLogService.record({

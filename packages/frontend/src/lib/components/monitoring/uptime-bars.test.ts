@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildDaySlots, formatBucketDay, weightedUptime } from './uptime-bars';
+import { buildDaySlots, buildLocalDaySlots, formatBucketDay, weightedUptime } from './uptime-bars';
 
 const TODAY = new Date('2026-10-22T15:30:00Z');
 
@@ -53,5 +53,16 @@ describe('formatBucketDay', () => {
   it('formats the UTC calendar day', () => {
     expect(formatBucketDay('2026-10-22')).toBe('Oct 22');
     expect(formatBucketDay('2026-01-01')).toBe('Jan 1');
+  });
+});
+
+describe('buildLocalDaySlots', () => {
+  it('fills the days of a zone up to its own today', () => {
+    const slots = buildLocalDaySlots([{ day: '2026-03-29', uptimePct: 50, totalChecks: 2 }], 3, '2026-03-30');
+    expect(slots).toEqual([
+      { day: '2026-03-28', uptimePct: null },
+      { day: '2026-03-29', uptimePct: 50, totalChecks: 2 },
+      { day: '2026-03-30', uptimePct: null },
+    ]);
   });
 });

@@ -58,6 +58,7 @@ const metricQueryRoutes: FastifyPluginAsync = async (fastify) => {
         to: new Date(body.to),
         // Declared variables the body leaves out take their default.
         variables: effectiveVariables(body.variables, body.declaredVariables),
+        timeZone: body.timezone,
       };
       const settled = await Promise.allSettled(
         body.panels.map((p) => fetchTemplatePanelData(p.config as unknown as PanelConfig, ctx)),

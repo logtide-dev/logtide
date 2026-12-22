@@ -4,6 +4,8 @@
   import { themeStore } from '$lib/stores/theme';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { formatTimestamp, type TimestampStyle } from '$lib/utils/format-time';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
+  import { dayLabel } from '$lib/utils/day-buckets';
   import { panelTimeRangeToMs } from '@logtide/shared';
   import {
     chartColors,
@@ -22,11 +24,13 @@
       info: number;
       warn: number;
       error: number;
-      critical: number;
+      critical: number; partial?: true;
     }>;
     interval: string;
     // Absent on payloads cached before #305; hourly was the only bucket then.
     bucket?: string;
+    /** Daily buckets only: the zone whose days they are. */
+    dayZone?: string;
   }
 
   interface Props {
@@ -128,7 +132,9 @@
       xAxis: {
         type: 'category',
         boundaryGap: false,
-        data: series.map((d) => formatTimestamp(d.time, labelStyle, prefs)),
+        data: series.map((d) =>
+          typedData?.dayZone ? dayLabel(d.time, typedData.dayZone, d.partial) : formatTimestamp(d.time, labelStyle, prefs),
+        ),
         ...axisStyle,
       },
       yAxis: {
@@ -171,6 +177,7 @@
   });
 </script>
 
-<div class="w-full h-full p-3">
-  <div bind:this={chartContainer} class="w-full h-full"></div>
+<div class="flex h-full w-full flex-col p-3">
+  <div bind:this={chartContainer} class="min-h-0 w-full flex-1"></div>
+  <DayZoneNote zone={typedData?.dayZone} partial={typedData?.series.some((d) => d.partial)} class="shrink-0 pt-1" />
 </div>

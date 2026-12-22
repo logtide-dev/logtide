@@ -78,6 +78,22 @@ describe('Digests Routes', () => {
       .executeTakeFirstOrThrow();
   }
 
+  it('keeps digests on UTC until a zone is chosen, and refuses an unknown one', async () => {
+    const put = (body: Record<string, unknown>) =>
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/digests/config?organizationId=${testOrganization.id}`,
+        headers: { authorization: `Bearer ${authToken}` },
+        payload: { frequency: 'daily', deliveryHour: 8, enabled: true, ...body },
+      });
+
+    expect((await put({})).json().config.time_zone).toBe('UTC');
+    expect((await put({ timeZone: 'Asia/Kolkata' })).json().config.time_zone).toBe('Asia/Kolkata');
+    // A client that does not know about zones keeps the stored one.
+    expect((await put({ deliveryHour: 9 })).json().config.time_zone).toBe('Asia/Kolkata');
+    expect((await put({ timeZone: 'Mars/Olympus' })).statusCode).toBe(400);
+  });
+
   describe('GET /api/v1/digests/config', () => {
     it('returns null config when the org has none', async () => {
       const res = await app.inject({

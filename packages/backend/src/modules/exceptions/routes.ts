@@ -8,6 +8,8 @@
  * - Getting error group trends and logs
  */
 
+import { timeZoneSchema } from '../../utils/time-zone-param.js';
+import { planDays } from '../../utils/day-plan.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -690,6 +692,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
             organizationId: { type: 'string', format: 'uuid' },
             interval: { type: 'string', enum: ['1h', '1d'] },
             days: { type: 'integer', minimum: 1, maximum: 30 },
+            timezone: { type: 'string', maxLength: 64 },
           },
         },
       },
@@ -704,6 +707,7 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
           organizationId: z.string().guid(),
           interval: z.enum(['1h', '1d']).optional().default('1d'),
           days: z.coerce.number().min(1).max(30).optional().default(7),
+          timezone: timeZoneSchema.optional(),
         });
 
         const params = paramsSchema.parse(request.params);
@@ -739,10 +743,15 @@ export async function exceptionsRoutes(fastify: FastifyInstance) {
         const trend = await exceptionService.getErrorGroupTrend(
           params.id,
           query.interval,
-          query.days
+          query.days,
+          query.timezone
         );
 
-        return reply.send({ trend });
+        // The zone whose days the points are, for daily ones.
+        const dayZone = query.interval === '1d'
+          ? (planDays(new Date(Date.now() - query.days * 86_400_000), new Date(), query.timezone, 'events')?.zone ?? 'UTC')
+          : undefined;
+        return reply.send({ trend, ...(dayZone ? { dayZone } : {}) });
       } catch (error: any) {
         if (error instanceof CapabilityError) throw error;
         if (error instanceof z.ZodError) {

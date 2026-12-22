@@ -26,6 +26,8 @@ export interface MetricsPanelContext {
   from: Date;
   to: Date;
   variables?: Record<string, string | null>;
+  /** The viewer's zone, for daily intervals. */
+  timeZone?: string;
 }
 
 export async function fetchMetricsPanelData(
@@ -47,6 +49,7 @@ export async function fetchMetricsPanelData(
     from: ctx.from.toISOString(),
     to: ctx.to.toISOString(),
     variables: ctx.variables,
+    timezone: ctx.timeZone,
     // A stored panel never carries internal options.
     internal: undefined,
   });
@@ -92,7 +95,7 @@ export async function fetchTemplatePanelData(
         { ...traceConfig, serviceName },
         panelRangeFor(ctx.from, ctx.to),
       );
-      return fetchPanelData(resolved, { organizationId: ctx.organizationId, userId: ctx.userId });
+      return fetchPanelData(resolved, { organizationId: ctx.organizationId, userId: ctx.userId, timeZone: ctx.timeZone });
     }
     default:
       throw new MetricQueryValidationError(`Panel type "${config.type}" is not supported here`);

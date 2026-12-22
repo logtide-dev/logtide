@@ -3,6 +3,7 @@
   import { Skeleton } from '$lib/components/ui/skeleton';
   import type { TraceVolumeBucket } from '$lib/api/traces';
   import { themeStore } from '$lib/stores/theme';
+  import DayZoneNote from '$lib/components/app/DayZoneNote.svelte';
   import { displayPreferences } from '$lib/stores/display-preferences';
   import { armBrush } from './chart-brush';
   import { volumeOption, brushToTimeRange } from './volume-chart';
@@ -84,6 +85,7 @@
 <div>
   <div class="flex h-5 items-center justify-between gap-2">
     <h3 class="text-sm font-medium tabular-nums">{total === null ? 'Traces over time' : `${total.toLocaleString('en-US')} ${total === 1 ? 'trace' : 'traces'}`}</h3>
+    <DayZoneNote zone={buckets[0]?.dayZone} partial={buckets[0]?.partial} class="ml-auto" />
     {#if hasData}<p class="text-xs text-muted-foreground">Drag to zoom</p>{/if}
   </div>
   {#if loading && buckets.length === 0}

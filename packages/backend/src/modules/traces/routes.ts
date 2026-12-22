@@ -1,3 +1,4 @@
+import { ABSURD_DATE_MESSAGE, hasAbsurdDate } from '../../utils/date-range.js';
 import type { FastifyPluginAsync } from 'fastify';
 import { tracesService } from './service.js';
 import { requireFullAccess, resolveQueryProjectId } from '../auth/guards.js';
@@ -164,6 +165,7 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
           ...TRACE_FILTER_QUERY_PROPERTIES,
           from: { type: 'string', format: 'date-time' },
           to: { type: 'string', format: 'date-time' },
+          timezone: { type: 'string', maxLength: 64 },
         },
         required: ['from', 'to'],
       },
@@ -177,8 +179,15 @@ const tracesRoutes: FastifyPluginAsync = async (fastify) => {
       const window = resolveWindow(reply, request.query.from, request.query.to);
       if (!window) return;
 
+      // Only the app sends a zone here; one this server does not know gives UTC days.
+      const { timezone } = request.query as { timezone?: string };
+      if (hasAbsurdDate(window.from!, window.to!)) {
+        return reply.code(400).send({ error: ABSURD_DATE_MESSAGE });
+      }
+
       try {
         return await tracesService.getVolume({
+          timeZone: timezone,
           projectId: scope.projectId,
           service: scope.service,
           rootService: scope.rootService,

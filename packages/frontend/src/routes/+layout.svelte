@@ -7,11 +7,15 @@
   import { createBoundaryHandler } from "@logtide/sveltekit";
   import ResetOnNavigate from "$lib/components/shell/ResetOnNavigate.svelte";
   import { installAuthFetchInterceptor } from "$lib/api/fetch-interceptor";
+  import { startPreferenceSync } from "$lib/stores/account-preferences";
 
   const onerror = createBoundaryHandler('RootLayout');
 
   // Install the global 401 handler once, before any API request fires.
   installAuthFetchInterceptor();
+
+  // Time zone, clock and theme follow the signed-in account.
+  startPreferenceSync();
 
   // Track client-side navigations as page views
   afterNavigate(({ to, type }) => {
