@@ -293,14 +293,94 @@ describe('synchronization of a source', () => {
       await db.updateTable('sigma_repositories').set({ next_check_at: new Date(Date.now() + 3_600_000) }).where('organization_id', '=', orgId).execute();
       await sync(at(`c${i}`, batch(`r${i}x`, 60, 'detection')), id);
     }
-    for (const id of ids) {
+    for (const [i, id] of ids.entries()) {
       const { waitingRunId } = await repositoryService.get(orgId, id);
       await decideRun(orgId, waitingRunId!, userId, true);
-      await sync(at('later', {}), id);
+      await sync(at(`c${i}`, {}), id);
     }
-    const problems = await Promise.all(ids.map(async (id) => (await repositoryService.get(orgId, id)).problem?.code ?? null));
-    expect(problems).toEqual([null, null, 'TOO_MUCH_FOR_ORGANIZATION']);
     expect(await rules()).toHaveLength(120);
+
+    // The third one waits again, and says how much room is missing.
+    const last = ids[2];
+    const view = () => repositoryService.get(orgId, last);
+    const { waitingRunId, problem } = await view();
+    expect(problem).toBeNull();
+    const [run] = await listSyncRuns(orgId, last);
+    expect(run).toMatchObject({ id: waitingRunId, state: 'waiting', applying: false, decidedBy: null, added: 60, commitHash: 'c2' });
+    const over = ((await loadedRuleBytes(orgId)) * 1.5 - 32 * 2 ** 20) / 2 ** 20;
+    const notice = (await notices()).find((n) => /do not fit$/.test(n.title))!;
+    const said = Number(/would take ([\d.]+) MB more than the 32 MB/.exec(notice.message!)![1]);
+    expect(Math.abs(said - over)).toBeLessThan(0.3);
+    const { entries } = await listSyncEntries({ organizationId: orgId, runId: run.id, limit: 5, offset: 0 });
+    expect(entries).toEqual([expect.objectContaining({ status: 'error', message: expect.stringContaining(`${said.toFixed(1)} MB more`) })]);
+
+    // It reads newer commits, which take the place of the one that did not fit.
+    await sync(at('c3', batch('smaller', 5, 'detection')), last);
+    expect((await listSyncRuns(orgId, last)).map((r) => [r.commitHash, r.state])).toEqual([['c3', 'waiting'], ['c2', 'replaced']]);
+    await decideRun(orgId, (await view()).waitingRunId!, userId, true);
+    await sync(at('c3', {}), last);
+    expect(await view()).toMatchObject({ currentCommit: 'c3', waitingRunId: null, problem: null });
+    expect(await rules()).toHaveLength(125);
+    expect((await notices()).filter((n) => /do not fit$/.test(n.title))).toHaveLength(1);
+  });
+
+  it('accepted changes that do not fit can be dismissed, or accepted again once there is room', async () => {
+    const other = (await connect({ name: 'Other', url: 'https://git.example.com/acme/other.git' })).id;
+    await repositoryService.update(orgId, repoId, { updateMode: 'review' });
+    await db.updateTable('sigma_repositories').set({ next_check_at: new Date(Date.now() + 3_600_000) }).where('organization_id', '=', orgId).execute();
+    await sync(at('c1', batch('mine', 60, 'detection')));
+    await sync(at('o1', batch('other', 60, 'detection')), other);
+    const fill = (description: string | null) =>
+      db.updateTable('sigma_rules').set({ description }).where('organization_id', '=', orgId).where('sigma_id', '=', 'other0').execute();
+    await fill('d'.repeat(6 * 2 ** 20));
+    const accept = async () => {
+      const { waitingRunId } = await repo();
+      expect(await decideRun(orgId, waitingRunId!, userId, true)).toMatchObject({ commit: 'c1' });
+      await sync(at('c1', {}));
+    };
+    await accept();
+    expect(await rules()).toHaveLength(60);
+    await accept();
+    expect(await rules()).toHaveLength(60);
+    await fill(null);
+    await accept();
+    expect(await rules()).toHaveLength(120);
+    expect(await repo()).toMatchObject({ currentCommit: 'c1', waitingRunId: null });
+
+    const more = { ...batch('mine', 60, 'detection'), ...batch('more', 4, 'detection') };
+    await sync(at('c2', more));
+    await fill('d'.repeat(6 * 2 ** 20));
+    const { waitingRunId } = await repo();
+    await decideRun(orgId, waitingRunId!, userId, true);
+    await sync(at('c2', {}));
+    expect(await decideRun(orgId, waitingRunId!, userId, false)).toMatchObject({ commit: 'c2' });
+    await sync(at('c2', {}));
+    expect(await repo()).toMatchObject({ waitingRunId: null, problem: null });
+    expect(await rules()).toHaveLength(120);
+  });
+
+  it('keeps the answer about a dropped rule however many runs follow, until the source gives it again', { timeout: 60_000 }, async () => {
+    const p = { 'p.yml': text('p', 'P') };
+    const files = (n: number) => ({ 'x.yml': text(`x${n}`, 'X'), 'y.yml': text('y', 'Y') });
+    await sync(at('c0', { ...files(0), ...p }));
+    await setRuleState([(await rules()).find((r) => r.sigma_id === 'P')!.id], 'production', { organizationId: orgId, userId });
+    await sync(at('c1', files(1)));
+    const asked = (await repo()).waitingRunId!;
+    await decideRun(orgId, asked, userId, false);
+    const kept = async () => (await db.selectFrom('sigma_sync_runs').select('id').where('organization_id', '=', orgId).execute()).map((r) => r.id);
+    for (let n = 2; n < 36; n++) {
+      await sync(at(`c${n}`, files(n)));
+      expect((await repo()).waitingRunId).toBeNull();
+    }
+    expect(await kept()).toContain(asked);
+    expect(await kept()).toHaveLength(31);
+    expect(await notices()).toHaveLength(1);
+
+    // Back and gone again: another question, and the old answer goes with the old runs.
+    await sync(at('back', { ...files(36), ...p }));
+    expect(await kept()).not.toContain(asked);
+    await sync(at('gone', files(37)));
+    expect((await repo()).waitingRunId).not.toBeNull();
   });
 
   it('asks about a rule put in production while the source was being compared', async () => {

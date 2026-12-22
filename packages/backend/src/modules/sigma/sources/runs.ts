@@ -50,6 +50,19 @@ export function reconsiderDismissed(row: SourceKey, executor?: Executor): Promis
   return replace(row, 'dismissed', executor);
 }
 
+/** An accepted run that could not be applied waits for a decision again. False when it is no longer there to be applied. */
+export async function askAgain(organizationId: string, runId: string): Promise<boolean> {
+  const done = await db
+    .updateTable('sigma_sync_runs')
+    .set({ decided_by: null, decided_at: null })
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', runId)
+    .where('state', '=', 'waiting')
+    .where('decided_at', 'is not', null)
+    .executeTakeFirst();
+  return Number(done.numUpdatedRows) > 0;
+}
+
 /** Forgets what was proposed or dismissed, so that the next synchronization looks at everything again. */
 export async function lookAgain(row: SourceKey, executor?: Executor): Promise<void> {
   await replace(row, 'undecided', executor);
