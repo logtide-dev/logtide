@@ -795,7 +795,7 @@ export class AlertsService {
     rule: Selectable<AlertRulesTable>,
     orgProjectIds: string[],
     now: Date,
-    worked: () => void
+    worked: () => void = () => {}
   ): Promise<AlertEvaluationResult | null> {
     // Dispatch to rate-of-change logic if applicable
     if (rule.alert_type === 'rate_of_change') {

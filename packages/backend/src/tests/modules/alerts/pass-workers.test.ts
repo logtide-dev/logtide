@@ -137,8 +137,13 @@ describe('after an outage', () => {
   it('healthy rules are checked again soon, whatever the number of rules that never work', async () => {
     // One slow query is 30 s in 60 ms, and a pass starts every 120 ms: 500 times faster than real.
     const SLOW_MS = 60;
-    const slow = await Promise.all(Array.from({ length: 10 }, () => logRule({ name: 'never works' })));
-    const healthy = await Promise.all(Array.from({ length: 3 }, () => logRule({ name: 'healthy' })));
+    const scenes = async (count: number, name: string) => {
+      const all: Array<Awaited<ReturnType<typeof logRule>>> = [];
+      for (let i = 0; i < count; i++) all.push(await logRule({ name }));
+      return all;
+    };
+    const slow = await scenes(10, 'never works');
+    const healthy = await scenes(3, 'healthy');
     const many = async (scenes: typeof slow, each: number) => {
       for (const { rule } of scenes) {
         for (let i = 1; i < each; i++) {
