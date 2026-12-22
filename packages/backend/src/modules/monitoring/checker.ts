@@ -7,6 +7,10 @@ import type { Database } from '../../database/types.js';
 import type { IReservoir } from '@logtide/reservoir';
 import type { CheckResult, HttpConfig, ErrorCode, DnsCheckConfig } from './types.js';
 import { safeFetch, resolveAndValidateHost, isBlockedAddress, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { readCapped, discardBody } from '../../utils/read-capped.js';
+
+/** A body assertion looks at this much of the answer. */
+const ASSERTION_BODY_MAX = 1024 * 1024;
 
 /**
  * HTTP/HTTPS health check.
@@ -48,11 +52,14 @@ export async function runHttpCheck(
         ? statusCode >= 200 && statusCode < 300
         : statusCode === expectedStatus;
     if (!statusOk) {
+      discardBody(response);
       return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
     }
 
-    if (bodyAssertion) {
-      const body = await response.text();
+    if (!bodyAssertion) {
+      discardBody(response);
+    } else {
+      const body = (await readCapped(response, ASSERTION_BODY_MAX)).data.toString('utf8');
       let passes: boolean;
       if (bodyAssertion.type === 'contains') {
         passes = body.includes(bodyAssertion.value);

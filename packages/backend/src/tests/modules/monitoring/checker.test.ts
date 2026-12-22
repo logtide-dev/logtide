@@ -59,12 +59,7 @@ import { SsrfBlockedError } from '../../../utils/ssrf-guard.js';
 // Helpers
 // ---------------------------------------------------------------------------
 function makeResponse(status: number, text = 'ok') {
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: 'OK',
-    text: async () => text,
-  };
+  return new Response([204, 304].includes(status) ? null : text, { status, statusText: 'OK' });
 }
 
 /** Build a minimal fake socket (EventEmitter + destroy). */

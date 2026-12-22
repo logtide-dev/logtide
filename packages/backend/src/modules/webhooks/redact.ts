@@ -71,6 +71,16 @@ function maskCutSecret(text: string, secrets: string[]): string {
   return longest ? `${text.slice(0, -longest)}***` : text;
 }
 
+/**
+ * The end of a text that was read only in part may hold the beginning of a
+ * secret, which no replacement finds: as much as the longest one could take,
+ * written or URL encoded, is dropped. Call it after the redaction.
+ */
+export function dropCutTail(text: string, secrets: string[]): string {
+  const longest = secrets.reduce((max, s) => Math.max(max, s.length, encodeURIComponent(s).length), 0);
+  return text.slice(0, Math.max(0, text.length - Math.max(longest, 256)));
+}
+
 /** A stored text made safe to show: known secrets out, addresses cut to their host. */
 export function redactText<T extends string | null | undefined>(text: T, secrets: string[]): T {
   if (!text) return text;

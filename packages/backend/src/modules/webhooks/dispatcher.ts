@@ -12,7 +12,8 @@ import { safeFetch, SsrfBlockedError, RequestRefusedError, TooManyRedirectsError
 import { hooks, HookRejectionError } from '../../hooks/index.js';
 import { buildSignatureHeaders } from './signing.js';
 import { formatOutbound } from './formatters/index.js';
-import { deliverySecrets, redactText, scrub } from './redact.js';
+import { deliverySecrets, redactText, scrub, dropCutTail } from './redact.js';
+import { readCapped, discardBody } from '../../utils/read-capped.js';
 import { createQueue } from '../../queue/connection.js';
 import { webhookDeliveryService } from './service.js';
 import { deliveryRefs, restrictDelivery } from '../incidents/outgoing.js';
@@ -26,6 +27,17 @@ import type {
 } from './types.js';
 
 const RESPONSE_EXCERPT_MAX = 500;
+/** How much of a webhook's answer is read at most. */
+const RESPONSE_READ_MAX = 64 * 1024;
+
+async function readAnswer(response: Response): Promise<{ text: string; truncated: boolean }> {
+  try {
+    const { data, truncated } = await readCapped(response, RESPONSE_READ_MAX);
+    return { text: data.toString('utf8'), truncated };
+  } catch {
+    return { text: '', truncated: false };
+  }
+}
 
 export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnceResult> {
   const started = Date.now();
@@ -115,6 +127,7 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
 
     const durationMs = Date.now() - started;
     if (response.ok) {
+      discardBody(response);
       const result: DeliverOnceResult = { success: true, statusCode: response.status, durationMs, retryable: false };
       fireAfterDispatch(result);
       return result;
@@ -124,7 +137,9 @@ export async function deliverOnce(params: DeliverOnceParams): Promise<DeliverOnc
       url: params.url,
       metadata: { headers, signingSecret: params.signingSecret, payload: params.body },
     });
-    const excerpt = redactText(await response.text().catch(() => ''), secrets).slice(0, RESPONSE_EXCERPT_MAX);
+    const answer = await readAnswer(response);
+    const redacted = redactText(answer.text, secrets);
+    const excerpt = (answer.truncated ? dropCutTail(redacted, secrets) : redacted).slice(0, RESPONSE_EXCERPT_MAX);
     const result: DeliverOnceResult = {
       success: false,
       statusCode: response.status,
@@ -212,10 +227,15 @@ async function sendWire(
       { allowPrivate: config.MONITOR_ALLOW_PRIVATE_TARGETS, maxRedirects: 0 }
     );
     if (response.ok) {
+      discardBody(response);
       return { success: true, statusCode: response.status, durationMs: elapsed(), retryable: false };
     }
-    const body = await response.text().catch(() => '');
-    const explained = scrub(wire.explainError(response.status, scrub(body, wire.secrets)), wire.secrets);
+    const { text: body, truncated } = await readAnswer(response);
+    const shown = scrub(body, wire.secrets);
+    const explained = scrub(
+      wire.explainError(response.status, truncated ? dropCutTail(shown, wire.secrets) : shown),
+      wire.secrets
+    );
     return {
       ...fail(
         `HTTP ${response.status}: ${explained}`.slice(0, RESPONSE_EXCERPT_MAX),

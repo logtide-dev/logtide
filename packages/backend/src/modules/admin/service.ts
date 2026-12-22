@@ -13,6 +13,7 @@ import path from 'path';
 import { projectsService } from '../projects/service.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { config } from '../../config/index.js';
+import { readWhole } from '../../utils/read-capped.js';
 import {
     fromStoredUserLimit,
     toStoredUserLimit,
@@ -21,6 +22,8 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__dirname, '../../../package.json'), 'utf-8'));
+/** Twenty releases with their notes are far below this. */
+const MAX_RELEASES_BYTES = 8 * 1024 * 1024;
 const CURRENT_VERSION: string = packageJson.version;
 
 // System-wide statistics
@@ -2565,7 +2568,9 @@ export class AdminService {
                 return result;
             }
 
-            const releases: GitHubRelease[] = await response.json();
+            const releases: GitHubRelease[] = JSON.parse(
+                (await readWhole(response, MAX_RELEASES_BYTES)).toString('utf8')
+            );
 
             for (const release of releases) {
                 if (release.draft) continue;

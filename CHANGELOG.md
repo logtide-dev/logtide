@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The size of an answer read from another server is bounded** (webhooks and notification channels, HTTP monitors, identity providers, threat lists, release checks), counted after decompression. A body assertion of a monitor looks at the first megabyte of the answer.
+
 
 ## [1.9.3] - 2026-12-21
 
