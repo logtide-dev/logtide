@@ -121,7 +121,7 @@ describe('the Sigma job', () => {
   const ownChannel = async (s: Setup, rule: Rule) => {
     const channel = await db
       .insertInto('notification_channels')
-      .values({ organization_id: s.orgId, name: 'own', type: 'email', enabled: true, config: JSON.stringify({ recipients: ['a@example.com'] }) as never })
+      .values({ organization_id: s.orgId, name: `own ${rule.id}`, type: 'email', enabled: true, config: JSON.stringify({ recipients: ['a@example.com'] }) as never })
       .returning('id')
       .executeTakeFirstOrThrow();
     await db.insertInto('sigma_rule_channels').values({ sigma_rule_id: rule.id, channel_id: channel.id }).execute();

@@ -88,6 +88,7 @@ describe('turns', () => {
     const running = turns.run('a', first.work);
     const second = expect(turns.run('a', async () => {})).rejects.toMatchObject({ reason: 'used' });
     const other = turns.run('b', async () => 'ok');
+    await settle();
     now = 80_000;
     first.state.end();
     await running;
