@@ -73,6 +73,8 @@ describe('live streams and lost access', () => {
       for await (const chunk of response.body as any) state.text += decoder.decode(chunk);
       state.ended = true;
     })().catch(() => {});
+    // At once: the first check of access comes a minute later.
+    await vi.waitFor(() => expect(state.text).toContain('"type":"connected"'), { timeout: 2000 });
     return state;
   }
 
