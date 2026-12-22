@@ -257,9 +257,9 @@ describe('impossible travel under strain', () => {
   beforeEach(quietConsole);
   afterEach(() => vi.restoreAllMocks());
 
-  const channel = (orgId: string) =>
+  const channel = (orgId: string, name = 'SOC') =>
     notificationChannelsService.createChannel(orgId, {
-      name: 'SOC',
+      name,
       type: 'webhook',
       config: { url: 'https://example.com/hook' },
     });
@@ -301,7 +301,7 @@ describe('impossible travel under strain', () => {
 
   it('tells again what a channel did not hear, and only there', async () => {
     const s = await setup();
-    const [a, b] = [await channel(s.orgId), await channel(s.orgId)];
+    const [a, b] = [await channel(s.orgId), await channel(s.orgId, 'On call')];
     const sent = vi
       .spyOn(notificationChannelsService, 'sendToChannels')
       .mockRejectedValueOnce(new Error('database restarting'))
