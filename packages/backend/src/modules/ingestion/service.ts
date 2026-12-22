@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import type { LogLevel as ReservoirLogLevel, StoredLogRecord } from '@logtide/reservoir';
@@ -60,6 +61,13 @@ export interface IngestOptions {
   ids?: string[];
 }
 
+/**
+ * Logs that go through the steps together. Between two steps the logs are worked
+ * on in one stretch, so a longer batch is taken in parts: at this size no
+ * stretch keeps the other requests waiting for long.
+ */
+export const PART_SIZE = 5_000;
+
 /** Extracted fields win over the ones of the log. The log itself is not modified. */
 function withFields(log: LogInput, fields: ExtractedFields | null): LogInput {
   return fields ? { ...log, metadata: { ...log.metadata, ...fields } } : log;
@@ -73,10 +81,29 @@ export class IngestionService {
    */
   async ingestLogs(logs: LogInput[], projectId: string, options: IngestOptions = {}): Promise<IngestResult> {
     try {
-      return await this.ingestBatch(logs, projectId, options);
+      if (logs.length <= PART_SIZE) return await this.ingestBatch(logs, projectId, options);
+      return await this.ingestInParts(logs, projectId, options);
     } catch (err) {
       throw asIngestError(err);
     }
+  }
+
+  /**
+   * A part that cannot be stored fails the request like a whole batch does: the
+   * sender sends it all again, which repeats the parts already stored rather
+   * than losing the others.
+   */
+  private async ingestInParts(logs: LogInput[], projectId: string, { ids }: IngestOptions): Promise<IngestResult> {
+    const total: IngestResult = { received: 0, rejected: [] };
+    for (let from = 0; from < logs.length; from += PART_SIZE) {
+      if (from > 0) await nextTurn();
+      const part = await this.ingestBatch(logs.slice(from, from + PART_SIZE), projectId, {
+        ids: ids?.slice(from, from + PART_SIZE),
+      });
+      total.received += part.received;
+      for (const r of part.rejected) total.rejected.push(r.index === null ? r : { ...r, index: r.index + from });
+    }
+    return total;
   }
 
   private async ingestBatch(received: LogInput[], projectId: string, { ids }: IngestOptions): Promise<IngestResult> {
