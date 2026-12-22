@@ -10,6 +10,7 @@
     type PiiAction,
     type PiiPatternType,
     type CreatePiiRuleInput,
+    type UpdatePiiRuleInput,
   } from '$lib/api/pii-masking';
   import Button from '$lib/components/ui/button/button.svelte';
   import Input from '$lib/components/ui/input/input.svelte';
@@ -171,6 +172,31 @@
   // Only the newest load may write: an older answer (another project or
   // organization, chosen since) is dropped.
   let loadSeq = 0;
+  let formError = $state('');
+
+  const stateOf = (rule: PiiMaskingRule) => ({
+    displayName: rule.displayName,
+    description: rule.description,
+    regexPattern: rule.regexPattern,
+    fieldNames: rule.fieldNames,
+    action: rule.action,
+    enabled: rule.enabled,
+    priority: rule.priority,
+  });
+
+  // Copying a rule into a new row (a project's override, or the first setting of a
+  // built-in one) has no write to refuse, so the rule is read again first.
+  async function assertUnchanged(rule: PiiMaskingRule) {
+    const fresh = await piiMaskingAPI.listRules(currentOrgId!, selectedProjectId || undefined);
+    const now =
+      fresh.find((r) => r.name === rule.name && r.projectId === (selectedProjectId || null)) ??
+      fresh.find((r) => r.name === rule.name && r.projectId === null);
+    if (now && now.id === rule.id && JSON.stringify(stateOf(now)) === JSON.stringify(stateOf(rule))) return;
+    const values = now
+      ? ` Now: ${now.enabled ? 'on' : 'off'}, action ${now.action}, ${now.regexPattern ? `pattern ${now.regexPattern}` : `field names ${now.fieldNames.join(', ')}`}.`
+      : '';
+    throw new Error(`This rule was changed since you opened it, so nothing was saved.${values}`);
+  }
   let loadFailed = $state(false);
 
   // The organization rule a project row of the same name sits on top of.
@@ -266,6 +292,7 @@
   }
 
   function openCreateDialog() {
+    formError = '';
     isCreating = true;
     editingRule = null;
     formName = '';
@@ -281,6 +308,7 @@
   }
 
   function openEditDialog(rule: PiiMaskingRule) {
+    formError = '';
     isCreating = false;
     editingRule = rule;
     formName = rule.name;
@@ -347,9 +375,26 @@
           return;
         }
 
+        // Only what was edited here is written, so a change made elsewhere stays.
+        const changes: UpdatePiiRuleInput = {
+          ...(formDisplayName !== editingRule.displayName && { displayName: formDisplayName }),
+          ...(formDescription !== (editingRule.description ?? '') && { description: formDescription }),
+          ...(formRegexPattern !== (editingRule.regexPattern ?? '') && formRegexPattern && { regexPattern: formRegexPattern }),
+          ...(formFieldNames !== editingRule.fieldNames.join(', ') && fieldNames.length > 0 && { fieldNames }),
+          ...(formAction !== editingRule.action && { action: formAction }),
+          ...(formPriority !== editingRule.priority && { priority: formPriority }),
+          ...(formEnabled !== editingRule.enabled && { enabled: formEnabled }),
+        };
+        if (Object.keys(changes).length === 0) {
+          editDialogOpen = false;
+          saving = false;
+          return;
+        }
+
         // Built-ins have no row yet, and inherited organization rows must not be rewritten
         // from a project view: both create a new row (a project row when a project is selected).
         if (needsOverride(editingRule)) {
+          await assertUnchanged(editingRule);
           await piiMaskingAPI.createRule(currentOrgId!, {
             name: editingRule.name,
             displayName: formDisplayName,
@@ -364,13 +409,8 @@
           });
         } else {
           await piiMaskingAPI.updateRule(currentOrgId!, editingRule.id, {
-            displayName: formDisplayName,
-            description: formDescription || undefined,
-            regexPattern: formRegexPattern || undefined,
-            fieldNames: fieldNames.length > 0 ? fieldNames : undefined,
-            action: formAction,
-            priority: formPriority,
-            enabled: formEnabled,
+            ...changes,
+            expected: stateOf(editingRule),
           });
         }
         toastStore.success('Rule updated');
@@ -381,6 +421,11 @@
     } catch (e) {
       const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not save rule');
       toastStore.error(msg);
+      if (!isCreating) {
+        // It may be refused because the rule changed: the message stays, the list catches up.
+        formError = msg;
+        await loadRules();
+      }
     } finally {
       saving = false;
     }
@@ -407,6 +452,7 @@
   async function handleToggleEnabled(rule: PiiMaskingRule) {
     try {
       if (needsOverride(rule)) {
+        await assertUnchanged(rule);
         await piiMaskingAPI.createRule(currentOrgId!, overrideInput(rule, { enabled: !rule.enabled }));
         // The override is a new row with a new ID, need full reload
         await loadRules();
@@ -427,12 +473,14 @@
     } catch (e) {
       const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update rule');
       toastStore.error(msg);
+      await loadRules();
     }
   }
 
   async function handleActionChange(rule: PiiMaskingRule, newAction: PiiAction) {
     try {
       if (needsOverride(rule)) {
+        await assertUnchanged(rule);
         await piiMaskingAPI.createRule(currentOrgId!, overrideInput(rule, { action: newAction }));
         // The override is a new row with a new ID, need full reload
         await loadRules();
@@ -445,6 +493,7 @@
     } catch (e) {
       const msg = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not update action');
       toastStore.error(msg);
+      await loadRules();
     }
   }
 
@@ -1049,6 +1098,10 @@
           </p>
         {/if}
       </div>
+
+      {#if formError}
+        <p class="text-sm text-destructive-text" role="alert">{formError}</p>
+      {/if}
 
       <DialogFooter>
         <Button type="button" variant="outline" onclick={() => editDialogOpen = false} disabled={saving}>

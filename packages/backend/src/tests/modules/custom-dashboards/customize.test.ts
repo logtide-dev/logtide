@@ -101,6 +101,10 @@ describe('Customize opens the copy that exists', () => {
     const one = (await customize([ctx.project.id])).json().dashboardId;
     const both = (await customize([ctx.project.id, second.id])).json().dashboardId;
     expect(new Set([all, one, both]).size).toBe(3);
+    const names = new Map((await dashboards()).map((d) => [d.id, d.name]));
+    expect(names.get(all)).toBe('web-1 resources');
+    expect(names.get(one)).toBe(`web-1 resources (${ctx.project.name})`);
+    expect(names.get(both)).toBe('web-1 resources (2 projects)');
     // The order of a selection does not matter.
     expect((await customize([second.id, ctx.project.id])).json()).toEqual({ dashboardId: both, existing: true });
     expect((await customize([ctx.project.id])).json().dashboardId).toBe(one);

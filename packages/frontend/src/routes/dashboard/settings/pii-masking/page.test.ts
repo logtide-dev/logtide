@@ -377,4 +377,60 @@ describe('PII masking page', () => {
       expect(dialog.textContent).not.toContain('no longer be masked');
     });
   });
+
+  it('sends only what was changed, with the rule as it was opened', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(h.updateRule).toHaveBeenCalledTimes(1));
+    expect(h.updateRule.mock.calls[0][2]).toEqual({
+      displayName: 'Tokens',
+      expected: {
+        displayName: 'My tokens',
+        description: null,
+        regexPattern: null,
+        fieldNames: ['a_token', 'b_token'],
+        action: 'redact',
+        enabled: true,
+        priority: 50,
+      },
+    });
+  });
+
+  it('writes nothing when nothing was changed', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(h.updateRule).not.toHaveBeenCalled();
+  });
+
+  it('keeps a refused write on screen and reloads the rules', async () => {
+    h.listRules.mockResolvedValue([names()]);
+    h.updateRule.mockRejectedValue(new Error('This rule was changed since you opened it. Now: action hash.'));
+    render(Page);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog.textContent).toContain('Now: action hash'));
+    expect(h.listRules).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not copy an organization rule into a project once it has changed', async () => {
+    h.listRules.mockImplementation(async () => [names({ id: 'o1' })]);
+    render(Page);
+    await screen.findByText('My tokens');
+    await chooseSelectOption(screen.getByLabelText('Applies to:'), 'Checkout');
+    await waitFor(() => expect(h.listRules).toHaveBeenLastCalledWith('org-1', 'p1'));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Edit My tokens' }));
+    h.listRules.mockImplementation(async () => [names({ id: 'o1', fieldNames: ['a_token', 'b_token', 'new_token'] })]);
+    await fireEvent.input(await screen.findByLabelText('Display name *'), { target: { value: 'Tokens' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('new_token'));
+    expect(h.createRule).not.toHaveBeenCalled();
+  });
 });

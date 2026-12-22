@@ -99,4 +99,27 @@ describe('editing masking rules', () => {
 
     expect(await masked()).toBe(true);
   });
+
+  it('refuses a write on a rule changed since it was opened, and says what it is now', async () => {
+    const { shipped, put, stored } = await setup();
+    const opened = {
+      displayName: shipped.displayName,
+      description: null,
+      regexPattern: null,
+      fieldNames: shipped.fieldNames,
+      action: 'redact',
+      enabled: true,
+      priority: 50,
+    };
+    await db.updateTable('pii_masking_rules').set({ action: 'hash' }).execute();
+
+    const res = await put({ priority: 10, expected: opened });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('hash');
+    expect(res.json().current).toMatchObject({ action: 'hash', priority: 50 });
+    expect((await stored()).priority).toBe(50);
+    expect((await put({ priority: 10, expected: { ...opened, action: 'hash' } })).statusCode).toBe(200);
+    expect(await stored()).toMatchObject({ priority: 10, action: 'hash' });
+  });
 });

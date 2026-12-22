@@ -9,6 +9,7 @@
  */
 
 import crypto from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { db } from '../../database/index.js';
 import { getConnection } from '../../queue/connection.js';
 import type { PiiAction, PiiPatternType } from '../../database/types.js';
@@ -56,6 +57,25 @@ export interface CompiledFieldRule {
   fieldNamesLower: Set<string>;
   action: PiiAction;
   redactLabel: string;
+}
+
+/** The fields of a rule an edit can change, as a caller was looking at them. */
+export interface PiiRuleState {
+  displayName: string;
+  description: string | null;
+  regexPattern: string | null;
+  fieldNames: string[];
+  action: PiiAction;
+  enabled: boolean;
+  priority: number;
+}
+
+/** The rule is not what the caller was looking at any more: nothing was written. */
+export class PiiRuleChangedError extends Error {
+  constructor(readonly current: PiiRuleState) {
+    super('The rule was changed since it was opened');
+    this.name = 'PiiRuleChangedError';
+  }
 }
 
 /** The rules of a project at one moment. Opaque outside this service. */
@@ -370,7 +390,8 @@ export class PiiMaskingService {
   async updateRule(
     ruleId: string,
     organizationId: string,
-    input: PiiRuleUpdate
+    input: PiiRuleUpdate,
+    expected?: Partial<PiiRuleState>
   ): Promise<PiiRuleResponse> {
     // Validate regex only for custom rules (builtin patterns are already vetted)
     if (input.regexPattern) {
@@ -398,13 +419,37 @@ export class PiiMaskingService {
     if (input.enabled !== undefined) updates.enabled = input.enabled;
     if (input.priority !== undefined) updates.priority = input.priority;
 
-    const row = await db
-      .updateTable('pii_masking_rules')
-      .set(updates)
-      .where('id', '=', ruleId)
-      .where('organization_id', '=', organizationId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const row = await db.transaction().execute(async (trx) => {
+      if (expected) {
+        const stored = await trx
+          .selectFrom('pii_masking_rules')
+          .selectAll()
+          .where('id', '=', ruleId)
+          .where('organization_id', '=', organizationId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const current: PiiRuleState = {
+          displayName: stored.display_name,
+          description: stored.description,
+          regexPattern: stored.regex_pattern,
+          fieldNames: stored.field_names || [],
+          action: stored.action,
+          enabled: stored.enabled,
+          priority: stored.priority,
+        };
+        const stale = (Object.keys(current) as (keyof PiiRuleState)[]).some(
+          (key) => expected[key] !== undefined && !isDeepStrictEqual(expected[key], current[key])
+        );
+        if (stale) throw new PiiRuleChangedError(current);
+      }
+      return trx
+        .updateTable('pii_masking_rules')
+        .set(updates)
+        .where('id', '=', ruleId)
+        .where('organization_id', '=', organizationId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
 
     await this.invalidateCache(organizationId);
 
