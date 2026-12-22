@@ -39,6 +39,13 @@ describe('fitColumns', () => {
     expect(fit.minRem).toBeLessThanOrEqual(68);
   });
 
+  it('takes an empty host column back and gives the room to the names and the message', () => {
+    const fit = fitColumns(all, 0, 67, true);
+    expect(fit.widths.host).toBe(4);
+    expect(fit.widths.project).toBe(11);
+    expect(message(all, 67)).toBeLessThan(67 - (fit.widths.time + fit.widths.project + fit.widths.service + 4 + fit.widths.level));
+  });
+
   it('does not merge a single column', () => {
     expect(fitColumns(['time', 'service', 'message'], 0, 20).columns).toEqual(['time', 'service', 'message']);
   });

@@ -78,7 +78,8 @@
   const win = $derived(computeWindow({ scrollTop, viewportHeight, rowHeight, count: logs.length }));
   const keys = $derived(uniqueKeys(logs));
   const visible = $derived(logs.slice(win.start, win.end));
-  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16));
+  const emptyHost = $derived(logs.length > 0 && logs.every((log) => !logHostname(log)));
+  const fit = $derived(fitColumns(columns, customColumns.length, viewportWidth / 16, emptyHost));
   const colCount = $derived(fit.columns.length + customColumns.length);
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])));
   // Reading the store re-renders the header when the zone preference changes.
