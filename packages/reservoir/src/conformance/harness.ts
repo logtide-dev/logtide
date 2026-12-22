@@ -35,6 +35,7 @@ import { describeSpanScopeConformance } from './suites/span-scope.js';
 import { describeTraceLookupConformance } from './suites/trace-lookup.js';
 import { describeTraceFacetsConformance } from './suites/trace-facets.js';
 import { describeTraceVolumeConformance } from './suites/trace-volume.js';
+import { describeCalendarDaysConformance } from './suites/calendar-days.js';
 import { describeLeanReadsConformance } from './suites/lean-reads.js';
 import { describeSpanFiltersConformance } from './suites/span-filters.js';
 import { describeAttributeSearchConformance } from './suites/attribute-search.js';
@@ -312,6 +313,7 @@ export function describeReservoirConformance(engine: ConformanceEngine, options:
     describeTraceLookupConformance(ctx);
     describeTraceFacetsConformance(ctx);
     describeTraceVolumeConformance(ctx);
+    describeCalendarDaysConformance(ctx);
     describeLeanReadsConformance(ctx);
     describeSpanFiltersConformance(ctx);
     describeAttributeSearchConformance(ctx);
