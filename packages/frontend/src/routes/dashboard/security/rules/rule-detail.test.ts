@@ -188,6 +188,7 @@ describe('rule detail', () => {
     expect(await screen.findByText(/The source of this rule no longer has it/)).toBeInTheDocument();
     const box = await screen.findByRole('checkbox', { name: 'Made in test' });
     expect(box).toBeChecked();
+    expect(screen.getByRole('link', { name: 'Open in Detections' })).toBeInTheDocument();
     await waitFor(() => expect(h.groups).toHaveBeenCalledWith(expect.objectContaining({ ruleIds: ['r1'], organizationId: 'org-1', test: true })));
 
     await fireEvent.click(box);

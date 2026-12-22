@@ -6,6 +6,7 @@
   import { detectionsAPI } from '$lib/api/detections';
   import { projectsAPI } from '$lib/api/projects';
   import { toastStore } from '$lib/stores/toast';
+  import { Checkbox } from '$lib/components/ui/checkbox';
   import DataTable from '$lib/components/app/DataTable.svelte';
   import type { DataTableColumn } from '$lib/components/app/data-table';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -226,10 +227,10 @@
 >
   {#snippet controls()}
     <label class="flex items-center gap-2 text-sm max-md:min-h-11">
-      <input type="checkbox" checked={test} onchange={(e) => (chosen = e.currentTarget.checked)} />
+      <Checkbox checked={test} onCheckedChange={(v) => (chosen = v === true)} />
       Made in test
     </label>
-    <Button variant="outline" size="sm" class="max-md:h-11" href={detectionsHref({ ruleId, test })}>All of them</Button>
+    <Button variant="outline" size="sm" class="max-md:h-11" href={detectionsHref({ ruleId, test })}>Open in Detections</Button>
   {/snippet}
   {#if error}
     <EmptyState variant="error" title="Could not load the detections" description={error}>
