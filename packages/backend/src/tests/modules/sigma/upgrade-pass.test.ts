@@ -206,7 +206,11 @@ describe('the upgrade pass', () => {
     sendMail.mockClear();
     const stranger = await createTestUser({ email: `x-${crypto.randomUUID()}@example.com` });
     await processSigmaNoticeEmail({ data: { ...queued.data, userId: stranger.id } });
+    // nor does an admin whose account was disabled
+    await db.updateTable('users').set({ disabled: true }).where('id', '=', org.user.id).execute();
+    await processSigmaNoticeEmail({ data: queued.data });
     expect(sendMail).not.toHaveBeenCalled();
+    await db.updateTable('users').set({ disabled: false }).where('id', '=', org.user.id).execute();
 
     // a later notice is in-app only
     queueAdd.mockClear();

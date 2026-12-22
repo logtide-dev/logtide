@@ -24,7 +24,7 @@ export async function processSigmaNoticeEmail(job: { data: SigmaNoticeEmailData 
   const { organizationId, userId, subject, text, attempt = 0 } = job.data;
   if (!isSmtpConfigured()) return;
 
-  // Looked up now: someone who is no longer an admin gets nothing.
+  // Looked up now: someone who is no longer an admin, or was disabled, gets nothing.
   const admin = await db
     .selectFrom('organization_members')
     .innerJoin('users', 'users.id', 'organization_members.user_id')
@@ -32,6 +32,7 @@ export async function processSigmaNoticeEmail(job: { data: SigmaNoticeEmailData 
     .where('organization_members.organization_id', '=', organizationId)
     .where('organization_members.user_id', '=', userId)
     .where('organization_members.role', 'in', ['owner', 'admin'])
+    .where('users.disabled', '=', false)
     .executeTakeFirst();
   if (!admin) return;
 
