@@ -85,6 +85,8 @@ export async function previewRule(
     scanned: 0,
     matches: 0,
     suppressed: 0,
+    notEvaluated: 0,
+    evaluationError: null,
     truncated: false,
     truncatedReason: null,
     scannedFrom: from.toISOString(),
@@ -142,7 +144,19 @@ export async function previewRule(
       const flattened = SigmaDetectionEngine.flatten(entry);
       const resolver = input.resolvers?.get(record.projectId);
       const mapped = resolver ? mappedLog(resolver, entry) : undefined;
-      const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
+      // A rule that gave up on a log, whole or in part, makes the count incomplete.
+      let problem: string | null = null;
+      const matched = SigmaDetectionEngine.matchRule(
+        input.rule,
+        entry,
+        flattened,
+        (_id, message) => (problem = message),
+        mapped
+      );
+      if (problem !== null) {
+        result.notEvaluated++;
+        result.evaluationError ??= problem;
+      }
       if (!matched) continue;
 
       if (exceptions.length > 0) {
