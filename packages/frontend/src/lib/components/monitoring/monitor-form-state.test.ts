@@ -4,6 +4,7 @@ import {
   buildPayload,
   defaultValues,
   formatInterval,
+  hasProbeFields,
   HIDDEN_HEADER_VALUE,
   intervalOptions,
   valuesFromMonitor,
@@ -235,5 +236,41 @@ describe('interval floor', () => {
     expect(formatInterval(300)).toBe('5 minutes');
     expect(formatInterval(90)).toBe('90 seconds');
     expect(formatInterval(3600)).toBe('60 minutes');
+  });
+});
+
+describe('domain monitors', () => {
+  const filled = () => ({ ...defaultValues('domain'), name: 'Main domain', target: 'google.com' });
+
+  it('defaults to a check every 12 hours with notices at 30 and 7 days', () => {
+    expect(defaultValues('domain')).toMatchObject({ intervalSeconds: '43200', warningDays: '30', criticalDays: '7' });
+    expect(validateMonitorForm(filled(), false)).toEqual({});
+  });
+
+  it('refuses intervals under 6 hours and thresholds out of order', () => {
+    expect(validateMonitorForm({ ...filled(), intervalSeconds: '3600' }, false).intervalSeconds).toBeTruthy();
+    expect(validateMonitorForm({ ...filled(), warningDays: '7' }, false).criticalDays).toBeTruthy();
+  });
+
+  it('asks for the date when the extension publishes none', () => {
+    expect(validateMonitorForm(filled(), false, null, null, true).manualExpiresAt).toBeTruthy();
+    const dated = { ...filled(), manualExpiresAt: '2027-05-01' };
+    expect(validateMonitorForm(dated, false, null, null, true)).toEqual({});
+  });
+
+  it('has no timeout to set or send', () => {
+    expect(hasProbeFields('domain')).toBe(false);
+    expect(validateMonitorForm({ ...filled(), timeoutSeconds: '' }, false)).toEqual({});
+    expect(buildPayload(filled(), { organizationId: 'o', projectId: 'p' }).timeoutSeconds).toBeUndefined();
+  });
+
+  it('sends the thresholds, and the date only when typed', () => {
+    const ctx = { organizationId: 'o', projectId: 'p' };
+    expect(buildPayload(filled(), ctx).checkConfig).toEqual({ warningDays: 30, criticalDays: 7 });
+    expect(buildPayload({ ...filled(), manualExpiresAt: '2027-05-01' }, ctx).checkConfig).toEqual({
+      warningDays: 30,
+      criticalDays: 7,
+      manualExpiresAt: '2027-05-01',
+    });
   });
 });

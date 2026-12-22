@@ -253,6 +253,8 @@ export interface PublicMonitorStatus {
   groupName: string | null;
   status: 'up' | 'down' | 'unknown';
   uptimeHistory: { bucket: string; uptimePct: number | string; totalChecks: number }[];
+  /** false for monitors without an uptime (domain expiry). */
+  hasUptime?: false;
 }
 
 export interface PublicStatusPage {

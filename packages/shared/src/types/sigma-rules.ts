@@ -120,7 +120,14 @@ export interface SigmaRuleListQuery {
   sortOrder?: 'asc' | 'desc';
 }
 
-export type ExceptionOperator = 'equals' | 'contains' | 'in';
+/** `cidr`: addresses or ranges, IPv4 and IPv6. */
+export type ExceptionOperator = 'equals' | 'contains' | 'in' | 'cidr';
+
+/**
+ * Fields of an exception that look at the entities LogTide found in the log
+ * (whatever field they came from) instead of at one field.
+ */
+export const EXCEPTION_ENTITY_FIELDS = ['entity.ip', 'entity.user', 'entity.host'] as const;
 
 export interface ExceptionCondition {
   field: string;
@@ -138,6 +145,39 @@ export interface SigmaException {
   lastHitAt: string | null;
   createdBy: string | null;
   createdAt: string;
+}
+
+export interface SigmaExceptionListItem extends SigmaException {
+  ruleTitle: string;
+  /** Project of the rule, null for a rule of the whole organization. */
+  projectId: string | null;
+  createdByName: string | null;
+}
+
+/** How many stored detections of a rule an exception would have kept out. */
+export interface ExceptionEstimate {
+  /** Newest detections of the last `days` days that were compared. */
+  scanned: number;
+  excluded: number;
+  /** A condition looks at a field that is not stored with the detection. */
+  unknown: number;
+  /** There were more detections than the ones compared. */
+  truncated: boolean;
+  days: number;
+}
+
+/** What the false positive dialog proposes for one rule of an incident. */
+export interface FalsePositiveProposal {
+  ruleId: string;
+  ruleTitle: string;
+  /** Detections of the rule in the incident. */
+  count: number;
+  /** The rule was deleted: no exception possible. */
+  deleted: boolean;
+  services: { name: string; count: number }[];
+  entities: { type: 'ip' | 'user' | 'host' | 'service'; value: string; count: number }[];
+  conditions: ExceptionCondition[];
+  estimate: ExceptionEstimate | null;
 }
 
 export interface SigmaPreviewSample {

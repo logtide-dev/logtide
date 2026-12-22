@@ -3,11 +3,14 @@ import type { SigmaPreviewSample, SigmaRulePreviewResult } from '@logtide/shared
 import { db } from '../../database/index.js';
 import { reservoir } from '../../database/reservoir.js';
 import { SigmaDetectionEngine } from './detection-engine.js';
-import { isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
+import { exceptionInput, isExceptionActive, matchesException, type ActiveException } from './exceptions.js';
 import type { ParsedSigmaRule } from './types.js';
 import { isStale, planRuleUpgrade } from './rule-upgrade.js';
 import { mappedLog, type LogsourceResolver } from './logsource/resolver.js';
 import { loadLogsourceResolver } from './logsource/mapping-service.js';
+import { loadEntityContext } from '../siem/grouping/context.js';
+import { EMPTY_ENTITY_CONTEXT, type EntityContext } from '../siem/grouping/entity.js';
+import { createLogReader, type LogReader } from '../siem/grouping/reader.js';
 
 export const PREVIEW_MAX_LOGS = 50_000;
 export const PREVIEW_PAGE_SIZE = 1_000;
@@ -27,6 +30,8 @@ export interface PreviewInput {
   exceptions: ActiveException[];
   /** Mappings and aliases of each project that has them. */
   resolvers?: Map<string, LogsourceResolver>;
+  /** Proxies of each project, for the exceptions that look at an address. */
+  contexts?: Map<string, EntityContext>;
 }
 
 export interface PreviewDeps {
@@ -69,6 +74,7 @@ export async function previewRule(
   // Fail toward alerting: only exceptions that are active right now count.
   const exceptions = input.exceptions.filter((e) => isExceptionActive(e, started));
 
+  const readers = new Map<string, LogReader>();
   let cursor: string | undefined;
   for (;;) {
     const page = await query({
@@ -104,10 +110,17 @@ export async function previewRule(
       const matched = SigmaDetectionEngine.matchRule(input.rule, entry, flattened, undefined, mapped);
       if (!matched) continue;
 
-      const fields = matched.aliased ? { ...matched.aliased, ...flattened } : flattened;
-      if (exceptions.some((e) => matchesException(fields, e))) {
-        result.suppressed++;
-        continue;
+      if (exceptions.length > 0) {
+        let read = readers.get(record.projectId);
+        if (!read) {
+          const context = input.contexts?.get(record.projectId) ?? EMPTY_ENTITY_CONTEXT;
+          readers.set(record.projectId, (read = createLogReader(context, resolver ?? null)));
+        }
+        const { fields, scope } = exceptionInput(read(entry, matched.quiet ?? false), matched);
+        if (exceptions.some((e) => matchesException(fields, e, scope))) {
+          result.suppressed++;
+          continue;
+        }
       }
 
       result.matches++;
@@ -175,6 +188,15 @@ export async function loadPreviewTarget(ruleId: string, organizationId: string):
       tags: row.tags || undefined,
     },
   };
+}
+
+export async function loadPreviewContexts(
+  organizationId: string,
+  projectIds: string[]
+): Promise<Map<string, EntityContext>> {
+  const contexts = new Map<string, EntityContext>();
+  for (const projectId of projectIds) contexts.set(projectId, await loadEntityContext(organizationId, projectId));
+  return contexts;
 }
 
 export async function loadPreviewResolvers(

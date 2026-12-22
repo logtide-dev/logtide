@@ -13,6 +13,8 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { conversationUrl } from './conversation-links';
+  import CostValue from '../CostValue.svelte';
+  import { AI_PRICES_URL, costExplanation } from '../cost';
 
   interface Props {
     /** Projects to list from (already expanded: never empty). */
@@ -44,6 +46,8 @@
   const projectsOf = (row: ConversationRow) => row.projectIds.map((id) => names.get(id) ?? id).join(', ');
   // The project is worth a line only when more than one is being read.
   const showProjects = $derived(projectIds.length > 1);
+  // One line under the table names what the costs of the page are missing.
+  const unpriced = $derived([...new Set(rows.flatMap((r) => r.cost?.missingModels ?? []))]);
 
   function search() {
     if (draft.trim() === q) return;
@@ -102,6 +106,7 @@
     { key: 'turns', header: 'Turns', sortable: true, class: 'w-24 text-right tabular-nums', cell: asCell(turnsCell) },
     { key: 'calls', header: 'Model calls', class: 'w-28 text-right tabular-nums', cell: asCell(callsCell) },
     { key: 'tokens', header: 'Tokens', sortable: true, class: 'w-32 text-right tabular-nums', cell: asCell(tokensCell) },
+    { key: 'cost', header: 'Cost', class: 'w-28 text-right tabular-nums', cell: asCell(costCell) },
     { key: 'errors', header: 'Errors', sortable: true, class: 'w-24 text-right tabular-nums', cell: asCell(errorsCell) },
     { key: 'lastAt', header: 'Last activity', sortable: true, class: 'w-44 whitespace-nowrap', cell: asCell(lastCell) },
   ];
@@ -125,6 +130,7 @@
 {#snippet tokensCell(row: ConversationRow)}
   <span title="{fmt(row.inputTokens)} in, {fmt(row.outputTokens)} out">{fmt(row.inputTokens + row.outputTokens)}</span>
 {/snippet}
+{#snippet costCell(row: ConversationRow)}<CostValue cost={row.cost} />{/snippet}
 {#snippet errorsCell(row: ConversationRow)}
   <span class={row.errors > 0 ? 'font-medium text-destructive-text' : 'text-muted-foreground'}>{fmt(row.errors)}</span>
 {/snippet}
@@ -135,6 +141,7 @@
   <p class="mt-1 flex flex-wrap gap-x-3 text-xs tabular-nums text-muted-foreground">
     <span>{fmt(row.turns)} {row.turns === 1 ? 'turn' : 'turns'}</span>
     <span>{fmt(row.inputTokens + row.outputTokens)} tokens</span>
+    {#if row.cost && (row.cost.usd !== null || row.cost.missingModels.length > 0)}<CostValue cost={row.cost} />{/if}
     {#if row.errors > 0}<span class="text-destructive-text">{fmt(row.errors)} {row.errors === 1 ? 'error' : 'errors'}</span>{/if}
     <Timestamp value={row.lastAt} relative />
   </p>
@@ -193,6 +200,12 @@
       >
         {#snippet empty()}No conversation id contains "{q}"{/snippet}
       </DataTable>
+      {#if unpriced.length > 0}
+        <p class="mt-2 text-xs text-muted-foreground" data-testid="cost-reason">
+          {costExplanation({ usd: null, partial: true, missingModels: unpriced, unpricedTokens: false, missingUsage: false, sampled: false, cacheOutsideInput: false })}
+          <a href={AI_PRICES_URL} class="text-primary-text hover:underline">Set price</a>
+        </p>
+      {/if}
       {#if rows.some((r) => r.sampled)}
         <p class="mt-2 text-xs text-muted-foreground">+ This project samples its traces, so some turns were not stored.</p>
       {/if}

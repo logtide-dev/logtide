@@ -10,7 +10,7 @@ import { SigmaConverter } from './converter.js';
 import { checkRuleSupport } from './support-check.js';
 import { listSyncRuns, listSyncEntries, syncEntriesCsv } from './sync-results.js';
 import { YamlTooLargeError, assertYamlWithinLimit } from './yaml.js';
-import { previewRule, loadPreviewTarget, resolvePreviewProjectIds, loadPreviewResolvers } from './preview-service.js';
+import { previewRule, loadPreviewTarget, resolvePreviewProjectIds, loadPreviewContexts, loadPreviewResolvers } from './preview-service.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { auditLogService } from '../audit-log/service.js';
 import { assertWithinLimit, withLimitLock } from '../../capabilities/index.js';
@@ -287,13 +287,15 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
           resolvePreviewProjectIds(body.organizationId, target.projectId, target.projectScope),
           sigmaExceptionsService.loadActiveForRules(body.organizationId, [id], new Date()),
         ]);
+        const active = exceptions.get(id) ?? [];
         const result = await previewRule({
           organizationId: body.organizationId,
           rule,
           projectIds,
           resolvers: await loadPreviewResolvers(body.organizationId, projectIds),
+          ...(active.length > 0 && { contexts: await loadPreviewContexts(body.organizationId, projectIds) }),
           range: body.range,
-          exceptions: exceptions.get(id) ?? [],
+          exceptions: active,
         });
         return reply.send(result);
       } finally {

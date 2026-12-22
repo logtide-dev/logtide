@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { authStore } from '$lib/stores/auth';
   import { organizationStore } from '$lib/stores/organization';
@@ -7,6 +8,10 @@
   import { viewerCanManageOrg } from '$lib/utils/viewer-role';
   import { toastStore } from '$lib/stores/toast';
   import { pipelineStore } from '$lib/stores/log-pipeline';
+  import { guardUnsavedChanges } from '$lib/utils/unsaved-changes';
+  import UnsavedChangesDialog from '$lib/components/app/UnsavedChangesDialog.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
+  import PipelineNotes from '$lib/components/pipelines/PipelineNotes.svelte';
   import type { PipelineStep } from '$lib/api/log-pipeline';
   import { logPipelineAPI } from '$lib/api/log-pipeline';
   import { projectsAPI } from '$lib/api/projects';
@@ -29,13 +34,15 @@
     DialogTitle,
   } from '$lib/components/ui/dialog';
   import StepBuilder from '$lib/components/pipelines/StepBuilder.svelte';
-  import PipelineEngineNotice from '$lib/components/pipelines/PipelineEngineNotice.svelte';
   import PipelinePreview from '$lib/components/pipelines/PipelinePreview.svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Upload from '@lucide/svelte/icons/upload';
 
   let token: string | null = null;
   let organizationId = $state<string | null>(null);
+  /** The organization of the draft. It only follows the switcher while there is nothing to lose. */
+  let pageOrgId = $state<string | null>(null);
+  let currentRole: string | null = null;
   let role = $state<string | null>(null);
   let canEdit = $derived(role === 'owner' || role === 'admin');
   let projects = $state<Project[]>([]);
@@ -46,6 +53,23 @@
   let enabled = $state(true);
   let steps = $state<PipelineStep[]>([]);
   let saving = $state(false);
+  let saveError = $state<string | null>(null);
+  let projectsFailed = $state(false);
+
+  // One pipeline per scope: the ones taken cannot be chosen again.
+  const byProject = $derived(new Map($pipelineStore.pipelines.map((p) => [p.projectId, p])));
+  const orgWide = $derived(byProject.get(null));
+  const taken = $derived(projects.filter((p) => byProject.has(p.id)));
+  const scopeTaken = $derived(byProject.has(projectId));
+
+  // Set once the draft is saved, so leaving does not ask.
+  let leaving = false;
+  let pendingLeave = $state<(() => void) | null>(null);
+  const dirty = $derived(!!(name || description || steps.length > 0 || !enabled || projectId));
+  guardUnsavedChanges(
+    () => dirty && !leaving,
+    (proceed) => (pendingLeave = proceed)
+  );
 
   let importDialogOpen = $state(false);
   let importYaml = $state('');
@@ -57,25 +81,47 @@
 
   organizationStore.subscribe((s) => {
     organizationId = s.currentOrganization?.id ?? null;
-    role = s.currentOrganization?.role ?? null;
+    currentRole = s.currentOrganization?.role ?? null;
+    if (!pageOrgId || organizationId === pageOrgId) role = currentRole;
   });
 
   $effect(() => {
     if (!token) { goto('/login'); return; }
-    if (organizationId) {
-      projectsAPI.getProjects(organizationId).then((res) => { projects = res.projects; });
-    }
+    const current = organizationId;
+    if (!current) return;
+    untrack(() => {
+      if (pageOrgId && current !== pageOrgId && dirty && !leaving) {
+        // Asks first. Staying keeps the page on the organization of the draft.
+        goto('/dashboard/settings/pipelines');
+        return;
+      }
+      pageOrgId = current;
+      role = currentRole;
+      loadProjects(current);
+      pipelineStore.load(current);
+    });
   });
 
+  async function loadProjects(orgId: string) {
+    projectsFailed = false;
+    try {
+      projects = (await projectsAPI.getProjects(orgId)).projects;
+    } catch {
+      projects = [];
+      projectsFailed = true;
+    }
+  }
+
   async function handleCreate() {
-    if (!organizationId) return;
+    if (!pageOrgId) return;
     if (!name.trim()) {
       toastStore.error('Enter a pipeline name');
       return;
     }
     saving = true;
+    saveError = null;
     try {
-      await pipelineStore.create(organizationId, {
+      const created = await pipelineStore.create(pageOrgId, {
         name: name.trim(),
         description: description.trim() || undefined,
         steps,
@@ -83,21 +129,24 @@
         projectId: projectId ?? undefined,
       });
       toastStore.success('Pipeline created');
-      goto('/dashboard/settings/pipelines');
+      leaving = true;
+      goto(`/dashboard/settings/pipelines/${created.id}`);
     } catch (e) {
-      toastStore.error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not create pipeline'));
+      saveError = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not create pipeline');
+      toastStore.error(saveError);
     } finally {
       saving = false;
     }
   }
 
   async function handleImport() {
-    if (!organizationId || !importYaml.trim()) return;
+    if (!pageOrgId || !importYaml.trim()) return;
     importing = true;
     try {
-      const pipeline = await logPipelineAPI.importYaml(organizationId, projectId, importYaml);
+      await logPipelineAPI.importYaml(pageOrgId, projectId, importYaml);
       toastStore.success('Pipeline imported');
       importDialogOpen = false;
+      leaving = true;
       goto('/dashboard/settings/pipelines');
     } catch (e) {
       toastStore.error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not import pipeline'));
@@ -114,7 +163,7 @@
 <div class="space-y-6">
   <PageHeader
     title="New pipeline"
-    appliesTo="organization"
+    appliesTo={projectId ? 'project' : 'organization'}
     description="Define parsing and enrichment steps for your logs."
     breadcrumbs={[
       { label: 'Pipelines', href: '/dashboard/settings/pipelines' },
@@ -139,11 +188,11 @@
     {/snippet}
   </PageHeader>
 
-  <PipelineEngineNotice {organizationId} />
-
   {#if !canEdit}
     <ReadOnlyNotice what="log pipelines" />
   {/if}
+
+  <PipelineNotes />
 
   <!-- Basic Info -->
   <Card>
@@ -158,7 +207,7 @@
           type="text"
           placeholder="nginx-access-logs"
           bind:value={name}
-          disabled={saving}
+          disabled={saving || !canEdit}
         />
       </div>
       <div class="space-y-2">
@@ -167,26 +216,46 @@
           id="pipeline-desc"
           placeholder="Parse nginx access log format and enrich with GeoIP data"
           bind:value={description}
-          disabled={saving}
+          disabled={saving || !canEdit}
           rows={2}
         />
       </div>
       <div class="space-y-2">
-        <Label for="pipeline-project">Project <span class="text-muted-foreground text-xs">(optional, leave empty for an organization-wide default)</span></Label>
+        <Label for="pipeline-project">Applies to</Label>
         <SelectField
           id="pipeline-project"
           class="w-full"
           value={projectId ?? ''}
           onValueChange={(v) => { projectId = v || null; }}
           options={[
-            { value: '', label: 'All projects (organization-wide)' },
-            ...projects.map((p) => ({ value: p.id, label: p.name })),
+            { value: '', label: 'Organization-wide (projects without their own pipeline)', disabled: !!orgWide },
+            ...projects.map((p) => ({ value: p.id, label: p.name, disabled: byProject.has(p.id) })),
           ]}
           disabled={saving || !canEdit}
         />
+        {#if orgWide || taken.length > 0}
+          <p class="text-xs text-muted-foreground">
+            Already have a pipeline:
+            {#if orgWide}
+              <a class="underline" href="/dashboard/settings/pipelines/{orgWide.id}">Organization-wide</a>
+            {/if}
+            {#each taken as p (p.id)}
+              <a class="ml-2 underline" href="/dashboard/settings/pipelines/{byProject.get(p.id)!.id}">{p.name}</a>
+            {/each}
+          </p>
+        {/if}
+        {#if scopeTaken}
+          <p class="text-xs text-warning-text">Choose a project without a pipeline to create this one.</p>
+        {/if}
+        {#if projectsFailed && pageOrgId}
+          <LoadError message="Could not load projects." onRetry={() => loadProjects(pageOrgId!)} />
+        {/if}
+        {#if $pipelineStore.error && pageOrgId}
+          <LoadError message={$pipelineStore.error} onRetry={() => pipelineStore.load(pageOrgId!)} />
+        {/if}
       </div>
       <div class="flex items-center gap-3">
-        <Switch bind:checked={enabled} disabled={saving} />
+        <Switch bind:checked={enabled} disabled={saving || !canEdit} aria-label="Enabled" />
         <span class="text-sm">{enabled ? 'Enabled' : 'Disabled'}</span>
       </div>
     </CardContent>
@@ -201,13 +270,17 @@
       </CardDescription>
     </CardHeader>
     <CardContent>
-      <StepBuilder {steps} onChange={(s) => { steps = s; }} />
+      <StepBuilder {steps} readonly={!canEdit} onChange={(s) => { steps = s; }} />
     </CardContent>
   </Card>
 
   <!-- Preview -->
-  {#if organizationId}
-    <PipelinePreview {organizationId} {steps} {projectId} />
+  {#if pageOrgId}
+    <PipelinePreview organizationId={pageOrgId} {steps} {projectId} />
+  {/if}
+
+  {#if saveError}
+    <p class="text-right text-sm text-destructive-text" role="alert">{saveError}</p>
   {/if}
 
   <!-- Actions -->
@@ -219,11 +292,13 @@
     >
       Cancel
     </Button>
-    <Button onclick={handleCreate} disabled={saving || !name.trim() || !canEdit}>
+    <Button onclick={handleCreate} disabled={saving || !name.trim() || !canEdit || scopeTaken}>
       {saving ? 'Creating...' : 'Create pipeline'}
     </Button>
   </div>
 </div>
+
+<UnsavedChangesDialog bind:pending={pendingLeave} />
 
 <!-- Import YAML Dialog -->
 <Dialog bind:open={importDialogOpen}>

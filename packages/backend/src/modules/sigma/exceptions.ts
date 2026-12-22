@@ -1,4 +1,6 @@
 import type { ExceptionCondition } from '@logtide/shared';
+import { addressMatcher, parseAddress } from '../siem/grouping/address.js';
+import { EMPTY_ENTITY_CONTEXT, entitiesOf, type DetectionEntity } from '../siem/grouping/entity.js';
 import { SigmaDetectionEngine, type LogEntry } from './detection-engine.js';
 
 /**
@@ -33,9 +35,38 @@ function candidateStrings(value: unknown): string[] | null {
   return out.length > 0 ? out : null;
 }
 
-function conditionMatches(flattened: Record<string, any>, cond: ExceptionCondition): boolean {
-  const candidates = candidateStrings(flattened[cond.field]);
+const ENTITY_FIELD: Record<string, DetectionEntity['type']> = {
+  'entity.ip': 'ip',
+  'entity.user': 'user',
+  'entity.host': 'host',
+};
+
+/** What a condition can look at besides the fields of the log. */
+export interface ExceptionScope {
+  entities: DetectionEntity[];
+}
+
+function valueOf(flattened: Record<string, any>, field: string, scope: () => ExceptionScope): unknown {
+  const type = ENTITY_FIELD[field];
+  if (type) return scope().entities.filter((e) => e.type === type).map((e) => e.value);
+  return flattened[field];
+}
+
+function conditionMatches(
+  flattened: Record<string, any>,
+  cond: ExceptionCondition,
+  scope: () => ExceptionScope
+): boolean {
+  const candidates = candidateStrings(valueOf(flattened, cond.field, scope));
   if (!candidates) return false;
+
+  if (cond.operator === 'cidr') {
+    const ranges = addressMatcher(cond.values);
+    return candidates.some((c) => {
+      const address = parseAddress(c);
+      return address !== null && ranges.has(address);
+    });
+  }
 
   const wanted = cond.values.map((v) => v.toLowerCase());
   switch (cond.operator) {
@@ -53,10 +84,19 @@ function conditionMatches(flattened: Record<string, any>, cond: ExceptionConditi
 /** All conditions are AND-ed. An exception without conditions never matches. */
 export function matchesException(
   flattened: Record<string, any>,
-  e: { conditions: ExceptionCondition[] }
+  e: { conditions: ExceptionCondition[] },
+  scope?: ExceptionScope
 ): boolean {
   if (e.conditions.length === 0) return false;
-  return e.conditions.every((cond) => conditionMatches(flattened, cond));
+  // Without a scope the entities are read from the flattened log itself.
+  const known = (): ExceptionScope =>
+    (scope ??= {
+      entities: entitiesOf(
+        { ...flattened, message: String(flattened.message ?? ''), metadata: flattened },
+        EMPTY_ENTITY_CONTEXT
+      ).all,
+    });
+  return e.conditions.every((cond) => conditionMatches(flattened, cond, known));
 }
 
 export interface PartitionableMatch {
@@ -64,6 +104,17 @@ export interface PartitionableMatch {
   sigmaRuleId: string;
   /** Fields found under another name, so that exceptions can use the rule's. */
   aliased?: Record<string, unknown>;
+}
+
+/** What an exception compares: the fields as the rule read them, and the entities. */
+export function exceptionInput(
+  reading: { fields: Record<string, any>; all: DetectionEntity[] },
+  match: { aliased?: Record<string, unknown> }
+): { fields: Record<string, any>; scope: ExceptionScope } {
+  return {
+    fields: match.aliased ? { ...reading.fields, ...match.aliased } : reading.fields,
+    scope: { entities: reading.all },
+  };
 }
 
 /**
@@ -75,7 +126,8 @@ export function partitionMatches<M extends PartitionableMatch>(
   matches: M[],
   logs: LogEntry[],
   exceptions: Map<string, ActiveException[]> | ActiveException[],
-  now: Date
+  now: Date,
+  read?: (match: M) => { fields: Record<string, any>; all: DetectionEntity[] }
 ): { kept: M[]; suppressed: Map<string, number> } {
   const byRule = new Map<string, ActiveException[]>();
   if (exceptions instanceof Map) {
@@ -101,14 +153,15 @@ export function partitionMatches<M extends PartitionableMatch>(
       continue;
     }
 
-    let flat = flatCache.get(match.logIndex);
-    if (!flat) {
-      flat = SigmaDetectionEngine.flatten(logs[match.logIndex]);
-      flatCache.set(match.logIndex, flat);
+    let input: { fields: Record<string, any>; scope?: ExceptionScope };
+    if (read) {
+      input = exceptionInput(read(match), match);
+    } else {
+      let flat = flatCache.get(match.logIndex);
+      if (!flat) flatCache.set(match.logIndex, (flat = SigmaDetectionEngine.flatten(logs[match.logIndex])));
+      input = { fields: match.aliased ? { ...match.aliased, ...flat } : flat };
     }
-    const flatLog = match.aliased ? { ...match.aliased, ...flat } : flat;
-
-    const hit = candidates.find((e) => matchesException(flatLog, e));
+    const hit = candidates.find((e) => matchesException(input.fields, e, input.scope));
     if (hit) {
       suppressed.set(hit.id, (suppressed.get(hit.id) ?? 0) + 1);
     } else {

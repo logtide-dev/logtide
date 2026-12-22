@@ -1,0 +1,12 @@
+Domain name: google.nl
+Status:      active
+
+Registrar:
+
+DNSSEC:      no
+
+Domain nameservers:
+
+Creation Date: 1999-05-27
+
+Updated Date: 2025-04-18

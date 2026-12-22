@@ -80,6 +80,24 @@ export const SPAN_CONVERSATION_TOKEN_KEYS = Object.freeze({
   input: Object.freeze(['gen_ai.usage.input_tokens', 'gen_ai.usage.prompt_tokens']),
   output: Object.freeze(['gen_ai.usage.output_tokens', 'gen_ai.usage.completion_tokens']),
 });
+/** `gen_ai.operation.name` values of the spans whose tokens are billed: the model calls and the embeddings. */
+export const SPAN_TOKEN_USAGE_OPERATIONS: readonly string[] = Object.freeze([...SPAN_CONVERSATION_CALL_OPERATIONS, 'embeddings']);
+/** Cached input tokens: part of the input tokens (OpenTelemetry GenAI), unless they exceed them. The older spelling of the write is read when the current one is not usable. */
+export const SPAN_CACHE_TOKEN_KEYS = Object.freeze({
+  read: Object.freeze(['gen_ai.usage.cache_read.input_tokens']),
+  write: Object.freeze(['gen_ai.usage.cache_write.input_tokens', 'gen_ai.usage.cache_creation.input_tokens']),
+});
+/** Token kinds with a price of their own that is not applied: a call reporting any of them is marked. */
+export const SPAN_UNPRICED_TOKEN_KEYS: readonly string[] = Object.freeze([
+  'gen_ai.usage.reasoning.output_tokens',
+  'gen_ai.usage.audio.input_tokens',
+  'gen_ai.usage.audio.output_tokens',
+]);
+/** The model and the provider of a span: the first of the keys holding a non-empty string. */
+export const SPAN_MODEL_KEYS: readonly string[] = Object.freeze(['gen_ai.response.model', 'gen_ai.request.model']);
+export const SPAN_PROVIDER_KEYS: readonly string[] = Object.freeze(['gen_ai.provider.name', 'gen_ai.system']);
+/** Most context thresholds getSpanTokenUsage takes. */
+export const SPAN_TOKEN_USAGE_MAX_THRESHOLDS = 256;
 /** A token value above this counts 0 (so does a digit string longer than 16 characters), so no engine overflows. */
 export const SPAN_CONVERSATION_MAX_TOKEN_VALUE = 1e15;
 /** Conversations returned by getSpanConversations when `limit` is omitted, the most it may ask for, and the largest `offset`. */

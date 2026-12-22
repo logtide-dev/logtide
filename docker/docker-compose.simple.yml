@@ -31,6 +31,7 @@ x-backend-env: &backend-env
   DB_NAME: ${DB_NAME}
   # REDIS_URL intentionally not set - uses PostgreSQL queue (graphile-worker)
   API_KEY_SECRET: ${API_KEY_SECRET}
+  LOGTIDE_ENCRYPTION_KEY: ${LOGTIDE_ENCRYPTION_KEY:-}
   PORT: 8080
   HOST: 0.0.0.0
   SMTP_HOST: ${SMTP_HOST:-}
@@ -38,6 +39,7 @@ x-backend-env: &backend-env
   SMTP_USER: ${SMTP_USER:-}
   SMTP_PASS: ${SMTP_PASS:-}
   SMTP_FROM: ${SMTP_FROM:-noreply@logtide.local}
+  AI_PRICES_DOWNLOAD_ENABLED: ${AI_PRICES_DOWNLOAD_ENABLED:-true}
   INTERNAL_LOGGING_ENABLED: ${INTERNAL_LOGGING_ENABLED:-false}
   INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
   INTERNAL_DSN: ${INTERNAL_DSN:-}

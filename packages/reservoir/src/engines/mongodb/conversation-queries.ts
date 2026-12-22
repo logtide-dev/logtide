@@ -10,15 +10,20 @@
 // sum of its turns.
 
 import type { Document } from 'mongodb';
-import type { SpanConversationsScope, SpanConversationTurnsScope } from '../../core/normalize.js';
+import type { SpanConversationsScope, SpanConversationTurnsScope, SpanTokenUsageScope } from '../../core/normalize.js';
 import {
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
   SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_CONVERSATION_CALL_OPERATIONS,
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
+  SPAN_CACHE_TOKEN_KEYS,
+  SPAN_MODEL_KEYS,
+  SPAN_PROVIDER_KEYS,
+  SPAN_TOKEN_USAGE_OPERATIONS,
+  SPAN_UNPRICED_TOKEN_KEYS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
 import { buildSpanFilter, sampleWeightExpr } from './apm-queries.js';
 import { toNumber } from './bson-number.js';
 import { escapeRegex } from './text-query.js';
@@ -253,4 +258,114 @@ export function toSpanConversationSummary(doc: Document | undefined): SpanConver
     lastAt: new Date(doc.last as Date),
     sampled: toNumber(doc.maxw) > 1,
   };
+}
+
+/** The first usable token value of the keys, null when none is. */
+const firstToken = (keys: readonly string[]): Document => ({ $ifNull: [...keys.map(tokenExpr), null] });
+
+/** The first of the keys holding a non-empty string, null when none does. */
+const firstName = (keys: readonly string[]): Document =>
+  keys.reduceRight<Document | null>(
+    (rest, key) => ({
+      $let: {
+        vars: { v: attr(key) },
+        in: { $cond: [{ $and: [{ $eq: [{ $type: '$$v' }, 'string'] }, { $ne: ['$$v', ''] }] }, '$$v', rest] },
+      },
+    }),
+    null,
+  )!;
+
+const orZero = (field: string): Document => ({ $ifNull: [field, 0] });
+
+/** getSpanTokenUsage: the billed spans of the named conversations, grouped as they are priced. */
+export function spanTokenUsagePipeline(params: SpanTokenUsageScope): Document[] {
+  return [
+    { $match: buildSpanFilter({ projectId: params.projectId, from: params.from, to: params.to, ...(params.service ? { serviceName: params.service } : {}) }) },
+    {
+      $addFields: {
+        cid: {
+          $let: { vars: { v: attr(SPAN_CONVERSATION_ATTRIBUTE) }, in: { $cond: [{ $eq: [{ $type: '$$v' }, 'string'] }, '$$v', null] } },
+        },
+        op: attr('gen_ai.operation.name'),
+      },
+    },
+    { $match: { cid: { $in: params.conversationIds }, op: { $in: [...SPAN_TOKEN_USAGE_OPERATIONS] } } },
+    {
+      $addFields: {
+        tin: firstToken(SPAN_CONVERSATION_TOKEN_KEYS.input),
+        tout: firstToken(SPAN_CONVERSATION_TOKEN_KEYS.output),
+        cr: { $ifNull: [firstToken(SPAN_CACHE_TOKEN_KEYS.read), 0] },
+        cw: { $ifNull: [firstToken(SPAN_CACHE_TOKEN_KEYS.write), 0] },
+        unpriced: { $or: SPAN_UNPRICED_TOKEN_KEYS.map((key) => ({ $gt: [{ $ifNull: [tokenExpr(key), 0] }, 0] })) },
+        model: firstName(SPAN_MODEL_KEYS),
+        provider: firstName(SPAN_PROVIDER_KEYS),
+        day: { $dateToString: { date: '$time', format: '%Y-%m-%d', timezone: 'UTC' } },
+      },
+    },
+    { $addFields: { outside: { $and: [{ $ne: ['$tin', null] }, { $gt: [{ $add: ['$cr', '$cw'] }, '$tin'] }] } } },
+    {
+      $group: {
+        _id: {
+          cid: '$cid',
+          pid: '$project_id',
+          tid: params.groupByTrace ? '$trace_id' : null,
+          model: '$model',
+          provider: '$provider',
+          day: '$day',
+          band: { $size: { $filter: { input: { $literal: params.contextThresholds }, cond: { $gt: [{ $add: [orZero('$tin'), { $cond: ['$outside', { $add: ['$cr', '$cw'] }, 0] }] }, '$$this'] } } } },
+        },
+        calls: { $sum: 1 },
+        input_tokens: {
+          $sum: { $cond: ['$outside', '$tin', { $max: [{ $subtract: [orZero('$tin'), { $add: ['$cr', '$cw'] }] }, 0] }] },
+        },
+        output_tokens: { $sum: orZero('$tout') },
+        cache_read: { $sum: '$cr' },
+        cache_write: { $sum: '$cw' },
+        unpriced: { $sum: { $cond: ['$unpriced', 1, 0] } },
+        outside: { $sum: { $cond: ['$outside', 1, 0] } },
+        no_usage: {
+          $sum: {
+            $cond: [{ $or: [{ $eq: ['$tin', null] }, { $and: [{ $eq: ['$tout', null] }, { $ne: ['$op', 'embeddings'] }] }] }, 1, 0],
+          },
+        },
+      },
+    },
+  ];
+}
+
+/** getSpanModels: the models of the billed spans, in a conversation or not. */
+export function spanModelsPipeline(params: SpanModelsParams): Document[] {
+  return [
+    { $match: buildSpanFilter({ projectId: params.projectId, from: params.from, to: params.to }) },
+    { $match: { $expr: { $in: [attr('gen_ai.operation.name'), { $literal: [...SPAN_TOKEN_USAGE_OPERATIONS] }] } } },
+    { $group: { _id: { model: firstName(SPAN_MODEL_KEYS), provider: firstName(SPAN_PROVIDER_KEYS) }, calls: { $sum: 1 } } },
+    { $match: { '_id.model': { $ne: null } } },
+  ];
+}
+
+/** One usage document as a row. */
+export function toSpanTokenUsage(doc: Document): SpanTokenUsage {
+  const id = doc._id as Record<string, unknown>;
+  return {
+    conversationId: String(id.cid),
+    projectId: String(id.pid),
+    traceId: id.tid == null ? null : String(id.tid),
+    model: id.model == null ? null : String(id.model),
+    provider: id.provider == null ? null : String(id.provider),
+    day: String(id.day),
+    contextBand: toNumber(id.band),
+    calls: toNumber(doc.calls),
+    inputTokens: toNumber(doc.input_tokens),
+    outputTokens: toNumber(doc.output_tokens),
+    cacheReadTokens: toNumber(doc.cache_read),
+    cacheWriteTokens: toNumber(doc.cache_write),
+    hasUnpricedTokens: toNumber(doc.unpriced) > 0,
+    callsWithoutUsage: toNumber(doc.no_usage),
+    cacheOutsideInput: toNumber(doc.outside) > 0,
+  };
+}
+
+export function toSpanModel(doc: Document): SpanModel {
+  const id = doc._id as { model: unknown; provider: unknown };
+  return { provider: id.provider == null ? null : String(id.provider), model: String(id.model), calls: toNumber(doc.calls) };
 }

@@ -1,0 +1,18 @@
+Domain Information: [ドメイン情報]
+[Domain Name]                   GOOGLE.JP
+
+[登録者名]                      Google LLC
+[Registrant]                    Google LLC
+
+[Name Server]                   ns1.google.com
+[Name Server]                   ns2.google.com
+[Name Server]                   ns3.google.com
+[Name Server]                   ns4.google.com
+[Signing Key]                   
+
+[登録年月日]                    2005/05/30
+[有効期限]                      2027/05/31
+[状態]                          Active
+[ロック状態]                    DomainTransferLocked
+[ロック状態]                    AgentChangeLocked
+[最終更新]                      2026/06/01 01:05:03 (JST)

@@ -19,7 +19,7 @@ import {
   toDeliveryTargets,
   type DeliveryTargets,
 } from '../notification-channels/resolver.js';
-import { notifyPagerDutyTargets, hostOf } from '../notification-channels/dispatch.js';
+import { notifyOnCallTargets, notifyMessagingTargets, hostOf } from '../notification-channels/dispatch.js';
 import { webhookDispatcher, buildEnvelope } from '../webhooks/index.js';
 import { generateHardwareHealthEmail, getFrontendUrl } from '../../lib/email-templates.js';
 
@@ -210,8 +210,23 @@ export async function notifyHardware(host: NotifiableHardwareHost, n: HardwareNo
     )
   );
 
-  if (targets.pagerDuty.length > 0) {
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+  await notifyMessagingTargets(targets.messaging, {
+    organizationId: host.organizationId,
+    eventType: eventTypeOf(n.kind),
+    eventKey: `hardware:${host.id}:${n.status}:${n.changedAt.toISOString()}`,
+    message: {
+      title: data.title,
+      body: data.message,
+      severity: n.status === 'critical' ? 'critical' : n.status === 'warning' ? 'medium' : 'informational',
+      link: data.link,
+      action: n.kind === 'degraded' ? 'trigger' : 'resolve',
+      dedupKey: `hardware:${n.incidentId ?? host.id}`,
+      occurredAt: n.changedAt.toISOString(),
+    },
+  });
+
+  if (targets.onCall.length > 0) {
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: host.organizationId,
       action: n.kind === 'degraded' ? 'trigger' : 'resolve',
       // One PagerDuty incident per LogTide incident (escalations update it).
@@ -250,8 +265,8 @@ export async function resolveHardwarePagerDuty(
       projectId: host.projectId,
     });
     const targets = toDeliveryTargets(routing.channels);
-    if (targets.pagerDuty.length === 0) return;
-    await notifyPagerDutyTargets(targets.pagerDuty, {
+    if (targets.onCall.length === 0) return;
+    await notifyOnCallTargets(targets.onCall, {
       organizationId: host.organizationId,
       action: 'resolve',
       dedupKey: `hardware:${incidentId}`,

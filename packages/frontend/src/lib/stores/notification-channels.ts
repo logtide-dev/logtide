@@ -21,6 +21,8 @@ export interface NotificationChannelsState {
   defaultsLoading: boolean;
   overrides: RoutingOverride[];
   overridesLoading: boolean;
+  /** Whether the server encrypts destination secrets; null until the list was loaded. */
+  encryptionAvailable: boolean | null;
 }
 
 const initialState: NotificationChannelsState = {
@@ -39,6 +41,7 @@ const initialState: NotificationChannelsState = {
   defaultsLoading: false,
   overrides: [],
   overridesLoading: false,
+  encryptionAvailable: null,
 };
 
 // ============================================================================
@@ -58,7 +61,10 @@ function createNotificationChannelsStore() {
       update((s) => ({ ...s, loading: true, error: null }));
 
       try {
-        const channels = await notificationChannelsAPI.list(organizationId, { enabledOnly });
+        const channels = await notificationChannelsAPI.list(organizationId, {
+          enabledOnly,
+          onEncryption: (encryptionAvailable) => update((s) => ({ ...s, encryptionAvailable })),
+        });
         update((s) => ({ ...s, channels, loading: false }));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to load destinations';

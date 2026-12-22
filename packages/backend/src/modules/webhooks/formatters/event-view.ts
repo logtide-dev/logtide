@@ -116,6 +116,13 @@ function describe(envelope: Envelope): EventView {
       push(fields, field('Downtime', data.downtime_duration));
       break;
     }
+    case 'monitor.domain_expiry': {
+      if (str(data.change) === 'renewed') tone = 'success';
+      push(fields, field('Domain', data.domain));
+      push(fields, field('Expires', str(data.expires_at)?.slice(0, 10)));
+      push(fields, field('Days remaining', data.days_remaining));
+      break;
+    }
     case 'alert.triggered': {
       const metric = data.metric as MetricAlertInstancePayload | undefined;
       if (metric) {
@@ -159,7 +166,8 @@ function describe(envelope: Envelope): EventView {
       tone = 'success';
       break;
     }
-    case 'incident.created': {
+    case 'incident.created':
+    case 'incident.updated': {
       push(fields, field('Incident', data.incident_id));
       const services = data.affected_services;
       if (Array.isArray(services) && services.length > 0) {

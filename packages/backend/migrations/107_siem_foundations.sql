@@ -7,14 +7,17 @@
 -- and are never regrouped.
 --
 --   * detection_events: every entity found, the primary one, the grouping
---     state and the grouping key.
+--     state, the grouping key and the time of the log. A deleted rule no
+--     longer takes its detections with it.
 --   * incident_grouping_keys: which incident a key feeds, at most one per
---     organization, project and key.
+--     organization, project and key. The keys an incident lost to a newer one
+--     stay as released rows.
 --   * incidents: previous incident, incident it was merged into, severity set
---     by hand, last time the incident was notified.
---   * organizations: proxy and NAT addresses that never identify an attacker.
+--     by hand, last time the incident was notified, notice still to be sent.
+--   * organizations: proxy and NAT addresses that never identify an attacker,
+--     last summary of security incidents.
 --   * sigma_rules: quiet period, result of the support check, evaluation
---     errors.
+--     errors, last notice.
 --   * logsource mappings, field aliases, overrides of synced rules, results of
 --     synchronizations, "can it match" state per rule and project and when it
 --     was computed.
@@ -32,7 +35,15 @@ ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS primary_entity_type TEXT;
 ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS primary_entity_value TEXT;
 -- 'pending' | 'grouped' | 'apart'; NULL for detections from before the upgrade.
 ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS grouping_state TEXT;
+-- NULL on a detection that never counts towards an incident (quiet rule, muted
+-- key, other category, deleted incident).
 ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS grouping_key TEXT;
+-- "time" is when the detection was stored, this is the time of its log.
+ALTER TABLE detection_events ADD COLUMN IF NOT EXISTS log_time TIMESTAMPTZ;
+
+-- Deleting a rule deleted its detections, also those of open incidents. They
+-- carry the title and the level of the rule, so they stay readable without it.
+ALTER TABLE detection_events DROP CONSTRAINT IF EXISTS detection_events_sigma_rule_id_fkey;
 
 CREATE INDEX IF NOT EXISTS idx_detection_events_pending
   ON detection_events (organization_id, time)
@@ -40,6 +51,14 @@ CREATE INDEX IF NOT EXISTS idx_detection_events_pending
 CREATE INDEX IF NOT EXISTS idx_detection_events_grouping_key
   ON detection_events (organization_id, grouping_key, time DESC)
   WHERE grouping_key IS NOT NULL;
+-- A job that runs twice finds what it already stored.
+CREATE INDEX IF NOT EXISTS idx_detection_events_log
+  ON detection_events (log_id)
+  WHERE grouping_state IS NOT NULL;
+-- The primary key starts with the time, which callers with an id do not have.
+CREATE INDEX IF NOT EXISTS idx_detection_events_id
+  ON detection_events (id)
+  WHERE grouping_state IS NOT NULL;
 
 -- ----------------------------------------------------------------------------
 -- Incidents
@@ -49,8 +68,12 @@ ALTER TABLE incidents
   ADD COLUMN IF NOT EXISTS merged_into_incident_id UUID NULL REFERENCES incidents(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS manual_severity TEXT NULL
     CHECK (manual_severity IN ('critical', 'high', 'medium', 'low', 'informational')),
-  ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ NULL;
+  ADD COLUMN IF NOT EXISTS notified_at TIMESTAMPTZ NULL,
+  -- Written with the change it tells about, cleared once queued.
+  ADD COLUMN IF NOT EXISTS pending_notice JSONB NULL;
 
+CREATE INDEX IF NOT EXISTS idx_incidents_pending_notice
+  ON incidents (organization_id) WHERE pending_notice IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_incidents_previous
   ON incidents (previous_incident_id) WHERE previous_incident_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_incidents_merged_into
@@ -63,6 +86,8 @@ CREATE TABLE IF NOT EXISTS incident_grouping_keys (
   grouping_key TEXT NOT NULL,
   -- NULL when the row only silences the key.
   incident_id UUID NULL REFERENCES incidents(id) ON DELETE CASCADE,
+  -- Set when another incident took the key: only the row without it is live.
+  released_at TIMESTAMPTZ NULL,
   -- Arrival time of the newest detection that used the key.
   last_detection_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   muted_until TIMESTAMPTZ NULL,
@@ -73,14 +98,15 @@ CREATE TABLE IF NOT EXISTS incident_grouping_keys (
 -- Two partial indexes because a NULL project must be unique too.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_incident_grouping_keys_project
   ON incident_grouping_keys (organization_id, project_id, grouping_key)
-  WHERE project_id IS NOT NULL;
+  WHERE project_id IS NOT NULL AND released_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_incident_grouping_keys_no_project
   ON incident_grouping_keys (organization_id, grouping_key)
-  WHERE project_id IS NULL;
+  WHERE project_id IS NULL AND released_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_incident_grouping_keys_incident
   ON incident_grouping_keys (incident_id) WHERE incident_id IS NOT NULL;
 
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS siem_proxy_ips TEXT[] NULL;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS siem_summary_at TIMESTAMPTZ NULL;
 
 -- ----------------------------------------------------------------------------
 -- Sigma rules
@@ -95,7 +121,9 @@ ALTER TABLE sigma_rules
   ADD COLUMN IF NOT EXISTS support_notice TEXT NULL,
   ADD COLUMN IF NOT EXISTS eval_error_count BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS eval_error_message TEXT NULL,
-  ADD COLUMN IF NOT EXISTS eval_error_at TIMESTAMPTZ NULL;
+  ADD COLUMN IF NOT EXISTS eval_error_at TIMESTAMPTZ NULL,
+  -- Last notice of the rule, so its cooldown holds across workers.
+  ADD COLUMN IF NOT EXISTS last_notified_at TIMESTAMPTZ NULL;
 
 CREATE TABLE IF NOT EXISTS sigma_logsource_mappings (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

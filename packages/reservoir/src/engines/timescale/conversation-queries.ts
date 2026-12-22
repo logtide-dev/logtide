@@ -8,15 +8,20 @@
 // values are bound parameters; only the schema is interpolated.
 
 import type { NativeQuery } from '../../core/query-translator.js';
-import type { SpanConversationsScope, SpanConversationTurnsScope } from '../../core/normalize.js';
+import type { SpanConversationsScope, SpanConversationTurnsScope, SpanTokenUsageScope } from '../../core/normalize.js';
 import {
   SPAN_AGGREGATE_TOTAL_GROUPS_CAP,
   SPAN_CONVERSATION_ATTRIBUTE,
   SPAN_CONVERSATION_CALL_OPERATIONS,
   SPAN_CONVERSATION_MAX_TOKEN_VALUE,
   SPAN_CONVERSATION_TOKEN_KEYS,
+  SPAN_CACHE_TOKEN_KEYS,
+  SPAN_MODEL_KEYS,
+  SPAN_PROVIDER_KEYS,
+  SPAN_TOKEN_USAGE_OPERATIONS,
+  SPAN_UNPRICED_TOKEN_KEYS,
 } from '../../core/constants.js';
-import type { SpanConversation, SpanConversationSummary, SpanConversationTurn } from '../../core/types.js';
+import type { SpanConversation, SpanConversationSummary, SpanConversationTurn, SpanModel, SpanModelsParams, SpanTokenUsage } from '../../core/types.js';
 import { sortedProjectIds } from '../../core/aggregation-helpers.js';
 
 /** Binds values in order and hands out their `$n` placeholders. */
@@ -51,6 +56,22 @@ const ATTRIBUTES = [
   ...SPAN_CONVERSATION_TOKEN_KEYS.input,
   ...SPAN_CONVERSATION_TOKEN_KEYS.output,
 ];
+
+/** The keys the token usage and the models reads take out of the attributes. */
+const USAGE_ATTRIBUTES = [
+  ...ATTRIBUTES,
+  ...SPAN_CACHE_TOKEN_KEYS.read,
+  ...SPAN_CACHE_TOKEN_KEYS.write,
+  ...SPAN_UNPRICED_TOKEN_KEYS,
+  ...SPAN_MODEL_KEYS,
+  ...SPAN_PROVIDER_KEYS,
+];
+
+/** The first of the keys holding a non-empty string. */
+const nameExpr = (keys: readonly string[]): string =>
+  `COALESCE(${keys.map((k) => `NULLIF(CASE WHEN jsonb_typeof(${column(k)}) = 'string' THEN ${column(k)} #>> '{}' END, '')`).join(', ')})`;
+
+const record = (keys: readonly string[]): string => `LATERAL jsonb_to_record(s.attributes) AS x(${keys.map((k) => `"${k}" jsonb`).join(', ')})`;
 
 /**
  * The per-span columns every conversation read needs. The attributes of a
@@ -215,5 +236,97 @@ export function toSpanConversationSummary(row: Record<string, unknown> | undefin
     firstAt: new Date(row.first_at as Date),
     lastAt: new Date(row.last_at as Date),
     sampled: row.sampled === true,
+  };
+}
+
+/** getSpanTokenUsage: one pass over the billed spans of the named conversations. */
+export function spanTokenUsageSql(schema: string, params: SpanTokenUsageScope): NativeQuery {
+  const b = new Binder();
+  const key = b.bind(SPAN_CONVERSATION_ATTRIBUTE, '::text');
+  const operations = b.bind([...SPAN_TOKEN_USAGE_OPERATIONS], '::text[]');
+  const max = b.bind(SPAN_CONVERSATION_MAX_TOKEN_VALUE, '::numeric');
+  const ids = b.bind(params.conversationIds, '::text[]');
+  const thresholds = b.bind(params.contextThresholds, '::numeric[]');
+  const id = column(SPAN_CONVERSATION_ATTRIBUTE);
+  const first = (keys: readonly string[]): string => `COALESCE(${[...keys.map((k) => tokenExpr(column(k), max)), 'NULL'].join(', ')})`;
+  const conditions = [
+    Array.isArray(params.projectId) ? `s.project_id = ANY(${b.bind(params.projectId)})` : `s.project_id = ${b.bind(params.projectId)}`,
+    `s.time >= ${b.bind(params.from)}`,
+    `s.time <= ${b.bind(params.to)}`,
+    ...(params.service ? [`s.service_name = ANY(${b.bind(params.service, '::text[]')})`] : []),
+    `s.attributes ? ${key}`,
+    `jsonb_typeof(${id}) = 'string'`,
+    `${id} #>> '{}' = ANY(${ids})`,
+    `${column('gen_ai.operation.name')} #>> '{}' = ANY(${operations})`,
+  ];
+  const source =
+    `SELECT ${id} #>> '{}' AS cid, s.project_id::text AS pid, ${params.groupByTrace ? 's.trace_id' : 'NULL::text'} AS tid,` +
+    ` ${nameExpr(SPAN_MODEL_KEYS)} AS model, ${nameExpr(SPAN_PROVIDER_KEYS)} AS provider,` +
+    ` to_char(s.time AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,` +
+    ` ${first(SPAN_CONVERSATION_TOKEN_KEYS.input)} AS tin, ${first(SPAN_CONVERSATION_TOKEN_KEYS.output)} AS tout,` +
+    ` COALESCE(${first(SPAN_CACHE_TOKEN_KEYS.read)}, 0) AS cr, COALESCE(${first(SPAN_CACHE_TOKEN_KEYS.write)}, 0) AS cw,` +
+    ` (${SPAN_UNPRICED_TOKEN_KEYS.map((k) => `COALESCE(${tokenExpr(column(k), max)}, 0) > 0`).join(' OR ')}) AS unpriced,` +
+    ` ${column('gen_ai.operation.name')} #>> '{}' = 'embeddings' AS embedding` +
+    ` FROM ${schema}.spans s, ${record(USAGE_ATTRIBUTES)}` +
+    ` WHERE ${conditions.join(' AND ')}`;
+  const query =
+    'SELECT cid, pid, tid, model, provider, day, band, COUNT(*)::bigint AS calls,' +
+    ' SUM(CASE WHEN cr + cw > tin THEN tin ELSE GREATEST(COALESCE(tin, 0) - cr - cw, 0) END)::float8 AS input_tokens, SUM(COALESCE(tout, 0))::float8 AS output_tokens,' +
+    ' SUM(cr)::float8 AS cache_read, SUM(cw)::float8 AS cache_write,' +
+    ' COUNT(*) FILTER (WHERE unpriced)::bigint AS unpriced,' +
+    ' COUNT(*) FILTER (WHERE cr + cw > tin)::bigint AS outside,' +
+    ' COUNT(*) FILTER (WHERE tin IS NULL OR (tout IS NULL AND NOT embedding))::bigint AS no_usage' +
+    ` FROM (SELECT q.*, (SELECT COUNT(*) FROM unnest(${thresholds}) AS t(v) WHERE COALESCE(q.tin, 0) + CASE WHEN q.cr + q.cw > q.tin THEN q.cr + q.cw ELSE 0 END > t.v)::int AS band FROM (${source}) q) s` +
+    ' GROUP BY cid, pid, tid, model, provider, day, band';
+  return { query, parameters: b.values };
+}
+
+/** getSpanModels: the models of the billed spans, in a conversation or not. */
+export function spanModelsSql(schema: string, params: SpanModelsParams): NativeQuery {
+  const b = new Binder();
+  const operations = b.bind([...SPAN_TOKEN_USAGE_OPERATIONS], '::text[]');
+  const keys = b.bind([...SPAN_MODEL_KEYS], '::text[]');
+  const conditions = [
+    Array.isArray(params.projectId) ? `s.project_id = ANY(${b.bind(params.projectId)})` : `s.project_id = ${b.bind(params.projectId)}`,
+    `s.time >= ${b.bind(params.from)}`,
+    `s.time <= ${b.bind(params.to)}`,
+    `s.attributes ?| ${keys}`,
+    `${column('gen_ai.operation.name')} #>> '{}' = ANY(${operations})`,
+  ];
+  const attributes = ['gen_ai.operation.name', ...SPAN_MODEL_KEYS, ...SPAN_PROVIDER_KEYS];
+  const query =
+    'SELECT provider, model, COUNT(*)::bigint AS calls FROM (' +
+    `SELECT ${nameExpr(SPAN_PROVIDER_KEYS)} AS provider, ${nameExpr(SPAN_MODEL_KEYS)} AS model` +
+    ` FROM ${schema}.spans s, ${record(attributes)} WHERE ${conditions.join(' AND ')}) s` +
+    ' WHERE model IS NOT NULL GROUP BY provider, model';
+  return { query, parameters: b.values };
+}
+
+/** One usage row; the engines name the columns alike. */
+export function toSpanTokenUsage(row: Record<string, unknown>): SpanTokenUsage {
+  return {
+    conversationId: String(row.cid),
+    projectId: String(row.pid),
+    traceId: row.tid == null ? null : String(row.tid),
+    model: row.model == null || row.model === '' ? null : String(row.model),
+    provider: row.provider == null || row.provider === '' ? null : String(row.provider),
+    day: String(row.day),
+    contextBand: Number(row.band),
+    calls: Number(row.calls),
+    inputTokens: Number(row.input_tokens),
+    outputTokens: Number(row.output_tokens),
+    cacheReadTokens: Number(row.cache_read),
+    cacheWriteTokens: Number(row.cache_write),
+    hasUnpricedTokens: Number(row.unpriced) > 0,
+    callsWithoutUsage: Number(row.no_usage),
+    cacheOutsideInput: Number(row.outside) > 0,
+  };
+}
+
+export function toSpanModel(row: Record<string, unknown>): SpanModel {
+  return {
+    provider: row.provider == null || row.provider === '' ? null : String(row.provider),
+    model: String(row.model),
+    calls: Number(row.calls),
   };
 }

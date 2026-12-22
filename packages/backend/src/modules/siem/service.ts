@@ -1,6 +1,5 @@
 import { Kysely, sql, Expression, SqlBool } from 'kysely';
 import type { Database, Severity } from '../../database/types';
-import { writeCompressed } from '../../database/compressed-writes.js';
 import type { PackCategory } from '@logtide/shared';
 import type {
   DetectionEvent,
@@ -18,6 +17,10 @@ import type {
 import { incidentNotificationQueue } from '../../queue/jobs/incident-notification.js';
 import type { EnrichmentService } from './enrichment-service.js';
 import { mapIncidentRow } from '../incidents/mappers.js';
+import { mapDetectionEvent } from './detection-mapper.js';
+import { EMPTY_ENTITY_CONTEXT, entitiesOf } from './grouping/entity.js';
+import { groupingKey } from './grouping/key.js';
+import { entityColumns } from './grouping/record.js';
 
 export class SiemService {
   constructor(private db: Kysely<Database>) {}
@@ -27,14 +30,23 @@ export class SiemService {
   // ==========================================================================
 
   /**
-   * Create a new detection event (called by Sigma detection engine)
+   * Stores one detection, `pending` for the grouping job. The Sigma job stores
+   * its own in bulk (grouping/record.ts).
    */
   async createDetectionEvent(
     input: CreateDetectionEventInput
   ): Promise<DetectionEvent> {
+    const found = entitiesOf(
+      { service: input.service, message: input.logMessage, metadata: input.matchedFields ?? undefined },
+      EMPTY_ENTITY_CONTEXT
+    );
+    const counts = (input.category ?? 'security') === 'security' && input.groupingState !== 'apart';
     const result = await this.db
       .insertInto('detection_events')
       .values({
+        ...entityColumns(found),
+        grouping_state: counts ? 'pending' : 'apart',
+        grouping_key: counts ? groupingKey(found.primary, input.sigmaRuleId) : null,
         organization_id: input.organizationId,
         project_id: input.projectId ?? null,
         sigma_rule_id: input.sigmaRuleId,
@@ -50,20 +62,18 @@ export class SiemService {
         trace_id: input.traceId ?? null,
         matched_fields: input.matchedFields ?? null,
         category: input.category ?? 'security',
-        grouping_state: input.groupingState ?? null,
         time: new Date(),
       })
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    return this.mapDetectionEvent(result);
+    return mapDetectionEvent(result);
   }
 
   /**
    * Get detection events for an organization (with filters)
    *
    * PERFORMANCE: Uses default 7-day time filter to avoid full table scan.
-   * Selects specific columns instead of selectAll() for better performance.
    */
   async getDetectionEvents(filters: {
     organizationId: string;
@@ -80,26 +90,7 @@ export class SiemService {
 
     let query = this.db
       .selectFrom('detection_events')
-      .select([
-        'id',
-        'time',
-        'organization_id',
-        'project_id',
-        'sigma_rule_id',
-        'log_id',
-        'severity',
-        'rule_title',
-        'rule_description',
-        'mitre_tactics',
-        'mitre_techniques',
-        'service',
-        'log_level',
-        'log_message',
-        'trace_id',
-        'matched_fields',
-        'incident_id',
-        'category',
-      ])
+      .selectAll()
       .where('organization_id', '=', filters.organizationId)
       .where('time', '>=', effectiveStartTime);
 
@@ -129,7 +120,7 @@ export class SiemService {
       .offset(filters.offset ?? 0);
 
     const results = await query.execute();
-    return results.map(this.mapDetectionEvent);
+    return results.map(mapDetectionEvent);
   }
 
   // ==========================================================================
@@ -309,95 +300,18 @@ export class SiemService {
     return this.mapIncident(result);
   }
 
-  /**
-   * Delete incident
-   */
-  async deleteIncident(
-    incidentId: string,
-    organizationId: string
-  ): Promise<void> {
-    await this.db
-      .deleteFrom('incidents')
-      .where('id', '=', incidentId)
-      .where('organization_id', '=', organizationId)
-      .execute();
-  }
-
-  /**
-   * Link detection events to an incident
-   */
-  async linkDetectionEventsToIncident(
-    incidentId: string,
-    detectionEventIds: string[],
-    organizationId: string
-  ): Promise<void> {
-    if (detectionEventIds.length === 0) return;
-
-    // Only link detection events that actually belong to this organization.
-    // Otherwise the incident_alerts insert would link cross-tenant events and the
-    // detection_count would be inflated by events that were never updated.
-    const owned = await this.db
-      .selectFrom('detection_events')
-      .select(['id', 'time'])
-      .where('id', 'in', detectionEventIds)
-      .where('organization_id', '=', organizationId)
-      .execute();
-    const ownedIds = owned.map((r) => r.id);
-    if (ownedIds.length === 0) return;
-
-    // Insert incident_alerts entries
-    await this.db
-      .insertInto('incident_alerts')
-      .values(
-        ownedIds.map((eventId) => ({
-          incident_id: incidentId,
-          detection_event_id: eventId,
-          alert_history_id: null,
-        }))
-      )
-      .execute();
-
-    // Update detection_events to set incident_id (always scoped to org).
-    // Events older than 14 days are in compressed chunks: the time range keeps
-    // TimescaleDB from decompressing every batch of the organization (over
-    // 100,000 rows the statement would fail). A Date drops the microseconds,
-    // hence the upper bound one millisecond further.
-    const times = owned.map((r) => new Date(r.time).getTime());
-    await writeCompressed(this.db, (trx) =>
-      trx
-        .updateTable('detection_events')
-        .set({ incident_id: incidentId })
-        .where('id', 'in', ownedIds)
-        .where('organization_id', '=', organizationId)
-        .where('time', '>=', new Date(Math.min(...times)))
-        .where('time', '<', new Date(Math.max(...times) + 1))
-        .execute()
-    );
-
-    // Update incident detection_count (scoped to org)
-    await this.db
-      .updateTable('incidents')
-      .set({
-        detection_count: sql`detection_count + ${ownedIds.length}`,
-      })
-      .where('id', '=', incidentId)
-      .where('organization_id', '=', organizationId)
-      .execute();
-  }
-
-  /**
-   * Get detection events for an incident
-   */
-  async getIncidentDetections(incidentId: string, organizationId: string): Promise<DetectionEvent[]> {
+  /** Newest detections of an incident; an incident can hold hundreds of thousands. */
+  async getIncidentDetections(incidentId: string, organizationId: string, limit = 1_000): Promise<DetectionEvent[]> {
     const results = await this.db
       .selectFrom('detection_events')
       .selectAll()
       .where('incident_id', '=', incidentId)
       .where('organization_id', '=', organizationId)
       .orderBy('time', 'desc')
+      .limit(limit)
       .execute();
 
-    return results.map(this.mapDetectionEvent);
+    return results.map(mapDetectionEvent);
   }
 
   /**
@@ -428,6 +342,10 @@ export class SiemService {
         // Extract from log message
         const ipsFromMessage = enrichmentService.extractIpAddresses(detection.logMessage);
         ipsFromMessage.forEach((ip) => allIps.add(ip));
+
+        for (const entity of detection.entities ?? []) {
+          if (entity.isPublicIp && !entity.value.startsWith('[')) allIps.add(entity.value);
+        }
 
         // Extract from matched fields (JSONB object)
         if (detection.matchedFields) {
@@ -475,8 +393,12 @@ export class SiemService {
       await this.db
         .updateTable('incidents')
         .set({
-          ...(hasReputation && { ip_reputation: ipReputationRecord }),
-          ...(hasGeo && { geo_data: geoDataRecord }),
+          ...(hasReputation && {
+            ip_reputation: sql`coalesce(ip_reputation, '{}'::jsonb) || ${JSON.stringify(ipReputationRecord)}::jsonb` as never,
+          }),
+          ...(hasGeo && {
+            geo_data: sql`coalesce(geo_data, '{}'::jsonb) || ${JSON.stringify(geoDataRecord)}::jsonb` as never,
+          }),
         })
         .where('id', '=', incidentId)
         .where('organization_id', '=', organizationId)
@@ -600,29 +522,6 @@ export class SiemService {
   // ==========================================================================
   // MAPPERS
   // ==========================================================================
-
-  private mapDetectionEvent(row: any): DetectionEvent {
-    return {
-      id: row.id,
-      time: row.time,
-      organizationId: row.organization_id,
-      projectId: row.project_id,
-      sigmaRuleId: row.sigma_rule_id,
-      logId: row.log_id,
-      severity: row.severity,
-      ruleTitle: row.rule_title,
-      ruleDescription: row.rule_description,
-      mitreTactics: row.mitre_tactics,
-      mitreTechniques: row.mitre_techniques,
-      service: row.service,
-      logLevel: row.log_level,
-      logMessage: row.log_message,
-      traceId: row.trace_id,
-      matchedFields: row.matched_fields,
-      incidentId: row.incident_id,
-      category: row.category ?? 'security',
-    };
-  }
 
   private mapIncident(row: any): Incident {
     return mapIncidentRow(row);

@@ -79,27 +79,28 @@ describe('tuning synced rules', () => {
 
   it('changes severity, projects, notes and recipients in the engine, notices and views', async () => {
     const s = await setup();
+    // Not critical: that opens an incident, whose notice stands for the rule's.
     const response = await put(s, {
-      level: 'critical', projectIds: [s.secondId], notes: 'ours', emailRecipients: ['soc@example.com'],
+      level: 'high', projectIds: [s.secondId], notes: 'ours', emailRecipients: ['soc@example.com'],
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().rule).toMatchObject({
-      level: 'critical',
+      level: 'high',
       emailRecipients: ['soc@example.com'],
       original: { level: 'medium', emailRecipients: ['source@example.com'], projectId: null },
-      override: { level: 'critical', projectIds: [s.secondId], notes: 'ours', sourceLevel: 'medium', sourceLevelChanged: false },
+      override: { level: 'high', projectIds: [s.secondId], notes: 'ours', sourceLevel: 'medium', sourceLevelChanged: false },
     });
 
     await runIn(s, s.projectId);
     expect(await events(s)).toEqual([]);
     await runIn(s, s.secondId);
-    expect(await events(s)).toEqual([{ severity: 'critical', project_id: s.secondId }]);
+    expect(await events(s)).toEqual([{ severity: 'high', project_id: s.secondId }]);
     expect(queueAdd).toHaveBeenCalledTimes(1);
-    expect(queueAdd.mock.calls[0][1]).toMatchObject({ rule_level: 'critical', email_recipients: ['soc@example.com'] });
+    expect(queueAdd.mock.calls[0][1]).toMatchObject({ rule_level: 'high', email_recipients: ['soc@example.com'] });
 
     const list = async (query: string) =>
       (await app.inject({ method: 'GET', url: `/api/v1/sigma/rules?organizationId=${s.orgId}&page=1&${query}`, headers: s.headers })).json().total;
-    expect(await list('severity=critical')).toBe(1);
+    expect(await list('severity=high')).toBe(1);
     expect(await list('severity=medium')).toBe(0);
     expect(await list(`projectId=${s.secondId}`)).toBe(1);
     expect(await list(`projectId=${s.projectId}`)).toBe(0);

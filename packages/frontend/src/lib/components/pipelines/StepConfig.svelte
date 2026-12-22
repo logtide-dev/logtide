@@ -8,8 +8,12 @@
   interface Props {
     step: PipelineStep;
     onUpdate: (s: PipelineStep) => void;
+    readonly?: boolean;
   }
-  let { step, onUpdate }: Props = $props();
+  let { step, onUpdate, readonly = false }: Props = $props();
+
+  // A pipeline can hold many steps of one type: ids must differ.
+  const uid = $props.id();
 
   const geoPrefix = $derived(step.target || 'geo');
 
@@ -24,13 +28,14 @@
 <div class="space-y-3">
   {#if step.type === 'parser'}
     <div class="space-y-1.5">
-      <Label>Parser format</Label>
+      <Label for="{uid}-parser">Parser format</Label>
       <Select
         type="single"
+        disabled={readonly}
         value={step.parser ?? 'nginx'}
         onValueChange={(v) => { if (v) onUpdate({ ...step, parser: v as PipelineStep['parser'] }); }}
       >
-        <SelectTrigger>
+        <SelectTrigger id="{uid}-parser">
           <SelectValue>{step.parser ?? 'nginx'}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -46,9 +51,10 @@
 
   {:else if step.type === 'grok'}
     <div class="space-y-1.5">
-      <Label for="grok-pattern">Grok pattern</Label>
+      <Label for="{uid}-grok-pattern">Grok pattern</Label>
       <Input
-        id="grok-pattern"
+        id="{uid}-grok-pattern"
+        disabled={readonly}
         type="text"
         placeholder={'%{IP:client_ip} %{WORD:method} %{URIPATH:path}'}
         value={step.pattern ?? ''}
@@ -57,9 +63,10 @@
       />
     </div>
     <div class="space-y-1.5">
-      <Label for="grok-source">Source field <span class="text-muted-foreground text-xs">(optional, defaults to message)</span></Label>
+      <Label for="{uid}-grok-source">Source field <span class="text-muted-foreground text-xs">(optional, defaults to message)</span></Label>
       <Input
-        id="grok-source"
+        id="{uid}-grok-source"
+        disabled={readonly}
         type="text"
         placeholder="message"
         value={step.source ?? ''}
@@ -69,9 +76,10 @@
 
   {:else if step.type === 'geoip'}
     <div class="space-y-1.5">
-      <Label for="geoip-field">Source IP field</Label>
+      <Label for="{uid}-geoip-field">Source IP field</Label>
       <Input
-        id="geoip-field"
+        id="{uid}-geoip-field"
+        disabled={readonly}
         type="text"
         placeholder="client_ip"
         value={step.field ?? ''}
@@ -79,9 +87,10 @@
       />
     </div>
     <div class="space-y-1.5">
-      <Label for="geoip-target">Target field</Label>
+      <Label for="{uid}-geoip-target">Target field</Label>
       <Input
-        id="geoip-target"
+        id="{uid}-geoip-target"
+        disabled={readonly}
         type="text"
         placeholder="geo"
         value={step.target ?? ''}
@@ -94,20 +103,22 @@
     </div>
     <div class="flex items-center gap-2">
       <Switch
-        id="geoip-short-names"
+        id="{uid}-geoip-short-names"
+        disabled={readonly}
         checked={step.shortCountryNames === true}
         onCheckedChange={(v) => onUpdate({ ...step, shortCountryNames: v || undefined })}
       />
-      <Label for="geoip-short-names" class="text-sm">Short country names in labels (USA, UK, UAE)</Label>
+      <Label for="{uid}-geoip-short-names" class="text-sm">Short country names in labels (USA, UK, UAE)</Label>
     </div>
     <div class="space-y-3">
       <div class="flex items-center gap-2">
         <Switch
-          id="geoip-hit"
+          id="{uid}-geoip-hit"
+          disabled={readonly}
           checked={step.hit !== undefined}
           onCheckedChange={(v) => onUpdate({ ...step, hit: v ? {} : undefined })}
         />
-        <Label for="geoip-hit" class="text-sm">
+        <Label for="{uid}-geoip-hit" class="text-sm">
           Location and target key (<span class="font-mono">{geoPrefix}_hit</span>)
         </Label>
       </div>
@@ -118,9 +129,10 @@
         </p>
         <div class="grid grid-cols-2 gap-3">
           <div class="space-y-1.5">
-            <Label for="geoip-hit-host">Host field</Label>
+            <Label for="{uid}-geoip-hit-host">Host field</Label>
             <Input
-              id="geoip-hit-host"
+              id="{uid}-geoip-hit-host"
+              disabled={readonly}
               type="text"
               placeholder="http_host"
               value={step.hit.hostField ?? ''}
@@ -128,9 +140,10 @@
             />
           </div>
           <div class="space-y-1.5">
-            <Label for="geoip-hit-role">Role field <span class="text-muted-foreground text-xs">(optional)</span></Label>
+            <Label for="{uid}-geoip-hit-role">Role field <span class="text-muted-foreground text-xs">(optional)</span></Label>
             <Input
-              id="geoip-hit-role"
+              id="{uid}-geoip-hit-role"
+              disabled={readonly}
               type="text"
               placeholder="hit_class"
               value={step.hit.roleField ?? ''}

@@ -102,6 +102,8 @@ export function viewIncidentDetail(i: IncidentListItem, crossProject = false) {
     ...summary,
     ...base,
     description: cut(i.description, MAX_TEXT_CHARS),
+    previousIncidentId: i.previousIncidentId ?? null,
+    mergedIntoIncidentId: i.mergedIntoIncidentId ?? null,
     traceId: i.traceId,
     timeWindowStart: iso(i.timeWindowStart),
     timeWindowEnd: iso(i.timeWindowEnd),
@@ -175,6 +177,7 @@ export function viewDetection(d: DetectionEvent) {
     logMessage: truncateLog({ message: d.logMessage ?? '' }).message,
     traceId: d.traceId,
     incidentId: d.incidentId,
+    entities: d.entities?.map((e) => ({ type: e.type, value: e.value })) ?? null,
     matchedFields: viewMatchedFields(d.matchedFields),
   };
 }

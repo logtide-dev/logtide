@@ -326,7 +326,11 @@ Manage notifications: ${frontendUrl}/dashboard/settings/notifications/destinatio
 // ============================================================================
 
 export interface IncidentEmailData {
-  incidentId: string;
+  /** Null on a summary of several incidents. */
+  incidentId: string | null;
+  kind?: 'updated' | 'summary';
+  /** Incidents a summary lists. */
+  incidents?: { id: string; title: string; severity: string }[];
   title: string;
   description?: string | null;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'informational';
@@ -344,27 +348,31 @@ const severityLabels: Record<string, string> = {
 
 export function generateIncidentEmail(data: IncidentEmailData): { html: string; text: string } {
   const frontendUrl = getFrontendUrl();
-  const incidentUrl = `${frontendUrl}/dashboard/incidents/${data.incidentId}`;
+  const incidentUrl = `${frontendUrl}/dashboard/incidents${data.incidentId ? `/${data.incidentId}` : ''}`;
   const severityLabel = severityLabels[data.severity] || data.severity;
+  const heading =
+    data.kind === 'summary' ? data.title : `Security incident${data.kind === 'updated' ? ' updated' : ''}: ${data.title}`;
+  const listed = data.incidents ?? [];
 
   const html = renderEmail({
-    title: `Security incident: ${data.title}`,
+    title: heading,
     preheader: `[${severityLabel}] ${data.title}`,
     context: data.organizationName,
     body:
       ui.pill(severityLabel, severityTone(data.severity)) +
       ui.title(data.title) +
       (data.description ? ui.paragraph(truncate(data.description, 500)) : '') +
-      (data.severity === 'critical' || data.severity === 'high'
+      (data.kind !== 'summary' && (data.severity === 'critical' || data.severity === 'high')
         ? ui.notice('This incident requires immediate attention.', data.severity === 'critical' ? 'critical' : 'error')
         : '') +
       ui.logBlock(data.affectedServices?.length ? [{ key: 'services', value: data.affectedServices.join(', ') }] : []) +
-      ui.button('View incident', incidentUrl),
+      ui.logBlock(listed.map((i) => ({ key: severityLabels[i.severity] || i.severity, value: truncate(i.title, 200) }))) +
+      ui.button(data.incidentId ? 'View incident' : 'View incidents', incidentUrl),
     footer: { kind: 'notifications' },
   });
 
   const text = `
-Security incident: ${data.title}
+${heading}
 ${'='.repeat(50)}
 Severity: ${severityLabel}
 
@@ -374,6 +382,7 @@ Details
 -------
 Organization: ${data.organizationName}
 ${data.affectedServices?.length ? `Affected Services: ${data.affectedServices.join(', ')}` : ''}
+${listed.map((i) => `[${severityLabels[i.severity] || i.severity}] ${i.title}`).join('\n')}
 
 Detected: ${formatEmailDate()}
 
@@ -1501,3 +1510,54 @@ export function generateDigestEmail(data: DigestEmailData): { html: string; text
   return { html, text: lines.join('\n') };
 }
 
+
+export interface DomainExpiryEmailData {
+  title: string;
+  message: string;
+  /** EXPIRING, EXPIRED or RENEWED. */
+  label: string;
+  domain: string;
+  expiresAt: string | null;
+  organizationName: string;
+  url: string;
+}
+
+export function generateDomainExpiryEmail(data: DomainExpiryEmailData): { html: string; text: string } {
+  const tone = data.label === 'RENEWED' ? 'success' : data.label === 'EXPIRED' ? 'error' : 'warning';
+  const expires = data.expiresAt?.slice(0, 10) ?? '-';
+
+  const html = renderEmail({
+    title: data.title,
+    preheader: data.message,
+    context: data.organizationName,
+    body:
+      ui.pill(data.label.charAt(0) + data.label.slice(1).toLowerCase(), tone) +
+      ui.title(data.title) +
+      ui.paragraph(data.message) +
+      ui.logBlock([
+        { key: 'domain', value: data.domain },
+        { key: 'expires', value: expires },
+      ]) +
+      ui.button('View monitor', data.url),
+    footer: { kind: 'notifications' },
+  });
+
+  const text = `
+${data.title}
+${'='.repeat(50)}
+
+${data.message}
+
+Organization: ${data.organizationName}
+Domain: ${data.domain}
+Expires: ${expires}
+
+View details: ${data.url}
+
+---
+Sent by LogTide
+Manage notifications: ${getFrontendUrl()}/dashboard/settings/notifications/destinations
+`.trim();
+
+  return { html, text };
+}

@@ -3,6 +3,10 @@
   import type { ChannelDisplayType } from '@logtide/shared';
   import Mail from '@lucide/svelte/icons/mail';
   import Webhook from '@lucide/svelte/icons/webhook';
+  import Send from '@lucide/svelte/icons/send';
+  import Smartphone from '@lucide/svelte/icons/smartphone';
+  import Bell from '@lucide/svelte/icons/bell';
+  import Siren from '@lucide/svelte/icons/siren';
   import { BrandIcon, channelBrand } from '$lib/components/brand';
   import { getDestinationType } from './destination-types';
 
@@ -17,6 +21,10 @@
   const ICONS: Partial<Record<ChannelDisplayType, Component>> = {
     email: Mail as unknown as Component,
     webhook: Webhook as unknown as Component,
+    telegram: Send as unknown as Component,
+    pushover: Smartphone as unknown as Component,
+    ntfy: Bell as unknown as Component,
+    jsm: Siren as unknown as Component,
   };
 
   // Semantic tokens carry their own dark variants (see app.css).
