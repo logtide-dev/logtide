@@ -427,7 +427,7 @@ describe('the Source filter and the name behind a source id', () => {
     ]);
 
     const of = async (source: string) => {
-      const res = await get(s.userId, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=${source}`);
+      const res = await get(s.user.id, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=${source}`);
       expect(res.status).toBe(200);
       return res.body.groups.map((g: { ruleId: string }) => g.ruleId).sort();
     };
@@ -436,7 +436,7 @@ describe('the Source filter and the name behind a source id', () => {
     expect(await of('wazuh')).toEqual([wazuh.id]);
     expect(await of('external')).toEqual([sourceId(all.external.source)]);
     expect(await of('sigma,detector')).toEqual([sourceId(all.sigma.source), sourceId(all.detector.source)].sort());
-    const bad = await get(s.userId, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=nope`);
+    const bad = await get(s.user.id, `/api/v1/siem/detections/groups?organizationId=${s.orgId}&source=nope`);
     expect(bad.status).toBe(400);
 
     // Only Wazuh makes detections: without its receiver a rule is still one of Wazuh.
@@ -449,13 +449,13 @@ describe('the Source filter and the name behind a source id', () => {
     const all = await sources(s);
     for (const kind of KINDS) {
       const id = sourceId(all[kind].source);
-      const res = await get(s.userId, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`);
+      const res = await get(s.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`);
       expect(res).toEqual({ status: 200, body: { kind, title: all[kind].title } });
     }
     const id = sourceId(all.detector.source);
     const other = await setup();
-    expect((await get(other.userId, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`)).status).toBe(403);
-    expect((await get(other.userId, `/api/v1/siem/detection-sources/${id}?organizationId=${other.orgId}`)).status).toBe(404);
+    expect((await get(other.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}`)).status).toBe(403);
+    expect((await get(other.user.id, `/api/v1/siem/detection-sources/${id}?organizationId=${other.orgId}`)).status).toBe(404);
     const anonymous = await app.inject({ method: 'GET', url: `/api/v1/siem/detection-sources/${id}?organizationId=${s.orgId}` });
     expect(anonymous.statusCode).toBe(401);
   });
