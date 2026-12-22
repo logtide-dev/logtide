@@ -3,11 +3,11 @@ import { z } from 'zod';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import { customDashboardsService } from './service.js';
-import { panelInstanceSchema } from './panel-registry.js';
+import { DashboardLimitError, MAX_DASHBOARD_YAML_BYTES, PANELS_CEILING } from './limits.js';
 import { applyProjectVariable, dashboardVariablesSchema, selectedProject } from './variables.js';
 import { fetchPanelData, applyTimeRangeOverride } from './panel-data-service.js';
 import { viewerZoneSchema } from '../../utils/time-zone-param.js';
-import { PANEL_TIME_RANGES } from '@logtide/shared';
+import { PANEL_TIME_RANGES, type PanelInstance } from '@logtide/shared';
 import { createWithinLimit } from './create-limit.js';
 import { CapabilityError } from '../../capabilities/errors.js';
 import { auditLogService } from '../audit-log/service.js';
@@ -16,13 +16,16 @@ import { listPickerOptions, projectBelongsToOrg } from './options-service.js';
 
 const organizationsService = new OrganizationsService();
 
+// Each panel is validated by the service, after its size limits.
+const panelsSchema = z.array(z.unknown()).max(PANELS_CEILING);
+
 const createSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
   name: z.string().min(1).max(200),
   description: z.string().max(2000).optional().nullable(),
   isPersonal: z.boolean().optional(),
-  panels: z.array(panelInstanceSchema).optional(),
+  panels: panelsSchema.optional(),
   variables: dashboardVariablesSchema.optional(),
 });
 
@@ -30,13 +33,13 @@ const updateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   description: z.string().max(2000).optional().nullable(),
   isPersonal: z.boolean().optional(),
-  panels: z.array(panelInstanceSchema).optional(),
+  panels: panelsSchema.optional(),
   variables: dashboardVariablesSchema.optional(),
 });
 
 const importYamlSchema = z.object({
   organizationId: z.string().guid(),
-  yaml: z.string().min(1),
+  yaml: z.string().min(1).max(MAX_DASHBOARD_YAML_BYTES),
 });
 
 const duplicateSchema = z.object({
@@ -71,12 +74,15 @@ const optionsQuerySchema = z.object({
 
 const panelDataBatchSchema = z.object({
   organizationId: z.string().guid(),
-  panelIds: z.array(z.string()).optional(),
+  panelIds: z.array(z.string().max(64)).max(PANELS_CEILING).optional(),
   // Dashboard-level time override (#305): applied to every window-scoped
   // panel for this request only, never persisted.
   timeRange: z.enum(PANEL_TIME_RANGES).optional(),
   // Dashboard variable values by name; null = All.
-  variables: z.record(z.string(), z.string().max(500).nullable()).optional(),
+  variables: z
+    .record(z.string().max(32), z.string().max(500).nullable())
+    .refine((v) => Object.keys(v).length <= 50, 'At most 50 variables')
+    .optional(),
   // The viewer's zone, for the daily series.
   timezone: viewerZoneSchema.optional(),
 });
@@ -145,7 +151,7 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
             name: body.name,
             description: body.description ?? null,
             isPersonal: body.isPersonal,
-            panels: body.panels,
+            panels: body.panels as PanelInstance[] | undefined,
             variables: body.variables,
           },
           request.user.id
@@ -163,6 +169,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
     } catch (e) {
       if (e instanceof CapabilityError) {
         throw e;
+      }
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
       }
       if (e instanceof z.ZodError) {
         return reply
@@ -199,6 +208,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
     } catch (e) {
       if (e instanceof CapabilityError) {
         throw e;
+      }
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
       }
       if (e instanceof z.ZodError) {
         return reply
@@ -242,6 +254,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
     } catch (e) {
       if (e instanceof CapabilityError) {
         throw e;
+      }
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
       }
       if (e instanceof z.ZodError) {
         return reply
@@ -290,6 +305,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
     } catch (e) {
       if (e instanceof CapabilityError) {
         throw e;
+      }
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
       }
       if (e instanceof z.ZodError) {
         return reply
@@ -367,7 +385,7 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
         (request.params as { id: string }).id,
         organizationId,
         request.user.id,
-        body
+        { ...body, panels: body.panels as PanelInstance[] | undefined }
       );
 
       await auditLogService.record({
@@ -379,6 +397,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
 
       return reply.send({ dashboard });
     } catch (e) {
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
+      }
       if (e instanceof z.ZodError) {
         return reply
           .status(400)
@@ -422,6 +443,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
 
       return reply.status(201).send({ dashboard, panel });
     } catch (e) {
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
+      }
       if (e instanceof z.ZodError) {
         return reply
           .status(400)
@@ -608,6 +632,9 @@ export async function customDashboardsRoutes(fastify: FastifyInstance) {
 
       return reply.send({ panels: results });
     } catch (e) {
+      if (e instanceof DashboardLimitError) {
+        return reply.status(400).send({ error: e.message });
+      }
       if (e instanceof z.ZodError) {
         return reply
           .status(400)
