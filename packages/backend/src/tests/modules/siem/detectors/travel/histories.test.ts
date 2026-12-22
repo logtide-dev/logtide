@@ -1,0 +1,99 @@
+// Invented but plausible months of sign-ins, one user each: what the analyst would get.
+import { describe, it, expect } from 'vitest';
+import { CITY, IP, World, signIn, type CityName } from './world.js';
+import type { SignIn } from '../../../../../modules/siem/detectors/travel/types.js';
+
+const DAYS = Array.from({ length: 28 }, (_, i) => i).filter((d) => d % 7 < 5);
+const at = (s: SignIn[], user = 'mario') => new World().replay(user, s).map((a) => `${a.day} ${a.pairKey}`);
+
+/** An address whose location differs from where the person is. */
+const via = (city: CityName, day: number, clock: string, ip: string) => signIn(city, day, clock, { ip });
+
+describe('a month of sign-ins', () => {
+  it('office and a phone on a carrier that exits in Rome: quiet', () => {
+    const history = DAYS.flatMap((d) => [
+      signIn('milan', d, '08:45'),
+      via('rome', d, '12:30', '151.38.0.10'),
+      signIn('milan', d, '14:00'),
+    ]);
+    expect(at(history)).toEqual([]);
+  });
+
+  it('a phone carrier that exits in Palermo: one false alarm a day', () => {
+    const history = DAYS.flatMap((d) => [signIn('milan', d, '08:45'), via('palermo', d, '09:15', '151.38.0.20')]);
+    expect(at(history)).toHaveLength(20);
+  });
+
+  const vpnDays = (users: string[]) => {
+    const world = new World();
+    const raised: string[] = [];
+    for (const d of DAYS) {
+      for (const user of users) {
+        const history = [signIn('milan', d, '08:45'), via('amsterdam', d, '09:00', IP.amsterdam)];
+        raised.push(...world.replay(user, history).map((a) => `${a.userKey} ${a.day}`));
+      }
+    }
+    return raised;
+  };
+
+  it('a personal VPN in Amsterdam: one false alarm a day until confirmed', () => {
+    expect(vpnDays(['mario'])).toHaveLength(20);
+  });
+
+  it('a company VPN nobody listed: two alerts, on the first morning', () => {
+    expect(vpnDays(['anna', 'bruno', 'carla', 'dario'])).toEqual(['anna 2026-03-02', 'bruno 2026-03-02']);
+  });
+
+  it('a real flight to London and back, signing in at both airports: quiet', () => {
+    const history = [
+      signIn('milan', 0, '06:30'),
+      signIn('london', 0, '09:40'),
+      signIn('london', 2, '17:00'),
+      signIn('milan', 2, '22:15'),
+    ];
+    expect(at(history)).toEqual([]);
+  });
+
+  it('a traveller across three continents: quiet', () => {
+    const history = [
+      signIn('milan', 0, '18:00'),
+      signIn('newYork', 1, '04:00'),
+      signIn('newYork', 3, '20:00'),
+      signIn('tokyo', 4, '16:00'),
+      signIn('singapore', 6, '03:00'),
+      signIn('milan', 7, '09:00'),
+    ];
+    expect(at(history)).toEqual([]);
+  });
+
+  it('plane wifi that exits in New York on a Milan to London flight: one false alarm', () => {
+    const history = [signIn('milan', 0, '07:00'), via('newYork', 0, '07:40', '8.8.4.4')];
+    expect(at(history)).toHaveLength(1);
+  });
+
+  it('an attacker from Lagos for five days during office hours: found the first day', () => {
+    const history = [0, 1, 2, 3, 4].flatMap((d) => [
+      signIn('milan', d, '09:00'),
+      signIn('lagos', d, '11:00'),
+      signIn('milan', d, '16:00'),
+    ]);
+    expect(at(history)).toHaveLength(5);
+  });
+
+  it('an attacker who signs in only at night from Lagos: missed', () => {
+    // Office until 17:00, attacker at 23:30, office again at 09:00: 4600 km in 6.5 hours.
+    const history = DAYS.flatMap((d) => [signIn('milan', d, '17:00'), signIn('lagos', d, '23:30')]);
+    expect(at(history)).toEqual([]);
+  });
+
+  it('an attacker using an exit in the same country: missed', () => {
+    const history = [signIn('milan', 0, '09:00'), via('rome', 0, '09:01', '151.38.0.99')];
+    expect(at(history)).toEqual([]);
+    expect(CITY.rome.accuracyKm).toBe(100);
+  });
+
+  it('a shared account used from two offices: one alert a day', () => {
+    const history = DAYS.flatMap((d) => [signIn('milan', d, '09:00'), signIn('london', d, '09:10')]);
+    expect(at(history, 'root')).toHaveLength(20);
+  });
+});
