@@ -306,3 +306,14 @@ describe('composeAlertQuery comparisons', () => {
     expect(validateAlertQuery('duration:>5ms')).toMatchObject({ ok: false, position: 11 });
   });
 });
+
+describe('validateAlertQuery length', () => {
+  it('stops at what a rule can hold', () => {
+    expect(validateAlertQuery('a'.repeat(2000))).toEqual({ ok: true });
+    expect(validateAlertQuery('a'.repeat(2001))).toEqual({
+      ok: false,
+      message: 'This query is 2,001 characters long, alert rules hold at most 2,000. Shorten it to save the rule.',
+      position: 2000,
+    });
+  });
+});
