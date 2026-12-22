@@ -68,6 +68,8 @@
   import { isMobile } from "$lib/stores/media-query";
   import SavedSearchesMenu from "$lib/components/search/SavedSearchesMenu.svelte";
   import LiveTailControls from "$lib/components/search/LiveTailControls.svelte";
+  import PatternsView from "$lib/components/patterns/PatternsView.svelte";
+  import { addCondition } from "$lib/components/patterns/patterns-model";
   import ColumnConfigMenu from "$lib/components/search/ColumnConfigMenu.svelte";
   import {
     LIVE_TAIL_LIMITS,
@@ -115,6 +117,7 @@
   import BellPlus from "@lucide/svelte/icons/bell-plus";
   import Download from "@lucide/svelte/icons/download";
   import Ellipsis from "@lucide/svelte/icons/ellipsis";
+  import Group from "@lucide/svelte/icons/group";
   import Link from "@lucide/svelte/icons/link";
   import ListFilter from "@lucide/svelte/icons/list-filter";
   import Rows3 from "@lucide/svelte/icons/rows-3";
@@ -755,6 +758,8 @@
 
   function setLive(next: boolean) {
     if (next === live) return;
+    // Patterns are of a fixed window.
+    if (next && view === "patterns") view = "table";
     if (next) {
       live = true;
       liveNoticeFor = "";
@@ -880,6 +885,7 @@
 
   function setView(next: ExplorerView) {
     if (view === next) return;
+    if (next === "patterns" && live) setLive(false);
     view = next;
     try {
       sessionStorage.setItem(VIEW_KEY, next);
@@ -953,7 +959,7 @@
   }
 
   async function moveSelection(delta: 1 | -1) {
-    if (rows.length === 0) return;
+    if (rows.length === 0 || view === "patterns") return;
     const current = selectedIndex;
     const next = current < 0 ? 0 : Math.min(Math.max(current + delta, 0), rows.length - 1);
     const key = rowKey(rows[next], next);
@@ -1086,7 +1092,7 @@
       projectIds: Array.isArray(state.projectIds) ? state.projectIds : [],
       range: rangeOfState(state),
     });
-    if (state.view === "table" || state.view === "terminal") view = state.view;
+    if (state.view) view = state.view;
     detailsLog = null;
     logId = null;
     logProjectId = null;
@@ -1125,6 +1131,43 @@
     goto(alertPrefillUrl({ q, scopeProjectIds: scope.projectIds }));
   }
 
+  /** A pattern's condition added to the query, and its logs shown in the table. */
+  function searchPattern(clause: string, window?: { from: string; to: string }) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    setView("table");
+    q = next;
+    draftQ = next;
+    // Changing the range runs the search; otherwise it is run here.
+    if (window) scopeStore.setRange({ kind: "custom", from: window.from, to: window.to });
+    else rerun();
+    writeUrl();
+  }
+
+  function excludePattern(clause: string) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    q = next;
+    draftQ = next;
+    rerun();
+    writeUrl();
+  }
+
+  function alertOnPattern(clause: string) {
+    const next = addCondition(q, clause);
+    if (next === null) {
+      toastStore.error("This filter cannot be combined with the current query");
+      return;
+    }
+    goto(alertPrefillUrl({ q: next, scopeProjectIds: scope.projectIds }));
+  }
+
   function openExport() {
     moreOpen = false;
     exportOpen = true;
@@ -1141,6 +1184,7 @@
     q = parsed.q;
     draftQ = parsed.q;
     if (parsed.view) view = parsed.view;
+    if (parsed.live && view === "patterns") view = "table";
     savedId = parsed.savedId;
     logId = parsed.logId;
     logProjectId = parsed.logProjectId;
@@ -1319,7 +1363,7 @@
   function restorePreferences() {
     try {
       const savedView = sessionStorage.getItem(VIEW_KEY);
-      if (savedView === "table" || savedView === "terminal") view = savedView;
+      if (savedView === "table" || savedView === "terminal" || savedView === "patterns") view = savedView;
     } catch {
       // storage blocked
     }
@@ -1589,12 +1633,22 @@
             <Button
               variant={view === "terminal" ? "secondary" : "ghost"}
               size="sm"
-              class="gap-1.5 rounded-l-none max-md:h-8 max-md:px-3"
+              class="gap-1.5 rounded-none border-r max-md:h-8 max-md:px-3"
               aria-pressed={view === "terminal"}
               onclick={() => setView("terminal")}
             >
               <SquareTerminal class="size-4" />
               <span class="max-md:sr-only">Terminal</span>
+            </Button>
+            <Button
+              variant={view === "patterns" ? "secondary" : "ghost"}
+              size="sm"
+              class="gap-1.5 rounded-l-none max-md:h-8 max-md:px-3"
+              aria-pressed={view === "patterns"}
+              onclick={() => setView("patterns")}
+            >
+              <Group class="size-4" />
+              <span class="max-md:sr-only">Patterns</span>
             </Button>
           </div>
           {#if view === "terminal"}
@@ -1609,7 +1663,7 @@
               <WrapText class="size-4 {terminalWrap ? 'text-primary' : 'text-muted-foreground'}" />
               <span class="max-md:sr-only">Wrap lines</span>
             </Button>
-          {:else if !$isMobile}
+          {:else if view === "table" && !$isMobile}
             <Button
               variant="outline"
               size="sm"
@@ -1637,7 +1691,19 @@
             <Button size="sm" class="h-7 rounded-full px-3 text-xs" onclick={showPending}>{pendingText}</Button>
           </div>
         {/if}
-        {#if live && rows.length === 0}
+        {#if view === "patterns" && run && resultsState !== "onboarding"}
+          <div class="max-md:p-3">
+            <PatternsView
+              q={run.q}
+              projectIds={run.projectIds}
+              from={run.from}
+              to={run.to}
+              onShowLogs={searchPattern}
+              onExclude={excludePattern}
+              onCreateAlert={alertOnPattern}
+            />
+          </div>
+        {:else if live && rows.length === 0}
           <EmptyState
             variant="no-data"
             title="Waiting for new logs"

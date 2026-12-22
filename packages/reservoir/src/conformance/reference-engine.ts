@@ -28,9 +28,11 @@ import {
   SPAN_CONVERSATIONS_DEFAULT_LIMIT,
 
   TRACE_FACETS_DEFAULT_LIMIT,
+  LOG_SAMPLE_MESSAGE_CHARS,
 } from '../core/constants.js';
 import { billedTokens, callTokens, conversationIdOf, isBilledCall, isModelCall, modelOf, providerOf } from '../core/conversation.js';
 import { traceFacetScopes } from '../core/normalize.js';
+import { runLogSample, sampleScope, type SampleWindow } from '../core/log-sample.js';
 import {
   buildFacet,
   attachSpanSeries,
@@ -156,6 +158,8 @@ import {
   type TraceRecord,
   DeleteResult,
   DeleteSpansByTimeRangeParams,
+  LogSampleParams,
+  LogSampleResult,
 } from '../core/types.js';
 
 const NAME = 'ReferenceEngine';
@@ -733,6 +737,38 @@ export class ReferenceEngine {
       return buildFacet(field, [...counts].map(([value, count]) => ({ value, count })), present, limit);
     });
     return { facets, sampleSize: rows.length };
+  }
+
+  async sampleLogs(params: LogSampleParams): Promise<LogSampleResult> {
+    this.matchLogs(params, 'sampleLogs');
+    const matching = (windows: SampleWindow[] | undefined): StoredLogRecord[] =>
+      this.logs.filter((log) => {
+        const at = log.time.getTime();
+        return (!windows || windows.some((w) => at >= w.from && at < w.to)) && logMatches(log, params);
+      });
+    // FNV-1a over the seed and the id.
+    const hash = (id: string, seed: number): number => {
+      let h = 0x811c9dc5;
+      for (const ch of `${seed}:${id}`) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+      return (h ^ (h >>> 13)) >>> 0;
+    };
+    return runLogSample(params, {
+      volume: async () => ({ rows: this.logs.filter((log) => logMatches(log, sampleScope(params))).length, exact: true }),
+      count: async (windows) => matching(windows).length,
+      rows: async (windows, size, seed) =>
+        matching(windows)
+          .map((log) => ({ log, h: hash(log.id, seed) }))
+          .sort((a, b) => a.h - b.h)
+          .slice(0, size)
+          .map(({ log }) => ({
+            id: log.id,
+            time: new Date(log.time),
+            service: log.service,
+            level: log.level,
+            message: Array.from(log.message).slice(0, LOG_SAMPLE_MESSAGE_CHARS).join(''),
+          })),
+    });
   }
 
   async discoverMetadataKeys(params: DiscoverMetadataKeysParams): Promise<MetadataKeyOccurrence[]> {
