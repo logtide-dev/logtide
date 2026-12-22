@@ -86,12 +86,7 @@ export class SigmaSyncService {
   async syncFromSigmaHQ(options: SyncOptions): Promise<SyncResult> {
     const claim = await claimSigmaHQ(options.organizationId);
     try {
-      const initialState = options.initialState ?? claim.row.initial_state;
-      const run = () => this.importRules({ ...options, initialState });
-      // Rules that will run count against the plan: nobody else turns one on meanwhile.
-      return await (isRunning(initialState)
-        ? withLimitLockWhenCapped(options.organizationId, 'sigma.max_active_rules', run)
-        : run());
+      return await this.importRules({ ...options, initialState: options.initialState ?? claim.row.initial_state });
     } finally {
       await claim.release();
     }
@@ -448,7 +443,17 @@ export class SigmaSyncService {
 
             console.log(`[SigmaSync] Updated: ${ruleFile.name}`);
           } else {
-            const inserted = await db.transaction().execute(async (trx) => {
+            const insert = (state: SigmaRuleState) => db.transaction().execute(async (trx) => {
+              // Added switched off after all: the alert rule made for it does not run either.
+              const alertPaused = !!alertRuleId && state !== 'production';
+              if (alertPaused) {
+                await trx
+                  .updateTable('alert_rules')
+                  .set({ enabled: false })
+                  .where('id', '=', alertRuleId!)
+                  .where('organization_id', '=', organizationId)
+                  .execute();
+              }
               const row = await trx
                 .insertInto('sigma_rules')
                 .values({
@@ -492,7 +497,27 @@ export class SigmaSyncService {
               });
               return row;
             });
+            // The whole selection was counted before starting. Someone may have
+            // turned on other rules since: count again, holding the lock for
+            // this rule only, so that nobody else waits for the whole import.
+            let full = false;
+            const inserted = !isRunning(state)
+              ? await insert(state)
+              : await withLimitLockWhenCapped(organizationId, 'sigma.max_active_rules', async () => {
+                  try {
+                    await assertRoomForRules(organizationId, 1);
+                  } catch (error) {
+                    if (!(error instanceof CapabilityError)) throw error;
+                    full = true;
+                  }
+                  return insert(full ? 'off' : state);
+                });
             sigmaRuleId = inserted.id;
+            if (full) {
+              const message = "Added switched off: the plan's limit of active rules was reached during this import.";
+              result.warnings.push(`${sigmaRule.title}: ${message}`);
+              entries.push({ status: 'warning', rule: ruleFile.name, title: sigmaRule.title, sigmaRuleId, message });
+            }
 
             console.log(`[SigmaSync] Imported: ${ruleFile.name}`);
           }

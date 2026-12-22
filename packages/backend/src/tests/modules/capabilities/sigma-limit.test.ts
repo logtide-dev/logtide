@@ -374,6 +374,65 @@ describe('sigma.max_active_rules enforcement', () => {
     expect(Number(countAfter?.count)).toBe(Number(countBefore?.count));
   });
 
+  it('does not hold the limit while it imports, and counts again for each rule', async () => {
+    await db
+      .insertInto('organization_entitlements')
+      .values({ organization_id: orgId, capability: 'sigma.max_active_rules', enabled: null, limit_value: 3 })
+      .execute();
+    capabilities.invalidate(orgId);
+    const one = await insertDisabledRule(orgId, 1);
+    const two = await insertDisabledRule(orgId, 2);
+
+    const paths = Array.from({ length: 2 }, (_, i) => `rules/linux/slow${i}.yml`);
+    const { sigmahqClient } = await import('../../../modules/sigma/github-client.js');
+    (sigmahqClient.fetchRulesByCategory as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      paths.map((path, i) => ({ path, name: `slow${i}.yml`, category: 'linux', downloadUrl: `http://x/slow${i}`, sha: `s${i}` })),
+    );
+    // The import stops at its second rule until the other requests are done.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached!: () => void;
+    const atSecond = new Promise<void>((resolve) => (reached = resolve));
+    (sigmahqClient.fetchRule as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(makeYaml(31))
+      .mockImplementationOnce(async () => {
+        reached();
+        await held;
+        return makeYaml(32);
+      });
+
+    const running = sigmaSyncService.syncFromSigmaHQ({
+      organizationId: orgId,
+      selection: { categories: ['linux'] },
+      initialState: 'production',
+      autoCreateAlerts: false,
+    });
+    await atSecond;
+    // Two rules go to production while the import runs: they take the room left.
+    for (const rule of [one, two]) {
+      const res = await app.inject({
+        method: 'PATCH',
+        url: `/api/v1/sigma/rules/${rule.id}`,
+        headers: { Authorization: `Bearer ${token}` },
+        payload: { organizationId: orgId, enabled: true },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+    release();
+    const result = await running;
+
+    expect(result.imported).toBe(2);
+    expect(result.warnings.join(' ')).toContain('Added switched off');
+    const imported = await db
+      .selectFrom('sigma_rules')
+      .select(['sigmahq_path', 'state'])
+      .where('organization_id', '=', orgId)
+      .where('sigmahq_path', 'in', paths)
+      .orderBy('sigmahq_path')
+      .execute();
+    expect(imported.map((r) => r.state)).toEqual(['production', 'off']);
+  }, 20_000);
+
   // -------------------------------------------------------------------------
   // Case 6: org isolation (org A at limit, org B can still import)
   // -------------------------------------------------------------------------
