@@ -1,9 +1,12 @@
 import fs from 'fs';
 import path from 'path';
+import { readWhole } from '../../utils/read-capped.js';
 
 // IPsum configuration
 // Source: https://github.com/stamparm/ipsum
 // Daily updated threat intelligence from 30+ blacklists
+// Far above the list as published.
+const MAX_LIST_BYTES = 64 * 1024 * 1024;
 const IPSUM_DATA_DIR = path.join(process.cwd(), 'data', 'ipsum');
 const IPSUM_FILE_PATH = path.join(IPSUM_DATA_DIR, 'ipsum.txt');
 const IPSUM_DOWNLOAD_URL = 'https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt';
@@ -123,7 +126,7 @@ class IpsumService {
         throw new Error(`Download failed: ${response.status} ${response.statusText}`);
       }
 
-      const content = await response.text();
+      const content = (await readWhole(response, MAX_LIST_BYTES)).toString('utf8');
       fs.writeFileSync(tempPath, content, 'utf-8');
 
       const sizeKB = (Buffer.byteLength(content, 'utf-8') / 1024).toFixed(2);

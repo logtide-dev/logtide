@@ -75,7 +75,7 @@ function resetService() {
 }
 
 function okResponse(body: string) {
-  return { ok: true, status: 200, statusText: 'OK', text: () => Promise.resolve(body) };
+  return new Response(body, { status: 200, statusText: 'OK' });
 }
 
 describe('NetapiReputationService (real module)', () => {
@@ -207,10 +207,7 @@ describe('NetapiReputationService (real module)', () => {
       const lastModified = 'Tue, 17 Nov 2026 04:00:00 GMT';
       vi.stubGlobal(
         'fetch',
-        vi.fn().mockResolvedValue({
-          ...okResponse(SAMPLE_LIST),
-          headers: new Headers({ 'Last-Modified': lastModified }),
-        })
+        vi.fn().mockResolvedValue(new Response(SAMPLE_LIST, { headers: { 'Last-Modified': lastModified } }))
       );
 
       expect(await netapiReputationService.downloadDatabase()).toBe(true);
@@ -223,15 +220,14 @@ describe('NetapiReputationService (real module)', () => {
       mockUtimesSync.mockImplementationOnce(() => {
         throw new Error('EPERM');
       });
-      const fetchSpy = vi.fn().mockResolvedValue({
-        ...okResponse(SAMPLE_LIST),
-        headers: new Headers({ 'Last-Modified': 'Tue, 17 Nov 2026 04:00:00 GMT' }),
-      });
+      const fetchSpy = vi.fn().mockResolvedValue(
+        new Response(SAMPLE_LIST, { headers: { 'Last-Modified': 'Tue, 17 Nov 2026 04:00:00 GMT' } })
+      );
       vi.stubGlobal('fetch', fetchSpy);
       expect(await netapiReputationService.downloadDatabase()).toBe(true);
 
       mockUtimesSync.mockClear();
-      fetchSpy.mockResolvedValue({ ...okResponse(SAMPLE_LIST), headers: new Headers({ 'Last-Modified': 'garbage' }) });
+      fetchSpy.mockResolvedValue(new Response(SAMPLE_LIST, { headers: { 'Last-Modified': 'garbage' } }));
       expect(await netapiReputationService.downloadDatabase()).toBe(true);
       expect(mockUtimesSync).not.toHaveBeenCalled();
     });

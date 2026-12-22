@@ -15,6 +15,7 @@ import { parseOtlpTracesJson, parseOtlpTracesProtobuf } from './trace-transforme
 import { detectContentType, isGzipCompressed, decompressGzip, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
 import { boundMemory } from './bound.js';
+import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
 import { ingestOtlpTraces } from './ingest-traces.js';
 import { config } from '../../config/index.js';
 import { getIngestProject } from '../projects/trace-sampling.js';
@@ -55,8 +56,12 @@ const otlpTraceRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Parse JSON
+      const text = buffer.toString('utf-8');
+      // What parsing costs follows the number of objects: counted first.
+      if (needsCounting(text)) await assertParseable(text);
+
       try {
-        return JSON.parse(buffer.toString('utf-8'));
+        return JSON.parse(text);
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : 'Invalid JSON';
         console.error('[OTLP Traces] Request body is not valid JSON:', errMsg);

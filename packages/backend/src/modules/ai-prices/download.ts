@@ -5,6 +5,7 @@ import { config } from '../../config/index.js';
 import { sql } from 'kysely';
 import { db } from '../../database/index.js';
 import { safeFetch } from '../../utils/ssrf-guard.js';
+import { readWhole, AnswerTooLargeError } from '../../utils/read-capped.js';
 import { bundledPrices, retiredPrices } from './bundled.js';
 import { thresholdsOf, type PriceRow } from './catalog.js';
 import { sameTiers } from './match.js';
@@ -25,24 +26,6 @@ export type DownloadResult = { status: 'disabled' } | { status: 'failed'; reason
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 const guardedFetch: Fetcher = (url, init) => safeFetch(url, init, { allowPrivate: false, maxRedirects: 3, httpsOnly: true });
-
-async function readCapped(response: Response): Promise<string> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('The price list is empty');
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_LIST_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new Error('The price list is too large');
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 /** Whether most of the prices already known moved by a factor of ten or more: a change of unit, not of price. */
 function looksRescaled(listed: ListedPrice[], current: Map<string, PriceRow>): boolean {
@@ -129,7 +112,10 @@ export async function downloadPrices(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!response.ok) throw new Error(`The price list answered ${response.status}`);
-    const read = reduceModelsDev(JSON.parse(await readCapped(response)));
+    const body = await readWhole(response, MAX_LIST_BYTES).catch((error) => {
+      throw error instanceof AnswerTooLargeError ? new Error('The price list is too large') : error;
+    });
+    const read = reduceModelsDev(JSON.parse(body.toString('utf8')));
     // A list that names a model twice (the same name after `@default`) would write it twice.
     const prices = [...new Map(read.prices.map((p) => [priceKey(p), p])).values()];
     if (prices.length < MIN_LISTED_MODELS) throw new Error(`The price list has only ${prices.length} priced models`);

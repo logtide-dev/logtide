@@ -41,6 +41,7 @@ const ERROR_CODE_LABELS: Record<string, string> = {
   connection_refused: 'Connection refused',
   ssl_error: 'Certificate error',
   http_error: 'Unexpected response',
+  text_not_in_first_10mb: 'Text not found in the first 10 MB',
   no_heartbeat: 'No heartbeat received',
   blocked: 'Target not allowed',
   cert_expiring: 'Certificate expires soon',

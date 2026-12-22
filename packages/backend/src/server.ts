@@ -95,6 +95,7 @@ import { rateLimitKeyGenerator } from './utils/rate-limit-key.js';
 import { createRouteRateLimitStore } from './utils/rate-limit-store.js';
 import { startOtlpGrpc, type RouteStore } from './modules/otlp/grpc/start.js';
 import { DEFAULT_BODY_BYTES } from './utils/input-limits.js';
+import { assertParseable, needsCounting } from './utils/json-bounds.js';
 
 const __serverDirname = path.dirname(fileURLToPath(import.meta.url));
 const packageJson = JSON.parse(readFileSync(path.resolve(__serverDirname, '../package.json'), 'utf-8'));
@@ -133,6 +134,17 @@ export async function build(opts: BuildOptions = {}) {
   if (config.TRUST_PROXY === false) {
     fastify.addHook('onRequest', async (request) => noteIgnoredForwardedFor(request.ip, request.headers['x-forwarded-for']));
   }
+  // Fastify's own JSON parser, which a large body reaches only once its objects are counted.
+  const parseJson = fastify.getDefaultJsonParser('error', 'error');
+  fastify.removeContentTypeParser('application/json');
+  fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (request, body, done) => {
+    const text = body as string;
+    if (!needsCounting(text)) return parseJson(request, text, done);
+    assertParseable(text).then(
+      () => parseJson(request, text, done),
+      (error) => done(error, undefined)
+    );
+  });
   // First, so that no plugin after it logs what was searched for.
   redactSearchText(fastify);
 

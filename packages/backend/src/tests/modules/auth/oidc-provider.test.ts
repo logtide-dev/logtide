@@ -21,6 +21,7 @@ vi.mock('openid-client', () => {
         calculatePKCECodeChallenge: mockCalculatePKCECodeChallenge,
         allowInsecureRequests: mockAllowInsecureRequests,
         ClientSecretPost: mockClientSecretPost,
+        customFetch: Symbol('customFetch'),
         __mockDiscovery: mockDiscovery,
         __mockBuildAuthorizationUrl: mockBuildAuthorizationUrl,
         __mockAuthorizationCodeGrant: mockAuthorizationCodeGrant,

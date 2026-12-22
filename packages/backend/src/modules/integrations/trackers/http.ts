@@ -3,6 +3,7 @@
  * time limit, no redirects (they would carry the credential somewhere else).
  */
 import { safeFetch, SsrfBlockedError } from '../../../utils/ssrf-guard.js';
+import { readWhole } from '../../../utils/read-capped.js';
 import { TrackerError } from '../types.js';
 
 export const TRACKER_TIMEOUT_MS = 15_000;
@@ -46,7 +47,7 @@ export async function trackerRequest(
       },
       { allowPrivate: false, followRedirects: false }
     );
-    const text = await readText(response);
+    const text = (await readWhole(response, MAX_RESPONSE_BYTES)).toString('utf8');
     let data: unknown;
     try {
       data = JSON.parse(text);
@@ -59,18 +60,6 @@ export async function trackerRequest(
     if (error instanceof SsrfBlockedError) throw new NotSentError('The service address could not be reached');
     throw new NoAnswerError('The service did not answer');
   }
-}
-
-async function readText(response: Response): Promise<string> {
-  if (!response.body) return '';
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > MAX_RESPONSE_BYTES) throw new Error('Response too large');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8');
 }
 
 /** A message from a service, made safe to show: short, one line, no credential. */

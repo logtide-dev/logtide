@@ -1,3 +1,4 @@
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import { getLocalUptimeHistory } from './uptime-stats.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -679,9 +680,15 @@ export async function settleSubscribeWork(): Promise<void> {
   }
 }
 
+/** A status page can ask for a password: tries count by page and address, whatever session is sent. */
+const byPageAndAddress = (request: { ip: string; params?: unknown }) => {
+  const { orgSlug, projectSlug } = (request.params ?? {}) as { orgSlug?: string; projectSlug?: string };
+  return `status-page:${orgSlug}/${projectSlug}:${keyByIp(request)}`;
+};
+
 export async function publicStatusRoutes(fastify: FastifyInstance) {
   fastify.get('/:orgSlug/:projectSlug', {
-    config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+    config: { rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byPageAndAddress } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -744,10 +751,10 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   // any X-Api-Key / Authorization header, which a caller controls: these
   // routes skip authentication, so a random header would mint a fresh bucket
   // per request and defeat the limit.
-  const keyByIp = (request: { ip: string }) => `status-subscription:${request.ip}`;
+  const bySubscriber = (request: { ip: string }) => `status-subscription:${keyByIp(request)}`;
 
   fastify.post('/:orgSlug/:projectSlug/subscribe', {
-    config: { rateLimit: { max: 5, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 5, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -780,7 +787,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/:orgSlug/:projectSlug/subscribe/confirm', {
-    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);
@@ -792,7 +799,7 @@ export async function publicStatusRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post('/:orgSlug/:projectSlug/unsubscribe', {
-    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: keyByIp } },
+    config: { rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: bySubscriber } },
   }, async (request: any, reply) => {
     const { orgSlug, projectSlug } = request.params as { orgSlug: string; projectSlug: string };
     const project = await monitorService.getProjectByOrgAndSlug(orgSlug, projectSlug);

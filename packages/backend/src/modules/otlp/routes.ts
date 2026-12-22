@@ -14,6 +14,7 @@ import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { parseOtlpRequest, detectContentType, decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
 import { answerProtobufClients } from './replies.js';
 import { boundMemory } from './bound.js';
+import { assertParseable, needsCounting } from '../../utils/json-bounds.js';
 import { ingestOtlpLogs } from './ingest-logs.js';
 import { findProjectOrganization } from './project.js';
 import { config } from '../../config/index.js';
@@ -53,8 +54,12 @@ const otlpRoutes: FastifyPluginAsync = async (fastify) => {
       }
 
       // Parse JSON
+      const text = buffer.toString('utf-8');
+      // What parsing costs follows the number of objects: counted first.
+      if (needsCounting(text)) await assertParseable(text);
+
       try {
-        return JSON.parse(buffer.toString('utf-8'));
+        return JSON.parse(text);
       } catch (error) {
         const errMsg = error instanceof Error ? error.message : 'Invalid JSON';
         console.error('[OTLP] Request body is not valid JSON:', errMsg);

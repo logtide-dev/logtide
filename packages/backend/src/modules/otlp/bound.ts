@@ -43,8 +43,24 @@ function tooLarge(reply: FastifyReply) {
   return reply.code(413).send({ error: TOO_LARGE_MESSAGE });
 }
 
-/** For the routes registered in the plugin that calls it. */
+/** For the OTLP routes registered in the plugin that calls it. */
 export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory: IngestMemory = ingestMemory): void {
+  boundBodies(fastify, (request, body) => {
+    if (Buffer.isBuffer(body)) return exportCost(body.length, measureExport(signal, body, ALL));
+    const shape = countJson(body, { records: 0, messages: 0 });
+    return exportCost(Number(request.headers['content-length']) || 0, shape);
+  }, { memory });
+}
+
+/**
+ * The same for any route with large bodies: `costOf` says what a parsed body
+ * takes, `receiveMs` how long one of a given size may take to arrive.
+ */
+export function boundBodies(
+  fastify: FastifyInstance,
+  costOf: (request: FastifyRequest, body: unknown) => number,
+  { memory = ingestMemory, receiveMs = () => RECEIVE_MS }: { memory?: IngestMemory; receiveMs?: (length: number) => number } = {}
+): void {
   interface Held {
     bytes?: () => void;
     heap?: () => void;
@@ -61,13 +77,14 @@ export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory
   };
 
   fastify.addHook('preParsing', async (request, reply, payload) => {
+    if (request.method === 'GET' || request.method === 'HEAD') return payload;
     const length = Number(request.headers['content-length'] ?? UNKNOWN_LENGTH) || UNKNOWN_LENGTH;
     // Its sender is not read until there is room for it.
     const bytes = await memory.takeBytes(Math.min(length, memory.bytesBudget), WAIT_MS);
     if (!bytes) return busy(reply);
     const held: Held = { bytes };
     if (length > SMALL_BYTES) {
-      held.slow = setTimeout(() => request.raw.destroy(), RECEIVE_MS);
+      held.slow = setTimeout(() => request.raw.destroy(), receiveMs(length));
       held.slow.unref();
     }
     taken.set(request, held);
@@ -98,13 +115,8 @@ export function boundMemory(fastify: FastifyInstance, signal: OtlpSignal, memory
         inflated();
       };
     }
-    let cost: number;
-    if (Buffer.isBuffer(body)) {
-      cost = exportCost(body.length, measureExport(signal, body, ALL));
-    } else {
-      const shape = countJson(body, { records: 0, messages: 0 });
-      cost = exportCost(Number(request.headers['content-length']) || 0, shape);
-    }
+    if (request.method === 'GET' || request.method === 'HEAD') return;
+    const cost = costOf(request, body);
     if (memory.tooLarge(cost)) return tooLarge(reply);
     const heap = await memory.take(cost, WAIT_MS);
     if (!heap) return busy(reply);

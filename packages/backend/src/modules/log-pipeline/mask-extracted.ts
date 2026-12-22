@@ -5,7 +5,7 @@ import { BatchClock } from './batch-clock.js';
 import { storableFields } from './field-values.js';
 import { expandGrok } from './parsers/grok-engine.js';
 import { runBuiltinParser } from './parsers/index.js';
-import { errorText, grokFailure, runOnPool } from './pipeline-executor.js';
+import { countFailure, errorText, grokFailure, runOnPool } from './pipeline-executor.js';
 import { buildHitField, hitHostField } from './steps/geoip.js';
 import type {
   BatchLogResult,
@@ -117,6 +117,7 @@ const COMPUTED_FIELDS = new Set(['odoo:level', 'odoo:duration_ms', 'syslog:facil
 class BatchMasker {
   private readonly out: ExtractedFields[];
   private readonly failures: StepFailure[] = [];
+  private readonly failureAt = new Map<string, StepFailure>();
   private readonly clock: BatchClock;
 
   constructor(
@@ -355,9 +356,7 @@ class BatchMasker {
   }
 
   private fail(stepIndex: number, reason: StepFailure['reason'], message: string): void {
-    const known = this.failures.find((f) => f.stepIndex === stepIndex && f.reason === reason);
-    if (known) known.count++;
-    else this.failures.push({ stepIndex, reason, count: 1, message });
+    countFailure(this.failures, this.failureAt, stepIndex, reason, message);
   }
 }
 

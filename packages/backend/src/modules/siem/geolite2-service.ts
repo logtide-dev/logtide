@@ -1,8 +1,11 @@
 import fs from 'fs';
 import path from 'path';
+import { readWhole } from '../../utils/read-capped.js';
 import { Reader, type ReaderModel } from '@maxmind/geoip2-node';
 
 // GeoLite2 database configuration
+// The city database is well under a hundred MB.
+const MAX_DATABASE_BYTES = 256 * 1024 * 1024;
 const GEOLITE2_DB_DIR = path.join(process.cwd(), 'data', 'geolite2');
 const GEOLITE2_DB_PATH = path.join(GEOLITE2_DB_DIR, 'GeoLite2-City.mmdb');
 
@@ -106,27 +109,14 @@ class GeoLite2Service {
         throw new Error(`Download failed: ${response.status} ${response.statusText}`);
       }
 
-      // Save to temp file
-      const body = response.body;
-      if (!body) {
+      if (!response.body) {
         throw new Error('No response body');
       }
 
-      // Convert web stream to buffer
-      const webReader = body.getReader();
-      const chunks: Uint8Array[] = [];
-      let totalBytes = 0;
-
-      while (true) {
-        const { done, value } = await webReader.read();
-        if (done) break;
-        chunks.push(value);
-        totalBytes += value.length;
-      }
-
-      const buffer = Buffer.concat(chunks);
+      // Save to temp file
+      const buffer = await readWhole(response, MAX_DATABASE_BYTES);
       fs.writeFileSync(tempPath, buffer);
-      console.log(`[GeoLite2] Downloaded ${(totalBytes / 1024 / 1024).toFixed(2)} MB`);
+      console.log(`[GeoLite2] Downloaded ${(buffer.length / 1024 / 1024).toFixed(2)} MB`);
 
       // Move temp file to final location
       fs.renameSync(tempPath, GEOLITE2_DB_PATH);

@@ -8,7 +8,9 @@ import { pipelineService } from './service.js';
 import { previewRows } from './preview-rows.js';
 import { parsePipelineYaml } from './yaml.js';
 import type { Pipeline, PipelineStep } from './types.js';
-import { stepSchema } from './step-schema.js';
+import { stepsSchema } from './step-schema.js';
+import { MAX_DESCRIPTION_LENGTH, MAX_YAML_LENGTH } from './limits.js';
+import { keyByIp } from '../../utils/rate-limit-key.js';
 import { PipelineExecutor } from './pipeline-executor.js';
 import { auditLogService } from '../audit-log/service.js';
 import { context } from '@logtide/shared/context';
@@ -22,21 +24,21 @@ const createSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
   name: z.string().min(1).max(200),
-  description: z.string().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
   enabled: z.boolean().optional(),
-  steps: z.array(stepSchema),
+  steps: stepsSchema,
 });
 
 const updateSchema = z.object({
   name: z.string().min(1).max(200).optional(),
-  description: z.string().optional(),
+  description: z.string().max(MAX_DESCRIPTION_LENGTH).optional(),
   enabled: z.boolean().optional(),
-  steps: z.array(stepSchema).optional(),
+  steps: stepsSchema.optional(),
 });
 
 const previewSchema = z.object({
   organizationId: z.string().guid(),
-  steps: z.array(stepSchema),
+  steps: stepsSchema,
   message: z.string(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
@@ -44,7 +46,7 @@ const previewSchema = z.object({
 const previewRowsSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid(),
-  steps: z.array(stepSchema),
+  steps: stepsSchema,
   limit: z.number().int().min(1).max(50).default(20),
 });
 
@@ -53,18 +55,18 @@ const PREVIEW_ROWS_RATE_LIMIT = {
   max: 20,
   timeWindow: '1 minute',
   // Per user, whatever session they use. Authentication runs before this.
-  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? request.ip}`,
+  keyGenerator: (request: { user?: { id: string }; ip: string }) => `pipeline-preview:${request.user?.id ?? keyByIp(request)}`,
 };
 
 const parseYamlSchema = z.object({
   organizationId: z.string().guid(),
-  yaml: z.string().min(1),
+  yaml: z.string().min(1).max(MAX_YAML_LENGTH),
 });
 
 const importYamlSchema = z.object({
   organizationId: z.string().guid(),
   projectId: z.string().guid().optional().nullable(),
-  yaml: z.string().min(1),
+  yaml: z.string().min(1).max(MAX_YAML_LENGTH),
 });
 
 async function assertPipelineSlot(organizationId: string): Promise<void> {

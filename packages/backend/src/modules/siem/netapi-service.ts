@@ -2,11 +2,14 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { config } from '../../config/index.js';
+import { readWhole } from '../../utils/read-capped.js';
 
 // NetAPI honeypot attackers list
 // Source: https://netapi.com/compromised-ips/ (CC BY 4.0, attribution "NetAPI")
 // IPv4 addresses that attacked NetAPI's own honeypot sensors in the last 48 hours,
 // rebuilt every hour. Plain text: a "#" comment line, then one address per line.
+// Far above the list as published.
+const MAX_LIST_BYTES = 64 * 1024 * 1024;
 const NETAPI_DATA_DIR = path.join(process.cwd(), 'data', 'netapi');
 const NETAPI_FILE_PATH = path.join(NETAPI_DATA_DIR, 'netapi.txt');
 const NETAPI_DOWNLOAD_URL = 'https://netapi.com/api2/?method=compromised&dataset_type=ip';
@@ -165,7 +168,7 @@ class NetapiReputationService {
         throw new Error(`Download failed: ${response.status} ${response.statusText}`);
       }
 
-      const content = await response.text();
+      const content = (await readWhole(response, MAX_LIST_BYTES)).toString('utf8');
       // an error page or an empty answer must not replace a good list
       if (this.parse(content).size === 0) {
         throw new Error('Download contained no IPv4 addresses');

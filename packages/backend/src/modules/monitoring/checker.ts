@@ -8,6 +8,12 @@ import type { Database } from '../../database/types.js';
 import type { IReservoir } from '@logtide/reservoir';
 import type { CheckResult, HttpConfig, ErrorCode, DnsCheckConfig } from './types.js';
 import { safeFetch, resolveAndValidateHost, isBlockedAddress, SsrfBlockedError } from '../../utils/ssrf-guard.js';
+import { readCapped, discardBody, findInBody } from '../../utils/read-capped.js';
+
+/** How far into an answer a "contains" assertion looks. */
+const SEARCH_BODY_MAX = 10 * 1024 * 1024;
+/** Read for a pattern, which is tried on its first 10,000 characters. */
+const PATTERN_BODY_MAX = 64 * 1024;
 
 /** The check could not be made, for a reason that is not of the target. */
 export class CheckNotDoneError extends Error {
@@ -58,16 +64,23 @@ export async function runHttpCheck(
         ? statusCode >= 200 && statusCode < 300
         : statusCode === expectedStatus;
     if (!statusOk) {
+      discardBody(response);
       return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
     }
 
-    if (bodyAssertion) {
-      const body = await response.text();
+    if (!bodyAssertion) {
+      discardBody(response);
+    } else {
       let passes: boolean;
       if (bodyAssertion.type === 'contains') {
-        passes = body.includes(bodyAssertion.value);
+        const { found, truncated } = await findInBody(response, bodyAssertion.value, SEARCH_BODY_MAX);
+        if (truncated) {
+          return { status: 'down', responseTimeMs, statusCode, errorCode: 'text_not_in_first_10mb' };
+        }
+        passes = found;
       } else {
         // The first part of the body only, on a thread with a time limit.
+        const body = (await readCapped(response, PATTERN_BODY_MAX)).data.toString('utf8');
         const safeBody = body.slice(0, 10000);
         const safePattern = bodyAssertion.pattern.slice(0, 256);
         if (!isSafeRegex(safePattern)) {
@@ -83,7 +96,6 @@ export async function runHttpCheck(
         return { status: 'down', responseTimeMs, statusCode, errorCode: 'http_error' };
       }
     }
-
 
     return { status: 'up', responseTimeMs, statusCode, errorCode: null };
   } catch (err: unknown) {
