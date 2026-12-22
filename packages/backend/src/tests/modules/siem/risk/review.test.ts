@@ -328,6 +328,20 @@ describe('risk score beside rule grouping', () => {
     expect(await silenced(one.id)).toBe(true);
   });
 
+  it('names a long host in full in the notice, so that redaction finds it', async () => {
+    const s = await setup();
+    await enable(s);
+    const name = `host-${'x'.repeat(200)}`;
+    const on = { metadata: { host: name } };
+    await batch(s, [{ rule: await s.rule('medium'), ...on }, { rule: await s.rule('critical'), ip: '81.2.69.10', ...on }]);
+    await db.updateTable('incidents').set({ pending_notice: null }).where('organization_id', '=', s.orgId).execute();
+    const rules = [];
+    for (let i = 0; i < 20; i++) rules.push(await s.rule('low'));
+    for (const rule of rules) await batch(s, [{ rule, ...on }]);
+    const told = (await incidentsOf(s.orgId)).flatMap((i) => i.pending_notice?.rules ?? []);
+    expect(told).toContain(`the risk score of host ${name} reached its threshold`);
+  });
+
   it('file changes alone open nothing, however many, and add to real signs', async () => {
     const s = await setup();
     await enable(s);

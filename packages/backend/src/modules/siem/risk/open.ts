@@ -610,7 +610,8 @@ async function tellOfJoined(
   if (first && entity.type !== 'user') {
     const kind = entity.type === 'ip' ? 'address' : entity.type;
     // Named: a campaign is about many. What a RED incident is about is cut on the way out.
-    news.unshift(`the risk score of ${kind} ${entity.value.slice(0, 100)} reached its threshold`);
+    // In full: what is cut out of a notice is looked for as a whole name.
+    news.unshift(`the risk score of ${kind} ${nameOf(entity)} reached its threshold`);
   }
   if (news.length === 0 && !first) return false;
 
@@ -651,9 +652,14 @@ async function tellOfJoined(
   return news.length > 0;
 }
 
-function titleOf(entity: EntityRef): string {
+/** A value masking replaced by its hash is not shown raw. */
+function nameOf(entity: EntityRef): string {
   const hashed = /^\[HASH:([0-9a-f]+)\]$/.exec(entity.value);
-  const who = hashed ? `hidden value ${hashed[1].slice(0, 8)}` : entity.value;
+  return hashed ? `hidden value ${hashed[1].slice(0, 8)}` : entity.value;
+}
+
+function titleOf(entity: EntityRef): string {
+  const who = nameOf(entity);
   const kind = entity.type === 'ip' ? 'address' : entity.type;
   // eslint-disable-next-line no-control-regex
   const title = `High risk ${kind}: ${who}`.replace(/[\u0000-\u001f\u007f]+/g, ' ');
