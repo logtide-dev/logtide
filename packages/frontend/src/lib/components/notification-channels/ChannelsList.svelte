@@ -97,11 +97,6 @@
 			.join(', ');
 	}
 
-	const doomed = $derived(channelToDelete ? (usage?.[channelToDelete.id] ?? null) : null);
-	const orphanedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0) ?? []);
-	const keptRules = $derived(doomed ? doomed.rules.length - orphanedRules.length : 0);
-	const emptiedDefaults = $derived(doomed?.defaults.filter((d) => d.otherDestinations === 0) ?? []);
-
 	let editingChannel = $state<NotificationChannel | null>(null);
 	let deleteOpen = $state(false);
 	let channelToDelete = $state<NotificationChannel | null>(null);
@@ -110,6 +105,11 @@
 	$effect(() => {
 		if (!deleteOpen) channelToDelete = null;
 	});
+
+	const doomed = $derived(channelToDelete ? (usage?.[channelToDelete.id] ?? null) : null);
+	const orphanedRules = $derived(doomed?.rules.filter((r) => r.otherDestinations === 0) ?? []);
+	const keptRules = $derived(doomed ? doomed.rules.length - orphanedRules.length : 0);
+	const emptiedDefaults = $derived(doomed?.defaults.filter((d) => d.otherDestinations === 0) ?? []);
 
 	async function handleToggleEnabled(channel: NotificationChannel) {
 		if (!currentOrg) return;

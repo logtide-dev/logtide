@@ -111,9 +111,6 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
 }
 
 export const notificationChannelsAPI = {
-  /**
-   * List all notification channels for an organization
-   */
   /** Per destination id: where it is used, last delivery and last error. */
   async getUsage(organizationId: string): Promise<Record<string, ChannelUsage>> {
     const params = new URLSearchParams({ organizationId });
@@ -123,8 +120,11 @@ export const notificationChannelsAPI = {
       throw new Error(error.error || 'Failed to fetch destination usage');
     }
     return (await response.json()).usage;
-  }
+  },
 
+  /**
+   * List all notification channels for an organization
+   */
   async list(
     organizationId: string,
     options?: {
