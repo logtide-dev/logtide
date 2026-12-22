@@ -2,6 +2,7 @@ import { getApiUrl } from '$lib/config';
 import { getAuthToken } from '$lib/utils/auth';
 import type {
     DetectionEvent,
+    PreviewRange,
     CreateExceptionInput,
     SigmaException,
     SigmaHQSource,
@@ -305,7 +306,7 @@ export class SigmaAPI {
 
     async previewRule(
         id: string,
-        body: { organizationId: string; range: '24h' | '7d'; yaml?: string }
+        body: { organizationId: string; range: PreviewRange; yaml?: string }
     ): Promise<SigmaRulePreviewResult> {
         return this.request(`/api/v1/sigma/rules/${id}/preview`, {
             method: 'POST',
