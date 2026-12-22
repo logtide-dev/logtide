@@ -7,7 +7,7 @@ import { BUILTIN_QUERY_KEYS, isQueryableKey, quoteListValue, quoteQueryValue } f
 
 export type CompletionContext =
   | { kind: 'field'; prefix: string; start: number; end: number }
-  | { kind: 'value'; key: string; prefix: string; start: number; end: number; inList: boolean }
+  | { kind: 'value'; key: string; prefix: string; start: number; end: number; inList: boolean; quoted?: true }
   | { kind: 'none' };
 
 /** `insert` replaces `[start, end)` of the input; a field insert ends with `:`, a regex one with `("")`. */
@@ -108,12 +108,12 @@ export function getCompletionContext(input: string, caret: number): CompletionCo
     const end = closingQuoteEnd(input, at);
     if (s.openParen >= 0 && s.openParen < s.quoteStart) {
       const key = s.boundary === s.quoteStart ? listKey(before, s.openParen, s.boundary) : null;
-      return key ? { kind: 'value', key, prefix, start: s.quoteStart, end, inList: true } : NONE;
+      return key ? { kind: 'value', key, prefix, start: s.quoteStart, end, inList: true, quoted: true } : NONE;
     }
     // A quote right after `key:` opens a value; any other open quote is a free-text phrase.
     const m = KEY_BEFORE_COLON.exec(before.slice(0, s.quoteStart));
     if (!m) return NONE;
-    return { kind: 'value', key: m[1], prefix, start: s.quoteStart, end, inList: false };
+    return { kind: 'value', key: m[1], prefix, start: s.quoteStart, end, inList: false, quoted: true };
   }
 
   const token = before.slice(s.boundary);
@@ -171,7 +171,8 @@ export function suggest(
   const out: Suggestion[] = [];
   const seen = new Set<string>();
 
-  if (REGEX_START.test(ctx.prefix)) {
+  // A regex cannot be written inside a value list or a quoted value.
+  if (REGEX_START.test(ctx.prefix) && !(ctx.kind === 'value' && (ctx.inList || ctx.quoted))) {
     return [{ kind: 'regex', label: `${ctx.prefix}("regex")`, insert: `${ctx.prefix}("")` }];
   }
 
