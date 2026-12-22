@@ -322,7 +322,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     if (denied) return reply;
 
     if (!(await sourceExists(id, organizationId))) {
-      return reply.code(404).send({ error: 'Rule not found' });
+      return reply.code(404).send({ error: 'Sigma rule not found' });
     }
 
     const exceptions = await sigmaExceptionsService.list(id, organizationId);
@@ -340,7 +340,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
       if (denied) return reply;
 
       if (!(await sourceExists(id, body.organizationId))) {
-        return reply.code(404).send({ error: 'Rule not found' });
+        return reply.code(404).send({ error: 'Sigma rule not found' });
       }
 
       // CapabilityError from the limit check propagates to the global handler.
@@ -388,7 +388,7 @@ export async function sigmaRuleRoutes(fastify: FastifyInstance) {
     if (denied) return reply;
 
     if (!(await sourceExists(id, organizationId))) {
-      return reply.code(404).send({ error: 'Rule not found' });
+      return reply.code(404).send({ error: 'Sigma rule not found' });
     }
 
     const removed = await sigmaExceptionsService.remove(exceptionId, id, organizationId);
