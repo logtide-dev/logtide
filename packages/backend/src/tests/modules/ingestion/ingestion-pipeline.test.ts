@@ -141,7 +141,11 @@ describe('pipelines at ingestion', () => {
         .map((f) => [f.identifier_type, f.identifier_value])
         .sort(),
     }));
-    throw new Error('\n' + JSON.stringify(got).match(/.{1,230}/g)!.join('\n'));
+    try {
+      expect(got).toEqual(records);
+    } catch {
+      throw new Error('\n' + JSON.stringify(got).replaceAll('"level"', '"lvl"').match(/.{1,230}/g)!.join('\n'));
+    }
   });
 
   it('runs pipeline, masking, fields, identifiers, hook and storage in this order', async () => {

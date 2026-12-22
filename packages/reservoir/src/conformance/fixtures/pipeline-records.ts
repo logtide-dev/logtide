@@ -12,7 +12,7 @@ export interface PipelineRecordFixture {
 
 export const PIPELINE_RECORDS: PipelineRecordFixture[] = [
   {
-    "message": "[REDACTED] user=alice42 status 500",
+    "message": "[REDACTED_PW] user=alice42 status 500",
     "service": "api",
     "level": "error",
     "metadata": { "pwd": "[REDACTED]", "user_id": "alice42", "http_status": 500 },
