@@ -201,6 +201,9 @@ describe('incident-model', () => {
     expect(url.searchParams.get('monitorIds')).toBe('m1');
     expect(url.searchParams.get('sourceIncidentId')).toBe('i1');
     expect(buildPublishToStatusPageUrl({ ...base, severity: 'critical' })).toContain('severity=critical');
+    const draft = (score: string) => new URL('http://x' + buildPublishToStatusPageUrl({ ...base, severity: 'high' }, [], score)).searchParams;
+    expect([draft('user').get('title'), draft('user').get('message')]).toEqual(['', '']);
+    expect([draft('host').get('title'), draft('host').get('message')]).toEqual([base.title, '']);
     expect(buildPublishToStatusPageUrl({ ...base, severity: 'low' })).toContain('severity=minor');
     expect(buildPublishToStatusPageUrl({ ...base, severity: 'low' })).not.toContain('API down & slow');
   });

@@ -359,9 +359,12 @@ export function buildPublishToStatusPageUrl(
     IncidentListItem,
     'id' | 'projectId' | 'title' | 'severity' | 'description' | 'monitorId' | 'tlp'
   >,
-  withheldNames: string[] = []
+  withheldNames: string[] = [],
+  /** Whose risk score opened it, if one did. */
+  score: string | null = null
 ): string {
-  // A status page is public: nothing of a TLP:RED incident is filled in for it.
+  // A status page is public: nothing of a TLP:RED incident is filled in for it,
+  // nor who a person with a score is, nor the link to what made a score.
   const view = outgoingView(incident, 'external');
   const severity =
     incident.severity === 'critical' ? 'critical' : incident.severity === 'high' ? 'major' : 'minor';
@@ -369,9 +372,9 @@ export function buildPublishToStatusPageUrl(
   p.set('tab', 'status-updates');
   p.set('create', '1');
   if (incident.projectId) p.set('project', incident.projectId);
-  p.set('title', view.restricted ? '' : withoutNames(view.title, withheldNames));
+  p.set('title', view.restricted || score === 'user' ? '' : withoutNames(view.title, withheldNames));
   p.set('severity', severity);
-  p.set('message', view.restricted ? '' : withoutNames(view.description ?? '', withheldNames));
+  p.set('message', view.restricted || score ? '' : withoutNames(view.description ?? '', withheldNames));
   if (incident.monitorId) p.set('monitorIds', incident.monitorId);
   p.set('sourceIncidentId', incident.id);
   return `/dashboard/uptime?${p.toString()}`;
