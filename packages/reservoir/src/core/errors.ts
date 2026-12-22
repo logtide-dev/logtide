@@ -15,6 +15,19 @@ export class NotImplementedError extends Error {
 }
 
 /**
+ * A query holds a regex this engine cannot run within its time limit, or one
+ * it cannot compile. The message is meant for the user.
+ */
+export class RegexNotSupportedError extends Error {
+  readonly statusCode = 400;
+
+  constructor(message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = 'RegexNotSupportedError';
+  }
+}
+
+/**
  * Thrown (as a rejection) when the engine stopped a read at its server-side
  * time limit. `timeoutMs` is the limit that applied.
  */

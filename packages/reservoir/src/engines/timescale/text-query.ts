@@ -92,6 +92,13 @@ function termExpr(term: TextTerm, b: Binder): string {
 
 const isBlank = (term: TextTerm): boolean => term.value.trim() === '';
 
+/** One term of a boolean expression, where a blank phrase is matched as written, like the in-memory matcher. */
+export function compileTerm(term: TextTerm, startIdx: number): { condition: string; values: unknown[]; nextIdx: number } {
+  const b = new Binder(startIdx);
+  const condition = isBlank(term) ? phraseSql(term.value, b) : termExpr(term, b);
+  return { condition, values: b.values, nextIdx: b.nextIdx };
+}
+
 /**
  * WHERE conditions for a text query (S1): every term of `all`, at least one
  * term of each `anyOf` group, no term of `none`. Blank terms are ignored.

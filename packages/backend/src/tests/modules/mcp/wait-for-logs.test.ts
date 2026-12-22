@@ -77,6 +77,13 @@ describe('waitForLogs', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('matches a regex off the main thread', async () => {
+    vi.useRealTimers();
+    const p = waitForLogs(params({ filter: { q: '~("msg [ab]$")' }, limit: 2 }));
+    await notify(['a', 'b', 'c'], [stored('a'), stored('b'), stored('c')]);
+    expect((await p).logs.map((l) => l.id).sort()).toEqual(['a', 'b']);
+  });
+
   it('stops early once limit logs are collected', async () => {
     const p = waitForLogs(params({ limit: 2 }));
     await notify(['a', 'b'], [stored('a'), stored('b')]);

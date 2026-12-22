@@ -8,8 +8,9 @@
 // the client contract: `matchNothing` and the span `operation` alias never
 // reach an engine.
 
-import { matchesLogSearch, metadataValueText, resolveMetadataPath } from '@logtide/shared';
-import type { FieldClause, LogSearchQuery } from '@logtide/shared';
+import { matchesLogSearch, metadataValueText, regexSubject, resolveMetadataPath } from '@logtide/shared';
+import { toJs } from '../core/regex-dialect.js';
+import type { BuiltinField, FieldClause, LogSearchQuery } from '@logtide/shared';
 import { Reservoir } from '../client.js';
 import {
   DEFAULT_OPERATION_KINDS,
@@ -53,6 +54,7 @@ import {
 import {
   GLOBAL_SCOPE,
   metricAttrLabel,
+  type CompiledNode,
   type MetricAttrFilter,
   type MetricAttrRef,
   type MetricSourcesParams,
@@ -445,7 +447,42 @@ function logMatches(log: StoredLogRecord, p: LogFilterParams): boolean {
   if (ex?.level && ex.level.includes(log.level)) return false;
   // A hostname exclusion keeps logs without a hostname.
   if (ex?.hostname && host !== undefined && ex.hostname.includes(host)) return false;
+  if (p.expression && !expressionMatches(log, p.expression)) return false;
   return filtersMatch(log.metadata, p.metadataFilters, p.textQuery ?? EMPTY_TEXT, log.message);
+}
+
+function expressionMatches(log: StoredLogRecord, node: CompiledNode): boolean {
+  switch (node.kind) {
+    case 'and':
+      return node.nodes.every((child) => expressionMatches(log, child));
+    case 'or':
+      return node.nodes.some((child) => expressionMatches(log, child));
+    case 'not':
+      return !expressionMatches(log, node.node);
+    case 'text':
+      return matchesLogSearch(
+        { message: log.message, level: '', service: '' },
+        { text: { all: [node.term], anyOf: [], none: [] }, fields: [] },
+      );
+    case 'builtin': {
+      const value = typedValue(log, node.field);
+      return value !== undefined && node.values.includes(value);
+    }
+    case 'metadata':
+      return filtersMatch(log.metadata, [node.filter]);
+    case 'regex': {
+      const { field } = node;
+      const subject =
+        field !== 'message' && 'builtin' in field
+          ? typedValue(log, field.builtin)
+          : regexSubject({ message: log.message, level: '', service: '', metadata: log.metadata }, field);
+      return subject !== undefined && new RegExp(toJs(node.regex)).test(subject);
+    }
+  }
+}
+
+function typedValue(log: StoredLogRecord, field: BuiltinField): string | undefined {
+  return field === 'hostname' ? hostnameOf(log) : (log[field] ?? undefined);
 }
 
 /** The text form a facet counts for one log; undefined when the log has none. */

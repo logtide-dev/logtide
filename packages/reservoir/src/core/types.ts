@@ -5,7 +5,18 @@
  * They align with @logtide/shared types but are designed to be storage-agnostic.
  */
 
-import type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison, LogSearchQuery } from '@logtide/shared';
+import type {
+  LogLevel,
+  SpanKind,
+  SpanStatusCode,
+  MetadataFilter,
+  NumericComparison,
+  LogSearchQuery,
+  BuiltinField,
+  FieldRef,
+  LogRegex,
+  TextTerm,
+} from '@logtide/shared';
 export type { LogLevel, SpanKind, SpanStatusCode, MetadataFilter, NumericComparison };
 
 /** Sentinel for log queries that intentionally span all projects (admin / platform). */
@@ -69,6 +80,19 @@ export interface Filter {
 export type TextQuery = LogSearchQuery['text'];
 
 /**
+ * The boolean part of a parsed log query (groups, OR across fields, regex).
+ * Every leaf is true or false, never unknown: a log without the value does not
+ * match a leaf, so `not` of it does.
+ */
+export type CompiledNode =
+  | { kind: 'and' | 'or'; nodes: CompiledNode[] }
+  | { kind: 'not'; node: CompiledNode }
+  | { kind: 'text'; term: TextTerm }
+  | { kind: 'builtin'; field: BuiltinField; values: string[] }
+  | { kind: 'metadata'; filter: MetadataFilter }
+  | { kind: 'regex'; field: FieldRef | 'message'; regex: LogRegex };
+
+/**
  * Exclusions on typed fields. A log is dropped when its value is in the list;
  * `hostname` exclusions keep logs that have no hostname.
  */
@@ -101,6 +125,8 @@ export interface LogFilterParams {
   textQuery?: TextQuery;
   exclude?: LogExclude;
   metadataFilters?: MetadataFilter[];
+  /** ANDed with every other filter. Engines refuse a regex they cannot bound (RegexNotSupportedError). */
+  expression?: CompiledNode;
   /**
    * Set by `mergeCompiledSearch` when the filters cannot match any log (empty
    * intersection). Answered by the client, never sent to engines.
@@ -252,9 +278,23 @@ export interface CountParams extends LogFilterParams {
   filters?: Filter[];
 }
 
+/**
+ * How far a total is from the truth, when it is not exact:
+ * - `estimate`: a guess that may be above or below (the planner's).
+ * - `lowerBound`: there are at least this many, the count stopped early. 0 is
+ *   a valid one: it says nothing was counted.
+ * An exact total carries no mark.
+ */
+export type TotalAccuracy = 'estimate' | 'lowerBound';
+
 /** Result of a count query */
 export interface CountResult {
   count: number;
+  /**
+   * Absent: `count` is exact. Only countEstimate may set it; count() is whole or
+   * it fails, so nothing that decides on a number ever gets a part of it.
+   */
+  accuracy?: TotalAccuracy;
   executionTimeMs?: number;
 }
 

@@ -15,6 +15,7 @@ import type {
   QueryParams,
   TopValuesParams,
 } from '../../core/types.js';
+import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, compileJsonFilters, scalarTextExpr } from './json-path.js';
 import { DISCOVER_DEFAULT_SAMPLE_SIZE, DISCOVER_MAX_KEYS, FACETS_SAMPLE_SIZE, FACETS_SCAN_LIMIT } from '../../core/constants.js';
@@ -127,6 +128,13 @@ export class TimescaleQueryTranslator extends QueryTranslator {
       // Logs without a hostname are kept (spec 5.3).
       conditions.push(`(${HOSTNAME_EXPR} IS NULL OR ${HOSTNAME_EXPR} <> ALL($${idx++}))`);
       values.push(exclude.hostname);
+    }
+
+    if (params.expression) {
+      const expression = compileExpression(params.expression, idx);
+      conditions.push(expression.condition);
+      values.push(...expression.values);
+      idx = expression.nextIdx;
     }
 
     return { conditions, values, nextIdx: idx };

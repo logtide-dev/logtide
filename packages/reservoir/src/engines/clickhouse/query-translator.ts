@@ -15,6 +15,7 @@ import type {
   QueryParams,
   TopValuesParams,
 } from '../../core/types.js';
+import { compileExpression } from './expression.js';
 import { compileTextQuery, resolveTextQuery } from './text-query.js';
 import { bindJsonKey, chJsonScalarExpr, compileJsonFilters } from './json-path.js';
 
@@ -106,6 +107,8 @@ export class ClickHouseQueryTranslator extends QueryTranslator {
         queryParams[name] = [...values];
       }
     }
+
+    if (params.expression) where.push(compileExpression(params.expression, queryParams));
 
     return { prewhere, where, queryParams };
   }

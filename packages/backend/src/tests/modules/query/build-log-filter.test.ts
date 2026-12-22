@@ -128,3 +128,24 @@ describe('buildLogFilter', () => {
     expect(values).toEqual(expect.arrayContaining(['127.0.0.1:5432', 'https://example.com/a', 'Error:']));
   });
 });
+
+describe('buildLogFilter with groups and regex', () => {
+  it('carries the boolean part as an expression next to the flat filters', () => {
+    const { filter } = buildLogFilter({ q: 'level:error (service:db) OR (path:~("^/api/"))', service: 'api' });
+    expect(filter.level).toEqual(['error']);
+    expect(filter.service).toEqual(['api']);
+    expect(filter.expression).toMatchObject({
+      kind: 'or',
+      nodes: [
+        { kind: 'builtin', field: 'service', values: ['db'] },
+        { kind: 'regex', field: { metadata: 'path' } },
+      ],
+    });
+  });
+
+  it('reports a bad regex with its position', () => {
+    const err = thrown(() => buildLogFilter({ q: 'x ~("a(?=b)")' }));
+    expect(err.message).toBe('Lookahead and lookbehind are not supported');
+    expect(err.position).toBe(6);
+  });
+});

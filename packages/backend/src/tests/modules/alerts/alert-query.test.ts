@@ -86,9 +86,9 @@ describe('compileAlertQuery', () => {
   });
 
   it('returns the parser error and position unchanged', () => {
-    const parsed = parseLogQuery('(a b)');
+    const parsed = parseLogQuery('a(b)');
     expect(parsed.ok).toBe(false);
-    expect(c({ query: '(a b)' })).toEqual({ ok: false, error: parsed.ok ? null : parsed.error });
+    expect(c({ query: 'a(b)' })).toEqual({ ok: false, error: parsed.ok ? null : parsed.error });
   });
 
   it('parser rejections reach the caller (level:fatal, trace:(a OR b), host:*)', () => {
@@ -136,5 +136,16 @@ describe('normalizeAlertQuery', () => {
     expect(normalizeAlertQuery('')).toBeNull();
     expect(normalizeAlertQuery(null)).toBeNull();
     expect(normalizeAlertQuery(undefined)).toBeNull();
+  });
+});
+
+describe('compileAlertQuery with groups and regex', () => {
+  it('counts what a search with the same text reads', () => {
+    const query = '(service:api ~("time(d )?out")) OR (service:db)';
+    const filter = ok(c({ query }));
+    const parsedQuery = parseLogQuery(query);
+    if (!parsedQuery.ok) throw new Error(parsedQuery.error.message);
+    expect(filter.expression).toEqual(compileLogSearch(parsedQuery.query).expression);
+    expect(filterToReservoirParams(filter).expression).toEqual(filter.expression);
   });
 });
