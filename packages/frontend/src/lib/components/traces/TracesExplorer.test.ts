@@ -1385,11 +1385,13 @@ describe('TracesExplorer stats line', () => {
     await waitFor(() => expect(line).toHaveTextContent('43 traces'));
     expect(line).toHaveTextContent('7.0% errors');
     expect(line).not.toHaveTextContent('87');
-    expect(line).not.toHaveTextContent('spans');
-    expect(line).not.toHaveTextContent('p95');
+    // Spans and p95 are those of the listed traces, never of the first-span count.
+    await waitFor(() => expect(line).toHaveTextContent('p95 trace duration 321ms'));
+    expect(line).not.toHaveTextContent('5,000 spans');
+    expect(line).not.toHaveTextContent('999');
   });
 
-  it('with a status filter counts only that status and leaves spans and p95 out', async () => {
+  it('with a status filter counts only that status, with spans and p95 of those traces', async () => {
     setPageUrl('?project=p1&range=24h&status=errors');
     api.getTraces.mockResolvedValue({ traces: [trace('t1')], total: 3 });
     render(TracesExplorer);
@@ -1397,8 +1399,8 @@ describe('TracesExplorer stats line', () => {
     await waitFor(() => expect(line).toHaveTextContent('3 traces'));
     expect(line).not.toHaveTextContent('43 traces');
     expect(line).toHaveTextContent('100.0% errors');
-    expect(line).not.toHaveTextContent('spans');
-    expect(line).not.toHaveTextContent('p95');
+    await waitFor(() => expect(line).toHaveTextContent('p95 trace duration 321ms'));
+    expect(api.getFilteredStats).toHaveBeenLastCalledWith(expect.objectContaining({ error: true }));
   });
 
   it('shows spans and p95 again without a service filter', async () => {
@@ -1696,7 +1698,8 @@ describe('TracesExplorer analyze tab', () => {
     openView('analyze');
     await screen.findByRole('group', { name: 'View' });
     await settle();
-    expect(api.aggregateSpans).toHaveBeenCalledTimes(1);
+    // The list asks for the services of "Touches service" (limit 100); the analysis is not read again.
+    expect(api.aggregateSpans.mock.calls.filter((c: any[]) => c[0].limit !== 100)).toHaveLength(1);
   });
 
   it('keeps the trace list shortcuts inactive, with / on its own filter', async () => {
