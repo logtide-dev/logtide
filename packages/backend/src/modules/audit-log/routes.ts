@@ -4,6 +4,7 @@ import { auditLogService } from './service.js';
 import { authenticate } from '../auth/middleware.js';
 import { OrganizationsService } from '../organizations/service.js';
 import type { AuditCategory, AuditActorType, AuditOutcome } from '../../database/types.js';
+import { csvCell } from '../../utils/csv.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -148,28 +149,22 @@ export async function auditLogRoutes(fastify: FastifyInstance) {
           });
         }
 
-        const escape = (v: string | null) => {
-          if (v == null) return '';
-          const s = String(v).replace(/"/g, '""');
-          return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s}"` : s;
-        };
-
         const formatRow = (e: any) => {
           const meta = e.metadata ? JSON.stringify(e.metadata) : '';
           const timeStr = e.time instanceof Date ? e.time.toISOString() : new Date(e.time).toISOString();
           return [
-            escape(timeStr),
-            escape(e.user_email),
-            escape(e.actor_type),
-            escape(e.outcome),
-            escape(e.category),
-            escape(e.action),
-            escape(e.resource_type),
-            escape(e.resource_id),
-            escape(e.ip_address),
-            escape(e.user_agent),
-            escape(meta),
-          ].join(',');
+            timeStr,
+            e.user_email,
+            e.actor_type,
+            e.outcome,
+            e.category,
+            e.action,
+            e.resource_type,
+            e.resource_id,
+            e.ip_address,
+            e.user_agent,
+            meta,
+          ].map(csvCell).join(',');
         };
 
         reply.raw.setHeader('Content-Type', 'text/csv');
