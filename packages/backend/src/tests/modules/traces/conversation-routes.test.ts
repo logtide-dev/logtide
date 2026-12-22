@@ -352,6 +352,27 @@ describe('Conversation routes', () => {
       expect(turn.answerTruncated).toBe(true);
     });
 
+    it('keeps the tools and the time of another conversation of the same trace out of a turn', async () => {
+      await span(0, { traceId: 'one', spanId: 'root0001', operationName: 'process' });
+      const tool = (at: number, spanId: string, parentSpanId: string, name: string) =>
+        span(at, { traceId: 'one', spanId, parentSpanId, operationName: `execute_tool ${name}`, attributes: { 'gen_ai.operation.name': 'execute_tool' } });
+      await span(1, { traceId: 'one', spanId: 'wrapa001', parentSpanId: 'root0001', operationName: 'chat a' });
+      await span(3, { traceId: 'one', spanId: 'wrapb001', parentSpanId: 'root0001', operationName: 'chat b' });
+      await call(1, 'a', 'one', {}, { spanId: 'calla001', parentSpanId: 'wrapa001' });
+      await call(3, 'b', 'one', {}, { spanId: 'callb001', parentSpanId: 'wrapb001', statusCode: 'ERROR' });
+      await tool(2, 'toola001', 'wrapa001', 'lookup_a');
+      await tool(4, 'toolb001', 'wrapb001', 'lookup_b');
+      await tool(5, 'toolx001', 'root0001', 'lookup_nobody');
+
+      for (const [id, name, errors] of [['a', 'lookup_a', 0], ['b', 'lookup_b', 1]] as const) {
+        const res = (await turns(id).expect(200)).body;
+        expect(res.turns[0].tools.map((t: any) => t.name)).toEqual([name]);
+        expect(res.turns[0]).toMatchObject({ calls: 1, inputTokens: 10, outputTokens: 5, errors });
+        expect(res.turns[0].durationMs).toBeLessThan(2 * MINUTE);
+        expect(res.summary).toMatchObject({ calls: 1, inputTokens: 10, errors });
+      }
+    });
+
     it('keeps two conversations of one trace apart', async () => {
       await call(0, 'one', 'shared', { 'gen_ai.input.messages': messages(['user', 'for one']), 'gen_ai.output.messages': messages(['assistant', 'answer one']) });
       await call(1, 'two', 'shared', { 'gen_ai.input.messages': messages(['user', 'for two']), 'gen_ai.output.messages': messages(['assistant', 'answer two']), 'gen_ai.usage.input_tokens': 7 });
