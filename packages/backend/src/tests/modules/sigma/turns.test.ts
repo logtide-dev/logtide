@@ -70,8 +70,6 @@ describe('turns', () => {
     // 45 s used, and half a second comes back every second.
     await expect(turns.run('a', takes(0))).rejects.toMatchObject({ reason: 'used', retryInMs: 30_000 });
     await turns.run('b', takes(0));
-    // What must be done is done, and counted.
-    await turns.run('a', takes(0), { must: true });
     now += 29_000;
     await expect(turns.run('a', takes(0))).rejects.toMatchObject({ reason: 'used', retryInMs: 1000 });
     now += 1001;

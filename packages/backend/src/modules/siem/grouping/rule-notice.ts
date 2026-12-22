@@ -76,12 +76,12 @@ export async function releaseRuleNotice(
 }
 
 /**
- * Detections whose notice never waits for the cooldown of their rule: critical
- * ones that no incident tells about, the first critical ones of a rule in an
- * incident, the first ones as severe as their incident (they opened it or
- * raised it), and all those of a critical incident that just opened. What
- * follows can wait: it is counted, and the channels of the rule have heard of
- * that incident.
+ * Detections whose notice never waits for the cooldown of their rule: the
+ * first critical ones of a rule in an incident, the first ones as severe as
+ * their incident (they opened it or raised it), and all those of a critical
+ * incident that just opened. What follows can wait: it is counted, and the
+ * channels of the rule have heard of that incident. Without an incident the
+ * cooldown holds, critical or not.
  */
 export async function urgentDetections(
   organizationId: string,
@@ -92,11 +92,10 @@ export async function urgentDetections(
   const { rows } = await sql<{ id: string }>`
     SELECT d.id
     FROM detection_events d
-    LEFT JOIN incidents i ON i.id = d.incident_id AND i.organization_id = ${organizationId}
+    JOIN incidents i ON i.id = d.incident_id AND i.organization_id = ${organizationId}
     WHERE d.organization_id = ${organizationId}
       AND d.id = ANY(${detectionIds}::uuid[])
       AND CASE
-        WHEN i.id IS NULL THEN d.severity = 'critical'
         WHEN i.id = ANY(${openedIncidentIds}::uuid[]) THEN i.severity = 'critical' OR d.severity = 'critical'
         WHEN d.severity <> 'critical' AND d.severity <> i.severity THEN false
         ELSE NOT EXISTS (

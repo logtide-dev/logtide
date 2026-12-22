@@ -20,7 +20,7 @@ import { build } from '../../../server.js';
 import { SigmaDetectionEngine } from '../../../modules/sigma/detection-engine.js';
 import { Refused } from '../../../modules/sigma/refused.js';
 import { runInRuleThread } from '../../../modules/sigma/rule-thread.js';
-import { trySamples } from '../../../modules/sigma/rule-samples.js';
+import { tryLeftSamples, trySamples } from '../../../modules/sigma/rule-samples.js';
 import * as trials from '../../../modules/sigma/rule-trials.js';
 import { createTestContext, createTestLog, createTestSigmaRule } from '../../helpers/factories.js';
 import { createTestSession } from '../../helpers/auth.js';
@@ -123,12 +123,66 @@ describe('rules tried because somebody asked', () => {
       .values({ organization_id: a.orgId, sigma_rule_id: own.id, log: JSON.stringify({ message: 'm' }), should_match: true, last_matched: true, last_checked_at: new Date() } as never)
       .execute();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.spyOn(trials, 'tryRule').mockRejectedValue(new Refused(503, { error: 'stopped' }));
+    const stored = () => db.selectFrom('sigma_rule_samples').selectAll().where('organization_id', '=', a.orgId).executeTakeFirstOrThrow();
+    const tryRule = vi.spyOn(trials, 'tryRule').mockRejectedValue(new Refused(429, { error: 'no turn' }));
     expect(await trySamples(own.id, a.orgId)).toEqual({ total: 1, failing: 0 });
-    const stored = await db.selectFrom('sigma_rule_samples').selectAll().where('organization_id', '=', a.orgId).executeTakeFirstOrThrow();
-    expect(stored).toMatchObject({ last_matched: null, last_checked_at: null });
+    expect(await stored()).toMatchObject({ last_matched: null, last_checked_at: null });
     // When trying them is what was asked, the answer says why not.
     await expect(trySamples(own.id, a.orgId, { asked: true })).rejects.toBeInstanceOf(Refused);
+    // The thread gave up on them: they are not tried for ever.
+    tryRule.mockRejectedValue(new Refused(503, { error: 'took too long' }));
+    expect(await trySamples(own.id, a.orgId)).toEqual({ total: 1, failing: 1 });
+    expect(await stored()).toMatchObject({ last_matched: null, last_error: 'took too long', last_checked_at: expect.any(Date) });
+  });
+});
+
+describe('samples left behind', () => {
+  const HOUR_AGO = new Date(Date.now() - 3_600_000);
+  async function leave(orgId: string, count: number) {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const rule = await createTestSigmaRule({ organizationId: orgId, logsource: {}, detection: { s: { 'message|contains': 'needle' }, condition: 's' } });
+      await db
+        .insertInto('sigma_rule_samples')
+        .values({ organization_id: orgId, sigma_rule_id: rule.id, log: JSON.stringify({ message: 'a needle' }), should_match: true, created_at: HOUR_AGO } as never)
+        .execute();
+      ids.push(rule.id);
+    }
+    return ids;
+  }
+  const outcomes = async (orgId: string) =>
+    (await db.selectFrom('sigma_rule_samples').select('last_matched').where('organization_id', '=', orgId).execute()).map((x) => x.last_matched);
+
+  it('are tried later, and an organization without a turn does not hold up another', async () => {
+    await db.deleteFrom('sigma_rule_samples').execute();
+    const [a, b] = [await tenant(), await tenant()];
+    await leave(a.orgId, 3);
+    await leave(b.orgId, 2);
+    const real = trials.tryRule;
+    const asked: string[] = [];
+    const spy = vi.spyOn(trials, 'tryRule').mockImplementation(((org: string, ...rest: [any, any]) => {
+      asked.push(org);
+      return org === a.orgId ? Promise.reject(new Refused(429, { error: 'no turn' })) : (real as any)(org, ...rest);
+    }) as never);
+    await tryLeftSamples();
+    // Told no once, it is not asked about again in this pass.
+    expect(asked.filter((org) => org === a.orgId)).toHaveLength(1);
+    expect(await outcomes(a.orgId)).toEqual([null, null, null]);
+    expect(await outcomes(b.orgId)).toEqual([true, true]);
+    spy.mockRestore();
+    await tryLeftSamples();
+    expect(await outcomes(a.orgId)).toEqual([true, true, true]);
+  });
+
+  it('one just added is left to its own request, and the pass ends in time', async () => {
+    await db.deleteFrom('sigma_rule_samples').execute();
+    const a = await tenant();
+    await leave(a.orgId, 2);
+    const spy = vi.spyOn(trials, 'tryRule');
+    await tryLeftSamples(0);
+    await db.updateTable('sigma_rule_samples').set({ created_at: new Date() } as never).where('organization_id', '=', a.orgId).execute();
+    await tryLeftSamples();
+    expect(spy).not.toHaveBeenCalled();
   });
 });
 
