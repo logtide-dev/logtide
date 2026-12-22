@@ -432,9 +432,9 @@ describe('a slow rule and the other rules', () => {
       return { count: 0 };
     });
     await everyMinute(0, 3);
-    expect(calls).toBe(12);
+    // The three that failed just before are tried again at once.
+    expect(calls).toBe(15);
     // Alone, a rule that timed out for the third time would wait until minute 5.
-    await run(4);
     for (const r of rules) expect((await getRuleRow(r.id)).last_error).toBeNull();
   });
 });

@@ -91,8 +91,11 @@ describe('which rules are due in a message', () => {
     expect(due(told, ...late).failing).toEqual([]);
     told.metadata.checks.toldAt = ago(10);
     expect(due(told, ...late).failing).toEqual(['b', 'c']);
-    // Nor while one is on its way.
-    expect(due(rule('d', failingFor(20, { sending: { kind: 'checks_failing', at: ago(1) } })), ...late).failing).toEqual([]);
+  });
+
+  it('there is one message on its way at a time', () => {
+    const onItsWay = rule('d', failingFor(20, { sending: { kind: 'checks_failing', at: ago(0.5) } }));
+    expect(nextMessage([onItsWay, rule('b', failingFor(20))] as never, NOW).message).toBeNull();
   });
 
   it('a rule that failed and recovered is told again after an hour at the earliest', () => {
