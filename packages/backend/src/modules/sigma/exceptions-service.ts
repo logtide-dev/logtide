@@ -104,7 +104,7 @@ export class SigmaExceptionsService {
       )
       .where('e.organization_id', '=', organizationId)
       .where((eb) => eb.or([eb('r.id', 'is not', null), eb('d.id', 'is not', null), eb('x.id', 'is not', null)]));
-    if (filters.ruleId) query = query.where(fromSources<'sigma_rule_exceptions'>([filters.ruleId], 'e') as never);
+    if (filters.ruleId) query = query.where(fromSources([filters.ruleId], 'e'));
     if (filters.state === 'expired') query = query.where('e.expires_at', '<=', sql<Date>`now()`);
     if (filters.state === 'active') {
       query = query.where((eb) =>

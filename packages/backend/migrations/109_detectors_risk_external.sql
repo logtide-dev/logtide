@@ -87,6 +87,29 @@ CREATE TABLE IF NOT EXISTS detector_known_places (
   UNIQUE (detector_id, user_key, place_a, place_b)
 );
 
+-- A place confirmed for a while (a trip) stops counting on its own.
+ALTER TABLE detector_known_places ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NULL;
+
+-- Addresses many users log in from, proposed to an analyst: an office, a VPN or an attack.
+CREATE TABLE IF NOT EXISTS detector_addresses (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  detector_id UUID NOT NULL REFERENCES detectors(id) ON DELETE CASCADE,
+  ip TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'office', 'vpn', 'attack')),
+  users INTEGER NOT NULL DEFAULT 1,
+  -- A merge of incidents moves it to the surviving one.
+  incident_id UUID NULL REFERENCES incidents(id) ON DELETE SET NULL,
+  proposed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_notice_at TIMESTAMPTZ NULL,
+  decided_by UUID NULL REFERENCES users(id) ON DELETE SET NULL,
+  decided_at TIMESTAMPTZ NULL,
+  UNIQUE (detector_id, ip)
+);
+CREATE INDEX IF NOT EXISTS idx_detector_addresses_incident
+  ON detector_addresses (incident_id) WHERE incident_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_detector_addresses_org ON detector_addresses (organization_id);
+
 -- Counts of 15 minute windows, kept for 5 weeks.
 CREATE TABLE IF NOT EXISTS service_volume_windows (
   organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -250,7 +273,7 @@ DO $$
 DECLARE
   t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['detectors', 'entity_groups', 'entity_risk_resets', 'organization_detection_settings'] LOOP
+  FOREACH t IN ARRAY ARRAY['detectors', 'detector_addresses', 'entity_groups', 'entity_risk_resets', 'organization_detection_settings'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS refuse_deleted_organization ON %I', t);
     EXECUTE format(
       'CREATE TRIGGER refuse_deleted_organization BEFORE INSERT OR UPDATE OF organization_id ON %I '

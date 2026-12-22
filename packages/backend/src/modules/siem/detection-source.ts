@@ -6,9 +6,8 @@
  * The source id is the UUID grouping keys, mutes, exceptions and the risk score
  * use for "the same rule". UUIDs of the three tables never collide.
  */
-import { sql, type ExpressionBuilder, type RawBuilder, type SqlBool } from 'kysely';
+import { sql, type RawBuilder, type SqlBool } from 'kysely';
 import type { DetectionSourceKind } from '@logtide/shared';
-import type { Database } from '../../database/types.js';
 
 export type DetectionSource =
   | { kind: 'sigma'; ruleId: string }
@@ -64,11 +63,11 @@ export function sourceIdSql(table?: string): RawBuilder<string> {
   return sql<string>`coalesce(${column('sigma_rule_id')}, ${column('detector_id')}, ${column('external_rule_id')})`;
 }
 
-/** Rows of any of these sources, in a form the index of each column serves. */
-export function fromSources<T extends 'detection_events' | 'sigma_rule_exceptions'>(ids: string[], table?: string) {
-  return (eb: ExpressionBuilder<Database, T>) => {
-    const any = sql<string>`ANY(${ids}::uuid[])`;
-    const column = (name: string) => (table ? `${table}.${name}` : name) as never;
-    return eb.or(SOURCE_COLUMNS.map((name) => eb(column(name), '=', any as never))) as ReturnType<typeof eb.val<SqlBool>>;
-  };
+/**
+ * Rows of any of these sources, in a form the index of each column serves;
+ * `table` is the alias of detection_events or sigma_rule_exceptions.
+ */
+export function fromSources(ids: string[], table?: string): RawBuilder<SqlBool> {
+  const any = (name: string) => sql`${sql.ref(table ? `${table}.${name}` : name)} = ANY(${ids}::uuid[])`;
+  return sql<SqlBool>`(${any('sigma_rule_id')} OR ${any('detector_id')} OR ${any('external_rule_id')})`;
 }

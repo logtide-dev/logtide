@@ -258,7 +258,8 @@ export async function processIncidentNotification(job: IJob<IncidentNotification
   await notifyMessagingTargets(targets.messaging, {
     organizationId: data.organizationId,
     eventType: 'incident.created',
-    eventKey: data.incidentId,
+    // A summary stands for many incidents and has none of its own.
+    eventKey: data.incidentId ?? data.noticeId ?? data.organizationId,
     message: {
       title: data.title,
       body: data.description || `${data.external ? 'Incident' : 'Security incident'}: ${data.title}`,
