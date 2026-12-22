@@ -94,9 +94,9 @@
   <title>Pipelines - LogTide</title>
 </svelte:head>
 
+<!-- No "applies to": the list holds organization pipelines and project ones, and each row says which. -->
 <PageHeader
   title="Pipelines"
-  appliesTo="organization"
   description="Parse and enrich log messages with steps you define."
 />
 

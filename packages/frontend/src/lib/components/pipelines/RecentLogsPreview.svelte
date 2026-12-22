@@ -109,6 +109,7 @@
     {/if}
     Run
   </Button>
+  <span class="text-muted-foreground">Reads the newest logs of the last 30 days.</span>
 </div>
 
 {#if projectsFailed && !projectId}

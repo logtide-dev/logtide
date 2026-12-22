@@ -118,7 +118,7 @@ describe('pipelines list page', () => {
     const lines = screen.getAllByTestId('pipeline-failures');
     expect(lines).toHaveLength(1);
     expect(lines[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
-      'Step failures in the last 24 hours: 2 errors, 1 timeout'
+      'Failed steps in the last 24 hours: 2 errors, 1 timeout'
     );
   });
 

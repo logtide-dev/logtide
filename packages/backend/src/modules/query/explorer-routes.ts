@@ -38,6 +38,10 @@ const FIELDS_MIN_SAMPLE_SIZE = 100;
  */
 export const EXPLORER_MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
 
+/** What every search and count of logs answers when the database stops it at the time limit. */
+export const SEARCH_TIMEOUT_MESSAGE =
+  'The search took too long. Narrow the time range or pick a service, then try again.';
+
 /** True for an engine time limit error: Mongo 50, ClickHouse 159, Postgres 57014. */
 export function isEngineTimeout(err: unknown, depth = 0): boolean {
   if (!err || typeof err !== 'object' || depth > 3) return false;
@@ -89,7 +93,7 @@ export function handleQueryError(reply: FastifyReply, err: unknown): FastifyRepl
   }
   if (isEngineTimeout(err)) {
     return reply.code(503).send({
-      error: 'The query took too long to run. Narrow the time range or add filters and try again.',
+      error: SEARCH_TIMEOUT_MESSAGE,
     });
   }
   throw err;
