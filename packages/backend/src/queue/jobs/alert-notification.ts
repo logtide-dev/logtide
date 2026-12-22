@@ -19,7 +19,6 @@ import {
   generateSigmaDetectionEmail,
   getFrontendUrl,
 } from '../../lib/email-templates.js';
-import { processAlertChecks } from './alert-checks.js';
 import { webhookDispatcher, buildEnvelope } from '../../modules/webhooks/index.js';
 import type { MetricAlertInstancePayload, NotificationChannel, Severity, WebhookEnvelope } from '@logtide/shared';
 import type { ChannelMessage } from '../../modules/webhooks/index.js';
@@ -33,7 +32,6 @@ import {
 } from '../../lib/metric-alert-text.js';
 import type {
   AlertNotificationData,
-  AlertNotificationJobData,
   AlertResolvedNotificationData,
 } from '../../modules/alerts/types.js';
 import { restrictedIncident, restrictedNotice, type IncidentRefs } from '../../modules/incidents/outgoing.js';
@@ -53,12 +51,12 @@ export type {
  *   is configured), webhook `alert.triggered`.
  * - `kind: 'resolved'`: only webhook `alert.resolved` to the same
  *   destinations; no email, no in-app, no history row.
- * - `kind: 'checks_*'`: rules that cannot be evaluated, see alert-checks.ts.
  * - `event_type: 'sigma'`: the same with the `sigma` defaults, plus an email to
  *   the addresses set on the rule itself.
  * - no `kind` (Sigma detections, jobs left by a pre-1.6 worker): processed as
  *   before, triggered copy, rule channels only, markAsNotified only when
  *   historyId is set.
+ * Messages about rules that cannot be evaluated have their own queue, see alert-checks.ts.
  * Dispatch is on `job.data`, never on `job.name` (graphile reports the queue
  * name as the job name).
  */
@@ -94,7 +92,8 @@ function getEmailTransporter() {
   return emailTransporter;
 }
 
-async function sendMail(mail: { to: string[]; subject: string; text: string; html: string }): Promise<void> {
+/** Sends one email with the shared transport. */
+export async function sendAlertMail(mail: { to: string[]; subject: string; text: string; html: string }): Promise<void> {
   const transporter = getEmailTransporter();
   if (!transporter) throw new Error('Email transporter not configured');
   await transporter.sendMail({
@@ -144,12 +143,10 @@ function alertLink(
   return incidentId ? `${frontendUrl}/dashboard/incidents/${incidentId}` : `${frontendUrl}/dashboard/alerts`;
 }
 
-export async function processAlertNotification(job: { data: AlertNotificationJobData }): Promise<void> {
+export async function processAlertNotification(job: {
+  data: AlertNotificationData | AlertResolvedNotificationData;
+}): Promise<void> {
   const data = job.data;
-  if ('rules' in data) {
-    await processAlertChecks(data, sendMail);
-    return;
-  }
   if (data.kind === 'resolved') {
     await processResolvedNotification(data);
     return;

@@ -4,11 +4,11 @@
 		detectionPacksAPI,
 		type DetectionPackWithStatus,
 	} from "$lib/api/detection-packs";
-	import { toastStore } from "$lib/stores/toast";
 	import * as Dialog from "$lib/components/ui/dialog";
 	import { Badge } from "$lib/components/ui/badge";
 	import Button from "$lib/components/ui/button/button.svelte";
 	import Spinner from "$lib/components/Spinner.svelte";
+	import LoadError from "$lib/components/pipelines/LoadError.svelte";
 	import DetectionPackDialog from "$lib/components/DetectionPackDialog.svelte";
 	import { packCategoryBadge } from "$lib/components/siem/shared/pack-category";
 	import { packDestinationCopy } from "$lib/components/siem/shared/pack-copy";
@@ -44,6 +44,7 @@
 
 	let packs = $state<DetectionPackWithStatus[]>([]);
 	let loading = $state(false);
+	let loadError = $state<string | null>(null);
 	let selectedPack = $state<DetectionPackWithStatus | null>(null);
 	let showPackDialog = $state(false);
 
@@ -59,12 +60,13 @@
 		if (!organizationId) return;
 
 		loading = true;
+		loadError = null;
 
 		try {
 			const response = await detectionPacksAPI.listPacks(organizationId);
 			packs = response.packs || [];
 		} catch (e) {
-			toastStore.error(e instanceof Error ? e.message : "Failed to load detection packs");
+			loadError = e instanceof Error ? e.message : "Could not load detection packs";
 		} finally {
 			loading = false;
 		}
@@ -157,6 +159,8 @@
 					<Spinner />
 					<span class="ml-3 text-muted-foreground">Loading detection packs</span>
 				</div>
+			{:else if loadError && visiblePacks.length === 0}
+				<LoadError message="Could not load detection packs" onRetry={loadPacks} />
 			{:else if visiblePacks.length === 0}
 				<div class="py-12 text-center">
 					<div class="w-16 h-16 mx-auto mb-6 rounded-full bg-primary/10 flex items-center justify-center">
@@ -170,6 +174,9 @@
 					</p>
 				</div>
 			{:else}
+				{#if loadError}
+					<LoadError message="Could not load detection packs" onRetry={loadPacks} />
+				{/if}
 				<!-- Enabled Packs -->
 				{#if enabledPacks.length > 0}
 					<div class="space-y-3">
@@ -262,7 +269,7 @@
 				href={suggestPackUrl}
 				target="_blank"
 				rel="noopener noreferrer"
-				class="inline-flex items-center justify-center gap-2 text-sm font-medium text-muted-foreground hover:text-primary transition-colors"
+				class="inline-flex items-center justify-center gap-2 text-sm font-medium text-muted-foreground hover:text-primary-text transition-colors"
 			>
 				<MessageSquarePlus class="w-4 h-4" />
 				Suggest a new pack

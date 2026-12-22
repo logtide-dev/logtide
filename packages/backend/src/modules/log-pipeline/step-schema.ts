@@ -1,9 +1,12 @@
 import { z } from 'zod';
 
+export const STEP_TYPES = ['parser', 'grok', 'geoip'] as const;
+export const PARSERS = ['nginx', 'apache', 'syslog', 'logfmt', 'odoo', 'json'] as const;
+
 export const stepSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('parser'),
-    parser: z.enum(['nginx', 'apache', 'syslog', 'logfmt', 'odoo', 'json']),
+    parser: z.enum(PARSERS),
   }),
   z.object({
     type: z.literal('grok'),

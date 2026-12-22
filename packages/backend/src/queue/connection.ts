@@ -32,6 +32,7 @@ import {
   shutdownQueueSystem,
   getQueueBackend,
   getQueueSystemStatus,
+  queueWorks,
 } from './queue-factory.js';
 import type { IQueueAdapter, IWorkerAdapter, QueueBackend, JobProcessor } from './abstractions/types.js';
 import { wrapProcessorWithContext } from '../context/bullmq-context.js';
@@ -142,7 +143,7 @@ export { startQueueWorkers };
 /**
  * Get queue system status
  */
-export { getQueueSystemStatus };
+export { getQueueSystemStatus, queueWorks };
 
 /**
  * Get current backend type

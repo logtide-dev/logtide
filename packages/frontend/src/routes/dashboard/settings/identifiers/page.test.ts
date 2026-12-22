@@ -138,3 +138,18 @@ describe('identifiers test dialog, late answers', () => {
     expect(screen.queryByText('Matches (1)')).toBeNull();
   });
 });
+
+describe('identifiers page when the patterns cannot be loaded', () => {
+  it('shows the error and not "no custom patterns"', async () => {
+    h.listPatterns.mockRejectedValue(new Error('Internal Server Error'));
+    authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+    organizationStore.clear();
+    organizationStore.setCurrentOrganization(org('owner') as never);
+    render(Page);
+    expect(await screen.findByText('Could not load identifier patterns')).toBeInTheDocument();
+    expect(screen.queryByText(/No custom patterns yet/)).toBeNull();
+    h.listPatterns.mockResolvedValue({ custom: [], defaults: [] });
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText(/No custom patterns yet/)).toBeInTheDocument();
+  });
+});

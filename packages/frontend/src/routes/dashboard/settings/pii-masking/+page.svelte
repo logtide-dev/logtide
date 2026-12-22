@@ -21,14 +21,6 @@
   import { Switch } from '$lib/components/ui/switch';
   import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectField } from '$lib/components/ui/select';
   import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-  } from '$lib/components/ui/table';
-  import {
     Dialog,
     DialogContent,
     DialogDescription,
@@ -566,6 +558,107 @@
   <title>PII masking - LogTide</title>
 </svelte:head>
 
+<!-- One rule, in both lists. It wraps instead of scrolling: nothing to reach is ever off-screen. -->
+{#snippet ruleRow(rule: PiiMaskingRule)}
+  <div
+    class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between {rule.id.startsWith(
+      'builtin:'
+    )
+      ? 'bg-muted/30'
+      : ''}"
+  >
+    <div class="min-w-0 flex-1">
+      <div class="flex flex-wrap items-center gap-2 font-medium">
+        <span class="min-w-0 break-words">{rule.displayName}</span>
+        {#if rule.id.startsWith('builtin:')}
+          <Lock class="w-3 h-3 text-muted-foreground" />
+        {/if}
+        {#if rule.patternType === 'custom'}
+          <Badge variant="outline" class="text-xs">Custom</Badge>
+        {/if}
+      </div>
+      {#if rule.description}
+        <p class="text-xs text-muted-foreground mt-1">{rule.description}</p>
+      {/if}
+      {#if stillMaskedByOrganization(rule)}
+        <p class="text-xs text-warning-text mt-1">Off here, but still masked by the organization rule.</p>
+      {/if}
+      {#if rule.patternType === 'field_name'}
+        <div class="flex flex-wrap gap-1 mt-2">
+          {#each expandedFieldRules.has(rule.id) ? rule.fieldNames : rule.fieldNames.slice(0, 10) as field}
+            <Badge variant="outline" class="max-w-full break-all text-xs font-mono">{field}</Badge>
+          {/each}
+          {#if rule.fieldNames.length > 10}
+            <button
+              type="button"
+              class="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              onclick={() => toggleFieldNames(rule.id)}
+            >
+              {expandedFieldRules.has(rule.id) ? 'show less' : `+${rule.fieldNames.length - 10} more`}
+            </button>
+          {/if}
+        </div>
+      {:else if rule.regexPattern}
+        <code class="mt-2 block truncate rounded bg-muted px-2 py-1 text-xs" title={rule.regexPattern}>
+          {rule.regexPattern}
+        </code>
+      {/if}
+    </div>
+    <div class="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+      <Badge variant="outline" class="text-xs" data-testid="rule-scope">
+        {rule.projectId ? 'Project' : 'Organization'}
+      </Badge>
+      <Select
+        type="single"
+        disabled={!canEdit}
+        value={rule.action}
+        onValueChange={(v) => { if (v) handleActionChange(rule, v as PiiAction); }}
+      >
+        <SelectTrigger class="w-[100px] h-8">
+          <SelectValue>{actionLabels[rule.action]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="mask">Mask</SelectItem>
+          <SelectItem value="redact">Redact</SelectItem>
+          <SelectItem value="hash">Hash</SelectItem>
+        </SelectContent>
+      </Select>
+      <Switch
+        checked={rule.enabled}
+        disabled={!canEdit}
+        aria-label={`Enable ${rule.displayName}`}
+        onCheckedChange={() => handleToggleEnabled(rule)}
+      />
+      {#if canEdit}
+        <div class="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-8 w-8"
+            onclick={() => openEditDialog(rule)}
+            title="Edit rule"
+            aria-label={`Edit ${rule.displayName}`}
+          >
+            <Pencil class="w-4 h-4" />
+          </Button>
+          {#if !rule.id.startsWith('builtin:') && !isInherited(rule)}
+            <Button
+              variant="ghost"
+              size="icon"
+              class="h-8 w-8 text-destructive hover:text-destructive"
+              onclick={() => openDeleteDialog(rule)}
+              title="Delete rule"
+              aria-label={`Delete ${rule.displayName}`}
+            >
+              <Trash2 class="w-4 h-4" />
+            </Button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet loadError()}
   <div class="flex flex-wrap items-center gap-3 py-4" role="alert">
     <p class="text-sm text-destructive-text">Could not load the masking rules.</p>
@@ -617,7 +710,7 @@
   <!-- Content Patterns -->
   <Card>
     <CardHeader>
-      <div class="flex items-center justify-between">
+      <div class="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <CardTitle class="flex items-center gap-2">
             Content patterns
@@ -643,113 +736,10 @@
       {:else if loadFailed}
         {@render loadError()}
       {:else}
-        <div class="rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Rule</TableHead>
-                <TableHead>Pattern</TableHead>
-                <TableHead>Scope</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Enabled</TableHead>
-                {#if canEdit}
-                  <TableHead class="w-[80px]">Actions</TableHead>
-                {/if}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each contentRules as rule}
-                <TableRow class={rule.isBuiltIn && rule.id.startsWith('builtin:') ? 'bg-muted/30' : ''}>
-                  <TableCell>
-                    <div>
-                      <div class="font-medium flex items-center gap-2">
-                        {rule.displayName}
-                        {#if rule.isBuiltIn && rule.id.startsWith('builtin:')}
-                          <Lock class="w-3 h-3 text-muted-foreground" />
-                        {/if}
-                        {#if rule.patternType === 'custom'}
-                          <Badge variant="outline" class="text-xs">Custom</Badge>
-                        {/if}
-                      </div>
-                      {#if rule.description}
-                        <div class="text-xs text-muted-foreground mt-0.5">{rule.description}</div>
-                      {/if}
-                      {#if stillMaskedByOrganization(rule)}
-                        <div class="text-xs text-warning-text mt-0.5">Off here, but still masked by the organization rule.</div>
-                      {/if}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {#if rule.regexPattern}
-                      <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
-                        {rule.regexPattern}
-                      </code>
-                    {:else}
-                      <span class="text-xs text-muted-foreground">-</span>
-                    {/if}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline" class="text-xs" data-testid="rule-scope">
-                      {rule.projectId ? 'Project' : 'Organization'}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Select
-                      type="single"
-                      disabled={!canEdit}
-                      value={rule.action}
-                      onValueChange={(v) => { if (v) handleActionChange(rule, v as PiiAction); }}
-                    >
-                      <SelectTrigger class="w-[100px] h-8">
-                        <SelectValue>{actionLabels[rule.action]}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="mask">Mask</SelectItem>
-                        <SelectItem value="redact">Redact</SelectItem>
-                        <SelectItem value="hash">Hash</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={rule.enabled}
-                      disabled={!canEdit}
-                      aria-label={`Enable ${rule.displayName}`}
-                      onCheckedChange={() => handleToggleEnabled(rule)}
-                    />
-                  </TableCell>
-                  {#if canEdit}
-                    <TableCell>
-                      <div class="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="h-8 w-8"
-                          onclick={() => openEditDialog(rule)}
-                          title="Edit rule"
-                          aria-label={`Edit ${rule.displayName}`}
-                        >
-                          <Pencil class="w-4 h-4" />
-                        </Button>
-                        {#if !rule.id.startsWith('builtin:') && !isInherited(rule)}
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            class="h-8 w-8 text-destructive hover:text-destructive"
-                            onclick={() => openDeleteDialog(rule)}
-                            title="Delete rule"
-                            aria-label={`Delete ${rule.displayName}`}
-                          >
-                            <Trash2 class="w-4 h-4" />
-                          </Button>
-                        {/if}
-                      </div>
-                    </TableCell>
-                  {/if}
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
+        <div class="space-y-3">
+          {#each contentRules as rule}
+            {@render ruleRow(rule)}
+          {/each}
         </div>
       {/if}
     </CardContent>
@@ -776,90 +766,11 @@
       {:else if fieldRules.length === 0}
         <p class="text-sm text-muted-foreground py-4">No field name rules configured.</p>
       {:else}
-        {#each fieldRules as rule}
-          <div class="flex items-center justify-between p-4 rounded-lg border">
-            <div class="flex-1">
-              <div class="font-medium flex items-center gap-2">
-                {rule.displayName}
-                {#if rule.id.startsWith('builtin:')}
-                  <Lock class="w-3 h-3 text-muted-foreground" />
-                {/if}
-              </div>
-              {#if rule.description}
-                <p class="text-xs text-muted-foreground mt-1">{rule.description}</p>
-              {/if}
-              {#if stillMaskedByOrganization(rule)}
-                <p class="text-xs text-warning-text mt-1">Off here, but still masked by the organization rule.</p>
-              {/if}
-              <div class="flex flex-wrap gap-1 mt-2">
-                {#each expandedFieldRules.has(rule.id) ? rule.fieldNames : rule.fieldNames.slice(0, 10) as field}
-                  <Badge variant="outline" class="text-xs font-mono">{field}</Badge>
-                {/each}
-                {#if rule.fieldNames.length > 10}
-                  <button
-                    type="button"
-                    class="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-                    onclick={() => toggleFieldNames(rule.id)}
-                  >
-                    {expandedFieldRules.has(rule.id) ? 'show less' : `+${rule.fieldNames.length - 10} more`}
-                  </button>
-                {/if}
-              </div>
-            </div>
-            <div class="flex items-center gap-4 ml-4">
-              <Badge variant="outline" class="text-xs" data-testid="rule-scope">
-                {rule.projectId ? 'Project' : 'Organization'}
-              </Badge>
-              <Select
-                type="single"
-                disabled={!canEdit}
-                value={rule.action}
-                onValueChange={(v) => { if (v) handleActionChange(rule, v as PiiAction); }}
-              >
-                <SelectTrigger class="w-[100px] h-8">
-                  <SelectValue>{actionLabels[rule.action]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="mask">Mask</SelectItem>
-                  <SelectItem value="redact">Redact</SelectItem>
-                  <SelectItem value="hash">Hash</SelectItem>
-                </SelectContent>
-              </Select>
-              <Switch
-                checked={rule.enabled}
-                disabled={!canEdit}
-                aria-label={`Enable ${rule.displayName}`}
-                onCheckedChange={() => handleToggleEnabled(rule)}
-              />
-              {#if canEdit}
-                <div class="flex items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-8 w-8"
-                    onclick={() => openEditDialog(rule)}
-                    title="Edit rule"
-                    aria-label={`Edit ${rule.displayName}`}
-                  >
-                    <Pencil class="w-4 h-4" />
-                  </Button>
-                  {#if !rule.id.startsWith('builtin:') && !isInherited(rule)}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-8 w-8 text-destructive hover:text-destructive"
-                      onclick={() => openDeleteDialog(rule)}
-                      title="Delete rule"
-                      aria-label={`Delete ${rule.displayName}`}
-                    >
-                      <Trash2 class="w-4 h-4" />
-                    </Button>
-                  {/if}
-                </div>
-              {/if}
-            </div>
-          </div>
-        {/each}
+        <div class="space-y-3">
+          {#each fieldRules as rule}
+            {@render ruleRow(rule)}
+          {/each}
+        </div>
       {/if}
     </CardContent>
   </Card>

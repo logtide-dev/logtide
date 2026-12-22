@@ -416,7 +416,7 @@
       <CardFooter class="flex flex-col gap-4">
         <p class="text-sm text-muted-foreground text-center">
           Don't have an account?
-          <a href="/register{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary hover:underline">Sign up</a>
+          <a href="/register{redirectUrl ? `?redirect=${encodeURIComponent(redirectUrl)}` : ''}" class="text-primary-text hover:underline">Sign up</a>
         </p>
       </CardFooter>
     </Card>

@@ -355,7 +355,7 @@
 						aria-label="Selected log"
 					>
 						<div class="mb-2 flex items-center justify-between gap-2">
-							<h3 class="text-xs font-semibold text-primary">Selected log</h3>
+							<h3 class="text-xs font-semibold text-primary-text">Selected log</h3>
 							<CopyButton value={prettyJson(selectedLog)} ariaLabel="Copy log as JSON" class="size-7" />
 						</div>
 						<div class="mb-2 flex flex-wrap items-center gap-3">

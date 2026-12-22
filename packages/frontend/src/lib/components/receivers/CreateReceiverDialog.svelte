@@ -191,7 +191,7 @@
 
         <div class="space-y-2">
           <Label>Source type</Label>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {#each ADAPTER_OPTIONS as option (option.value)}
               <button
                 type="button"
@@ -216,7 +216,7 @@
               Field mapping
               <span class="text-muted-foreground font-normal">(optional, dot paths into the payload)</span>
             </Label>
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div class="space-y-1">
                 <Label for="map-message" class="text-xs font-normal text-muted-foreground">Message path</Label>
                 <Input id="map-message" type="text" placeholder="error.message" bind:value={mapMessage} disabled={submitting} />

@@ -1,0 +1,42 @@
+import { describe, it, expect } from 'vitest';
+import { fitColumns } from './log-columns-fit';
+import { BUILTIN_COLUMNS, type BuiltinColumn } from './builtin-columns';
+
+const all = [...BUILTIN_COLUMNS] as BuiltinColumn[];
+/** Widths of the results box in rem, as measured beside the sidebar. */
+const AT = { wide: 67, noFacets1280: 57, facets1440: 50, facets1280: 40 };
+
+/** What is left for the message. */
+function message(visible: BuiltinColumn[], available: number): number {
+  const fit = fitColumns(visible, 0, available);
+  return available - fit.columns.reduce((sum, c) => sum + (c === 'message' ? 0 : fit.widths[c]), 0);
+}
+
+describe('fitColumns', () => {
+  it('keeps every column as it was when there is room, or before measuring', () => {
+    expect(fitColumns(all, 0, AT.wide).columns).toEqual(all);
+    expect(fitColumns(all, 0, 0).widths.time).toBe(13.5);
+  });
+
+  it('narrows first, then merges project, service and host', () => {
+    expect(fitColumns(all, 0, AT.noFacets1280).columns).toEqual(all);
+    const tight = fitColumns(all, 0, AT.facets1440);
+    expect(tight.columns).toEqual(['time', 'source', 'level', 'message']);
+    expect(tight.merged).toEqual(['project', 'service', 'host']);
+  });
+
+  it('always leaves the message about 40 characters at 1280 and 1440', () => {
+    for (const available of Object.values(AT)) {
+      expect(message(all, available)).toBeGreaterThanOrEqual(18);
+      expect(fitColumns(all, 0, available).minRem).toBeLessThanOrEqual(available);
+    }
+  });
+
+  it('does not merge a single column', () => {
+    expect(fitColumns(['time', 'service', 'message'], 0, 20).columns).toEqual(['time', 'service', 'message']);
+  });
+
+  it('scrolls rather than squeeze the message when custom columns do not fit', () => {
+    expect(fitColumns(all, 4, AT.facets1280).minRem).toBeGreaterThan(AT.facets1280);
+  });
+});

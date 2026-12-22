@@ -301,4 +301,11 @@ describe('history of analyst actions', () => {
     expect(entry('merged_into', { title: 'Scan' })).toBe('Merged into "Scan"');
     expect(entry('title_change', null)).toBe('Title changed');
   });
+
+  it('says what the risk score added, or that its threshold was reached', () => {
+    const scored = (count: number, extra = {}) => entry('detections_added', { reason: 'risk_score', count, ...extra });
+    expect(scored(3)).toBe('3 detections added by the risk score');
+    expect(scored(0, { riskCrossed: 'x' })).toBe('The risk score reached its threshold');
+    expect(scored(2, { riskCrossed: 'x' })).toBe('2 detections added by the risk score');
+  });
 });

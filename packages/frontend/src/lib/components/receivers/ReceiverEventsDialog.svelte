@@ -2,7 +2,7 @@
   import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import Spinner from '$lib/components/Spinner.svelte';
   import { receiversAPI, type Receiver, type ReceiverEvent, type ReceiverEventStatus } from '$lib/api/receivers';
-  import { toastStore } from '$lib/stores/toast';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import Timestamp from '$lib/components/app/Timestamp.svelte';
   import { stateTone } from '$lib/utils/severity';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -18,6 +18,7 @@
 
   let events = $state<ReceiverEvent[]>([]);
   let loading = $state(false);
+  let loadError = $state(false);
   let expandedId = $state<string | null>(null);
 
   const STATUS_TONES: Record<ReceiverEventStatus, string> = {
@@ -30,11 +31,14 @@
   async function loadEvents() {
     if (!receiver) return;
     loading = true;
+    loadError = false;
     try {
       const response = await receiversAPI.listEvents(projectId, receiver.id);
       events = response.events;
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Could not load receiver events');
+      console.error('Could not load receiver events', e);
+      events = [];
+      loadError = true;
     } finally {
       loading = false;
     }
@@ -69,6 +73,8 @@
         <Spinner />
         <span class="ml-3 text-muted-foreground">Loading events...</span>
       </div>
+    {:else if loadError}
+      <LoadError message="Could not load receiver events" onRetry={loadEvents} />
     {:else if events.length === 0}
       <div class="text-center py-8 text-muted-foreground">
         <p>No events received yet</p>

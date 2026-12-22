@@ -1,4 +1,5 @@
 import type { Selectable, Transaction } from 'kysely';
+import { QueryTimeoutError } from '@logtide/reservoir';
 import {
   METRIC_ALERT_MAX_GROUPS,
   METRIC_ALERT_WINDOW_MINUTES,
@@ -18,7 +19,8 @@ import { isPartialResultWarning, MAX_INTERNAL_RAW_SERIES, metricQueryService } f
 import { hooks } from '../../hooks/index.js';
 import { decideThreshold, type LifecycleDecision, type LifecycleSnapshot } from './lifecycle.js';
 import { evaluationQuery } from './metric-config.js';
-import { withinReadLimit } from './query-limit.js';
+import { dueWindows } from './minute-windows.js';
+import { RULE_CONNECTIONS, withinReadLimit } from './query-limit.js';
 import { openMetricAlertIncident, resolveAlertIncident, retitleMetricAlertIncident } from './incident-sync.js';
 import type { AlertEvaluationResult, AlertNotificationKind } from './types.js';
 
@@ -203,6 +205,9 @@ export function groupsFromResponse(
   const info = response.queries.find((q) => q.id === target.id);
   // A metric that does not exist (yet) is no data, not a broken rule.
   if (info?.error && !info.error.startsWith('Unknown metric')) {
+    // The query service keeps the text of an engine error only.
+    const limit = /exceeded the (\d+) ms time limit/.exec(info.error);
+    if (limit) throw new QueryTimeoutError(Number(limit[1]));
     throw new Error(`Metric alert query ${target.id} failed: ${info.error}`);
   }
 
@@ -234,7 +239,8 @@ export async function computeMetricWindow(
   config: MetricAlertConfig,
   organizationId: string,
   projectIds: string[],
-  now: Date
+  now: Date,
+  signal?: AbortSignal
 ): Promise<MetricWindowResult> {
   const window = metricAlertWindowRange(config.window, now);
   const { from, to } = metricAlertQueryRange(config.window, now);
@@ -252,6 +258,8 @@ export async function computeMetricWindow(
       unfoldedGroups: true,
       maxRawSeries: MAX_INTERNAL_RAW_SERIES,
       rank: { direction: config.condition === 'below' ? 'lowest' : 'highest', from: window.from.toISOString() },
+      engineReads: RULE_CONNECTIONS,
+      ...(signal ? { signal } : {}),
     },
   });
   return groupsFromResponse(config, response, window.from);
@@ -611,10 +619,11 @@ async function activeIncidentId(rule: { id: string; organization_id: string }): 
   return row?.id ?? null;
 }
 
-/** Evaluate one metric rule at `now`. Returns the notifications to enqueue. */
+/** Evaluate one metric rule at `now`; `worked` is called when the storage answered. Returns the notifications to enqueue. */
 export async function evaluateMetricRule(
   rule: Selectable<AlertRulesTable>,
-  now: Date
+  now: Date,
+  worked: () => void = () => {}
 ): Promise<AlertEvaluationResult[]> {
   const config = rule.metric_config as MetricAlertConfig | null;
   if (!config) throw new Error('Metric rule without metric_config');
@@ -622,8 +631,9 @@ export async function evaluateMetricRule(
   const projectIds = await metricRuleProjects(rule.organization_id, config.query.projectIds);
   const window: MetricWindowResult =
     projectIds.length > 0
-      ? await withinReadLimit(() => computeMetricWindow(config, rule.organization_id, projectIds, now))
+      ? await withinReadLimit((signal) => computeMetricWindow(config, rule.organization_id, projectIds, now, signal))
       : { ...metricWindowFromConfig(config), groups: [] };
+  if (projectIds.length > 0) worked();
 
   return evaluateInstances(rule, config, window, now, (instance, reason) =>
     metricInstancePayload(config, window, instance, reason)
@@ -671,6 +681,8 @@ export async function evaluateInstances(
       .forUpdate()
       .executeTakeFirst();
     if (!locked || !sameTime(toDate(locked.last_evaluated_at), readEvaluatedAt)) return null;
+    // One window a minute: this one was applied already.
+    if (dueWindows({ last_evaluated_at: locked.last_evaluated_at }, now).length === 0) return null;
     // Edited or snoozed while the query ran: these values answer the old rule.
     if (!sameTime(toDate(locked.updated_at), toDate(rule.updated_at))) return null;
     if (!(await stillApplies(trx))) return null;

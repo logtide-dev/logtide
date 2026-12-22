@@ -34,6 +34,8 @@
   } from '$lib/components/ui/dialog';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
+  import LoadError from '$lib/components/pipelines/LoadError.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
   import Fingerprint from '@lucide/svelte/icons/fingerprint';
@@ -50,6 +52,7 @@
   let canEdit = $derived(currentOrg?.role === 'owner' || currentOrg?.role === 'admin');
 
   let loading = $state(true);
+  let loadError = $state<string | null>(null);
   let customPatterns = $state<IdentifierPattern[]>([]);
   let defaultPatterns = $state<DefaultPattern[]>([]);
 
@@ -116,6 +119,9 @@
     const orgId = currentOrg?.id ?? null;
     if (!mounted || !orgId || orgId === loadedOrgId) return;
     loadedOrgId = orgId;
+    customPatterns = [];
+    defaultPatterns = [];
+    loadError = null;
     void loadPatterns();
   });
 
@@ -128,10 +134,11 @@
       if (currentOrg?.id === orgId) {
         customPatterns = data.custom;
         defaultPatterns = data.defaults;
+        loadError = null;
       }
     } catch (e) {
       console.error('Failed to load patterns:', e);
-      toastStore.error('Could not load identifier patterns');
+      if (currentOrg?.id === orgId) loadError = e instanceof Error ? e.message : 'Could not load identifier patterns';
     } finally {
       if (currentOrg?.id === orgId) loading = false;
     }
@@ -300,201 +307,215 @@
     <ReadOnlyNotice what="identifier extraction patterns" />
   {/if}
 
-  <!-- Custom Patterns -->
-  <Card>
-    <CardHeader>
-      <div class="flex items-center justify-between">
-        <div>
-          <CardTitle>Custom patterns</CardTitle>
-          <CardDescription>
-            Organization-specific patterns for your unique identifier formats
-          </CardDescription>
-        </div>
-        <div class="flex gap-2">
-          <Button variant="outline" onclick={() => openTestDialog()} class="gap-2">
-            <FlaskConical class="w-4 h-4" />
-            Test pattern
-          </Button>
-          {#if canEdit}
-            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} class="gap-2">
-              <Plus class="w-4 h-4" />
-              Add pattern
+  {#if loadError && !loading}
+    {#if customPatterns.length === 0 && defaultPatterns.length === 0}
+      <EmptyState variant="error" title="Could not load identifier patterns" description={loadError}>
+        {#snippet actions()}
+          <Button variant="outline" size="sm" onclick={loadPatterns}>Retry</Button>
+        {/snippet}
+      </EmptyState>
+    {:else}
+      <LoadError message="Could not load identifier patterns" onRetry={loadPatterns} />
+    {/if}
+  {/if}
+
+  {#if !loadError || loading || customPatterns.length > 0 || defaultPatterns.length > 0}
+    <!-- Custom Patterns -->
+    <Card>
+      <CardHeader>
+        <div class="flex items-center justify-between">
+          <div>
+            <CardTitle>Custom patterns</CardTitle>
+            <CardDescription>
+              Organization-specific patterns for your unique identifier formats
+            </CardDescription>
+          </div>
+          <div class="flex gap-2">
+            <Button variant="outline" onclick={() => openTestDialog()} class="gap-2">
+              <FlaskConical class="w-4 h-4" />
+              Test pattern
             </Button>
-          {/if}
+            {#if canEdit}
+              <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} class="gap-2">
+                <Plus class="w-4 h-4" />
+                Add pattern
+              </Button>
+            {/if}
+          </div>
         </div>
-      </div>
-    </CardHeader>
-    <CardContent>
-      {#if loading}
-        <div class="flex items-center justify-center py-8">
-          <Spinner size="md" />
-          <span class="ml-2 text-sm text-muted-foreground">Loading patterns...</span>
-        </div>
-      {:else if customPatterns.length === 0}
-        <div class="text-center py-8 border-2 border-dashed rounded-lg">
-          <Fingerprint class="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
-          <p class="text-sm text-muted-foreground mb-4">
-            No custom patterns yet.{canEdit ? ' Create one to extract your application-specific identifiers.' : ''}
-          </p>
-          {#if canEdit}
-            <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} variant="outline" class="gap-2">
-              <Plus class="w-4 h-4" />
-              Create your first pattern
-            </Button>
-          {/if}
-        </div>
-      {:else}
-        <div class="rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Pattern</TableHead>
-                <TableHead>Field names</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>Enabled</TableHead>
-                <TableHead class="w-[100px]">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each customPatterns as pattern}
+      </CardHeader>
+      <CardContent>
+        {#if loading}
+          <div class="flex items-center justify-center py-8">
+            <Spinner size="md" />
+            <span class="ml-2 text-sm text-muted-foreground">Loading patterns...</span>
+          </div>
+        {:else if customPatterns.length === 0}
+          <div class="text-center py-8 border-2 border-dashed rounded-lg">
+            <Fingerprint class="w-12 h-12 mx-auto mb-4 text-muted-foreground" />
+            <p class="text-sm text-muted-foreground mb-4">
+              No custom patterns yet.{canEdit ? ' Create one to extract your application-specific identifiers.' : ''}
+            </p>
+            {#if canEdit}
+              <Button {@attach shortcutKey(PAGE_KEYS.create, 'New pattern')} onclick={openCreateDialog} variant="outline" class="gap-2">
+                <Plus class="w-4 h-4" />
+                Create your first pattern
+              </Button>
+            {/if}
+          </div>
+        {:else}
+          <div class="rounded-md border">
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell>
-                    <div>
-                      <div class="font-medium">{pattern.displayName}</div>
-                      <div class="text-xs text-muted-foreground font-mono">{pattern.name}</div>
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
-                      {pattern.pattern}
-                    </code>
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex flex-wrap gap-1">
-                      {#each pattern.fieldNames.slice(0, 3) as field}
-                        <Badge variant="outline" class="text-xs">{field}</Badge>
-                      {/each}
-                      {#if pattern.fieldNames.length > 3}
-                        <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
-                      {/if}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary">{pattern.priority}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={pattern.enabled}
-                      disabled={!canEdit}
-                      aria-label={`Enable ${pattern.displayName}`}
-                      onCheckedChange={() => handleToggleEnabled(pattern)}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="h-8 w-8"
-                        onclick={() => openTestDialog(pattern.pattern)}
-                        title="Test pattern"
-                        aria-label={`Test ${pattern.displayName}`}
-                      >
-                        <FlaskConical class="w-4 h-4" />
-                      </Button>
-                      {#if canEdit}
+                  <TableHead>Name</TableHead>
+                  <TableHead>Pattern</TableHead>
+                  <TableHead>Field names</TableHead>
+                  <TableHead>Priority</TableHead>
+                  <TableHead>Enabled</TableHead>
+                  <TableHead class="w-[100px]">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {#each customPatterns as pattern}
+                  <TableRow>
+                    <TableCell>
+                      <div>
+                        <div class="font-medium">{pattern.displayName}</div>
+                        <div class="text-xs text-muted-foreground font-mono">{pattern.name}</div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
+                        {pattern.pattern}
+                      </code>
+                    </TableCell>
+                    <TableCell>
+                      <div class="flex flex-wrap gap-1">
+                        {#each pattern.fieldNames.slice(0, 3) as field}
+                          <Badge variant="outline" class="text-xs">{field}</Badge>
+                        {/each}
+                        {#if pattern.fieldNames.length > 3}
+                          <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
+                        {/if}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{pattern.priority}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Switch
+                        checked={pattern.enabled}
+                        disabled={!canEdit}
+                        aria-label={`Enable ${pattern.displayName}`}
+                        onCheckedChange={() => handleToggleEnabled(pattern)}
+                      />
+                    </TableCell>
+                    <TableCell>
+                      <div class="flex items-center gap-1">
                         <Button
                           variant="ghost"
                           size="icon"
                           class="h-8 w-8"
-                          onclick={() => openEditDialog(pattern)}
-                          title="Edit pattern"
-                          aria-label={`Edit ${pattern.displayName}`}
+                          onclick={() => openTestDialog(pattern.pattern)}
+                          title="Test pattern"
+                          aria-label={`Test ${pattern.displayName}`}
                         >
-                          <Pencil class="w-4 h-4" />
+                          <FlaskConical class="w-4 h-4" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="h-8 w-8 text-destructive hover:text-destructive"
-                          onclick={() => openDeleteDialog(pattern)}
-                          title="Delete pattern"
-                          aria-label={`Delete ${pattern.displayName}`}
-                        >
-                          <Trash2 class="w-4 h-4" />
-                        </Button>
-                      {/if}
-                    </div>
-                  </TableCell>
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
-      {/if}
-    </CardContent>
-  </Card>
+                        {#if canEdit}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            class="h-8 w-8"
+                            onclick={() => openEditDialog(pattern)}
+                            title="Edit pattern"
+                            aria-label={`Edit ${pattern.displayName}`}
+                          >
+                            <Pencil class="w-4 h-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            class="h-8 w-8 text-destructive hover:text-destructive"
+                            onclick={() => openDeleteDialog(pattern)}
+                            title="Delete pattern"
+                            aria-label={`Delete ${pattern.displayName}`}
+                          >
+                            <Trash2 class="w-4 h-4" />
+                          </Button>
+                        {/if}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                {/each}
+              </TableBody>
+            </Table>
+          </div>
+        {/if}
+      </CardContent>
+    </Card>
 
-  <!-- Default Patterns -->
-  <Card>
-    <CardHeader>
-      <CardTitle class="flex items-center gap-2">
-        <Lock class="w-4 h-4" />
-        Built-in patterns
-      </CardTitle>
-      <CardDescription>
-        These patterns are always active and cannot be modified. They cover common identifier formats.
-      </CardDescription>
-    </CardHeader>
-    <CardContent>
-      {#if loading}
-        <div class="flex items-center justify-center py-8">
-          <Spinner size="md" />
-        </div>
-      {:else}
-        <div class="rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Pattern</TableHead>
-                <TableHead>Field names</TableHead>
-                <TableHead>Priority</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each defaultPatterns as pattern}
-                <TableRow class="bg-muted/30">
-                  <TableCell>
-                    <div class="font-medium">{pattern.displayName}</div>
-                  </TableCell>
-                  <TableCell>
-                    <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
-                      {pattern.pattern}
-                    </code>
-                  </TableCell>
-                  <TableCell>
-                    <div class="flex flex-wrap gap-1">
-                      {#each pattern.fieldNames.slice(0, 3) as field}
-                        <Badge variant="outline" class="text-xs">{field}</Badge>
-                      {/each}
-                      {#if pattern.fieldNames.length > 3}
-                        <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
-                      {/if}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="secondary">{pattern.priority}</Badge>
-                  </TableCell>
+    <!-- Default Patterns -->
+    <Card>
+      <CardHeader>
+        <CardTitle class="flex items-center gap-2">
+          <Lock class="w-4 h-4" />
+          Built-in patterns
+        </CardTitle>
+        <CardDescription>
+          These patterns are always active and cannot be modified. They cover common identifier formats.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {#if loading}
+          <div class="flex items-center justify-center py-8">
+            <Spinner size="md" />
+          </div>
+        {:else}
+          <div class="rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Pattern</TableHead>
+                  <TableHead>Field names</TableHead>
+                  <TableHead>Priority</TableHead>
                 </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
-      {/if}
-    </CardContent>
-  </Card>
+              </TableHeader>
+              <TableBody>
+                {#each defaultPatterns as pattern}
+                  <TableRow class="bg-muted/30">
+                    <TableCell>
+                      <div class="font-medium">{pattern.displayName}</div>
+                    </TableCell>
+                    <TableCell>
+                      <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
+                        {pattern.pattern}
+                      </code>
+                    </TableCell>
+                    <TableCell>
+                      <div class="flex flex-wrap gap-1">
+                        {#each pattern.fieldNames.slice(0, 3) as field}
+                          <Badge variant="outline" class="text-xs">{field}</Badge>
+                        {/each}
+                        {#if pattern.fieldNames.length > 3}
+                          <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
+                        {/if}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="secondary">{pattern.priority}</Badge>
+                    </TableCell>
+                  </TableRow>
+                {/each}
+              </TableBody>
+            </Table>
+          </div>
+        {/if}
+      </CardContent>
+    </Card>
+  {/if}
 </div>
 
 <!-- Create/Edit Pattern Dialog -->

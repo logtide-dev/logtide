@@ -74,6 +74,7 @@
   let importDialogOpen = $state(false);
   let importYaml = $state('');
   let importing = $state(false);
+  let importError = $state<string | null>(null);
 
   authStore.subscribe((s) => {
     token = s.token;
@@ -142,6 +143,7 @@
   async function handleImport() {
     if (!pageOrgId || !importYaml.trim()) return;
     importing = true;
+    importError = null;
     try {
       await logPipelineAPI.importYaml(pageOrgId, projectId, importYaml);
       toastStore.success('Pipeline imported');
@@ -149,7 +151,8 @@
       leaving = true;
       goto('/dashboard/settings/pipelines');
     } catch (e) {
-      toastStore.error(describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not import pipeline'));
+      // In the dialog, beside the text to correct.
+      importError = describeApiError(e, viewerCanManageOrg(), instanceUpgradeEnabled(), 'Could not import pipeline');
     } finally {
       importing = false;
     }
@@ -180,7 +183,10 @@
         <ArrowLeft class="w-4 h-4" />
       </Button>
       {#if canEdit}
-        <Button variant="outline" class="gap-2" onclick={() => (importDialogOpen = true)}>
+        <Button variant="outline" class="gap-2" onclick={() => {
+          importError = null;
+          importDialogOpen = true;
+        }}>
           <Upload class="w-4 h-4" />
           Import pipeline from YAML
         </Button>
@@ -318,6 +324,9 @@
         class="font-mono text-sm"
         disabled={importing}
       />
+      {#if importError}
+        <p class="text-sm text-destructive-text" role="alert">{importError}</p>
+      {/if}
     </div>
     <DialogFooter>
       <Button

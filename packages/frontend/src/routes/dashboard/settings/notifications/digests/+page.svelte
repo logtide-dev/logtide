@@ -25,6 +25,7 @@
   } from '$lib/components/ui/select';
   import { Separator } from '$lib/components/ui/separator';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import {
     canManageMembers,
@@ -39,10 +40,11 @@
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Plus from '@lucide/svelte/icons/plus';
   import { viewerTimeZone } from '$lib/utils/day-buckets';
-  import { timeZoneOptions } from '$lib/utils/time-zones';
+  import TimeZoneSelect from '$lib/components/app/TimeZoneSelect.svelte';
 
   let currentOrg = $state<OrganizationWithRole | null>(null);
   let loading = $state(true);
+  let loadError = $state<string | null>(null);
   let saving = $state(false);
   let addingRecipient = $state(false);
 
@@ -56,7 +58,6 @@
   let deliveryDayOfWeek = $state(1);
   // A new digest starts in its creator's zone; a stored one keeps its own.
   let timeZone = $state(viewerTimeZone());
-  let zoneOptions = $derived(timeZoneOptions(timeZone));
   let newRecipientEmail = $state('');
   // Always a complete record: the API returns the merged sections, and before
   // the first load (or after a failed one) the shared defaults stand in.
@@ -170,6 +171,7 @@
   async function loadSettings() {
     if (!currentOrg) return;
     loading = true;
+    loadError = null;
     try {
       const data = await digestsAPI.getConfig(currentOrg.id);
       config = data.config;
@@ -183,7 +185,8 @@
       timeZone = config?.time_zone ?? viewerTimeZone();
       sections = mergeDigestSections(config?.sections);
     } catch (e) {
-      toastStore.error(e instanceof Error ? e.message : 'Failed to load digest settings');
+      // No form on a failed load: saving its defaults would overwrite the real digest.
+      loadError = e instanceof Error ? e.message : 'Could not load digest settings';
     } finally {
       loading = false;
     }
@@ -265,6 +268,12 @@
 
   {#if loading}
     <p class="text-sm text-muted-foreground">Loading digest settings...</p>
+  {:else if loadError}
+    <EmptyState variant="error" title="Could not load digest settings" description={loadError}>
+      {#snippet actions()}
+        <Button variant="outline" size="sm" onclick={loadSettings}>Retry</Button>
+      {/snippet}
+    </EmptyState>
   {:else}
     <!-- Schedule and Sections are one form: a single Save settings button at
          the end of the Sections card commits both. -->
@@ -336,21 +345,12 @@
 
               <div class="space-y-2">
                 <Label>Time zone</Label>
-                <Select
-                  type="single"
+                <TimeZoneSelect
+                  aria-label="Digest time zone"
                   value={timeZone}
-                  onValueChange={(v) => v && (timeZone = v)}
+                  onValueChange={(v) => (timeZone = v)}
                   disabled={!canManage || saving}
-                >
-                  <SelectTrigger aria-label="Digest time zone">
-                    <SelectValue>{timeZone}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {#each zoneOptions as zone (zone)}
-                      <SelectItem value={zone}>{zone}</SelectItem>
-                    {/each}
-                  </SelectContent>
-                </Select>
+                />
               </div>
 
               {#if frequency === 'weekly'}

@@ -31,7 +31,10 @@ vi.mock('$lib/components/app/ScopeBar.svelte', async () => ({
 }));
 vi.mock('$lib/stores/organization', async () => {
   const { writable } = await import('svelte/store');
-  return { currentOrganization: writable({ id: 'org1', name: 'Org' }) };
+  return {
+    currentOrganization: writable({ id: 'org1', name: 'Org' }),
+    organizationStore: writable({ currentOrganization: { id: 'org1', name: 'Org' } }),
+  };
 });
 
 import { page } from '$app/state';
@@ -68,5 +71,38 @@ describe('error detail page', () => {
     render(DetailPage);
     await waitFor(() => expect(h.getErrorGroupById).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId('refresh-interval')).toHaveTextContent('10s');
+  });
+});
+
+describe('error detail page when a section cannot be loaded', () => {
+  it('shows the errors instead of no trend, no logs or a zero count', async () => {
+    h.getErrorGroupById.mockResolvedValue({
+      id: 'g1',
+      organizationId: 'org1',
+      projectId: null,
+      fingerprint: 'f',
+      exceptionType: 'TypeError',
+      exceptionMessage: 'boom',
+      language: 'nodejs',
+      occurrenceCount: 3,
+      firstSeen: new Date(),
+      lastSeen: new Date(),
+      status: 'open',
+      resolvedAt: null,
+      resolvedBy: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    h.getErrorGroupEvents.mockRejectedValue(new Error('down'));
+    h.getErrorGroupLogs.mockRejectedValue(new Error('down'));
+    h.getErrorGroupTrends.mockRejectedValue(new Error('down'));
+    render(DetailPage);
+    expect(await screen.findByText('Could not load the trend')).toBeInTheDocument();
+    expect(await screen.findByText('Could not load the latest event')).toBeInTheDocument();
+    expect(screen.queryByText('No trend data available')).toBeNull();
+    expect(screen.queryByRole('tab', { name: /\(0\)/ })).toBeNull();
+    await fireEvent.click(screen.getByRole('tab', { name: 'Associated logs' }));
+    expect(await screen.findByText('Could not load the associated logs')).toBeInTheDocument();
+    expect(screen.queryByText('No associated logs found')).toBeNull();
   });
 });

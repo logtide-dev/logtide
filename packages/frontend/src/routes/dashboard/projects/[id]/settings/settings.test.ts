@@ -406,3 +406,18 @@ describe('editing keys and receivers', () => {
     expect(m.listKeys).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('project settings when a list cannot be loaded', () => {
+  it('shows an error with a retry instead of "no keys" or "no receivers"', async () => {
+    m.listKeys.mockRejectedValue(new Error('Internal Server Error'));
+    m.listReceivers.mockRejectedValue(new Error('Internal Server Error'));
+    render(SettingsPage);
+    expect(await screen.findByText('Could not load API keys')).toBeInTheDocument();
+    expect(await screen.findByText('Could not load receivers')).toBeInTheDocument();
+    expect(screen.queryByText('No API keys yet')).toBeNull();
+    expect(screen.queryByText('No receivers yet')).toBeNull();
+    m.listKeys.mockResolvedValue({ apiKeys: keys });
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Try again' })[0]);
+    expect(await screen.findByText('Server key')).toBeInTheDocument();
+  });
+});

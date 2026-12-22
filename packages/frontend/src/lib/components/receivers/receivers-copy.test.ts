@@ -5,6 +5,7 @@ vi.mock('$lib/api/receivers', () => ({
 	receiversAPI: { listEvents: vi.fn().mockResolvedValue({ events: [] }) },
 }));
 
+import { receiversAPI } from '$lib/api/receivers';
 import CreateReceiverDialog from './CreateReceiverDialog.svelte';
 import ReceiverEventsDialog from './ReceiverEventsDialog.svelte';
 
@@ -33,5 +34,19 @@ describe('receiver copy', () => {
 		expect(await screen.findByText(/^Receiver events/)).toBeInTheDocument();
 		expect(screen.queryByText(/inbound webhook/i)).toBeNull();
 		expect(document.body.textContent).not.toMatch(dashPattern);
+	});
+});
+
+describe('receiver events when they cannot be loaded', () => {
+	it('shows the error, not "no events"', async () => {
+		vi.mocked(receiversAPI.listEvents).mockRejectedValueOnce(new Error('Internal Server Error'));
+		render(ReceiverEventsDialog, {
+			projectId: 'p1',
+			receiver: { id: 'r1', name: 'GitHub deploys' } as never,
+			open: true,
+		});
+		expect(await screen.findByText('Could not load receiver events')).toBeInTheDocument();
+		expect(screen.queryByText('No events received yet')).toBeNull();
+		expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
 	});
 });

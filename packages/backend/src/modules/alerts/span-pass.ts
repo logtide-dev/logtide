@@ -6,8 +6,10 @@ import { db, pool } from '../../database/connection.js';
 import type { AlertRulesTable } from '../../database/types.js';
 import { hookAllowsEvaluation } from './evaluation-hook.js';
 import { whileRuleEnabled } from './metric-evaluator.js';
+import { dueWindows } from './minute-windows.js';
+import { takeLock } from './process-lock.js';
+import { evaluationsStopped, StoppedError, untilHandedOver } from './query-limit.js';
 import {
-  claimChecksMessages,
   hasFailure,
   hasOpenChecks,
   lastAttempt,
@@ -15,9 +17,10 @@ import {
   pauseIsOver,
   recordRuleFailure,
   recordRuleSuccess,
+  tellAboutChecks,
 } from './rule-health.js';
 import { evaluateSpanRule, isTrafficMeasure, lockLiveProject } from './span-evaluator.js';
-import type { AlertEvaluationResult } from './types.js';
+import type { AlertChecksNotificationData, AlertEvaluationResult } from './types.js';
 
 export { timeoutPauseMinutes } from './rule-health.js';
 
@@ -25,8 +28,8 @@ export { timeoutPauseMinutes } from './rule-health.js';
  * The evaluation pass of span alert rules. Apart from the log and metric pass,
  * because one span query can take up to its time limit (30 s by default):
  *
- * - one pass at a time over all workers (advisory lock), and one evaluation per
- *   rule and minute, so several workers never count a breach twice;
+ * - one pass at a time over all workers (advisory lock), and every window of a rule
+ *   once (minute-windows.ts), so no breach is counted twice or skipped;
  * - a few rules at a time, bounded by the size of the database pool, shared
  *   fairly between the organizations, the longest since the last attempt first;
  * - a rule that keeps timing out is tried less often, and paused organizations
@@ -137,14 +140,9 @@ export function mayStartInPass(rule: Pick<SpanRule, 'consecutive_timeouts'>, ela
   return elapsedMs < (rule.consecutive_timeouts > 0 ? SLOW_RULE_START_LIMIT_MS : PASS_START_LIMIT_MS);
 }
 
-/**
- * Not yet tried in this minute (by another worker or an earlier pass) and not
- * in the pause after a timeout. Whole minutes, so timer jitter skips no run.
- */
+/** Has windows left to evaluate (minute-windows.ts) and is not in the pause after a timeout. */
 function isDue(rule: SpanRule, now: Date): boolean {
-  const minute = minuteOf(now.getTime());
-  if (rule.last_evaluated_at && minuteOf(new Date(rule.last_evaluated_at).getTime()) >= minute) return false;
-  return pauseIsOver(rule, now);
+  return pauseIsOver(rule, now) && dueWindows(rule, now).length > 0;
 }
 
 /**
@@ -177,41 +175,29 @@ export function spanAlertConcurrency(setting: number, poolSize: number): number 
 
 /**
  * Runs `fn` while holding the pass lock, or returns null when another worker
- * holds it. The lock belongs to a transaction on a connection of its own: it
- * goes away with the process or the connection.
+ * holds it.
  */
 async function withPassLock<T>(fn: () => Promise<T>): Promise<T | null> {
-  const client = await pool.connect();
-  let broken: Error | undefined;
-  // A checked out client reports a lost connection here; without a listener it would end the process.
-  const onError = (err: Error) => {
-    broken = err;
-  };
-  client.on('error', onError);
+  const lock = await takeLock(PASS_LOCK);
+  if (!lock) return null;
   try {
-    await client.query('BEGIN');
-    const lock = await client.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS acquired', [PASS_LOCK]);
-    if (!lock.rows[0].acquired) return null;
     return await fn();
   } finally {
-    await client.query('ROLLBACK').catch((err: Error) => {
-      broken = err;
-    });
-    client.off('error', onError);
-    client.release(broken);
+    await lock.release();
   }
 }
 
 /**
  * `deliver`, waited for at most `timeoutMs`. With the queue down the client keeps
  * the jobs and sends them when it is back, without a time limit of its own.
+ * Returns whether the queue answered in time; rejects when it refused.
  */
 export async function deliverInTime(
   rule: Pick<SpanRule, 'id'>,
   results: AlertEvaluationResult[],
   deliver: DeliverAlertResults,
   timeoutMs: number = DELIVER_TIMEOUT_MS
-): Promise<void> {
+): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -221,9 +207,26 @@ export async function deliverInTime(
     if ((await Promise.race([handedOver, timeout])) === 'timeout') {
       console.error(`[Alerts] The queue did not take the notifications of rule ${rule.id} in ${timeoutMs} ms`);
       handedOver.catch((err) => console.error(`[Alerts] Late hand over failed for rule ${rule.id}:`, err));
+      return false;
     }
+    return true;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** Hands a message about failing rules over and says whether the queue took it, however long that takes. */
+export async function offerMessage(
+  message: AlertChecksNotificationData,
+  deliver: DeliverAlertResults | undefined
+): Promise<boolean> {
+  if (!deliver) return true;
+  try {
+    await deliver([message]);
+    return true;
+  } catch (err) {
+    console.error('[Alerts] The queue refused a message about rules that cannot be checked, trying again in a minute:', err);
+    return false;
   }
 }
 
@@ -293,43 +296,51 @@ export async function runSpanAlertPass(options: {
     // Organizations with something to say about failing rules.
     const toTell = new Set(rules.filter(hasOpenChecks).map((rule) => rule.organization_id));
 
-    const evaluate = async (rule: SpanRule): Promise<AlertEvaluationResult[]> => {
+    const evaluate = (rule: SpanRule) => untilHandedOver(async (): Promise<AlertEvaluationResult[]> => {
       if (!(await hookAllowsEvaluation(rule))) return [];
       const now = clock();
-      let evaluated: AlertEvaluationResult[];
+      const results: AlertEvaluationResult[] = [];
+      let current: SpanRule | undefined;
       try {
-        evaluated = await evaluateSpanRule(rule, now);
-      } catch (err) {
-        console.error(`[Alerts] Span rule ${rule.id} skipped, evaluation failed:`, err);
-        await recordRuleFailure(rule, err, now, SPAN_FAILURE_TEXTS);
-        toTell.add(rule.organization_id);
-        return [];
-      }
-      if (hasFailure(rule)) await recordRuleSuccess(rule, now);
-      if (deliver) {
-        try {
-          await deliverSpanResults(rule, evaluated, deliver);
-        } catch (err) {
-          console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err);
+        for (const time of dueWindows(rule, now)) {
+          // Each window goes on from what the one before wrote.
+          current = await db
+            .selectFrom('alert_rules')
+            .selectAll()
+            .where('id', '=', rule.id)
+            .where('organization_id', '=', rule.organization_id)
+            .where('enabled', '=', true)
+            .executeTakeFirst();
+          if (!current) break;
+          if (windowReachesPause(current, time.getTime())) continue;
+          const found = await evaluateSpanRule(current, time);
+          if (hasFailure(current)) await recordRuleSuccess(current, time);
+          results.push(...found);
+          if (!deliver) continue;
+          await deliverSpanResults(current, found, deliver).catch((err) =>
+            console.error(`[Alerts] Failed to hand over the notifications of rule ${rule.id}:`, err)
+          );
         }
+      } catch (err) {
+        if (err instanceof StoppedError) return results;
+        console.error(`[Alerts] Span rule ${rule.id} skipped, evaluation failed:`, err);
+        await recordRuleFailure(current ?? rule, err, now, SPAN_FAILURE_TEXTS);
+        toTell.add(rule.organization_id);
       }
-      return evaluated;
-    };
+      return results;
+    });
     const evaluated = await runFairly(
       rules,
       {
         limit: spanAlertConcurrency(config.SPAN_ALERT_CONCURRENCY, pool.options.max ?? 10),
         groupOf: (rule) => rule.organization_id,
-        mayStart: (rule) => mayStartInPass(rule, Date.now() - startedAt),
+        mayStart: (rule) => !evaluationsStopped() && mayStartInPass(rule, Date.now() - startedAt),
       },
       evaluate
     );
     for (const organizationId of toTell) {
       try {
-        const messages = await claimChecksMessages(organizationId, clock());
-        if (messages.length === 0) continue;
-        evaluated.push(messages);
-        if (deliver) await deliverInTime({ id: messages[0].rule_id }, messages, deliver);
+        evaluated.push(await tellAboutChecks(organizationId, clock, (message) => offerMessage(message, deliver)));
       } catch (err) {
         console.error(`[Alerts] Failed to tell about the failing rules of organization ${organizationId}:`, err);
       }

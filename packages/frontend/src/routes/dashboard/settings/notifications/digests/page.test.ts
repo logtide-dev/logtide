@@ -189,3 +189,17 @@ describe('digest page read-only state', () => {
     expect(screen.queryByTestId('read-only-notice')).toBeNull();
   });
 });
+
+describe('digests page when the settings cannot be loaded', () => {
+  it('shows the error and no form that could overwrite the digest', async () => {
+    getConfig.mockReset();
+    getConfig.mockRejectedValue(new Error('Internal Server Error'));
+    authStore.setAuth({ id: 'user-1', email: 'a@b.c', name: 'Test User' }, 'token-1');
+    organizationStore.clear();
+    organizationStore.setCurrentOrganization({ ...baseOrg });
+    render(Page);
+    expect(await screen.findByText('Could not load digest settings')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull();
+    expect(screen.queryByText('Save the settings first, then add recipients.')).toBeNull();
+  });
+});

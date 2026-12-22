@@ -35,7 +35,7 @@
   {#if r.name === null}
     <span class="text-muted-foreground">Deleted {kind}</span>
   {:else}
-    <a href="/dashboard/admin/{kind}s/{r.id}" class="font-medium underline-offset-4 hover:text-primary hover:underline">{r.name}</a>
+    <a href="/dashboard/admin/{kind}s/{r.id}" class="font-medium underline-offset-4 hover:text-primary-text hover:underline">{r.name}</a>
   {/if}
   {#if r.organizationName}<span class="block text-xs text-muted-foreground">{r.organizationName}</span>{/if}
 {/snippet}

@@ -42,10 +42,11 @@ vi.mock('$lib/stores/organization', async () => {
   return { currentOrganization: writable({ id: 'o1', name: 'Org' }) };
 });
 
-const orgProjects = vi.hoisted(() => ({ list: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] }));
+const orgProjects = vi.hoisted(() => ({ fail: false, list: [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] }));
 vi.mock('$lib/api/projects', () => ({
   ProjectsAPI: class {
     async getProjects() {
+      if (orgProjects.fail) throw new Error('Internal Server Error');
       return { projects: orgProjects.list };
     }
     async getProjectDataAvailability() {
@@ -2344,5 +2345,22 @@ describe('TracesExplorer auto-refresh ticks', () => {
       render(TracesExplorer);
       expect(await screen.findByText('This trace is no longer available')).toBeInTheDocument();
     });
+  });
+});
+
+describe('TracesExplorer when the projects cannot be loaded', () => {
+  afterEach(() => {
+    orgProjects.fail = false;
+  });
+
+  it('shows the error with a retry instead of an empty list', async () => {
+    orgProjects.fail = true;
+    render(TracesExplorer);
+    expect(await screen.findByText('Could not load projects')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Trace filters')).toBeNull();
+    orgProjects.fail = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByText('Could not load projects')).toBeNull());
+    await waitFor(() => expect(api.getTraces).toHaveBeenCalled());
   });
 });

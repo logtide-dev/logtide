@@ -68,6 +68,13 @@ export async function saveRiskSettings(
       set.user_risk_enabled_by = change.users ? userId : null;
     }
     if (Object.keys(set).length === 0) return { before, after: before };
+    // Turned off altogether, or on again: the recovery job has nothing to catch up with.
+    const isOn = (now: boolean | undefined, was: Date | null) => now ?? was !== null;
+    const wasOn = before.entitiesSince !== null || before.usersSince !== null;
+    if (!wasOn || !(isOn(change.entities, before.entitiesSince) || isOn(change.users, before.usersSince))) {
+      set.risk_swept_until = null;
+      set.risk_swept_id = null;
+    }
     await trx
       .insertInto('organization_detection_settings')
       .values({ organization_id: organizationId, ...set } as never)
