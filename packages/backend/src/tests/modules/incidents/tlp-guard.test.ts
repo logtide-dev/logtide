@@ -32,6 +32,7 @@ const GUARDED: Record<string, RegExp> = {
 /** Sends nothing about incidents, and why. */
 const NOT_ABOUT_INCIDENTS: Record<string, string> = {
   'capabilities/quota-notifier.ts': 'usage quotas',
+  'lib/mailer.ts': 'transport of account and public emails, and the test email of the admin',
   'extensions/runtime.ts': 'hands the fetch guard to extensions',
   'modules/ai-prices/download.ts': 'download',
   'modules/audit-log/routes.ts': 'audit entries: ids and actions, no incident content',
