@@ -194,7 +194,7 @@ describe('regexStepBound', () => {
     for (const [source, piece] of worst) {
       const bound = regexStepBound(source, 'gi');
       let length = 1;
-      while (bound(length * 2) <= 1_000_000) length *= 2;
+      while (bound(length * 2) <= 3_000_000) length *= 2;
       const text = piece.repeat(length).slice(0, length);
       const regex = new RegExp(source, 'gi');
       text.replace(regex, '');

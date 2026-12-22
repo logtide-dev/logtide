@@ -13,7 +13,7 @@ import { regexStepBound } from './step-bound.js';
  */
 
 /** Steps one expression may take on one text on the event loop: a few milliseconds. */
-const MAX_STEPS = 1_000_000;
+const MAX_STEPS = 3_000_000;
 /** One value on a thread. A loaded server must not make an ordinary rule look slow. */
 const VALUE_MS = 250;
 /** The same for a rule that was slow a short time ago. */
@@ -191,18 +191,19 @@ export class RegexRun {
 
   /** One piece of work, done again until nothing is missing. */
   async one<T>(work: () => T): Promise<T> {
-    let result: { value: T } | undefined;
-    let error: unknown;
-    const failed = await this.each([0], () => {
+    for (;;) {
+      this.begin();
+      let result: T | undefined;
       try {
-        result = { value: work() };
+        result = work();
       } catch (err) {
-        error = err;
-        throw err;
+        if (!(err instanceof MatchesNeededError)) throw err;
+        this.incomplete = true;
       }
-    });
-    if (failed.length > 0) throw error;
-    return result!.value;
+      if (!this.incomplete) return result as T;
+      for (const undo of this.undo.reverse()) undo();
+      await this.resolve();
+    }
   }
 
   /** Before each piece of work that `each` does not do. */

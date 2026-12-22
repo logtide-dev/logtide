@@ -74,6 +74,7 @@ export class CorrelationService {
     if (projectId) {
       excludeValues.add(projectId.toLowerCase());
     }
+    if (!patterns.some((pattern) => pattern.user)) return this.extractIdentifiersWithPatterns(log, patterns, excludeValues);
     return run.one(() => this.extractIdentifiersWithPatterns(log, patterns, excludeValues, run));
   }
 

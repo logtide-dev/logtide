@@ -95,6 +95,9 @@ const rulesVersionKey = (organizationId: string) => `pii:rules-version:${organiz
 
 const REDIS_WAIT_MS = 500;
 
+/** Values shorter than this are not read by the content rules. */
+const MIN_TEXT = 6;
+
 function withinRedisWait<T>(command: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
@@ -532,13 +535,17 @@ export class PiiMaskingService {
       return [];
     }
 
+    await this.askAhead(logs.map(({ message, metadata }) => [message, metadata]), ruleSet, run);
     return run.each([...logs.keys()], (i) => {
       const log = logs[i];
       // Mask message with content rules
       if (log.message) {
         const message = log.message;
-        run.onUndo(() => (log.message = message));
-        log.message = this.maskText(message, ruleSet, run);
+        const masked = this.maskText(message, ruleSet, run);
+        if (masked !== message) {
+          run.onUndo(() => (log.message = message));
+          log.message = masked;
+        }
       }
       // Mask metadata recursively (field name rules + content rules)
       if (log.metadata && typeof log.metadata === 'object') {
@@ -567,6 +574,11 @@ export class PiiMaskingService {
     }
 
     const run = this.startRun(organizationId);
+    await this.askAhead(
+      spans.map((s) => [s.attributes, s.resourceAttributes, [...(s.events ?? []), ...(s.links ?? [])].map((entry) => entry?.attributes)]),
+      ruleSet,
+      run
+    );
     return run.each([...spans.keys()], (i) => {
       const span = spans[i];
       if (span.attributes && typeof span.attributes === 'object') {
@@ -676,6 +688,34 @@ export class PiiMaskingService {
 
   hasRules(ruleSet: CompiledRuleSet): boolean {
     return ruleSet.contentRules.length > 0 || ruleSet.fieldRules.length > 0;
+  }
+
+  /**
+   * Has the threads read, in one trip for the whole batch, the values that are
+   * theirs to read. What they turn out to need more is found value by value.
+   */
+  private async askAhead(values: unknown[], ruleSet: CompiledRuleSet, run: RegexRun): Promise<void> {
+    const shortest = Math.min(...ruleSet.contentRules.map((rule) => rule.user.mainUpTo));
+    let asked = false;
+    const visit = (value: unknown): void => {
+      if (typeof value === 'string') {
+        if (value.length <= shortest || value.length < MIN_TEXT) return;
+        for (const { user, needs } of ruleSet.contentRules) {
+          if (value.length <= user.mainUpTo || (needs !== undefined && !value.includes(needs))) continue;
+          run.want(user, value);
+          asked = true;
+        }
+      } else if (Array.isArray(value)) value.forEach(visit);
+      else if (value && typeof value === 'object') {
+        for (const [key, item] of Object.entries(value)) {
+          // Hidden for its name, whatever it holds.
+          const lower = key.toLowerCase();
+          if (!ruleSet.fieldRules.some((rule) => rule.fieldNamesLower.has(lower))) visit(item);
+        }
+      }
+    };
+    values.forEach(visit);
+    if (asked) await run.resolve();
   }
 
   /** The matches of the rules for one batch. `forReader`: somebody waits for a page, nothing is being ingested. */
@@ -1002,7 +1042,7 @@ export class PiiMaskingService {
     // Early exit only for strings too short to contain any supported PII. Do NOT
     // skip pure-alphanumeric strings: credit card numbers, account numbers, phone
     // numbers and similar are all-digit and must still run through the rules.
-    if (text.length < 6) {
+    if (text.length < MIN_TEXT) {
       return text;
     }
 
