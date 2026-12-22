@@ -1,5 +1,5 @@
 import type { LogLevel } from '@logtide/shared';
-import type { EngineType } from '@logtide/reservoir';
+import type { EngineType, LogSampleWindows } from '@logtide/reservoir';
 
 export interface PatternLog {
   id: string;
@@ -19,6 +19,10 @@ export interface PatternPeriod {
   totalEstimated: boolean;
   from: number;
   to: number;
+  /** Set when the logs come from time windows of the period (see reservoir log-sample). */
+  windows?: LogSampleWindows;
+  /** The data does not go back to the start of the period (new project, retention). */
+  partial?: boolean;
 }
 
 export interface PatternsInput {
@@ -73,5 +77,20 @@ export interface PatternsResult {
   totalEstimated: boolean;
   /** True when the grouping stopped at its time budget. */
   truncated: boolean;
-  comparison?: { status: ComparisonStatus; sampled: number; total: number; totalEstimated: boolean; from: string; to: string };
+  /** True when the period was too large to read: its logs come from time windows. */
+  windowed: boolean;
+  comparison?: {
+    status: ComparisonStatus;
+    sampled: number;
+    total: number;
+    totalEstimated: boolean;
+    /** True when every log of the other period was grouped. */
+    exact: boolean;
+    /** Either period was read from time windows: only evenly spread patterns are compared. */
+    windowed: boolean;
+    /** Why there is not enough data, when it is not the number of logs. */
+    partial: boolean;
+    from: string;
+    to: string;
+  };
 }

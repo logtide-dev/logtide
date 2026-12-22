@@ -18,8 +18,8 @@ export interface PatternSearchInput {
   lines: string[];
   /** True when every line is a whole message. */
   complete: boolean;
-  /** Example lines of other patterns of the same service. */
-  others: string[];
+  /** Whether `matcher` finds a sampled log of the service that is not of this pattern. */
+  findsOther: (matcher: RegExp) => boolean;
   engine: EngineType;
 }
 
@@ -83,7 +83,7 @@ export function buildPatternSearch(
   input: PatternSearchInput,
   problemOf: typeof engineRegexProblem = engineRegexProblem,
 ): PatternSearch {
-  const { service, lines, others, engine, complete } = input;
+  const { service, lines, findsOther, engine, complete } = input;
   const parts = fixedParts(input.words, input.seps);
   if (!parts.some((part) => letters(part.text) > 0)) return { regex: '', query: null, approximate: true };
 
@@ -97,7 +97,7 @@ export function buildPatternSearch(
       regex: source,
       // Inside ~("...") the query language reads only \" itself.
       query: inQuery(service, `~("${source.replace(/"/g, '\\"')}")`),
-      approximate: others.some((line) => matcher.test(line)),
+      approximate: findsOther(matcher),
     };
   }
 

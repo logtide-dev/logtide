@@ -5,6 +5,7 @@ import { build } from '../../../server.js';
 import { createTestContext, createTestLog, truncateAllTables } from '../../helpers/index.js';
 import { comparisonWindow } from '../../../modules/log-patterns/service.js';
 import { reservoir } from '../../../database/reservoir.js';
+import { db } from '../../../database/index.js';
 import { buildLogFilter } from '../../../modules/query/build-log-filter.js';
 
 const HOUR = 3_600_000;
@@ -70,6 +71,8 @@ describe('GET /api/v1/logs/patterns', () => {
   });
 
   it('compares with the previous period', async () => {
+    // Older data, so the previous period is covered from its start.
+    await seed(ctx.project.id, (i) => `seeded ${i}`, 1, now - 3 * HOUR);
     await seed(ctx.project.id, (i) => `tick ${i}`, 25, now - 90 * 60_000);
     await seed(ctx.project.id, (i) => `boom ${i}`, 25, now - 30 * 60_000);
     const res = await get({ ...lastHour(), compare: 'previous' });
@@ -91,6 +94,45 @@ describe('GET /api/v1/logs/patterns', () => {
     expect(three.body.comparison.status).toBe('not_enough_data');
     expect(three.body.patterns[0]).toMatchObject({ count: 3 });
     expect(three.body.patterns[0].change).toBeUndefined();
+  });
+
+  it('does not compare with a period the data only covers in part', async () => {
+    // Nothing before 01:30 ago: the previous hour is half empty.
+    await seed(ctx.project.id, (i) => `tick ${i}`, 25, now - 90 * 60_000);
+    await seed(ctx.project.id, (i) => `tick ${i + 100}`, 50, now - 30 * 60_000);
+    const res = await get({ ...lastHour(), compare: 'previous' });
+    expect(res.body.comparison.status).toBe('not_enough_data');
+    expect(res.body.patterns[0].change).toBeUndefined();
+  });
+
+  it('does not compare with a period older than the retention', async () => {
+    await db.updateTable('organizations').set({ retention_days: 1 }).where('id', '=', ctx.organization.id).execute();
+    await seed(ctx.project.id, (i) => `tick ${i}`, 25, now - 49 * HOUR);
+    await seed(ctx.project.id, (i) => `tick ${i + 100}`, 25, now - 30 * 60_000);
+    const res = await get({
+      ...lastHour(),
+      compare: 'custom',
+      compareFrom: new Date(now - 48 * HOUR).toISOString(),
+      compareTo: new Date(now - 47 * HOUR).toISOString(),
+    });
+    expect(res.body.comparison.status).toBe('not_enough_data');
+  });
+
+  it('shows what a service logged before it stopped', async () => {
+    await seed(ctx.project.id, (i) => `old ${i}`, 1, now - 3 * HOUR, 'other');
+    await seed(ctx.project.id, (i) => `tick ${i}`, 25, now - 90 * 60_000, 'worker');
+    const res = await get({ ...lastHour(), q: 'service:worker', compare: 'previous' });
+    expect(res.body).toMatchObject({ total: 0, comparison: { status: 'ok', total: 25 } });
+    expect(res.body.patterns).toMatchObject([{ template: 'tick <num>', count: 0, change: { kind: 'gone' } }]);
+  });
+
+  it('gives all the reads of one request the same time limit', async () => {
+    await seed(ctx.project.id, (i) => `tick ${i}`, 3, now - 60_000);
+    const sample = vi.spyOn(reservoir, 'sampleLogs');
+    await get({ ...lastHour(), compare: 'previous' });
+    const [first, second] = sample.mock.calls.map(([params]) => params.timeoutMs!);
+    expect(first).toBeLessThanOrEqual(25_000);
+    expect(second).toBeLessThan(first);
   });
 
   it('refuses a comparison that overlaps or is too wide', async () => {

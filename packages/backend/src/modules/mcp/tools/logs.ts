@@ -11,7 +11,8 @@ import { QUERY_TIMEOUT_MESSAGE } from '../../traces/query-errors.js';
 import { acquireWaitSlot, waitForLogs } from '../wait-for-logs.js';
 import { ExplorerParamError } from '../../query/explorer-params.js';
 import { logPatternsService } from '../../log-patterns/service.js';
-import { PatternsBusyError } from '../../log-patterns/run.js';
+import { PatternsBusyError, PatternsCancelledError } from '../../log-patterns/run.js';
+import { takePatternTurn } from '../../log-patterns/mcp-limit.js';
 
 const DEFAULT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -223,11 +224,15 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
       },
       annotations: { readOnlyHint: true },
     },
-    (args) =>
+    (args, extra) =>
       runTool('log_patterns', async () => {
         requireScope(ctx, 'logs');
         const project = pickProject(ctx, args.projectId);
         const range = resolveTimeRange(args.from, args.to);
+        const release = takePatternTurn(ctx.credentialId);
+        if (!release) {
+          throw new McpToolError('log_patterns runs one at a time and at most 6 times a minute. Wait and try again.');
+        }
         let result;
         try {
           result = await inProject(base, project, () => logPatternsService.getPatterns({
@@ -238,20 +243,35 @@ export function registerLogTools(server: McpServer, ctx: McpAccessContext, base:
             from: range.from,
             to: range.to,
             compare: args.compare,
-          }));
+          }, { signal: extra?.signal }));
         } catch (err) {
           if (err instanceof LogQueryError) throw new McpToolError(`Invalid query: ${err.message}`);
           if (err instanceof QueryTimeoutError) throw new McpToolError(QUERY_TIMEOUT_MESSAGE);
-          if (err instanceof PatternsBusyError || err instanceof ExplorerParamError || err instanceof RegexNotSupportedError) {
+          if (
+            err instanceof PatternsBusyError ||
+            err instanceof PatternsCancelledError ||
+            err instanceof ExplorerParamError ||
+            err instanceof RegexNotSupportedError
+          ) {
             throw new McpToolError(err.message);
           }
           throw err;
+        } finally {
+          release();
         }
+        const notes = [
+          result.windowed ? 'The period was read from time windows: short bursts can be missed.' : '',
+          result.comparison?.windowed
+            ? 'Too large to compare everything: a pattern without change was not compared, and new or gone cannot be told. Filter or shorten the range.'
+            : '',
+          result.comparison?.partial ? 'The compared period is only partly covered by data, so no change is given.' : '',
+        ].filter(Boolean);
         return {
           sampled: result.sampled,
           total: result.total,
           countsAreEstimates: !result.exact,
           ...(result.comparison ? { comparison: result.comparison.status } : {}),
+          ...(notes.length > 0 ? { notes } : {}),
           patterns: result.patterns.slice(0, args.limit).map((pattern) => ({
             template: pattern.template,
             service: pattern.service,

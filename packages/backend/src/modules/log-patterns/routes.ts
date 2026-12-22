@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { LOG_FILTER_QUERYSTRING_PROPERTIES } from '../query/filter-params.js';
 import { EXPLORER_MAX_RANGE_MS, handleQueryError, readLogRead, recordStatsViewed } from '../query/explorer-routes.js';
-import { PatternsBusyError } from './run.js';
+import { PatternsBusyError, PatternsCancelledError } from './run.js';
 import { logPatternsService, PATTERN_COMPARISONS, type PatternComparison } from './service.js';
 
 /** Each call reads up to two samples and takes a core for the grouping. */
@@ -38,10 +38,21 @@ export const logPatternsRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.code(400).send({ error: 'The compared range can be at most 31 days' });
       }
 
+      // A client that leaves frees its place.
+      const gone = new AbortController();
+      reply.raw.once('close', () => {
+        if (!reply.raw.writableFinished) gone.abort();
+      });
+
       let result;
       try {
-        result = await logPatternsService.getPatterns({ ...read.params, compare, compareFrom: from, compareTo: to });
+        result = await logPatternsService.getPatterns(
+          { ...read.params, compare, compareFrom: from, compareTo: to },
+          { signal: gone.signal },
+        );
       } catch (err) {
+        // Nobody to answer.
+        if (err instanceof PatternsCancelledError) return reply;
         if (err instanceof PatternsBusyError) return reply.code(err.statusCode).send({ error: err.message });
         return handleQueryError(reply, err);
       }
