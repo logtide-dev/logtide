@@ -22,6 +22,15 @@ describe('viewerTimeZone', () => {
   });
 });
 
+describe('viewerTimeZone on a browser that reports no usable zone', () => {
+  it('asks for UTC days rather than a name the server would refuse', () => {
+    const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions');
+    spy.mockReturnValue({ timeZone: 'Etc/Unknown' } as Intl.ResolvedDateTimeFormatOptions);
+    expect(viewerTimeZone()).toBe('UTC');
+    spy.mockRestore();
+  });
+});
+
 describe('formatDay', () => {
   it('names a day by the zone it was cut in, not by the display zone', () => {
     displayPreferences.set({ hour12: false, timeZone: 'America/New_York' });

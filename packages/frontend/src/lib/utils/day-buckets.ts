@@ -2,20 +2,14 @@
 // answers with. A day is always named in the zone it was cut in (the answer's
 // dayZone), whatever the clock preference shows elsewhere.
 
+import { isValidTimeZone } from '@logtide/shared';
 import { displayPreferences, resolveTimeZone } from '$lib/stores/display-preferences';
 import { formatTimestamp, getBrowserTimezone } from '$lib/utils/datetime';
 
+/** The chosen zone, else the browser's, else UTC: always a name the server takes. */
 export function viewerTimeZone(): string {
   const chosen = resolveTimeZone(displayPreferences.get().timeZone);
-  if (chosen) {
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: chosen });
-      return chosen;
-    } catch {
-      // A name this browser does not know is shown in the browser zone.
-    }
-  }
-  return getBrowserTimezone();
+  return [chosen, getBrowserTimezone()].find((zone) => zone && isValidTimeZone(zone)) ?? 'UTC';
 }
 
 export function formatDay(time: string | number | Date, dayZone: string): string {
