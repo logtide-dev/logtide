@@ -185,7 +185,7 @@ describe('writes the storage does not confirm', () => {
       await vi.waitFor(() => expect(queued.filter((q) => q.queue === 'exception-parsing')).toHaveLength(1));
 
       // Position 0 does not validate, so the log the storage lost is number 1.
-      expect(res.json()).toMatchObject({ received: 2, rejected: [{ index: 1, reason: 'storage_failed' }] });
+      expect(res.json()).toMatchObject({ received: 2, rejected: [{ index: 0, reason: 'invalid' }, { index: 1, reason: 'storage_failed' }] });
       const sigma = queued.find((q) => q.queue === 'sigma-detection')!.data.logs;
       expect(sigma.map((l: any) => [l.id.at(-1), l.message, l.metadata.n])).toEqual([
         ['0', 'm1 uid=user1', 1],
