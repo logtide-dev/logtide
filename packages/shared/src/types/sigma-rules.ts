@@ -97,6 +97,13 @@ export interface SigmaRuleListItem {
   readiness?: SigmaRuleReadinessSummary | null;
 }
 
+/** Every rule the filters of the list match, for actions on all of them. */
+export interface SigmaRuleMatching {
+  rules: Array<{ id: string; enabled: boolean; supported: boolean }>;
+  /** More rules match than one bulk action takes. */
+  truncated: boolean;
+}
+
 export interface SigmaRuleDetail extends SigmaRuleListItem {
   yaml: string;
   yamlReconstructed: boolean;
@@ -120,6 +127,8 @@ export interface SigmaRuleListQuery {
   category?: PackCategory[];
   enabled?: boolean;
   supported?: boolean;
+  quiet?: boolean;
+  fired?: boolean;
   readiness?: SigmaReadinessState[];
   projectId?: string;
   sortBy?: SigmaRuleSortKey;

@@ -4,6 +4,7 @@ import type {
   SigmaRuleDetail,
   SigmaRuleListItem,
   SigmaRuleListQuery,
+  SigmaRuleMatching,
 } from '@logtide/shared';
 import { context } from '@logtide/shared/context';
 import { db } from '../../database/index.js';
@@ -30,6 +31,9 @@ export type SigmaRuleListOptions = SigmaRuleListQuery & {
 };
 
 export type BulkAction = 'enable' | 'disable' | 'delete';
+
+/** The most rules one bulk action or export takes. */
+export const MAX_BULK_RULES = 5000;
 
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
@@ -137,6 +141,13 @@ export class RuleManagementService {
     if (q.supported !== undefined) {
       query = query.where('sigma_rules.support_problems', q.supported ? 'is' : 'is not', null);
     }
+    if (q.quiet !== undefined) {
+      const quiet = sql<boolean>`COALESCE(sigma_rules.quiet_until > now(), false)`;
+      query = query.where(quiet, '=', q.quiet);
+    }
+    if (q.fired !== undefined) {
+      query = query.where('sigma_rules.last_fired_at', q.fired ? 'is not' : 'is', null);
+    }
     if (q.readiness?.length) {
       // The best state of the rule, over the project asked for or all of them.
       const ranks = q.readiness.map((s) => READINESS_STATES.indexOf(s));
@@ -236,6 +247,29 @@ export class RuleManagementService {
       total,
       page,
       pageSize: paged ? pageSize : total,
+    };
+  }
+
+  /**
+   * Every rule the filters match, up to what one bulk action takes, with what
+   * is needed to say which ones an action would change.
+   */
+  async matching(q: SigmaRuleListOptions): Promise<SigmaRuleMatching> {
+    const rows: any[] = await this.applyFilters(
+      db.selectFrom('sigma_rules').where('sigma_rules.organization_id', '=', q.organizationId),
+      q
+    )
+      .select(['sigma_rules.id', 'sigma_rules.enabled', 'sigma_rules.support_problems'])
+      .orderBy('sigma_rules.id')
+      .limit(MAX_BULK_RULES + 1)
+      .execute();
+    return {
+      rules: rows.slice(0, MAX_BULK_RULES).map((r) => ({
+        id: r.id,
+        enabled: r.enabled,
+        supported: !r.support_problems?.length,
+      })),
+      truncated: rows.length > MAX_BULK_RULES,
     };
   }
 

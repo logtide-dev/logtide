@@ -34,6 +34,10 @@ export const ruleListQuerySchema = z.object({
   category: listParam(z.enum(PACK_CATEGORIES)),
   enabled: boolParam,
   supported: boolParam,
+  /** In the quiet period after its way of being read changed. */
+  quiet: boolParam,
+  /** Whether it ever found something. */
+  fired: boolParam,
   readiness: listParam(z.enum(['can_match', 'missing_fields', 'no_logs', 'not_supported'])),
   projectId: z.string().guid().optional(),
   sortBy: z.enum(['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt']).optional(),
