@@ -151,7 +151,13 @@ describe('compliance routes', () => {
     const tag = [{ ruleId: foreign.id, control: 'A.8.5', status: 'confirmed' }];
     expect((await decide(tag)).statusCode).toBe(404);
     expect((await decide(tag, theirs.organization.id)).statusCode).toBe(403);
-    expect(await db.selectFrom('sigma_rule_compliance_tags').selectAll().where('sigma_rule_id', '=', foreign.id).execute()).toEqual([]);
+    const stored = await db
+      .selectFrom('sigma_rule_compliance_tags')
+      .selectAll()
+      .where('organization_id', 'in', [mine.organization.id, theirs.organization.id])
+      .where('sigma_rule_id', '=', foreign.id)
+      .execute();
+    expect(stored).toEqual([]);
   });
 
   it('lets only owners and admins decide', async () => {
