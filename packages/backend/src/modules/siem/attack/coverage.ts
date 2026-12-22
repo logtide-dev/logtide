@@ -28,7 +28,7 @@ export interface CoverageRule {
   /** False when the engine cannot evaluate the rule. */
   supported: boolean;
   /** "Can it match", null when it was not computed yet. */
-  readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
+  readiness: 'can_match' | 'missing_fields' | 'unknown' | 'no_logs' | 'not_supported' | null;
   /** As stored, old identifiers too. */
   techniques: readonly string[];
 }
@@ -67,7 +67,8 @@ function ruleCoverage(rule: CoverageRule): { state: CoverageState; reason?: Cove
   if (rule.state === 'draft' || rule.state === 'off') return { state: 'available' };
   if (rule.state === 'test') return { state: 'limited', reason: 'test_only' };
   if (rule.readiness === 'can_match') return { state: 'covered' };
-  return { state: 'limited', reason: rule.readiness ?? 'readiness_unknown' };
+  if (rule.readiness === null || rule.readiness === 'unknown') return { state: 'limited', reason: 'readiness_unknown' };
+  return { state: 'limited', reason: rule.readiness };
 }
 
 /** The best state of a set of rules, and why it is not better. */

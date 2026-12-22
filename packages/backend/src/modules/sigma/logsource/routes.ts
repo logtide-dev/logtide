@@ -23,6 +23,7 @@ import { previewMappingImpact } from './impact.js';
 import { listSuggestions } from './suggestion-service.js';
 import { readinessByRule } from './readiness.js';
 import { requestReadiness } from './readiness-queue.js';
+import { askForFreshFacts } from './service-facts.js';
 
 const organizationsService = new OrganizationsService();
 
@@ -171,7 +172,7 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
   fastify.get('/api/v1/sigma/logsource/suggestions', slow, handled(async (request, reply) => {
     const query = orgQuery.parse(request.query);
     if (!(await authorize(request, reply, query.organizationId, 'admin'))) return reply;
-    return { suggestions: await listSuggestions(query.organizationId, query.projectId) };
+    return listSuggestions(query.organizationId, query.projectId);
   }));
 
   fastify.get('/api/v1/sigma/logsource/aliases', handled(async (request, reply) => {
@@ -212,7 +213,7 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
     const query = readinessQuery.parse(request.query);
     if (!(await authorize(request, reply, query.organizationId, 'member'))) return reply;
     const byRule = await readinessByRule(query.organizationId, { projectId: query.projectId, ruleIds: query.ruleIds });
-    const counts = { can_match: 0, missing_fields: 0, no_logs: 0, not_supported: 0 };
+    const counts = { can_match: 0, missing_fields: 0, unknown: 0, no_logs: 0, not_supported: 0 };
     let checkedAt: string | null = null;
     for (const entry of byRule.values()) {
       counts[entry.state]++;
@@ -228,6 +229,7 @@ export async function logsourceRoutes(fastify: FastifyInstance) {
   fastify.post('/api/v1/sigma/readiness/recompute', slow, handled(async (request, reply) => {
     const body = z.object({ organizationId: z.string().guid() }).parse(request.body);
     if (!(await authorize(request, reply, body.organizationId, 'admin'))) return reply;
+    await askForFreshFacts(body.organizationId);
     await requestReadiness(body.organizationId);
     return reply.code(202).send({ requested: true });
   }));

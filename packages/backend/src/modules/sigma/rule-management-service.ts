@@ -13,7 +13,7 @@ import { listDetections } from '../siem/detections-query.js';
 import { ruleAttribution } from './attribution.js';
 import { classifySource, packIdFor, packSigmaIdPatterns, reconstructYaml } from './yaml.js';
 import { readAttack, tacticSpellings } from '../siem/attack/read.js';
-import { readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
+import { READINESS_ORDER as READINESS_STATES, readinessByRule, type RuleReadinessSummary } from './logsource/readiness.js';
 import { loadOverrides, toOverride, type OverrideRow } from './override-service.js';
 
 export interface SigmaRuleListResult {
@@ -41,7 +41,6 @@ export const MAX_BULK_RULES = 5000;
 
 const DEFAULT_PAGE_SIZE = 25;
 /** Best first. */
-const READINESS_STATES = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
 const MAX_PAGE_SIZE = 100;
 const MAX_SEARCH_LENGTH = 100;
 

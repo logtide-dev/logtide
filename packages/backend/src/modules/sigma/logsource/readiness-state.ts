@@ -5,7 +5,8 @@
 import { matchesLogsource, viewOf, type LogsourceContext, type LogsourceResolver } from './resolver.js';
 import { requiredBranches } from './requirements.js';
 
-export type ReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+/** `unknown`: a service the rule may apply to has not been read yet, or could not be. */
+export type ReadinessState = 'can_match' | 'missing_fields' | 'unknown' | 'no_logs' | 'not_supported';
 
 /** What the recent logs of one service showed. */
 export interface ServiceFacts {
@@ -91,10 +92,31 @@ function logsourceApplies(logsource: Record<string, unknown> | undefined, { fact
   return false;
 }
 
+/** What is not known of the services of a project. */
+export interface Gaps {
+  /** Services whose logs were never read. */
+  unread: { service: string; context: LogsourceContext | undefined }[];
+  /** Services may exist that were not even listed. */
+  unlisted: boolean;
+}
+
+const NO_GAPS: Gaps = { unread: [], unlisted: false };
+
+/** Whether an unread service could send what the rule reads: what its logs say of themselves is not known. */
+function mayApply(logsource: Record<string, unknown> | undefined, gaps: Gaps): boolean {
+  return (
+    gaps.unlisted ||
+    gaps.unread.some(({ service, context }) =>
+      matchesLogsource(logsource, { service, metadata: { product: 'unknown', category: 'unknown' } }, context?.mappings)
+    )
+  );
+}
+
 export function evaluatePrepared(
   rule: ReadinessRule,
   services: PreparedService[],
-  branches: () => string[][] = () => requiredBranches(rule.detection)
+  branches: () => string[][] = () => requiredBranches(rule.detection),
+  gaps: Gaps = NO_GAPS
 ): { state: ReadinessState; missing: string[] } {
   if (!rule.supported) return { state: 'not_supported', missing: [] };
   let missing: string[] | null = null;
@@ -106,7 +128,8 @@ export function evaluatePrepared(
       if (!missing || absent.length < missing.length) missing = absent;
     }
   }
-  return missing ? { state: 'missing_fields', missing: missing.sort() } : { state: 'no_logs', missing: [] };
+  if (missing) return { state: 'missing_fields', missing: missing.sort() };
+  return { state: mayApply(rule.logsource, gaps) ? 'unknown' : 'no_logs', missing: [] };
 }
 
 export function evaluateRule(rule: ReadinessRule, facts: ServiceFacts[], resolver: LogsourceResolver) {

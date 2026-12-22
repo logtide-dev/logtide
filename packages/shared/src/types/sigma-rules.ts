@@ -32,7 +32,13 @@ export interface SigmaSupportProblem {
 }
 
 /** Whether a rule can match the logs of the last 7 days. An indication, not a promise. */
-export type SigmaReadinessState = 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+export type SigmaReadinessState =
+  | 'can_match'
+  | 'missing_fields'
+  /** A service it may read from was not looked at yet, or could not be: tried again later. */
+  | 'unknown'
+  | 'no_logs'
+  | 'not_supported';
 
 export interface SigmaRuleReadinessSummary {
   /** The best state over the projects looked at. */

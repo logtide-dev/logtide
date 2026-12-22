@@ -44,7 +44,7 @@ export interface CoverageRuleInfo {
   level: string | null;
   state: 'draft' | 'test' | 'production' | 'off';
   supported: boolean;
-  readiness: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported' | null;
+  readiness: 'can_match' | 'missing_fields' | 'unknown' | 'no_logs' | 'not_supported' | null;
   missing: string[];
 }
 

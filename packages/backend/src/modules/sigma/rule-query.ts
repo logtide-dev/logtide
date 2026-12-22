@@ -39,7 +39,7 @@ export const ruleListQuerySchema = z.object({
   quiet: boolParam,
   /** Whether it ever found something. */
   fired: boolParam,
-  readiness: listParam(z.enum(['can_match', 'missing_fields', 'no_logs', 'not_supported'])),
+  readiness: listParam(z.enum(['can_match', 'missing_fields', 'unknown', 'no_logs', 'not_supported'])),
   projectId: z.string().guid().optional(),
   sortBy: z.enum(['title', 'level', 'hits7d', 'lastFiredAt', 'createdAt']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),

@@ -645,7 +645,7 @@ export interface SigmaRuleReadinessTable {
   sigma_rule_id: string;
   project_id: string;
   organization_id: string;
-  state: 'can_match' | 'missing_fields' | 'no_logs' | 'not_supported';
+  state: 'can_match' | 'missing_fields' | 'unknown' | 'no_logs' | 'not_supported';
   missing: Generated<string[]>;
   checked_at: Generated<Timestamp>;
 }
@@ -656,6 +656,22 @@ export interface SigmaReadinessStateTable {
   checked_at: Generated<Timestamp | null>;
   requested_at: Generated<Timestamp | null>;
   claimed_at: Generated<Timestamp | null>;
+  resume_at: Generated<Timestamp | null>;
+  failures: Generated<number>;
+}
+
+export interface SigmaServiceFactsTable {
+  project_id: string;
+  service: string;
+  organization_id: string;
+  /** Metadata key -> day (YYYY-MM-DD) it was last seen; written as JSON text. */
+  keys: ColumnType<Record<string, string>, string | undefined, string>;
+  products: Generated<string[]>;
+  categories: Generated<string[]>;
+  last_minute: Generated<Timestamp | null>;
+  checked_at: Generated<Timestamp | null>;
+  failures: Generated<number>;
+  retry_at: Generated<Timestamp | null>;
 }
 
 // SpanKind and SpanStatusCode are imported from @logtide/shared
@@ -1838,6 +1854,7 @@ export interface Database {
   sigma_rule_compliance_tags: SigmaRuleComplianceTagsTable;
   sigma_rule_readiness: SigmaRuleReadinessTable;
   sigma_readiness_state: SigmaReadinessStateTable;
+  sigma_service_facts: SigmaServiceFactsTable;
   // Continuous aggregates (TimescaleDB materialized views)
   logs_hourly_stats: LogsHourlyStatsTable;
   logs_daily_stats: LogsDailyStatsTable;

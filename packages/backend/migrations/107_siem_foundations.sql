@@ -20,7 +20,7 @@
 --     errors, last notice.
 --   * logsource mappings, field aliases, overrides of synced rules, results of
 --     synchronizations, "can it match" state per rule and project and when it
---     was computed.
+--     was computed, and what the logs of each service carry.
 -- ============================================================================
 
 -- Fail fast behind a long query instead of queueing every read and write of
@@ -236,7 +236,7 @@ CREATE TABLE IF NOT EXISTS sigma_rule_readiness (
   sigma_rule_id UUID NOT NULL REFERENCES sigma_rules(id) ON DELETE CASCADE,
   project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-  state TEXT NOT NULL CHECK (state IN ('can_match', 'missing_fields', 'no_logs', 'not_supported')),
+  state TEXT NOT NULL CHECK (state IN ('can_match', 'missing_fields', 'unknown', 'no_logs', 'not_supported')),
   missing TEXT[] NOT NULL DEFAULT '{}',
   checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (sigma_rule_id, project_id)
@@ -252,18 +252,45 @@ CREATE TABLE IF NOT EXISTS sigma_readiness_state (
   checked_at TIMESTAMPTZ NULL,
   requested_at TIMESTAMPTZ NULL,
   -- Set while a worker computes it, so that no other one does.
-  claimed_at TIMESTAMPTZ NULL
+  claimed_at TIMESTAMPTZ NULL,
+  -- Services still to be looked at, or to be tried again: when to go on.
+  resume_at TIMESTAMPTZ NULL,
+  -- Times in a row the services of the project could not even be listed.
+  failures INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_sigma_readiness_state_org
   ON sigma_readiness_state (organization_id);
+
+-- What the logs of each service carry, learned one service at a time and kept:
+-- a rule or a mapping that changes needs no log to be read again, and work
+-- that stops half way goes on from where it was.
+CREATE TABLE IF NOT EXISTS sigma_service_facts (
+  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  service TEXT NOT NULL,
+  organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  -- Metadata key (nested ones dotted) -> day it was last seen.
+  keys JSONB NOT NULL DEFAULT '{}'::jsonb,
+  products TEXT[] NOT NULL DEFAULT '{}',
+  categories TEXT[] NOT NULL DEFAULT '{}',
+  -- Newest minute with a log of the service when it was looked at.
+  last_minute TIMESTAMPTZ NULL,
+  -- NULL until it was looked at once with success.
+  checked_at TIMESTAMPTZ NULL,
+  failures INTEGER NOT NULL DEFAULT 0,
+  retry_at TIMESTAMPTZ NULL,
+  PRIMARY KEY (project_id, service)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sigma_service_facts_org
+  ON sigma_service_facts (organization_id);
 
 -- A deleted organization accepts no new rows (migration 100).
 DO $$
 DECLARE
   t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['sigma_logsource_mappings', 'sigma_field_aliases', 'sigma_rule_overrides', 'sigma_readiness_state'] LOOP
+  FOREACH t IN ARRAY ARRAY['sigma_logsource_mappings', 'sigma_field_aliases', 'sigma_rule_overrides', 'sigma_readiness_state', 'sigma_service_facts'] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS refuse_deleted_organization ON %I', t);
     EXECUTE format(
       'CREATE TRIGGER refuse_deleted_organization BEFORE INSERT OR UPDATE OF organization_id ON %I '

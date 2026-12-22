@@ -1,12 +1,11 @@
 /**
  * "Can it match", per rule and project: computed in the background, one
- * project at a time and one service at a time, from samples of the last seven
- * days. No step reads all the logs.
+ * project at a time, from what service-facts.ts knows of each service. No step
+ * reads all the logs, and no service holds up the others.
  */
 
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
-import { reservoir } from '../../../database/reservoir.js';
 import { isStale } from '../rule-upgrade.js';
 import { canRun, storedRuleSupport } from '../support-state.js';
 import { ignoresCount, withoutCount } from '../rule-upgrade.js';
@@ -14,7 +13,8 @@ import { loadRuleScopes, appliesToProject } from '../override-scope.js';
 import { createResolver } from './resolver.js';
 import { loadAliasRows, loadMappingRows } from './mapping-service.js';
 import { requiredBranches } from './requirements.js';
-import { evaluatePrepared, prepareService, type ReadinessRule, type ReadinessState, type ServiceFacts } from './readiness-state.js';
+import { evaluatePrepared, prepareService, type Gaps, type ReadinessRule, type ReadinessState } from './readiness-state.js';
+import { refreshServiceFacts, retryAfter, type RefreshOptions } from './service-facts.js';
 
 export type RuleReadiness = {
   ruleId: string;
@@ -24,45 +24,38 @@ export type RuleReadiness = {
   checkedAt: Date;
 };
 
-export const READINESS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-export const READINESS_MAX_SERVICES = 1000;
-/** Levels of nested metadata a field path can be found at. */
-const KEY_DEPTH = 5;
+/**
+ * Time a project may take at once to read its services. What is left goes on
+ * at a later run, after the other projects had their turn.
+ */
+export const PROJECT_BUDGET_MS = 60_000;
 const RULE_CHUNK = 500;
-const VALUE_LIMIT = 20;
 
 const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-async function serviceFacts(projectId: string, service: string, from: Date, to: Date): Promise<ServiceFacts> {
-  const keys = (await reservoir.discoverMetadataKeys({ projectId, service, from, to, depth: KEY_DEPTH })).map((k) => k.key);
-  // The values are asked for only when the logs have the field at all.
-  const values = async (field: 'product' | 'category') =>
-    keys.includes(field)
-      ? (await reservoir.distinct({ field: `metadata.${field}`, projectId, service, from, to, limit: VALUE_LIMIT })).values
-      : [];
-  return { service, keys, products: await values('product'), categories: await values('category') };
-}
-
-/** Compute and store the state of every rule that runs in one project. */
+/**
+ * Compute and store the state of every rule that runs in one project. A rule
+ * that depends on a service not read yet, or that cannot be read, is
+ * `unknown`; the project comes back for what is missing.
+ */
 export async function computeProjectReadiness(
   organizationId: string,
   projectId: string,
-  startedAt: Date = new Date()
+  startedAt: Date = new Date(),
+  options: Partial<Pick<RefreshOptions, 'shouldStop' | 'logs'>> & { budgetMs?: number } = {}
 ): Promise<number> {
-  const to = new Date();
-  const from = new Date(to.getTime() - READINESS_WINDOW_MS);
+  const { budgetMs = PROJECT_BUDGET_MS, ...rest } = options;
   const resolver = createResolver(
     await loadMappingRows(organizationId, projectId),
     await loadAliasRows(organizationId, projectId)
   );
 
-  const { values: services } = await reservoir.distinct({
-    field: 'service', projectId, from, to, limit: READINESS_MAX_SERVICES,
-  });
-  const prepared = [];
-  for (const service of services) {
-    prepared.push(prepareService(await serviceFacts(projectId, service, from, to), resolver));
-  }
+  const services = await refreshServiceFacts({ ...rest, organizationId, projectId, deadline: Date.now() + budgetMs });
+  const prepared = services.known.map((facts) => prepareService(facts, resolver));
+  const gaps: Gaps = {
+    unread: services.unknown.map((service) => ({ service, context: resolver(service)?.full })),
+    unlisted: !services.complete,
+  };
 
   const scopes = await loadRuleScopes(organizationId);
   const ids = (
@@ -96,7 +89,7 @@ export async function computeProjectReadiness(
           detection: ignoresCount(problems) ? withoutCount(row.detection) : row.detection,
         };
         let branches: string[][] | undefined;
-        result = evaluatePrepared(rule, prepared, () => (branches ??= requiredBranches(rule.detection)));
+        result = evaluatePrepared(rule, prepared, () => (branches ??= requiredBranches(rule.detection)), gaps);
       } catch (error) {
         console.error('[SigmaReadiness] Could not read rule %s:', row.id, error);
         result = { state: 'not_supported', missing: [] };
@@ -135,10 +128,30 @@ export async function computeProjectReadiness(
     .execute();
   await db
     .insertInto('sigma_readiness_state')
-    .values({ project_id: projectId, organization_id: organizationId, checked_at: startedAt })
-    .onConflict((oc) => oc.column('project_id').doUpdateSet({ checked_at: startedAt, claimed_at: null }))
+    .values({ project_id: projectId, organization_id: organizationId, checked_at: startedAt, resume_at: services.resumeAt })
+    .onConflict((oc) =>
+      oc.column('project_id').doUpdateSet({ checked_at: startedAt, claimed_at: null, resume_at: services.resumeAt, failures: 0 })
+    )
     .execute();
   return ids.length;
+}
+
+/** The services could not be listed: the claim ends, and the wait grows each time. */
+async function releaseFailed(projectId: string, organizationId: string): Promise<void> {
+  const row = await db
+    .updateTable('sigma_readiness_state')
+    .set({ claimed_at: null, failures: sql<number>`failures + 1` })
+    .where('project_id', '=', projectId)
+    .where('organization_id', '=', organizationId)
+    .returning('failures')
+    .executeTakeFirst();
+  if (!row) return;
+  await db
+    .updateTable('sigma_readiness_state')
+    .set({ resume_at: new Date(Date.now() + retryAfter(row.failures)) })
+    .where('project_id', '=', projectId)
+    .where('organization_id', '=', organizationId)
+    .execute();
 }
 
 /** Take the project that has waited longest, so that no other worker does. */
@@ -152,8 +165,11 @@ async function claimDueProject(): Promise<{ projectId: string; organizationId: s
       WHERE p.deleted_at IS NULL
         AND EXISTS (SELECT 1 FROM sigma_rules r WHERE r.organization_id = p.organization_id)
         AND (s.claimed_at IS NULL OR s.claimed_at < clock_timestamp() - interval '30 minutes')
+        -- After a failure nothing but its own time brings it back.
+        AND (COALESCE(s.failures, 0) = 0 OR s.resume_at <= clock_timestamp())
         AND (
           s.checked_at IS NULL
+          OR s.resume_at <= clock_timestamp()
           OR s.checked_at < clock_timestamp() - interval '24 hours'
           OR s.requested_at > s.checked_at
           OR (s.checked_at < clock_timestamp() - interval '5 minutes'
@@ -179,17 +195,18 @@ async function claimDueProject(): Promise<{ projectId: string; organizationId: s
  * whose rules or mappings changed. A project that fails is tried again later.
  */
 export async function runDueReadiness(
-  options: { maxProjects?: number; pauseMs?: number; shouldStop?: () => boolean } = {}
+  options: { maxProjects?: number; pauseMs?: number; budgetMs?: number; shouldStop?: () => boolean } = {}
 ): Promise<number> {
-  const { maxProjects = 50, pauseMs = 200, shouldStop = () => false } = options;
+  const { maxProjects = 50, pauseMs = 200, budgetMs = PROJECT_BUDGET_MS, shouldStop = () => false } = options;
   let computed = 0;
   while (computed < maxProjects && !shouldStop()) {
     const due = await claimDueProject();
     if (!due) break;
     try {
-      await computeProjectReadiness(due.organizationId, due.projectId, due.startedAt);
+      await computeProjectReadiness(due.organizationId, due.projectId, due.startedAt, { shouldStop, budgetMs });
     } catch (error) {
-      console.error('[SigmaReadiness] Project %s failed:', due.projectId, error);
+      console.error('[SigmaReadiness] Project %s failed, tried again later:', due.projectId, error);
+      await releaseFailed(due.projectId, due.organizationId).catch(() => undefined);
     }
     computed++;
     await new Promise((resolve) => setTimeout(resolve, pauseMs));
@@ -226,7 +243,8 @@ export interface RuleReadinessSummary {
   checkedAt: string;
 }
 
-const STATE_ORDER: ReadinessState[] = ['can_match', 'missing_fields', 'no_logs', 'not_supported'];
+/** Best first. Also the order of the filter in rule-management-service.ts. */
+export const READINESS_ORDER: ReadinessState[] = ['can_match', 'missing_fields', 'unknown', 'no_logs', 'not_supported'];
 
 /** The best state of each rule; with a project, that project's. */
 export async function readinessByRule(
@@ -251,7 +269,7 @@ export async function readinessByRule(
     }
     current.totalProjects++;
     if (checkedAt < current.checkedAt) current.checkedAt = checkedAt;
-    const better = STATE_ORDER.indexOf(row.state) - STATE_ORDER.indexOf(current.state);
+    const better = READINESS_ORDER.indexOf(row.state) - READINESS_ORDER.indexOf(current.state);
     if (better < 0) Object.assign(current, { state: row.state, missing: row.missing, projects: 1 });
     else if (better === 0) {
       current.projects++;
