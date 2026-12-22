@@ -12,7 +12,8 @@
  * - messages being uploaded are limited apart, and the ones over the limit are
  *   not read until there is room (HTTP/2 flow control holds the client);
  * - a message has to arrive in receiveTimeoutMs and be at most 16 MB once
- *   decompressed (grpc-js stops inflating there) and 100 000 records;
+ *   decompressed (grpc-js stops inflating there), and one that the memory of the
+ *   server could never hold is refused, as over HTTP (memory-budget.ts);
  * - two messages are inflated at a time, and the inflated ones waiting to be
  *   stored are bounded in bytes;
  * - large exports are stored one after the other, or their decoded form does
@@ -25,7 +26,7 @@ import net from 'node:net';
 import http2 from 'node:http2';
 import { GrpcStatusError, toGrpcStatus } from './status.js';
 import { measureExport } from './shape.js';
-import { exportCost, ingestMemory, type IngestMemory } from '../memory-budget.js';
+import { exportCost, ingestMemory, TOO_LARGE_MESSAGE, type IngestMemory } from '../memory-budget.js';
 import { Turns, KeyedTurns } from './turns.js';
 import { Connections } from './connections.js';
 import type { OtlpSignal } from '../wire.js';
@@ -93,9 +94,7 @@ const SHUTDOWN_GRACE_MS = 5000;
 const SHUTDOWN_FLUSH_MS = 100;
 /** Messages inflated at once: each can reach 16 MB from a few kB. */
 const MAX_INFLATING = 2;
-/** What one export may hold: 12 times the batch of a default collector. */
-export const MAX_RECORDS = 100_000;
-const MAX_MESSAGES = 1_000_000;
+const ALL = { records: Infinity, messages: Infinity };
 /** Within the 10 seconds an SDK waits for an answer. */
 const TURN_WAIT_MS = 5000;
 /** Seconds asked of a call turned away because the server is full. */
@@ -290,17 +289,11 @@ export async function startOtlpGrpcServer(
 
   /** Stores a received message, when there is memory for it. */
   async function storeWhenRoom(signal: OtlpSignal, message: Buffer, state: CallState): Promise<Uint8Array> {
-    const shape = measureExport(signal, message, { records: MAX_RECORDS, messages: MAX_MESSAGES });
-    if (shape.records > MAX_RECORDS || shape.messages > MAX_MESSAGES) {
-      // Without RetryInfo: the same batch would be refused again.
-      throw new GrpcStatusError(
-        grpc.status.RESOURCE_EXHAUSTED,
-        `Too much in one export, the limit is ${MAX_RECORDS} records: send smaller batches`
-      );
-    }
+    const shape = measureExport(signal, message, ALL);
     const cost = exportCost(message.length, shape);
     if (memory.tooLarge(cost)) {
-      throw new GrpcStatusError(grpc.status.RESOURCE_EXHAUSTED, 'Too much in one export for this server: send smaller batches');
+      // Without RetryInfo: the same batch would be refused again.
+      throw new GrpcStatusError(grpc.status.RESOURCE_EXHAUSTED, TOO_LARGE_MESSAGE);
     }
     const free = await memory.take(cost, TURN_WAIT_MS);
     if (!free) throw busy();

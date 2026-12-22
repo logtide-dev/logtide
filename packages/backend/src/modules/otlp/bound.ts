@@ -6,7 +6,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { decompressGzip, isGzipCompressed, PayloadTooLargeError } from './parser.js';
 import { measureExport, type Shape } from './grpc/shape.js';
-import { exportCost, ingestMemory, SMALL_BYTES, type IngestMemory } from './memory-budget.js';
+import { exportCost, ingestMemory, SMALL_BYTES, TOO_LARGE_MESSAGE, type IngestMemory } from './memory-budget.js';
 import type { OtlpSignal } from './wire.js';
 
 const WAIT_MS = 5000;
@@ -40,7 +40,7 @@ function busy(reply: FastifyReply) {
 }
 
 function tooLarge(reply: FastifyReply) {
-  return reply.code(413).send({ error: 'Too much in one export for this server: send smaller batches' });
+  return reply.code(413).send({ error: TOO_LARGE_MESSAGE });
 }
 
 /** For the routes registered in the plugin that calls it. */

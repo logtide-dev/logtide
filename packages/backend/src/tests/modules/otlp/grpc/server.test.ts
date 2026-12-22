@@ -254,11 +254,10 @@ describe('OTLP gRPC server', () => {
     return Buffer.from(protobuf.Writer.create().uint32(10).bytes(resource).finish());
   };
 
-  it('refuses more than 100 000 records, whatever their size', async () => {
-    const { server, received } = await setup();
-    expect((await call(client(server.port), PATHS.logs, emptyRecords(100_000), KEY)).code).toBe(grpc.status.OK);
-    const over = await call(client(server.port), PATHS.logs, emptyRecords(100_001), KEY);
-    expect(over).toMatchObject({ code: grpc.status.RESOURCE_EXHAUSTED, retrySeconds: null });
+  // HTTP takes it too: what bounds an export is the memory, not a count.
+  it('takes 200 000 records when the server can hold them', async () => {
+    const { server, received } = await setup({ memory: new IngestMemory(2 ** 30) });
+    expect((await call(client(server.port), PATHS.logs, emptyRecords(200_000), KEY)).code).toBe(grpc.status.OK);
     expect(received).toHaveLength(1);
   });
 

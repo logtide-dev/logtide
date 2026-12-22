@@ -19,6 +19,8 @@ const MIN_BUDGET_BYTES = 32 * 1024 * 1024;
 const PER_BYTE = 4;
 const PER_RECORD = 1536;
 const PER_MESSAGE = 128;
+/** Told to the sender of an export refused for good, over gRPC and HTTP. */
+export const TOO_LARGE_MESSAGE = 'Too much in one export for the memory of this server: send smaller batches';
 /** Bodies this small are not worth making anyone wait for. */
 export const SMALL_BYTES = 256 * 1024;
 const MIN_BYTES_BUDGET = 32 * 1024 * 1024;
