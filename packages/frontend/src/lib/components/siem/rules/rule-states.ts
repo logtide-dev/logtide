@@ -8,6 +8,14 @@ export const RULE_STATE_OPTIONS: Array<{ value: SigmaRuleState; label: string; h
   { value: 'off', label: 'Off', hint: 'Does not run' },
 ];
 
+/** What the menu of a rule calls the move to a state. */
+export const MOVE_LABEL: Record<SigmaRuleState, string> = {
+  production: 'Move to production',
+  test: 'Move to test',
+  draft: 'Make it a draft',
+  off: 'Turn off',
+};
+
 export const stateLabel = (state: SigmaRuleState) =>
   RULE_STATE_OPTIONS.find((o) => o.value === state)?.label ?? state;
 

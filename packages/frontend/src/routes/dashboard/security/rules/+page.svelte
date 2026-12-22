@@ -14,7 +14,8 @@
   import { layoutStore } from '$lib/stores/layout';
   import RefreshControl from '$lib/components/app/RefreshControl.svelte';
   import { createAutoRefresh } from '$lib/utils/auto-refresh.svelte';
-  import PageHeader from '$lib/components/app/PageHeader.svelte';
+  import ListPanel from '$lib/components/app/ListPanel.svelte';
+  import SecurityHeader from '$lib/components/siem/shared/SecurityHeader.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import Pagination from '$lib/components/app/Pagination.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
@@ -30,8 +31,10 @@
   import SigmaSyncDialog from '$lib/components/SigmaSyncDialog.svelte';
   import DetectionPacksGalleryDialog from '$lib/components/DetectionPacksGalleryDialog.svelte';
   import EditSigmaChannelsDialog from '$lib/components/EditSigmaChannelsDialog.svelte';
+  import ListChecks from '@lucide/svelte/icons/list-checks';
   import Package from '@lucide/svelte/icons/package';
   import Download from '@lucide/svelte/icons/download';
+  import FileDown from '@lucide/svelte/icons/file-down';
   import FileUp from '@lucide/svelte/icons/file-up';
   import { cannotMatchNow, READINESS_STATES } from '$lib/components/siem/rules/readiness';
   import { RULE_STATE_OPTIONS, stateLabel, undoGroups } from '$lib/components/siem/rules/rule-states';
@@ -68,6 +71,7 @@
     others: number;
     cannotMatch: number;
     reason: string | null;
+    /** One rule, moved from its menu; null for the selection. */
     rule: SigmaRuleListItem | null;
   }>({ ids: [], others: 0, cannotMatch: 0, reason: null, rule: null });
 
@@ -191,6 +195,9 @@
   const selectedCount = $derived(allMatching ? allMatching.rules.length : selected.length);
   const pageSelected = $derived(rules.length > 0 && rules.every((r) => selected.includes(r.id)));
 
+  const selecting = $derived(canManage && selected.length > 0);
+  const selectionTitle = $derived(`${selectedCount.toLocaleString('en-US')} selected`);
+
   // Unticking a row means the choice is by hand again.
   $effect(() => {
     if (allMatching && rules.length > 0 && !loading && !pageSelected) {
@@ -276,7 +283,9 @@
     disabled: () => !$currentOrganization,
   });
 
-  // Reload when the organization or any URL filter changes.
+  // Reload when the organization or any URL filter changes. The rows stay until
+  // the new ones arrive, but never those of another organization.
+  let listedOrg = '';
   $effect(() => {
     if (!browser || !$currentOrganization) {
       rules = [];
@@ -284,8 +293,15 @@
       return;
     }
     page.url.search;
-    $currentOrganization.id;
-    load();
+    const org = $currentOrganization.id;
+    untrack(() => {
+      if (listedOrg !== org) {
+        listedOrg = org;
+        rules = [];
+        total = 0;
+      }
+      load();
+    });
   });
 
   $effect(() => {
@@ -351,15 +367,9 @@
   function chooseState(rule: SigmaRuleListItem, state: SigmaRuleState) {
     const reason = cannotMatchNow(rule);
     if (state !== 'production' || (rule.state !== 'test' && !reason)) return moveOne(rule, state);
-    // The field already shows the choice; say so, or cancelling could not put it back.
-    show(rule, state);
     const tested = rule.state === 'test';
     promotion = { ids: tested ? [rule.id] : [], others: tested ? 0 : 1, cannotMatch: reason ? 1 : 0, reason, rule };
     showPromote = true;
-  }
-
-  function cancelPromotion() {
-    if (promotion.rule) show(promotion.rule, promotion.rule.state);
   }
 
   async function promote() {
@@ -488,137 +498,112 @@
 </svelte:head>
 
 <div class="container mx-auto {containerPadding} {maxWidthClass}">
-  <PageHeader
-    title="Detection rules"
-    description="Manage security detection rules. Import from SigmaHQ, add your own or install detection packs."
-    appliesTo="organization"
+  <SecurityHeader
+    section="rules"
+    description="What LogTide looks for in your logs, and whether each rule can find it."
+    more={[
+      ...(canManage ? [{ label: 'Import a rule from YAML', icon: FileUp, onSelect: () => (showImport = true) }] : []),
+      { label: 'Browse detection packs', icon: Package, onSelect: () => (showPacks = true) },
+      ...(canManage
+        ? [{ label: 'Check again what can match', icon: ListChecks, disabled: rechecking, onSelect: recheck }]
+        : []),
+      { label: 'Export this list as CSV', icon: FileDown, disabled: exporting || total === 0, onSelect: exportCsv },
+    ]}
   >
-    {#snippet actions()}
+    {#snippet scope()}
       <RefreshControl refresh={autoRefresh} busy={loading} disabled={!$currentOrganization} />
-      <Button variant="outline" class="max-md:flex-1" disabled={exporting || total === 0} onclick={exportCsv}>
-        Export CSV
-      </Button>
-      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sources">
-        Rule sources
-      </Button>
-      <Button variant="outline" class="max-md:flex-1" href="/dashboard/security/rules/sync-results">
-        Sync results
-      </Button>
+    {/snippet}
+    {#snippet primary()}
       {#if canManage}
-        <Button variant="outline" class="max-md:flex-1" onclick={() => (showImport = true)}>
-          <FileUp aria-hidden="true" />
-          Import rule
-        </Button>
-      {/if}
-      <Button variant="outline" class="max-md:flex-1" onclick={() => (showPacks = true)}>
-        <Package aria-hidden="true" />
-        Detection packs
-      </Button>
-      {#if canManage}
-        <Button class="max-md:w-full" onclick={() => (showSync = true)}>
+        <Button size="sm" class="max-md:h-11 max-md:flex-1" onclick={() => (showSync = true)}>
           <Download aria-hidden="true" />
           Sync from SigmaHQ
         </Button>
       {/if}
     {/snippet}
-  </PageHeader>
+  </SecurityHeader>
 
-  {#each waitingSources as source (source.id)}
-    <p role="status" class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/50 bg-warning/10 px-3 py-2 text-sm">
-      <span>Rule changes from {source.name} wait for a decision. Nothing has changed yet.</span>
-      <a class="font-medium underline underline-offset-2" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
-        {canManage ? 'Review changes' : 'See changes'}
-      </a>
-    </p>
-  {/each}
+  <div class="space-y-4">
+    <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
 
-  {#if error}
-    <EmptyState variant="error" title="Could not load detection rules" description={error}>
-      {#snippet actions()}
-        <Button variant="outline" onclick={() => load()}>Retry</Button>
-      {/snippet}
-    </EmptyState>
-  {:else if !loading && total === 0 && !filtersActive}
-    <EmptyState
-      variant="setup"
-      title="No detection rules yet"
-      description="Import Sigma rules to find security threats in your logs"
+    <ListPanel
+      label="Rules"
+      count={error ? null : total}
+      noun={['rule', 'rules']}
+      title={selecting ? selectionTitle : undefined}
+      note={selecting
+        ? allMatching?.truncated
+          ? `the first ${selectedCount.toLocaleString('en-US')} that match`
+          : undefined
+        : canManage
+          ? undefined
+          : 'Only owners and admins can change rules'}
+      {loading}
+      notices={waitingSources.length > 0 ? waiting : undefined}
     >
-      {#snippet actions()}
-        {#if canManage}
-          <Button variant="outline" onclick={() => (showImport = true)}>Import rule</Button>
-        {/if}
-        <Button variant="outline" onclick={() => (showPacks = true)}>Browse detection packs</Button>
-        {#if canManage}
-          <Button onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+      {#snippet controls()}
+        {#if selecting}
+          <div class="flex flex-wrap items-center gap-2" role="region" aria-label="Bulk actions">
+            {#if !allMatching && pageSelected && total > rules.length}
+              <Button size="sm" variant="link" class="max-md:h-11" disabled={selectingAll} onclick={selectAll}>
+                Select all {total.toLocaleString('en-US')} matching rules
+              </Button>
+            {/if}
+            <Button size="sm" variant="outline" class="max-md:h-11" onclick={bulkProduction}>To production</Button>
+            <Button size="sm" variant="outline" class="max-md:h-11" onclick={() => bulk('test').catch(() => {})}>To test</Button>
+            <Button size="sm" variant="outline" class="max-md:h-11" onclick={() => bulk('off').catch(() => {})}>Turn off</Button>
+            <Button size="sm" variant="destructive" class="max-md:h-11" onclick={() => (showBulkDelete = true)}>Delete</Button>
+            <Button size="sm" variant="ghost" class="max-md:h-11" onclick={clearSelection}>Clear selection</Button>
+          </div>
+        {:else if $currentOrganization}
+          <RuleViews
+            organizationId={$currentOrganization.id}
+            {filters}
+            onChoose={onFiltersChange}
+            {hidden}
+            onColumns={(next) => {
+              hidden = next;
+              storeHiddenColumns(next);
+            }}
+          />
         {/if}
       {/snippet}
-    </EmptyState>
-  {:else}
-    <div class="space-y-4">
-      {#if $currentOrganization}
-        <RuleViews
-          organizationId={$currentOrganization.id}
-          {filters}
-          onChoose={onFiltersChange}
-          {hidden}
-          onColumns={(next) => {
-            hidden = next;
-            storeHiddenColumns(next);
-          }}
-        />
-      {/if}
-      <RuleFilters value={filters} onChange={onFiltersChange} {projects} />
 
-      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-        <span>"Can it match" compares each rule with your logs of the last 7 days, once a day.</span>
-        {#if canManage}
-          <Button variant="link" class="h-auto p-0" disabled={rechecking} onclick={recheck}>Check again now</Button>
-        {:else}
-          <span>Only owners and admins can change rules.</span>
-        {/if}
-      </p>
-
-      {#if canManage && selected.length > 0}
-        <div
-          class="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2"
-          role="region"
-          aria-label="Bulk actions"
-        >
-          <span class="text-sm max-md:basis-full" role="status">
-            {selectedCount.toLocaleString('en-US')} selected
-            {#if allMatching?.truncated}
-              (the first {selectedCount.toLocaleString('en-US')} that match)
-            {/if}
-          </span>
-          {#if !allMatching && pageSelected && total > rules.length}
-            <Button size="sm" variant="link" class="max-md:basis-full" disabled={selectingAll} onclick={selectAll}>
-              Select all {total.toLocaleString('en-US')} matching rules
-            </Button>
-          {/if}
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={bulkProduction}>To production</Button>
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('test').catch(() => {})}>To test</Button>
-          <Button size="sm" variant="outline" class="max-md:h-11 max-md:flex-1" onclick={() => bulk('off').catch(() => {})}>Turn off</Button>
-          <Button size="sm" variant="destructive" class="max-md:h-11 max-md:flex-1" onclick={() => (showBulkDelete = true)}>Delete</Button>
-          <Button size="sm" variant="ghost" class="max-md:h-11 max-md:basis-full" onclick={clearSelection}>Clear selection</Button>
-        </div>
-      {/if}
-
-      {#if !loading && rules.length === 0}
+      {#if error}
+        <EmptyState variant="error" title="Could not load detection rules" description={error}>
+          {#snippet actions()}
+            <Button variant="outline" size="sm" onclick={() => load()}>Retry</Button>
+          {/snippet}
+        </EmptyState>
+      {:else if !loading && total === 0 && !filtersActive}
         <EmptyState
-          variant="no-results"
-          title="No rules match these filters"
-          description="Try a different search or remove a filter"
+          variant="setup"
+          title="No detection rules yet"
+          description={canManage
+            ? 'Bring in the public rules of SigmaHQ, install a ready made pack, or import a rule of your own.'
+            : 'An owner or admin of the organization can add them.'}
         >
           {#snippet actions()}
-            <Button variant="outline" onclick={clearFilters}>Clear filters</Button>
+            {#if canManage}
+              <Button size="sm" onclick={() => (showSync = true)}>Sync from SigmaHQ</Button>
+            {/if}
+            <Button variant="outline" size="sm" onclick={() => (showPacks = true)}>Browse detection packs</Button>
+            {#if canManage}
+              <Button variant="outline" size="sm" onclick={() => (showImport = true)}>Import rule</Button>
+            {/if}
+          {/snippet}
+        </EmptyState>
+      {:else if !loading && rules.length === 0}
+        <EmptyState variant="no-results" title="No rules match these filters" description="Try a different search or remove a filter">
+          {#snippet actions()}
+            <Button variant="outline" size="sm" onclick={clearFilters}>Clear filters</Button>
           {/snippet}
         </EmptyState>
       {:else}
         <SigmaRulesTable
           {hidden}
           {rules}
-          {loading}
+          loading={loading && rules.length === 0}
           bind:selected
           bind:sort={tableSort}
           {movingId}
@@ -633,11 +618,27 @@
             : undefined}
           onDelete={canManage ? deleteOne : undefined}
         />
-        <Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={goToPage} />
       {/if}
-    </div>
-  {/if}
+
+      {#snippet footer()}
+        {#if !error}<Pagination page={pageNumber} pageSize={PAGE_SIZE} {total} onPageChange={goToPage} />{/if}
+      {/snippet}
+    </ListPanel>
+  </div>
 </div>
+
+{#snippet waiting()}
+  <ul class="space-y-1">
+    {#each waitingSources as source (source.id)}
+      <li role="status" class="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span>Rule changes from {source.name} wait for a decision. Nothing has changed yet.</span>
+        <a class="font-medium underline underline-offset-2" href="/dashboard/security/rules/sources/changes?source={source.id}&run={source.run}">
+          {canManage ? 'Review changes' : 'See changes'}
+        </a>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 
 {#if $currentOrganization}
   <ImportRuleDialog
@@ -676,7 +677,6 @@
     cannotMatch={promotion.cannotMatch}
     cannotMatchReason={promotion.reason}
     onConfirm={promote}
-    onCancel={cancelPromotion}
   />
 {/if}
 

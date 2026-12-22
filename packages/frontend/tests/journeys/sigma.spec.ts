@@ -68,9 +68,10 @@ test.describe('Sigma Journey', () => {
     const sigmaRule = createDetectionSigmaRule(keyword);
 
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/security/rules`);
-    await expect(page.getByRole('heading', { name: 'Detection rules', exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'Rules', level: 1, exact: true })).toBeVisible({ timeout: 30000 });
 
-    await page.getByRole('button', { name: 'Import rule' }).first().click();
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('menuitem', { name: 'Import a rule from YAML' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
@@ -110,27 +111,32 @@ test.describe('Sigma Journey', () => {
     await apiClient.importSigmaRule(organizationId, sigmaRuleYaml(title, 'toggle-test', 'medium'));
 
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/security/rules`);
-    const toggle = page.getByRole('switch', { name: `Enable ${title}` });
-    await expect(toggle).toBeVisible({ timeout: 30000 });
+    const status = (label: string) => page.getByRole('button', { name: `${label}: details for ${title}` });
+    const move = async (to: string) => {
+      await page.getByRole('button', { name: `Actions for ${title}` }).click();
+      await page.getByRole('menuitem', { name: to }).click();
+    };
+    await expect(page.getByRole('link', { name: title })).toBeVisible({ timeout: 30000 });
 
     const enabledInApi = async () =>
       (await apiClient.getSigmaRules(organizationId)).rules.find((r: { title: string }) => r.title === title)?.enabled;
 
     // Imported rules start enabled
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
     expect(await enabledInApi()).toBe(true);
 
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await move('Turn off');
+    await expect(status('Off')).toBeVisible();
     await expect.poll(enabledInApi).toBe(false);
 
     // The state survives a reload
     await page.reload();
-    await expect(page.getByRole('switch', { name: `Enable ${title}` })).toHaveAttribute('aria-checked', 'false', { timeout: 30000 });
+    await expect(status('Off')).toBeVisible({ timeout: 30000 });
 
-    // Toggle back on
-    await page.getByRole('switch', { name: `Enable ${title}` }).click();
-    await expect(page.getByRole('switch', { name: `Enable ${title}` })).toHaveAttribute('aria-checked', 'true');
+    // Back on. A rule that cannot match the logs asks first.
+    await move('Move to production');
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Move to production' });
+    await expect(confirm.or(status('Running'))).toBeVisible();
+    if (await confirm.isVisible()) await confirm.click();
     await expect.poll(enabledInApi).toBe(true);
   });
 
@@ -180,9 +186,10 @@ test.describe('Sigma Journey', () => {
 
   test('8. Sigma rule validation shows errors for invalid YAML', async ({ page }) => {
     await page.goto(`${TEST_FRONTEND_URL}/dashboard/security/rules`);
-    await expect(page.getByRole('heading', { name: 'Detection rules', exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'Rules', level: 1, exact: true })).toBeVisible({ timeout: 30000 });
 
-    await page.getByRole('button', { name: 'Import rule' }).first().click();
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await page.getByRole('menuitem', { name: 'Import a rule from YAML' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel('Rule YAML').fill('this is not valid yaml: [[[');
 

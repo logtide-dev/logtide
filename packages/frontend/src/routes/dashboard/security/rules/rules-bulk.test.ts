@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 const h = vi.hoisted(() => ({
   listRules: vi.fn(),
   bulk: vi.fn(),
+  updateRule: vi.fn(),
   matchingRules: vi.fn(),
   success: vi.fn(),
   successWithAction: vi.fn(),
@@ -14,7 +15,7 @@ vi.mock('$lib/api/sigma-testing', () => ({ sigmaTestingAPI: { testSummaries: h.t
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$lib/api/sigma', () => ({
-  sigmaAPI: { listRules: h.listRules, bulk: h.bulk },
+  sigmaAPI: { listRules: h.listRules, bulk: h.bulk, updateRule: h.updateRule },
   SigmaApiError: class extends Error {},
 }));
 vi.mock('$lib/api/sigma-tuning', () => ({ sigmaTuningAPI: { matchingRules: h.matchingRules } }));
@@ -150,6 +151,58 @@ describe('rules page, everything that matches', () => {
     render(ListPage);
     await waitFor(() => expect(h.listRules).toHaveBeenCalled());
     expect(h.listRules.mock.calls[0][0]).toMatchObject({ quiet: true, fired: false, category: ['security'] });
-    expect(screen.getByRole('button', { name: 'Never fired', pressed: false })).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: /^View: Custom/ }));
+    expect(screen.getByRole('button', { name: /^Never fired/, pressed: false })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Name of the view' })).toBeInTheDocument();
+  });
+});
+
+describe('rules page, the state of one rule', () => {
+  async function move(id: string, to: string) {
+    await fireEvent.keyDown((await screen.findAllByRole('button', { name: `Actions for Rule ${id}` }))[0], { key: 'Enter' });
+    await fireEvent.click(await screen.findByRole('menuitem', { name: to }));
+  }
+
+  it('changes from the row menu', async () => {
+    h.updateRule.mockResolvedValue({});
+    render(ListPage);
+    await move('b', 'Turn off');
+    await waitFor(() => expect(h.updateRule).toHaveBeenCalledWith('b', { organizationId: 'org-1', state: 'off' }));
+    expect(await screen.findByRole('button', { name: 'Off: details for Rule b' })).toBeInTheDocument();
+  });
+
+  it('out of test only after its figures, and stays when cancelled', async () => {
+    render(ListPage);
+    await move('t', 'Move to production');
+    expect(await screen.findByText('It never matched in test')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(h.updateRule).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'In test: details for Rule t', hidden: true })).toBeInTheDocument();
+  });
+});
+
+describe('rules page header', () => {
+  it('has one main action, and the rest in the menu', async () => {
+    render(ListPage);
+    expect(await screen.findByRole('button', { name: 'Sync from SigmaHQ' })).toBeInTheDocument();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim())).toEqual([
+      'Import a rule from YAML', 'Browse detection packs', 'Check again what can match', 'Export this list as CSV',
+    ]);
+  });
+
+  it('gives a member only what a member can do', async () => {
+    organizationStore.setCurrentOrganization({
+      id: 'org-1', name: 'Acme', slug: 'acme', ownerId: 'u', role: 'member',
+      retentionDays: 90, createdAt: new Date(), updatedAt: new Date(),
+    });
+    render(ListPage);
+    expect(await screen.findByText('Only owners and admins can change rules')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sync from SigmaHQ' })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    expect((await screen.findAllByRole('menuitem')).map((i) => i.textContent?.trim())).toEqual([
+      'Browse detection packs', 'Export this list as CSV',
+    ]);
   });
 });
