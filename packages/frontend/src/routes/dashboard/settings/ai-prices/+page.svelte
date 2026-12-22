@@ -13,7 +13,8 @@
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
+  import { isMobile } from '$lib/stores/media-query';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -167,6 +168,51 @@
   <title>AI prices - LogTide</title>
 </svelte:head>
 
+{#snippet actions(row: ModelPrice)}
+  {#if row.price}
+    <Button variant="ghost" size="icon" class="size-8" aria-label="Edit price of {row.model}" onclick={() => open(row)}>
+      <Pencil class="size-4" aria-hidden="true" />
+    </Button>
+  {:else}
+    <Button variant="outline" size="sm" aria-label="Set price for {row.model}" onclick={() => open(row)}>Set price</Button>
+  {/if}
+  {#if row.custom}
+    <Button
+      variant="ghost"
+      size="icon"
+      class="size-8"
+      aria-label="Remove your price of {row.model}"
+      onclick={() => {
+        removing = row;
+        removeOpen = true;
+      }}
+    >
+      <RotateCcw class="size-4" aria-hidden="true" />
+    </Button>
+  {/if}
+{/snippet}
+
+{#snippet source(row: ModelPrice)}
+  {#if row.price}
+    <Badge variant={row.price.source === 'organization' ? 'default' : 'secondary'}>{SOURCES[row.price.source]}</Badge>
+    {#each row.price.tiers.filter((t) => t.minInput > 0) as t (t.minInput)}
+      <span class="block whitespace-nowrap text-xs text-muted-foreground">over {fmt(t.minInput)} input tokens</span>
+    {/each}
+  {:else}
+    <Badge variant="outline">Not set</Badge>
+  {/if}
+{/snippet}
+
+{#snippet amounts(row: ModelPrice, key: (typeof COLUMNS)[number][0])}
+  {#if row.price}
+    {#each row.price.tiers as t (t.minInput)}
+      <span class="block {t.minInput > 0 ? 'text-xs text-muted-foreground' : ''}">{usd(t[key])}</span>
+    {/each}
+  {:else}
+    <span class="text-muted-foreground">-</span>
+  {/if}
+{/snippet}
+
 <div class="space-y-6">
   <PageHeader title="AI prices" description="US dollars per million tokens, used to cost the model calls in your traces.">
     {#snippet actions()}
@@ -199,7 +245,7 @@
     </CardHeader>
     <CardContent>
       {#if loading}
-        <div class="flex justify-center py-8"><Spinner /></div>
+        <PageSkeleton label="Loading prices" rows={4} rowClass="h-40 md:h-16" />
       {:else if error}
         <EmptyState variant="error" title="Could not load the prices" description={error}>
           {#snippet actions()}
@@ -212,6 +258,31 @@
           title="No models seen"
           description="A model shows here when spans carry gen_ai.request.model or gen_ai.response.model."
         />
+      {:else if $isMobile}
+        <ul class="space-y-3">
+          {#each models as row (JSON.stringify([row.provider, row.model]))}
+            <li class="space-y-2 rounded-lg border p-3" data-testid="price-{row.model}">
+              <div>
+                <span class="block break-words font-mono text-sm [overflow-wrap:anywhere]">{row.model}</span>
+                <span class="block text-xs text-muted-foreground">
+                  {row.provider || 'no provider'} · {fmt(row.calls)} {row.calls === 1 ? 'call' : 'calls'} in 7 days
+                </span>
+              </div>
+              <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-sm tabular-nums">
+                {#each COLUMNS as [key, label] (key)}
+                  <div>
+                    <dt class="text-xs text-muted-foreground">{label}</dt>
+                    <dd>{@render amounts(row, key)}</dd>
+                  </div>
+                {/each}
+              </dl>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>{@render source(row)}</div>
+                {#if canEdit}<div class="flex items-center gap-1">{@render actions(row)}</div>{/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
       {:else}
         <div class="overflow-x-auto">
           <Table>
@@ -236,48 +307,15 @@
                   <TableCell class="text-right tabular-nums">{fmt(row.calls)}</TableCell>
                   {#each COLUMNS as [key] (key)}
                     <TableCell class="whitespace-nowrap text-right tabular-nums">
-                      {#if row.price}
-                        {#each row.price.tiers as t (t.minInput)}
-                          <span class="block {t.minInput > 0 ? 'text-xs text-muted-foreground' : ''}">{usd(t[key])}</span>
-                        {/each}
-                      {:else}
-                        <span class="text-muted-foreground">-</span>
-                      {/if}
+                      {@render amounts(row, key)}
                     </TableCell>
                   {/each}
                   <TableCell>
-                    {#if row.price}
-                      <Badge variant={row.price.source === 'organization' ? 'default' : 'secondary'}>{SOURCES[row.price.source]}</Badge>
-                      {#each row.price.tiers.filter((t) => t.minInput > 0) as t (t.minInput)}
-                        <span class="block whitespace-nowrap text-xs text-muted-foreground">over {fmt(t.minInput)} input tokens</span>
-                      {/each}
-                    {:else}
-                      <Badge variant="outline">Not set</Badge>
-                    {/if}
+                    {@render source(row)}
                   </TableCell>
                   {#if canEdit}
                     <TableCell class="whitespace-nowrap text-right">
-                      {#if row.price}
-                        <Button variant="ghost" size="icon" class="size-8" aria-label="Edit price of {row.model}" onclick={() => open(row)}>
-                          <Pencil class="size-4" aria-hidden="true" />
-                        </Button>
-                      {:else}
-                        <Button variant="outline" size="sm" aria-label="Set price for {row.model}" onclick={() => open(row)}>Set price</Button>
-                      {/if}
-                      {#if row.custom}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          class="size-8"
-                          aria-label="Remove your price of {row.model}"
-                          onclick={() => {
-                            removing = row;
-                            removeOpen = true;
-                          }}
-                        >
-                          <RotateCcw class="size-4" aria-hidden="true" />
-                        </Button>
-                      {/if}
+                      {@render actions(row)}
                     </TableCell>
                   {/if}
                 </TableRow>

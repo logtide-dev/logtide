@@ -64,6 +64,26 @@ describe('AI prices page', () => {
     expect(screen.getByRole('button', { name: /add model/i })).toBeInTheDocument();
   });
 
+  it('shows every price and action on a phone, without a table', async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(Page);
+      await waitFor(() => expect(row('gpt-4o')).toBeInTheDocument());
+      expect(screen.queryByRole('table')).not.toBeInTheDocument();
+      expect(row('gpt-4o').textContent).toContain('$10');
+      expect(screen.getByRole('button', { name: 'Set price for mine' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Remove your price of own' })).toBeInTheDocument();
+    } finally {
+      window.matchMedia = real;
+    }
+  });
+
   it('lets a member read only', async () => {
     organizationStore.setCurrentOrganization(org('member') as never);
     render(Page);
