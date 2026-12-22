@@ -4,6 +4,8 @@ export const webhookEventTypeSchema = z.enum([
   'alert.triggered',
   'alert.resolved',
   'incident.created',
+  // Severity rose or a new critical or high rule joined (1.10).
+  'incident.updated',
   'error.detected',
   'monitor.status_changed',
   'monitor.domain_expiry',
@@ -254,6 +256,7 @@ export const WEBHOOK_EVENT_DATA_SCHEMAS = {
   'alert.triggered': alertTriggeredDataSchema,
   'alert.resolved': alertResolvedDataSchema,
   'incident.created': incidentCreatedDataSchema,
+  'incident.updated': incidentCreatedDataSchema,
   'error.detected': errorDetectedDataSchema,
   'monitor.status_changed': monitorStatusChangedDataSchema,
   'monitor.domain_expiry': monitorDomainExpiryDataSchema,
