@@ -14,7 +14,7 @@ vi.mock('$lib/api/projects', () => ({
   },
 }));
 vi.mock('$lib/api/traces', () => ({
-  tracesAPI: { getConversations: h.getConversations, getConversationTurns: h.getConversationTurns },
+  tracesAPI: { getConversations: h.getConversations, getConversationTurns: h.getConversationTurns, getConversationFilters: h.getConversationFilters },
 }));
 vi.mock('$lib/stores/organization', async () => {
   const { writable } = await import('svelte/store');

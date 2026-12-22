@@ -293,7 +293,7 @@ export interface Cost {
   cacheOutsideInput: boolean;
 }
 
-export type ConversationSortBy = 'lastAt' | 'turns' | 'tokens' | 'errors';
+export type ConversationSortBy = 'lastAt' | 'turns' | 'calls' | 'tokens' | 'errors';
 
 interface ConversationCounts {
   turns: number;
@@ -317,6 +317,15 @@ export interface ConversationRow extends ConversationCounts {
   firstProjectId: string;
   /** Null when it could not be read. */
   cost: Cost | null;
+}
+
+export interface ConversationsResponse {
+  conversations: ConversationRow[];
+  total: number;
+  /** A search that could not look at every conversation: there may be more matches. */
+  totalAtLeast?: boolean;
+  /** How many of the most recently active conversations had their first message searched, when not all did. */
+  messagesSearched?: number;
 }
 
 /** One trace of a conversation. */
@@ -796,14 +805,22 @@ export class TracesAPI {
     from: string;
     to: string;
     q?: string;
+    hasService?: string;
+    model?: string;
+    hasErrors?: boolean;
     sortBy?: ConversationSortBy;
     sortOrder?: 'asc' | 'desc';
     limit?: number;
     offset?: number;
-  }): Promise<{ conversations: ConversationRow[]; total: number }> {
+  }): Promise<ConversationsResponse> {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(p)) if (value !== undefined) params.append(key, key === 'projectId' ? projectIdsParam(value as string | string[]) : String(value));
     return this.getSpanJson('/conversations', params);
+  }
+
+  getConversationFilters(p: { projectId: string | string[]; from: string; to: string }): Promise<{ services: string[]; models: string[] }> {
+    const params = new URLSearchParams({ projectId: projectIdsParam(p.projectId), from: p.from, to: p.to });
+    return this.getSpanJson('/conversations/filters', params);
   }
 
   getConversationTurns(p: {
