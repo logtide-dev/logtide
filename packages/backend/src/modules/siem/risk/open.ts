@@ -562,7 +562,7 @@ async function sweepOrganization(
     cursors.set(organizationId, cursor);
   }
   for (let page = 0; page < pages && Date.now() - started < SWEEP_BUDGET_MS; page++) {
-    const recent = await db
+    const recent: { id: string; at: string }[] = await db
       .selectFrom('detection_events')
       .select(['id', sql<string>`time::text`.as('at')])
       .where('organization_id', '=', organizationId)

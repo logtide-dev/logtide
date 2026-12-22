@@ -213,8 +213,9 @@ describe('risk score incidents', () => {
     const id = await createFromDetections({ organizationId: s.orgId, detectionIds: ids }, { userId: s.user.id });
     await db.updateTable('incidents').set({ tlp: 'RED' }).where('id', '=', id).execute();
     await resolve(s, id);
-    // The same host again: closing reset it, so it has to reach the threshold anew.
-    await batch(s, rs.map((rule) => ({ rule, ...host() })));
+    // The same host again. The closed incident was about the address: what was in it counts nothing
+    // but keeps its number, so the same rules bring less the second time.
+    await batch(s, [...rs, ...rs].map((rule) => ({ rule, ...host() })));
     expect(await riskIncidents(s.orgId)).toMatchObject([{ title: 'High risk host: web-1', tlp: 'RED' }]);
   });
 
