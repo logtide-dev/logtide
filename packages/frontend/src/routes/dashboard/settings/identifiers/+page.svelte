@@ -17,14 +17,6 @@
   import { Badge } from '$lib/components/ui/badge';
   import { Switch } from '$lib/components/ui/switch';
   import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-  } from '$lib/components/ui/table';
-  import {
     Dialog,
     DialogContent,
     DialogDescription,
@@ -32,7 +24,9 @@
     DialogHeader,
     DialogTitle,
   } from '$lib/components/ui/dialog';
-  import ListFrame from '$lib/components/app/ListFrame.svelte';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { Snippet } from 'svelte';
   import PageHeader from '$lib/components/app/PageHeader.svelte';
   import ConfirmDialog from '$lib/components/app/ConfirmDialog.svelte';
   import EmptyState from '$lib/components/app/EmptyState.svelte';
@@ -293,11 +287,84 @@
       testing = false;
     }
   }
+
+  // Snippets declared in the template are typed loosely by svelte-check.
+  const customSnip = (s: unknown) => s as Snippet<[IdentifierPattern]>;
+  const builtInSnip = (s: unknown) => s as Snippet<[DefaultPattern]>;
+
+  const customColumns: DataTableColumn<IdentifierPattern>[] = [
+    { key: 'name', header: 'Name', main: true, class: 'min-w-40', cell: customSnip(nameCell) },
+    { key: 'pattern', header: 'Pattern', priority: 1, cell: customSnip(regexCell) },
+    { key: 'fields', header: 'Field names', priority: 2, cell: customSnip(fieldsCell) },
+    { key: 'priority', header: 'Priority', priority: 3, cell: customSnip(priorityCell) },
+    { key: 'enabled', header: 'Enabled', controls: true, cell: customSnip(enabledCell) },
+    { key: 'actions', header: 'Actions', cell: customSnip(actionsCell) },
+  ];
+
+  const builtInColumns: DataTableColumn<DefaultPattern>[] = [
+    { key: 'name', header: 'Name', main: true, class: 'min-w-40', cell: builtInSnip(builtInNameCell) },
+    { key: 'pattern', header: 'Pattern', priority: 1, cell: builtInSnip(regexCell) },
+    { key: 'fields', header: 'Field names', priority: 2, cell: builtInSnip(fieldsCell) },
+    { key: 'priority', header: 'Priority', priority: 3, cell: builtInSnip(priorityCell) },
+  ];
 </script>
 
 <svelte:head>
   <title>Identifiers - LogTide</title>
 </svelte:head>
+
+{#snippet nameCell(pattern: IdentifierPattern)}
+  <div class="font-medium">{pattern.displayName}</div>
+  <div class="break-all font-mono text-xs text-muted-foreground">{pattern.name}</div>
+{/snippet}
+
+{#snippet builtInNameCell(pattern: DefaultPattern)}
+  <div class="font-medium">{pattern.displayName}</div>
+{/snippet}
+
+{#snippet regexCell(pattern: IdentifierPattern | DefaultPattern)}
+  <code class="block max-w-[12rem] truncate rounded bg-muted px-2 py-1 text-xs">{pattern.pattern}</code>
+{/snippet}
+
+{#snippet fieldsCell(pattern: IdentifierPattern | DefaultPattern)}
+  <span class="inline-flex flex-wrap gap-1">
+    {#each pattern.fieldNames.slice(0, 3) as field}
+      <Badge variant="outline" class="text-xs">{field}</Badge>
+    {/each}
+    {#if pattern.fieldNames.length > 3}
+      <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet priorityCell(pattern: IdentifierPattern | DefaultPattern)}
+  <Badge variant="secondary">{pattern.priority}</Badge>
+{/snippet}
+
+{#snippet enabledCell(pattern: IdentifierPattern)}
+  <Switch
+    checked={pattern.enabled}
+    disabled={!canEdit}
+    aria-label={`Enable ${pattern.displayName}`}
+    onCheckedChange={() => handleToggleEnabled(pattern)}
+  />
+{/snippet}
+
+{#snippet actionsCell(pattern: IdentifierPattern)}
+  <MoreActions
+    row
+    label={`Actions for ${pattern.displayName}`}
+    actions={[
+      { label: 'Test', icon: FlaskConical, onSelect: () => openTestDialog(pattern.pattern) },
+      ...(canEdit
+        ? [
+            { label: 'Edit', icon: Pencil, onSelect: () => openEditDialog(pattern) },
+            { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(pattern) },
+          ]
+        : []),
+    ]}
+  />
+{/snippet}
 
 <PageHeader
   title="Identifiers"
@@ -326,14 +393,14 @@
     <!-- Custom Patterns -->
     <Card>
       <CardHeader>
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
             <CardTitle>Custom patterns</CardTitle>
             <CardDescription>
               Organization-specific patterns for your unique identifier formats
             </CardDescription>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <Button variant="outline" onclick={() => openTestDialog()} class="gap-2">
               <FlaskConical class="w-4 h-4" />
               Test pattern
@@ -367,73 +434,7 @@
             {/if}
           </div>
         {:else}
-          <ListFrame>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Pattern</TableHead>
-                  <TableHead>Field names</TableHead>
-                  <TableHead>Priority</TableHead>
-                  <TableHead>Enabled</TableHead>
-                  <TableHead class="w-14"><span class="sr-only">Actions</span></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each customPatterns as pattern}
-                  <TableRow>
-                    <TableCell>
-                      <div>
-                        <div class="font-medium">{pattern.displayName}</div>
-                        <div class="text-xs text-muted-foreground font-mono">{pattern.name}</div>
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
-                        {pattern.pattern}
-                      </code>
-                    </TableCell>
-                    <TableCell>
-                      <div class="flex flex-wrap gap-1">
-                        {#each pattern.fieldNames.slice(0, 3) as field}
-                          <Badge variant="outline" class="text-xs">{field}</Badge>
-                        {/each}
-                        {#if pattern.fieldNames.length > 3}
-                          <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
-                        {/if}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="secondary">{pattern.priority}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <Switch
-                        checked={pattern.enabled}
-                        disabled={!canEdit}
-                        aria-label={`Enable ${pattern.displayName}`}
-                        onCheckedChange={() => handleToggleEnabled(pattern)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <MoreActions
-                        row
-                        label={`Actions for ${pattern.displayName}`}
-                        actions={[
-                          { label: 'Test', icon: FlaskConical, onSelect: () => openTestDialog(pattern.pattern) },
-                          ...(canEdit
-                            ? [
-                                { label: 'Edit', icon: Pencil, onSelect: () => openEditDialog(pattern) },
-                                { label: 'Delete', icon: Trash2, destructive: true, onSelect: () => openDeleteDialog(pattern) },
-                              ]
-                            : []),
-                        ]}
-                      />
-                    </TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </ListFrame>
+          <DataTable label="Custom patterns" columns={customColumns} rows={customPatterns} rowKey={(p: IdentifierPattern) => p.name} dense framed />
         {/if}
       </CardContent>
     </Card>
@@ -455,45 +456,7 @@
             <Spinner size="md" />
           </div>
         {:else}
-          <ListFrame>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Pattern</TableHead>
-                  <TableHead>Field names</TableHead>
-                  <TableHead>Priority</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {#each defaultPatterns as pattern}
-                  <TableRow class="bg-muted/30">
-                    <TableCell>
-                      <div class="font-medium">{pattern.displayName}</div>
-                    </TableCell>
-                    <TableCell>
-                      <code class="text-xs bg-muted px-2 py-1 rounded max-w-[200px] truncate block">
-                        {pattern.pattern}
-                      </code>
-                    </TableCell>
-                    <TableCell>
-                      <div class="flex flex-wrap gap-1">
-                        {#each pattern.fieldNames.slice(0, 3) as field}
-                          <Badge variant="outline" class="text-xs">{field}</Badge>
-                        {/each}
-                        {#if pattern.fieldNames.length > 3}
-                          <Badge variant="outline" class="text-xs">+{pattern.fieldNames.length - 3}</Badge>
-                        {/if}
-                      </div>
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant="secondary">{pattern.priority}</Badge>
-                    </TableCell>
-                  </TableRow>
-                {/each}
-              </TableBody>
-            </Table>
-          </ListFrame>
+          <DataTable label="Built-in patterns" columns={builtInColumns} rows={defaultPatterns} rowKey={(p: DefaultPattern) => p.name} dense framed />
         {/if}
       </CardContent>
     </Card>

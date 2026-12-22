@@ -74,7 +74,7 @@
           <td class="py-1.5 pr-3">
             <button
               type="button"
-              class="flex w-full min-w-40 items-start gap-1 rounded-sm text-left font-mono text-xs leading-5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              class="flex w-full min-w-24 items-start gap-1 rounded-sm text-left font-mono text-xs leading-5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               aria-expanded={open === pattern.id}
               aria-controls="pattern-{i}"
               onclick={() => (open = open === pattern.id ? null : pattern.id)}
@@ -87,7 +87,7 @@
               {pattern.service}{#if compared && change}{', '}change {change}{/if}
             </p>
           </td>
-          <td class="py-1.5 text-xs leading-5 max-sm:hidden">{pattern.service}</td>
+          <td class="max-w-32 py-1.5 text-xs leading-5 [overflow-wrap:anywhere] max-sm:hidden">{pattern.service}</td>
         </tr>
         {#if open === pattern.id}
           <tr id="pattern-{i}" class="border-b bg-muted/40">

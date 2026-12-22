@@ -42,7 +42,7 @@ describe('AI prices page', () => {
     organizationStore.setCurrentOrganization(org('owner') as never);
   });
 
-  const row = (model: string) => screen.getByTestId(`price-${model}`);
+  const row = (model: string) => screen.getByTestId(`price-${model}`).closest<HTMLElement>('tr, li')!;
 
   it('shows each model with its price and where it comes from', async () => {
     render(Page);

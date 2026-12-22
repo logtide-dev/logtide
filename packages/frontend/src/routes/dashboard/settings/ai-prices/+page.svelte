@@ -9,7 +9,9 @@
   import { Label } from '$lib/components/ui/label';
   import { Badge } from '$lib/components/ui/badge';
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '$lib/components/ui/card';
-  import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '$lib/components/ui/table';
+  import DataTable from '$lib/components/app/DataTable.svelte';
+  import type { DataTableColumn } from '$lib/components/app/data-table';
+  import type { Snippet } from 'svelte';
   import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog';
   import IconTip from '$lib/components/app/IconTip.svelte';
   import Info from '@lucide/svelte/icons/info';
@@ -18,7 +20,6 @@
   import EmptyState from '$lib/components/app/EmptyState.svelte';
   import ReadOnlyNotice from '$lib/components/settings/ReadOnlyNotice.svelte';
   import PageSkeleton from '$lib/components/app/PageSkeleton.svelte';
-  import { isMobile } from '$lib/stores/media-query';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Plus from '@lucide/svelte/icons/plus';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -243,6 +244,21 @@
       removeBusy = false;
     }
   }
+
+  // Snippets declared in the template are typed loosely by svelte-check.
+  const snip = (s: unknown) => s as Snippet<[ModelPrice]>;
+
+  // Cache prices leave first, then the calls, then where the price comes from.
+  const columns = $derived<DataTableColumn<ModelPrice>[]>([
+    { key: 'model', header: 'Model', main: true, cell: snip(modelCell) },
+    { key: 'calls', header: 'Calls, 7 days', priority: 3, class: 'text-right tabular-nums', cell: snip(callsCell) },
+    { key: 'input', header: 'Input', priority: 1, class: 'text-right tabular-nums', cell: snip(inputCell) },
+    { key: 'output', header: 'Output', priority: 2, class: 'text-right tabular-nums', cell: snip(outputCell) },
+    { key: 'cacheRead', header: 'Cache read', priority: 5, class: 'text-right tabular-nums', cell: snip(cacheReadCell) },
+    { key: 'cacheWrite', header: 'Cache write', priority: 6, class: 'text-right tabular-nums', cell: snip(cacheWriteCell) },
+    { key: 'source', header: 'Source', priority: 4, fold: 'plain', cell: snip(source) },
+    ...(canEdit ? [{ key: 'actions', header: 'Actions', cell: snip(actions) }] : []),
+  ]);
 </script>
 
 <svelte:head>
@@ -250,6 +266,7 @@
 </svelte:head>
 
 {#snippet actions(row: ModelPrice)}
+  <span class="inline-flex items-center gap-1">
   {#if !row.price}
     <Button variant="outline" size="sm" aria-label="Set price for {row.model}" onclick={() => open(row)}>Set price</Button>
   {/if}
@@ -273,7 +290,18 @@
         : []),
     ]}
   />
+  </span>
 {/snippet}
+
+{#snippet modelCell(row: ModelPrice)}
+  <span data-testid="price-{row.model}" class="block break-all font-mono text-xs">{row.model}</span>
+  <span class="block text-xs text-muted-foreground">{row.provider || 'no provider'}</span>
+{/snippet}
+{#snippet callsCell(row: ModelPrice)}{fmt(row.calls)}{/snippet}
+{#snippet inputCell(row: ModelPrice)}{@render amounts(row, 'input')}{/snippet}
+{#snippet outputCell(row: ModelPrice)}{@render amounts(row, 'output')}{/snippet}
+{#snippet cacheReadCell(row: ModelPrice)}{@render amounts(row, 'cacheRead')}{/snippet}
+{#snippet cacheWriteCell(row: ModelPrice)}{@render amounts(row, 'cacheWrite')}{/snippet}
 
 {#snippet source(row: ModelPrice)}
   {#if row.price}
@@ -341,71 +369,8 @@
           title="No models seen"
           description="A model shows here when spans carry gen_ai.request.model or gen_ai.response.model."
         />
-      {:else if $isMobile}
-        <ul class="space-y-3">
-          {#each models as row (JSON.stringify([row.provider, row.model]))}
-            <li class="space-y-2 rounded-lg border p-3" data-testid="price-{row.model}">
-              <div>
-                <span class="block break-words font-mono text-sm [overflow-wrap:anywhere]">{row.model}</span>
-                <span class="block text-xs text-muted-foreground">
-                  {row.provider || 'no provider'} · {fmt(row.calls)} {row.calls === 1 ? 'call' : 'calls'} in 7 days
-                </span>
-              </div>
-              <dl class="grid grid-cols-2 gap-x-3 gap-y-1 text-sm tabular-nums">
-                {#each COLUMNS as [key, label] (key)}
-                  <div>
-                    <dt class="text-xs text-muted-foreground">{label}</dt>
-                    <dd>{@render amounts(row, key)}</dd>
-                  </div>
-                {/each}
-              </dl>
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>{@render source(row)}</div>
-                {#if canEdit}<div class="flex items-center gap-1">{@render actions(row)}</div>{/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
       {:else}
-        <div class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Model</TableHead>
-                <TableHead class="text-right">Calls, 7 days</TableHead>
-                {#each COLUMNS as [key, label] (key)}
-                  <TableHead class="text-right">{label}</TableHead>
-                {/each}
-                <TableHead>Source</TableHead>
-                {#if canEdit}<TableHead><span class="sr-only">Actions</span></TableHead>{/if}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {#each models as row (JSON.stringify([row.provider, row.model]))}
-                <TableRow data-testid="price-{row.model}">
-                  <TableCell>
-                    <span class="block break-all font-mono text-xs">{row.model}</span>
-                    <span class="block text-xs text-muted-foreground">{row.provider || 'no provider'}</span>
-                  </TableCell>
-                  <TableCell class="text-right tabular-nums">{fmt(row.calls)}</TableCell>
-                  {#each COLUMNS as [key] (key)}
-                    <TableCell class="whitespace-nowrap text-right tabular-nums">
-                      {@render amounts(row, key)}
-                    </TableCell>
-                  {/each}
-                  <TableCell>
-                    {@render source(row)}
-                  </TableCell>
-                  {#if canEdit}
-                    <TableCell class="whitespace-nowrap text-right">
-                      {@render actions(row)}
-                    </TableCell>
-                  {/if}
-                </TableRow>
-              {/each}
-            </TableBody>
-          </Table>
-        </div>
+        <DataTable label="Models" {columns} rows={models} rowKey={(m: ModelPrice) => JSON.stringify([m.provider, m.model])} dense framed />
       {/if}
     </CardContent>
   </Card>

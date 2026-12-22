@@ -6,9 +6,11 @@
 	import { Card, CardContent, CardHeader, CardTitle } from '$lib/components/ui/card';
 	import Button from '$lib/components/ui/button/button.svelte';
 	import { isMobile } from '$lib/stores/media-query';
+	import DataTable from '$lib/components/app/DataTable.svelte';
+	import type { DataTableColumn } from '$lib/components/app/data-table';
+	import type { Snippet } from 'svelte';
 	import Activity from '@lucide/svelte/icons/activity';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Clock from '@lucide/svelte/icons/clock';
 
 	interface Props {
 		events: DetectionEvent[];
@@ -18,11 +20,35 @@
 
 	let { events, loading = false, onEventClick }: Props = $props();
 
-	function truncate(str: string, len: number): string {
-		if (str.length <= len) return str;
-		return str.slice(0, len) + '...';
-	}
+	// Snippets declared in the template are typed loosely by svelte-check.
+	const snip = (s: unknown) => s as Snippet<[DetectionEvent]>;
+
+	const columns: DataTableColumn<DetectionEvent>[] = [
+		{ key: 'severity', header: 'Severity', priority: 1, fold: 'plain', cell: snip(severityCell) },
+		{ key: 'time', header: 'Time', priority: 2, fold: 'plain', cell: snip(timeCell) },
+		{ key: 'rule', header: 'Rule', main: true, cell: snip(ruleCell) },
+		{ key: 'service', header: 'Service', priority: 3, cell: snip(serviceCell) },
+	];
 </script>
+
+{#snippet severityCell(event: DetectionEvent)}
+	<SeverityBadge severity={event.severity} size="sm" />
+{/snippet}
+{#snippet timeCell(event: DetectionEvent)}
+	<span class="text-xs text-muted-foreground"><Timestamp value={event.time} precision="second" /></span>
+{/snippet}
+{#snippet ruleCell(event: DetectionEvent)}
+	<button
+		type="button"
+		class="block w-full truncate rounded-sm text-left font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+		onclick={() => onEventClick?.(event)}
+	>
+		{event.ruleTitle}
+	</button>
+{/snippet}
+{#snippet serviceCell(event: DetectionEvent)}
+	<span class="font-mono text-xs text-muted-foreground">{event.service || '-'}</span>
+{/snippet}
 
 <Card>
 	<CardHeader class="flex flex-row items-center justify-between space-y-0 pb-3">
@@ -70,45 +96,16 @@
 				{/each}
 			</ul>
 		{:else}
-			<div class="overflow-x-auto">
-				<table class="w-full text-sm">
-					<thead>
-						<tr class="border-b bg-muted/30">
-							<th class="text-left py-2 px-4 font-medium text-muted-foreground w-20">Severity</th>
-							<th class="text-left py-2 px-4 font-medium text-muted-foreground w-40">Time</th>
-							<th class="text-left py-2 px-4 font-medium text-muted-foreground">Rule</th>
-							<th class="text-left py-2 px-4 font-medium text-muted-foreground w-32">Service</th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each events.slice(0, 8) as event}
-							<tr
-								class="border-b last:border-0 hover:bg-muted/50 cursor-pointer transition-colors"
-								onclick={() => onEventClick?.(event)}
-							>
-								<td class="py-2 px-4">
-									<SeverityBadge severity={event.severity} size="sm" />
-								</td>
-								<td class="py-2 px-4">
-									<div class="flex items-center gap-1 text-muted-foreground">
-										<Clock class="w-3 h-3" />
-										<span class="text-xs"><Timestamp value={event.time} precision="second" /></span>
-									</div>
-								</td>
-								<td class="py-2 px-4">
-									<span class="font-medium" title={event.ruleTitle}>
-										{truncate(event.ruleTitle, 40)}
-									</span>
-								</td>
-								<td class="py-2 px-4">
-									<span class="font-mono text-xs text-muted-foreground">
-										{event.service || '-'}
-									</span>
-								</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
+			<div class="px-3 pb-3">
+				<DataTable
+					label="Recent security events"
+					{columns}
+					rows={events.slice(0, 8)}
+					rowKey={(e: DetectionEvent) => e.id}
+					onRowClick={(e: DetectionEvent) => onEventClick?.(e)}
+					dense
+					framed
+				/>
 			</div>
 		{/if}
 	</CardContent>
