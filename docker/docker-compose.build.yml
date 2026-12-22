@@ -90,6 +90,7 @@ x-backend-env: &backend-env
   MONGODB_USERNAME: ${MONGODB_USERNAME:-}
   MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
   MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
+  MONGODB_AUTH: ${MONGODB_AUTH:-}
 
 # Time zone of the LogTide containers (TZ in .env). The databases stay on
 # UTC: ClickHouse refuses an empty TZ and returns times in its own zone.
@@ -107,8 +108,10 @@ services:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     command:
@@ -156,8 +159,10 @@ services:
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\""]
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -255,9 +260,11 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    # Only this host (the containers use their own network). Up to 1.9 open on
+    # every interface: DATABASE_BIND_ADDRESS=0.0.0.0 in .env opens it again.
     ports:
-      - "${CLICKHOUSE_PORT:-8123}:8123"
-      - "9000:9000"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${CLICKHOUSE_PORT:-8123}:8123"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:9000:9000"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - ./clickhouse-system-logs.xml:/etc/clickhouse-server/config.d/logtide-system-logs.xml:ro
@@ -277,9 +284,52 @@ services:
     profiles:
       - mongodb
     environment:
-      MONGO_INITDB_DATABASE: ${MONGODB_DATABASE:-logtide}
+      MONGODB_DATABASE: ${MONGODB_DATABASE:-logtide}
+      MONGODB_USERNAME: ${MONGODB_USERNAME:-}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-}
+      MONGODB_AUTH: ${MONGODB_AUTH:-}
+      MONGODB_AUTH_SOURCE: ${MONGODB_AUTH_SOURCE:-}
+    # Creates the user of .env when the database has none (a new volume, or one
+    # that never had a user), then requires authentication. A database whose
+    # users were made by hand starts as it did before.
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        if [ "$$MONGODB_AUTH" = "none" ]; then
+          echo "LogTide: MongoDB runs without authentication (MONGODB_AUTH=none)."
+          exec docker-entrypoint.sh mongod --bind_ip_all
+        fi
+        if [ -z "$$MONGODB_USERNAME" ] || [ -z "$$MONGODB_PASSWORD" ]; then
+          echo "LogTide: set MONGODB_USERNAME and MONGODB_PASSWORD in .env, the user is created at the first start." >&2
+          echo "LogTide: to run MongoDB without authentication set MONGODB_AUTH=none." >&2
+          exit 1
+        fi
+        cd /data/db
+        if [ ! -e .logtide-auth-ready ]; then
+          chown -R mongodb:mongodb /data/db
+          gosu mongodb mongod --dbpath /data/db --bind_ip 127.0.0.1 --fork --logpath /tmp/mongod-setup.log >/dev/null \
+            || { cat /tmp/mongod-setup.log >&2; exit 1; }
+          users=$$(mongosh --quiet --eval 'db.getSiblingDB("admin").system.users.countDocuments()')
+          if [ "$$users" = "0" ]; then
+            touch .logtide-auth
+            mongosh --quiet --eval 'db.getSiblingDB(process.env.MONGODB_AUTH_SOURCE || process.env.MONGODB_DATABASE).createUser({ user: process.env.MONGODB_USERNAME, pwd: process.env.MONGODB_PASSWORD, roles: [{ role: "root", db: "admin" }] })' >/dev/null
+            echo "LogTide: created the MongoDB user of .env."
+          fi
+          if [ -e .logtide-auth ]; then touch .logtide-auth-ready; fi
+          gosu mongodb mongod --dbpath /data/db --shutdown >/dev/null
+        fi
+        if [ -e .logtide-auth-ready ]; then
+          exec docker-entrypoint.sh mongod --auth --bind_ip_all
+        fi
+        echo "LogTide: this database has users that were made by hand, it starts without --auth as before."
+        exec docker-entrypoint.sh mongod --bind_ip_all
+    # Only this host: the containers reach it on their own network. Up to 1.9 it
+    # was open on every interface. Another machine that used this port no longer
+    # reaches it: set DATABASE_BIND_ADDRESS=0.0.0.0 in .env to open it again.
     ports:
-      - "${MONGODB_PORT:-27017}:27017"
+      - "${DATABASE_BIND_ADDRESS:-127.0.0.1}:${MONGODB_PORT:-27017}:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
