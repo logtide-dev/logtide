@@ -287,7 +287,7 @@ async function evaluate(
       ? new Date(
           Math.max(
             earliest.getTime(),
-            Math.min(...group.map((r) => r.judgedUntil!.getTime())) - RECHECK * WINDOW_MS,
+            group.reduce((min, r) => Math.min(min, r.judgedUntil!.getTime()), Infinity) - RECHECK * WINDOW_MS,
           ),
         )
       : earliest;
@@ -351,7 +351,7 @@ async function loadNeeded(
       const recent = since - (RECHECK + 1) * WINDOW_MS;
       ranges = [[recent, end]];
       // Each hour that will be judged: the delay of a late sender moves them back a little.
-      const delay = Math.max(...group.map((r) => r.delayWindows));
+      const delay = group.reduce((max, r) => Math.max(max, r.delayWindows), 0);
       for (let at = since - (delay + 2) * WINDOW_MS; at < target.getTime(); at += WINDOW_MS) {
         for (const [from, to] of neededRanges(new Date(at), config.timezone)) {
           if (to > oldest && from < recent) ranges.push([Math.max(from, oldest), to]);
