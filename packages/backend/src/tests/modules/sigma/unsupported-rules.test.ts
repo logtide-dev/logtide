@@ -56,7 +56,7 @@ const AGGREGATION = {
 };
 
 /** Nothing the engine can run, and nothing that ran the same way before. */
-const BROKEN = { selection: { 'a|fieldref': 'b' }, condition: 'selection' };
+const BROKEN = { selection: 'boom', condition: 'selection' };
 
 async function ruleRow(id: string) {
   return db.selectFrom('sigma_rules').selectAll().where('id', '=', id).executeTakeFirstOrThrow();
@@ -270,7 +270,8 @@ describe('unsupported rules', () => {
     const events = await db.selectFrom('detection_events').selectAll().where('organization_id', '=', orgId).execute();
     expect(events).toHaveLength(4);
     expect(events.every((e) => e.grouping_state === 'apart' && e.grouping_key === null)).toBe(true);
-    expect(queueAdd).not.toHaveBeenCalled();
+    // the upgrade notice queues its own email; no alert goes out for the detections
+    expect(queueAdd.mock.calls.filter(([name]) => name === 'send-notification')).toEqual([]);
 
     await processIncidentAutoGrouping({});
     const incidents = await db.selectFrom('incidents').select('id').where('organization_id', '=', orgId).execute();
