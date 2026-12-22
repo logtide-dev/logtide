@@ -46,7 +46,7 @@ describe('clickhouse numeric attribute filters', () => {
   it('trace comparisons are Float64 parameters', () => {
     const queryParams: Record<string, unknown> = {};
     const { common } = traceConditionParts({ projectId: 'p', ...RANGE, durationComparisons: [{ op: 'gte', value: 2.5 }], spanCountComparisons: [{ op: 'lte', value: 4 }] }, queryParams);
-    expect(common).toContain('toFloat64(duration_ms) >= {p_tdc0:Float64}');
+    expect(common).toContain(`toFloat64(toUInt64(greatest(0, dateDiff('millisecond', start_time, end_time)))) >= {p_tdc0:Float64}`);
     expect(common).toContain('toFloat64(span_count) <= {p_tsc0:Float64}');
     expect(queryParams).toMatchObject({ p_tdc0: 2.5, p_tsc0: 4 });
   });
