@@ -100,6 +100,25 @@ describe('Alert History', () => {
         expect(history2.history[0].ruleName).toBe('Project 2 Rule');
     });
 
+    it('filters by rule, and never returns a rule of another organization', async () => {
+        const a = await createTestContext();
+        const b = await createTestContext();
+        const mine = await createTestAlertRule({ organizationId: a.organization.id, projectId: a.project.id, name: 'Mine' });
+        const other = await createTestAlertRule({ organizationId: a.organization.id, projectId: a.project.id, name: 'Other' });
+        const theirs = await createTestAlertRule({ organizationId: b.organization.id, projectId: b.project.id, name: 'Theirs' });
+        await db
+            .insertInto('alert_history')
+            .values([mine, mine, other, theirs].map((r) => ({ rule_id: r.id, triggered_at: new Date(), log_count: 1 })))
+            .execute();
+
+        const own = await alertsService.getAlertHistory(a.organization.id, { ruleId: mine.id });
+        expect(own.total).toBe(2);
+        expect(own.history.map((h) => h.ruleName)).toEqual(['Mine', 'Mine']);
+
+        const foreign = await alertsService.getAlertHistory(a.organization.id, { ruleId: theirs.id });
+        expect(foreign).toEqual({ history: [], total: 0 });
+    });
+
     it('should paginate results', async () => {
         const { organization, project } = await createTestContext();
 

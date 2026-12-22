@@ -1182,7 +1182,7 @@ export class AlertsService {
    */
   async getAlertHistory(
     organizationId: string,
-    options?: { projectId?: string; limit?: number; offset?: number }
+    options?: { projectId?: string; ruleId?: string; limit?: number; offset?: number }
   ) {
     let query = db
       .selectFrom('alert_history')
@@ -1224,6 +1224,8 @@ export class AlertsService {
       );
     }
 
+    if (options?.ruleId) query = query.where('alert_history.rule_id', '=', options.ruleId);
+
     const results = await query
       .orderBy('alert_history.triggered_at', 'desc')
       .limit(options?.limit ?? 100)
@@ -1243,6 +1245,10 @@ export class AlertsService {
           eb('alert_rules.project_id', 'is', null),
         ])
       );
+    }
+
+    if (options?.ruleId) {
+      totalQuery = totalQuery.where('alert_history.rule_id', '=', options.ruleId);
     }
 
     const total = await totalQuery.executeTakeFirst();

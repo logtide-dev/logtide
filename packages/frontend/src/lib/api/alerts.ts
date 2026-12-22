@@ -162,6 +162,7 @@ export interface AlertHistory {
 
 export interface GetHistoryOptions {
   projectId?: string;
+  ruleId?: string;
   limit?: number;
   offset?: number;
 }
@@ -371,6 +372,7 @@ export class AlertsAPI {
   ): Promise<{ history: AlertHistory[]; total: number }> {
     const params = new URLSearchParams({ organizationId });
     if (options.projectId) params.append('projectId', options.projectId);
+    if (options.ruleId) params.append('ruleId', options.ruleId);
     if (options.limit) params.append('limit', options.limit.toString());
     if (options.offset) params.append('offset', options.offset.toString());
 
