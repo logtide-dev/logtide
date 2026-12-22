@@ -46,13 +46,13 @@
       <div class="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t pt-2 text-xs text-muted-foreground">
         <span>
           GeoIP:
-          <span class={health.enrichment.geoIp.ready ? stateTone('ok').text : stateTone('acknowledged').text}>
+          <span class={health.enrichment.geoIp.ready ? stateTone('ok').text : stateTone('warning').text}>
             {health.enrichment.geoIp.ready ? 'ready' : 'unavailable'}
           </span>
         </span>
         <span>
           IP reputation:
-          <span class={health.enrichment.ipReputation.ready ? stateTone('ok').text : stateTone('acknowledged').text}>
+          <span class={health.enrichment.ipReputation.ready ? stateTone('ok').text : stateTone('warning').text}>
             {health.enrichment.ipReputation.ready ? 'ready' : 'unavailable'}
           </span>
         </span>

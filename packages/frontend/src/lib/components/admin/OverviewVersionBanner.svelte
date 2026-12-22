@@ -24,7 +24,7 @@
 {#if version || failed}
   <div
     class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-4 py-2.5 text-sm {updateAvailable
-      ? stateTone('acknowledged').badge
+      ? stateTone('warning').badge
       : 'border-border bg-card'}"
     data-testid="version-banner"
   >

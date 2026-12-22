@@ -194,7 +194,7 @@
           ? stateTone('ok').dot
           : liveStatus === 'failed'
             ? stateTone('failed').dot
-            : stateTone('acknowledged').dot + ' animate-pulse'}"
+            : stateTone('warning').dot + ' animate-pulse'}"
       ></span>
       {liveStatus === 'live' ? 'live' : liveStatus === 'failed' ? 'stream unavailable' : 'connecting'}
       {#if behind}

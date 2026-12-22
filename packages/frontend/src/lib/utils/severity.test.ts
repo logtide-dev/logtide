@@ -34,9 +34,10 @@ describe('severityTone', () => {
 
 describe('stateTone', () => {
   it.each([
-    ['open', GRAY, 'secondary'],
-    ['acknowledged', AMBER, 'warning'],
-    ['investigating', AMBER, 'warning'],
+    ['open', AMBER, 'warning'],
+    ['warning', AMBER, 'warning'],
+    ['acknowledged', BLUE, 'info'],
+    ['investigating', BLUE, 'info'],
     ['resolved', GREEN, 'success'],
     ['false_positive', GRAY, 'muted'],
     ['false-positive', GRAY, 'muted'],
@@ -44,6 +45,8 @@ describe('stateTone', () => {
     ['ok', GREEN, 'success'],
     ['up', GREEN, 'success'],
     ['down', RED, 'destructive'],
+    ['ignored', GRAY, 'muted'],
+    ['paused', GRAY, 'muted'],
     ['snoozed', GRAY, 'muted'],
     ['disabled', GRAY, 'muted'],
     ['pending', GRAY, 'secondary'],

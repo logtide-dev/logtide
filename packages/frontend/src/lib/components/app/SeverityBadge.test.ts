@@ -3,11 +3,11 @@ import { render, screen } from '@testing-library/svelte';
 import SeverityBadge from './SeverityBadge.svelte';
 
 describe('SeverityBadge', () => {
-  it('shows an investigating state as Acknowledged in the amber tone', () => {
+  it('shows an investigating state as Acknowledged in the blue tone', () => {
     render(SeverityBadge, { kind: 'state', value: 'investigating' });
     const el = screen.getByTestId('severity-badge');
     expect(el.textContent?.trim()).toBe('Acknowledged');
-    expect(el.className).toContain('warning');
+    expect(el.className).toContain('info');
   });
 
   it('labels a level case-insensitively', () => {

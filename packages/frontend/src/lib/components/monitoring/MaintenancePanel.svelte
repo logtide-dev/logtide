@@ -62,7 +62,7 @@
   // Maintenance states reuse the shared state tones.
   const STATUS_TONES: Record<string, string> = {
     scheduled: 'pending',
-    in_progress: 'acknowledged',
+    in_progress: 'in_progress',
     completed: 'resolved',
   };
 
