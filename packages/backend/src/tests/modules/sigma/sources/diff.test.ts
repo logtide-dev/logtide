@@ -19,7 +19,7 @@ const broken = (path: string, position: number | null = null): InvalidRule => ({
 describe('source differences', () => {
   it('finds nothing when nothing changed', () => {
     const d = run([had('a', '1'), had('b', null)], source([next('a', '1'), next('b', null)]));
-    expect(d).toEqual({ changes: [], unchanged: ['rule-a-1-0', 'rule-b-null-0'], bytes: 20 });
+    expect(d).toEqual({ changes: [], unchanged: ['rule-a-1-0', 'rule-b-null-0'], bytes: 20, textBytes: expect.any(Number) });
   });
 
   it('tells added, changed, moved and removed rules apart', () => {

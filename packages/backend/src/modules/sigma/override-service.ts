@@ -336,9 +336,9 @@ export async function duplicateAsCustom(
     level: override?.level ?? rule.level,
   };
   const scope = override?.project_ids;
-  await assertRoomForRuleBytes(organizationId, loadedBytes({ ...rule, detection }));
-
   const text = keepAttribution(copyYaml(copy), rule);
+  await assertRoomForRuleBytes(organizationId, loadedBytes({ ...rule, detection }), Buffer.byteLength(text));
+
   return db.transaction().execute(async (trx) => {
     const inserted = await trx
       .insertInto('sigma_rules')

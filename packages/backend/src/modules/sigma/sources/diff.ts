@@ -55,6 +55,8 @@ export interface SourceChange {
   message: string | null;
   /** It would stop a rule in production, or give its state to another: it waits for a person, also when the others do not. */
   hold?: boolean;
+  /** Not surely the same rule, which was not in production: to hold if it is by now. */
+  doubtful?: boolean;
 }
 
 export interface DiffOptions {
@@ -70,6 +72,8 @@ export interface SourceDiff {
   unchanged: string[];
   /** Bytes the engine loads for the rules of the source, written out. */
   bytes: number;
+  /** Bytes of their text, with its comments. */
+  textBytes: number;
 }
 
 /** Why the engine could no longer run a rule that runs now, null when it could. */
@@ -98,6 +102,14 @@ export function isKept(change: Pick<SourceChange, 'ruleId' | 'message'>): boolea
   return change.ruleId !== null && !!change.message?.endsWith('goes on with the text it had.');
 }
 
+/** The change, waiting for a person: it may give the state of a rule in production to another. */
+export function heldAsDoubtful(change: SourceChange, title: string): SourceChange {
+  return {
+    ...change, hold: true,
+    message: `It may not be the same rule as "${title}", which is in production. If this is another rule, dismiss the change: the old one goes on as it is, and the new one stays out until its text changes.`,
+  };
+}
+
 const isRunning = (state: SigmaRuleState) => state === 'test' || state === 'production';
 
 export function diffSource(
@@ -115,8 +127,10 @@ export function diffSource(
   const unchanged: string[] = [];
   const idCount = new Map<string, number>();
   let bytes = 0;
-  for (const { sigmaId, bytes: own } of source.rules) {
+  let textBytes = 0;
+  for (const { sigmaId, bytes: own, yaml } of source.rules) {
     bytes += own;
+    textBytes += Buffer.byteLength(yaml);
     if (sigmaId) idCount.set(sigmaId, (idCount.get(sigmaId) ?? 0) + 1);
   }
 
@@ -149,11 +163,9 @@ export function diffSource(
           afterYaml: null, message: goesOnAsItWas(reason),
         });
       } else {
-        changes.push(
-          before.state === 'production' && doubtful.has(next)
-            ? { ...change, message: `It may not be the same rule as "${before.title}", which is in production. If this is another rule, dismiss the change: the old one goes on as it is.`, hold: true }
-            : { ...change, message: null }
-        );
+        const sure = { ...change, message: null };
+        if (!doubtful.has(next)) changes.push(sure);
+        else changes.push(before.state === 'production' ? heldAsDoubtful(sure, before.title) : { ...sure, doubtful: true });
       }
     } else if (!placed) {
       changes.push({ ...base(next), kind: 'moved', previousPath, ruleId: before.id, afterYaml: null, message: null });
@@ -211,7 +223,7 @@ export function diffSource(
       message: `${more} more files or rules cannot be used. Correct the ones listed to see the others.`,
     });
   }
-  return { changes, unchanged, bytes };
+  return { changes, unchanged, bytes, textBytes };
 }
 
 /** Removing many rules at once is what an emptied folder, a wrong branch or a rewritten history looks like. */

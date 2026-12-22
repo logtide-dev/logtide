@@ -159,7 +159,7 @@ export class SigmaService {
     state: SigmaRuleState,
     userId: string | null
   ): Promise<SigmaRuleRecord> {
-    await assertRoomForRuleBytes(organizationId, loadedBytes(rule));
+    await assertRoomForRuleBytes(organizationId, loadedBytes(rule), Buffer.byteLength(rawYaml));
     // Extract MITRE tags
     const mitre = this.extractMitreTags(rule.tags);
 
@@ -306,7 +306,8 @@ export class SigmaService {
         .executeTakeFirst();
       if (!current) return null;
       const growth = loadedBytes(rule) - loadedBytes(current);
-      if (growth > 0) await assertRoomForRuleBytes(organizationId, growth);
+      const longer = Buffer.byteLength(rawYaml) - Buffer.byteLength(current.raw_yaml ?? '');
+      if (growth > 0 || longer > 0) await assertRoomForRuleBytes(organizationId, Math.max(growth, 0), Math.max(longer, 0));
       // Editing a rule that runs with its count ignored must not switch it off
       // by surprise: the edit is refused and the rule stays as it is.
       if (!support.supported && ignoresCount(current.support_problems)) {

@@ -46,40 +46,53 @@ export async function countFromLaterCommit(organizationId: string, publishedAt: 
 export async function loadStoredRules(
   origin: RuleOrigin,
   publishedAt: Date | null = null
-): Promise<{ stored: StoredRule[]; texts: Map<string, string> }> {
-  let query = db.selectFrom('sigma_rules').selectAll().where('organization_id', '=', origin.organizationId);
+): Promise<StoredRule[]> {
+  let query = db
+    .selectFrom('sigma_rules')
+    .select([
+      'id', 'title', 'sigma_id', 'repository_path', 'repository_position', 'sigmahq_path', 'sigmahq_commit', 'source_hash',
+      'source_removed_at', 'state', 'support_version', 'support_problems', 'conversion_status', 'repository_id', 'last_synced_at',
+    ])
+    .where('organization_id', '=', origin.organizationId);
   query = origin.repositoryId
     ? query.where('repository_id', '=', origin.repositoryId)
     : query.where('sigmahq_path', 'is not', null).where('repository_id', 'is', null);
   const rows = await query.orderBy('created_at').orderBy('id').execute();
-  const texts = new Map(rows.map((row) => [row.id, yamlOf(row)]));
-  const stored = rows.map((row): StoredRule => {
-    return {
-      id: row.id,
-      title: row.title,
-      sigmaId: row.sigma_id,
-      path: (origin.repositoryId ? row.repository_path : row.sigmahq_path) ?? '',
-      position: origin.repositoryId ? row.repository_position : 0,
-      hash: row.source_hash ?? textHash(texts.get(row.id)!),
-      removed: row.source_removed_at !== null,
-      state: row.state,
-      check: {
-        support_version: row.support_version, support_problems: row.support_problems,
-        conversion_status: row.conversion_status, sigmahq_path: row.sigmahq_path, repository_id: row.repository_id,
-      },
-      newerThanSource: !origin.repositoryId && isFromLaterCommit(row, publishedAt),
-    };
-  });
-  return { stored, texts };
+  // Only SigmaHQ rules from before 1.10 have no hash yet.
+  const texts = await textsOf(origin.organizationId, rows.filter((row) => row.source_hash === null).map((row) => row.id));
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    sigmaId: row.sigma_id,
+    path: (origin.repositoryId ? row.repository_path : row.sigmahq_path) ?? '',
+    position: origin.repositoryId ? row.repository_position : 0,
+    hash: row.source_hash ?? textHash(texts.get(row.id)!),
+    removed: row.source_removed_at !== null,
+    state: row.state,
+    check: {
+      support_version: row.support_version, support_problems: row.support_problems,
+      conversion_status: row.conversion_status, sigmahq_path: row.sigmahq_path, repository_id: row.repository_id,
+    },
+    newerThanSource: !origin.repositoryId && isFromLaterCommit(row, publishedAt),
+  }));
+}
+
+async function textsOf(organizationId: string, ruleIds: string[]): Promise<Map<string, string>> {
+  if (ruleIds.length === 0) return new Map();
+  const rows = await db
+    .selectFrom('sigma_rules')
+    .selectAll()
+    .where('organization_id', '=', organizationId)
+    .where('id', '=', sql<string>`ANY(${ruleIds}::uuid[])`)
+    .execute();
+  return new Map(rows.map((row) => [row.id, yamlOf(row)]));
 }
 
 /** The text each rule has now, for the changes that replace it. */
-export function withTextBefore(changes: SourceChange[], texts: Map<string, string>): SourceChange[] {
-  return changes.map((change) =>
-    change.ruleId && (change.afterYaml !== null || change.kind === 'removed')
-      ? { ...change, beforeYaml: texts.get(change.ruleId) ?? null }
-      : change
-  );
+export async function withTextBefore(organizationId: string, changes: SourceChange[]): Promise<SourceChange[]> {
+  const replaces = (change: SourceChange) => change.ruleId !== null && (change.afterYaml !== null || change.kind === 'removed');
+  const texts = await textsOf(organizationId, changes.filter(replaces).map((change) => change.ruleId!));
+  return changes.map((change) => (replaces(change) ? { ...change, beforeYaml: texts.get(change.ruleId!) ?? null } : change));
 }
 
 /** Titles of the organization's other rules that have one of these Sigma ids. */

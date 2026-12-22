@@ -4,7 +4,7 @@ import { capabilities } from '../../../../capabilities/facade.js';
 import { getSyncChange, listSyncChanges, listSyncEntries, listSyncRuns } from '../../../../modules/sigma/sync-results.js';
 import { setRuleState } from '../../../../modules/sigma/rule-state.js';
 import { SigmaDetectionEngine } from '../../../../modules/sigma/detection-engine.js';
-import { loadedRuleBytes } from '../../../../modules/sigma/organization-size.js';
+import { loadedRuleBytes, ruleTextBytes } from '../../../../modules/sigma/organization-size.js';
 import { Claim, claimNext, claimSource, nextNight, STALE_CLAIM_MS } from '../../../../modules/sigma/sources/claims.js';
 import { SourceError, type SourceErrorCode } from '../../../../modules/sigma/sources/errors.js';
 import type { SourceReader } from '../../../../modules/sigma/sources/reading.js';
@@ -166,7 +166,7 @@ describe('synchronization of a source', () => {
     const next = Object.fromEntries(Object.entries(files('# edited\n')).map(([path, content]) => [path, `${content}# again\n`]));
     const origin = { organizationId: orgId, repositoryId: repoId };
     const read = readRuleFiles(Object.entries(next).map(([path, content]) => ({ path, content: Buffer.from(content) })));
-    const { stored } = await loadStoredRules(origin);
+    const stored = await loadStoredRules(origin);
     const diff = diffSource(stored, read, { addNew: true });
     let left = checks;
     const stop = async () => { if (left-- <= 0) throw new SourceError('INTERRUPTED'); };
@@ -237,12 +237,13 @@ describe('synchronization of a source', () => {
     expect((await listSyncEntries({ organizationId: orgId, runId: run.id, limit: 1, offset: 0 })).total).toBe(301);
   });
 
+  const heavy = (name: string, where: 'detection' | 'logsource') => {
+    const list = `[${Array(300).fill('*a').join(',')}]`;
+    return `title: ${name}\nid: ${name}\nx: &a "${'q'.repeat(800)}"\nlogsource:\n  product: linux\n${where === 'logsource' ? `  definition: ${list}\n` : ''}detection:\n  s:\n    f|contains: ${where === 'detection' ? list : 'z'}\n  condition: s\n`;
+  };
+  const batch = (letter: string, n: number, where: 'detection' | 'logsource') => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${letter}${i}.yml`, heavy(`${letter}${i}`, where)]));
+
   it('counts everything the engine loads, wherever the aliases are, and the rules the repository has dropped', async () => {
-    const heavy = (name: string, where: 'detection' | 'logsource') => {
-      const list = `[${Array(300).fill('*a').join(',')}]`;
-      return `title: ${name}\nid: ${name}\nx: &a "${'q'.repeat(800)}"\nlogsource:\n  product: linux\n${where === 'logsource' ? `  definition: ${list}\n` : ''}detection:\n  s:\n    f|contains: ${where === 'detection' ? list : 'z'}\n  condition: s\n`;
-    };
-    const batch = (letter: string, n: number, where: 'detection' | 'logsource') => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${letter}${i}.yml`, heavy(`${letter}${i}`, where)]));
     await sync(at('c0', batch('x', 100, 'logsource')));
     expect((await repo()).problem).toMatchObject({ code: 'RULES_TOO_LARGE' });
 
@@ -262,6 +263,71 @@ describe('synchronization of a source', () => {
     const counted = await loadedRuleBytes(orgId);
     expect(counted).toBeLessThanOrEqual(32 * 2 ** 20);
     expect(JSON.stringify(loaded).length).toBeLessThan(counted * 1.05);
+  });
+
+  it('counts the text too, comments and dropped rules included, and does not read what it does not need', async () => {
+    await repositoryService.update(orgId, repoId, { initialState: 'off' });
+    const comment = `# ${'c'.repeat(97)}\n`.repeat(4000);
+    const batch = (letter: string) => Object.fromEntries(Array.from({ length: 35 }, (_, i) => [`${letter}${i}.yml`, text(`${letter}${i}`, `${letter}${i}`) + comment]));
+    for (const commit of ['a', 'b', 'c']) {
+      await sync(at(commit, batch(commit)));
+      const [run] = await runs();
+      if (run?.state === 'waiting') {
+        await decideRun(orgId, run.id, userId, true);
+        await sync(at(commit, {}));
+      }
+    }
+    expect((await repo()).problem).toMatchObject({ code: 'TOO_MUCH_FOR_ORGANIZATION' });
+    expect(await rules()).toHaveLength(70);
+    expect(await loadedRuleBytes(orgId)).toBeLessThan(100_000);
+    expect(await ruleTextBytes(orgId)).toBeGreaterThan(26 * 2 ** 20);
+    const stored = await loadStoredRules({ organizationId: orgId, repositoryId: repoId });
+    expect(stored).toHaveLength(70);
+    expect(JSON.stringify(stored).length).toBeLessThan(100_000);
+  });
+
+  it('looks at the size again when several sources are accepted together', async () => {
+    const ids = [repoId, ...(await Promise.all([1, 2].map((n) => connect({ name: `More ${n}`, url: `https://git.example.com/acme/${n}.git` })))).map((r) => r.id)];
+    for (const [i, id] of ids.entries()) {
+      await repositoryService.update(orgId, id, { updateMode: 'review' });
+      await db.updateTable('sigma_repositories').set({ next_check_at: new Date(Date.now() + 3_600_000) }).where('organization_id', '=', orgId).execute();
+      await sync(at(`c${i}`, batch(`r${i}x`, 60, 'detection')), id);
+    }
+    for (const id of ids) {
+      const { waitingRunId } = await repositoryService.get(orgId, id);
+      await decideRun(orgId, waitingRunId!, userId, true);
+      await sync(at('later', {}), id);
+    }
+    const problems = await Promise.all(ids.map(async (id) => (await repositoryService.get(orgId, id)).problem?.code ?? null));
+    expect(problems).toEqual([null, null, 'TOO_MUCH_FOR_ORGANIZATION']);
+    expect(await rules()).toHaveLength(120);
+  });
+
+  it('asks about a rule put in production while the source was being compared', async () => {
+    const all = { ...many(8), 'x.yml': text('old') };
+    await sync(at('c1', all));
+    const id = async (word: string) => (await rules()).find((r) => r.title === `Finds ${word}`)!.id;
+    const [gone, replaced] = [await id('w0'), await id('old')];
+    const { 'rules/r0.yml': _gone, ...rest } = many(8);
+    const files = { ...rest, 'x.yml': text('other') };
+    await sync(async (_row, _known, compareWith) => {
+      const { stored, options } = await compareWith!([]);
+      const { tooMuch: _none, ...source } = readRuleFiles(Object.entries(files).map(([path, content]) => ({ path, content: Buffer.from(content) })));
+      const diff = diffSource(stored, source, options);
+      expect(diff.changes.some((c) => c.hold)).toBe(false);
+      await setRuleState([gone, replaced], 'production', { organizationId: orgId, userId });
+      return { commit: 'c2', diff };
+    });
+    expect(await states()).toMatchObject({ w0: 'production', old: 'production' });
+    expect((await rules()).find((r) => r.id === gone)!.source_removed_at).toBeNull();
+    const [run] = await runs();
+    expect(run).toMatchObject({ state: 'waiting', removed: 1, changed: 1 });
+    const { changes } = await listSyncChanges({ organizationId: orgId, runId: run.id, kind: 'changed', limit: 1, offset: 0 });
+    expect(changes[0].message).toMatch(/which is in production.*stays out until its text changes\.$/);
+    expect((await notices()).map((n) => n.title)).toEqual(['2 rules wait for your decision']);
+    await decideRun(orgId, run.id, userId, true);
+    await sync(at('c2', {}));
+    expect(await states()).toMatchObject({ w0: 'off', other: 'production' });
   });
 
   it('never takes a failed reading for removed rules, and tells once', async () => {

@@ -24,7 +24,7 @@ import { checkRuleSupport, type SupportResult } from '../support-check.js';
 import { canRun, planSourceUpdate, supportColumns, unsupportedNotes } from '../support-state.js';
 import type { SyncEntry } from '../sync-results.js';
 import { isRunning, type ParsedSigmaRule } from '../types.js';
-import { goesOnAsItWas, isKept, turnsOff, type SourceChange } from './diff.js';
+import { goesOnAsItWas, heldAsDoubtful, isKept, turnsOff, type SourceChange } from './diff.js';
 import { textHash } from './rule-files.js';
 
 export interface ApplyTarget {
@@ -50,6 +50,8 @@ export interface AppliedChanges {
   entries: SyncEntry[];
   /** Rules switched off because the source no longer has them. */
   stopped: { id: string; title: string }[];
+  /** Left as they were, for a person to decide: the rule was put in production meanwhile. */
+  held: SourceChange[];
 }
 
 const CHECK_EVERY = 100;
@@ -57,7 +59,7 @@ const CHECK_EVERY = 100;
 class UnusableRule extends Error {}
 
 export function emptyResult(): AppliedChanges {
-  return { done: [], entries: [], stopped: [] };
+  return { done: [], entries: [], stopped: [], held: [] };
 }
 
 /**
@@ -96,14 +98,27 @@ export async function applyChanges(target: ApplyTarget, planned: SourceChange[],
   if (removed.length > 0) {
     const ids = removed.map((c) => c.ruleId!);
     // Off, never deleted: detections, exceptions and versions stay with it.
-    const { changed } = await setRuleState(ids, 'off', { organizationId, userId: target.userId });
-    await db
+    // Someone may have put one in production since the comparison: nobody was asked about that one.
+    const { changed } = await setRuleState(
+      ids, 'off', { organizationId, userId: target.userId }, target.reviewed ? undefined : 'production'
+    );
+    let gone = db
       .updateTable('sigma_rules')
       .set({ source_removed_at: new Date() })
       .where('organization_id', '=', organizationId)
+      .where('id', '=', sql<string>`ANY(${ids}::uuid[])`);
+    if (!target.reviewed) gone = gone.where('state', '!=', 'production');
+    await gone.execute();
+    const left = await db
+      .selectFrom('sigma_rules')
+      .select('id')
+      .where('organization_id', '=', organizationId)
       .where('id', '=', sql<string>`ANY(${ids}::uuid[])`)
+      .where('source_removed_at', 'is', null)
       .execute();
-    result.done.push(...removed);
+    const kept = new Set(left.map((row) => row.id));
+    result.done.push(...removed.filter((c) => !kept.has(c.ruleId!)));
+    result.held.push(...removed.filter((c) => kept.has(c.ruleId!)).map((c) => ({ ...c, hold: true })));
     result.stopped.push(...changed.filter((c) => isRunning(c.from)).map((c) => ({ id: c.id, title: c.title })));
   }
   await takePlaces(target, changes);
@@ -117,6 +132,7 @@ export async function applyChanges(target: ApplyTarget, planned: SourceChange[],
       if (change.ruleId) {
         const outcome = await updateRule(target, change, result.entries);
         if (outcome === 'updated') result.done.push(change);
+        else if (outcome && 'held' in outcome) result.held.push(outcome.held);
         else if (outcome) refuse(change, goesOnAsItWas(outcome.kept), 'unsupported');
       } else if (change.kind === 'added') {
         const added = await addRule(target, change, firstState, result.entries);
@@ -341,7 +357,7 @@ async function addRule(
  */
 async function updateRule(
   target: ApplyTarget, change: SourceChange, entries: SyncEntry[]
-): Promise<'updated' | { kept: string } | null> {
+): Promise<'updated' | { kept: string } | { held: SourceChange } | null> {
   const { organizationId } = target;
   const ruleId = change.ruleId!;
   const parsed = change.afterYaml === null ? null : parse(change);
@@ -355,6 +371,7 @@ async function updateRule(
       .forUpdate()
       .executeTakeFirst();
     if (!existing) return null;
+    if (change.doubtful && !target.reviewed && existing.state === 'production') return { held: heldAsDoubtful(change, existing.title) };
     const write = (columns: Record<string, unknown>) =>
       trx
         .updateTable('sigma_rules')
@@ -387,6 +404,7 @@ async function updateRule(
     return { kept: null, support, stops: switchOff };
   });
   if (!outcome) return null;
+  if ('held' in outcome) return { held: outcome.held! };
   if (outcome.kept !== null) return { kept: outcome.kept };
   if (outcome.stops) await setRuleState([ruleId], 'off', { organizationId, userId: target.userId });
   if (change.message && !target.reviewed) {

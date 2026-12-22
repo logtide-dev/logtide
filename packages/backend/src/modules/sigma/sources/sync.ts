@@ -8,8 +8,9 @@
 import { sql } from 'kysely';
 import { db } from '../../../database/connection.js';
 import { auditLogService } from '../../audit-log/service.js';
-import { loadedRuleBytes } from '../organization-size.js';
-import { MAX_ORGANIZATION_BYTES } from '../rule-size.js';
+import { hasRoomFor } from '../organization-size.js';
+import { SigmaParser } from '../parser.js';
+import { loadedBytes } from '../rule-size.js';
 import { countChanges, saveEntries, saveSyncRun } from '../sync-results.js';
 import { applyChanges, emptyResult, type AppliedChanges, type ApplyTarget } from './apply.js';
 import { Claim, claimNext, releaseAbandoned, RETRY_MS, type SourceRow } from './claims.js';
@@ -109,16 +110,14 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
   const settled = last && last.state !== 'applied' ? last : null;
   const known = [row.current_commit, settled?.commit_hash ?? null].filter((c): c is string => c !== null);
 
-  let texts = new Map<string, string>();
   let titles = new Map<string, string>();
   let releasedAt: Date | null = null;
   const compareWith: CompareWith = async (sigmaIds) => {
-    const loaded = await loadStoredRules(origin, releasedAt);
-    texts = loaded.texts;
-    titles = new Map(loaded.stored.map((rule) => [rule.id, rule.title]));
+    const stored = await loadStoredRules(origin, releasedAt);
+    titles = new Map(stored.map((rule) => [rule.id, rule.title]));
     const isRepository = row.kind === 'git';
     return {
-      stored: loaded.stored,
+      stored,
       options: { addNew: isRepository, elsewhere: isRepository ? await titlesElsewhere(origin, sigmaIds) : undefined },
     };
   };
@@ -146,10 +145,10 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
   if (row.kind === 'git') {
     // The rules this commit does not have any more stay, and count.
     const replacedNow = diff.changes.filter((c) => c.ruleId && ['added', 'changed', 'moved'].includes(c.kind)).map((c) => c.ruleId!);
-    const others = await loadedRuleBytes(row.organization_id, [...diff.unchanged, ...replacedNow]);
-    if (diff.bytes + others > MAX_ORGANIZATION_BYTES) throw new SourceError('TOO_MUCH_FOR_ORGANIZATION');
+    const room = await hasRoomFor(row.organization_id, { loaded: diff.bytes, text: diff.textBytes }, [...diff.unchanged, ...replacedNow]);
+    if (!room) throw new SourceError('TOO_MUCH_FOR_ORGANIZATION');
   }
-  const changes = withTextBefore(diff.changes, texts);
+  const changes = await withTextBefore(row.organization_id, diff.changes);
   const something = changes.some((change) => change.kind !== 'invalid');
   const base = {
     organizationId: row.organization_id, projectId: row.project_id, repositoryId: origin.repositoryId,
@@ -191,7 +190,7 @@ async function takeChanges(claim: Claim, reader: SourceReader): Promise<string |
     if (result.stopped.length > 0) await tellStopped(noticeOf(row), result.stopped, runId);
   }
   // Rules in production go on as they are until someone decides about them.
-  const held = await notDismissed(row, changes.filter((change) => change.hold));
+  const held = await notDismissed(row, [...changes.filter((change) => change.hold), ...result.held]);
   if (held.length > 0) {
     const runId = await propose(held);
     if (news(held)) await tellHeld(noticeOf(row), held.map((change) => titles.get(change.ruleId!) ?? change.title ?? ''), runId);
@@ -247,6 +246,7 @@ async function applyAccepted(claim: Claim): Promise<string | null> {
   }));
   // Those are already among the entries of the run.
   const toApply = changes.filter((change) => change.kind !== 'invalid');
+  if (row.kind === 'git') await assertStillRoom(row, run.commit_hash!, toApply);
   const result = emptyResult();
   await applyChanges({ ...targetOf(claim, run.commit_hash!, run.decided_by), reviewed: true }, toApply, result);
 
@@ -271,6 +271,29 @@ async function applyAccepted(claim: Claim): Promise<string | null> {
   }
   await recordSynced(row, run.commit_hash!, run.id, result);
   return run.commit_hash;
+}
+
+/** Other sources may have grown since the changes were shown. */
+async function assertStillRoom(row: SourceRow, commit: string, changes: SourceChange[]): Promise<void> {
+  const adding = { loaded: 0, text: 0 };
+  for (const { afterYaml } of changes) {
+    if (afterYaml === null) continue;
+    adding.loaded += loadedBytes(SigmaParser.parse(afterYaml).rule ?? {});
+    adding.text += Buffer.byteLength(afterYaml);
+  }
+  // Those the same run had written already, if it was cut short, are among the changes.
+  const written = await db
+    .selectFrom('sigma_rules')
+    .select('id')
+    .where('organization_id', '=', row.organization_id)
+    .where('repository_id', '=', row.id)
+    .where('repository_commit', '=', commit)
+    .where('repository_path', '=', sql<string>`ANY(${changes.filter((c) => !c.ruleId).map((c) => c.path)}::text[])`)
+    .execute();
+  const replaced = changes.filter((c) => c.ruleId && c.afterYaml !== null).map((c) => c.ruleId!);
+  if (!(await hasRoomFor(row.organization_id, adding, [...replaced, ...written.map((r) => r.id)]))) {
+    throw new SourceError('TOO_MUCH_FOR_ORGANIZATION');
+  }
 }
 
 function acceptedRun(row: SourceRow) {
